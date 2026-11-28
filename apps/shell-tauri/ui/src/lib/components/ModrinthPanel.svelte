@@ -8,6 +8,8 @@
     modrinthOpen,
     modrinthCloseDetail,
     modrinthInstall,
+    toggleFavorite,
+    isFavorite,
     instancesState,
     type ModrinthKind,
   } from "../store.svelte";
@@ -154,6 +156,12 @@
       <Icon name="cube" />
       <h3>{modrinthState.detail.hit.title} · 版本列表</h3>
       <span class="title-spacer"></span>
+      <button
+        class="btn btn-sm {isFavorite(modrinthState.detail.hit.project_id) ? 'btn-primary' : 'btn-ghost'}"
+        onclick={() => toggleFavorite(modrinthState.detail.hit, kind)}
+      >
+        {isFavorite(modrinthState.detail.hit.project_id) ? "已收藏" : "收藏"}
+      </button>
       <button class="btn btn-sm btn-ghost" onclick={modrinthCloseDetail}>关闭</button>
     </div>
     {#if modrinthState.detailLoading}

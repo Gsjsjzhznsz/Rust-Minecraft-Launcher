@@ -17,6 +17,8 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+# 整合包导入（MultiMC / MCBBS / CurseForge overrides 解压；与 quartz-core 同版本特性）
+zip = { version = "2", default-features = false, features = ["deflate"] }
 quartz-core = { path = "../../../crates/quartz-core" }
 
 # Android：JNI 解析真实可写存储目录（getExternalFilesDir / getFilesDir）

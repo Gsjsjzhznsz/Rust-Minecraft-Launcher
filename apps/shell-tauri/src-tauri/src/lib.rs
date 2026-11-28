@@ -1957,58 +1957,99 @@ async fn import_mrpack(
     if !src.exists() {
         return Err(format!("整合包文件不存在：{path}"));
     }
-    // ① 先读索引（同步、快）确定 loader 与版本要求
-    let index = modkit::mrpack::read_index(&src).map_err(|e| format!("整合包解析失败：{e}"))?;
-    if index.game != "minecraft" {
-        return Err(format!("不支持的整合包游戏：{}", index.game));
+    // ZL2 ModpackImporter 1:1：四格式识别（Modrinth/CurseForge/MultiMC/MCBBS）→ 安装计划分派
+    let (meta, plan) =
+        quartz_core::game::modpack::plan_install(&src).map_err(|e| format!("整合包解析失败：{e}"))?;
+    match plan.as_str() {
+        // ① Modrinth 全量安装：索引文件下载 + overrides（原管线）
+        "modrinth-full" => {
+            let index = modkit::mrpack::read_index(&src).map_err(|e| format!("整合包解析失败：{e}"))?;
+            let mc = index
+                .dependencies
+                .get("minecraft")
+                .cloned()
+                .ok_or("整合包缺少 minecraft 版本依赖")?;
+            let loader_kind: Option<(&str, String)> = index
+                .dependencies
+                .get("fabric-loader")
+                .map(|v| ("fabric", v.clone()))
+                .or_else(|| {
+                    index
+                        .dependencies
+                        .get("quilt-loader")
+                        .map(|v| ("quilt", v.clone()))
+                })
+                .or_else(|| {
+                    index
+                        .dependencies
+                        .get("forge")
+                        .map(|v| ("forge", v.clone()))
+                })
+                .or_else(|| {
+                    index
+                        .dependencies
+                        .get("neoforge")
+                        .map(|v| ("neoforge", v.clone()))
+                });
+            let name = instance_name.unwrap_or(meta.name);
+            let (spec, java_major) = match &loader_kind {
+                Some((k, v)) => (
+                    Some(parse_loader_spec(k, v)?),
+                    modkit::loader_requires_jvm_major(k),
+                ),
+                None => (None, 17),
+            };
+            let input = instance::CreateInstance {
+                id: format!("mrpack-{}", chrono_like_id()),
+                name: name.trim().to_string(),
+                mc_version: mc,
+                loader: spec,
+                java_major,
+                memory_mb: get_memory_mb_inner(),
+            };
+            let inst = instances_store().create(input).map_err(|e| e.to_string())?;
+            spawn_modpack_install(app, state.downloading.clone(), inst, index);
+            Ok(())
+        }
+        // ② overrides-only：MultiMC / MCBBS（无远程文件依赖，解压即完整安装）
+        _ => {
+            let (spec, java_major) = match &meta.loader {
+                Some((k, v)) => (
+                    Some(parse_loader_spec(k, v)?),
+                    modkit::loader_requires_jvm_major(k),
+                ),
+                None => (None, 17),
+            };
+            let input = instance::CreateInstance {
+                id: format!("mrpack-{}", chrono_like_id()),
+                name: instance_name.unwrap_or(meta.name).trim().to_string(),
+                mc_version: meta.mc_version.clone(),
+                loader: spec,
+                java_major,
+                memory_mb: get_memory_mb_inner(),
+            };
+            let inst = instances_store().create(input).map_err(|e| e.to_string())?;
+            let inst_dir = instances_store().instance_dir(&inst.id);
+            let file = std::fs::File::open(&src).map_err(|e| format!("整合包打开失败：{e}"))?;
+            let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
+                .map_err(|e| format!("整合包打开失败：{e}"))?;
+            let n = quartz_core::game::modpack::extract_overrides(&mut zip, &inst_dir)
+                .map_err(|e| format!("overrides 解压失败：{e}"))?;
+            let _ = app.emit(
+                "mrpack://progress",
+                &DownloadProgress {
+                    stage: "done".to_string(),
+                    current: 1,
+                    total: 1,
+                    percent: 100.0,
+                    file: format!("{}（overrides {n} 个文件，{}）", inst.id, meta.format.label()),
+                    done: true,
+                    error: None,
+                },
+            );
+            Ok(())
+        }
     }
-    let mc = index
-        .dependencies
-        .get("minecraft")
-        .cloned()
-        .ok_or("整合包缺少 minecraft 版本依赖")?;
-    // ② 建实例（loader 稍后按依赖安装）
-    let loader_kind: Option<(&str, String)> = index
-        .dependencies
-        .get("fabric-loader")
-        .map(|v| ("fabric", v.clone()))
-        .or_else(|| {
-            index
-                .dependencies
-                .get("quilt-loader")
-                .map(|v| ("quilt", v.clone()))
-        })
-        .or_else(|| {
-            index
-                .dependencies
-                .get("forge")
-                .map(|v| ("forge", v.clone()))
-        })
-        .or_else(|| {
-            index
-                .dependencies
-                .get("neoforge")
-                .map(|v| ("neoforge", v.clone()))
-        });
-    let name = instance_name.unwrap_or_else(|| index.name.clone());
-    let (spec, java_major) = match &loader_kind {
-        Some((k, v)) => (
-            Some(parse_loader_spec(k, v)?),
-            modkit::loader_requires_jvm_major(k),
-        ),
-        None => (None, 17),
-    };
-    let input = instance::CreateInstance {
-        id: format!("mrpack-{}", chrono_like_id()),
-        name: name.trim().to_string(),
-        mc_version: mc.clone(),
-        loader: spec,
-        java_major,
-        memory_mb: get_memory_mb_inner(),
-    };
-    let inst = instances_store().create(input).map_err(|e| e.to_string())?;
-    spawn_modpack_install(app, state.downloading.clone(), inst, index);
-    Ok(())
 }
 
 /// 整合包安装管线（ZL2 ModpackImporter / FCL ModpackHelper 同款编排）：
@@ -2092,6 +2133,59 @@ fn spawn_modpack_install(
 }
 
 // ---- 内容生态与实例操作（对标 ZL2/FCL）----
+
+/// 全局任务流快照（任务菜单侧板，ZL2 TaskSystem UI 同款）。
+#[tauri::command]
+fn task_list() -> Vec<quartz_core::game::TaskFlow> {
+    quartz_core::game::TaskSystem::global().list()
+}
+
+/// ZL2 GameLaunchFlow 1:1 启动编排：账号凭据校验 → 模组扫描 → 完整性校验修复。
+/// 每步经 task://update 上报；返回步骤报告（UI 打进启动控制台），失败带步骤错误。
+#[tauri::command]
+async fn launch_flow(
+    version_id: String,
+    instance_id: Option<String>,
+) -> Result<quartz_core::game::LaunchFlowReport, String> {
+    use quartz_core::game::launch_flow as flow;
+    let sys = quartz_core::game::TaskSystem::global();
+    let task_id = format!("launch-{}", chrono_like_id());
+    sys.begin(&task_id, "launch", &format!("启动 Minecraft {version_id}"));
+
+    // ① VerifyAccount
+    let account = auth::active_account().unwrap_or(None);
+    let s1 = flow::verify_account(account.as_ref());
+    sys.update(&task_id, s1.step.label(), if s1.ok { 100.0 } else { 0.0 });
+    if !s1.ok {
+        sys.fail(&task_id, &s1.detail);
+        return Err(s1.detail);
+    }
+
+    // ② ScanMods（实例隔离目录优先，与启动时 mods 目录解析一致）
+    let mods_dir = match &instance_id {
+        Some(id) => instances_store().instance_dir(id).join("mods"),
+        None => paths::minecraft_dir().join("mods"),
+    };
+    let s2 = flow::scan_mods(&mods_dir);
+    sys.update(&task_id, s2.step.label(), 100.0);
+
+    // ③ VerifyAndRepair（缺失资源自动补齐，进度直通任务流）
+    let client = meta::http_client();
+    let s3 = flow::verify_and_repair(&client, &version_id, &task_id)
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            sys.fail(&task_id, &msg);
+            msg
+        })?;
+    sys.finish(&task_id, "启动前编排完成");
+
+    Ok(quartz_core::game::LaunchFlowReport {
+        version: version_id,
+        ok: true,
+        steps: vec![s1, s2, s3],
+    })
+}
 
 /// 网页/移动端通用整合包导入：raw IPC 字节流（WebView 原生文件选择器
 /// 读取 .mrpack/.zip 字节 → 落临时文件 → 走 import_mrpack 同一管线）。
@@ -3539,6 +3633,11 @@ pub fn run() {
             cleanup_stale_partials();
             let diag = init_storage();
             *STORAGE_DIAG.lock().expect("锁中毒") = Some(diag);
+            // ZL2 TaskSystem 1:1 接线：全局任务流变更 → task://update 事件（任务菜单侧板）
+            let handle = _app.handle().clone();
+            quartz_core::game::TaskSystem::global().set_notifier(Box::new(move |flow| {
+                let _ = handle.emit("task://update", flow);
+            }));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -3591,6 +3690,8 @@ pub fn run() {
             import_modpack_bytes,
             take_pending_import,
             consume_pending_import,
+            task_list,
+            launch_flow,
             modrinth_search,
             modrinth_versions,
             modrinth_install,

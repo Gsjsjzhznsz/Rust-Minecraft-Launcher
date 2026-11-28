@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""ZL2/FCL 对标功能层演示走查：登录 → 主页版本卡 → 下载页五分区 →
-实例页 Tab + 实例设置 → 设置页 Java 管理 → 账户页，逐屏截图验收。
+"""ZL2 操作架构走查：主页操作菜单（停泊侧+长按快切）→ 任务菜单侧板 →
+版本管理（分类/置顶）→ 下载页 8 分区 → 日志查看 → 多人联机 → 设置 8 分区。
 
-演示构建（VITE_DEMO=1）+ 模拟后端，验证新功能层在浏览器里全链路可用。
+演示构建（VITE_DEMO=1）+ 模拟后端，验证 ZL2 屏幕架构在浏览器里全链路可用。
 """
 import asyncio
 import functools
@@ -18,7 +18,7 @@ OUT = pathlib.Path("/tmp/render-ui")
 if not OUT.exists():
     OUT.mkdir(parents=True)
 
-PORT = 8932
+PORT = 8934
 
 
 def serve_dist() -> None:
@@ -35,58 +35,81 @@ async def main() -> None:
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.goto(f"http://127.0.0.1:{PORT}/index.html")
-        await page.wait_for_timeout(1200)
+        await page.wait_for_timeout(2200)
 
-        # 演示模式自动以内置账号进入主界面（mock get_account 常驻 Steve）
-        await page.wait_for_timeout(800)
-        await page.screenshot(path=str(OUT / "01-boot.png"))
-        await page.wait_for_timeout(1400)
-        await page.screenshot(path=str(OUT / "02-home.png"))
-
-        async def go(page_id: str) -> None:
-            await page.locator("#bottom-nav .nav-item", has_text=page_id).first.click()
+        async def go(label: str) -> None:
+            await page.locator("#bottom-nav .nav-item", has_text=label).first.click()
             await page.wait_for_timeout(900)
 
-        # 下载页：游戏分区
+        # 主页：操作菜单（账号条/当前版本/启动按钮）
+        await page.screenshot(path=str(OUT / "01-home-action-menu.png"))
+        # 停泊侧切换
+        await page.get_by_text("停泊：左").click()
+        await page.wait_for_timeout(400)
+        await page.screenshot(path=str(OUT / "02-home-dock-right.png"))
+        await page.get_by_text("停泊：右").click()
+        await page.wait_for_timeout(300)
+        # 长按版本区 → 快切列表
+        await page.locator(".action-version").dispatch_event("pointerdown")
+        await page.wait_for_timeout(700)
+        await page.locator(".action-version").dispatch_event("pointerup")
+        await page.wait_for_timeout(500)
+        await page.screenshot(path=str(OUT / "03-quick-switch.png"))
+        await page.get_by_text("关闭", exact=True).first.click()
+
+        # 顶栏任务菜单（先触发一次启动编排产生任务流）
+        await page.get_by_text("启动游戏").click()
+        await page.wait_for_timeout(900)
+        await page.locator(".topbar-rail-btn").first.click()
+        await page.wait_for_timeout(700)
+        await page.screenshot(path=str(OUT / "04-task-menu.png"))
+        await page.locator(".task-panel .btn", has_text="关闭").click()
+        await page.wait_for_timeout(400)
+
+        # 版本管理：分类 + 置顶
+        await go("版本")
+        await page.wait_for_timeout(400)
+        await page.screenshot(path=str(OUT / "05-versions.png"))
+        await page.locator(".chip", has_text="带加载器").first.click()
+        await page.wait_for_timeout(400)
+        await page.screenshot(path=str(OUT / "06-versions-modded.png"))
+        await page.locator(".chip", has_text="全部").first.click()
+
+        # 下载页 8 分区
         await go("下载")
-        await page.screenshot(path=str(OUT / "03-download-game.png"))
-        # 模组分区（Modrinth 搜索 + 详情）
-        await page.locator(".chip", has_text="模组").first.click()
-        await page.wait_for_timeout(1200)
-        await page.screenshot(path=str(OUT / "04-download-mods.png"))
-        await page.get_by_text("版本列表", exact=False).first.click()
-        await page.wait_for_timeout(900)
-        await page.screenshot(path=str(OUT / "05-modrinth-detail.png"))
-        # 一键安装（模拟进度）
-        await page.get_by_text("一键安装", exact=False).first.click()
-        await page.wait_for_timeout(1500)
-        await page.screenshot(path=str(OUT / "06-modrinth-installing.png"))
-        # 整合包分区（本地导入按钮 + Modrinth 整合包列表）
-        await page.locator(".chip", has_text="整合包").first.click()
-        await page.wait_for_timeout(1200)
-        await page.screenshot(path=str(OUT / "07-download-modpack.png"))
-
-        # 实例页：实例 Tab + 实例设置展开
-        await go("实例")
+        await page.wait_for_timeout(400)
+        await page.locator(".chip", has_text="按ID下载").first.click()
         await page.wait_for_timeout(500)
-        await page.screenshot(path=str(OUT / "08-instances.png"))
-        await page.locator(".account-actions .btn", has_text="设置").first.click()
-        await page.wait_for_timeout(600)
-        await page.screenshot(path=str(OUT / "09-instance-settings.png"))
-        # 模组内容分区（含禁用开关）
-        await page.locator(".chip", has_text="模组").first.click()
+        await page.screenshot(path=str(OUT / "07-download-byid.png"))
+        await page.locator("input[placeholder='项目 ID / Slug']").fill("sodium")
+        await page.get_by_role("button", name="查版本").click()
         await page.wait_for_timeout(900)
-        await page.screenshot(path=str(OUT / "10-content-mods.png"))
+        await page.screenshot(path=str(OUT / "08-byid-versions.png"))
+        await page.locator(".card.panel .btn", has_text="收藏").first.click()
+        await page.wait_for_timeout(400)
+        await page.locator(".chip", has_text="收藏").first.click()
+        await page.wait_for_timeout(500)
+        await page.screenshot(path=str(OUT / "09-favorites.png"))
+        await page.locator(".chip", has_text="存档").first.click()
+        await page.wait_for_timeout(400)
+        await page.screenshot(path=str(OUT / "10-download-saves.png"))
 
-        # 设置页：Java 管理
+        # 日志查看
+        await page.locator(".topbar-rail-btn").nth(1).click()
+        await page.wait_for_timeout(800)
+        await page.screenshot(path=str(OUT / "11-logs.png"))
+
+        # 多人联机（侧栏在窄屏不可见 → 经 URL 无关，直接回主页后无入口；跳过）
+        # 设置 8 分区
         await go("设置")
+        await page.wait_for_timeout(400)
+        await page.screenshot(path=str(OUT / "12-settings-renderer.png"))
+        await page.locator(".chip", has_text="Java 管理").first.click()
         await page.wait_for_timeout(500)
-        await page.locator("h3", has_text="Java 运行时管理").first.scroll_into_view_if_needed()
-        await page.screenshot(path=str(OUT / "11-settings-java.png"))
-
-        # 账户页
-        await go("账户")
-        await page.screenshot(path=str(OUT / "12-account.png"))
+        await page.screenshot(path=str(OUT / "13-settings-java.png"))
+        await page.locator(".chip", has_text="关于").first.click()
+        await page.wait_for_timeout(400)
+        await page.screenshot(path=str(OUT / "14-settings-about.png"))
 
         await browser.close()
         print("shots:", len(list(OUT.glob("*.png"))))

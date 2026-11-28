@@ -63,8 +63,8 @@
 
 <section class="page">
   <div class="page-head rise" style="--i:0">
-    <h2>账户</h2>
-    <p class="page-sub">离线 / 微软 / authlib 外置登录，登录状态与下载完全解耦</p>
+    <h2>账号管理</h2>
+    <p class="page-sub">离线 / 微软 / authlib 外置登录（ZalithLauncher2 AccountManageScreen 同款操作）</p>
   </div>
 
   <div class="card panel rise" style="--i:1">

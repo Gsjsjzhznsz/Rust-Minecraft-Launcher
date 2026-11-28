@@ -79,7 +79,7 @@ export type LwjglStatus = { installed: boolean; path: string };
 export type MsPrompt = { userCode: string; verificationUri: string; message?: string | null };
 export type MsResult = { ok: boolean; error?: string | null; account?: Account | null };
 
-export type Page = "home" | "download" | "instances" | "account" | "settings";
+export type Page = "home" | "versions" | "download" | "accounts" | "settings" | "logs" | "multiplayer";
 
 export const KIND_LABELS: Record<string, string> = {
   release: "正式版",
@@ -105,6 +105,39 @@ export const STAGE_LABELS: Record<string, string> = {
   "unpack-runtime": "解包",
   done: "完成",
   error: "出错",
+};
+
+/* ---- Modrinth 内容生态（与 Rust modrinth.rs 契约一致，snake_case） ---- */
+/* ---- ZL2 game/ 模块族契约 ---- */
+export type TaskFlow = {
+  id: string;
+  kind: string;
+  label: string;
+  stage: string;
+  percent: number;
+  done: boolean;
+  error: string | null;
+};
+export type FlowStep = {
+  step: "verify_account" | "scan_mods" | "verify_and_repair" | "launch";
+  ok: boolean;
+  detail: string;
+  count: number;
+  flags: string[];
+};
+export type LaunchFlowReport = { version: string; ok: boolean; steps: FlowStep[] };
+export const FLOW_STEP_LABELS: Record<string, string> = {
+  verify_account: "账号凭据校验",
+  scan_mods: "模组扫描",
+  verify_and_repair: "完整性校验与修复",
+  launch: "启动",
+};
+export type PackMetaInfo = {
+  format: "modrinth" | "curseforge" | "multi_mc" | "mcbbs";
+  name: string;
+  mcVersion: string;
+  loader: [string, string] | null;
+  remoteFiles: number;
 };
 
 /* ---- Modrinth 内容生态（与 Rust modrinth.rs 契约一致，snake_case） ---- */

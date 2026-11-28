@@ -14,20 +14,27 @@
     importModpackFile,
     importState,
     instancesState,
+    favoriteState,
+    openById,
+    modrinthOpen,
     type ModrinthKind,
   } from "../store.svelte";
   import { KIND_LABELS } from "../types";
 
-  /* 下载页分区 = ZL2（游戏/整合包/模组/资源包/光影…8 分区）∩ FCL（7 Tab）同构；
-     内容源 Modrinth（无需密钥的聚合生态源，ZL2/FCL 双源之一）。 */
-  type Tab = "game" | ModrinthKind;
+  /* 下载页分区 = ZL2 DownloadScreen 1:1：游戏 / 整合包 / 模组 / 资源包 /
+     存档 / 光影 / 按ID下载 / 收藏（8 分区）；存档数据源为 CurseForge
+     （ZL2 同款：Modrinth 无存档分类），接入排期中先占位。 */
+  type Tab = "game" | ModrinthKind | "saves" | "byid" | "favorites";
   let tab = $state<Tab>("game");
   const tabs: { id: Tab; label: string }[] = [
     { id: "game", label: "游戏" },
+    { id: "modpack", label: "整合包" },
     { id: "mod", label: "模组" },
     { id: "resourcepack", label: "资源包" },
+    { id: "saves", label: "存档" },
     { id: "shaderpack", label: "光影" },
-    { id: "modpack", label: "整合包" },
+    { id: "byid", label: "按ID下载" },
+    { id: "favorites", label: "收藏" },
   ];
 
   const kinds = [
@@ -72,6 +79,32 @@
     const file = input.files?.[0];
     if (file) await importModpackFile(file);
     input.value = "";
+  }
+
+  /* 按ID下载（ZL2 SearchIdScreen 同款） */
+  let byIdInput = $state("");
+  let byIdKind = $state<ModrinthKind>("mod");
+  function submitById() {
+    void openById(byIdInput, byIdKind);
+  }
+
+  function openFavorite(i: number) {
+    const f = favoriteState.list[i];
+    void modrinthOpen(
+      {
+        project_id: f.project_id,
+        slug: f.slug,
+        title: f.title,
+        description: f.description,
+        categories: [],
+        display_categories: [],
+        icon_url: null,
+        downloads: 0,
+        author: "",
+        date_modified: "",
+      },
+      f.kind,
+    );
   }
 </script>
 
@@ -263,6 +296,74 @@
       visible={importState.progress.visible || importState.progress.status !== null}
       status={importState.progress.status}
     />
+  {:else if tab === "saves"}
+    <!-- 存档分区：ZL2 同款分区位，数据源 CurseForge（Modrinth 无存档分类） -->
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="folder" />
+        <h3>存档下载</h3>
+        <span class="badge badge-warn">数据源接入中</span>
+      </div>
+      <p class="page-sub">
+        ZL2 的存档分区走 CurseForge（Modrinth 无存档分类）；CurseForge API 需要
+        密钥（ZL2/FCL 内置各自凭据），本项目接入路径为 MCIM 公共镜像
+        （mod.mcimirror.top，ZL2 同款），接入后此分区与模组分区同一交互。
+      </p>
+    </div>
+  {:else if tab === "byid"}
+    <!-- 按ID下载（ZL2 SearchIdScreen 同款：直接输入 project ID / Slug） -->
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="search" />
+        <h3>按 ID 下载</h3>
+      </div>
+      <p class="page-sub">输入 Modrinth 项目 ID 或 Slug 直查版本列表（如 sodium / AABBCCDD）</p>
+      <div class="chip-row" style="margin-top:10px">
+        {#each ["mod", "resourcepack", "shaderpack", "modpack"] as k (k)}
+          <button class="chip" class:active={byIdKind === k} onclick={() => (byIdKind = k as ModrinthKind)}>
+            {{ mod: "模组", resourcepack: "资源包", shaderpack: "光影", modpack: "整合包" }[k]}
+          </button>
+        {/each}
+      </div>
+      <div class="add-row" style="margin-top:10px">
+        <input
+          placeholder="项目 ID / Slug"
+          autocomplete="off"
+          bind:value={byIdInput}
+          onkeydown={(e) => e.key === "Enter" && submitById()}
+        />
+        <button class="btn btn-primary" onclick={submitById}>查版本</button>
+      </div>
+    </div>
+    <ModrinthPanel kind={byIdKind} />
+  {:else if tab === "favorites"}
+    <!-- 收藏（ZL2 FavoritesScreen 同款：跨分区收藏，点击查版本） -->
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="check" />
+        <h3>收藏</h3>
+        <span class="badge badge-dim">{favoriteState.list.length} 项</span>
+      </div>
+      {#if favoriteState.list.length === 0}
+        <div class="list-note">暂无收藏：在模组/资源包/光影/整合包分区的版本列表里点「收藏」</div>
+      {:else}
+        {#each favoriteState.list as f, i (f.project_id + f.kind)}
+          <div class="v-row">
+            <span class="avatar avatar-sm">{f.title.slice(0, 1).toUpperCase()}</span>
+            <div style="flex:1;min-width:0">
+              <div class="v-name" style="min-width:auto">{f.title}</div>
+              <div class="hint">{f.description}</div>
+            </div>
+            <span class="v-badges">
+              <span class="badge badge-dim">{{ mod: "模组", resourcepack: "资源包", shaderpack: "光影", modpack: "整合包" }[f.kind]}</span>
+            </span>
+            <span class="v-actions">
+              <button class="btn btn-sm btn-primary" onclick={() => openFavorite(i)}>查版本</button>
+            </span>
+          </div>
+        {/each}
+      {/if}
+    </div>
   {:else}
     <ModrinthPanel kind={tab} />
   {/if}

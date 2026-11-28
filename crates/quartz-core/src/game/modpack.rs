@@ -1,0 +1,492 @@
+//! 整合包格式识别与统一安装计划（ZL2 `game/download/modpack/install/ModpackImporter.kt`
+//! + `game/download/modpack/platform/PackPlatform.kt` 1:1 架构）。
+//!
+//! 四格式识别（与 ZL2 支持矩阵一致）：
+//! - [`PackFormat::Modrinth`] —— `modrinth.index.json`（.mrpack 标准格式）
+//! - [`PackFormat::CurseForge`] —— `manifest.json`（projectID/fileID 清单）
+//! - [`PackFormat::MultiMc`] —— `instance.cfg` + `mmc-pack.json`
+//! - [`PackFormat::Mcbbs`] —— `mcbbs.packmeta` / `pack.mcmeta` 带 addons
+//!
+//! 安装能力分层：
+//! - Modrinth：全量安装（索引文件下载 + overrides，已有管线）
+//! - MultiMc / MCBBS：纯 overrides 解压即可完整安装（无远程文件依赖）
+//! - CurseForge：overrides 可装；文件清单需 CurseForge API/MCIM 镜像解析
+//!   （ZL2 走 mcimirror.top；本项目接入排期中，失败信息给出明确缺口）
+
+use crate::error::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::Path;
+
+/// 整合包格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackFormat {
+    Modrinth,
+    CurseForge,
+    MultiMc,
+    Mcbbs,
+}
+
+impl PackFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            PackFormat::Modrinth => "Modrinth (.mrpack)",
+            PackFormat::CurseForge => "CurseForge (manifest.json)",
+            PackFormat::MultiMc => "MultiMC (instance.cfg)",
+            PackFormat::Mcbbs => "MCBBS (mcbbs.packmeta)",
+        }
+    }
+}
+
+/// 识别出的整合包元信息（建实例用）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackMeta {
+    pub format: PackFormat,
+    pub name: String,
+    pub mc_version: String,
+    /// ("fabric", "0.15.11") / ("forge", "47.2.0") / ("quilt", ...) / ("neoforge", ...)
+    pub loader: Option<(String, String)>,
+    /// CurseForge 清单里待解析的文件数（projectID/fileID 对）。
+    pub remote_files: u64,
+}
+
+/// zip 内文本文件读取（不存在返回 None）。
+fn read_zip_entry<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Option<String> {
+    let mut entry = zip.by_name(name).ok()?;
+    let mut text = String::new();
+    entry.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// MultiMC mmc-pack.json 组件模型（最小字段）。
+#[derive(Debug, Deserialize)]
+struct MmcPack {
+    #[serde(default)]
+    components: Vec<MmcComponent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MmcComponent {
+    uid: String,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    important: Option<bool>,
+}
+
+/// MCBBS packmeta addons 模型。
+#[derive(Debug, Deserialize)]
+struct McbbsMeta {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    version: Option<String>,
+    #[serde(default)]
+    addons: Vec<McbbsAddon>,
+}
+
+#[derive(Debug, Deserialize)]
+struct McbbsAddon {
+    id: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+/// CurseForge manifest.json（最小字段；字段名与 manifest 实际 camelCase 对齐）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfManifest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    minecraft: Option<CfMinecraft>,
+    #[serde(default)]
+    files: Vec<CfFileRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfMinecraft {
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default, rename = "modLoaders")]
+    modloaders: Vec<CfModloader>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfModloader {
+    id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFileRef {
+    #[serde(default)]
+    #[allow(dead_code)]
+    project_id: u64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    file_id: u64,
+}
+
+/// 识别整合包格式并解析元信息（ZL2 ModpackImporter 的 format-probe 步骤 1:1）。
+pub fn detect_format(mrpack_path: &Path) -> Result<PackMeta> {
+    let file = std::fs::File::open(mrpack_path)?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))?;
+
+    // ① Modrinth：modrinth.index.json
+    if let Some(text) = read_zip_entry(&mut zip, "modrinth.index.json") {
+        let index: crate::modkit::mrpack::MrpackIndex = serde_json::from_str(&text)
+            .map_err(|e| Error::Other(format!("modrinth.index.json 解析失败：{e}")))?;
+        if index.game != "minecraft" {
+            return Err(Error::Other(format!("不支持的整合包游戏：{}", index.game)));
+        }
+        let loader = index
+            .dependencies
+            .get("fabric-loader")
+            .map(|v| ("fabric".to_string(), v.clone()))
+            .or_else(|| {
+                index
+                    .dependencies
+                    .get("quilt-loader")
+                    .map(|v| ("quilt".to_string(), v.clone()))
+            })
+            .or_else(|| {
+                index
+                    .dependencies
+                    .get("forge")
+                    .map(|v| ("forge".to_string(), v.clone()))
+            })
+            .or_else(|| {
+                index
+                    .dependencies
+                    .get("neoforge")
+                    .map(|v| ("neoforge".to_string(), v.clone()))
+            });
+        return Ok(PackMeta {
+            format: PackFormat::Modrinth,
+            name: index.name,
+            mc_version: index
+                .dependencies
+                .get("minecraft")
+                .cloned()
+                .ok_or_else(|| Error::Other("整合包缺少 minecraft 版本依赖".into()))?,
+            loader,
+            remote_files: 0,
+        });
+    }
+
+    // ② CurseForge：manifest.json
+    if let Some(text) = read_zip_entry(&mut zip, "manifest.json") {
+        let m: CfManifest = serde_json::from_str(&text)
+            .map_err(|e| Error::Other(format!("manifest.json 解析失败：{e}")))?;
+        let mc_ref = m.minecraft.as_ref();
+        let mc = mc_ref
+            .and_then(|x| x.version.clone())
+            .ok_or_else(|| Error::Other("manifest.json 缺少 minecraft.version".into()))?;
+        let loader = mc_ref
+            .map(|x| x.modloaders.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|ml| parse_cf_modloader(&ml.id));
+        return Ok(PackMeta {
+            format: PackFormat::CurseForge,
+            name: m.name.unwrap_or_else(|| "CurseForge 整合包".into()),
+            mc_version: mc,
+            loader,
+            remote_files: m.files.len() as u64,
+        });
+    }
+
+    // ③ MultiMC：instance.cfg + mmc-pack.json
+    if read_zip_entry(&mut zip, "instance.cfg").is_some() {
+        let mut name = "MultiMC 整合包".to_string();
+        if let Some(cfg) = read_zip_entry(&mut zip, "instance.cfg") {
+            for line in cfg.lines() {
+                if let Some(rest) = line.strip_prefix("name=") {
+                    name = rest.trim().to_string();
+                }
+            }
+        }
+        let mut mc_version = String::new();
+        let mut loader = None;
+        if let Some(text) = read_zip_entry(&mut zip, "mmc-pack.json") {
+            let pack: MmcPack = serde_json::from_str(&text)
+                .map_err(|e| Error::Other(format!("mmc-pack.json 解析失败：{e}")))?;
+            for c in &pack.components {
+                match c.uid.as_str() {
+                    "net.minecraft" => mc_version = c.version.clone().unwrap_or_default(),
+                    "net.fabricmc.fabric-loader" => {
+                        loader = Some(("fabric".into(), c.version.clone().unwrap_or_default()))
+                    }
+                    "org.quiltmc.quilt-loader" => {
+                        loader = Some(("quilt".into(), c.version.clone().unwrap_or_default()))
+                    }
+                    "net.minecraftforge" => {
+                        loader = Some(("forge".into(), c.version.clone().unwrap_or_default()))
+                    }
+                    "net.neoforged" => {
+                        loader = Some(("neoforge".into(), c.version.clone().unwrap_or_default()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if mc_version.is_empty() {
+            return Err(Error::Other("mmc-pack.json 缺少 net.minecraft 组件".into()));
+        }
+        return Ok(PackMeta {
+            format: PackFormat::MultiMc,
+            name,
+            mc_version,
+            loader,
+            remote_files: 0,
+        });
+    }
+
+    // ④ MCBBS：mcbbs.packmeta 或带 addons 的 pack.mcmeta
+    for probe in ["mcbbs.packmeta", "pack.mcmeta"] {
+        if let Some(text) = read_zip_entry(&mut zip, probe) {
+            if let Ok(meta) = serde_json::from_str::<McbbsMeta>(&text) {
+                if !meta.addons.is_empty() {
+                    let mc = meta
+                        .addons
+                        .iter()
+                        .find(|a| a.id == "game" || a.id == "minecraft")
+                        .and_then(|a| a.version.clone())
+                        .ok_or_else(|| Error::Other(format!("{probe} 缺少 game addon 版本")))?;
+                    let loader = meta.addons.iter().find_map(|a| match a.id.as_str() {
+                        "fabric" => Some(("fabric".into(), a.version.clone().unwrap_or_default())),
+                        "forge" => Some(("forge".into(), a.version.clone().unwrap_or_default())),
+                        "quilt" => Some(("quilt".into(), a.version.clone().unwrap_or_default())),
+                        "neoforge" => {
+                            Some(("neoforge".into(), a.version.clone().unwrap_or_default()))
+                        }
+                        _ => None,
+                    });
+                    return Ok(PackMeta {
+                        format: PackFormat::Mcbbs,
+                        name: meta.name.unwrap_or_else(|| "MCBBS 整合包".into()),
+                        mc_version: mc,
+                        loader,
+                        remote_files: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    Err(Error::Other(
+        "无法识别整合包格式：缺少 modrinth.index.json / manifest.json / instance.cfg / mcbbs.packmeta \
+         （支持 Modrinth / CurseForge / MultiMC / MCBBS 四格式，与 ZalithLauncher2 同款）"
+            .into(),
+    ))
+}
+
+/// CurseForge modloader id 解析：`fabric-0.15.11` / `forge-47.2.0` / `neoforge-20.4.237`。
+pub fn parse_cf_modloader(id: &str) -> Option<(String, String)> {
+    let (kind, ver) = id.split_once('-')?;
+    let kind = match kind {
+        "fabric" => "fabric",
+        "forge" => "forge",
+        "quilt" => "quilt",
+        "neoforge" | "neo-forge" => "neoforge",
+        _ => return None,
+    };
+    if ver.is_empty() {
+        return None;
+    }
+    Some((kind.to_string(), ver.to_string()))
+}
+
+/// 提取 overrides/ 目录到实例目录（MultiMC / MCBBS / CurseForge 共用；
+/// ZL2 ModpackInstaller overrides 覆盖语义一致：实例目录内同名文件以包为准）。
+/// 返回解压文件数。
+pub fn extract_overrides<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    dest_dir: &Path,
+) -> Result<u64> {
+    let mut n = 0u64;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let Some(path) = entry.enclosed_name() else {
+            continue;
+        };
+        let Some(rel) = path.strip_prefix("overrides").ok() else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let dest = dest_dir.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&dest)?;
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = std::fs::File::create(&dest)?;
+        std::io::copy(&mut entry, &mut out)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// 壳层导入入口：识别格式 → 分派安装计划。
+/// 返回 (格式, 元信息, 说明)；CurseForge 远程文件解析缺口在此显式报错。
+pub fn plan_install(mrpack_path: &Path) -> Result<(PackMeta, String)> {
+    let meta = detect_format(mrpack_path)?;
+    match meta.format {
+        PackFormat::Modrinth => Ok((meta, "modrinth-full".to_string())),
+        PackFormat::MultiMc | PackFormat::Mcbbs => Ok((meta, "overrides-only".to_string())),
+        PackFormat::CurseForge => {
+            if meta.remote_files > 0 {
+                Err(Error::Other(format!(
+                    "CurseForge 整合包已识别（{} 个待解析文件）：文件清单需要 CurseForge API / MCIM 镜像解析，\
+                     该数据源正在接入（ZL2 走 mod.mcimirror.top）；可先用 Modrinth 格式整合包",
+                    meta.remote_files
+                )))
+            } else {
+                Ok((meta, "overrides-only".to_string()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_zip(name: &std::path::Path, entries: &[(&str, &str)]) {
+        let file = std::fs::File::create(name).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts: zip::write::SimpleFileOptions = Default::default();
+        for (n, c) in entries {
+            zip.start_file(*n, opts).unwrap();
+            std::io::Write::write_all(&mut zip, c.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn detects_modrinth_format() {
+        let p = std::env::temp_dir().join(format!("qz-pack-mr-{}.mrpack", std::process::id()));
+        build_zip(
+            &p,
+            &[(
+                "modrinth.index.json",
+                r#"{"formatVersion":1,"game":"minecraft","versionId":"v","name":"Demo Pack","files":[],"dependencies":{"minecraft":"1.20.4","fabric-loader":"0.15.11"}}"#,
+            )],
+        );
+        let meta = detect_format(&p).unwrap();
+        assert_eq!(meta.format, PackFormat::Modrinth);
+        assert_eq!(meta.name, "Demo Pack");
+        assert_eq!(meta.mc_version, "1.20.4");
+        assert_eq!(meta.loader, Some(("fabric".into(), "0.15.11".into())));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn detects_curseforge_format() {
+        let p = std::env::temp_dir().join(format!("qz-pack-cf-{}.zip", std::process::id()));
+        build_zip(
+            &p,
+            &[(
+                "manifest.json",
+                r#"{"minecraft":{"version":"1.20.1","modLoaders":[{"id":"forge-47.2.0"}]},"name":"CF Pack","files":[{"projectID":1,"fileID":2},{"projectID":3,"fileID":4}]}"#,
+            )],
+        );
+        let meta = detect_format(&p).unwrap();
+        assert_eq!(meta.format, PackFormat::CurseForge);
+        assert_eq!(meta.loader, Some(("forge".into(), "47.2.0".into())));
+        assert_eq!(meta.remote_files, 2);
+        // plan_install：有远程文件的 CF 包显式报缺口
+        assert!(plan_install(&p).is_err());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn detects_multimc_format() {
+        let p = std::env::temp_dir().join(format!("qz-pack-mmc-{}.zip", std::process::id()));
+        build_zip(
+            &p,
+            &[
+                ("instance.cfg", "InstanceType=OneSix\nname=My MultiMC\n"),
+                (
+                    "mmc-pack.json",
+                    r#"{"components":[{"uid":"net.minecraft","version":"1.16.5"},{"uid":"net.fabricmc.fabric-loader","version":"0.14.21"}]}"#,
+                ),
+                ("overrides/config/opts.txt", "x\n"),
+                ("overrides/mods/a.jar", "jar"),
+            ],
+        );
+        let meta = detect_format(&p).unwrap();
+        assert_eq!(meta.format, PackFormat::MultiMc);
+        assert_eq!(meta.name, "My MultiMC");
+        assert_eq!(meta.mc_version, "1.16.5");
+        assert!(meta.loader.is_some());
+        // overrides-only 安装计划
+        let (_, plan) = plan_install(&p).unwrap();
+        assert_eq!(plan, "overrides-only");
+        // overrides 解压
+        let dest = std::env::temp_dir().join(format!("qz-pack-mmc-dest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+        let file = std::fs::File::open(&p).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).unwrap();
+        let n = extract_overrides(&mut zip, &dest).unwrap();
+        assert_eq!(n, 2);
+        assert!(dest.join("config/opts.txt").exists());
+        assert!(dest.join("mods/a.jar").exists());
+        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn detects_mcbbs_format() {
+        let p = std::env::temp_dir().join(format!("qz-pack-mcbbs-{}.zip", std::process::id()));
+        build_zip(
+            &p,
+            &[(
+                "mcbbs.packmeta",
+                r#"{"name":"MCBBS Pack","addons":[{"id":"game","version":"1.12.2"},{"id":"forge","version":"14.23.5.2859"}]}"#,
+            )],
+        );
+        let meta = detect_format(&p).unwrap();
+        assert_eq!(meta.format, PackFormat::Mcbbs);
+        assert_eq!(meta.mc_version, "1.12.2");
+        assert_eq!(meta.loader, Some(("forge".into(), "14.23.5.2859".into())));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn unknown_format_errors() {
+        let p = std::env::temp_dir().join(format!("qz-pack-x-{}.zip", std::process::id()));
+        build_zip(&p, &[("readme.txt", "nothing")]);
+        assert!(detect_format(&p).is_err());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn cf_modloader_ids() {
+        assert_eq!(
+            parse_cf_modloader("fabric-0.15.11"),
+            Some(("fabric".into(), "0.15.11".into()))
+        );
+        assert_eq!(
+            parse_cf_modloader("forge-47.2.0"),
+            Some(("forge".into(), "47.2.0".into()))
+        );
+        assert_eq!(parse_cf_modloader("bogus-1.0"), None);
+        assert_eq!(parse_cf_modloader("forge-"), None);
+    }
+}

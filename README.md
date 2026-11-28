@@ -34,36 +34,50 @@ Prism Launcher、Amethyst-iOS（Pojav_iOS 继任），以及 Rust 侧先例 Modr
 
 ## 功能层 1:1 对标 ZL2 / FCL
 
-UI 视觉保持自有多设计语言体系（见 docs/UI-THEMES.md），**功能与操作逻辑对标
-ZalithLauncher2 与 Fold Craft Launcher**，删多补缺：
+UI 视觉保持自有多设计语言体系（见 docs/UI-THEMES.md），**功能与操作架构对标
+ZalithLauncher2（main b827540 穷尽清单）与 Fold Craft Launcher（v1.3.4.9 全源码级清单）**，
+Rust 核心按 ZL2 `game/` 包结构重构：
 
-**已对齐（本轮交付）**
-- 导航同构：主页 / 下载 / 实例(管理) / 账户 / 设置（原「内容」一级页并入实例页分区，
-  FCL ManageUI 7 Tab / ZL2 版本详情同款语义）
-- 主页操作逻辑：当前版本卡（只列已安装）+ 一键启动（ZL2 操作菜单 / FCL 右栏版本卡同款）
-- 下载页五分区：游戏 / 模组 / 资源包 / 光影 / 整合包；内容生态走 Modrinth API
-  （搜索 / 加载器与游戏版本筛选 / 排序 / 项目版本列表 / 一键安装含 REQUIRED
-  依赖闭包自动解析，文件已存在跳过 —— FCL ModDependenciesResolver / ZL2
-  QuickDownloadPlanner 同款语义）
-- 整合包双通道导入：应用内文件选择（raw IPC 字节流）+ **系统文件关联**
-  （文件管理器点开 .mrpack/.zip 自动导入，MainActivity ACTION_VIEW 接管，
-  ZL2 ImportModpackActivity / FCL ImportActivity 同款自动化）
-- 实例管理增强：重命名 / 复制（目录递归复制）/ 删除 / 选用 + 按实例覆盖
-  内存与渲染层（FCL VersionSettingPage 同款）
-- Mod 启用/禁用：`.disabled` 改名语义（FCL/ZL2 同款，不删文件）
-- 启动前自动化链：preflight → Java 运行时按需自动下载 → **资产缺失自动补全**
-  （ZL2 VERIFY_AND_REPAIR / FCL checkGameCompletion 同款）→ 自动续启动
-- Java 运行时管理分区：Java 8/17/21/25 状态一览 + 手动预下载
-  （ZL2 JavaManage / FCL JavaManageDialog 同款）
-- 微软设备码自动复制（ZL2 同款）；authlib-injector 外置登录保留
-- 日志上传 mclo.gs 生成分享链接（ZL2 LogsUpload / FCL logshare 同款）
-- BMCLAPI 镜像自适应下载（quartz-core mirror 层原有能力）
+**Rust 核心架构同构（ZL2 包位 1:1）**
+- `game/launch_flow.rs` ← ZL2 `GameLaunchFlow.kt`：账号凭据校验 → 模组扫描
+  （lwjgl3ify/TouchController/FPE/sodium 检测）→ VERIFY_AND_REPAIR 完整性修复 → 启动，
+  每步任务流上报；`launch_flow` 命令 + UI 步骤报告进启动控制台
+- `game/task.rs` ← ZL2 `TaskSystem.kt`：全局任务流注册表（begin/update/finish/fail +
+  notifier），`task://update` 事件 → UI 任务菜单侧板（ZL2 MainScreen 顶栏任务菜单 1:1）
+- `game/modpack.rs` ← ZL2 `ModpackImporter.kt`：**四格式识别**（Modrinth/.mrpack、
+  CurseForge/manifest.json、MultiMC/instance.cfg+mmc-pack.json、MCBBS/mcbbs.packmeta）+
+  安装计划分派（Modrinth 全量 / MultiMC+MCBBS overrides 即装 / CF 缺口显式报错）
+- `game/addon.rs` ← ZL2 `Platform.kt` + `QuickDownloadPlanner.kt`：平台矩阵
+  （Modrinth 全量 / CurseForge+MCIM 架构位）+ 快装规划（按项目取首个匹配版本直装）
+
+**操作架构同构（ZL2 NormalNavKey 屏幕树 1:1）**
+- 一级页：主页 / 版本管理 / 下载 / 账号管理 / 设置 + 顶栏 Rail：任务菜单 / 日志查看 /
+  多人联机（ZL2 MainScreen 同构；窄屏顶栏 Rail 按钮，宽屏侧栏直达）
+- 主页 = ZL2 LauncherScreen 操作菜单解剖：停泊侧可切换（左右，持久化）+ 账号条
+  （点击进账号管理）+ 当前版本区（**长按弹出版本快切列表**）+ 悬浮启动按钮
+- 版本管理 = ZL2 VersionsManageScreen：分类（全部/原版/带加载器）+ 搜索 +
+  卡片操作（设为当前/置顶 Pin/设置/重命名/复制/删除）+ 内容分区（模组/资源包/
+  光影/存档/截图 = ZL2 版本详情嵌套页同构）
+- 下载页 = ZL2 DownloadScreen 8 分区：游戏 / 整合包 / 模组 / 资源包 / 存档 / 光影 /
+  按ID下载 / 收藏（收藏 = ZL2 FavoritesScreen 同款 localStorage 持久化；
+  按ID = SearchIdScreen 同款直查；存档为 CurseForge 源占位）
+- 设置 = ZL2 SettingsScreen 八分区：渲染器 / 游戏 / 控制 / 手柄 / 启动器 /
+  Java 管理 / 控制管理 / 关于（控制/手柄/控制管理为原生层架构位）
+- 日志查看 = ZL2 LogViewScreen（列表/查看/复制/上传 mclo.gs 分享）
+- 多人联机 = ZL2 MultiplayerScreen 同位架构页（EasyTier/Terracotta 底层接入排期中）
+
+**功能交付（上轮起累计）**：Modrinth 全链（搜索/筛选/排序/版本列表/一键安装含
+REQUIRED 依赖闭包解析/SHA-1 校验/同名跳过）、整合包双通道导入（应用内文件选择 +
+**系统文件关联** MainActivity ACTION_VIEW）、实例重命名/复制/置顶/按实例覆盖内存与
+渲染层、Mod 启用禁用（.disabled）、启动前自动编排、Java 8/17/21/25 管理、
+微软设备码自动复制、日志上传分享、BMCLAPI 镜像自适应。
 
 **已删除（对标无此功能）**：设置页 Azure client_id 暴露卡（ZL2/FCL 内置凭据；
-本项目改为账户页首次使用微软登录时按需一次性配置）
+本项目改为账号管理页首次使用微软登录时按需一次性配置）
 
-**后续差距（记录）**：CurseForge 双源、皮肤/衣柜、Terracotta 联机、控件编辑器、
-整合包导出、多游戏目录 —— 需后端新能力，按 roadmap 逐项补齐。
+**诚实差距清单（需原生层/新数据源，按 roadmap 交付）**：CurseForge/MCIM 文件解析、
+皮肤衣柜与本地 Yggdrasil、控件编辑器与样式收藏柜、手柄映射 UI、整合包导出向导、
+多游戏目录、Terracotta 联机后端、节日彩蛋/桌宠/视频背景（视觉层刻意保持自有设计）。
 
 ## 快速开始
 

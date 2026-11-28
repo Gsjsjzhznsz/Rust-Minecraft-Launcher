@@ -413,7 +413,12 @@ const commands: Record<string, Cmd> = {
     if (kind === "mod" && loaders.length && !loaders.includes("fabric")) hits = [];
     return { hits, total_hits: hits.length };
   },
-  modrinth_versions: (a) => modrinthVersionsFor(String(a?.projectId ?? "")),
+  modrinth_versions: (a) => {
+    const pid = String(a?.projectId ?? "");
+    // 按 ID/Slug 直查：slug 命中目录时映射到 project_id（Modrinth API 两者皆收）
+    const hit = Object.values(modrinthCatalog).flat().find((h) => h.slug === pid || h.project_id === pid);
+    return modrinthVersionsFor(hit?.project_id ?? pid);
+  },
   modrinth_install: (a) => {
     const versionId = String(a?.versionId ?? "");
     const kind = String(a?.kind ?? "mod");
@@ -531,6 +536,36 @@ const commands: Record<string, Cmd> = {
     runtimeVersion: "17",
     runtimeDir: "/jres/17",
   }),
+  /* ZL2 GameLaunchFlow 1:1 编排（演示模式同步任务流事件） */
+  launch_flow: (a) => {
+    const versionId = String(a?.versionId ?? "");
+    void (async () => {
+      const id = `launch-${Math.floor(Math.random() * 1e6)}`;
+      const sys = [
+        { stage: "账号凭据校验", detail: `${accounts.find((x) => x.selected)?.username ?? "Steve"}（offline）`, pct: 30 },
+        { stage: "模组扫描", detail: "扫描 2 个模组", pct: 60 },
+        { stage: "完整性校验与修复", detail: "资产完整（索引 5，3932 个对象）", pct: 100 },
+      ];
+      emitEvent("task://update", { id, kind: "launch", label: `启动 Minecraft ${versionId}`, stage: "准备中", percent: 0, done: false, error: null });
+      for (const s of sys) {
+        await sleep(700);
+        emitEvent("task://update", { id, kind: "launch", label: `启动 Minecraft ${versionId}`, stage: s.stage, percent: s.pct, done: false, error: null });
+      }
+      emitEvent("task://update", { id, kind: "launch", label: `启动 Minecraft ${versionId}`, stage: "启动前编排完成", percent: 100, done: true, error: null });
+    })();
+    return {
+      version: versionId,
+      ok: true,
+      steps: [
+        { step: "verify_account", ok: true, detail: `${accounts.find((x) => x.selected)?.username ?? "Steve"}（offline）`, count: 1, flags: [] },
+        { step: "scan_mods", ok: true, detail: "扫描 2 个模组", count: 2, flags: ["sodium-like"] },
+        { step: "verify_and_repair", ok: true, detail: "资产完整（索引 5，3932 个对象）", count: 0, flags: [] },
+      ],
+    };
+  },
+  task_list: () => [
+    { id: "demo-launch", kind: "launch", label: "启动 Minecraft 1.20.4", stage: "启动前编排完成", percent: 100, done: true, error: null },
+  ],
   launch_game: (a) => {
     const versionId = String(a?.versionId ?? "");
     const player = accounts.find((x) => x.selected)?.username ?? "Steve";

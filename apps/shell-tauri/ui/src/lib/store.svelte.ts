@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  FLOW_STEP_LABELS,
   KIND_ORDER,
   PAGE_SIZE,
   STAGE_LABELS,
@@ -14,6 +15,7 @@ import {
   type EnvInfo,
   type InstanceEntry,
   type LaunchExit,
+  type LaunchFlowReport,
   type LaunchLog,
   type LoaderEntry,
   type LogEntry,
@@ -27,6 +29,7 @@ import {
   type SearchHit,
   type SearchResp,
   type SettingsInfo,
+  type TaskFlow,
   type VersionInfo,
 } from "./types";
 import { IS_DEMO } from "./demo";
@@ -539,25 +542,11 @@ function onProgress(p: DownloadProgress) {
     refreshInstalled();
     toast("下载完成", "ok");
     refreshAssetsStatus();
-    // ZL2/FCL 同款：启动前自动补全完成后，若在等待启动则继续启动
-    if (autoRepairThenLaunch) {
-      const v = autoRepairThenLaunch;
-      autoRepairThenLaunch = null;
-      void doLaunch(v);
-    }
   } else if (p.stage === "error") {
     versionsState.busy = false;
     toast("下载失败", "err");
-    if (autoRepairThenLaunch) {
-      autoRepairThenLaunch = null;
-      setLaunchBadge("启动失败", "err");
-    }
   }
 }
-
-/** 启动前自动补全链（ZL2 VERIFY_AND_REPAIR / FCL checkGameCompletion 同款）：
- *  资产缺失 → 自动修复 → 修复完成自动继续启动。 */
-let autoRepairThenLaunch: string | null = null;
 
 export async function startDownload(versionId: string) {
   if (!versionId) {
@@ -753,7 +742,7 @@ export async function repairAssets() {
   }
 }
 
-async function refreshLogList() {
+export async function refreshLogList() {
   try {
     settingsState.logs = await invoke<LogEntry[]>("list_logs");
   } catch {
@@ -876,22 +865,24 @@ export async function launch() {
       await invoke("download_runtime", { javaMajor: pf.javaMajor });
       return; // 完成事件回调里继续 doLaunch
     }
-    // 自动补全链：启动前检查资产，缺失则自动修复后继续（可跳过手动修复）
+    // ZL2 GameLaunchFlow 1:1 编排（后端驱动）：账号凭据校验→模组扫描→完整性修复
+    // 每步经 task://update 上报任务菜单；步骤报告打进启动控制台
     try {
-      const st = await invoke<AssetsStatus>("assets_status", { versionId });
-      if (st.indexPresent && st.missing > 0) {
-        appendLog(
-          "quartz",
-          `[quartz] 检测到 ${st.missing} 个缺失资源文件（约 ${bytes(st.missingBytes)}），启动前自动补全…`,
-        );
-        setLaunchBadge("自动补全资源…", "warn");
-        autoRepairThenLaunch = versionId;
-        downloadState.visible = true;
-        await invoke("repair_assets", { versionId });
-        return;
+      setLaunchBadge("启动编排中…", "warn");
+      const report = await invoke<LaunchFlowReport>("launch_flow", {
+        versionId,
+        instanceId: instancesState.selectedId,
+      });
+      for (const s of report.steps) {
+        appendLog("quartz", `[quartz] 启动编排 · ${FLOW_STEP_LABELS[s.step] ?? s.step}：${s.detail}`);
+        for (const f of s.flags) {
+          appendLog("quartz", `[quartz] 模组扫描检测到：${f}`);
+        }
       }
-    } catch {
-      /* 资产检查失败不阻塞启动（启动后端还会做完整校验） */
+    } catch (e) {
+      setLaunchBadge("启动失败", "err");
+      toast(String(e), "err");
+      return;
     }
     await doLaunch(versionId);
   } catch (e) {
@@ -1158,9 +1149,31 @@ export async function copyExitDetail() {
 /* ============ 页面切换（懒加载） ============ */
 export function showPage(page: Page) {
   session.page = page;
-  if (page === "instances") void refreshInstances();
+  if (page === "versions") void refreshInstances();
   if (page === "settings") void loadSettings();
-  if (page === "account") void refreshAuthlib();
+  if (page === "accounts") void refreshAuthlib();
+  if (page === "logs") void refreshLogList();
+  if (page === "multiplayer") void refreshTasks();
+}
+
+/* ============ 全局任务菜单（ZL2 TaskSystem UI 同款侧板） ============ */
+export const taskState = $state({ open: false, list: [] as TaskFlow[] });
+
+export async function refreshTasks() {
+  try {
+    taskState.list = await invoke<TaskFlow[]>("task_list");
+  } catch {
+    taskState.list = [];
+  }
+}
+
+export function toggleTaskMenu() {
+  taskState.open = !taskState.open;
+  if (taskState.open) void refreshTasks();
+}
+
+export function closeTaskMenu() {
+  taskState.open = false;
 }
 
 /* ============ 进入主界面 ============ */
@@ -1237,6 +1250,11 @@ export async function initEvents() {
     }
   });
   await listen<DownloadProgress>("loader://progress", (ev) => onLoaderProgress(ev.payload));
+  await listen<TaskFlow>("task://update", (ev) => {
+    const i = taskState.list.findIndex((f) => f.id === ev.payload.id);
+    if (i >= 0) taskState.list[i] = ev.payload;
+    else taskState.list.unshift(ev.payload);
+  });
   await listen<DownloadProgress>("modrinth://progress", (ev) => onModrinthProgress(ev.payload));
   await listen<MsPrompt>("ms://prompt", (ev) => onMsPrompt(ev.payload));
   await listen<MsResult>("ms://result", (ev) => onMsResult(ev.payload));
@@ -1355,6 +1373,76 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
 
 export function modrinthCloseDetail() {
   modrinthState.detail = null;
+}
+
+/* ---- 收藏系统（ZL2 FavoritesScreen 同款：跨分区收藏 + localStorage 持久化） ---- */
+export type FavoriteEntry = {
+  project_id: string;
+  slug: string;
+  title: string;
+  description: string;
+  kind: ModrinthKind;
+};
+
+function loadFavorites(): FavoriteEntry[] {
+  try {
+    return JSON.parse(window.localStorage.getItem("quartz.favorites") ?? "[]") as FavoriteEntry[];
+  } catch {
+    return [];
+  }
+}
+
+export const favoriteState = $state<{ list: FavoriteEntry[] }>({ list: loadFavorites() });
+
+function saveFavorites() {
+  window.localStorage.setItem("quartz.favorites", JSON.stringify(favoriteState.list));
+}
+
+export function isFavorite(projectId: string): boolean {
+  return favoriteState.list.some((f) => f.project_id === projectId);
+}
+
+export function toggleFavorite(hit: SearchHit, kind: ModrinthKind) {
+  const i = favoriteState.list.findIndex((f) => f.project_id === hit.project_id);
+  if (i >= 0) {
+    favoriteState.list.splice(i, 1);
+    toast("已取消收藏", "ok");
+  } else {
+    favoriteState.list.push({
+      project_id: hit.project_id,
+      slug: hit.slug,
+      title: hit.title,
+      description: hit.description,
+      kind,
+    });
+    toast("已收藏（下载页「收藏」分区查看）", "ok");
+  }
+  saveFavorites();
+}
+
+/** 按 ID/Slug 直查项目版本（ZL2 按ID下载分区 1:1；Modrinth API 两者皆收）。 */
+export async function openById(idOrSlug: string, kind: ModrinthKind) {
+  const q = idOrSlug.trim();
+  if (!q) {
+    toast("请输入项目 ID 或 Slug", "err");
+    return;
+  }
+  modrinthState.detail = {
+    hit: {
+      project_id: q,
+      slug: q,
+      title: q,
+      description: "按 ID / Slug 直查（Modrinth）",
+      categories: [],
+      display_categories: [],
+      icon_url: null,
+      downloads: 0,
+      author: "",
+      date_modified: "",
+    },
+    versions: [],
+  };
+  await modrinthOpen(modrinthState.detail.hit, kind);
 }
 
 function onModrinthProgress(p: DownloadProgress) {

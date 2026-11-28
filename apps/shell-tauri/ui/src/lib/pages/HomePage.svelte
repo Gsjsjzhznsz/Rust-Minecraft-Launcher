@@ -12,13 +12,18 @@
     stopGame,
     versionsState,
     envState,
+    session,
     showPage,
     isSelectedInstalled,
     refreshAssetsStatus,
   } from "../store.svelte";
+  import { avatarLetter, avatarStyle } from "../format";
 
-  /* 主页 = ZL2/FCL 同款操作逻辑：展示「当前选中版本」+ 一键启动。
-     版本选择只列已安装版本（未安装的可在下载页获取）；切版/下载去下载页。 */
+  /* 主页 = ZL2 LauncherScreen 1:1 操作架构：
+     「操作菜单」浮层（账号条 → 当前版本区 → 悬浮启动按钮）+ 可切换停泊侧
+     （左右拖拽等价物 = 停泊切换钮，localStorage 持久化）；
+     版本区点按进版本管理，长按弹出 ZL2 同款「版本快切列表」。 */
+
   const selected = $derived(versionsState.selected);
   const installedBadge = $derived(
     !selected
@@ -27,6 +32,29 @@
         ? { text: "已安装", cls: "ok" }
         : { text: "未安装，可在下载页获取", cls: "warn" },
   );
+
+  /* 停泊侧（ZL2 ActionMenuSide Start/End 同款语义，持久化） */
+  type Side = "left" | "right";
+  let side = $state<Side>(
+    (window.localStorage.getItem("quartz.actionSide") as Side) || "left",
+  );
+  function flipSide() {
+    const next: Side = side === "left" ? "right" : "left";
+    side = next;
+    window.localStorage.setItem("quartz.actionSide", next);
+  }
+
+  /* 长按版本区 → 版本快切列表（ZL2 长按弹出版本列表 1:1） */
+  let quickSwitch = $state(false);
+  let pressTimer: number | undefined;
+  function pressStart() {
+    pressTimer = window.setTimeout(() => {
+      quickSwitch = true;
+    }, 480);
+  }
+  function pressEnd() {
+    window.clearTimeout(pressTimer);
+  }
 
   function onVersionChange(e: Event) {
     versionsState.selected = (e.target as HTMLSelectElement).value;
@@ -43,44 +71,84 @@
 <section class="page">
   <div class="page-head rise" style="--i:0">
     <h2>主页</h2>
-    <p class="page-sub">选择版本，一键启动或下载</p>
+    <p class="page-sub">操作菜单 + 一键启动（ZalithLauncher2 主屏同款操作架构）</p>
   </div>
 
-  <!-- Hero：当前版本卡 + 启动（ZL2 操作菜单 / FCL 右栏版本卡同款逻辑） -->
-  <div class="card panel panel-accent hero-card rise" style="--i:1">
-    <div class="hero-main">
-      <div class="hero-select">
-        <label class="field-label" for="version-select">当前版本</label>
-        {#if versionsState.installed.length > 0}
-          <select id="version-select" value={selected} onchange={onVersionChange}>
-            {#each versionsState.installed as iv (iv)}
-              <option value={iv}>{iv}</option>
-            {/each}
-            {#if selected && !versionsState.installed.includes(selected)}
-              <option value={selected}>{selected}（未安装）</option>
-            {/if}
-          </select>
-        {:else}
-          <select disabled>
-            <option value="">还没有已安装版本</option>
-          </select>
-        {/if}
+  <!-- 操作菜单浮层（停泊侧可切换） -->
+  <div class="action-row rise" style="--i:1" class:side-right={side === "right"}>
+    <div class="card panel action-menu">
+      <div class="action-dock">
+        <button class="btn btn-sm btn-ghost" aria-label="切换停泊侧" onclick={flipSide}>
+          {side === "left" ? "停泊：左" : "停泊：右"}
+        </button>
       </div>
+      <!-- 账号条：点击进账号管理（ZL2 同款） -->
+      <button
+        class="action-account"
+        onclick={() => showPage("accounts")}
+      >
+        <span
+          class="avatar avatar-sm"
+          style={session.account ? avatarStyle(session.account.uuid) : ""}
+        >
+          {session.account ? avatarLetter(session.account.username) : "?"}
+        </span>
+        <span class="action-account-name">{session.account?.username ?? "未登录"}</span>
+        <span class="badge badge-dim">{session.account?.kind ?? "offline"}</span>
+        <Icon name="arrow" />
+      </button>
+      <!-- 当前版本区：点按进版本管理；长按 = 版本快切列表 -->
+      <button
+        class="action-version"
+        onclick={() => showPage("versions")}
+        onpointerdown={pressStart}
+        onpointerup={pressEnd}
+        onpointerleave={pressEnd}
+        oncontextmenu={(e) => e.preventDefault()}
+      >
+        <span class="field-label">当前版本（长按快切）</span>
+        <span class="action-version-name">{selected || "未选择"}</span>
+        <span class="badge badge-{installedBadge.cls}">{installedBadge.text}</span>
+      </button>
+      <!-- 悬浮启动按钮（ZL2 同款一键启动） -->
       <button class="btn-launch" onclick={launch}>
         <Icon name="play" size="lg" />
         <span>启动游戏</span>
       </button>
+      <div class="hero-meta">
+        <span class="badge badge-{envState.runtimeBadge.cls}">{envState.runtimeBadge.text}</span>
+        <button class="btn btn-sm btn-ghost" onclick={() => showPage("download")}>
+          获取更多版本 / 内容
+        </button>
+      </div>
+      <p class="hint">
+        启动编排（ZL2 GameLaunchFlow 同款）：账号校验 → 模组扫描 → 缺失资源自动补齐 → 启动
+      </p>
     </div>
-    <div class="hero-meta">
-      <span class="badge badge-{installedBadge.cls}">{installedBadge.text}</span>
-      <span class="badge badge-{envState.runtimeBadge.cls}">{envState.runtimeBadge.text}</span>
-      <button class="btn btn-sm btn-ghost" style="margin-left:auto" onclick={() => showPage("download")}>
-        获取更多版本 / 内容
-      </button>
-    </div>
-    <p class="hint" style="margin-top:8px">
-      启动前自动链：Java 运行时按需下载 → 资源文件缺失自动补全 → 一键进世界
-    </p>
+
+    <!-- 版本快切弹层（长按触发） -->
+    {#if quickSwitch}
+      <button class="quick-scrim" aria-label="关闭快切" onclick={() => (quickSwitch = false)}></button>
+      <div class="card panel quick-panel" transition:fade={{ duration: 140 }}>
+        <div class="card-title-row">
+          <Icon name="grid" />
+          <h3>切换版本</h3>
+          <span class="title-spacer"></span>
+          <button class="btn btn-sm btn-ghost" onclick={() => (quickSwitch = false)}>关闭</button>
+        </div>
+        <select value={selected} onchange={onVersionChange} style="width:100%">
+          {#each versionsState.installed as iv (iv)}
+            <option value={iv}>{iv}</option>
+          {/each}
+          {#if selected && !versionsState.installed.includes(selected)}
+            <option value={selected}>{selected}（未安装）</option>
+          {/if}
+        </select>
+        <button class="btn btn-sm btn-primary" style="margin-top:10px" onclick={() => { quickSwitch = false; showPage("versions"); }}>
+          前往版本管理
+        </button>
+      </div>
+    {/if}
   </div>
 
   <!-- 游戏下载进度（home/dl 共享状态） -->
@@ -146,3 +214,87 @@
     </div>
   </div>
 </section>
+
+<style>
+  /* 操作菜单行：停泊侧切换（宽屏左右互换；窄屏自然堆叠） */
+  .action-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    position: relative;
+  }
+  .action-row.side-right {
+    flex-direction: row-reverse;
+  }
+  .action-row > .action-menu {
+    flex: 1;
+    min-width: 0;
+  }
+  @media (max-width: 720px) {
+    .action-row,
+    .action-row.side-right {
+      flex-direction: column;
+    }
+  }
+  .action-dock {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 4px;
+  }
+  .action-account {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: var(--r-md, 12px);
+    border: var(--border-w) solid var(--border);
+    background: var(--bg-inset);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .action-account-name {
+    flex: 1;
+    text-align: left;
+    font-weight: 700;
+  }
+  .action-version {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    width: 100%;
+    padding: 12px;
+    margin-top: 10px;
+    border-radius: var(--r-md, 12px);
+    border: var(--border-w) solid var(--border);
+    background: var(--bg-inset);
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+  .action-version-name {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.2px;
+  }
+  /* 版本快切弹层 */
+  .quick-scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.32);
+    border: 0;
+    z-index: 60;
+  }
+  .quick-panel {
+    position: fixed;
+    left: 50%;
+    top: 38%;
+    transform: translateX(-50%);
+    width: min(360px, 92vw);
+    z-index: 61;
+    padding: 16px;
+  }
+</style>

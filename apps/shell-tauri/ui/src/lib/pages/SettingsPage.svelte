@@ -3,15 +3,14 @@
   import Icon from "../components/Icon.svelte";
   import ProgressCard from "../components/ProgressCard.svelte";
   import {
-    copyLogTail,
     downloadLwjgl,
     downloadRenderer,
+    downloadJavaRuntime,
     envState,
     permBanners,
     refreshAssetsStatus,
     refreshJavaRuntimes,
     javaState,
-    downloadJavaRuntime,
     repairAssets,
     requestPermission,
     rendererState,
@@ -20,14 +19,34 @@
     saveMemorySetting,
     settingsState,
     switchRenderer,
-    uploadLogTail,
-    logUpload,
-    viewLogTail,
   } from "../store.svelte";
-  import { bytes } from "../format";
   import ThemePicker from "../components/ThemePicker.svelte";
 
-  let logSelect = $state("");
+  /* 设置页 = ZL2 SettingsScreen 1:1 八分区：渲染器 / 游戏 / 控制 / 手柄 /
+     启动器 / Java 管理 / 控制管理 / 关于。
+     控制/手柄/控制管理为原生层能力（虚拟按键引擎 + 游戏内菜单同款可调项），
+     分区位先立，能力随原生层交付。 */
+  type Sec =
+    | "renderer"
+    | "game"
+    | "control"
+    | "gamepad"
+    | "launcher"
+    | "java"
+    | "controlmanage"
+    | "about";
+  let sec = $state<Sec>("renderer");
+  const sections: { id: Sec; label: string }[] = [
+    { id: "renderer", label: "渲染器" },
+    { id: "game", label: "游戏" },
+    { id: "control", label: "控制" },
+    { id: "gamepad", label: "手柄" },
+    { id: "launcher", label: "启动器" },
+    { id: "java", label: "Java 管理" },
+    { id: "controlmanage", label: "控制管理" },
+    { id: "about", label: "关于" },
+  ];
+
   let jvmInput = $state("");
   let memSlider = $state(1024);
   let jvmInit = $state(false);
@@ -51,232 +70,263 @@
 <section class="page">
   <div class="page-head rise" style="--i:0">
     <h2>设置</h2>
-    <p class="page-sub">外观 / 存储与关于</p>
+    <p class="page-sub">八分区（ZalithLauncher2 SettingsScreen 同款结构）</p>
   </div>
 
-  <!-- 外观：多设计语言实时切换 -->
-  <div class="card panel rise" style="--i:1">
-    <div class="card-title-row">
-      <Icon name="layers" />
-      <h3>外观 · 设计语言</h3>
-      <span class="badge badge-dim">实时切换</span>
-    </div>
-    <p class="page-sub">
-      21 种设计语言（配色取材 Style Atlas 图鉴），分五组：玻璃与光 / 产品语言 / 极简理性 / 质感趣味 / 极客霓虹。
-      每种语言是一套完整的 Token 契约 + 组件约束（色彩 / 形状 / 字体 / 动效节奏），
-      点击卡片即时应用全站，选择会被记住；侧栏与顶栏的色点可随时快切。主打：玻璃拟态。
-    </p>
-    <ThemePicker />
+  <div class="chip-row rise" style="--i:0">
+    {#each sections as s (s.id)}
+      <button class="chip" class:active={sec === s.id} onclick={() => (sec = s.id)}>
+        {s.label}
+      </button>
+    {/each}
   </div>
 
-  <!-- 存储 -->
-  <div class="card panel rise" style="--i:2">
-    <div class="card-title-row">
-      <Icon name="folder" />
-      <h3>存储</h3>
-      <span class="badge badge-{envState.storageBadge.cls}">{envState.storageBadge.text}</span>
-    </div>
-    <div class="kv"><span class="kv-key">游戏根目录</span><code class="path-line">{envState.gameDir}</code></div>
-    <div class="kv"><span class="kv-key">存储模式</span><span class="kv-val">{envState.storageMode}</span></div>
-    <div class="kv"><span class="kv-key">可用空间</span><span class="kv-val">{envState.storageFree}</span></div>
-    <div class="kv"><span class="kv-key">完整文件权限</span><span class="kv-val">{envState.permState}</span></div>
-    <div class="kv"><span class="kv-key">Java 运行时</span><span class="kv-val">{envState.runtimeText}</span></div>
-    <div class="kv"><span class="kv-key">标准布局</span><span class="kv-val">{envState.layoutStatus}</span></div>
-    {#if permBanners.settings}
-      <div class="alert alert-warn" transition:fade>
-        未授予完整文件权限。
-        <button class="btn btn-sm btn-primary" style="margin-top:8px" onclick={requestPermission}>
-          授权完整文件权限
-        </button>
+  <!-- 渲染器分区 -->
+  {#if sec === "renderer"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="cube" />
+        <h3>渲染层</h3>
+        <span class="badge badge-{envState.rendererBadge.cls}">{envState.rendererBadge.text}</span>
       </div>
-    {/if}
-  </div>
+      <p class="page-sub">GL 转译层与 JRE、LWJGL 一样全部在线下载，不随 APK 内置</p>
+      <div>
+        {#each envState.renderers as r (r.id)}
+          <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
+            <span class="kv-key" style="min-width:110px">{r.name}</span>
+            <span class="kv-val" style="flex:1">{r.note} · {r.sizeHint}</span>
+            {#if r.active}
+              <span class="badge badge-ok">使用中</span>
+            {:else if r.installed}
+              <span class="badge badge-dim">已安装</span>
+            {:else if !r.specAvailable}
+              <span class="badge badge-dim">暂无源</span>
+            {/if}
+            {#if r.specAvailable && !r.installed}
+              <button class="btn btn-sm btn-primary" onclick={() => downloadRenderer(r.id)}>下载</button>
+            {/if}
+            {#if r.installed && !r.active}
+              <button class="btn btn-sm btn-ghost" onclick={() => switchRenderer(r.id, r.name)}>切换</button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+      <div class="kv">
+        <span class="kv-key">LWJGL 安卓包</span>
+        <span class="kv-val">{envState.lwjglState}</span>
+        {#if !envState.lwjglOk}
+          <button class="btn btn-sm btn-primary" onclick={downloadLwjgl}>下载</button>
+        {/if}
+      </div>
+      <ProgressCard
+        title="渲染层"
+        stage={rendererState.stage}
+        percent={rendererState.percent}
+        current={rendererState.current}
+        total={rendererState.total}
+        file={rendererState.file}
+        visible={rendererState.visible}
+        status={null}
+      />
+      <p class="hint">按实例覆盖渲染层：版本管理 → 版本卡片 → 设置（ZL2 版本覆盖语义同款）</p>
+    </div>
 
-  <!-- 渲染层 -->
-  <div class="card panel rise" style="--i:3">
-    <div class="card-title-row">
-      <Icon name="cube" />
-      <h3>渲染层</h3>
-      <span class="badge badge-{envState.rendererBadge.cls}">{envState.rendererBadge.text}</span>
+  <!-- 游戏分区 -->
+  {:else if sec === "game"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="bars" />
+        <h3>性能</h3>
+      </div>
+      <div class="kv"><span class="kv-key">游戏内存分配</span><span class="kv-val">{memSlider} MB</span></div>
+      <input
+        type="range"
+        min="512"
+        max="4096"
+        step="256"
+        value={memSlider}
+        style="--mem-p: {memPercent}%"
+        oninput={onMemInput}
+      />
+      <div class="kv"><span class="kv-key">建议</span><span class="kv-val">2GB 内存设备 ≤1024MB；4GB 设备 1536–2048MB</span></div>
+      <button class="btn btn-sm btn-primary" onclick={() => saveMemorySetting(memSlider)}>保存内存设置</button>
     </div>
-    <p class="page-sub">GL 转译层与 JRE、LWJGL 一样全部在线下载，不随 APK 内置</p>
-    <div>
-      {#each envState.renderers as r (r.id)}
-        <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
-          <span class="kv-key" style="min-width:110px">{r.name}</span>
-          <span class="kv-val" style="flex:1">{r.note} · {r.sizeHint}</span>
-          {#if r.active}
-            <span class="badge badge-ok">使用中</span>
-          {:else if r.installed}
-            <span class="badge badge-dim">已安装</span>
-          {:else if !r.specAvailable}
-            <span class="badge badge-dim">暂无源</span>
-          {/if}
-          {#if r.specAvailable && !r.installed}
-            <button class="btn btn-sm btn-primary" onclick={() => downloadRenderer(r.id)}>下载</button>
-          {/if}
-          {#if r.installed && !r.active}
-            <button class="btn btn-sm btn-ghost" onclick={() => switchRenderer(r.id, r.name)}>切换</button>
-          {/if}
+
+    <div class="card panel rise" style="--i:2">
+      <div class="card-title-row">
+        <Icon name="console" />
+        <h3>启动参数</h3>
+      </div>
+      <p class="page-sub">自定义 JVM 参数（每行一条，追加到启动计划；-Xmx 由内存设置管理，无需重复填写）</p>
+      <textarea class="tree" rows="3" placeholder={"-XX:+UseG1GC&#10;-Dfml.ignoreInvalidMinecraftCertificates=true"} bind:value={jvmInput}></textarea>
+      <button class="btn btn-sm btn-primary" style="margin-top:10px" onclick={() => saveJvmArgs(jvmInput)}>
+        保存 JVM 参数
+      </button>
+    </div>
+
+    <div class="card panel rise" style="--i:3">
+      <div class="card-title-row">
+        <Icon name="refresh" />
+        <h3>游戏文件维护</h3>
+        <span class="badge badge-{settingsState.assetsBadge.cls}">{settingsState.assetsBadge.text}</span>
+      </div>
+      <p class="page-sub">启动编排（完整性校验与修复）每.onStart 自动执行；也可在此手动修复</p>
+      <div class="kv"><span class="kv-key">资产索引</span><span class="kv-val">{settingsState.assetsIndex}</span></div>
+      <div class="kv"><span class="kv-key">对象文件</span><span class="kv-val">{settingsState.assetsObjects}</span></div>
+      <button class="btn btn-sm btn-primary" style="margin-top:8px" onclick={repairAssets}>修复资源文件</button>
+    </div>
+
+  <!-- 控制分区（原生层架构位） -->
+  {:else if sec === "control"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="grid" />
+        <h3>触屏控制</h3>
+        <span class="badge badge-dim">原生层</span>
+      </div>
+      <p class="page-sub">
+        虚拟按键 / 摇杆 / 手势由原生控件层（GameControls）承载，运行时调整入口与
+        ZL2 一致：游戏内菜单 → 控制分区（灵敏度 / 光标 / 半屏屏蔽 / 振动反馈）。
+        布局编辑器（拖拽 / 图层 / 样式收藏柜）随原生层交付。
+      </p>
+      <div class="kv"><span class="kv-key">指针模式</span><span class="kv-val">点击 / 滑动（游戏内菜单可切）</span></div>
+      <div class="kv"><span class="kv-key">灵敏度</span><span class="kv-val">游戏内菜单可调（视角 / 光标双灵敏度）</span></div>
+    </div>
+
+  <!-- 手柄分区（原生层架构位） -->
+  {:else if sec === "gamepad"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="grid" />
+        <h3>手柄</h3>
+        <span class="badge badge-dim">原生层</span>
+      </div>
+      <p class="page-sub">
+        物理手柄经 GLFW 桥直通（ZL2 SDL 直通同位能力）；蓝牙 / USB 手柄即插即用，
+        按键映射与死区设置随原生层交付。
+      </p>
+    </div>
+
+  <!-- 启动器分区 -->
+  {:else if sec === "launcher"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="layers" />
+        <h3>外观 · 设计语言</h3>
+        <span class="badge badge-dim">实时切换</span>
+      </div>
+      <p class="page-sub">
+        21 种设计语言（配色取材 Style Atlas 图鉴），分五组：玻璃与光 / 产品语言 / 极简理性 / 质感趣味 / 极客霓虹。
+        每种语言是一套完整的 Token 契约 + 组件约束（色彩 / 形状 / 字体 / 动效节奏），
+        点击卡片即时应用全站，选择会被记住；侧栏与顶栏的色点可随时快切。主打：玻璃拟态。
+      </p>
+      <ThemePicker />
+    </div>
+
+    <div class="card panel rise" style="--i:2">
+      <div class="card-title-row">
+        <Icon name="folder" />
+        <h3>存储</h3>
+        <span class="badge badge-{envState.storageBadge.cls}">{envState.storageBadge.text}</span>
+      </div>
+      <div class="kv"><span class="kv-key">游戏根目录</span><code class="path-line">{envState.gameDir}</code></div>
+      <div class="kv"><span class="kv-key">存储模式</span><span class="kv-val">{envState.storageMode}</span></div>
+      <div class="kv"><span class="kv-key">可用空间</span><span class="kv-val">{envState.storageFree}</span></div>
+      <div class="kv"><span class="kv-key">完整文件权限</span><span class="kv-val">{envState.permState}</span></div>
+      <div class="kv"><span class="kv-key">标准布局</span><span class="kv-val">{envState.layoutStatus}</span></div>
+      {#if permBanners.settings}
+        <div class="alert alert-warn" transition:fade>
+          未授予完整文件权限。
+          <button class="btn btn-sm btn-primary" style="margin-top:8px" onclick={requestPermission}>
+            授权完整文件权限
+          </button>
         </div>
-      {/each}
-    </div>
-    <div class="kv">
-      <span class="kv-key">LWJGL 安卓包</span>
-      <span class="kv-val">{envState.lwjglState}</span>
-      {#if !envState.lwjglOk}
-        <button class="btn btn-sm btn-primary" onclick={downloadLwjgl}>下载</button>
       {/if}
     </div>
-    <ProgressCard
-      title="渲染层"
-      stage={rendererState.stage}
-      percent={rendererState.percent}
-      current={rendererState.current}
-      total={rendererState.total}
-      file={rendererState.file}
-      visible={rendererState.visible}
-      status={null}
-    />
-  </div>
 
-  <!-- 性能 -->
-  <div class="card panel rise" style="--i:4">
-    <div class="card-title-row">
-      <Icon name="bars" />
-      <h3>性能</h3>
-    </div>
-    <div class="kv"><span class="kv-key">游戏内存分配</span><span class="kv-val">{memSlider} MB</span></div>
-    <input
-      type="range"
-      min="512"
-      max="4096"
-      step="256"
-      value={memSlider}
-      style="--mem-p: {memPercent}%"
-      oninput={onMemInput}
-    />
-    <div class="kv"><span class="kv-key">建议</span><span class="kv-val">2GB 内存设备 ≤1024MB；4GB 设备 1536–2048MB</span></div>
-    <button class="btn btn-sm btn-primary" onclick={() => saveMemorySetting(memSlider)}>保存内存设置</button>
-  </div>
-
-  <!-- Java 运行时管理（ZL2 JavaManage / FCL JavaManageDialog 同款） -->
-  <div class="card panel rise" style="--i:5">
-    <div class="card-title-row">
-      <Icon name="cube" />
-      <h3>Java 运行时管理</h3>
-    </div>
-    <p class="page-sub">
-      按游戏版本自动选择合适的 Java 大版本（启动前自动下载对应运行时）；也可在此手动预下载。
-    </p>
-    {#if javaState.list === null}
-      <div class="list-note">检测中…</div>
-    {:else}
-      {#each javaState.list as j (j.major)}
-        <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
-          <span class="kv-key" style="min-width:70px">Java {j.major}</span>
-          <span class="kv-val" style="flex:1">
+  <!-- Java 管理分区 -->
+  {:else if sec === "java"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="cube" />
+        <h3>Java 运行时管理</h3>
+      </div>
+      <p class="page-sub">
+        按游戏版本自动选择合适的 Java 大版本（启动前自动下载对应运行时）；也可在此手动预下载。
+      </p>
+      {#if javaState.list === null}
+        <div class="list-note">检测中…</div>
+      {:else}
+        {#each javaState.list as j (j.major)}
+          <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
+            <span class="kv-key" style="min-width:70px">Java {j.major}</span>
+            <span class="kv-val" style="flex:1">
+              {#if j.installed}
+                已就绪{j.version ? `（${j.version}）` : ""}
+              {:else if j.specAvailable}
+                未下载（启动需要时自动获取）
+              {:else}
+                暂无下载源
+              {/if}
+            </span>
             {#if j.installed}
-              已就绪{j.version ? `（${j.version}）` : ""}
+              <span class="badge badge-ok">就绪</span>
             {:else if j.specAvailable}
-              未下载（启动需要时自动获取）
+              <button class="btn btn-sm btn-primary" onclick={() => downloadJavaRuntime(j.major)}>下载</button>
             {:else}
-              暂无下载源
+              <span class="badge badge-dim">无源</span>
             {/if}
-          </span>
-          {#if j.installed}
-            <span class="badge badge-ok">就绪</span>
-          {:else if j.specAvailable}
-            <button class="btn btn-sm btn-primary" onclick={() => downloadJavaRuntime(j.major)}>下载</button>
-          {:else}
-            <span class="badge badge-dim">无源</span>
-          {/if}
-        </div>
-      {/each}
-    {/if}
-    <ProgressCard
-      title="Java 运行时"
-      stage={rtState.stage}
-      percent={rtState.percent}
-      current={rtState.current}
-      total={rtState.total}
-      file={rtState.file}
-      visible={rtState.visible}
-      status={null}
-    />
-  </div>
-
-  <!-- 启动参数 -->
-  <div class="card panel rise" style="--i:6">
-    <div class="card-title-row">
-      <Icon name="console" />
-      <h3>启动参数</h3>
+          </div>
+        {/each}
+      {/if}
+      <ProgressCard
+        title="Java 运行时"
+        stage={rtState.stage}
+        percent={rtState.percent}
+        current={rtState.current}
+        total={rtState.total}
+        file={rtState.file}
+        visible={rtState.visible}
+        status={null}
+      />
     </div>
-    <p class="page-sub">自定义 JVM 参数（每行一条，追加到启动计划；-Xmx 由内存设置管理，无需重复填写）</p>
-    <textarea class="tree" rows="3" placeholder={"-XX:+UseG1GC&#10;-Dfml.ignoreInvalidMinecraftCertificates=true"} bind:value={jvmInput}></textarea>
-    <button class="btn btn-sm btn-primary" style="margin-top:10px" onclick={() => saveJvmArgs(jvmInput)}>
-      保存 JVM 参数
-    </button>
-  </div>
 
-  <!-- 游戏文件维护 -->
-  <div class="card panel rise" style="--i:7">
-    <div class="card-title-row">
-      <Icon name="refresh" />
-      <h3>游戏文件维护</h3>
-      <span class="badge badge-{settingsState.assetsBadge.cls}">{settingsState.assetsBadge.text}</span>
-    </div>
-    <p class="page-sub">启动前会自动检测并补全缺失的资源文件；也可在此手动修复</p>
-    <div class="kv"><span class="kv-key">资产索引</span><span class="kv-val">{settingsState.assetsIndex}</span></div>
-    <div class="kv"><span class="kv-key">对象文件</span><span class="kv-val">{settingsState.assetsObjects}</span></div>
-    <button class="btn btn-sm btn-primary" style="margin-top:8px" onclick={repairAssets}>修复资源文件</button>
-  </div>
-
-  <!-- 启动日志 -->
-  <div class="card panel rise" style="--i:8">
-    <div class="card-title-row">
-      <Icon name="file" />
-      <h3>启动日志</h3>
-    </div>
-    <p class="page-sub">崩溃排障：查看 / 复制 / 上传 mclo.gs 生成分享链接（ZL2/FCL 同款，自动脱敏场景由上传服务处理）</p>
-    <div class="kv" style="gap:8px">
-      <select bind:value={logSelect}>
-        {#if settingsState.logs.length === 0}
-          <option value="">暂无日志（先启动一次游戏）</option>
-        {:else}
-          {#each settingsState.logs as l (l.name)}
-            <option value={l.name}>{l.name}（{bytes(l.size)}，{new Date(l.modifiedMs).toLocaleString()}）</option>
-          {/each}
-        {/if}
-      </select>
-      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
-        <button class="btn btn-sm btn-primary" onclick={() => viewLogTail(logSelect)}>查看尾部</button>
-        <button class="btn btn-sm btn-ghost" onclick={() => copyLogTail(logSelect)}>复制</button>
-        <button class="btn btn-sm btn-ghost" disabled={logUpload.busy} onclick={() => uploadLogTail(logSelect)}>
-          {logUpload.busy ? "上传中…" : "上传 mclo.gs"}
-        </button>
+  <!-- 控制管理分区（原生层架构位） -->
+  {:else if sec === "controlmanage"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="grid" />
+        <h3>控制布局管理</h3>
+        <span class="badge badge-dim">原生层</span>
       </div>
+      <p class="page-sub">
+        多布局并存 / 新建 / 复制 / 导入导出（json/zip）/ 设为默认 —— ZL2
+        ControlManageScreen 同款能力矩阵；布局文件引擎与编辑器属原生层，
+        按版本选择布局已在版本设置分区预留（ZL2 VersionConfig 同字段位）。
+      </p>
     </div>
-    {#if logUpload.url}
-      <div class="alert alert-ok" transition:fade>
-        分享链接：<a href={logUpload.url} target="_blank" rel="noreferrer" style="word-break:break-all">{logUpload.url}</a>
-      </div>
-    {/if}
-    {#if logUpload.error}
-      <div class="alert alert-error" transition:fade>{logUpload.error}</div>
-    {/if}
-    {#if settingsState.logText !== null}
-      <pre class="tree" style="max-height:240px;overflow:auto">{settingsState.logText}</pre>
-    {/if}
-  </div>
 
-  <!-- 目录结构 -->
-  <div class="card panel rise" style="--i:9">
-    <div class="card-title-row">
-      <Icon name="file" />
-      <h3>标准 .minecraft 目录结构</h3>
+  <!-- 关于分区 -->
+  {:else if sec === "about"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="check" />
+        <h3>关于</h3>
+      </div>
+      <div class="kv"><span class="kv-key">应用</span><span class="kv-val">{envState.meta?.name ?? "Quartz Launcher"}</span></div>
+      <div class="kv"><span class="kv-key">版本</span><span class="kv-val">v{envState.meta?.version ?? "-"}</span></div>
+      <div class="kv"><span class="kv-key">平台</span><span class="kv-val">{envState.meta ? `${envState.meta.os} · ${envState.meta.arch}` : "-"}</span></div>
+      <div class="kv"><span class="kv-key">下载源</span><span class="kv-val">piston-meta.mojang.com（官方）+ BMCLAPI 镜像自适应</span></div>
+      <div class="kv"><span class="kv-key">内容源</span><span class="kv-val">Modrinth（CurseForge / MCIM 接入中）</span></div>
+      <div class="kv"><span class="kv-key">开源许可</span><span class="kv-val">GPL-3.0</span></div>
     </div>
-    <pre class="tree">files/
+
+    <div class="card panel rise" style="--i:2">
+      <div class="card-title-row">
+        <Icon name="file" />
+        <h3>标准 .minecraft 目录结构</h3>
+      </div>
+      <pre class="tree">files/
 ├── .minecraft/
 │   ├── versions/&lt;v&gt;/&lt;v&gt;.jar · &lt;v&gt;.json
 │   ├── libraries/&lt;group&gt;/&lt;artifact&gt;/&lt;ver&gt;/
@@ -285,18 +335,6 @@
 │   └── config/  logs/  options.txt
 ├── accounts.json
 └── jres/&lt;jre-id&gt;/</pre>
-  </div>
-
-  <!-- 关于 -->
-  <div class="card panel rise" style="--i:10">
-    <div class="card-title-row">
-      <Icon name="check" />
-      <h3>关于</h3>
     </div>
-    <div class="kv"><span class="kv-key">应用</span><span class="kv-val">{envState.meta?.name ?? "Quartz Launcher"}</span></div>
-    <div class="kv"><span class="kv-key">版本</span><span class="kv-val">v{envState.meta?.version ?? "-"}</span></div>
-    <div class="kv"><span class="kv-key">平台</span><span class="kv-val">{envState.meta ? `${envState.meta.os} · ${envState.meta.arch}` : "-"}</span></div>
-    <div class="kv"><span class="kv-key">下载源</span><span class="kv-val">piston-meta.mojang.com（官方）</span></div>
-    <div class="kv"><span class="kv-key">开源许可</span><span class="kv-val">GPL-3.0</span></div>
-  </div>
+  {/if}
 </section>

@@ -1045,3 +1045,31 @@ input[type="range"]::-webkit-slider-thumb {
   padding-top: 12px;
   border-top: var(--border-w) solid var(--border);
 }
+
+/* ============ ZL2 屏幕架构配套（侧栏 Rail 分隔 / 顶栏 Rail 按钮 / 任务点） ============ */
+.nav-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 6px 12px;
+}
+.topbar-rail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-pill);
+  border: var(--border-w) solid var(--border);
+  background: transparent;
+  color: var(--text);
+  position: relative;
+}
+.task-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
