@@ -9,6 +9,10 @@
 
 type Cmd = (args: Record<string, unknown> | undefined) => unknown;
 
+/* 真实构建版本（vite.config define 注入，与 tauri.conf.json 同源）：
+   演示页版本角标随构建同步，iPad/网页预览可分辨新旧构建 */
+declare const __APP_VERSION__: string | undefined;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const now = Date.now();
 
@@ -992,7 +996,12 @@ const commands: Record<string, Cmd> = {
     settings.azureClientId = (a?.id as string | null) ?? null;
     return null;
   },
-  app_meta: () => ({ name: "Quartz Launcher", version: "0.2.8", os: "android", arch: "arm64" }),
+  app_meta: () => ({
+    name: "Quartz Launcher",
+    version: (typeof __APP_VERSION__ !== "undefined" && __APP_VERSION__) || "dev",
+    os: "android",
+    arch: "arm64",
+  }),
   get_diagnostics: () => ({ lastCrash: null, lastLaunchTail: null, freeBytes: 21_000_000_000 }),
   get_window_label: () => "main",
   list_logs: () => [
