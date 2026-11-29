@@ -2319,8 +2319,8 @@ async fn modrinth_install(
     version_id: String,
     kind: String,
     instance_id: Option<String>,
-    /// 显式依赖版本列表（ZL2 DownloadDialog 勾选语义：勾选即装、取消勾选即跳过；
-    /// None = 保持核心自动解析 REQUIRED 闭包的历史行为）。
+    // 显式依赖版本列表（ZL2 DownloadDialog 勾选语义：勾选即装、取消勾选即跳过；
+    // None = 保持核心自动解析 REQUIRED 闭包的历史行为）。
     dep_version_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
     if state
@@ -2531,7 +2531,7 @@ async fn curseforge_install(
     state: State<'_, AppState>,
     project_id: i64,
     file_id: i64,
-    /// 勾选的依赖文件（各自所属项目 id + 文件 id；ZL2 DownloadDialog 勾选语义）
+    // 勾选的依赖文件（各自所属项目 id + 文件 id；ZL2 DownloadDialog 勾选语义）
     dep_files: Option<Vec<CfDepRef>>,
     kind: String,
     instance_id: Option<String>,

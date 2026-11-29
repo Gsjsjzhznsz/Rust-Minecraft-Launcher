@@ -369,12 +369,12 @@ pub struct CfInstallReport {
 
 /// 下载一个 CF 文件到 dest_dir（downloadUrl 走 MCIM 镜像候选；已存在跳过）。
 /// 存档（kind == "saves"）为 zip 包：解压到 dest_dir/<zip去后缀>/。
-async fn download_cf_file(
+async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
     client: &reqwest::Client,
     file: &CfFile,
     dest_dir: &Path,
     kind: &str,
-    on_progress: &mut dyn FnMut(CfInstallProgress),
+    mut on_progress: F,
 ) -> Result<(String, bool)> {
     if file.downloadUrl.is_empty() {
         return Err(Error::Other(format!("文件 {} 无下载地址", file.id)));
@@ -492,7 +492,7 @@ async fn download_cf_file(
 
 /// 安装：本体文件 + 用户勾选的依赖文件，全部落到同一目录。
 /// （ZL2 DownloadDialog 语义：依赖勾选由 UI 层给出，勾选即安装。）
-pub async fn install_files<F: FnMut(CfInstallProgress)>(
+pub async fn install_files<F: FnMut(CfInstallProgress) + Send>(
     client: &reqwest::Client,
     main: CfFile,
     deps: Vec<CfFile>,
