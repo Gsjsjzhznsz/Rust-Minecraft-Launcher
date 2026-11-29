@@ -17,8 +17,10 @@ Prism Launcher、Amethyst-iOS（Pojav_iOS 继任），以及 Rust 侧先例 Modr
 - **文档站**：<https://gsjsjzhznsz.github.io/Rust-Minecraft-Launcher/>
   （Astro + Starlight + starlight-theme-md3，源码在 `apps/docs/`）
 - **UI 网页演示**：<https://gsjsjzhznsz.github.io/Rust-Minecraft-Launcher/demo/>
-  （Svelte 5 UI + 内置模拟后端，仅供演示 —— 下载/启动均为模拟动画，真实功能请用 APK；
-  源码在 `apps/shell-tauri/ui/`，由 `VITE_DEMO=1` 构建开关注入 mock）
+  （Svelte 5 UI + 演示后端，源码在 `apps/shell-tauri/ui/`，由 `VITE_DEMO=1` 构建开关注入 mock）
+  **内容生态是真数据**：版本清单直连 Mojang `version_manifest_v2`、模组/整合包/资源包/
+  光影直连 Modrinth v2（真搜索/真图标/真下载量/详情页完整描述与截图画廊，离线自动回退
+  内置演示目录）；仅「写文件」动作（安装/启动/登录）在网页里为模拟动画，真实功能请用 APK
   支持 28 种设计语言实时切换（六组：**ZL2 移植** / 玻璃与光 / 产品语言 / 极简理性 /
   质感趣味 / 极客霓虹）。默认 = **ZL2 釉烬**：与 ZalithLauncher2 七套预设主题
   （釉烬/绒玫/雾澜/冰川/原野暮光/钛影/静林之晨）一一对应且色板逐值取自其源码；
@@ -50,13 +52,16 @@ ZL2 釉烬，玻璃拟态保留在图鉴中可一键切回）：
   `_SimpleRail.kt` TextRailItem（选中胶囊 = secondaryContainer，28dp 圆角、无左侧指示条）、
   `Buttons.kt` ScalingActionButton（按压缩放 0.95、MD3 pill 按钮）、
   启动按钮 = MD3 FAB（primaryContainer + 16dp）、Toast = MD3 snackbar
-  （inverseSurface）、进度条 4dp、`MainScreen.kt` 40dp 无底色顶栏
+  （inverseSurface）、进度条 4dp、`MainScreen.kt` 40dp 无底色顶栏；
+  内容图标 8dp 实底、截图画廊 12dp 圆角（MD3 形态）
 - **字阶与动效** ← `Theme.kt` MaterialExpressiveTheme + `Typography()`（MD3 原生字阶：
   展示字重 400、卡题 500）+ MD3 曲线（standard 200,0,0,1 / emphasized decelerate）
 - **明暗双模式**：跟随系统 / 浅色 / 深色三态（ZL2 设置页「深色模式」同款），
   状态栏 theme-color 随模式切换；仅 ZL2 族响应模式，其余语言保持原样
-- 验收：18 屏走查（含釉烬浅色 / 冰川深色 / 任务侧板实色 / 宽屏胶囊导航 / 模式三态断言）
-  零页面错误；玻璃拟态与其余 20 种语言无回归
+- **28 种设计语言全量保留**：ZL2 七套 + 自有 21 套（玻璃拟态/瑞士/粗野/终端等）都在
+  图鉴与快捷色点里实时可切，任何一套不可切即走查回归；默认 = ZL2 釉烬
+- 验收：22 屏走查（含 28 套全循环 / 釉烬浅色 / 冰川深色 / 任务侧板实色 / 宽屏胶囊导航 /
+  模式三态断言 / Modrinth 真图标与截图加载断言）零页面错误
 
 ## 功能层 1:1 对标 ZL2 / FCL
 
@@ -92,8 +97,10 @@ Rust 核心按 ZL2 `game/` 包结构重构：
 - 日志查看 = ZL2 LogViewScreen（列表/查看/复制/上传 mclo.gs 分享）
 - 多人联机 = ZL2 MultiplayerScreen 同位架构页（EasyTier/Terracotta 底层接入排期中）
 
-**功能交付（上轮起累计）**：Modrinth 全链（搜索/筛选/排序/版本列表/一键安装含
-REQUIRED 依赖闭包解析/SHA-1 校验/同名跳过）、整合包双通道导入（应用内文件选择 +
+**功能交付（上轮起累计）**：Modrinth 全链（搜索/筛选/排序/版本列表/**项目详情 =
+完整描述 + 截图画廊 + 原站主页跳转**（ZL2 详情页同款）/一键安装含
+REQUIRED 依赖闭包解析/SHA-1 校验/同名跳过）、**主页当前实例卡**（实例名 + 版本·加载器
+徽标 + 长按实例/版本双快切，ZL2 LauncherScreen 同款）、整合包双通道导入（应用内文件选择 +
 **系统文件关联** MainActivity ACTION_VIEW）、实例重命名/复制/置顶/按实例覆盖内存与
 渲染层、Mod 启用禁用（.disabled）、启动前自动编排、Java 8/17/21/25 管理、
 微软设备码自动复制、日志上传分享、BMCLAPI 镜像自适应。

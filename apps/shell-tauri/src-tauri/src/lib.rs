@@ -2300,6 +2300,14 @@ async fn modrinth_versions(
     .map_err(|e| e.to_string())
 }
 
+/// Modrinth 项目完整详情（完整描述 body + 截图 gallery，ZL2 详情页同款）。
+#[tauri::command]
+async fn modrinth_project(project: String) -> Result<modrinth::ProjectDetail, String> {
+    modrinth::project(&meta::http_client(), &project)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Modrinth 一键安装：mod/resourcepack/shaderpack 直落内容目录
 /// （含 REQUIRED 依赖闭包自动解析）；modpack 下载 .mrpack 后自动走导入管线。
 #[tauri::command]
@@ -3694,6 +3702,7 @@ pub fn run() {
             launch_flow,
             modrinth_search,
             modrinth_versions,
+            modrinth_project,
             modrinth_install,
             rename_instance_cmd,
             duplicate_instance_cmd,

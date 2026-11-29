@@ -1,6 +1,9 @@
 /* 演示态模拟后端：无 Tauri 环境（浏览器 dev / GitHub Pages demo 构建）时注入
    __TAURI_INTERNALS__，并内置事件总线 + 全流程模拟器（下载进度 / 启动日志 /
    微软设备码登录等），让整个 UI 在纯网页里可完整"演示"。
+   内容生态与版本清单走真 API 直连（Modrinth v2 + Mojang piston-meta 均开放
+   CORS，与 ZL2 同款数据源：真搜索/真图标/真完整描述与截图）；离线或接口
+   不可达时回退内置演示目录，保证演示站离线也不白屏。
    APK 生产构建中 DEV === false 且 VITE_DEMO 未设，调用点被 dead-code 消除，
    本模块不会进入 APK。 */
 
@@ -8,6 +11,80 @@ type Cmd = (args: Record<string, unknown> | undefined) => unknown;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const now = Date.now();
+
+/* ============ 真 API 直连（Modrinth v2 / Mojang piston-meta，均开放 CORS） ============ */
+const MR_API = "https://api.modrinth.com/v2";
+const MR_TIMEOUT = 9000;
+
+async function netFetch(url: string): Promise<Response> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), MR_TIMEOUT);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** 真数据优先：在线/未超时返回真结果，任何异常返回 null（调用方回退内置目录） */
+async function tryReal<T>(fn: () => Promise<T>): Promise<T | null> {
+  try {
+    return await fn();
+  } catch {
+    return null;
+  }
+}
+
+/** Modrinth 搜索（facets 语义与核心 modrinth::build_facets 完全一致） */
+async function mrSearch(a: Record<string, unknown> | undefined): Promise<unknown> {
+  const kind = String(a?.projectType ?? "mod");
+  const loaders = (a?.loaders as string[] | undefined) ?? [];
+  const gvs = (a?.gameVersions as string[] | undefined) ?? [];
+  const facets: string[][] = [[`project_type:${kind}`]];
+  if (loaders.length) facets.push(loaders.map((l) => `loaders:${l}`));
+  if (gvs.length) facets.push(gvs.map((v) => `game_versions:${v}`));
+  const params = new URLSearchParams({
+    query: String(a?.query ?? ""),
+    limit: String(Number(a?.limit ?? 50)),
+    index: String(a?.index ?? "relevance"),
+  });
+  params.set("facets", JSON.stringify(facets));
+  const r = await netFetch(`${MR_API}/search?${params.toString()}`);
+  if (!r.ok) throw new Error(`modrinth ${r.status}`);
+  return await r.json();
+}
+
+/** Modrinth 项目版本列表（客户端过滤，语义与核心 modrinth::versions 一致） */
+async function mrVersions(pid: string, loaders: string[], gvs: string[]): Promise<unknown[]> {
+  const r = await netFetch(`${MR_API}/project/${encodeURIComponent(pid)}/version`);
+  if (!r.ok) throw new Error(`modrinth ${r.status}`);
+  let list = (await r.json()) as Array<Record<string, unknown>>;
+  if (loaders.length) list = list.filter((v) => ((v.loaders as string[]) ?? []).some((l) => loaders.includes(l)));
+  if (gvs.length) list = list.filter((v) => ((v.game_versions as string[]) ?? []).some((g) => gvs.includes(g)));
+  return list;
+}
+
+/** Modrinth 项目完整详情（完整描述 body + 截图 gallery，ZL2 详情页同款） */
+async function mrProject(pid: string): Promise<unknown> {
+  const r = await netFetch(`${MR_API}/project/${encodeURIComponent(pid)}`);
+  if (!r.ok) throw new Error(`modrinth ${r.status}`);
+  const j = (await r.json()) as Record<string, unknown>;
+  const gallery = ((j.gallery as Array<Record<string, unknown>>) ?? []).map((g) => ({
+    url: String(g.url ?? ""),
+    title: (g.title as string | null) ?? null,
+    description: (g.description as string | null) ?? null,
+  }));
+  return {
+    project_id: j.project_id,
+    slug: j.slug,
+    title: j.title,
+    description: j.description ?? "",
+    body: j.body ?? "",
+    icon_url: j.icon_url ?? null,
+    gallery,
+    downloads: j.downloads ?? 0,
+  };
+}
 
 /* ============ 可变演示状态（让操作"记住"结果） ============ */
 
@@ -289,7 +366,16 @@ const commands: Record<string, Cmd> = {
   authlib_status: () => ({ installed: authlibInstalled, version: authlibInstalled ? "3.2.38-demo" : null }),
 
   /* --- 版本与下载 --- */
-  list_versions: () => makeVersions(),
+  /* 官方 version_manifest_v2（release/snapshot/old_beta/old_alpha 与 UI 过滤一致），离线回退内置清单 */
+  list_versions: async () => {
+    const real = await tryReal(async () => {
+      const r = await netFetch("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json");
+      if (!r.ok) throw new Error(`piston-meta ${r.status}`);
+      const j = (await r.json()) as { versions: { id: string; type: string; url: string }[] };
+      return j.versions.map((v) => ({ id: v.id, type: v.type, url: v.url }));
+    });
+    return real ?? makeVersions();
+  },
   list_installed_versions: () => [...installed],
   download_game: (a) => {
     const versionId = String(a?.versionId ?? "1.21.4");
@@ -403,8 +489,10 @@ const commands: Record<string, Cmd> = {
     return null;
   },
 
-  /* --- Modrinth 内容生态 --- */
-  modrinth_search: (a) => {
+  /* --- Modrinth 内容生态（真 API 直连，离线回退内置目录） --- */
+  modrinth_search: async (a) => {
+    const real = await tryReal(() => mrSearch(a));
+    if (real) return real;
     const kind = String(a?.projectType ?? "mod");
     const query = String(a?.query ?? "").toLowerCase();
     let hits = modrinthCatalog[kind] ?? [];
@@ -413,25 +501,48 @@ const commands: Record<string, Cmd> = {
     if (kind === "mod" && loaders.length && !loaders.includes("fabric")) hits = [];
     return { hits, total_hits: hits.length };
   },
-  modrinth_versions: (a) => {
+  modrinth_versions: async (a) => {
     const pid = String(a?.projectId ?? "");
+    const loaders = (a?.loaders as string[] | undefined) ?? [];
+    const gvs = (a?.gameVersions as string[] | undefined) ?? [];
+    const real = await tryReal(() => mrVersions(pid, loaders, gvs));
+    if (real) return real;
     // 按 ID/Slug 直查：slug 命中目录时映射到 project_id（Modrinth API 两者皆收）
     const hit = Object.values(modrinthCatalog).flat().find((h) => h.slug === pid || h.project_id === pid);
     return modrinthVersionsFor(hit?.project_id ?? pid);
   },
-  modrinth_install: (a) => {
+  modrinth_project: async (a) => {
+    const pid = String(a?.project ?? "");
+    const real = await tryReal(() => mrProject(pid));
+    if (real) return real;
+    const hit = Object.values(modrinthCatalog).flat().find((h) => h.slug === pid || h.project_id === pid);
+    if (!hit) throw new Error("mock: 项目不存在");
+    return { project_id: hit.project_id, slug: hit.slug, title: hit.title, description: hit.description, body: hit.description, icon_url: null, gallery: [], downloads: hit.downloads };
+  },
+  modrinth_install: async (a) => {
     const versionId = String(a?.versionId ?? "");
     const kind = String(a?.kind ?? "mod");
     const projectId = versionId.replace(/-v[12]$/, "");
     const hit = Object.values(modrinthCatalog).flat().find((h) => h.project_id === projectId);
     const dirKind = kind === "modpack" ? null : kind === "resourcepack" ? "resourcepacks" : kind === "shaderpack" ? "shaderpacks" : "mods";
+    /* 真版本主文件元数据（文件名/大小进进度卡；离线回退目录值） */
+    const realFile = await tryReal(async () => {
+      const r = await netFetch(`${MR_API}/version/${encodeURIComponent(versionId)}`);
+      if (!r.ok) throw new Error(`modrinth ${r.status}`);
+      const j = (await r.json()) as Record<string, unknown>;
+      const files = (j.files as Array<Record<string, unknown>>) ?? [];
+      const f = files.find((x) => x.primary) ?? files[0];
+      return f ? { filename: String(f.filename ?? "file"), size: Number(f.size ?? 0) } : null;
+    });
+    const fileName = realFile?.filename ?? `${hit?.slug ?? "mod"}-2.1.0.jar`;
+    const fileSize = realFile?.size ?? 1_024_000;
     if (kind === "modpack") {
       void (async () => {
         await simProgress(
           "modrinth://progress",
           [
             { stage: "resolve", weight: 10, file: versionId },
-            { stage: "modpack-download", weight: 40, file: `${hit?.slug ?? "modpack"}.mrpack` },
+            { stage: "modpack-download", weight: 40, file: fileName },
           ],
           2800,
         );
@@ -452,11 +563,11 @@ const commands: Record<string, Cmd> = {
         { stage: "resolve", weight: 15, file: hit?.title ?? versionId },
       ];
       if (depCount) stages.push({ stage: "download", weight: 25, file: "fabric-api-0.100.0.jar（依赖）" });
-      stages.push({ stage: "download", weight: 60, file: `${hit?.slug ?? "mod"}-2.1.0.jar` });
+      stages.push({ stage: "download", weight: 60, file: fileName });
       void simProgress("modrinth://progress", stages, 2600, () => {
         if (dirKind) {
           const list = demoContent[dirKind];
-          list?.unshift({ name: `${hit?.slug ?? "mod"}-2.1.0.jar`, kind: dirKind, sizeBytes: 1_024_000, isDir: false, modifiedAt: Math.floor(Date.now() / 1000), disabled: false });
+          list?.unshift({ name: fileName, kind: dirKind, sizeBytes: fileSize, isDir: false, modifiedAt: Math.floor(Date.now() / 1000), disabled: false });
         }
       });
     }

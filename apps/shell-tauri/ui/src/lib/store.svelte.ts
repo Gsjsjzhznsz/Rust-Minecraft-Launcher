@@ -24,6 +24,7 @@ import {
   type MsResult,
   type Page,
   type Preflight,
+  type ProjectDetail,
   type ProjectVersion,
   type RendererInfo,
   type SearchHit,
@@ -1310,8 +1311,8 @@ export const modrinthState = $state({
   shown: 20,
   /* 当前生效的分区（切 Tab 时触发重搜） */
   lastKind: null as ModrinthKind | null,
-  /* 项目详情（版本列表） */
-  detail: null as { hit: SearchHit; versions: ProjectVersion[] } | null,
+  /* 项目详情（版本列表 + 完整描述与截图，ZL2 详情页同款） */
+  detail: null as { hit: SearchHit; versions: ProjectVersion[]; project: ProjectDetail | null } | null,
   detailLoading: false,
   /* 安装进度 */
   progress: { visible: false, stage: "", percent: 0, file: "", status: null as ProgressStatus },
@@ -1354,7 +1355,7 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
 }
 
 export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
-  modrinthState.detail = { hit, versions: [] };
+  modrinthState.detail = { hit, versions: [], project: null };
   modrinthState.detailLoading = true;
   try {
     const f = modrinthFiltersFor(kind);
@@ -1363,12 +1364,18 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
       loaders: f.loaders,
       gameVersions: f.gameVersions,
     });
-    modrinthState.detail.versions = list;
+    if (modrinthState.detail) modrinthState.detail.versions = list;
   } catch (e) {
     toast(`版本列表加载失败：${String(e)}`, "err");
-  } finally {
-    modrinthState.detailLoading = false;
   }
+  /* 完整描述与截图（ZL2 详情页同款）；失败不影响版本列表展示 */
+  try {
+    const proj = await invoke<ProjectDetail>("modrinth_project", { project: hit.project_id });
+    if (modrinthState.detail) modrinthState.detail.project = proj;
+  } catch {
+    /* 详情可选 */
+  }
+  modrinthState.detailLoading = false;
 }
 
 export function modrinthCloseDetail() {
@@ -1382,6 +1389,8 @@ export type FavoriteEntry = {
   title: string;
   description: string;
   kind: ModrinthKind;
+  /* 真图标（旧收藏数据可能缺省 → 渲染层首字母头像兜底） */
+  icon_url?: string | null;
 };
 
 function loadFavorites(): FavoriteEntry[] {
@@ -1414,6 +1423,7 @@ export function toggleFavorite(hit: SearchHit, kind: ModrinthKind) {
       title: hit.title,
       description: hit.description,
       kind,
+      icon_url: hit.icon_url,
     });
     toast("已收藏（下载页「收藏」分区查看）", "ok");
   }
@@ -1441,8 +1451,10 @@ export async function openById(idOrSlug: string, kind: ModrinthKind) {
       date_modified: "",
     },
     versions: [],
+    project: null,
   };
-  await modrinthOpen(modrinthState.detail.hit, kind);
+  const opened = modrinthState.detail;
+  if (opened) await modrinthOpen(opened.hit, kind);
 }
 
 function onModrinthProgress(p: DownloadProgress) {

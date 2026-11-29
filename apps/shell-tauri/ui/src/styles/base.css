@@ -439,6 +439,55 @@ input[type="range"]::-webkit-slider-thumb {
 }
 .avatar-sm { width: 28px; height: 28px; font-size: 13px; }
 
+/* Modrinth 内容图标 / 详情画廊（ZL2 搜索列表与详情页同款：真图标 + 完整描述 + 截图） */
+.mr-icon {
+  width: 40px; height: 40px;
+  border-radius: var(--r-sm);
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-inset);
+  border: var(--border-w) solid var(--border-dim);
+}
+.mr-icon-lg { width: 52px; height: 52px; }
+.mr-detail-head {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 12px 0;
+  border-bottom: var(--border-w) solid var(--border-dim);
+}
+.mr-links {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 8px;
+}
+.mr-link {
+  font-size: 12.5px; font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+}
+.mr-link:hover { text-decoration: underline; }
+.mr-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.mr-gallery img {
+  width: 100%; aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--r-sm);
+  border: var(--border-w) solid var(--border-dim);
+  background: var(--bg-inset);
+}
+.mr-body {
+  margin-top: 12px;
+  max-height: 300px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-dim);
+}
+
 .topbar {
   display: none;
   align-items: center; justify-content: space-between;

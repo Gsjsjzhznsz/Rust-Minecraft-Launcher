@@ -12,6 +12,7 @@
     stopGame,
     versionsState,
     envState,
+    instancesState,
     session,
     showPage,
     isSelectedInstalled,
@@ -25,6 +26,10 @@
      版本区点按进版本管理，长按弹出 ZL2 同款「版本快切列表」。 */
 
   const selected = $derived(versionsState.selected);
+  /* ZL2 主屏 = 当前实例卡：选中实例时展示实例名 + 版本·加载器徽标 */
+  const curInst = $derived(
+    (instancesState.list ?? []).find((i) => i.id === instancesState.selectedId) ?? null,
+  );
   const installedBadge = $derived(
     !selected
       ? { text: "未选择版本", cls: "dim" }
@@ -106,9 +111,13 @@
         onpointerleave={pressEnd}
         oncontextmenu={(e) => e.preventDefault()}
       >
-        <span class="field-label">当前版本（长按快切）</span>
-        <span class="action-version-name">{selected || "未选择"}</span>
-        <span class="badge badge-{installedBadge.cls}">{installedBadge.text}</span>
+        <span class="field-label">{curInst ? "当前实例（长按快切）" : "当前版本（长按快切）"}</span>
+        <span class="action-version-name">{curInst ? curInst.name : (selected || "未选择")}</span>
+        {#if curInst}
+          <span class="badge badge-ok">{curInst.mcVersion} · {curInst.loaderDesc}</span>
+        {:else}
+          <span class="badge badge-{installedBadge.cls}">{installedBadge.text}</span>
+        {/if}
       </button>
       <!-- 悬浮启动按钮（ZL2 同款一键启动） -->
       <button class="btn-launch" onclick={launch}>
@@ -136,6 +145,18 @@
           <span class="title-spacer"></span>
           <button class="btn btn-sm btn-ghost" onclick={() => (quickSwitch = false)}>关闭</button>
         </div>
+        {#if (instancesState.list ?? []).length}
+          <select
+            value={instancesState.selectedId ?? ""}
+            onchange={(e) => (instancesState.selectedId = (e.target as HTMLSelectElement).value || null)}
+            style="width:100%"
+          >
+            <option value="">全局 .minecraft（不选实例）</option>
+            {#each instancesState.list as inst (inst.id)}
+              <option value={inst.id}>{inst.name} · {inst.mcVersion} · {inst.loaderDesc}</option>
+            {/each}
+          </select>
+        {/if}
         <select value={selected} onchange={onVersionChange} style="width:100%">
           {#each versionsState.installed as iv (iv)}
             <option value={iv}>{iv}</option>

@@ -70,6 +70,23 @@
   function install(v: ProjectVersion) {
     void modrinthInstall(v.id, kind);
   }
+
+  /* 轻量 Markdown → 纯文本（详情完整描述展示；ZL2 详情页展示完整描述） */
+  function mdToText(md: string): string {
+    return md
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/[*_]{1,3}([^*_]+)[*_]{1,3}/g, "$1")
+      .replace(/`{1,3}([^`]*)`{1,3}/g, "$1")
+      .replace(/^>\s?/gm, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function webLink(hit: SearchHit): string {
+    return `https://modrinth.com/${kind}/${hit.slug}`;
+  }
 </script>
 
 <div class="toolbar rise" style="--i:1">
@@ -124,7 +141,11 @@
   {:else}
     {#each (modrinthState.hits ?? []).slice(0, modrinthState.shown) as h (h.project_id)}
       <div class="v-row" style="align-items:flex-start">
-        <span class="avatar avatar-sm">{h.title.slice(0, 1).toUpperCase()}</span>
+        {#if h.icon_url}
+          <img class="mr-icon" src={h.icon_url} alt={h.title} loading="lazy" />
+        {:else}
+          <span class="avatar avatar-sm">{h.title.slice(0, 1).toUpperCase()}</span>
+        {/if}
         <div style="flex:1;min-width:0">
           <div class="v-name" style="min-width:auto">{h.title}</div>
           <div class="hint" style="margin-top:2px">{h.description}</div>
@@ -164,6 +185,34 @@
       </button>
       <button class="btn btn-sm btn-ghost" onclick={modrinthCloseDetail}>关闭</button>
     </div>
+    {#if modrinthState.detail.project}
+      <div class="mr-detail-head">
+        {#if modrinthState.detail.project.icon_url}
+          <img class="mr-icon mr-icon-lg" src={modrinthState.detail.project.icon_url} alt={modrinthState.detail.project.title} />
+        {:else}
+          <span class="avatar">{modrinthState.detail.hit.title.slice(0, 1).toUpperCase()}</span>
+        {/if}
+        <div style="flex:1;min-width:0">
+          <div class="v-name" style="min-width:auto">{modrinthState.detail.project.title}</div>
+          <div class="hint" style="margin-top:2px">{modrinthState.detail.project.description}</div>
+          <div class="mr-links">
+            <span class="badge badge-dim">↓ {fmtDl(modrinthState.detail.project.downloads)}</span>
+            <span class="badge badge-dim">@{modrinthState.detail.hit.author}</span>
+            <a class="mr-link" href={webLink(modrinthState.detail.hit)} target="_blank" rel="noreferrer">原站主页 ↗</a>
+          </div>
+        </div>
+      </div>
+      {#if modrinthState.detail.project.gallery.length}
+        <div class="mr-gallery">
+          {#each modrinthState.detail.project.gallery.slice(0, 6) as g (g.url)}
+            <img src={g.url} alt={g.title ?? "截图"} loading="lazy" title={g.description ?? g.title ?? ""} />
+          {/each}
+        </div>
+      {/if}
+      {#if modrinthState.detail.project.body}
+        <div class="mr-body">{mdToText(modrinthState.detail.project.body)}</div>
+      {/if}
+    {/if}
     {#if modrinthState.detailLoading}
       <div class="list-note">版本加载中…</div>
     {:else}

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """ZL2 操作架构走查：主页操作菜单（停泊侧+长按快切）→ 任务菜单侧板 →
 版本管理（分类/置顶）→ 下载页 8 分区 → 日志查看 → 多人联机 → 设置 8 分区 →
-ZL2 UI 设计语言（釉烬默认 / 七套切换 / 深色模式 / 宽屏侧栏胶囊导航）。
+ZL2 UI 设计语言（釉烬默认 / 28 套全循环 / 深色模式 / 宽屏侧栏胶囊导航）→
+内容生态真数据（官方 version_manifest_v2 + Modrinth v2：真结果/真图标/
+完整描述/截图画廊——离线时演示态回退内置目录，走查仍通过）。
 
-演示构建（VITE_DEMO=1）+ 模拟后端，验证 ZL2 屏幕架构与设计语言在浏览器里全链路可用。
+演示构建（VITE_DEMO=1）+ 模拟后端（内容与版本清单走真 API 直连），
+验证 ZL2 屏幕架构、设计语言与真内容链路在浏览器里全链路可用。
 """
 import asyncio
 import functools
@@ -79,6 +82,10 @@ async def main() -> None:
         # 下载页 8 分区
         await go("下载")
         await page.wait_for_timeout(400)
+        # 游戏分区 = 官方 version_manifest_v2 真清单（离线回退内置 15 条；≥40 条即真数据）
+        game_rows = await page.locator(".v-row").count()
+        assert game_rows >= 40, f"游戏分区行数 {game_rows} < 40：version_manifest 真数据未生效"
+        await page.screenshot(path=str(OUT / "06b-download-game-real.png"))
         await page.locator(".chip", has_text="按ID下载").first.click()
         await page.wait_for_timeout(500)
         await page.screenshot(path=str(OUT / "07-download-byid.png"))
@@ -94,6 +101,37 @@ async def main() -> None:
         await page.locator(".chip", has_text="存档").first.click()
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "10-download-saves.png"))
+
+        # 模组分区 = Modrinth v2 真搜索：真结果 / 真图标 / 完整描述 / 截图画廊
+        await page.locator(".chip", has_text="模组").first.click()
+        await page.wait_for_timeout(2600)
+        mod_rows = await page.locator(".v-row").count()
+        assert mod_rows >= 10, f"模组分区行数 {mod_rows} < 10：Modrinth 真搜索未生效"
+        icons = page.locator("img.mr-icon")
+        icon_n = await icons.count()
+        assert icon_n >= 5, f"图标元素 {icon_n} < 5：搜索结果未渲染真图标"
+        await page.locator(".version-list").evaluate("el => el.scrollTop = 0")
+        await page.wait_for_timeout(1200)
+        loaded = await page.eval_on_selector_all(
+            "img.mr-icon", "els => els.filter(i => i.naturalWidth > 0).length")
+        assert loaded >= 3, f"已加载真图标 {loaded} < 3：Modrinth CDN 图片未加载"
+        await page.screenshot(path=str(OUT / "10b-mods-real-icons.png"))
+        # 详情：版本列表 + 完整描述（body）+ 截图画廊（有截图的项目）
+        await page.locator(".v-row .btn", has_text="版本列表").first.click()
+        await page.wait_for_timeout(2600)
+        has_body = await page.locator(".mr-body").count()
+        body_len = (await page.eval_on_selector(".mr-body", "el => el.textContent.trim().length")) if has_body else 0
+        assert body_len >= 100, f"详情完整描述 {body_len} < 100 字：modrinth_project 未生效"
+        gal = page.locator(".mr-gallery img")
+        if await gal.count():
+            await gal.first.evaluate("el => el.scrollIntoView({block:'center'})")
+            await page.wait_for_timeout(1500)
+            gal_loaded = await page.eval_on_selector_all(
+                ".mr-gallery img", "els => els.filter(i => i.naturalWidth > 0).length")
+            assert gal_loaded >= 1, "截图画廊未加载任何图片"
+        await page.screenshot(path=str(OUT / "10c-mod-detail-body.png"))
+        await page.locator(".card.panel .btn", has_text="关闭").first.click()
+        await page.wait_for_timeout(300)
 
         # 日志查看
         await page.locator(".topbar-rail-btn").nth(1).click()
@@ -143,6 +181,18 @@ async def main() -> None:
         await page.wait_for_timeout(400)
         await page.locator("[data-mode-opt='system']").click()
         await page.wait_for_timeout(400)
+
+        # 28 套设计语言全循环（ZL2 七套 + 自有 21 套：任何一套不可切即回归）
+        cards = page.locator(".tp-card")
+        card_n = await cards.count()
+        assert card_n >= 28, f"主题图鉴 {card_n} < 28：设计语言被裁剪"
+        for i in range(card_n):
+            await cards.nth(i).click()
+            await page.wait_for_timeout(160)
+        # 回到釉烬（后续宽屏截图基准）
+        await page.locator(".tp-card", has_text="釉烬").first.click()
+        await page.wait_for_timeout(400)
+        await page.screenshot(path=str(OUT / "17b-theme-catalog-28.png"))
 
         # 宽屏：侧栏胶囊导航（TextRailItem 同构）+ 停泊侧操作菜单（宽屏 bottom-nav 隐藏，走侧栏）
         await page.set_viewport_size({"width": 1280, "height": 800})

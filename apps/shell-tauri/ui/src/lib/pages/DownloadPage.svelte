@@ -349,7 +349,11 @@
       {:else}
         {#each favoriteState.list as f, i (f.project_id + f.kind)}
           <div class="v-row">
-            <span class="avatar avatar-sm">{f.title.slice(0, 1).toUpperCase()}</span>
+            {#if f.icon_url}
+              <img class="mr-icon" src={f.icon_url} alt={f.title} loading="lazy" />
+            {:else}
+              <span class="avatar avatar-sm">{f.title.slice(0, 1).toUpperCase()}</span>
+            {/if}
             <div style="flex:1;min-width:0">
               <div class="v-name" style="min-width:auto">{f.title}</div>
               <div class="hint">{f.description}</div>

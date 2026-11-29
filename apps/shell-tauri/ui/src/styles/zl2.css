@@ -1144,3 +1144,10 @@
 /* 选中态文字统一 onSecondaryContainer */
 [data-theme^="zl2-"] .motion-switch.on .knob { background: var(--secondary-container); border-color: var(--secondary-container); }
 [data-theme^="zl2-"] .motion-switch.on .knob::after { background: var(--on-secondary-container); }
+
+/* Modrinth 内容图标 / 详情 = MD3：8dp 圆角实底图标、无描边画廊、描述用 onSurfaceVariant */
+[data-theme^="zl2-"] .mr-icon { border-color: transparent; background: var(--bg-inset); border-radius: 8px; }
+[data-theme^="zl2-"] .mr-gallery img { border-color: transparent; border-radius: 12px; }
+[data-theme^="zl2-"] .mr-detail-head { border-bottom-color: var(--border-dim); }
+[data-theme^="zl2-"] .mr-body { color: var(--text-dim); }
+[data-theme^="zl2-"] .mr-link { color: var(--accent); font-weight: 500; }

@@ -105,6 +105,37 @@ pub struct ProjectVersion {
     pub dependencies: Vec<VersionDependency>,
 }
 
+/// 项目详情画廊截图（详情页展示完整描述与截图，ZL2 同款）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct GalleryItem {
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// 项目完整详情：body 为 Markdown 原文（UI 侧渲染为纯文本段落展示）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ProjectDetail {
+    pub project_id: String,
+    #[serde(default)]
+    pub slug: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub gallery: Vec<GalleryItem>,
+    #[serde(default)]
+    pub downloads: u64,
+}
+
 /// 安装结果（UI 展示已装 / 跳过 / 依赖明细）。
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -210,6 +241,18 @@ pub async fn version(client: &reqwest::Client, version_id: &str) -> Result<Proje
         .await?
         .error_for_status()?
         .json::<ProjectVersion>()
+        .await?)
+}
+
+/// 项目完整详情（完整描述 body + 截图 gallery；ZL2 详情页同款内容）。
+/// 接受 project_id 或 slug，Modrinth 两者皆收。
+pub async fn project(client: &reqwest::Client, id_or_slug: &str) -> Result<ProjectDetail> {
+    Ok(client
+        .get(format!("{API}/project/{id_or_slug}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<ProjectDetail>()
         .await?)
 }
 
@@ -423,6 +466,17 @@ mod tests {
             .filter_map(|d| d.version_id.clone())
             .collect();
         assert_eq!(req, vec!["v2"]);
+    }
+
+    #[test]
+    fn parses_project_detail_fixture() {
+        let json = r##"{"project_id":"A","slug":"sodium","title":"Sodium","description":"d","body":"# Sodium\nlong body","icon_url":null,"downloads":100,
+            "gallery":[{"url":"https://cdn.modrinth.com/a.png","title":"main","description":null}]}"##;
+        let p: ProjectDetail = serde_json::from_str(json).unwrap();
+        assert_eq!(p.title, "Sodium");
+        assert!(p.body.contains("# Sodium"));
+        assert_eq!(p.gallery.len(), 1);
+        assert_eq!(p.gallery[0].url, "https://cdn.modrinth.com/a.png");
     }
 
     #[test]

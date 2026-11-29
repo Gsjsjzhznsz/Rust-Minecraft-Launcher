@@ -180,3 +180,20 @@ export type ProjectVersion = {
   files: VersionFile[];
   dependencies: VersionDependency[];
 };
+
+/* 项目完整详情（ZL2 详情页同款：完整描述 body + 截图 gallery） */
+export type GalleryItem = {
+  url: string;
+  title: string | null;
+  description: string | null;
+};
+export type ProjectDetail = {
+  project_id: string;
+  slug: string;
+  title: string;
+  description: string;
+  body: string;
+  icon_url: string | null;
+  gallery: GalleryItem[];
+  downloads: number;
+};
