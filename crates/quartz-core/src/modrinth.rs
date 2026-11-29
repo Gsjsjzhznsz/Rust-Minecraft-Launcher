@@ -156,18 +156,21 @@ pub struct SearchQuery {
     pub project_type: String,
     pub loaders: Vec<String>,
     pub game_versions: Vec<String>,
-    /// 排序：relevance / downloads / updated / newest / follows。
+    /// 分类筛选（Modrinth categories facet，ZL2 搜索筛选卡同款多选）。
+    pub categories: Vec<String>,
+    /// 排序：relevance / downloads / follows / newest / updated。
     pub index: String,
     pub offset: u32,
     pub limit: u32,
 }
 
-/// 构造 facets 查询体：project_type 必选，loaders / game_versions 可选。
-/// 形如 [["project_type:mod"], ["loaders:fabric"], ["game_versions:1.20.4"]]。
+/// 构造 facets 查询体：project_type 必选，loaders / game_versions / categories 可选。
+/// 形如 [["project_type:mod"], ["loaders:fabric"], ["game_versions:1.20.4"], ["categories:technology"]]。
 pub fn build_facets(
     project_type: &str,
     loaders: &[String],
     game_versions: &[String],
+    categories: &[String],
 ) -> serde_json::Value {
     let mut facets: Vec<serde_json::Value> =
         vec![serde_json::json!([format!("project_type:{project_type}")])];
@@ -183,6 +186,12 @@ pub fn build_facets(
             .map(|g| format!("game_versions:{g}"))
             .collect::<Vec<_>>()));
     }
+    if !categories.is_empty() {
+        facets.push(serde_json::json!(categories
+            .iter()
+            .map(|c| format!("categories:{c}"))
+            .collect::<Vec<_>>()));
+    }
     serde_json::json!(facets)
 }
 
@@ -192,8 +201,12 @@ pub fn build_facets(
 
 /// 搜索项目（分页 / 排序 / 过滤）。
 pub async fn search(client: &reqwest::Client, q: &SearchQuery) -> Result<SearchResp> {
-    let facets =
-        serde_json::to_string(&build_facets(&q.project_type, &q.loaders, &q.game_versions))?;
+    let facets = serde_json::to_string(&build_facets(
+        &q.project_type,
+        &q.loaders,
+        &q.game_versions,
+        &q.categories,
+    ))?;
     let limit = q.limit.to_string();
     let offset = q.offset.to_string();
     let resp = client
@@ -430,12 +443,24 @@ mod tests {
 
     #[test]
     fn facets_shape() {
-        let v = build_facets("mod", &["fabric".into()], &["1.20.4".into()]);
+        let v = build_facets("mod", &["fabric".into()], &["1.20.4".into()], &[]);
         let arr = v.as_array().unwrap();
         assert_eq!(arr.len(), 3);
         assert_eq!(arr[0][0], "project_type:mod");
         assert_eq!(arr[1][0], "loaders:fabric");
         assert_eq!(arr[2][0], "game_versions:1.20.4");
+    }
+
+    #[test]
+    fn facets_categories_shape() {
+        /* ZL2 搜索筛选卡同款：分类 facet 为多选同组 OR 语义 */
+        let v = build_facets("modpack", &[], &[], &["technology".into(), "magic".into()]);
+        let arr = v.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0][0], "project_type:modpack");
+        assert_eq!(arr[1].as_array().unwrap().len(), 2);
+        assert_eq!(arr[1][0], "categories:technology");
+        assert_eq!(arr[1][1], "categories:magic");
     }
 
     #[test]

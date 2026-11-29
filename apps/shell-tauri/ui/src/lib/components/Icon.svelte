@@ -22,6 +22,8 @@
     refresh: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
     check: '<path d="M5 13l4 4L19 7"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+    "arrow-down": '<path d="M7 10l5 5 5-5"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
   };
 </script>
 

@@ -2,10 +2,12 @@
 """ZL2 操作架构走查（源码对照版）：主页 HomeGrid 卡片网格 + ActionMenu（停泊侧+
 长按锚定快切）→ 任务菜单胶囊 → 版本管理（游戏目录侧栏 / 安装新版本【无「新建版本」
 表单——ZL2 无此物】/ 分类计数 / 置顶 / 版本设置嵌套面板含日志入口）→ 下载页左侧
-Rail 8 分区 + 游戏两步流（选版本 → 选加载器）→ 日志查看（启动控制台）→ 多人联机
+Rail 8 分区 + 游戏两步流（选版本 → 选加载器）+ 搜索筛选面板（ZL2 SearchFilter 同款
+二级菜单：平台/排序/分类/加载器筛选卡）→ 日志查看（启动控制台）→ 多人联机
 （房主/房客教学）→ 设置左侧 Rail 8 分区 → ZL2 设计语言（釉烬默认 / 28 套全循环 /
-深色模式 / 宽屏侧栏）→ 内容生态真数据（官方 version_manifest_v2 + Modrinth v2：
-真结果/真图标/完整描述/截图画廊——离线时演示态回退内置目录，走查仍通过）。
+深色模式 / 宽屏侧栏）→ 外壳导航：底栏（主页/版本/下载/联机/日志/设置，应用户要求恢复）
++ 顶栏精简（导航图标全部下沉底栏）→ 内容生态真数据（官方 version_manifest_v2 +
+Modrinth v2：真结果/真图标/完整描述/截图画廊——离线时演示态回退内置目录，走查仍通过）。
 
 演示构建（VITE_DEMO=1）+ 模拟后端（内容与版本清单走真 API 直连），
 验证 ZL2 屏幕架构、设计语言与真内容链路在浏览器里全链路可用。
@@ -44,13 +46,20 @@ async def main() -> None:
         await page.wait_for_timeout(2200)
 
         async def go_rail(label: str) -> None:
-            """窄屏顶栏 rail：联机/下载/设置（未选中仅图标，按 aria-label 定位）"""
-            await page.locator(f".topbar-rail-btn[aria-label='{label}']").click()
+            """底部导航（应用户要求恢复）：主页/版本/下载/联机/日志/设置"""
+            await page.locator(".bottom-nav .nav-item", has_text=label).first.click()
             await page.wait_for_timeout(900)
 
         async def go_home() -> None:
             await page.locator("button[aria-label='回到主页']").click()
             await page.wait_for_timeout(800)
+
+        # ---- 外壳：底栏恢复 + 顶栏精简（导航图标全部下沉底栏，反杂乱断言） ----
+        assert await page.locator(".bottom-nav .nav-item").count() == 6, "底栏 ≠ 6 项（主页/版本/下载/联机/日志/设置）"
+        for nav_label in ("下载", "多人联机", "设置"):
+            assert await page.locator(f".topbar-rail-btn[aria-label='{nav_label}']").count() == 0, (
+                f"顶栏残留导航图标 {nav_label}：应全部下沉底栏（顶栏反杂乱）"
+            )
 
         # ---- 主页：HomeGrid 卡片网格 + ActionMenu（ZL2 LauncherScreen 同构） ----
         grid_cards = await page.locator(".home-card").count()
@@ -146,6 +155,13 @@ async def main() -> None:
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "10-download-saves.png"))
 
+        # 整合包分区：搜索筛选面板含「导入整合包」按钮卡（ZL2 extraFilter 同款位置）
+        await page.locator(".dl-rail-mobile .chip", has_text="整合包").first.click()
+        await page.wait_for_timeout(2600)
+        assert await page.locator(".mr-import").count() == 1, "整合包分区缺「导入整合包」按钮卡（ZL2 extraFilter）"
+        assert await page.locator(".filter-card").count() >= 4, "整合包分区筛选卡 < 4（ZL2 enableModLoader=整合包启用）"
+        await page.screenshot(path=str(OUT / "10s-modpack-filter.png"))
+
         # 模组分区 = Modrinth v2 真搜索：真结果 / 真图标 / 完整描述 / 截图画廊
         await page.locator(".dl-rail-mobile .chip", has_text="模组").first.click()
         await page.wait_for_timeout(2600)
@@ -154,6 +170,27 @@ async def main() -> None:
         icons = page.locator("img.mr-icon")
         icon_n = await icons.count()
         assert icon_n >= 5, f"图标元素 {icon_n} < 5：搜索结果未渲染真图标"
+        # 搜索筛选面板（ZL2 SearchFilter 二级菜单）：平台/排序/分类/加载器 4 张筛选卡
+        filter_cards = await page.locator(".filter-card").count()
+        assert filter_cards >= 4, f"筛选卡 {filter_cards} < 4（搜索平台/排序方式/分类/加载器）"
+        # 分类卡展开 → 选「优化」→ 真重搜（categories facet）→ 清除
+        await page.locator(".filter-card", has_text="分类").locator(".fc-head").click()
+        await page.wait_for_timeout(300)
+        await page.locator(".filter-card", has_text="分类").locator(".fc-item", has_text="优化").click()
+        await page.wait_for_timeout(2600)
+        filtered_rows = await page.locator(".v-row").count()
+        assert filtered_rows >= 1, f"分类筛选后行数 {filtered_rows} = 0：categories facet 未生效"
+        await page.screenshot(path=str(OUT / "10a-mods-filter-category.png"))
+        await page.locator("button[aria-label='清除分类筛选']").click()
+        await page.wait_for_timeout(2600)
+        assert await page.locator(".v-row").count() >= 10, "清除分类筛选后未恢复真结果"
+        # 排序卡切「下载量」（ZL2 PlatformSortField）
+        await page.locator(".filter-card", has_text="排序方式").locator(".fc-head").click()
+        await page.wait_for_timeout(300)
+        await page.locator(".filter-card", has_text="排序方式").locator(".fc-item", has_text="下载量").click()
+        await page.wait_for_timeout(2200)
+        assert await page.locator(".filter-card", has_text="排序方式").locator(".fc-tag", has_text="下载量").count() == 1, "排序卡未显示已选标签"
+        await page.screenshot(path=str(OUT / "10d-mods-filter-sort.png"))
         await page.locator(".version-list").evaluate("el => el.scrollTop = 0")
         await page.wait_for_timeout(1200)
         loaded = await page.eval_on_selector_all(
@@ -177,8 +214,8 @@ async def main() -> None:
         await page.locator(".card.panel .btn", has_text="关闭").first.click()
         await page.wait_for_timeout(300)
 
-        # ---- 多人联机（顶栏 rail：ZL2 Terracotta 同款教学结构） ----
-        await go_rail("多人联机")
+        # ---- 多人联机（底栏：ZL2 Terracotta 同款教学结构） ----
+        await go_rail("联机")
         assert await page.get_by_text("房主教学").count() == 1, "缺房主教学（ZL2 TutorialMenu）"
         assert await page.get_by_text("房客教学").count() == 1, "缺房客教学"
         assert await page.get_by_text("启用多人联机").count() >= 1, "缺启用联机开关（ZL2 MainMenu）"

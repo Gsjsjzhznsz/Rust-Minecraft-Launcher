@@ -12,7 +12,6 @@
     retryLoadVersions,
     startDownload,
     versionsState,
-    importModpackFile,
     importState,
     favoriteState,
     openById,
@@ -110,17 +109,7 @@
     }
   }
 
-  /* ---- 整合包本地导入（ZL2 ModpackImportViewModel 应用内入口） ---- */
-  let fileInput = $state<HTMLInputElement | null>(null);
-  function pickModpack() {
-    fileInput?.click();
-  }
-  async function onModpackPicked(e: Event) {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (file) await importModpackFile(file);
-    input.value = "";
-  }
+  /* 整合包本地导入已移入搜索筛选面板底部（ZL2 extraFilter 同款位置） */
 
   /* ---- 按ID下载（ZL2 SearchIdScreen 同款） ---- */
   let byIdInput = $state("");
@@ -318,27 +307,7 @@
           status={loaderState.status}
         />
       {:else if tab === "modpack"}
-        <!-- 整合包分区：Modrinth 在线下载 + 本地导入（下载完成自动建实例装依赖） -->
-        <div class="card panel rise" style="--i:1">
-          <div class="card-title-row">
-            <Icon name="folder" />
-            <h3>本地导入整合包</h3>
-          </div>
-          <p class="page-sub">
-            选择 .mrpack / .zip 文件：自动解析 → 建版本 → 链式装基版本与加载器 → 下载 overrides 与全部模组。
-            APK 里也可以直接在文件管理器点开整合包文件自动进入导入（ZL2/FCL 同款文件关联）。
-          </p>
-          <input
-            bind:this={fileInput}
-            type="file"
-            accept=".mrpack,.zip,application/zip,application/octet-stream"
-            style="display:none"
-            onchange={onModpackPicked}
-          />
-          <button class="btn btn-primary" style="margin-top:10px" disabled={importState.busy} onclick={pickModpack}>
-            {importState.busy ? `导入中（${importState.fileName}）…` : "选择整合包文件"}
-          </button>
-        </div>
+        <!-- 整合包分区：Modrinth 在线搜索 + 筛选面板（含「导入整合包」按钮卡，ZL2 extraFilter） -->
         <ModrinthPanel kind="modpack" />
         <ProgressCard
           title="整合包导入"

@@ -82,9 +82,10 @@ Rust 核心按 ZL2 `game/` 包结构重构：
   （Modrinth 全量 / CurseForge+MCIM 架构位）+ 快装规划（按项目取首个匹配版本直装）
 
 **操作架构同构（ZL2 源码逐屏对照，2026-11 全量重校）**
-- 外壳 = ZL2 MainScreen 顶栏 1:1：左（非主页时）返回+主页 → 标题；右 = 任务菜单胶囊
-  （进度条+图标）/ 多人联机 / 下载 / 设置（TopBarRailItem：未选中仅图标、选中图标+文字）；
-  宽屏侧栏为顶栏 rail 等价摆放（版本管理/账号管理在 ZL2 从主页操作菜单进入）
+- 外壳导航（应用户裁定调整）：**底栏恢复**——窄屏底栏 = 主页 / 版本 / 下载 / 联机 /
+  日志 / 设置（账号管理走主页操作菜单账号条，ZL2 同款路径）；**顶栏精简**——只留
+  返回/主页 + 标题 ‖ 任务菜单胶囊 + 主题快捷点（导航图标全部下沉底栏）；宽屏侧栏
+  与底栏项等价摆放
 - 主页 = ZL2 LauncherScreen 1:1：Row[HomeGrid 用户卡片网格 (7) | 操作菜单卡 (3)]——
   版本卡片（图标+名称+MC 版本·加载器信息行+描述+启动按钮，可移除、持久化）+
   服务器卡片（快速联机同位）；操作菜单 = 皮肤模型区（原生层能力占位）+ 账号条 +
@@ -99,7 +100,13 @@ Rust 核心按 ZL2 `game/` 包结构重构：
 - 下载页 = ZL2 DownloadScreen：左侧 NavigationRailItem 分区列表（8 项 + 两条分隔线：
   游戏 / 整合包 ‖ 模组 / 资源包 / 存档 / 光影 ‖ 按ID / 收藏）+ 游戏分区**两步流**
   （SelectGameVersionScreen 选版本 → DownloadGameWithAddon 加载器列表：原版/Fabric/
-  Quilt/Forge/NeoForge/OptiFine + loader 版本 + 开始下载）
+  Quilt/Forge/NeoForge/OptiFine + loader 版本 + 开始下载）；内容分区 = ZL2 搜索屏
+  **Row[结果列表 (7) | 筛选面板 (3)]**：搜索名称 / 游戏版本（热门版本建议下拉，
+  popularVersions 同款）/ 搜索平台 / 排序方式 / 分类（多选）/ 加载器（单选，
+  模组+整合包启用）全部为 **ZL2 FilterListLayout 同款可展开筛选卡**（标题+已选标签+
+  清除+展开列表）——分类/加载器为真实 Modrinth 数据，选后即重搜（categories facet
+  全链打通：UI → mock/Rust build_facets → Modrinth v2）；整合包分区筛选面板底部 =
+  「导入整合包」按钮卡（ZL2 extraFilter 同款位置）
 - 设置 = ZL2 SettingsScreen 八分区左侧 Rail（渲染器 / 游戏 / 控制 / 手柄 / 启动器 ‖
   Java 管理 / 控制管理 ‖ 关于，**两条分隔线同款**；控制/手柄/控制管理为原生层架构位）
 - 日志查看 = ZL2 LogViewScreen（启动控制台[游戏内日志的演示态等价] + 日志列表/查看/

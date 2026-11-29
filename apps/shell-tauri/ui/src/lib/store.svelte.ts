@@ -1309,7 +1309,9 @@ export type ModrinthKind = "mod" | "resourcepack" | "shaderpack" | "modpack";
 
 export const modrinthState = $state({
   query: "",
-  loaders: [] as string[],
+  /* ZL2 搜索筛选（SearchFilter 同款语义）：加载器单选 / 分类多选 / 排序 / 游戏版本 */
+  loader: null as string | null,
+  categories: [] as string[],
   gameVersions: "",
   sort: "relevance",
   hits: null as SearchHit[] | null,
@@ -1326,11 +1328,17 @@ export const modrinthState = $state({
   progress: { visible: false, stage: "", percent: 0, file: "", status: null as ProgressStatus },
 });
 
-export function modrinthFiltersFor(kind: ModrinthKind): { loaders: string[]; gameVersions: string[] } {
+export function modrinthFiltersFor(kind: ModrinthKind): {
+  loaders: string[];
+  gameVersions: string[];
+  categories: string[];
+} {
   const gv = modrinthState.gameVersions.trim();
   return {
-    loaders: kind === "mod" ? modrinthState.loaders : [],
+    /* 加载器筛选：ZL2 enableModLoader 语义（模组/整合包分区启用） */
+    loaders: (kind === "mod" || kind === "modpack") && modrinthState.loader ? [modrinthState.loader] : [],
     gameVersions: gv ? [gv] : [],
+    categories: modrinthState.categories,
   };
 }
 
@@ -1347,6 +1355,7 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
       query: modrinthState.query,
       projectType: kind,
       loaders: f.loaders,
+      categories: f.categories,
       gameVersions: f.gameVersions,
       index: modrinthState.sort,
       offset: 0,

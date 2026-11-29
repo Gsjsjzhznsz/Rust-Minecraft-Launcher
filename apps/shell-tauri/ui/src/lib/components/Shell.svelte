@@ -13,24 +13,29 @@
   import LogsPage from "../pages/LogsPage.svelte";
   import MultiplayerPage from "../pages/MultiplayerPage.svelte";
 
-  /* 外壳 = ZalithLauncher2 MainScreen 顶栏 1:1 同构：
-     左（非主页时）返回 + 主页 图标 → 标题（主页时为启动器名）；
-     右：任务菜单胶囊（进度条 + 图标）→ 文件管理 → 多人联机 → 下载 → 设置（TopBarRailItem：
-     未选中仅图标、选中图标+文字）。ZL2 无侧栏/底部导航：宽屏侧栏是顶栏 rail 的等价
-     摆放，导航项与 ZL2 可达路径一致（版本管理/账号管理在 ZL2 从主页操作菜单进入）。 */
-  const railNav = [
-    { page: "multiplayer", label: "多人联机", icon: "cube" },
+  /* 外壳导航（应用户要求恢复底栏 + 顶栏精简）：
+     - 底栏（窄屏）：主页 / 版本 / 下载 / 联机 / 日志 / 设置（账号走主页操作菜单账号条，ZL2 同款路径）；
+     - 顶栏：返回/主页 + 标题 ‖ 任务胶囊 + 主题快捷点（导航图标全部下沉底栏，不再堆顶栏）；
+     - 宽屏侧栏：底栏项等价摆放 + 账号管理 + 任务菜单。 */
+  const bottomNav = [
+    { page: "home", label: "主页", icon: "home" },
+    { page: "versions", label: "版本", icon: "grid" },
     { page: "download", label: "下载", icon: "download" },
+    { page: "multiplayer", label: "联机", icon: "cube" },
+    { page: "logs", label: "日志", icon: "file" },
     { page: "settings", label: "设置", icon: "settings" },
   ] as const;
 
   const sideNav = [
     { page: "home", label: "主页", icon: "home" },
-    ...railNav,
+    { page: "versions", label: "版本管理", icon: "grid" },
+    { page: "download", label: "下载", icon: "download" },
+    { page: "multiplayer", label: "多人联机", icon: "cube" },
+    { page: "logs", label: "日志查看", icon: "file" },
+    { page: "settings", label: "设置", icon: "settings" },
   ] as const;
 
   const sideSubNav = [
-    { page: "versions", label: "版本管理", icon: "grid" },
     { page: "accounts", label: "账号管理", icon: "user" },
   ] as const;
 
@@ -46,7 +51,7 @@
 
   function goRail(page: string) {
     showPage(page as never);
-    if (page === "multiplayer") void refreshTasks();
+    if (page === "multiplayer" || page === "logs") void refreshTasks();
   }
 
   function goHome() {
@@ -100,7 +105,7 @@
     </div>
   </aside>
 
-  <!-- 顶栏（窄屏）：ZL2 MainScreen 顶栏同构 -->
+  <!-- 顶栏（窄屏）：返回/主页 + 标题 ‖ 任务胶囊 + 主题快捷点（导航下沉底栏） -->
   <header class="topbar">
     <div class="topbar-left">
       {#if session.page !== "home"}
@@ -123,20 +128,23 @@
         <Icon name="download" />
         {#if taskState.list.some((f) => !f.done)}<span class="task-dot"></span>{/if}
       </button>
-      {#each railNav as item (item.page)}
-        <button
-          class="topbar-rail-btn"
-          class:topbar-rail-selected={session.page === item.page}
-          aria-label={item.label}
-          onclick={() => goRail(item.page)}
-        >
-          <Icon name={item.icon} />
-          {#if session.page === item.page}<span>{item.label}</span>{/if}
-        </button>
-      {/each}
       <ThemeDots />
     </div>
   </header>
+
+  <!-- 底部导航（窄屏）：主页 / 版本 / 下载 / 联机 / 日志 / 设置 -->
+  <nav class="bottom-nav" aria-label="底部导航">
+    {#each bottomNav as item (item.page)}
+      <button
+        class="nav-item"
+        class:active={session.page === item.page}
+        onclick={() => goRail(item.page)}
+      >
+        <Icon name={item.icon} />
+        <span>{item.label}</span>
+      </button>
+    {/each}
+  </nav>
 
   <main class="content">
     {#if permBanners.main}
@@ -240,10 +248,11 @@
     0% { transform: translateX(-100%); }
     100% { transform: translateX(260%); }
   }
-  /* TopBarRailItem：未选中仅图标，选中图标 + 文字 */
+  /* TopBarRailItem：返回/主页 图标按钮（导航图标已下沉底栏） */
   .topbar-rail-btn {
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
     padding: 8px;
     border-radius: var(--r-md, 12px);
@@ -253,22 +262,17 @@
     cursor: pointer;
     font-size: 13px;
     font-weight: 700;
+    white-space: nowrap;
   }
   .topbar-rail-btn:hover {
     color: var(--text);
     background: var(--bg-hover);
   }
-  .topbar-rail-selected {
-    color: var(--text);
-    background: var(--bg-inset);
-    border-color: var(--border);
-    padding: 8px 12px;
-  }
   /* 宽屏侧栏 rail 项 = ZL2 TopBarRailItem 语义 */
   .rail-item.active {
     border-color: var(--primary);
   }
-  /* 窄屏收纳：任务胶囊退化为图标、标题收缩，避免顶栏溢出遮挡 rail 按钮 */
+  /* 窄屏收纳：任务胶囊退化为图标、标题收缩，避免顶栏溢出遮挡返回/主页 */
   @media (max-width: 560px) {
     .topbar-task-pill {
       width: auto;
@@ -283,15 +287,5 @@
     .topbar-title {
       max-width: 110px;
     }
-    /* 选中态窄屏只留图标（ZL2 未选中同款），给标题留空间且不换行 */
-    .topbar-rail-selected span {
-      display: none;
-    }
-    .topbar-rail-selected {
-      padding: 8px;
-    }
-  }
-  .topbar-rail-btn {
-    white-space: nowrap;
   }
 </style>

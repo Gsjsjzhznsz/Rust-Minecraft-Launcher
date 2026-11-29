@@ -40,9 +40,11 @@ async function mrSearch(a: Record<string, unknown> | undefined): Promise<unknown
   const kind = String(a?.projectType ?? "mod");
   const loaders = (a?.loaders as string[] | undefined) ?? [];
   const gvs = (a?.gameVersions as string[] | undefined) ?? [];
+  const cats = (a?.categories as string[] | undefined) ?? [];
   const facets: string[][] = [[`project_type:${kind}`]];
   if (loaders.length) facets.push(loaders.map((l) => `loaders:${l}`));
   if (gvs.length) facets.push(gvs.map((v) => `game_versions:${v}`));
+  if (cats.length) facets.push(cats.map((c) => `categories:${c}`));
   const params = new URLSearchParams({
     query: String(a?.query ?? ""),
     limit: String(Number(a?.limit ?? 50)),
@@ -499,6 +501,8 @@ const commands: Record<string, Cmd> = {
     if (query) hits = hits.filter((h) => h.title.toLowerCase().includes(query) || h.description.toLowerCase().includes(query));
     const loaders = (a?.loaders as string[] | undefined) ?? [];
     if (kind === "mod" && loaders.length && !loaders.includes("fabric")) hits = [];
+    const cats = (a?.categories as string[] | undefined) ?? [];
+    if (cats.length) hits = hits.filter((h) => cats.some((c) => (h.display_categories ?? []).includes(c)));
     return { hits, total_hits: hits.length };
   },
   modrinth_versions: async (a) => {
