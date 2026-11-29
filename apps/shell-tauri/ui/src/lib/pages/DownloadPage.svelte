@@ -25,10 +25,12 @@
      存档/光影 ‖ 按ID/收藏），右侧为当前分区内容。
      游戏分区 = ZL2 两步流：SelectGameVersionScreen（版本列表，点行进入）→
      DownloadGameWithAddonScreen（加载器列表：原版/Fabric/Quilt/Forge/NeoForge/OptiFine
-     + loader 版本列表 + 开始下载）。存档数据源为 CurseForge（ZL2 同款：Modrinth 无存档
-     分类），接入排期中先占位。 */
+     + loader 版本列表 + 开始下载）。
+     模组/整合包/资源包/光影/存档 = 双平台搜索屏（Modrinth + CurseForge@MCIM 镜像，
+     ZL2 Platform 枚举同款）；存档仅 CurseForge（Modrinth 无存档分类，ZL2 同款）；
+     版本行点击 = ZL2 DownloadDialog（目标版本多选 + 依赖勾选）。 */
 
-  type Tab = "game" | ModrinthKind | "saves" | "byid" | "favorites";
+  type Tab = "game" | Exclude<ModrinthKind, "saves"> | "saves" | "byid" | "favorites";
   let tab = $state<Tab>(downloadNav.tab as Tab);
   const rail: { id: Tab; label: string; icon: string; division?: boolean }[] = [
     { id: "game", label: "游戏", icon: "play" },
@@ -320,19 +322,10 @@
           status={importState.progress.status}
         />
       {:else if tab === "saves"}
-        <!-- 存档分区：ZL2 同款分区位，数据源 CurseForge（Modrinth 无存档分类） -->
-        <div class="card panel rise" style="--i:1">
-          <div class="card-title-row">
-            <Icon name="folder" />
-            <h3>存档下载</h3>
-            <span class="badge badge-warn">数据源接入中</span>
-          </div>
-          <p class="page-sub">
-            ZL2 的存档分区走 CurseForge（Modrinth 无存档分类）；CurseForge API 需要
-            密钥（ZL2/FCL 内置各自凭据），本项目接入路径为 MCIM 公共镜像
-            （mod.mcimirror.top，ZL2 同款），接入后此分区与模组分区同一交互。
-          </p>
-        </div>
+        <!-- 存档分区：ZL2 同款分区位，数据源 CurseForge（Modrinth 无存档分类）。
+             CurseForge 走 MCIM 公共镜像（mod.mcimirror.top，ZL2 MCIMMirror 同款
+             通道，免密钥）；存档安装 = zip 解压到 saves/（Rust curseforge.rs）。 -->
+        <ModrinthPanel kind="saves" />
       {:else if tab === "byid"}
         <!-- 按ID下载（ZL2 SearchIdScreen 同款：直接输入 project ID / Slug） -->
         <div class="card panel rise" style="--i:1">
@@ -340,11 +333,11 @@
             <Icon name="search" />
             <h3>按 ID 下载</h3>
           </div>
-          <p class="page-sub">输入 Modrinth 项目 ID 或 Slug 直查版本列表（如 sodium / AABBCCDD）</p>
+          <p class="page-sub">输入项目 ID 或 Slug 直查版本列表（如 sodium / AABBCCDD；CurseForge 仅支持数字 ID）</p>
           <div class="chip-row" style="margin-top:10px">
-            {#each ["mod", "resourcepack", "shaderpack", "modpack"] as k (k)}
+            {#each ["mod", "resourcepack", "shaderpack", "modpack", "saves"] as k (k)}
               <button class="chip" class:active={byIdKind === k} onclick={() => (byIdKind = k as ModrinthKind)}>
-                {{ mod: "模组", resourcepack: "资源包", shaderpack: "光影", modpack: "整合包" }[k]}
+                {{ mod: "模组", resourcepack: "资源包", shaderpack: "光影", modpack: "整合包", saves: "存档" }[k]}
               </button>
             {/each}
           </div>
@@ -382,7 +375,7 @@
                   <div class="hint">{f.description}</div>
                 </div>
                 <span class="v-badges">
-                  <span class="badge badge-dim">{{ mod: "模组", resourcepack: "资源包", shaderpack: "光影", modpack: "整合包" }[f.kind]}</span>
+                  <span class="badge badge-dim">{{ mod: "模组", resourcepack: "资源包", shaderpack: "光影", modpack: "整合包", saves: "存档" }[f.kind]}</span>
                 </span>
                 <span class="v-actions">
                   <button class="btn btn-sm btn-primary" onclick={() => openFavorite(i)}>查版本</button>

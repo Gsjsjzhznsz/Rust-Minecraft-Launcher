@@ -30,8 +30,8 @@
 use quartz_core::instance::DownloadProgress;
 use quartz_core::renderbus::{self, DeviceCaps};
 use quartz_core::{
-    auth, content, host_arch, instance, jvmops, lwjgl, meta, model, modkit, modrinth, paths,
-    platform, renderers, rules, runtime, settings, RuntimeCtx,
+    auth, content, curseforge, host_arch, instance, jvmops, lwjgl, meta, model, modkit, modrinth,
+    paths, platform, renderers, rules, runtime, settings, RuntimeCtx,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -2319,6 +2319,9 @@ async fn modrinth_install(
     version_id: String,
     kind: String,
     instance_id: Option<String>,
+    /// 显式依赖版本列表（ZL2 DownloadDialog 勾选语义：勾选即装、取消勾选即跳过；
+    /// None = 保持核心自动解析 REQUIRED 闭包的历史行为）。
+    dep_version_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
     if state
         .downloading
@@ -2369,6 +2372,40 @@ async fn modrinth_install(
             let v = modrinth::version(&client, &version_id)
                 .await
                 .map_err(|e| format!("版本解析失败：{e}"))?;
+            if let Some(dep_ids) = dep_version_ids {
+                // 显式依赖列表（ZL2 DownloadDialog 勾选语义）：先依赖后本体
+                let dir_kind = match kind.as_str() {
+                    "mod" => "mods",
+                    "resourcepack" => "resourcepacks",
+                    _ => "shaderpacks",
+                };
+                let base = instance_dir_for(&instance_id).unwrap_or_else(paths::minecraft_dir);
+                let dest = base.join(dir_kind);
+                let total = dep_ids.len() + 1;
+                let mut installed = Vec::new();
+                for (i, dep_id) in dep_ids.iter().enumerate() {
+                    let dv = match modrinth::version(&client, dep_id).await {
+                        Ok(dv) => dv,
+                        Err(_) => continue, // 依赖 404 / 下线：跳过不阻塞本体
+                    };
+                    if let Some(f) = modrinth::pick_primary(&dv) {
+                        emit("download", i + 1, total, &f.filename, false, None);
+                        let r = modrinth::download_file(&client, f, &dest)
+                            .await
+                            .map_err(|e| format!("依赖下载失败：{e}"))?;
+                        installed.push(r.0);
+                    }
+                }
+                if let Some(f) = modrinth::pick_primary(&v) {
+                    emit("download", total, total, &f.filename, false, None);
+                    let r = modrinth::download_file(&client, f, &dest)
+                        .await
+                        .map_err(|e| format!("下载失败：{e}"))?;
+                    installed.push(r.0);
+                }
+                emit("done", 1, 1, &installed.join(", "), true, None);
+                return Ok(());
+            }
             if kind == "modpack" {
                 let tmp_dir = app
                     .path()
@@ -2421,6 +2458,169 @@ async fn modrinth_install(
             if let Ok(mut b) = busy.lock() {
                 *b = false;
             }
+        }
+    });
+    Ok(())
+}
+
+/// CurseForge 依赖文件引用（依赖文件属于其自身项目）。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CfDepRef {
+    pub project_id: i64,
+    pub file_id: i64,
+}
+
+/// CurseForge 搜索（MCIM 镜像优先 + 官方兜底；ZL2 双平台下载页同款）。
+#[tauri::command]
+async fn curseforge_search(
+    query: Option<String>,
+    kind: String,
+    categories: Option<Vec<String>>,
+    loader: Option<String>,
+    game_version: Option<String>,
+    index: Option<String>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<curseforge::SearchResp, String> {
+    let q = curseforge::CfSearchQuery {
+        query: query.unwrap_or_default(),
+        kind,
+        categories: categories.unwrap_or_default(),
+        loader,
+        game_version,
+        sort: index.unwrap_or_else(|| "relevance".to_string()),
+        offset: offset.unwrap_or(0),
+        limit: limit.unwrap_or(20).min(50),
+    };
+    curseforge::search(&meta::http_client(), &q)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// CurseForge 项目详情。
+#[tauri::command]
+async fn curseforge_project(project_id: i64) -> Result<curseforge::CfProject, String> {
+    curseforge::project(&meta::http_client(), project_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// CurseForge 项目版本文件列表。
+#[tauri::command]
+async fn curseforge_versions(
+    project_id: i64,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> Result<Vec<curseforge::CfFile>, String> {
+    curseforge::versions(
+        &meta::http_client(),
+        project_id,
+        game_version.as_deref(),
+        loader.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// CurseForge 安装：本体 + 勾选依赖文件落内容目录；存档 zip 自动解压。
+/// （ZL2 DownloadDialog 语义：目标版本/依赖勾选由 UI 层决定后传入。）
+#[tauri::command]
+async fn curseforge_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: i64,
+    file_id: i64,
+    /// 勾选的依赖文件（各自所属项目 id + 文件 id；ZL2 DownloadDialog 勾选语义）
+    dep_files: Option<Vec<CfDepRef>>,
+    kind: String,
+    instance_id: Option<String>,
+) -> Result<(), String> {
+    if state
+        .downloading
+        .lock()
+        .map_err(|_| "内部状态锁异常")?
+        .clone()
+    {
+        return Err("已有下载任务正在进行，请等待完成后再试".to_string());
+    }
+    if !["mod", "resourcepack", "shaderpack", "saves"].contains(&kind.as_str()) {
+        return Err(format!("不支持的内容类型：{kind}"));
+    }
+    let app = app.clone();
+    let busy = state.downloading.clone();
+    if let Ok(mut b) = busy.lock() {
+        *b = true;
+    }
+    tauri::async_runtime::spawn(async move {
+        let emit_app = app.clone();
+        let emit = move |stage: &str,
+                         current: usize,
+                         total: usize,
+                         file: &str,
+                         done: bool,
+                         error: Option<String>| {
+            let _ = emit_app.emit(
+                "curseforge://progress",
+                &instance::DownloadProgress {
+                    stage: stage.to_string(),
+                    current: current as u64,
+                    total: total as u64,
+                    percent: if total > 0 {
+                        (current as f64 / total as f64) * 100.0
+                    } else if done {
+                        100.0
+                    } else {
+                        0.0
+                    },
+                    file: file.to_string(),
+                    done,
+                    error,
+                },
+            );
+        };
+        let result: Result<(), String> = async {
+            let client = meta::http_client();
+            emit("resolve", 0, 0, &format!("{project_id}/{file_id}"), false, None);
+            let main = curseforge::file_detail(&client, project_id, file_id)
+                .await
+                .map_err(|e| format!("文件解析失败：{e}"))?;
+            let mut deps = Vec::new();
+            for d in dep_files.unwrap_or_default() {
+                match curseforge::file_detail(&client, d.project_id, d.file_id).await {
+                    Ok(f) => deps.push(f),
+                    Err(_) => continue, // 依赖文件失效：跳过不阻塞本体
+                }
+            }
+            let dir_kind = match kind.as_str() {
+                "mod" => "mods",
+                "resourcepack" => "resourcepacks",
+                "shaderpack" => "shaderpacks",
+                _ => "saves",
+            };
+            let base = instance_dir_for(&instance_id).unwrap_or_else(paths::minecraft_dir);
+            let dest = base.join(dir_kind);
+            let r = curseforge::install_files(
+                &client,
+                main,
+                deps,
+                &dest,
+                &kind,
+                |p: quartz_core::curseforge::CfInstallProgress| {
+                    emit(&p.stage, p.current, p.total, &p.file, false, None);
+                },
+            )
+            .await
+            .map_err(|e| format!("安装失败：{e}"))?;
+            emit("done", 1, 1, &r.installed.join(", "), true, None);
+            Ok(())
+        }
+        .await;
+        if let Err(e) = &result {
+            emit("error", 0, 0, "", false, Some(e.clone()));
+        }
+        if let Ok(mut b) = busy.lock() {
+            *b = false;
         }
     });
     Ok(())
@@ -2573,7 +2773,39 @@ fn get_settings() -> serde_json::Value {
         "azureClientId": s.azure_client_id,
         "memoryMb": s.memory_mb,
         "selectedInstance": s.selected_instance,
+        "gameSource": s.game_source.clone().unwrap_or_else(|| "auto".into()),
+        "addonSource": s.addon_source.clone().unwrap_or_else(|| "auto".into()),
+        "curseforgeApiKeySet": s.curseforge_api_key.is_some(),
     })
+}
+
+/// 读取镜像源档位（游戏源 / 资源平台源）。
+#[tauri::command]
+fn get_mirror_sources() -> serde_json::Value {
+    let s = settings::load();
+    json!({
+        "gameSource": s.game_source.clone().unwrap_or_else(|| "auto".into()),
+        "addonSource": s.addon_source.clone().unwrap_or_else(|| "auto".into()),
+    })
+}
+
+/// 设置镜像源档位（ZL2 三档：auto / official / mirror）。
+#[tauri::command]
+fn set_mirror_sources(game: Option<String>, addon: Option<String>) -> Result<(), String> {
+    let mut s = settings::load();
+    if let Some(g) = &game {
+        if !["auto", "official", "mirror"].contains(&g.as_str()) {
+            return Err(format!("不支持的档位：{g}"));
+        }
+        s.game_source = Some(g.clone());
+    }
+    if let Some(a) = &addon {
+        if !["auto", "official", "mirror"].contains(&a.as_str()) {
+            return Err(format!("不支持的档位：{a}"));
+        }
+        s.addon_source = Some(a.clone());
+    }
+    settings::save(&s).map_err(|e| e.to_string())
 }
 
 /// 覆盖式设置用户自定义 JVM 参数。
@@ -3706,6 +3938,12 @@ pub fn run() {
             modrinth_versions,
             modrinth_project,
             modrinth_install,
+            curseforge_search,
+            curseforge_project,
+            curseforge_versions,
+            curseforge_install,
+            get_mirror_sources,
+            set_mirror_sources,
             rename_instance_cmd,
             duplicate_instance_cmd,
             toggle_content_cmd,

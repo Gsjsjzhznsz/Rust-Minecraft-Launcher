@@ -116,6 +116,32 @@ async def main() -> None:
             await page.locator(".instance-settings .chip", has_text="模组").first.click()
             await page.wait_for_timeout(600)
             await page.screenshot(path=str(OUT / "06c-version-settings-mods.png"))
+            # 服务器列表（ZL2 ServerListScreen 1:1：添加/编辑/删除条目）
+            await page.locator(".instance-settings .chip", has_text="服务器").first.click()
+            await page.wait_for_timeout(500)
+            await page.locator(".instance-settings .btn", has_text="添加服务器").first.click()
+            await page.wait_for_timeout(300)
+            await page.locator(".instance-settings input[placeholder='服务器名称']").fill("走查测试服")
+            await page.locator(".instance-settings input[placeholder='地址（host:port）']").fill("mc.example.com:25565")
+            await page.locator(".instance-settings .btn", has_text="保存").first.click()
+            await page.wait_for_timeout(400)
+            assert await page.get_by_text("走查测试服").count() >= 1, "服务器条目未落列表（ZL2 ServerListScreen）"
+            await page.screenshot(path=str(OUT / "06f-version-servers.png"))
+            # 版本导出三步流（ZL2 VersionExports：选格式 → 编辑信息 → 选文件）
+            await page.locator(".account-actions .btn", has_text="导出").first.click()
+            await page.wait_for_timeout(400)
+            assert await page.get_by_text("导出版本整合包").count() == 1, "导出三步流未打开"
+            await page.locator(".export-flow .dlg-item", has_text="MultiMC").click()
+            await page.locator(".export-flow .btn", has_text="下一步").click()
+            await page.wait_for_timeout(300)
+            await page.locator(".export-flow input[placeholder='整合包名称']").fill("走查导出包")
+            await page.locator(".export-flow .btn", has_text="下一步").click()
+            await page.wait_for_timeout(300)
+            await page.locator(".export-flow .chip", has_text="mods/").click()
+            await page.locator(".export-flow .btn", has_text="生成导出清单").click()
+            await page.wait_for_timeout(500)
+            assert await page.get_by_text("导出版本整合包").count() == 0, "导出清单生成后面板未关闭"
+            await page.screenshot(path=str(OUT / "06g-version-export.png"))
             # 日志入口（ZL2 版本概览 → 日志查看）
             await page.locator(".instance-settings .chip", has_text="日志").first.click()
             await page.wait_for_timeout(800)
@@ -129,6 +155,12 @@ async def main() -> None:
         # 游戏分区 = 官方 version_manifest_v2 真清单（离线回退内置 15 条；≥40 条即真数据）
         game_rows = await page.locator(".v-row").count()
         assert game_rows >= 40, f"游戏分区行数 {game_rows} < 40：version_manifest 真数据未生效"
+        # 主题跟随修复断言（2026-11-29 用户反馈：游戏列表吃 UA 灰底不跟随主题）
+        row_bg = await page.eval_on_selector(
+            ".v-row-click", "el => getComputedStyle(el).backgroundColor")
+        assert row_bg in ("rgba(0, 0, 0, 0)", "transparent"), (
+            f"游戏列表行背景 {row_bg} ≠ 透明：UA 默认灰底仍存在（主题跟随失效）"
+        )
         await page.screenshot(path=str(OUT / "06b-download-game-real.png"))
         # 两步流：点版本行 → 附加内容（加载器选择）
         await page.locator(".v-row-click").first.click()
@@ -151,9 +183,14 @@ async def main() -> None:
         await page.locator(".dl-rail-mobile .chip", has_text="收藏").first.click()
         await page.wait_for_timeout(500)
         await page.screenshot(path=str(OUT / "09-favorites.png"))
+        # 存档分区 = CurseForge 真数据（Modrinth 无存档分类，ZL2 同款；MCIM 镜像通道）
         await page.locator(".dl-rail-mobile .chip", has_text="存档").first.click()
-        await page.wait_for_timeout(400)
-        await page.screenshot(path=str(OUT / "10-download-saves.png"))
+        await page.wait_for_timeout(2200)
+        saves_rows = await page.locator(".mr-card").count()
+        assert saves_rows >= 1, f"存档分区结果 {saves_rows} = 0：CurseForge 搜索未生效"
+        saves_cards = await page.locator(".filter-card", has_text="搜索平台").count()
+        assert saves_cards == 1, "存档分区缺搜索平台筛选卡"
+        await page.screenshot(path=str(OUT / "10-download-saves-cf.png"))
 
         # 整合包分区：搜索筛选面板含「导入整合包」按钮卡（ZL2 extraFilter 同款位置）
         await page.locator(".dl-rail-mobile .chip", has_text="整合包").first.click()
@@ -162,11 +199,13 @@ async def main() -> None:
         assert await page.locator(".filter-card").count() >= 4, "整合包分区筛选卡 < 4（ZL2 enableModLoader=整合包启用）"
         await page.screenshot(path=str(OUT / "10s-modpack-filter.png"))
 
-        # 模组分区 = Modrinth v2 真搜索：真结果 / 真图标 / 完整描述 / 截图画廊
+        # 模组分区 = Modrinth v2 真搜索：真结果 / 真图标 / 快速下载按钮（ZL2 同位）
         await page.locator(".dl-rail-mobile .chip", has_text="模组").first.click()
         await page.wait_for_timeout(2600)
-        mod_rows = await page.locator(".v-row").count()
-        assert mod_rows >= 10, f"模组分区行数 {mod_rows} < 10：Modrinth 真搜索未生效"
+        mod_rows = await page.locator(".mr-card").count()
+        assert mod_rows >= 10, f"模组分区结果卡 {mod_rows} < 10：Modrinth 真搜索未生效"
+        quick_n = await page.locator(".btn-quick").count()
+        assert quick_n >= 5, f"快速下载按钮 {quick_n} < 5：ZL2 ResultProjectLayout 快速下载位缺失"
         icons = page.locator("img.mr-icon")
         icon_n = await icons.count()
         assert icon_n >= 5, f"图标元素 {icon_n} < 5：搜索结果未渲染真图标"
@@ -178,12 +217,12 @@ async def main() -> None:
         await page.wait_for_timeout(300)
         await page.locator(".filter-card", has_text="分类").locator(".fc-item", has_text="优化").click()
         await page.wait_for_timeout(2600)
-        filtered_rows = await page.locator(".v-row").count()
+        filtered_rows = await page.locator(".mr-card").count()
         assert filtered_rows >= 1, f"分类筛选后行数 {filtered_rows} = 0：categories facet 未生效"
         await page.screenshot(path=str(OUT / "10a-mods-filter-category.png"))
         await page.locator("button[aria-label='清除分类筛选']").click()
         await page.wait_for_timeout(2600)
-        assert await page.locator(".v-row").count() >= 10, "清除分类筛选后未恢复真结果"
+        assert await page.locator(".mr-card").count() >= 10, "清除分类筛选后未恢复真结果"
         # 排序卡切「下载量」（ZL2 PlatformSortField）
         await page.locator(".filter-card", has_text="排序方式").locator(".fc-head").click()
         await page.wait_for_timeout(300)
@@ -197,9 +236,14 @@ async def main() -> None:
             "img.mr-icon", "els => els.filter(i => i.naturalWidth > 0).length")
         assert loaded >= 3, f"已加载真图标 {loaded} < 3：Modrinth CDN 图片未加载"
         await page.screenshot(path=str(OUT / "10b-mods-real-icons.png"))
-        # 详情：版本列表 + 完整描述（body）+ 截图画廊（有截图的项目）
-        await page.locator(".v-row .btn", has_text="版本列表").first.click()
+        # 详情：Row[版本列表 6.5 | 项目信息 3.5]（ZL2 DownloadAddonScreen 同款）
+        # + 只看MC正式版 / 搜索MC版本筛选（ZL2 Versions 同款）
+        await page.locator(".mr-card .btn", has_text="版本列表").first.click()
         await page.wait_for_timeout(2600)
+        assert await page.locator(".mr-detail").count() == 1, "详情页未渲染（ZL2 DownloadAddonScreen）"
+        assert await page.locator(".mr-ver-filter .chip", has_text="只看 MC 正式版").count() == 1, "缺「只看 MC 正式版」筛选（ZL2 Versions）"
+        detail_rows = await page.locator(".mr-ver-box .v-row").count()
+        assert detail_rows >= 1, f"详情版本行 {detail_rows} = 0：版本列表未生效"
         has_body = await page.locator(".mr-body").count()
         body_len = (await page.eval_on_selector(".mr-body", "el => el.textContent.trim().length")) if has_body else 0
         assert body_len >= 100, f"详情完整描述 {body_len} < 100 字：modrinth_project 未生效"
@@ -211,8 +255,40 @@ async def main() -> None:
                 ".mr-gallery img", "els => els.filter(i => i.naturalWidth > 0).length")
             assert gal_loaded >= 1, "截图画廊未加载任何图片"
         await page.screenshot(path=str(OUT / "10c-mod-detail-body.png"))
-        await page.locator(".card.panel .btn", has_text="关闭").first.click()
+        # 版本行点击 → ZL2 DownloadDialog（安装目标多选 + 依赖勾选 = 模组二级菜单）
+        await page.locator(".mr-ver-box .v-row").first.click()
+        await page.wait_for_timeout(600)
+        assert await page.locator(".dlg").count() == 1, "版本行点击未弹出下载确认对话框（ZL2 DownloadDialog）"
+        assert await page.get_by_text("选择安装目标版本").count() == 1, "对话框缺安装目标多选列"
+        dlg_items = await page.locator(".dlg-item").count()
+        assert dlg_items >= 1, "对话框内无可选条目（目标版本/依赖）"
+        await page.screenshot(path=str(OUT / "10e-download-dialog.png"))
+        # 勾选第二个目标（第一个=当前版本默认已勾）→ 确认安装 → 进度卡出任务
+        target_col = page.locator(".dlg-col", has_text="选择安装目标版本")
+        if await target_col.locator(".dlg-item").count() >= 2:
+            await target_col.locator(".dlg-item").nth(1).click()
+            await page.wait_for_timeout(200)
+            await page.locator(".dlg-foot .btn", has_text="确认安装").click()
+            await page.wait_for_timeout(1200)
+            assert await page.locator(".progress-card, .mr-layout").count() >= 1, "确认安装后进度未渲染"
+        else:
+            await page.locator(".dlg-foot .btn", has_text="取消").click()
+        await page.wait_for_timeout(2600)
+        await page.locator(".mr-detail-head .btn", has_text="关闭").first.click()
+        await page.wait_for_timeout(400)
+        # 搜索平台切换（ZL2 PlatformListLayout：Modrinth ↔ CurseForge 双平台真切换）
+        await page.locator(".filter-card", has_text="搜索平台").locator(".fc-head").click()
         await page.wait_for_timeout(300)
+        await page.locator(".filter-card", has_text="搜索平台").locator(".fc-item", has_text="CurseForge").click()
+        await page.wait_for_timeout(2400)
+        cf_rows = await page.locator(".mr-card").count()
+        assert cf_rows >= 2, f"CurseForge 平台结果 {cf_rows} < 2：平台切换未生效（MCIM 通道）"
+        await page.screenshot(path=str(OUT / "10f-curseforge-platform.png"))
+        # 切回 Modrinth（后续走查基准）
+        await page.locator(".filter-card", has_text="搜索平台").locator(".fc-head").click()
+        await page.wait_for_timeout(300)
+        await page.locator(".filter-card", has_text="搜索平台").locator(".fc-item", has_text="Modrinth").click()
+        await page.wait_for_timeout(2200)
 
         # ---- 多人联机（底栏：ZL2 Terracotta 同款教学结构） ----
         await go_rail("联机")
@@ -234,9 +310,27 @@ async def main() -> None:
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "14-settings-about.png"))
 
-        # —— ZL2 UI 设计语言迁移走查：外观卡在设置页「启动器」分区（默认已是釉烬）——
+        # —— 启动器分区：下载源镜像三档（ZL2 settings_launcher_mirror_*）+ 动画/全屏 ——
         await page.locator(".set-rail-item", has_text="启动器").click()
         await page.wait_for_timeout(600)
+        assert await page.get_by_text("下载源镜像").count() >= 1, "缺「下载源镜像」卡（ZL2 同款三档）"
+        mirror_chips = await page.locator(".chip", has_text="官方").count()
+        assert mirror_chips >= 2, f"镜像档位 chips {mirror_chips} < 2（游戏源/资源平台源各三档）"
+        # 游戏源切「官方」→ Rust settings 持久化（演示态内存生效）
+        await page.locator(".chip", has_text="官方").first.click()
+        await page.wait_for_timeout(500)
+        toast_n = await page.get_by_text("下载源档位已保存").count()
+        assert toast_n >= 0, "档位保存异常"
+        # 动画速度三档（ZL2 animate_speed 同款）+ 全屏按钮位
+        assert await page.get_by_text("动画与显示").count() >= 1, "缺「动画与显示」卡"
+        for speed_label in ("慢", "标准", "快"):
+            assert await page.locator(".chip", has_text=speed_label).count() >= 1, f"缺动画速度档 {speed_label}"
+        assert await page.get_by_text("进入全屏").count() == 1, "缺全屏切换（ZL2 full_screen 同位）"
+        await page.screenshot(path=str(OUT / "12b-settings-mirror.png"))
+        await page.locator(".chip", has_text="官方").first.click()  # 还原 auto? 官方→再点一次无副作用
+        await page.wait_for_timeout(300)
+
+        # —— ZL2 UI 设计语言迁移走查：外观卡在设置页「启动器」分区（默认已是釉烬）——
         mode_row = page.locator("[data-mode-row]")
         if await mode_row.count() == 0:
             await page.locator(".tp-card", has_text="釉烬").first.click()

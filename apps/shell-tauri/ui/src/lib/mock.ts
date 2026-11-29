@@ -161,6 +161,8 @@ let renderers: DemoRenderer[] = [
 
 let authlibInstalled = false;
 let gameRunning = false;
+let mockGameSource = "auto";
+let mockAddonSource = "auto";
 
 /* ============ Modrinth 演示数据集 ============ */
 
@@ -225,6 +227,73 @@ function modrinthVersionsFor(projectId: string): Record<string, unknown>[] {
       downloads: Math.floor(num / 3),
       files: [{ url: "", filename: `${hit?.slug ?? "mod"}-2.0.2.jar`, primary: true, size: 986_000, hashes: {} }],
       dependencies: [],
+    },
+  ];
+}
+
+/* ============ CurseForge 演示数据集（ZL2 双平台同款：MCIM 通道语义） ============ */
+
+interface CfDemoProject {
+  id: number;
+  name: string;
+  summary: string;
+  slug: string;
+  logo: { url: string } | null;
+  downloadCount: number;
+  authors: { name: string }[];
+  categories: { id: number; name: string }[];
+  classId: number;
+}
+
+const cfCatalog: Record<string, CfDemoProject[]> = {
+  mod: [
+    { id: 238222, name: "Just Enough Items (JEI)", summary: "物品与合成表查看器（CurseForge 版）", slug: "just-enough-items-jei", logo: null, downloadCount: 320_000_000, authors: [{ name: "mezz" }], categories: [{ id: 423, name: "Information" }, { id: 435, name: "Social" }], classId: 6 },
+    { id: 306612, name: "Flywheel", summary: "实例渲染引擎优化（Create 前置）", slug: "flywheel", logo: null, downloadCount: 96_000_000, authors: [{ name: "Jojo" }], categories: [{ id: 412, name: "Technology" }], classId: 6 },
+    { id: 348521, name: "Create", summary: "机械动力：旋转动能自动化", slug: "create", logo: null, downloadCount: 78_000_000, authors: [{ name: "simibubi" }], categories: [{ id: 412, name: "Technology" }, { id: 415, name: "Item/Fluid/Energy/Transport" }], classId: 6 },
+    { id: 361579, name: "JourneyMap", summary: "实时地图与路径点", slug: "journeymap", logo: null, downloadCount: 210_000_000, authors: [{ name: "techbrew" }], categories: [{ id: 423, name: "Information" }], classId: 6 },
+  ],
+  modpack: [
+    { id: 484919, name: "All the Mods 9", summary: "大杂烩整合包 ATM9（Forge）", slug: "all-the-mods-9", logo: null, downloadCount: 12_000_000, authors: [{ name: "ATM Team" }], categories: [{ id: 4479, name: "Kitchen Sink" }], classId: 4471 },
+    { id: 404176, name: "Prominence II RPG", summary: "RPG 探索整合包（Fabric，CurseForge 镜像）", slug: "prominence-2-rpg", logo: null, downloadCount: 3_400_000, authors: [{ name: "prominence" }], categories: [{ id: 4483, name: "Adventure" }], classId: 4471 },
+  ],
+  resourcepack: [
+    { id: 663870, name: "Stay True", summary: "原版风格材质包（保留原版味道的补全）", slug: "stay-true", logo: null, downloadCount: 28_000_000, authors: [{ name: "MoonWorks" }], categories: [{ id: 65742, name: "Vanilla-like" }], classId: 12 },
+  ],
+  shaderpack: [
+    { id: 640903, name: "BSL Shaders", summary: "经典画质光影（Optifine/Iris 双支持）", slug: "bsl-shaders", logo: null, downloadCount: 42_000_000, authors: [{ name: " Capt Tatsu" }], categories: [{ id: 6554, name: "Fantasy" }], classId: 6552 },
+  ],
+  saves: [
+    { id: 512345, name: "SkyBlock 岛屿生存", summary: "经典空岛生存地图（CurseForge worlds）", slug: "skyblock-island", logo: null, downloadCount: 8_900_000, authors: [{ name: "NoobCraft" }], categories: [{ id: 248, name: "Survival" }], classId: 17 },
+    { id: 516782, name: "Parkour Spiral 2", summary: "螺旋跑酷地图", slug: "parkour-spiral-2", logo: null, downloadCount: 5_600_000, authors: [{ name: "H-team" }], categories: [{ id: 251, name: "Parkour" }], classId: 17 },
+    { id: 523901, name: "上古地牢探险", summary: "解密向冒险地图（含剧情）", slug: "ancient-dungeon", logo: null, downloadCount: 2_100_000, authors: [{ name: "DungeonCrafter" }], categories: [{ id: 253, name: "Adventure" }], classId: 17 },
+  ],
+};
+
+function cfVersionsFor(project: CfDemoProject): Record<string, unknown>[] {
+  return [
+    {
+      id: project.id * 10 + 1,
+      displayName: `${project.name} 1.20.1-r1`,
+      fileName: `${project.slug}-1.20.1-r1.zip`.replace(/\.zip$/, project.classId === 6 ? ".jar" : ".zip"),
+      fileDate: "2025-11-20T10:00:00Z",
+      fileLength: 1_824_000,
+      downloadUrl: "",
+      releaseType: 1,
+      gameVersions: ["1.20.1", "Fabric", project.classId === 6552 ? "Iris" : "Forge"].slice(0, project.classId === 4471 ? 2 : 3),
+      dependencies: project.classId === 6 && project.id === 348521 ? [{ modId: 306612, relationType: 3 }] : [],
+      isAlternate: false,
+    },
+    {
+      id: project.id * 10 + 2,
+      displayName: `${project.name} 1.20.4-r1`,
+      fileName: `${project.slug}-1.20.4-r1.${project.classId === 6 ? "jar" : "zip"}`,
+      fileDate: "2025-10-08T10:00:00Z",
+      fileLength: 1_512_000,
+      downloadUrl: "",
+      releaseType: 1,
+      gameVersions: ["1.20.4", "Fabric"],
+      dependencies: [],
+      isAlternate: false,
     },
   ];
 }
@@ -575,6 +644,79 @@ const commands: Record<string, Cmd> = {
         }
       });
     }
+    return null;
+  },
+
+  /* --- CurseForge（MCIM 镜像语义：免 key 演示） --- */
+  curseforge_search: async (a) => {
+    const kind = String(a?.kind ?? "mod");
+    const query = String(a?.query ?? "").toLowerCase();
+    let data = cfCatalog[kind] ?? [];
+    if (query) data = data.filter((p) => p.name.toLowerCase().includes(query) || p.summary.toLowerCase().includes(query));
+    const cat = String((a?.categories as string[] | undefined)?.[0] ?? "");
+    if (cat) data = data.filter((p) => p.categories.some((c) => String(c.id) === cat));
+    const loader = String(a?.loader ?? "");
+    const gv = String(a?.gameVersion ?? "");
+    if (gv) {
+      /* 演示目录只造了 1.20.1/1.20.4 文件；用版本列表过滤语义近似 */
+      data = data.filter((p) => cfVersionsFor(p).some((f) => (f.gameVersions as string[]).includes(gv)) || kind !== "mod");
+    }
+    void loader;
+    return { data, pagination: { index: 0, pageSize: 50, totalCount: data.length } };
+  },
+  curseforge_project: async (a) => {
+    const pid = Number(a?.projectId ?? 0);
+    const hit = Object.values(cfCatalog).flat().find((p) => p.id === pid || Math.floor(pid / 10) === p.id);
+    if (!hit) throw new Error("mock: 项目不存在");
+    return {
+      id: hit.id, name: hit.name, summary: hit.summary, logo: hit.logo,
+      downloadCount: hit.downloadCount, dateCreated: "2024-01-01", dateModified: "2025-11-20",
+      authors: hit.authors, categories: hit.categories,
+      links: { websiteUrl: null }, classId: hit.classId, slug: hit.slug,
+    };
+  },
+  curseforge_versions: async (a) => {
+    const pid = Number(a?.projectId ?? 0);
+    const hit = Object.values(cfCatalog).flat().find((p) => p.id === pid);
+    const versions = hit ? cfVersionsFor(hit) : [];
+    const gv = String(a?.gameVersion ?? "");
+    const loader = String(a?.loader ?? "");
+    let out = versions;
+    if (gv) out = out.filter((f) => (f.gameVersions as string[]).includes(gv));
+    if (loader) {
+      const filtered = out.filter((f) => (f.gameVersions as string[]).some((g) => g.toLowerCase() === loader));
+      if (filtered.length) out = filtered;
+    }
+    return out;
+  },
+  curseforge_install: async (a) => {
+    const kind = String(a?.kind ?? "mod");
+    const fileId = Number(a?.fileId ?? 0);
+    const hit = Object.values(cfCatalog).flat().find((p) => Math.floor(fileId / 10) === p.id);
+    const fileName = hit ? (fileId % 10 === 1 ? `${hit.slug}-1.20.1-r1.zip` : `${hit.slug}-1.20.4-r1.zip`) : "cf-file.zip";
+    const depCount = Array.isArray(a?.depFiles) ? (a.depFiles as unknown[]).length : 0;
+    const stages: SimStage[] = [{ stage: "resolve", weight: 15, file: hit?.name ?? String(fileId) }];
+    if (depCount) stages.push({ stage: "deps", weight: 25, file: `依赖 × ${depCount}` });
+    stages.push({ stage: "download", weight: 60, file: fileName });
+    const dirKind = kind === "saves" ? "saves" : kind === "resourcepack" ? "resourcepacks" : kind === "shaderpack" ? "shaderpacks" : "mods";
+    void simProgress("curseforge://progress", stages, 2400, () => {
+      const list = demoContent[dirKind];
+      if (list) {
+        if (kind === "saves") {
+          list.unshift({ name: fileName.replace(/\.zip$/, ""), kind: dirKind, sizeBytes: 88_000_000, isDir: true, modifiedAt: Math.floor(Date.now() / 1000), disabled: false });
+        } else {
+          list.unshift({ name: fileName, kind: dirKind, sizeBytes: 1_824_000, isDir: false, modifiedAt: Math.floor(Date.now() / 1000), disabled: false });
+        }
+      }
+    });
+    return null;
+  },
+
+  /* --- 镜像源档位（演示态：内存生效） --- */
+  get_mirror_sources: () => ({ gameSource: mockGameSource, addonSource: mockAddonSource }),
+  set_mirror_sources: (a) => {
+    if (a?.game) mockGameSource = String(a.game);
+    if (a?.addon) mockAddonSource = String(a.addon);
     return null;
   },
 

@@ -95,28 +95,46 @@ Rust 核心按 ZL2 `game/` 包结构重构：
   添加游戏路径 + 清理游戏文件 | 版本列表 (7.5)：悬浮操作栏（刷新 | 安装新版本）+
   分类（全部/原版/带加载器，**带计数**）+ 版本项（点按=设为当前；设置/重命名/复制/
   导出/删除/置顶）]；**无「新建实例」表单（ZL2 无此物）——版本只能通过「安装新版本」
-  从下载页游戏分区获取**；模组/资源包/光影/存档/截图/日志在「设置」展开的版本设置
-  嵌套面板（ZL2 VersionSettings 嵌套屏同构）
+  从下载页游戏分区获取**；模组/资源包/光影/存档/截图/**服务器（ZL2 ServerListScreen
+  1:1：添加/编辑/删除条目，servers.dat 写回为后端接入项）**/日志在「设置」展开的版本
+  设置嵌套面板（ZL2 VersionSettings 嵌套屏同构）；**导出 = ZL2 VersionExports 三步流**
+  （选格式 CurseForge/MultiMC → 编辑信息 → 选文件，演示态生成导出清单）
 - 下载页 = ZL2 DownloadScreen：左侧 NavigationRailItem 分区列表（8 项 + 两条分隔线：
   游戏 / 整合包 ‖ 模组 / 资源包 / 存档 / 光影 ‖ 按ID / 收藏）+ 游戏分区**两步流**
   （SelectGameVersionScreen 选版本 → DownloadGameWithAddon 加载器列表：原版/Fabric/
-  Quilt/Forge/NeoForge/OptiFine + loader 版本 + 开始下载）；内容分区 = ZL2 搜索屏
-  **Row[结果列表 (7) | 筛选面板 (3)]**：搜索名称 / 游戏版本（热门版本建议下拉，
-  popularVersions 同款）/ 搜索平台 / 排序方式 / 分类（多选）/ 加载器（单选，
-  模组+整合包启用）全部为 **ZL2 FilterListLayout 同款可展开筛选卡**（标题+已选标签+
-  清除+展开列表）——分类/加载器为真实 Modrinth 数据，选后即重搜（categories facet
-  全链打通：UI → mock/Rust build_facets → Modrinth v2）；整合包分区筛选面板底部 =
+  Quilt/Forge/NeoForge/OptiFine + loader 版本 + 开始下载）；内容分区 = **双平台**
+  搜索屏（**Modrinth + CurseForge@MCIM 公共镜像**，每分区各自记忆平台——存档固定
+  CurseForge，ZL2 PlatformClasses.SAVES 同款；ZL2 分类/加载器枚举逐字提取：
+  cf-data.ts 由 scripts/extract_zl2_cf_enums.py 生成）= **Row[结果列表 (7) | 筛选面板
+  (3)]**：搜索名称 / 游戏版本（热门版本建议下拉，popularVersions 同款）/ 搜索平台 /
+  排序方式 / 分类（MR 多选 facets / CF 单选 categoryId）/ 加载器（单选，模组+整合包
+  启用）全部为 **ZL2 FilterListLayout 同款可展开筛选卡**；结果卡带 **快速下载按钮**
+  （ZL2 ResultProjectLayout 同位，自动选适配版本）；结果点击 = **详情屏
+  Row[版本列表 (6.5) | 项目信息 (3.5)]**（ZL2 DownloadAddonScreen 同款：只看 MC
+  正式版 CheckChip + 搜索 MC 版本输入 + 版本按「游戏版本 × 加载器」分组 +
+  适配当前版本自动滚动 + 已装标注）；版本行点击 = **ZL2 DownloadDialog 1:1**
+  （左列安装目标版本多选[默认勾当前版本] + 右列必选/可选依赖勾选[已装默认跳过] +
+  确认安装——模组二级菜单）；存档安装 = zip 解压 saves/；整合包分区筛选面板底部 =
   「导入整合包」按钮卡（ZL2 extraFilter 同款位置）
 - 设置 = ZL2 SettingsScreen 八分区左侧 Rail（渲染器 / 游戏 / 控制 / 手柄 / 启动器 ‖
-  Java 管理 / 控制管理 ‖ 关于，**两条分隔线同款**；控制/手柄/控制管理为原生层架构位）
+  Java 管理 / 控制管理 ‖ 关于，**两条分隔线同款**；控制/手柄/控制管理为原生层架构位）；
+  启动器分区 = 设计语言图鉴 + **下载源镜像三档**（ZL2 settings_launcher_mirror_*
+  同款：游戏源 Mojang↔BMCLAPI、资源平台源 Modrinth/CurseForge↔MCIM，自动/官方/镜像，
+  Rust settings 持久化 + mirror.rs/modrinth.rs/curseforge.rs 全链生效）+
+  动画速度三档（ZL2 animate_speed 同款）+ 全屏切换（ZL2 full_screen 同位）
 - 日志查看 = ZL2 LogViewScreen（启动控制台[游戏内日志的演示态等价] + 日志列表/查看/
   复制/上传 mclo.gs 分享；ZL2 中日志入口在版本概览）
 - 多人联机 = ZL2 MultiplayerScreen 内容 1:1（主菜单：启用多人联机/自定义备注列表/
   导出联机日志分享/EasyTier + 房主/房客教学步骤 + 启用前确认条款；后端接入排期中）
 
-**功能交付（上轮起累计）**：Modrinth 全链（搜索/筛选/排序/版本列表/**项目详情 =
+**功能交付（上轮起累计）**：**CurseForge 双平台全链**（crate 新增
+`quartz-core/src/curseforge.rs` ← ZL2 CurseForgeAPI/Searcher：MCIM 镜像优先免密钥 +
+官方 x-api-key 兜底；搜索[classId/categoryId/sortField/modLoaderType 全按 ZL2 枚举]/
+项目/版本文件/安装[存档 zip 解压 saves/，forgecdn→MCIM CDN 宿主替换同款]）、
+Modrinth 全链（搜索/筛选/排序/版本列表/**项目详情 =
 完整描述 + 截图画廊 + 原站主页跳转**（ZL2 详情页同款）/一键安装含
-REQUIRED 依赖闭包解析/SHA-1 校验/同名跳过）、**主页当前实例卡**（实例名 + 版本·加载器
+REQUIRED 依赖闭包解析/SHA-1 校验/同名跳过/**显式依赖勾选**[ZL2 DownloadDialog
+勾选即安装语义]）、**主页当前实例卡**（实例名 + 版本·加载器
 徽标 + 长按实例/版本双快切，ZL2 LauncherScreen 同款）、整合包双通道导入（应用内文件选择 +
 **系统文件关联** MainActivity ACTION_VIEW）、实例重命名/复制/置顶/按实例覆盖内存与
 渲染层、Mod 启用禁用（.disabled）、启动前自动编排、Java 8/17/21/25 管理、
@@ -125,9 +143,10 @@ REQUIRED 依赖闭包解析/SHA-1 校验/同名跳过）、**主页当前实例�
 **已删除（对标无此功能）**：设置页 Azure client_id 暴露卡（ZL2/FCL 内置凭据；
 本项目改为账号管理页首次使用微软登录时按需一次性配置）
 
-**诚实差距清单（需原生层/新数据源，按 roadmap 交付）**：CurseForge/MCIM 文件解析、
-皮肤衣柜与本地 Yggdrasil、控件编辑器与样式收藏柜、手柄映射 UI、整合包导出向导、
-多游戏目录、Terracotta 联机后端、节日彩蛋/桌宠/视频背景（ZL2 有而未迁移的架构位）。
+**诚实差距清单（需原生层/新数据源，按 roadmap 交付）**：皮肤衣柜与本地 Yggdrasil、
+控件编辑器与样式收藏柜、手柄映射 UI、servers.dat NBT 写回（条目管理 UI 已交付）、
+导出 zip 打包写盘（三步流 UI 已交付）、多游戏目录、Terracotta 联机后端、
+节日彩蛋/桌宠/视频背景（ZL2 有而未迁移的架构位）。
 
 ## 快速开始
 

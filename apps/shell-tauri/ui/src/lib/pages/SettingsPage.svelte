@@ -7,6 +7,9 @@
     downloadRenderer,
     downloadJavaRuntime,
     envState,
+    mirrorState,
+    refreshMirrorSources,
+    setMirrorSources,
     permBanners,
     refreshAssetsStatus,
     refreshJavaRuntimes,
@@ -65,6 +68,60 @@
 
   function onMemInput(e: Event) {
     memSlider = Number((e.target as HTMLInputElement).value);
+  }
+
+  /* ---- 下载源镜像三档（ZL2 settings_launcher_mirror_* 同款） ---- */
+  const MIRROR_OPTIONS = [
+    { id: "auto", label: "自动" },
+    { id: "official", label: "官方" },
+    { id: "mirror", label: "镜像" },
+  ] as const;
+  const mirrorBadge = $derived.by(() => {
+    const v = `${mirrorState.gameSource}/${mirrorState.addonSource}`;
+    if (v === "auto/auto") return { cls: "ok", text: "自动（镜像优先）" };
+    if (v.includes("official")) return { cls: "dim", text: "仅官方" };
+    return { cls: "info", text: "镜像优先" };
+  });
+  function applyMirror(game: "auto" | "official" | "mirror", addon: "auto" | "official" | "mirror") {
+    void setMirrorSources(game, addon);
+  }
+  void refreshMirrorSources;
+
+  /* ---- 动画速度三档（ZL2 settings_launcher_animate_speed 同款；CSS 变量档位） ---- */
+  const MOTION_OPTIONS = [
+    { id: "slow", label: "慢" },
+    { id: "normal", label: "标准" },
+    { id: "fast", label: "快" },
+  ] as const;
+  type MotionSpeed = (typeof MOTION_OPTIONS)[number]["id"];
+  const MOTION_KEY = "quartz.motionSpeed";
+  function loadMotionSpeed(): MotionSpeed {
+    return ((window.localStorage.getItem(MOTION_KEY) as MotionSpeed) || "normal");
+  }
+  let motionSpeed = $state<MotionSpeed>(loadMotionSpeed());
+  function setMotionSpeed(v: MotionSpeed) {
+    motionSpeed = v;
+    window.localStorage.setItem(MOTION_KEY, v);
+    document.documentElement.dataset.motion = v;
+  }
+  $effect(() => {
+    document.documentElement.dataset.motion = motionSpeed;
+  });
+
+  /* ---- 全屏（ZL2 settings_launcher_full_screen 同款语义） ---- */
+  let isFullscreen = $state(!!document.fullscreenElement);
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        isFullscreen = false;
+      } else {
+        await document.documentElement.requestFullscreen();
+        isFullscreen = true;
+      }
+    } catch {
+      /* WebView 可能拒绝无手势全屏 —— 静默 */
+    }
   }
 </script>
 
@@ -233,6 +290,62 @@
     </div>
 
     <div class="card panel rise" style="--i:2">
+      <div class="card-title-row">
+        <Icon name="spark" />
+        <h3>动画与显示</h3>
+      </div>
+      <div class="kv kv-row">
+        <span class="kv-key">动画速度</span>
+        <span class="kv-val">界面过渡与反馈节奏（ZL2 animate_speed 同款三档）</span>
+      </div>
+      <div class="chip-row">
+        {#each MOTION_OPTIONS as m (m.id)}
+          <button class="chip" class:active={motionSpeed === m.id} onclick={() => setMotionSpeed(m.id)}>
+            {m.label}
+          </button>
+        {/each}
+      </div>
+      <div class="kv kv-row" style="margin-top:10px">
+        <span class="kv-key">全屏显示</span>
+        <span class="kv-val">{isFullscreen ? "已全屏" : "窗口化"}</span>
+        <button class="btn btn-sm {isFullscreen ? 'btn-ghost' : 'btn-primary'}" onclick={toggleFullscreen}>
+          {isFullscreen ? "退出全屏" : "进入全屏"}
+        </button>
+      </div>
+      <p class="hint">全屏覆盖浏览器/WebView 安全区（ZL2 settings_launcher_full_screen 同款语义）</p>
+    </div>
+
+    <div class="card panel rise" style="--i:3">
+      <div class="card-title-row">
+        <Icon name="download" />
+        <h3>下载源镜像</h3>
+        <span class="badge badge-{mirrorBadge.cls}">{mirrorBadge.text}</span>
+      </div>
+      <p class="page-sub">
+        ZL2 同款三档策略（自动 / 官方 / 镜像）：游戏源 = Mojang 官方 ↔ BMCLAPI
+        （bmclapi2.bangbang93.com）；资源平台源 = Modrinth / CurseForge 官方 ↔ MCIM
+        公共镜像（mod.mcimirror.top，ZL2 MCIMMirror 同款镜像位，CurseForge 免密钥）。
+        镜像档位下镜像优先、失败自动回退官方。
+      </p>
+      <div class="kv"><span class="kv-key">游戏源（版本清单/库/资源）</span></div>
+      <div class="chip-row">
+        {#each MIRROR_OPTIONS as o (o.id)}
+          <button class="chip" class:active={mirrorState.gameSource === o.id} onclick={() => applyMirror(o.id, mirrorState.addonSource)}>
+            {o.label}
+          </button>
+        {/each}
+      </div>
+      <div class="kv" style="margin-top:10px"><span class="kv-key">资源平台源（Modrinth / CurseForge）</span></div>
+      <div class="chip-row">
+        {#each MIRROR_OPTIONS as o (o.id)}
+          <button class="chip" class:active={mirrorState.addonSource === o.id} onclick={() => applyMirror(mirrorState.gameSource, o.id)}>
+            {o.label}
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <div class="card panel rise" style="--i:4">
       <div class="card-title-row">
         <Icon name="folder" />
         <h3>存储</h3>

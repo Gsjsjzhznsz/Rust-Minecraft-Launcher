@@ -181,6 +181,61 @@ export type ProjectVersion = {
   dependencies: VersionDependency[];
 };
 
+/* ---- CurseForge（与 Rust curseforge.rs 契约一致，保留 API 原名 camelCase） ---- */
+export type CfProject = {
+  id: number;
+  name: string;
+  summary: string;
+  logo: { url: string } | null;
+  downloadCount: number;
+  dateCreated: string;
+  dateModified: string;
+  authors: { name: string }[];
+  categories: { id: number; name: string }[];
+  links: { websiteUrl?: string | null };
+  classId: number | null;
+  slug: string;
+};
+export type CfFile = {
+  id: number;
+  displayName: string;
+  fileName: string;
+  fileDate: string;
+  fileLength: number;
+  downloadUrl: string;
+  releaseType: number;
+  gameVersions: string[];
+  dependencies: { modId: number; relationType: number }[];
+  isAlternate: boolean;
+};
+export type CfSearchResp = {
+  data: CfProject[];
+  pagination: { index: number; pageSize: number; totalCount: number };
+};
+
+/* ---- 双平台下载（ZL2 Platform 枚举同款 + 下载计划契约） ---- */
+export type AddonPlatform = "modrinth" | "curseforge";
+export type AddonKind = "mod" | "modpack" | "resourcepack" | "shaderpack" | "saves";
+export type AddonInstallPlan = {
+  platform: AddonPlatform;
+  kind: AddonKind;
+  projectId: string;
+  /** MR：版本 id；CF：文件 id（十进制字符串） */
+  versionId: string;
+  /** MR 勾选依赖版本（ZL2 DownloadDialog 勾选即安装语义） */
+  depVersionIds: string[];
+  /** CF 勾选依赖文件（依赖文件属于其自身项目） */
+  depFiles: { projectId: string; fileId: string }[];
+  /** 安装目标实例 id 列表（ZL2 DownloadDialog 目标版本多选） */
+  targets: string[];
+};
+export type MirrorSources = {
+  gameSource: "auto" | "official" | "mirror";
+  addonSource: "auto" | "official" | "mirror";
+};
+export type ServerEntry = { id: string; name: string; address: string };
+export type ExportFormat = "curseforge" | "multimc";
+
 /* 项目完整详情（ZL2 详情页同款：完整描述 body + 截图 gallery） */
 export type GalleryItem = {
   url: string;

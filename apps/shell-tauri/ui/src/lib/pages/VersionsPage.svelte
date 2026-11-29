@@ -3,6 +3,8 @@
   import Icon from "../components/Icon.svelte";
   import {
     contentState,
+    session,
+    toast,
     deleteContent,
     duplicateInstance,
     instanceAction,
@@ -77,7 +79,14 @@
   });
 
   /* 展开的版本设置面板（ZL2 VersionSettings 嵌套屏同构） */
-  type VTab = "overview" | "mods" | "resourcepacks" | "shaderpacks" | "saves" | "screenshots";
+  type VTab =
+    | "overview"
+    | "mods"
+    | "resourcepacks"
+    | "shaderpacks"
+    | "saves"
+    | "screenshots"
+    | "servers";
   let expandedId = $state<string | null>(null);
   let vTab = $state<VTab>("overview");
   let memDraft = $state<Record<string, number>>({});
@@ -95,7 +104,8 @@
   }
   function switchVTab(t: VTab) {
     vTab = t;
-    if (t !== "overview") {
+    /* 服务器分区走 servers.dat 管理（不进内容目录扫描） */
+    if (t === "mods" || t === "resourcepacks" || t === "shaderpacks" || t === "saves" || t === "screenshots") {
       contentState.kind = t;
       void refreshContent();
     }
@@ -118,6 +128,101 @@
   async function deleteVersion(inst: { id: string }) {
     await instanceAction("delete", inst.id);
     void refreshInstances();
+  }
+
+  /* ---- 服务器列表（ZL2 ServerListScreen 1:1 交互：添加/编辑/删除服务器条目；
+     演示态 localStorage 持久化，servers.dat NBT 写回为后端接入项） ---- */
+  interface ServerEntryL {
+    id: string;
+    name: string;
+    address: string;
+  }
+  const serversByInstance = $state<Record<string, ServerEntryL[]>>(loadServers());
+  function loadServers(): Record<string, ServerEntryL[]> {
+    try {
+      return JSON.parse(window.localStorage.getItem("quartz.servers") ?? "{}") as Record<string, ServerEntryL[]>;
+    } catch {
+      return {};
+    }
+  }
+  function persistServers() {
+    window.localStorage.setItem("quartz.servers", JSON.stringify(serversByInstance));
+  }
+  function serversOf(id: string): ServerEntryL[] {
+    return serversByInstance[id] ?? [];
+  }
+  let serverEdit = $state<{ instanceId: string; editId: string | null; name: string; address: string } | null>(null);
+  function armServerAdd(instanceId: string) {
+    serverEdit = { instanceId, editId: null, name: "", address: "" };
+  }
+  function armServerEdit(instanceId: string, entry: ServerEntryL) {
+    serverEdit = { instanceId, editId: entry.id, name: entry.name, address: entry.address };
+  }
+  function submitServer() {
+    if (!serverEdit) return;
+    const list = serversByInstance[serverEdit.instanceId] ?? [];
+    if (serverEdit.editId) {
+      const i = list.findIndex((e) => e.id === serverEdit?.editId);
+      if (i >= 0) list[i] = { id: list[i].id, name: serverEdit.name.trim(), address: serverEdit.address.trim() };
+    } else {
+      list.push({ id: `srv-${Date.now()}`, name: serverEdit.name.trim() || "未命名服务器", address: serverEdit.address.trim() });
+    }
+    serversByInstance[serverEdit.instanceId] = list;
+    persistServers();
+    serverEdit = null;
+  }
+  function deleteServer(instanceId: string, entryId: string) {
+    const list = (serversByInstance[instanceId] ?? []).filter((e) => e.id !== entryId);
+    serversByInstance[instanceId] = list;
+    persistServers();
+  }
+
+  /* ---- 版本导出三步流（ZL2 VersionExports：SelectType → EditInfo → SelectFiles；
+     演示态生成导出清单，zip 打包写盘为后端接入项） ---- */
+  type ExportStep = "type" | "info" | "files";
+  const EXPORT_FORMATS = [
+    { id: "curseforge", label: "CurseForge（manifest.zip）", note: "manifest.json + overrides，CurseForge 客户端可直接导入" },
+    { id: "multimc", label: "MultiMC（mmc-pack.zip）", note: "mmc-pack.json + instance.cfg，MultiMC/Prism 可直接导入" },
+  ] as const;
+  let exportState = $state<{
+    instanceId: string | null;
+    step: ExportStep;
+    format: "curseforge" | "multimc";
+    name: string;
+    version: string;
+    author: string;
+    summary: string;
+    files: string[];
+  } | null>(null);
+  function armExport(instanceId: string, name: string) {
+    exportState = {
+      instanceId,
+      step: "type",
+      format: "curseforge",
+      name: `${name} 整合包`,
+      version: "1.0.0",
+      author: session.account?.username ?? "",
+      summary: "",
+      files: [],
+    };
+  }
+  function exportSelectableFiles(): string[] {
+    /* 演示态文件树：实例内容目录（真实现由后端遍历版本目录打包） */
+    return ["mods/", "resourcepacks/", "shaderpacks/", "saves/", "config/", "options.txt"];
+  }
+  function toggleExportFile(f: string) {
+    if (!exportState) return;
+    const i = exportState.files.indexOf(f);
+    if (i >= 0) exportState.files.splice(i, 1);
+    else exportState.files.push(f);
+  }
+  function finishExport() {
+    if (!exportState || !exportState.instanceId) return;
+    toast(
+      `导出清单已生成：${exportState.format} · ${exportState.files.length} 类文件（zip 打包写盘为后端接入项）`,
+      "ok",
+    );
+    exportState = null;
   }
 </script>
 
@@ -223,10 +328,7 @@
                 </button>
                 <button class="btn btn-sm btn-ghost" onclick={() => armRename(inst)}>重命名</button>
                 <button class="btn btn-sm btn-ghost" onclick={() => duplicateInstance(inst.id)}>复制</button>
-                <button
-                  class="btn btn-sm btn-ghost"
-                  onclick={() => alert("整合包导出为后端接入项（ZL2 VersionExports：选格式 → 编辑信息 → 选文件）。")}
-                >导出</button>
+                <button class="btn btn-sm btn-ghost" onclick={() => armExport(inst.id, inst.name)}>导出</button>
                 <button class="btn btn-sm btn-ghost" onclick={() => togglePin(inst.id)}>
                   {pinned.includes(inst.id) ? "取消置顶" : "置顶"}
                 </button>
@@ -237,7 +339,7 @@
               {#if expandedId === inst.id}
                 <div class="instance-settings" in:fade={{ duration: 140 }}>
                   <div class="chip-row">
-                    {#each [{ id: "overview", label: "概览" }, { id: "mods", label: "模组" }, { id: "resourcepacks", label: "资源包" }, { id: "shaderpacks", label: "光影" }, { id: "saves", label: "存档" }, { id: "screenshots", label: "截图" }] as t (t.id)}
+                    {#each [{ id: "overview", label: "概览" }, { id: "mods", label: "模组" }, { id: "resourcepacks", label: "资源包" }, { id: "shaderpacks", label: "光影" }, { id: "saves", label: "存档" }, { id: "screenshots", label: "截图" }, { id: "servers", label: "服务器" }] as t (t.id)}
                       <button class="chip" class:active={vTab === t.id} onclick={() => switchVTab(t.id as VTab)}>
                         {t.label}
                       </button>
@@ -280,6 +382,45 @@
                       </select>
                     </div>
                     <p class="hint">版本设置优先于全局设置（ZL2 VersionConfig 同款语义）；渲染层需已安装才可选用</p>
+                  {:else if vTab === "servers"}
+                    <!-- 服务器列表（ZL2 ServerListScreen 1:1：添加/编辑/删除条目） -->
+                    <div class="kv kv-row">
+                      <span class="kv-key">多人联机服务器（servers.dat）</span>
+                      <span class="kv-val">{serversOf(inst.id).length} 个条目</span>
+                      <button class="btn btn-sm btn-primary" onclick={() => armServerAdd(inst.id)}>添加服务器</button>
+                    </div>
+                    <p class="hint">
+                      ZL2 ServerListScreen 同款条目管理（名称 + 地址 + 延迟状态列）；
+                      servers.dat NBT 写回为后端接入项，当前演示态存储于本地。
+                    </p>
+                    {#if serverEdit && serverEdit.instanceId === inst.id}
+                      <div class="add-row">
+                        <input placeholder="服务器名称" bind:value={serverEdit.name} />
+                        <input placeholder="地址（host:port）" bind:value={serverEdit.address} />
+                        <button class="btn btn-sm btn-primary" onclick={submitServer}>保存</button>
+                        <button class="btn btn-sm btn-ghost" onclick={() => (serverEdit = null)}>取消</button>
+                      </div>
+                    {/if}
+                    <div class="version-list">
+                      {#if serversOf(inst.id).length === 0}
+                        <div class="list-note">暂无服务器条目 —— 点「添加服务器」创建（ZL2 AddServer 同款）</div>
+                      {:else}
+                        {#each serversOf(inst.id) as entry (entry.id)}
+                          <div class="v-row">
+                            <span class="avatar avatar-sm">{entry.name.slice(0, 1).toUpperCase()}</span>
+                            <div style="flex:1;min-width:0">
+                              <div class="v-name" style="min-width:auto">{entry.name}</div>
+                              <div class="hint">{entry.address}</div>
+                            </div>
+                            <span class="v-badges"><span class="badge badge-dim">状态列待后端 ping</span></span>
+                            <span class="v-actions">
+                              <button class="btn btn-sm btn-ghost" onclick={() => armServerEdit(inst.id, entry)}>编辑</button>
+                              <button class="btn btn-sm btn-danger" onclick={() => deleteServer(inst.id, entry.id)}>删除</button>
+                            </span>
+                          </div>
+                        {/each}
+                      {/if}
+                    </div>
                   {:else}
                     <div class="kv">
                       <span class="kv-key">作用域</span>
@@ -324,6 +465,54 @@
                         禁用 = 文件改名加 .disabled 后缀（ZL2/FCL 同款语义），文件保留、随时可启用。
                       </p>
                     {/if}
+                  {/if}
+                </div>
+              {/if}
+
+              <!-- 版本导出三步流（ZL2 VersionExports：SelectType → EditInfo → SelectFiles） -->
+              {#if exportState && exportState.instanceId === inst.id}
+                <div class="instance-settings export-flow" in:fade={{ duration: 140 }}>
+                  <div class="card-title-row">
+                    <Icon name="download" />
+                    <h3>导出版本整合包（ZL2 VersionExports 同款三步）</h3>
+                    <span class="title-spacer"></span>
+                    <button class="btn btn-sm btn-ghost" onclick={() => (exportState = null)}>关闭</button>
+                  </div>
+                  {#if exportState.step === "type"}
+                    <div class="export-steps"><span class="badge badge-ok">① 选格式</span><span class="badge badge-dim">② 编辑信息</span><span class="badge badge-dim">③ 选文件</span></div>
+                    {#each EXPORT_FORMATS as f (f.id)}
+                      <button class="dlg-item" class:checked={exportState.format === f.id} onclick={() => (exportState ? (exportState.format = f.id) : null)}>
+                        <span class="dlg-item-main">
+                          <span class="dlg-item-name">{f.label}</span>
+                          <span class="dlg-item-sub">{f.note}</span>
+                        </span>
+                      </button>
+                    {/each}
+                    <button class="btn btn-primary" style="align-self:flex-start" onclick={() => exportState && (exportState.step = "info")}>下一步</button>
+                  {:else if exportState.step === "info"}
+                    <div class="export-steps"><span class="badge badge-dim">① 选格式</span><span class="badge badge-ok">② 编辑信息</span><span class="badge badge-dim">③ 选文件</span></div>
+                    <div class="add-row"><input placeholder="整合包名称" bind:value={exportState.name} /></div>
+                    <div class="add-row"><input placeholder="版本号" bind:value={exportState.version} /><input placeholder="作者" bind:value={exportState.author} /></div>
+                    <textarea class="tree" rows="2" placeholder="简介（显示在平台主页）" bind:value={exportState.summary}></textarea>
+                    <div class="kv"><span class="kv-key">格式</span><span class="kv-val">{EXPORT_FORMATS.find((f) => f.id === exportState?.format)?.label}</span></div>
+                    <div style="display:flex;gap:8px">
+                      <button class="btn btn-ghost" onclick={() => exportState && (exportState.step = "type")}>上一步</button>
+                      <button class="btn btn-primary" onclick={() => exportState && (exportState.step = "files")}>下一步</button>
+                    </div>
+                  {:else}
+                    <div class="export-steps"><span class="badge badge-dim">① 选格式</span><span class="badge badge-dim">② 编辑信息</span><span class="badge badge-ok">③ 选文件</span></div>
+                    <div class="chip-row">
+                      {#each exportSelectableFiles() as f (f)}
+                        <button class="chip" class:active={exportState.files.includes(f)} onclick={() => toggleExportFile(f)}>
+                          {f}
+                        </button>
+                      {/each}
+                    </div>
+                    <p class="hint">已选 {exportState.files.length} 类文件；打包格式：{exportState.format === "curseforge" ? "manifest.json + overrides/" : "mmc-pack.json + instance.cfg"}。zip 打包写盘为后端接入项（演示态生成导出清单）。</p>
+                    <div style="display:flex;gap:8px">
+                      <button class="btn btn-ghost" onclick={() => exportState && (exportState.step = "info")}>上一步</button>
+                      <button class="btn btn-primary" disabled={exportState.files.length === 0} onclick={finishExport}>生成导出清单</button>
+                    </div>
                   {/if}
                 </div>
               {/if}
@@ -440,6 +629,33 @@
     cursor: pointer;
     text-align: left;
   }
+  .export-flow {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .export-steps {
+    display: flex;
+    gap: 8px;
+  }
+  .dlg-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: var(--border-w) solid var(--border-dim);
+    border-radius: var(--r-md, 12px);
+    background: var(--bg-inset);
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+  }
+  .dlg-item.checked { border-color: var(--accent); background: var(--accent-dim, var(--bg-hover)); }
+  .dlg-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .dlg-item-name { font-weight: 700; font-size: 13.5px; }
+  .dlg-item-sub { font-size: 11.5px; color: var(--text-faint); }
+  .kv-row { flex-direction: row; align-items: center; gap: 12px; }
+  .kv-row .kv-val { flex: 1; }
   .instance-settings {
     flex-basis: 100%;
     border-top: 1px dashed var(--border-dim);

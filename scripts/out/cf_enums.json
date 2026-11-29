@@ -1,0 +1,592 @@
+{
+ "categories": {
+  "mod": [
+   {
+    "id": "406",
+    "label": "世界元素",
+    "en": "WORLDGEN"
+   },
+   {
+    "id": "407",
+    "label": "生物群系",
+    "en": "BIOMES"
+   },
+   {
+    "id": "410",
+    "label": "维度",
+    "en": "DIMENSIONS"
+   },
+   {
+    "id": "408",
+    "label": "矿物与资源",
+    "en": "ORES_RESOURCES"
+   },
+   {
+    "id": "409",
+    "label": "天然结构",
+    "en": "STRUCTURES"
+   },
+   {
+    "id": "412",
+    "label": "科技",
+    "en": "TECHNOLOGY"
+   },
+   {
+    "id": "415",
+    "label": "管道与物流",
+    "en": "ITEM_FLUID_ENERGY_TRANSPORT"
+   },
+   {
+    "id": "4843",
+    "label": "自动化",
+    "en": "AUTOMATION"
+   },
+   {
+    "id": "417",
+    "label": "能源",
+    "en": "ENERGY"
+   },
+   {
+    "id": "4558",
+    "label": "红石",
+    "en": "REDSTONE"
+   },
+   {
+    "id": "436",
+    "label": "食物与烹饪",
+    "en": "FOOD"
+   },
+   {
+    "id": "416",
+    "label": "农业",
+    "en": "FARMING"
+   },
+   {
+    "id": "414",
+    "label": "运输",
+    "en": "TRANSPORT"
+   },
+   {
+    "id": "420",
+    "label": "仓储",
+    "en": "STORAGE"
+   },
+   {
+    "id": "419",
+    "label": "魔法",
+    "en": "MAGIC"
+   },
+   {
+    "id": "422",
+    "label": "冒险",
+    "en": "ADVENTURE"
+   },
+   {
+    "id": "424",
+    "label": "装饰",
+    "en": "DECORATION"
+   },
+   {
+    "id": "411",
+    "label": "生物",
+    "en": "MOBS"
+   },
+   {
+    "id": "434",
+    "label": "装备",
+    "en": "EQUIPMENT"
+   },
+   {
+    "id": "423",
+    "label": "信息显示",
+    "en": "INFORMATION"
+   },
+   {
+    "id": "6814",
+    "label": "性能优化",
+    "en": "PERFORMANCE"
+   },
+   {
+    "id": "435",
+    "label": "服务器",
+    "en": "SOCIAL"
+   },
+   {
+    "id": "5191",
+    "label": "改良",
+    "en": "UTILITY"
+   },
+   {
+    "id": "421",
+    "label": "支持库",
+    "en": "LIBRARY"
+   },
+   {
+    "id": "6947",
+    "label": "其他",
+    "en": "MISCELLANEOUS"
+   }
+  ],
+  "modpack": [
+   {
+    "id": "4484",
+    "label": "多人",
+    "en": "MULTIPLAYER"
+   },
+   {
+    "id": "4479",
+    "label": "硬核",
+    "en": "CHALLENGING"
+   },
+   {
+    "id": "4483",
+    "label": "战斗",
+    "en": "COMBAT"
+   },
+   {
+    "id": "4478",
+    "label": "任务",
+    "en": "QUESTS"
+   },
+   {
+    "id": "4472",
+    "label": "科技",
+    "en": "TECHNOLOGY"
+   },
+   {
+    "id": "4473",
+    "label": "魔法",
+    "en": "MAGIC"
+   },
+   {
+    "id": "4475",
+    "label": "冒险",
+    "en": "ADVENTURE"
+   },
+   {
+    "id": "4476",
+    "label": "探险",
+    "en": "EXPLORATION"
+   },
+   {
+    "id": "4477",
+    "label": "小游戏",
+    "en": "MINI_GAME"
+   },
+   {
+    "id": "4471",
+    "label": "科幻",
+    "en": "SCI_FI"
+   },
+   {
+    "id": "4736",
+    "label": "空岛",
+    "en": "SKYBLOCK"
+   },
+   {
+    "id": "5128",
+    "label": "原版改良",
+    "en": "VANILLA"
+   },
+   {
+    "id": "4487",
+    "label": "FTB团队制作",
+    "en": "FTB"
+   },
+   {
+    "id": "4480",
+    "label": "基于地图",
+    "en": "MAP_BASED"
+   },
+   {
+    "id": "4481",
+    "label": "轻量",
+    "en": "LIGHTWEIGHT"
+   },
+   {
+    "id": "4482",
+    "label": "大型",
+    "en": "EXTRA_LARGE"
+   }
+  ],
+  "resourcepack": [
+   {
+    "id": "403",
+    "label": "传统",
+    "en": "TRADITIONAL"
+   },
+   {
+    "id": "399",
+    "label": "蒸汽朋克",
+    "en": "STEAMPUNK"
+   },
+   {
+    "id": "401",
+    "label": "现代风格",
+    "en": "MODERN"
+   },
+   {
+    "id": "400",
+    "label": "仿真",
+    "en": "PHOTO_REALISTIC"
+   },
+   {
+    "id": "404",
+    "label": "动态效果",
+    "en": "ANIMATED"
+   },
+   {
+    "id": "4465",
+    "label": "模组支持",
+    "en": "MOD_SUPPORT"
+   },
+   {
+    "id": "405",
+    "label": "其他",
+    "en": "MISCELLANEOUS"
+   },
+   {
+    "id": "393",
+    "label": "16x16像素",
+    "en": "X_16"
+   },
+   {
+    "id": "394",
+    "label": "32x32像素",
+    "en": "X_32"
+   },
+   {
+    "id": "395",
+    "label": "64x64像素",
+    "en": "X_64"
+   },
+   {
+    "id": "396",
+    "label": "128x128像素",
+    "en": "X_128"
+   },
+   {
+    "id": "397",
+    "label": "256x256像素",
+    "en": "X_256"
+   },
+   {
+    "id": "398",
+    "label": "512x512像素及更高",
+    "en": "X_512"
+   }
+  ],
+  "saves": [
+   {
+    "id": "253",
+    "label": "冒险模式",
+    "en": "ADVENTURE"
+   },
+   {
+    "id": "248",
+    "label": "生存模式",
+    "en": "SURVIVAL"
+   },
+   {
+    "id": "249",
+    "label": "创造模式",
+    "en": "CREATION"
+   },
+   {
+    "id": "250",
+    "label": "游戏挑战",
+    "en": "GAME_MAP"
+   },
+   {
+    "id": "4464",
+    "label": "模组地图",
+    "en": "MODDED_WORLD"
+   },
+   {
+    "id": "251",
+    "label": "跑酷",
+    "en": "PARKOUR"
+   },
+   {
+    "id": "252",
+    "label": "解密",
+    "en": "PUZZLE"
+   }
+  ],
+  "shaderpack": [
+   {
+    "id": "6554",
+    "label": "奇幻",
+    "en": "FANTASY"
+   },
+   {
+    "id": "6553",
+    "label": "仿真",
+    "en": "REALISTIC"
+   },
+   {
+    "id": "6555",
+    "label": "原版改良",
+    "en": "VANILLA"
+   }
+  ]
+ },
+ "loaders": {
+  "forge": {
+   "code": 1,
+   "api": "Forge"
+  },
+  "fabric": {
+   "code": 4,
+   "api": "Fabric"
+  },
+  "quilt": {
+   "code": 5,
+   "api": "Quilt"
+  },
+  "neoforge": {
+   "code": 6,
+   "api": "NeoForge"
+  }
+ },
+ "classids": {
+  "mod": {
+   "id": 6,
+   "slug": "mc-mods"
+  },
+  "mod_pack": {
+   "id": 4471,
+   "slug": "modpacks"
+  },
+  "resource_pack": {
+   "id": 12,
+   "slug": "texture-packs"
+  },
+  "saves": {
+   "id": 17,
+   "slug": "worlds"
+  },
+  "shaders": {
+   "id": 6552,
+   "slug": "shaders"
+  }
+ },
+ "features": {
+  "audio": "音频",
+  "blocks": "方块",
+  "core-shaders": "核心着色器",
+  "entities": "实体",
+  "environment": "环境",
+  "fonts": "字体",
+  "gui": "GUI",
+  "items": "物品",
+  "locale": "本地化",
+  "models": "模型"
+ },
+ "modrinth_categories": {
+  "mod": [
+   {
+    "id": "worldgen",
+    "label": "世界元素"
+   },
+   {
+    "id": "technology",
+    "label": "科技"
+   },
+   {
+    "id": "food",
+    "label": "食物与烹饪"
+   },
+   {
+    "id": "game-mechanics",
+    "label": "游戏机制"
+   },
+   {
+    "id": "transportation",
+    "label": "运输"
+   },
+   {
+    "id": "storage",
+    "label": "仓储"
+   },
+   {
+    "id": "magic",
+    "label": "魔法"
+   },
+   {
+    "id": "adventure",
+    "label": "冒险"
+   },
+   {
+    "id": "decoration",
+    "label": "装饰"
+   },
+   {
+    "id": "mobs",
+    "label": "生物"
+   },
+   {
+    "id": "equipment",
+    "label": "装备"
+   },
+   {
+    "id": "optimization",
+    "label": "性能优化"
+   },
+   {
+    "id": "social",
+    "label": "服务器"
+   },
+   {
+    "id": "utility",
+    "label": "改良"
+   },
+   {
+    "id": "library",
+    "label": "支持库"
+   }
+  ],
+  "modpack": [
+   {
+    "id": "multiplayer",
+    "label": "多人"
+   },
+   {
+    "id": "optimization",
+    "label": "性能优化"
+   },
+   {
+    "id": "challenging",
+    "label": "硬核"
+   },
+   {
+    "id": "combat",
+    "label": "战斗"
+   },
+   {
+    "id": "quests",
+    "label": "任务"
+   },
+   {
+    "id": "technology",
+    "label": "科技"
+   },
+   {
+    "id": "magic",
+    "label": "魔法"
+   },
+   {
+    "id": "adventure",
+    "label": "冒险"
+   },
+   {
+    "id": "kitchen-sink",
+    "label": "大杂烩"
+   },
+   {
+    "id": "lightweight",
+    "label": "轻量"
+   }
+  ],
+  "resourcepack": [
+   {
+    "id": "combat",
+    "label": "战斗"
+   },
+   {
+    "id": "decoration",
+    "label": "装饰"
+   },
+   {
+    "id": "vanilla-like",
+    "label": "原版改良"
+   },
+   {
+    "id": "realistic",
+    "label": "仿真"
+   },
+   {
+    "id": "modded",
+    "label": "模组支持"
+   }
+  ],
+  "shaderpack": [
+   {
+    "id": "cartoon",
+    "label": "卡通"
+   },
+   {
+    "id": "cursed",
+    "label": "邪门"
+   },
+   {
+    "id": "fantasy",
+    "label": "奇幻"
+   },
+   {
+    "id": "realistic",
+    "label": "仿真"
+   },
+   {
+    "id": "semi-realistic",
+    "label": "半写实"
+   },
+   {
+    "id": "vanilla-like",
+    "label": "原版改良"
+   },
+   {
+    "id": "atmosphere",
+    "label": "氛围"
+   },
+   {
+    "id": "bloom",
+    "label": "泛光"
+   },
+   {
+    "id": "colored-lighting",
+    "label": "彩色照明"
+   },
+   {
+    "id": "foliage",
+    "label": "植被"
+   },
+   {
+    "id": "path-tracing",
+    "label": "路径追踪"
+   },
+   {
+    "id": "pbr",
+    "label": "PBR"
+   },
+   {
+    "id": "reflections",
+    "label": "反射"
+   },
+   {
+    "id": "shadows",
+    "label": "阴影"
+   },
+   {
+    "id": "potato",
+    "label": "“土豆”配置"
+   },
+   {
+    "id": "low",
+    "label": "低等配置"
+   },
+   {
+    "id": "medium",
+    "label": "中等配置"
+   },
+   {
+    "id": "high",
+    "label": "高等配置"
+   },
+   {
+    "id": "screenshot",
+    "label": "截图"
+   }
+  ]
+ }
+}

@@ -31,8 +31,31 @@ const BMCLAPI_BASE: &str = "https://bmclapi2.bangbang93.com";
 /// 流停滞超时（秒）：读流间隔超过该值视为连接死亡（小区网络/代理抖动兜底）。
 const STALL_SECS: u64 = 30;
 
-/// 生成候选 URL 列表（镜像优先、直连兜底；保序去重）。
+/// 生成候选 URL 列表（按设置的镜像档位；保序去重）。
+/// game_source = "official" 时仅官方直连（ZL2 MirrorPriority.OFFICIAL 同款语义）；
+/// auto / mirror = 镜像优先 + 直连兜底。
 pub fn candidates(url: &str) -> Vec<String> {
+    let all = candidates_all(url);
+    match crate::settings::load()
+        .game_source
+        .unwrap_or_else(|| "auto".into())
+        .as_str()
+    {
+        "official" => all
+            .into_iter()
+            .filter(|u| !is_mirror_candidate(u))
+            .collect(),
+        _ => all,
+    }
+}
+
+/// 判断候选是否为镜像/代理（official 档位下会被过滤掉）。
+fn is_mirror_candidate(url: &str) -> bool {
+    url.starts_with(BMCLAPI_BASE) || GH_PROXIES.iter().any(|p| url.starts_with(p))
+}
+
+/// 全量候选（镜像优先、直连兜底；保序去重）。
+fn candidates_all(url: &str) -> Vec<String> {
     const PISTON_META: &str = "https://piston-meta.mojang.com/";
     const PISTON_DATA: &str = "https://piston-data.mojang.com/";
     const LIBRARIES: &str = "https://libraries.minecraft.net/";

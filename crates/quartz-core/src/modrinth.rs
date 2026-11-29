@@ -16,6 +16,50 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const API: &str = "https://api.modrinth.com/v2";
+/// MCIM 公共镜像（mod.mcimirror.top/modrinth/v2，ZL2 MCIM_MODRINTH_API 同款镜像位）。
+pub const MCIM_API: &str = "https://mod.mcimirror.top/modrinth/v2";
+
+/// 按设置档位返回 API 基址候选（镜像优先 / 仅官方；ZL2 MirrorPriority 同款语义）。
+pub fn api_bases() -> Vec<String> {
+    let addon_source = crate::settings::load()
+        .addon_source
+        .unwrap_or_else(|| "auto".into());
+    let official = API.to_string();
+    let mirror = MCIM_API.to_string();
+    if addon_source == "official" {
+        vec![official]
+    } else {
+        vec![mirror, official]
+    }
+}
+
+/// 在候选基址上依次尝试 GET，第一个成功者返回 JSON（镜像失效自动回退官方）。
+async fn get_json<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    path: &str,
+    query: &[(&str, String)],
+) -> Result<T> {
+    let mut last_err: Option<Error> = None;
+    for base in api_bases() {
+        let mut req = client.get(format!("{base}{path}"));
+        if !query.is_empty() {
+            req = req.query(query);
+        }
+        match req.send().await {
+            Ok(resp) => match resp.error_for_status() {
+                Ok(resp) => return Ok(resp.json::<T>().await?),
+                Err(e) => last_err = Some(e.into()),
+            },
+            Err(e) => last_err = Some(e.into()),
+        }
+    }
+    Err(Error::Other(format!(
+        "Modrinth 请求失败（镜像与官方源均已尝试）：{}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "未知错误".into())
+    )))
+}
 
 /// 依赖解析安全上限：防循环 / 病态依赖图（FCL 上限 50，此处 32 收敛）。
 pub const MAX_DEPENDENCIES: usize = 32;
@@ -209,19 +253,14 @@ pub async fn search(client: &reqwest::Client, q: &SearchQuery) -> Result<SearchR
     ))?;
     let limit = q.limit.to_string();
     let offset = q.offset.to_string();
-    let resp = client
-        .get(format!("{API}/search"))
-        .query(&[
-            ("query", q.query.as_str()),
-            ("limit", limit.as_str()),
-            ("offset", offset.as_str()),
-            ("index", q.index.as_str()),
-        ])
-        .query(&[("facets", facets.as_str())])
-        .send()
-        .await?
-        .error_for_status()?;
-    Ok(resp.json::<SearchResp>().await?)
+    let query: Vec<(&str, String)> = vec![
+        ("query", q.query.clone()),
+        ("limit", limit),
+        ("offset", offset),
+        ("index", q.index.clone()),
+        ("facets", facets),
+    ];
+    get_json::<SearchResp>(client, "/search", &query).await
 }
 
 /// 项目全部版本（按加载器 / 游戏版本过滤）。
@@ -231,42 +270,25 @@ pub async fn versions(
     loaders: &[String],
     game_versions: &[String],
 ) -> Result<Vec<ProjectVersion>> {
-    let mut req = client.get(format!("{API}/project/{project_id}/version"));
+    let mut query: Vec<(&str, String)> = Vec::new();
     if !loaders.is_empty() {
-        req = req.query(&[("loaders", serde_json::to_string(loaders)?)]);
+        query.push(("loaders", serde_json::to_string(loaders)?));
     }
     if !game_versions.is_empty() {
-        req = req.query(&[("game_versions", serde_json::to_string(game_versions)?)]);
+        query.push(("game_versions", serde_json::to_string(game_versions)?));
     }
-    Ok(req
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<Vec<ProjectVersion>>()
-        .await?)
+    get_json::<Vec<ProjectVersion>>(client, &format!("/project/{project_id}/version"), &query).await
 }
 
 /// 单版本详情（用于依赖解析与安装）。
 pub async fn version(client: &reqwest::Client, version_id: &str) -> Result<ProjectVersion> {
-    Ok(client
-        .get(format!("{API}/version/{version_id}"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<ProjectVersion>()
-        .await?)
+    get_json::<ProjectVersion>(client, &format!("/version/{version_id}"), &[]).await
 }
 
 /// 项目完整详情（完整描述 body + 截图 gallery；ZL2 详情页同款内容）。
 /// 接受 project_id 或 slug，Modrinth 两者皆收。
 pub async fn project(client: &reqwest::Client, id_or_slug: &str) -> Result<ProjectDetail> {
-    Ok(client
-        .get(format!("{API}/project/{id_or_slug}"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<ProjectDetail>()
-        .await?)
+    get_json::<ProjectDetail>(client, &format!("/project/{id_or_slug}"), &[]).await
 }
 
 /// 选主文件：primary 优先，否则取第一个。

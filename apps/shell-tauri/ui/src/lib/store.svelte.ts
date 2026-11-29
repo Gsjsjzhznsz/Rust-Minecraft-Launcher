@@ -8,9 +8,15 @@ import {
   STAGE_LABELS,
   type Account,
   type AccountEntry,
+  type AddonInstallPlan,
+  type AddonPlatform,
   type AppMeta,
   type AssetsStatus,
+  type CfFile,
+  type CfProject,
+  type CfSearchResp,
   type ContentEntry,
+  type MirrorSources,
   type DownloadProgress,
   type EnvInfo,
   type InstanceEntry,
@@ -1265,6 +1271,8 @@ export async function initEvents() {
     else taskState.list.unshift(ev.payload);
   });
   await listen<DownloadProgress>("modrinth://progress", (ev) => onModrinthProgress(ev.payload));
+  /* CurseForge 安装进度复用同一进度卡（事件源不同、UI 相同，ZL2 双平台同款） */
+  await listen<DownloadProgress>("curseforge://progress", (ev) => onModrinthProgress(ev.payload));
   await listen<MsPrompt>("ms://prompt", (ev) => onMsPrompt(ev.payload));
   await listen<MsResult>("ms://result", (ev) => onMsResult(ev.payload));
   await listen<{ done: boolean; version?: string | null; error?: string | null }>(
@@ -1305,10 +1313,53 @@ export async function initEvents() {
 }
 
 /* ============ Modrinth 内容生态（ZL2/FCL 下载页同款分区） ============ */
-export type ModrinthKind = "mod" | "resourcepack" | "shaderpack" | "modpack";
+export type ModrinthKind = "mod" | "resourcepack" | "shaderpack" | "modpack" | "saves";
+export type { AddonPlatform };
+
+/* 已安装资源记录（ZL2 DownloadModViewModel.scan 同款语义的演示态等价：
+   `${platform}:${projectId}` -> 安装过的实例 id 列表，localStorage 持久化） */
+const INSTALLED_KEY = "quartz.addonInstalls";
+function loadInstalledRecords(): Record<string, string[]> {
+  try {
+    return JSON.parse(window.localStorage.getItem(INSTALLED_KEY) ?? "{}") as Record<string, string[]>;
+  } catch {
+    return {};
+  }
+}
+export const installedRecords = $state<Record<string, string[]>>(loadInstalledRecords());
+export function markInstalled(platform: AddonPlatform, projectId: string, targets: string[]) {
+  const key = `${platform}:${projectId}`;
+  const cur = installedRecords[key] ?? [];
+  for (const t of targets) if (!cur.includes(t)) cur.push(t);
+  installedRecords[key] = cur;
+  window.localStorage.setItem(INSTALLED_KEY, JSON.stringify(installedRecords));
+}
+export function isAddonInstalled(platform: AddonPlatform, projectId: string): boolean {
+  return (installedRecords[`${platform}:${projectId}`] ?? []).length > 0;
+}
+
+/* 每分区搜索平台（ZL2 每个搜索屏各有持久化平台设置：searchModPlatform 等同款；
+   存档分区固定 CurseForge——Modrinth 无存档分类） */
+const PLATFORMS_KEY = "quartz.addonPlatforms";
+const DEFAULT_PLATFORMS: Record<ModrinthKind, AddonPlatform> = {
+  mod: "modrinth",
+  modpack: "modrinth",
+  resourcepack: "modrinth",
+  shaderpack: "modrinth",
+  saves: "curseforge",
+};
+function loadPlatforms(): Record<ModrinthKind, AddonPlatform> {
+  try {
+    return { ...DEFAULT_PLATFORMS, ...(JSON.parse(window.localStorage.getItem(PLATFORMS_KEY) ?? "{}") as Partial<Record<ModrinthKind, AddonPlatform>>) };
+  } catch {
+    return { ...DEFAULT_PLATFORMS };
+  }
+}
 
 export const modrinthState = $state({
   query: "",
+  /* 搜索平台（ZL2 Platform 枚举同款：Modrinth / CurseForge，按分区记忆持久化） */
+  platforms: loadPlatforms(),
   /* ZL2 搜索筛选（SearchFilter 同款语义）：加载器单选 / 分类多选 / 排序 / 游戏版本 */
   loader: null as string | null,
   categories: [] as string[],
@@ -1322,11 +1373,68 @@ export const modrinthState = $state({
   /* 当前生效的分区（切 Tab 时触发重搜） */
   lastKind: null as ModrinthKind | null,
   /* 项目详情（版本列表 + 完整描述与截图，ZL2 详情页同款） */
-  detail: null as { hit: SearchHit; versions: ProjectVersion[]; project: ProjectDetail | null } | null,
+  detail: null as {
+    hit: SearchHit;
+    versions: ProjectVersion[];
+    project: ProjectDetail | null;
+    platform: AddonPlatform;
+    kind: ModrinthKind;
+  } | null,
   detailLoading: false,
   /* 安装进度 */
   progress: { visible: false, stage: "", percent: 0, file: "", status: null as ProgressStatus },
 });
+
+export function setAddonPlatform(kind: ModrinthKind, platform: AddonPlatform) {
+  modrinthState.platforms = { ...modrinthState.platforms, [kind]: platform };
+  window.localStorage.setItem(PLATFORMS_KEY, JSON.stringify(modrinthState.platforms));
+}
+export function platformOf(kind: ModrinthKind): AddonPlatform {
+  return modrinthState.platforms[kind] ?? "modrinth";
+}
+
+/* ---- CurseForge → 统一模型映射（CF REST v1 camelCase → snake_case 契约） ---- */
+const CF_LOADER_NAMES = ["Fabric", "Forge", "NeoForge", "Quilt", "LiteLoader", "Cauldron"];
+function cfHitToSearchHit(proj: CfProject): SearchHit {
+  return {
+    project_id: String(proj.id),
+    slug: proj.slug,
+    title: proj.name,
+    description: proj.summary,
+    categories: proj.categories.map((c) => c.name),
+    display_categories: proj.categories.map((c) => c.name),
+    icon_url: proj.logo?.url ?? null,
+    downloads: proj.downloadCount,
+    author: proj.authors[0]?.name ?? "",
+    date_modified: proj.dateModified,
+  };
+}
+function cfFileToVersion(f: CfFile): ProjectVersion {
+  const loaders = f.gameVersions.filter((g) => CF_LOADER_NAMES.includes(g)).map((g) => g.toLowerCase());
+  const gameVersions = f.gameVersions.filter((g) => !CF_LOADER_NAMES.includes(g));
+  return {
+    id: String(f.id),
+    name: f.displayName,
+    version_number: f.displayName || f.fileName,
+    changelog: "",
+    game_versions: gameVersions,
+    loaders,
+    date_published: f.fileDate,
+    featured: f.releaseType === 1,
+    downloads: 0,
+    files: [
+      { url: f.downloadUrl, filename: f.fileName, primary: true, size: f.fileLength, hashes: {} },
+    ],
+    dependencies: f.dependencies
+      .filter((d) => d.relationType === 2 || d.relationType === 3)
+      .map((d) => ({
+        version_id: null,
+        project_id: String(d.modId),
+        file_name: d.relationType === 3 ? "required" : "optional",
+        dependency_type: d.relationType === 3 ? "required" : "optional",
+      })),
+  };
+}
 
 export function modrinthFiltersFor(kind: ModrinthKind): {
   loaders: string[];
@@ -1349,20 +1457,45 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
   }
   modrinthState.lastKind = kind;
   modrinthState.loading = true;
+  const platform = platformOf(kind);
   try {
     const f = modrinthFiltersFor(kind);
-    const resp = await invoke<SearchResp>("modrinth_search", {
-      query: modrinthState.query,
-      projectType: kind,
-      loaders: f.loaders,
-      categories: f.categories,
-      gameVersions: f.gameVersions,
-      index: modrinthState.sort,
-      offset: 0,
-      limit: 50,
-    });
-    modrinthState.hits = resp.hits;
-    modrinthState.totalHits = resp.total_hits;
+    if (platform === "curseforge") {
+      /* CurseForge（MCIM 镜像优先，ZL2 同款数据通道）：
+         单选 categoryId / gameVersion / modLoaderType（CF API 语义） */
+      const resp = await invoke<CfSearchResp>("curseforge_search", {
+        query: modrinthState.query,
+        kind,
+        categories: f.categories.slice(0, 1),
+        loader: modrinthState.loader,
+        gameVersion: f.gameVersions[0] ?? null,
+        index: modrinthState.sort,
+        offset: 0,
+        limit: 50,
+      });
+      modrinthState.hits = resp.data.map(cfHitToSearchHit);
+      modrinthState.totalHits = resp.pagination?.totalCount ?? resp.data.length;
+    } else {
+      if (kind === "saves") {
+        /* Modrinth 无存档分类（ZL2 同款：存档走 CurseForge） */
+        modrinthState.hits = [];
+        modrinthState.totalHits = 0;
+        modrinthState.error = "Modrinth 没有存档分类（ZL2 同款数据源为 CurseForge）—— 请把搜索平台切到 CurseForge";
+      } else {
+        const resp = await invoke<SearchResp>("modrinth_search", {
+          query: modrinthState.query,
+          projectType: kind,
+          loaders: f.loaders,
+          categories: f.categories,
+          gameVersions: f.gameVersions,
+          index: modrinthState.sort,
+          offset: 0,
+          limit: 50,
+        });
+        modrinthState.hits = resp.hits;
+        modrinthState.totalHits = resp.total_hits;
+      }
+    }
   } catch (e) {
     modrinthState.hits = [];
     modrinthState.error = String(e);
@@ -1372,23 +1505,49 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
 }
 
 export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
-  modrinthState.detail = { hit, versions: [], project: null };
+  modrinthState.detail = { hit, versions: [], project: null, platform: platformOf(kind), kind };
   modrinthState.detailLoading = true;
+  const platform = platformOf(kind);
   try {
     const f = modrinthFiltersFor(kind);
-    const list = await invoke<ProjectVersion[]>("modrinth_versions", {
-      projectId: hit.project_id,
-      loaders: f.loaders,
-      gameVersions: f.gameVersions,
-    });
-    if (modrinthState.detail) modrinthState.detail.versions = list;
+    if (platform === "curseforge") {
+      const list = await invoke<CfFile[]>("curseforge_versions", {
+        projectId: Number(hit.project_id),
+        gameVersion: f.gameVersions[0] ?? null,
+        loader: modrinthState.loader,
+      });
+      if (modrinthState.detail) modrinthState.detail.versions = list.map(cfFileToVersion);
+    } else {
+      const list = await invoke<ProjectVersion[]>("modrinth_versions", {
+        projectId: hit.project_id,
+        loaders: f.loaders,
+        gameVersions: f.gameVersions,
+      });
+      if (modrinthState.detail) modrinthState.detail.versions = list;
+    }
   } catch (e) {
     toast(`版本列表加载失败：${String(e)}`, "err");
   }
   /* 完整描述与截图（ZL2 详情页同款）；失败不影响版本列表展示 */
   try {
-    const proj = await invoke<ProjectDetail>("modrinth_project", { project: hit.project_id });
-    if (modrinthState.detail) modrinthState.detail.project = proj;
+    if (platform === "curseforge") {
+      const proj = await invoke<CfProject>("curseforge_project", { projectId: Number(hit.project_id) });
+      if (modrinthState.detail) {
+        modrinthState.detail.project = {
+          project_id: String(proj.id),
+          slug: proj.slug,
+          title: proj.name,
+          description: proj.summary,
+          body: proj.summary,
+          icon_url: proj.logo?.url ?? null,
+          gallery: [],
+          downloads: proj.downloadCount,
+        };
+      }
+    } else {
+      const proj = await invoke<ProjectDetail>("modrinth_project", { project: hit.project_id });
+      if (modrinthState.detail) modrinthState.detail.project = proj;
+    }
   } catch {
     /* 详情可选 */
   }
@@ -1454,6 +1613,10 @@ export async function openById(idOrSlug: string, kind: ModrinthKind) {
     toast("请输入项目 ID 或 Slug", "err");
     return;
   }
+  if (platformOf(kind) === "curseforge" && !/^\d+$/.test(q)) {
+    toast("CurseForge 项目仅支持数字 ID（Slug 直查为 Modrinth 能力）", "err");
+    return;
+  }
   modrinthState.detail = {
     hit: {
       project_id: q,
@@ -1469,6 +1632,8 @@ export async function openById(idOrSlug: string, kind: ModrinthKind) {
     },
     versions: [],
     project: null,
+    platform: platformOf(kind),
+    kind,
   };
   const opened = modrinthState.detail;
   if (opened) await modrinthOpen(opened.hit, kind);
@@ -1493,13 +1658,19 @@ function onModrinthProgress(p: DownloadProgress) {
     if (instancesState.selectedId || contentState.list !== null) {
       void refreshContent();
     }
+    if (p.done) void refreshInstances();
   }
 }
 
-export async function modrinthInstall(versionId: string, kind: ModrinthKind) {
+/* ZL2 DownloadDialog 同款安装计划：目标实例多选 + 勾选依赖，逐目标串行执行 */
+export async function addonInstall(plan: AddonInstallPlan): Promise<boolean> {
+  if (plan.targets.length === 0) {
+    toast("请至少选择一个安装目标版本", "err");
+    return false;
+  }
   if (modrinthState.progress.visible) {
     toast("已有内容安装任务", "");
-    return;
+    return false;
   }
   modrinthState.progress = {
     visible: true,
@@ -1508,15 +1679,74 @@ export async function modrinthInstall(versionId: string, kind: ModrinthKind) {
     file: "",
     status: null,
   };
+  let ok = true;
+  for (const target of plan.targets) {
+    try {
+      if (plan.platform === "curseforge") {
+        await invoke("curseforge_install", {
+          projectId: Number(plan.projectId),
+          fileId: Number(plan.versionId),
+          depFiles: plan.depFiles.map((d) => ({
+            projectId: Number(d.projectId),
+            fileId: Number(d.fileId),
+          })),
+          kind: plan.kind,
+          instanceId: target,
+        });
+      } else {
+        await invoke("modrinth_install", {
+          versionId: plan.versionId,
+          kind: plan.kind,
+          instanceId: target,
+          depVersionIds: plan.depVersionIds.length > 0 ? plan.depVersionIds : null,
+        });
+      }
+      markInstalled(plan.platform, plan.projectId, [target]);
+    } catch (e) {
+      ok = false;
+      modrinthState.progress.visible = false;
+      toast(String(e), "err");
+      break;
+    }
+  }
+  return ok;
+}
+
+/* 快速下载选版（ZL2 QuickDownload 同语义：优先当前游戏版本适配的发布版） */
+export function pickQuickVersion(
+  versions: ProjectVersion[],
+  mcVersion: string,
+): ProjectVersion | null {
+  if (versions.length === 0) return null;
+  const adapted = versions.filter((v) => v.game_versions.includes(mcVersion));
+  const pool = adapted.length > 0 ? adapted : versions;
+  return pool.find((v) => v.featured) ?? pool[0];
+}
+
+/* ---- 镜像源档位（ZL2 settings_launcher_mirror_* 三档：auto/official/mirror） ---- */
+export const mirrorState = $state<MirrorSources>({ gameSource: "auto", addonSource: "auto" });
+export let mirrorStateLoaded = false;
+
+export async function refreshMirrorSources() {
   try {
-    await invoke("modrinth_install", {
-      versionId,
-      kind,
-      instanceId: instancesState.selectedId,
-    });
+    const m = await invoke<MirrorSources>("get_mirror_sources");
+    mirrorState.gameSource = m.gameSource ?? "auto";
+    mirrorState.addonSource = m.addonSource ?? "auto";
+    mirrorStateLoaded = true;
+  } catch {
+    /* 演示态保持默认 auto */
+    mirrorStateLoaded = true;
+  }
+}
+
+export async function setMirrorSources(game: MirrorSources["gameSource"], addon: MirrorSources["addonSource"]) {
+  mirrorState.gameSource = game;
+  mirrorState.addonSource = addon;
+  try {
+    await invoke("set_mirror_sources", { game, addon });
+    toast("下载源档位已保存", "ok");
   } catch (e) {
-    modrinthState.progress.visible = false;
-    toast(String(e), "err");
+    /* 演示态：仅前端内存生效 */
   }
 }
 
@@ -1704,6 +1934,7 @@ export async function setInstanceRenderer(id: string, renderer: string | null) {
 
 /* ============ Boot ============ */
 export async function boot() {
+  void refreshMirrorSources();
   await initEvents();
   void showDiagnostics();
   await refreshPermission();

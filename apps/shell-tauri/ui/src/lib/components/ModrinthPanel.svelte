@@ -3,27 +3,40 @@
   import Icon from "../components/Icon.svelte";
   import ProgressCard from "../components/ProgressCard.svelte";
   import FilterCard from "../components/FilterCard.svelte";
+  import DownloadDialog from "../components/DownloadDialog.svelte";
   import {
     modrinthState,
     modrinthSearch,
     modrinthOpen,
     modrinthCloseDetail,
-    modrinthInstall,
+    addonInstall,
     toggleFavorite,
     isFavorite,
+    isAddonInstalled,
+    setAddonPlatform,
+    platformOf,
+    pickQuickVersion,
     importModpackFile,
     importState,
+    instancesState,
+    toast,
+    versionsState,
     type ModrinthKind,
+    type AddonPlatform,
   } from "../store.svelte";
+  import { CF_CATEGORIES, CF_LOADERS, MR_CATEGORIES, MR_FEATURES, MR_LOADERS } from "../cf-data";
   import { bytes } from "../format";
-  import type { SearchHit, ProjectVersion } from "../types";
+  import type { SearchHit, ProjectVersion, AddonInstallPlan } from "../types";
 
-  /* 单个 Modrinth 分区面板 = ZL2 搜索屏 1:1（SearchAddonScreen 源码同构）：
-     Row[ 结果列表(weight 7) | 筛选面板(weight 3) ]。
-     筛选面板 = ZL2 SearchFilter（download/addon/elements/_Search.Filter.kt）：
-     搜索名称 / 游戏版本（热门版本建议下拉）→ 搜索平台 → 排序方式 → 分类（多选）→
-     加载器（单选，模组/整合包启用，enableModLoader 同款）→ 整合包导入按钮（extraFilter）。
-     分类/加载器数据取自 Modrinth 官方 tag API（真实数据静态内嵌）。 */
+  /* 单个资源分区面板 = ZL2 搜索屏 + 详情屏 1:1（源码同构）：
+     搜索屏：Row[ 结果列表(weight 7) | 筛选面板(weight 3) ]（SearchAddonScreen +
+     _Search.Filter.kt）；筛选面板 = 搜索名 / 游戏版本建议 → 搜索平台 → 排序 →
+     分类（多选）→ 加载器（单选，模组/整合包启用）→ 整合包导入（extraFilter）。
+     详情屏：Row[ 版本列表(6.5) | 项目信息(3.5) ]（DownloadAddonScreen 同款）：
+     版本区 = 只看MC正式版 CheckChip + 搜索MC版本输入（Versions 同构），
+     版本按「游戏版本 × 加载器」分组（VersionInfoMap 同构），适配当前版本自动滚动；
+     版本行点击 = ZL2 DownloadDialog（安装目标多选 + 依赖勾选）。
+     分类/加载器数据 = ZL2 枚举逐字提取（cf-data.ts，脚本生成）。 */
   let { kind }: { kind: ModrinthKind } = $props();
 
   const kindMeta: Record<ModrinthKind, { label: string; dir: string }> = {
@@ -31,119 +44,38 @@
     resourcepack: { label: "资源包", dir: "resourcepacks/" },
     shaderpack: { label: "光影", dir: "shaderpacks/" },
     modpack: { label: "整合包", dir: "自动创建版本" },
+    saves: { label: "存档", dir: "saves/" },
   };
-
-  /* 排序方式：ZL2 PlatformSortField 枚举顺序（相关/下载量/人气/最新发布/最近更新） */
-  const sortItems = [
-    { id: "relevance", label: "相关度" },
-    { id: "downloads", label: "下载量" },
-    { id: "follows", label: "人气" },
-    { id: "newest", label: "最新发布" },
-    { id: "updated", label: "最近更新" },
-  ];
-
-  /* 加载器：ZL2 modrinthModLoaderFilters（Fabric/Forge/NeoForge/Quilt） */
-  const modloaderItems = [
-    { id: "fabric", label: "Fabric" },
-    { id: "forge", label: "Forge" },
-    { id: "neoforge", label: "NeoForge" },
-    { id: "quilt", label: "Quilt" },
-  ];
-
-  /* 平台：ZL2 Platform 枚举（CurseForge 需官方密钥，接入排期中——诚实差距项） */
+  const platform = $derived(modrinthState.platforms[kind] ?? "modrinth");
   const platformItems = [
     { id: "modrinth", label: "Modrinth" },
     { id: "curseforge", label: "CurseForge" },
   ];
+  /* 每分区可用平台（ZL2 PlatformClasses.modrinth 为 null 的分区仅 CurseForge：
+     存档 = Modrinth 无此分类） */
+  const platformDisabled = $derived(kind === "saves" ? ["modrinth"] : []);
 
-  /* 分类（Modrinth v2 /tag/category 真实数据 + 中文标签，按分区取用） */
-  const categoriesByKind: Record<ModrinthKind, { id: string; label: string }[]> = {
-    mod: [
-      { id: "adventure", label: "冒险" },
-      { id: "cursed", label: "诅咒" },
-      { id: "decoration", label: "装饰" },
-      { id: "economy", label: "经济" },
-      { id: "equipment", label: "装备" },
-      { id: "food", label: "食物" },
-      { id: "game-mechanics", label: "游戏机制" },
-      { id: "library", label: "支持库" },
-      { id: "magic", label: "魔法" },
-      { id: "management", label: "管理" },
-      { id: "minigame", label: "小游戏" },
-      { id: "mobs", label: "生物" },
-      { id: "optimization", label: "优化" },
-      { id: "social", label: "社交" },
-      { id: "storage", label: "存储" },
-      { id: "technology", label: "科技" },
-      { id: "transportation", label: "运输" },
-      { id: "utility", label: "实用" },
-      { id: "worldgen", label: "世界生成" },
-    ],
-    modpack: [
-      { id: "adventure", label: "冒险" },
-      { id: "challenging", label: "挑战" },
-      { id: "combat", label: "战斗" },
-      { id: "kitchen-sink", label: "大杂烩" },
-      { id: "lightweight", label: "轻量" },
-      { id: "magic", label: "魔法" },
-      { id: "multiplayer", label: "多人" },
-      { id: "optimization", label: "优化" },
-      { id: "quests", label: "任务" },
-      { id: "technology", label: "科技" },
-    ],
-    resourcepack: [
-      { id: "8x-", label: "8x 以下" },
-      { id: "16x", label: "16x" },
-      { id: "32x", label: "32x" },
-      { id: "48x", label: "48x" },
-      { id: "64x", label: "64x" },
-      { id: "128x", label: "128x" },
-      { id: "256x", label: "256x" },
-      { id: "512x+", label: "512x 以上" },
-      { id: "audio", label: "音效" },
-      { id: "blocks", label: "方块" },
-      { id: "combat", label: "战斗" },
-      { id: "core-shaders", label: "核心着色器" },
-      { id: "cursed", label: "诅咒" },
-      { id: "decoration", label: "装饰" },
-      { id: "entities", label: "实体" },
-      { id: "environment", label: "环境" },
-      { id: "equipment", label: "装备" },
-      { id: "fonts", label: "字体" },
-      { id: "gui", label: "界面" },
-      { id: "items", label: "物品" },
-      { id: "locale", label: "本地化" },
-      { id: "modded", label: "模组化" },
-      { id: "models", label: "模型" },
-      { id: "realistic", label: "写实" },
-      { id: "simplistic", label: "简约" },
-      { id: "themed", label: "主题" },
-      { id: "tweaks", label: "调整" },
-      { id: "utility", label: "实用" },
-      { id: "vanilla-like", label: "原版风格" },
-    ],
-    shaderpack: [
-      { id: "atmosphere", label: "大气" },
-      { id: "bloom", label: "泛光" },
-      { id: "cartoon", label: "卡通" },
-      { id: "colored-lighting", label: "彩色光照" },
-      { id: "cursed", label: "诅咒" },
-      { id: "fantasy", label: "奇幻" },
-      { id: "foliage", label: "植被" },
-      { id: "high", label: "高端" },
-      { id: "low", label: "低端" },
-      { id: "medium", label: "中端" },
-      { id: "path-tracing", label: "路径追踪" },
-      { id: "pbr", label: "PBR" },
-      { id: "potato", label: "极低配" },
-      { id: "realistic", label: "写实" },
-      { id: "reflections", label: "反射" },
-      { id: "screenshot", label: "截图" },
-      { id: "semi-realistic", label: "半写实" },
-      { id: "shadows", label: "阴影" },
-      { id: "vanilla-like", label: "原版风格" },
-    ],
-  };
+  /* 分类（ZL2 枚举逐字提取：Modrinth mod 分区含 Features 补充分类） */
+  const categories = $derived.by(() => {
+    if (platform === "curseforge") return CF_CATEGORIES[kind] ?? [];
+    if (kind === "mod") return [...(MR_CATEGORIES.mod ?? []), ...MR_FEATURES];
+    return MR_CATEGORIES[kind] ?? [];
+  });
+  /* 加载器（ZL2 enableModLoader：模组/整合包分区启用；CF/Modrinth 各自枚举） */
+  const loaderItems = $derived(
+    platform === "curseforge"
+      ? CF_LOADERS.map((l) => ({ id: l.id, label: l.label }))
+      : MR_LOADERS,
+  );
+
+  /* 排序方式：ZL2 PlatformSortField 枚举顺序（相关/下载量/人气/最新创建/最近更新） */
+  const sortItems = [
+    { id: "relevance", label: "相关度" },
+    { id: "downloads", label: "下载量" },
+    { id: "popularity", label: "人气" },
+    { id: "newest", label: "最新发布" },
+    { id: "updated", label: "最近更新" },
+  ];
 
   /* 游戏版本建议：ZL2 popularVersions 同款列表（输入过滤 / 空时全量，取 20 条） */
   const POPULAR_VERSIONS = [
@@ -169,17 +101,34 @@
   });
 
   /* 切到本分区时未加载过则自动搜索；分类/加载器为分区级筛选，切分区时清空（ZL2
-     换平台时 copy(categories = emptyList(), modloader = null) 同款语义） */
+     换平台时 copy(categories = emptyList(), modloader = null) 同款语义）。
+     存档分区固定 CurseForge（ZL2 PlatformClasses.SAVES.modrinth = null：搜索屏
+     直接以 CurseForge 打开，SearchSavesScreen 同款）。 */
   $effect(() => {
     if (modrinthState.lastKind !== kind) {
+      if (kind === "saves" && platformOf(kind) !== "curseforge") {
+        setAddonPlatform(kind, "curseforge");
+      }
       modrinthState.categories = [];
       modrinthState.loader = null;
+      /* 换分区关闭上一项目的详情（ZL2 详情是分区导航屏的子页：换屏即销毁） */
+      if (modrinthState.detail && modrinthState.detail.kind !== kind) {
+        modrinthCloseDetail();
+      }
       void modrinthSearch(kind);
     }
   });
 
   function submitSearch() {
     modrinthState.query = queryInput;
+    void modrinthSearch(kind);
+  }
+  function setPlatform(ids: string[]) {
+    const id = ids[0];
+    if (!id || id === platform || platformDisabled.includes(id)) return;
+    setAddonPlatform(kind, id as AddonPlatform);
+    modrinthState.categories = [];
+    modrinthState.loader = null;
     void modrinthSearch(kind);
   }
   function setSort(ids: string[]) {
@@ -208,8 +157,114 @@
     return String(n);
   }
 
-  function install(v: ProjectVersion) {
-    void modrinthInstall(v.id, kind);
+  /* ---- 详情页：版本行（ZL2 Versions + VersionInfoMap 同构） ---- */
+  const curInst = $derived(
+    (instancesState.list ?? []).find((i) => i.id === instancesState.selectedId) ?? null,
+  );
+  let showOnlyRelease = $state(false);
+  let mcSearch = $state("");
+  const releaseVersions = $derived(
+    new Set((versionsState.list ?? []).filter((v) => v.type === "release").map((v) => v.id)),
+  );
+
+  interface VersionRow {
+    gv: string;
+    loader: string | null;
+    version: ProjectVersion;
+    adapted: boolean;
+  }
+  const detailRows = $derived.by(() => {
+    const versions = modrinthState.detail?.versions ?? [];
+    const rows: VersionRow[] = [];
+    const seen = new Set<string>();
+    for (const v of versions) {
+      const gvs = v.game_versions.filter((g) => !showOnlyRelease || releaseVersions.has(g));
+      const gvsFiltered = mcSearch.trim() ? gvs.filter((g) => g.includes(mcSearch.trim())) : gvs;
+      const loaders = v.loaders.length > 0 ? v.loaders : [null];
+      for (const gv of gvsFiltered) {
+        for (const loader of loaders) {
+          const key = `${gv}_${loader}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          rows.push({
+            gv,
+            loader,
+            version: v,
+            adapted: !!curInst && gv === curInst.mcVersion,
+          });
+        }
+      }
+    }
+    return rows;
+  });
+  const versionsBox: { box: HTMLDivElement | null } = { box: null };
+  $effect(() => {
+    /* 自动滚动到适配当前游戏版本的资源版本（ZL2 Versions LaunchedEffect 同款） */
+    if (!modrinthState.detail) return;
+    const firstAdapted = detailRows.findIndex((r) => r.adapted);
+    if (firstAdapted >= 0 && versionsBox.box) {
+      const el = versionsBox.box.querySelector<HTMLElement>(`[data-row="${firstAdapted}"]`);
+      el?.scrollIntoView({ block: "center" });
+    }
+  });
+
+  /* ---- 下载对话框（ZL2 DownloadDialog：版本行点击 / 快速下载入口） ---- */
+  let dialogOpen = $state(false);
+  let dialogVersion = $state<ProjectVersion | null>(null);
+  /* 依赖项目元数据懒解析（ZL2 cachedDependencyProject 同款：标题/图标展示；
+     CF 依赖同时解析其最新文件 id，供勾选安装） */
+  const depMeta = $state<Record<string, { title: string; icon: string | null; fileId?: string }>>({});
+  function resolveDepMeta(v: ProjectVersion) {
+    for (const d of v.dependencies) {
+      const pid = d.project_id;
+      if (!pid || depMeta[pid]) continue;
+      depMeta[pid] = { title: pid, icon: null };
+      if (modrinthState.detail?.platform === "curseforge") {
+        void invokeQuiet("curseforge_versions", { projectId: Number(pid) }, pid, true);
+      } else {
+        void invokeQuiet("modrinth_project", { project: pid }, pid, false);
+      }
+    }
+  }
+  async function invokeQuiet(cmd: string, args: Record<string, unknown>, pid: string, pickFile: boolean) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const r = (await invoke(cmd, args)) as
+        | { title?: string; name?: string; slug?: string }
+        | Array<{ displayName?: string; name?: string; id?: number | string; releaseType?: number }>;
+      if (pickFile && Array.isArray(r) && r.length > 0) {
+        const stable = r.find((f) => f.releaseType === 1) ?? r[0];
+        depMeta[pid] = {
+          title: stable.displayName ?? stable.name ?? pid,
+          icon: null,
+          fileId: String(stable.id ?? ""),
+        };
+      } else if (!Array.isArray(r)) {
+        depMeta[pid] = { title: r.title ?? r.name ?? pid, icon: null };
+      }
+    } catch {
+      /* 解析失败保持 id 展示 */
+    }
+  }
+  function openDialog(v: ProjectVersion) {
+    dialogVersion = v;
+    dialogOpen = true;
+    resolveDepMeta(v);
+  }
+  /* 快速下载（ZL2 QuickDownload：结果卡右下角按钮 → 自动选适配版本 → 对话框；
+     版本列表未开时先自行拉取，ZL2 同款自解析） */
+  async function quickDownload(hit: SearchHit) {
+    if (modrinthState.detail?.hit.project_id !== hit.project_id) {
+      await modrinthOpen(hit, kind);
+    }
+    const versions = modrinthState.detail?.versions ?? [];
+    const v = pickQuickVersion(versions, curInst?.mcVersion ?? "");
+    if (v) openDialog(v);
+  }
+  async function onConfirm(plan: AddonInstallPlan) {
+    dialogOpen = false;
+    const ok = await addonInstall(plan);
+    if (ok) toast(`安装已开始（${plan.targets.length} 个目标版本）`, "ok");
   }
 
   /* 轻量 Markdown → 纯文本（详情完整描述展示；ZL2 详情页展示完整描述） */
@@ -224,8 +279,19 @@
       .replace(/\n{3,}/g, "\n\n")
       .trim();
   }
-
+  /* ZL2 CurseForgeClassID.slug 同款：mod=mc-mods / modpack=modpacks /
+     resourcepack=texture-packs / saves=worlds / shaderpack=shaders */
+  const CF_SLUG_PATHS: Record<string, string> = {
+    mod: "mc-mods",
+    modpack: "modpacks",
+    resourcepack: "texture-packs",
+    saves: "worlds",
+    shaderpack: "shaders",
+  };
   function webLink(hit: SearchHit): string {
+    if (platform === "curseforge") {
+      return `https://www.curseforge.com/minecraft/${CF_SLUG_PATHS[kind] ?? "mc-mods"}/${hit.slug}`;
+    }
     return `https://modrinth.com/${kind}/${hit.slug}`;
   }
 
@@ -258,23 +324,38 @@
         <div class="list-note">没有匹配的 {kindMeta[kind].label}</div>
       {:else}
         {#each (modrinthState.hits ?? []).slice(0, modrinthState.shown) as h (h.project_id)}
-          <div class="v-row" style="align-items:flex-start">
+          <div class="mr-card" style="align-items:flex-start">
             {#if h.icon_url}
               <img class="mr-icon" src={h.icon_url} alt={h.title} loading="lazy" />
             {:else}
               <span class="avatar avatar-sm">{h.title.slice(0, 1).toUpperCase()}</span>
             {/if}
-            <div style="flex:1;min-width:0">
-              <div class="v-name" style="min-width:auto">{h.title}</div>
+            <div class="mr-card-main">
+              <div class="mr-card-title">
+                <span class="v-name" style="min-width:auto">{h.title}</span>
+                {#if isAddonInstalled(platform, h.project_id)}
+                  <span class="badge badge-ok">已安装</span>
+                {/if}
+              </div>
               <div class="hint" style="margin-top:2px">{h.description}</div>
+              <div class="mr-card-tags">
+                {#if h.display_categories[0]}
+                  <span class="badge badge-dim">{h.display_categories[0]}</span>
+                {/if}
+                <span class="badge badge-dim">↓ {fmtDl(h.downloads)}</span>
+                <span class="badge badge-dim">@{h.author || "匿名"}</span>
+              </div>
             </div>
-            <span class="v-badges">
-              <span class="badge badge-dim">↓ {fmtDl(h.downloads)}</span>
-              {#if h.display_categories[0]}
-                <span class="badge badge-dim">{h.display_categories[0]}</span>
-              {/if}
-            </span>
-            <span class="v-actions">
+            <span class="mr-card-actions">
+              <!-- ZL2 ResultProjectLayout：快速下载按钮（右下 ScalingIconButton 同位） -->
+              <button
+                class="btn-quick"
+                aria-label={`快速下载 ${h.title}`}
+                title="快速下载（自动选适配版本）"
+                onclick={() => quickDownload(h)}
+              >
+                <Icon name="download" />
+              </button>
               <button class="btn btn-sm btn-primary" onclick={() => modrinthOpen(h, kind)}>版本列表</button>
             </span>
           </div>
@@ -329,16 +410,16 @@
       {/if}
     </div>
 
-    <!-- 搜索平台（ZL2 PlatformListLayout：单选卡；CurseForge 需密钥暂不可用） -->
+    <!-- 搜索平台（ZL2 PlatformListLayout：单选卡；双平台可用，存档仅 CurseForge） -->
     <FilterCard
       title="搜索平台"
       items={platformItems}
       mode="single"
       clearable={false}
-      selected={["modrinth"]}
-      onSelection={() => {}}
-      disabledIds={["curseforge"]}
-      disabledNote="需 API 密钥，接入排期中"
+      selected={[platform]}
+      onSelection={setPlatform}
+      disabledIds={platformDisabled}
+      disabledNote={kind === "saves" ? "Modrinth 无存档分类" : ""}
     />
 
     <!-- 排序方式（ZL2 PlatformSortField：单选，不可清除） -->
@@ -351,11 +432,11 @@
       onSelection={setSort}
     />
 
-    <!-- 分类（ZL2 FilterListLayout 多选卡：选后立即重搜） -->
+    <!-- 分类（ZL2 FilterListLayout 多选卡：选后立即重搜；CF 单选进 API） -->
     <FilterCard
       title="分类"
-      items={categoriesByKind[kind]}
-      mode="multiple"
+      items={categories}
+      mode={platform === "curseforge" ? "single" : "multiple"}
       clearable={true}
       selected={modrinthState.categories}
       onSelection={setCategories}
@@ -365,7 +446,7 @@
     {#if kind === "mod" || kind === "modpack"}
       <FilterCard
         title="加载器"
-        items={modloaderItems}
+        items={loaderItems}
         mode="single"
         clearable={true}
         selected={modrinthState.loader ? [modrinthState.loader] : []}
@@ -390,78 +471,123 @@
 </div>
 
 {#if modrinthState.detail}
-  <div class="card panel" in:fade={{ duration: 160 }}>
-    <div class="card-title-row">
-      <Icon name="cube" />
-      <h3>{modrinthState.detail.hit.title} · 版本列表</h3>
-      <span class="title-spacer"></span>
-      <button
-        class="btn btn-sm {isFavorite(modrinthState.detail.hit.project_id) ? 'btn-primary' : 'btn-ghost'}"
-        onclick={() => toggleFavorite(modrinthState.detail.hit, kind)}
-      >
-        {isFavorite(modrinthState.detail.hit.project_id) ? "已收藏" : "收藏"}
-      </button>
-      <button class="btn btn-sm btn-ghost" onclick={modrinthCloseDetail}>关闭</button>
-    </div>
-    {#if modrinthState.detail.project}
-      <div class="mr-detail-head">
-        {#if modrinthState.detail.project.icon_url}
-          <img class="mr-icon mr-icon-lg" src={modrinthState.detail.project.icon_url} alt={modrinthState.detail.project.title} />
-        {:else}
-          <span class="avatar">{modrinthState.detail.hit.title.slice(0, 1).toUpperCase()}</span>
-        {/if}
-        <div style="flex:1;min-width:0">
-          <div class="v-name" style="min-width:auto">{modrinthState.detail.project.title}</div>
-          <div class="hint" style="margin-top:2px">{modrinthState.detail.project.description}</div>
-          <div class="mr-links">
-            <span class="badge badge-dim">↓ {fmtDl(modrinthState.detail.project.downloads)}</span>
-            <span class="badge badge-dim">@{modrinthState.detail.hit.author}</span>
-            <a class="mr-link" href={webLink(modrinthState.detail.hit)} target="_blank" rel="noreferrer">原站主页 ↗</a>
-          </div>
+  <!-- 详情屏：Row[ 版本列表(6.5) | 项目信息(3.5) ]（ZL2 DownloadAddonScreen 同款） -->
+  <div class="mr-detail rise" style="--i:2">
+    <div class="mr-detail-head card panel">
+      <div class="card-title-row">
+        <Icon name="cube" />
+        <h3>{modrinthState.detail.hit.title} · 版本列表</h3>
+        <span class="title-spacer"></span>
+        <button
+          class="btn btn-sm {isFavorite(modrinthState.detail?.hit.project_id ?? '') ? 'btn-primary' : 'btn-ghost'}"
+          onclick={() => modrinthState.detail && toggleFavorite(modrinthState.detail.hit, kind)}
+        >
+          {isFavorite(modrinthState.detail?.hit.project_id ?? '') ? "已收藏" : "收藏"}
+        </button>
+        <button class="btn btn-sm btn-ghost" onclick={modrinthCloseDetail}>关闭</button>
+      </div>
+      <div class="mr-detail-grid">
+        <!-- 版本列表（weight 6.5） -->
+        <div class="mr-versions">
+          {#if modrinthState.detailLoading}
+            <div class="list-note">版本加载中…</div>
+          {:else}
+            <!-- 简单过滤（ZL2 Versions：只看MC正式版 CheckChip + 搜索MC版本输入） -->
+            <div class="mr-ver-filter">
+              <button
+                class="chip"
+                class:active={showOnlyRelease}
+                onclick={() => (showOnlyRelease = !showOnlyRelease)}
+              >只看 MC 正式版</button>
+              <div class="search-box mr-ver-search">
+                <Icon name="search" />
+                <input placeholder="搜索 MC 版本" autocomplete="off" bind:value={mcSearch} />
+              </div>
+            </div>
+            <div class="mr-ver-box" bind:this={versionsBox.box}>
+              {#if detailRows.length === 0}
+                <div class="list-note">没有匹配当前筛选的版本</div>
+              {:else}
+                {#each detailRows as row, i (row.gv + (row.loader ?? "") + row.version.id)}
+                  <button
+                    class="v-row v-row-click"
+                    class:adapted={row.adapted}
+                    data-row={i}
+                    onclick={() => openDialog(row.version)}
+                  >
+                    <span class="v-name" style="min-width:auto">{row.gv}</span>
+                    <span class="v-badges">
+                      {#if row.loader}<span class="badge badge-dim">{row.loader}</span>{/if}
+                      {#if row.adapted}<span class="badge badge-ok">适配当前</span>{/if}
+                      <span class="badge badge-dim">{row.version.version_number}</span>
+                      {#if row.version.dependencies.some((d) => d.dependency_type === "required")}
+                        <span class="badge badge-warn">{row.version.dependencies.filter((d) => d.dependency_type === "required").length} 个依赖</span>
+                      {/if}
+                      <span class="badge badge-dim">{bytes(row.version.files[0]?.size ?? 0)}</span>
+                      {#if isAddonInstalled(modrinthState.detail?.platform ?? "modrinth", modrinthState.detail?.hit.project_id ?? "")}
+                        <span class="badge badge-ok">已安装</span>
+                      {/if}
+                    </span>
+                    <span class="v-actions"><Icon name="download" /></span>
+                  </button>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+        </div>
+
+        <!-- 项目信息（weight 3.5；ZL2 ProjectInfo 同构） -->
+        <div class="mr-info">
+          {#if modrinthState.detail.project}
+            <div class="mr-info-head">
+              {#if modrinthState.detail.project.icon_url}
+                <img class="mr-icon mr-icon-lg" src={modrinthState.detail.project.icon_url} alt={modrinthState.detail.project.title} />
+              {:else}
+                <span class="avatar">{modrinthState.detail.hit.title.slice(0, 1).toUpperCase()}</span>
+              {/if}
+              <div class="mr-info-meta">
+                <div class="v-name" style="min-width:auto">{modrinthState.detail.project.title}</div>
+                <div class="hint">{modrinthState.detail.project.description}</div>
+                <div class="mr-links">
+                  <span class="badge badge-dim">↓ {fmtDl(modrinthState.detail.project.downloads)}</span>
+                  <a class="mr-link" href={webLink(modrinthState.detail.hit)} target="_blank" rel="noreferrer">原站主页 ↗</a>
+                </div>
+              </div>
+            </div>
+            {#if modrinthState.detail.project.gallery.length}
+              <div class="mr-gallery">
+                {#each modrinthState.detail.project.gallery.slice(0, 6) as g (g.url)}
+                  <img src={g.url} alt={g.title ?? "截图"} loading="lazy" title={g.description ?? g.title ?? ""} />
+                {/each}
+              </div>
+            {/if}
+            {#if modrinthState.detail.project.body}
+              <div class="mr-body">{mdToText(modrinthState.detail.project.body)}</div>
+            {/if}
+          {:else}
+            <div class="list-note">项目信息加载中…</div>
+          {/if}
         </div>
       </div>
-      {#if modrinthState.detail.project.gallery.length}
-        <div class="mr-gallery">
-          {#each modrinthState.detail.project.gallery.slice(0, 6) as g (g.url)}
-            <img src={g.url} alt={g.title ?? "截图"} loading="lazy" title={g.description ?? g.title ?? ""} />
-          {/each}
-        </div>
-      {/if}
-      {#if modrinthState.detail.project.body}
-        <div class="mr-body">{mdToText(modrinthState.detail.project.body)}</div>
-      {/if}
-    {/if}
-    {#if modrinthState.detailLoading}
-      <div class="list-note">版本加载中…</div>
-    {:else}
-      {#each modrinthState.detail.versions as v (v.id)}
-        <div class="v-row">
-          <span class="v-name" style="min-width:auto">{v.version_number}</span>
-          <span class="v-badges">
-            {#if v.featured}<span class="badge badge-ok">推荐</span>{/if}
-            <span class="badge badge-dim">{v.game_versions.slice(0, 2).join(" / ")}</span>
-            <span class="badge badge-dim">{v.loaders.join(" / ")}</span>
-            {#if v.dependencies.some((d) => d.dependency_type === "required")}
-              <span class="badge badge-warn">{v.dependencies.filter((d) => d.dependency_type === "required").length} 个依赖</span>
-            {/if}
-            <span class="badge badge-dim">{bytes(v.files[0]?.size ?? 0)}</span>
-          </span>
-          <span class="v-actions">
-            <button class="btn btn-sm btn-primary" onclick={() => install(v)}>
-              一键安装
-            </button>
-          </span>
-        </div>
-      {:else}
-        <div class="list-note">没有匹配当前筛选的版本</div>
-      {/each}
-    {/if}
-    <p class="hint">一键安装：自动解析并下载全部必需依赖，文件名已存在则跳过（不覆盖你的文件）</p>
+    </div>
   </div>
 {/if}
 
+{#if dialogOpen && dialogVersion && modrinthState.detail}
+  <DownloadDialog
+    open={dialogOpen}
+    kind={kind}
+    platform={modrinthState.detail.platform}
+    hit={modrinthState.detail.hit}
+    version={dialogVersion}
+    {depMeta}
+    onClose={() => (dialogOpen = false)}
+    onConfirm={onConfirm}
+  />
+{/if}
+
 <ProgressCard
-  title={`Modrinth ${kindMeta[kind].label}`}
+  title={`${platform === "curseforge" ? "CurseForge" : "Modrinth"} ${kindMeta[kind].label}`}
   stage={modrinthState.progress.stage}
   percent={modrinthState.progress.percent}
   current={0}
@@ -556,6 +682,143 @@
   .mr-import:disabled {
     opacity: 0.6;
     cursor: default;
+  }
+  /* 结果卡（ZL2 ResultProjectLayout：图标 + 标题/标签 + 快速下载按钮同位） */
+  .mr-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 13px 18px;
+    border-bottom: 1px solid var(--border-dim);
+  }
+  .mr-card-main {
+    flex: 1;
+    min-width: 0;
+  }
+  .mr-card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .mr-card-tags {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+  }
+  .mr-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+  }
+  .btn-quick {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: var(--border-w) solid var(--border-dim);
+    border-radius: var(--r-sm, 10px);
+    background: var(--bg-inset);
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .btn-quick:hover {
+    border-color: var(--accent);
+    background: var(--accent-dim, var(--bg-hover));
+  }
+  /* 详情屏（ZL2 DownloadAddonScreen Row[6.5|3.5]） */
+  .mr-detail-grid {
+    display: grid;
+    grid-template-columns: 6.5fr 3.5fr;
+    gap: 14px;
+    align-items: start;
+  }
+  @media (max-width: 880px) {
+    .mr-detail-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .mr-versions {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .mr-ver-filter {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .mr-ver-search {
+    flex: 1;
+    min-width: 0;
+  }
+  .mr-ver-box {
+    max-height: 420px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    border: var(--border-w) solid var(--border);
+    border-radius: var(--r-lg, 16px);
+    background: var(--bg-panel);
+  }
+  .mr-ver-box .v-row.adapted {
+    background: var(--accent-dim, var(--bg-hover));
+  }
+  .mr-info {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mr-info-head {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+  }
+  .mr-info-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .mr-links {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+  .mr-link {
+    color: var(--accent);
+    font-size: 12.5px;
+    text-decoration: none;
+  }
+  .mr-gallery {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .mr-gallery img {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: var(--r-md, 12px);
+    border: var(--border-w) solid var(--border-dim);
+  }
+  .mr-body {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--text-dim);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 320px;
+    overflow-y: auto;
   }
   /* 窄屏：筛选面板移到结果上方（保持完整筛选能力，ZL2 手机端同内容） */
   @media (max-width: 880px) {

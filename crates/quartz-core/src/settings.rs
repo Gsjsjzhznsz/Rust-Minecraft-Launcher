@@ -24,6 +24,17 @@ pub struct Settings {
     /// 当前选中的游戏实例 id（None = 使用全局 .minecraft 目录）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_instance: Option<String>,
+    /// 游戏源镜像档位（ZL2 settings_launcher_mirror_game_source 同款三档）：
+    /// "auto"（镜像优先+官方兜底）/ "official"（仅官方）/ "mirror"（镜像优先）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_source: Option<String>,
+    /// 资源平台镜像档位（ZL2 settings_launcher_mirror_addon_platform_source 同款三档）：
+    /// Modrinth/CurseForge 走 MCIM（mod.mcimirror.top，ZL2 MCIMMirror.kt 同款镜像位）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addon_source: Option<String>,
+    /// CurseForge 官方 API 密钥（可选；MCIM 镜像免 key，官方源无 key 时自动回退镜像）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curseforge_api_key: Option<String>,
 }
 
 fn settings_path() -> PathBuf {
