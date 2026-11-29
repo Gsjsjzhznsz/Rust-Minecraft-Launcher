@@ -13,19 +13,19 @@
   import LogsPage from "../pages/LogsPage.svelte";
   import MultiplayerPage from "../pages/MultiplayerPage.svelte";
 
-  /* 外壳 = ZL2 MainScreen 1:1（源码对照 b827540）：
-     Column[ TopBar(40dp, fillMaxWidth) | Box(内容 weight 1) ]
-     —— 无底栏、无宽屏侧栏、无主题色点：ZL2 两者皆无。
-     TopBar = ConstraintLayout{ backCenter | title | endButtons }：
-     - backCenter：非主页时 [12dp 间距][返回][主页] 两个 IconButton（24dp 图标）；
-     - title：titleMedium 单行，「父 - 子」两段拼接（ZL2 Crossfade 同语义）；
-     - endButtons(end 12dp, spacedBy 8dp)：任务胶囊(120dp：进度条+assignment
-       22dp，展开中或有任务运行时隐藏——ZL2 AnimatedVisibility 同款)
-       + 文件夹 IconButton + 三个 TopBarRailItem（多人联机/下载/设置——
-       TextRailItem：选中时展开文字标签）。 */
-  const railItems = [
-    { page: "multiplayer", label: "多人联机", icon: "group" },
+  /* 外壳 = 顶栏 + 内容区 + 底栏（2026-11-29 用户裁定恢复底栏）：
+     - 底栏 6 项：主页 / 版本 / 下载 / 联机 / 日志 / 设置（导航图标全部下沉底栏，
+       顶栏不再堆导航项）；
+     - 顶栏 = ZL2 MainScreen TopBar 同构（40px）：非主页时 [12dp][返回][主页]
+       IconButton + 标题「父 - 子」两段拼接 ‖ 任务胶囊 120dp（展开中或任务运行时
+       隐藏 = ZL2 AnimatedVisibility 同款）+ 文件夹 IconButton；
+     - 账号走主页操作菜单账号条（ZL2 同款路径）。 */
+  const bottomNav = [
+    { page: "home", label: "主页", icon: "home" },
+    { page: "versions", label: "版本", icon: "grid" },
     { page: "download", label: "下载", icon: "download" },
+    { page: "multiplayer", label: "联机", icon: "cube" },
+    { page: "logs", label: "日志", icon: "file" },
     { page: "settings", label: "设置", icon: "settings" },
   ] as const;
 
@@ -47,7 +47,7 @@
     return session.subTitle ? `${parent} - ${session.subTitle}` : parent;
   });
 
-  function goRail(page: string) {
+  function goNav(page: string) {
     if (session.page === page) return;
     showPage(page as never);
     if (page === "multiplayer" || page === "logs") void refreshTasks();
@@ -71,7 +71,7 @@
 </script>
 
 <section class="screen app-shell">
-  <!-- TopBar：ZL2 MainScreen.kt 同构（40dp 高，全宽） -->
+  <!-- TopBar：ZL2 MainScreen.kt 同构（40px 高，全宽；导航项已下沉底栏） -->
   <header class="topbar">
     <div class="topbar-left">
       {#if session.page !== "home"}
@@ -100,17 +100,6 @@
       <button class="topbar-rail-btn" aria-label="文件管理器" onclick={toggleFolderPanel}>
         <Icon name="folder" />
       </button>
-      {#each railItems as item (item.page)}
-        <button
-          class="topbar-rail"
-          aria-label={item.label}
-          class:selected={session.page === item.page}
-          onclick={() => goRail(item.page)}
-        >
-          <Icon name={item.icon} />
-          <span class="topbar-rail-label">{item.label}</span>
-        </button>
-      {/each}
     </div>
   </header>
 
@@ -149,6 +138,21 @@
     <TaskMenu />
   </main>
 
+  <!-- 底部导航（用户裁定恢复）：主页 / 版本 / 下载 / 联机 / 日志 / 设置 -->
+  <nav class="bottom-nav" aria-label="底部导航">
+    {#each bottomNav as item (item.page)}
+      <button
+        class="bn-item"
+        class:active={session.page === item.page}
+        aria-label={item.label}
+        onclick={() => goNav(item.page)}
+      >
+        <Icon name={item.icon} />
+        <span>{item.label}</span>
+      </button>
+    {/each}
+  </nav>
+
   {#if IS_DEMO}
     <div class="demo-tag-shell" title="网页演示：数据为模拟，完整功能请下载 APK">演示模式</div>
   {/if}
@@ -156,7 +160,6 @@
 </section>
 
 <style>
-  /* ZL2 MainScreen 同构：单一外壳（无底栏 / 无宽屏侧栏 / 无主题点） */
   .topbar-left {
     display: flex;
     align-items: center;
@@ -238,54 +241,55 @@
   }
   .topbar-rail-btn:hover { color: var(--text); background: var(--bg-hover); }
   .topbar-rail-btn :global(.icon) { width: 24px; height: 24px; }
-  /* TopBarRailItem = ZL2 TextRailItem：图标常驻 + 选中展开文字（胶囊） */
-  .topbar-rail {
+
+  /* 底部导航：6 项图标 + 小标签（用户裁定恢复，常驻全部宽度） */
+  .bottom-nav {
     display: flex;
-    align-items: center;
-    gap: 0;
-    height: 36px;
-    padding: 0 10px;
+    align-items: stretch;
     flex: none;
-    border-radius: var(--r-pill);
-    border: var(--border-w) solid transparent;
+    height: 52px;
+    background: var(--bg-nav);
+    border-top: var(--border-w) solid var(--border-dim);
+    position: relative;
+    z-index: 10;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .bn-item {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    padding: 4px 2px;
+    border: none;
     background: transparent;
-    color: var(--text-dim);
+    color: var(--text-faint);
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
     cursor: pointer;
-    white-space: nowrap;
   }
-  .topbar-rail :global(.icon) { width: 22px; height: 22px; }
-  .topbar-rail:hover { background: var(--bg-hover); color: var(--text); }
-  .topbar-rail-label {
-    max-width: 0;
-    opacity: 0;
-    overflow: hidden;
-    font-size: 12px;
-    font-weight: 500;
-    transition:
-      max-width var(--motion-nav, 220ms) var(--ease-standard, ease),
-      opacity var(--motion-nav, 220ms) var(--ease-standard, ease),
-      margin var(--motion-nav, 220ms) var(--ease-standard, ease);
+  .bn-item :global(.icon) { width: 20px; height: 20px; flex: none; }
+  .bn-item:hover { color: var(--text); }
+  .bn-item.active { color: var(--accent); font-weight: 700; }
+  /* 矮屏（横屏手机 309px 高）：底栏收紧到 46px */
+  @media (max-height: 360px) {
+    .bottom-nav { height: 46px; }
+    .bn-item { gap: 2px; font-size: 10px; }
+    .bn-item :global(.icon) { width: 18px; height: 18px; }
   }
-  .topbar-rail.selected {
-    background: var(--bg-active);
-    color: var(--accent);
-  }
-  .topbar-rail.selected .topbar-rail-label {
-    max-width: 84px;
-    opacity: 1;
-    margin-left: 6px;
-  }
-  /* 极窄兜底（网页演示缩窗；APK 横屏锁定不至此）：任务胶囊让位 Rail、标题收缩 */
+  /* 极窄兜底（网页演示缩窗；APK 横屏锁定不至此）：任务胶囊让位、标题收缩 */
   @media (max-width: 560px) {
     .topbar-task-pill { display: none; }
     .topbar-right { gap: 4px; padding-right: 8px; }
     .topbar-title { margin-left: 10px; min-width: 0; flex: 0 1 auto; }
     .topbar-pad { width: 8px; }
-    .topbar-rail { padding: 0 7px; }
     .topbar-rail-btn { width: 34px; height: 34px; }
     .topbar-rail-btn :global(.icon) { width: 20px; height: 20px; }
   }
-  /* 演示 / 版本角标（ZL2 顶栏无对应物，低调放角落） */
+  /* 演示 / 版本角标（低调放角落） */
   .demo-tag-shell,
   .version-tag-shell {
     position: fixed;

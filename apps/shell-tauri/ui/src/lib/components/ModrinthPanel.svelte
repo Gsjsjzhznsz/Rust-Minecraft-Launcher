@@ -39,6 +39,18 @@
      分类/加载器数据 = ZL2 枚举逐字提取（cf-data.ts，脚本生成）。 */
   let { kind }: { kind: ModrinthKind } = $props();
 
+  /* portal：详情覆盖层挂 document.body（卡片祖先带 .rise 动画 —— Chromium 在
+     fill-mode:both 动画结束后把 to{transform:none} 报告为 identity matrix，
+     会把 position:fixed 劫持为相对该祖先定位 —— DownloadDialog 同款处理） */
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      },
+    };
+  }
+
   const kindMeta: Record<ModrinthKind, { label: string; dir: string }> = {
     mod: { label: "模组", dir: "mods/" },
     resourcepack: { label: "资源包", dir: "resourcepacks/" },
@@ -471,9 +483,12 @@
 </div>
 
 {#if modrinthState.detail}
-  <!-- 详情屏：Row[ 版本列表(6.5) | 项目信息(3.5) ]（ZL2 DownloadAddonScreen 同款） -->
-  <div class="mr-detail rise" style="--i:2">
-    <div class="mr-detail-head card panel">
+  <!-- 详情屏 = 全屏覆盖层（用户裁定 2026-11-29：点「版本列表」展开覆盖在屏幕上，
+       不排在页面最下面）；内部 Row[ 版本列表(6.5) | 项目信息(3.5) ]
+       （ZL2 DownloadAddonScreen 同款，独立屏 = 整屏导航语义） -->
+  <div class="mr-detail-ov" use:portal>
+    <div class="mr-detail rise" style="--i:1">
+      <div class="mr-detail-head card panel">
       <div class="card-title-row">
         <Icon name="cube" />
         <h3>{modrinthState.detail.hit.title} · 版本列表</h3>
@@ -571,6 +586,7 @@
       </div>
     </div>
   </div>
+</div>
 {/if}
 
 {#if dialogOpen && dialogVersion && modrinthState.detail}
@@ -730,20 +746,56 @@
     border-color: var(--accent);
     background: var(--accent-dim, var(--bg-hover));
   }
-  /* 详情屏（ZL2 DownloadAddonScreen Row[6.5|3.5]） */
+  /* 详情屏（ZL2 DownloadAddonScreen Row[6.5|3.5]）= 全屏覆盖层：
+     fixed inset 0 + 实底背景，盖住顶栏/内容/底栏（z 70：低于对话框 90 / Toast 100） */
+  .mr-detail-ov {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    background: var(--bg-app);
+    overflow: hidden;
+  }
+  .mr-detail {
+    height: 100%;
+    width: 100%;
+    max-width: 1100px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    padding: 10px 14px 12px;
+    overflow: hidden;
+  }
+  /* 覆盖 base.css 全局 .mr-detail-head：改为面板容器撑满余高 */
+  .mr-detail-head {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: none;
+    overflow: hidden;
+  }
+  .mr-detail-head :global(.card-title-row) { flex: none; }
   .mr-detail-grid {
+    flex: 1;
+    min-height: 0;
     display: grid;
     grid-template-columns: 6.5fr 3.5fr;
     gap: 14px;
-    align-items: start;
+    align-items: stretch;
+    overflow: hidden;
   }
   @media (max-width: 880px) {
     .mr-detail-grid {
       grid-template-columns: 1fr;
+      grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr);
     }
   }
   .mr-versions {
     min-width: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -758,7 +810,8 @@
     min-width: 0;
   }
   .mr-ver-box {
-    max-height: 420px;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -771,9 +824,12 @@
   }
   .mr-info {
     min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
+    padding-right: 4px;
   }
   .mr-info-head {
     display: flex;

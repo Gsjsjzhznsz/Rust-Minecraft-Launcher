@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""ZL2 操作架构走查（源码对照版）：外壳 = ZL2 MainScreen 1:1（40px 顶栏：
-返回/主页/标题「父 - 子」‖ 任务胶囊(120px)+文件夹+多人联机/下载/设置 Rail（选中项
-展开文字标签）；无底栏、无宽屏侧栏、无顶栏主题点）——视口 703x309 = 用户设备横屏
+"""ZL2 操作架构走查（源码对照版）：外壳 = 顶栏（ZL2 MainScreen TopBar 同构 40px：
+返回/主页/标题「父 - 子」‖ 任务胶囊 120px + 文件夹）+ 底栏 6 项（2026-11-29 用户裁定
+恢复：主页/版本/下载/联机/日志/设置，导航图标全部下沉底栏）+ 下载详情屏全屏覆盖层
+（点「版本列表」展开覆盖屏幕，非排在页面下方）——视口 703x309 = 用户设备横屏
 （2460x1080 / 3.5 density，sensorLandscape）。页面：主页 HomeGrid + ActionMenu（停泊侧+
 长按锚定快切）→ 版本管理（游戏目录侧栏 / 安装新版本 / 分类计数 / 版本设置嵌套面板含
 日志入口）→ 下载页左侧 Rail 8 分区 + 游戏两步流 + 搜索筛选面板 → 多人联机（教程页签
@@ -46,24 +47,25 @@ async def main() -> None:
         await page.wait_for_timeout(2200)
 
         async def go_rail(label: str) -> None:
-            """顶栏 Rail（ZL2 TopBarRailItem）：多人联机 / 下载 / 设置"""
-            await page.locator(f".topbar-rail[aria-label='{label}']").first.click()
+            """底栏（用户裁定恢复）：主页 / 版本 / 下载 / 联机 / 日志 / 设置"""
+            await page.locator(".bottom-nav .bn-item", has_text=label).first.click()
             await page.wait_for_timeout(900)
 
         async def go_home() -> None:
             await page.locator("button[aria-label='回到主页']").click()
             await page.wait_for_timeout(800)
 
-        # ---- 外壳：ZL2 MainScreen 1:1（无底栏 / 无宽屏侧栏 / 无顶栏主题点） ----
-        assert await page.locator(".bottom-nav").count() == 0, "底栏仍存在：ZL2 无底栏"
-        assert await page.locator(".sidebar").count() == 0, "宽屏侧栏仍存在：ZL2 无宽屏侧栏"
-        assert await page.locator(".topbar .theme-dots").count() == 0, "顶栏残留主题色点：ZL2 无此物"
-        rail_n = await page.locator(".topbar-rail").count()
-        assert rail_n == 3, f"顶栏 Rail ≠ 3（多人联机/下载/设置）：{rail_n}"
-        for rail_label in ("多人联机", "下载", "设置"):
-            assert await page.locator(f".topbar-rail[aria-label='{rail_label}']").count() == 1, (
-                f"顶栏缺 Rail 项 {rail_label}（ZL2 TopBarRailItem）"
+        # ---- 外壳：顶栏 + 底栏（用户裁定恢复底栏，导航图标全部下沉） ----
+        assert await page.locator(".bottom-nav").count() == 1, "底栏缺失（用户裁定恢复）"
+        bn_n = await page.locator(".bottom-nav .bn-item").count()
+        assert bn_n == 6, f"底栏 ≠ 6 项（主页/版本/下载/联机/日志/设置）：{bn_n}"
+        for bn_label in ("主页", "版本", "下载", "联机", "日志", "设置"):
+            assert await page.locator(".bottom-nav .bn-item", has_text=bn_label).count() == 1, (
+                f"底栏缺 {bn_label}"
             )
+        assert await page.locator(".topbar-rail").count() == 0, "顶栏残留导航 Rail：应全部下沉底栏（顶栏反杂乱）"
+        assert await page.locator(".sidebar").count() == 0, "宽屏侧栏仍存在：单外壳 + 底栏"
+        assert await page.locator(".topbar .theme-dots").count() == 0, "顶栏残留主题色点：设置页 ThemePicker 承担"
         assert await page.locator(".topbar-rail-btn[aria-label='文件管理器']").count() == 1, "顶栏缺文件夹图标（ZL2 openFileManager 同位）"
         assert await page.locator(".topbar-task-pill").count() == 1, "顶栏缺任务胶囊（ZL2 120dp 任务菜单 pill）"
         # 顶栏高度 = ZL2 TopBar 40dp
@@ -199,6 +201,9 @@ async def main() -> None:
         await page.screenshot(path=str(OUT / "08-byid-versions.png"))
         await page.locator(".card.panel .btn", has_text="收藏").first.click()
         await page.wait_for_timeout(400)
+        # 详情覆盖层盖住整屏（用户裁定同款行为）：回 Rail 前先关闭
+        await page.locator(".mr-detail-head .btn", has_text="关闭").first.click()
+        await page.wait_for_timeout(400)
         await page.locator(".dl-rail-item", has_text="收藏").first.click()
         await page.wait_for_timeout(500)
         await page.screenshot(path=str(OUT / "09-favorites.png"))
@@ -255,10 +260,20 @@ async def main() -> None:
             "img.mr-icon", "els => els.filter(i => i.naturalWidth > 0).length")
         assert loaded >= 3, f"已加载真图标 {loaded} < 3：Modrinth CDN 图片未加载"
         await page.screenshot(path=str(OUT / "10b-mods-real-icons.png"))
-        # 详情：Row[版本列表 6.5 | 项目信息 3.5]（ZL2 DownloadAddonScreen 同款）
+        # 详情 = 全屏覆盖层（用户裁定：点「版本列表」展开覆盖屏幕，非排在页面下方）
+        # + Row[版本列表 6.5 | 项目信息 3.5]（ZL2 DownloadAddonScreen 同款）
         # + 只看MC正式版 / 搜索MC版本筛选（ZL2 Versions 同款）
         await page.locator(".mr-card .btn", has_text="版本列表").first.click()
         await page.wait_for_timeout(2600)
+        assert await page.locator(".mr-detail-ov").count() == 1, "详情覆盖层未渲染（全屏展开）"
+        ov_box = await page.eval_on_selector(
+            ".mr-detail-ov",
+            "el => { const r = el.getBoundingClientRect(); return [r.top, r.left, r.width, r.height].join(','); }")
+        vp = page.viewport_size
+        ov_top, ov_left, ov_w, ov_h = (float(x) for x in ov_box.split(","))
+        assert (ov_top, ov_left) == (0.0, 0.0) and abs(ov_w - vp["width"]) < 1 and abs(ov_h - vp["height"]) < 1, (
+            f"详情覆盖层未盖满屏幕：box=({ov_box}) vs viewport={vp['width']}x{vp['height']}"
+        )
         assert await page.locator(".mr-detail").count() == 1, "详情页未渲染（ZL2 DownloadAddonScreen）"
         assert await page.locator(".mr-ver-filter .chip", has_text="只看 MC 正式版").count() == 1, "缺「只看 MC 正式版」筛选（ZL2 Versions）"
         detail_rows = await page.locator(".mr-ver-box .v-row").count()
@@ -309,8 +324,8 @@ async def main() -> None:
         await page.locator(".filter-card", has_text="搜索平台").locator(".fc-item", has_text="Modrinth").click()
         await page.wait_for_timeout(2200)
 
-        # ---- 多人联机（顶栏 Rail：ZL2 Terracotta 教程页签 + 设置卡五五分布） ----
-        await go_rail("多人联机")
+        # ---- 多人联机（底栏：ZL2 Terracotta 教程页签 + 设置卡五五分布） ----
+        await go_rail("联机")
         assert await page.get_by_text("房主教程").count() == 1, "缺房主教程页签（ZL2 TutorialMenu）"
         assert await page.get_by_text("房客教程").count() == 1, "缺房客教程页签"
         assert await page.get_by_text("启用多人联机").count() >= 1, "缺启用联机开关（ZL2 MainMenu）"
