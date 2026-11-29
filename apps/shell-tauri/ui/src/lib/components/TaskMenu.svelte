@@ -69,18 +69,18 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    /* 玻璃主题下 surface 为半透明 —— 侧板需要可读性：玻璃模糊 + 实底垫层 */
-    background: var(--surface);
-    backdrop-filter: blur(28px) saturate(1.25);
-    -webkit-backdrop-filter: blur(28px) saturate(1.25);
-    box-shadow: -12px 0 40px rgba(0, 0, 0, 0.22);
+    /* 侧板需要可读性：玻璃主题 = panel-2 + 模糊；ZL2 族由 themes 层压成实色 */
+    background: var(--bg-panel-2);
+    backdrop-filter: var(--panel-blur, none);
+    -webkit-backdrop-filter: var(--panel-blur, none);
+    box-shadow: var(--shadow-pop);
     border-left: var(--border-w) solid var(--border);
   }
   .task-card {
     padding: 12px 14px;
-    background: var(--surface);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: var(--bg-panel);
+    backdrop-filter: var(--panel-blur, none);
+    -webkit-backdrop-filter: var(--panel-blur, none);
   }
   .task-card.task-err {
     border-color: var(--err, #b3261e);

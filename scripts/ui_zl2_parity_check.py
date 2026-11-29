@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """ZL2 操作架构走查：主页操作菜单（停泊侧+长按快切）→ 任务菜单侧板 →
-版本管理（分类/置顶）→ 下载页 8 分区 → 日志查看 → 多人联机 → 设置 8 分区。
+版本管理（分类/置顶）→ 下载页 8 分区 → 日志查看 → 多人联机 → 设置 8 分区 →
+ZL2 UI 设计语言（釉烬默认 / 七套切换 / 深色模式 / 宽屏侧栏胶囊导航）。
 
-演示构建（VITE_DEMO=1）+ 模拟后端，验证 ZL2 屏幕架构在浏览器里全链路可用。
+演示构建（VITE_DEMO=1）+ 模拟后端，验证 ZL2 屏幕架构与设计语言在浏览器里全链路可用。
 """
 import asyncio
 import functools
@@ -110,6 +111,45 @@ async def main() -> None:
         await page.locator(".chip", has_text="关于").first.click()
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "14-settings-about.png"))
+
+        # —— ZL2 UI 设计语言迁移走查：外观卡在设置页「启动器」分区（默认已是釉烬）——
+        await page.locator(".chip", has_text="启动器").first.click()
+        await page.wait_for_timeout(600)
+        mode_row = page.locator("[data-mode-row]")
+        if await mode_row.count() == 0:
+            await page.locator(".tp-card", has_text="釉烬").first.click()
+            await page.wait_for_timeout(500)
+        # 七套切换：冰川 → 深色模式
+        await page.locator(".tp-card", has_text="冰川").first.click()
+        await page.wait_for_timeout(600)
+        await page.screenshot(path=str(OUT / "15-settings-glacier.png"))
+        await page.locator("[data-mode-opt='dark']").click()
+        await page.wait_for_timeout(600)
+        theme_attr = await page.evaluate("document.documentElement.dataset.theme + '/' + document.documentElement.dataset.mode")
+        print("theme-state:", theme_attr)
+        assert theme_attr == "zl2-glacier/dark", theme_attr
+        await go("主页")
+        await page.screenshot(path=str(OUT / "16-home-glacier-dark.png"))
+        # 任务侧板在 ZL2 实色表面下
+        await page.locator(".topbar-rail-btn").first.click()
+        await page.wait_for_timeout(600)
+        await page.screenshot(path=str(OUT / "17-taskmenu-glacier-dark.png"))
+        await page.locator(".task-panel .btn", has_text="关闭").click()
+        # 回默认：釉烬 + 跟随系统（go("设置") 后页面重挂载回「渲染器」分区，需重进启动器分区）
+        await go("设置")
+        await page.locator(".chip", has_text="启动器").first.click()
+        await page.wait_for_timeout(600)
+        await page.locator(".tp-card", has_text="釉烬").first.click()
+        await page.wait_for_timeout(400)
+        await page.locator("[data-mode-opt='system']").click()
+        await page.wait_for_timeout(400)
+
+        # 宽屏：侧栏胶囊导航（TextRailItem 同构）+ 停泊侧操作菜单（宽屏 bottom-nav 隐藏，走侧栏）
+        await page.set_viewport_size({"width": 1280, "height": 800})
+        await page.wait_for_timeout(300)
+        await page.locator(".sidebar .nav-item", has_text="主页").first.click()
+        await page.wait_for_timeout(700)
+        await page.screenshot(path=str(OUT / "18-home-wide-embermire.png"))
 
         await browser.close()
         print("shots:", len(list(OUT.glob("*.png"))))

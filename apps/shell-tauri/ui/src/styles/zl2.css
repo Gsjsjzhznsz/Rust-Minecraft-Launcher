@@ -1,0 +1,1146 @@
+/* ================================================================
+   Quartz —— ZL2 设计语言层（zl2.css，由 scripts/gen_zl2_css.py 生成）
+   ----------------------------------------------------------------
+   蓝本：ZalithLauncher2 ui/theme/Color.kt 七套预设 MD3 色板逐字抄录，
+   Palette.kt 语义映射（背景=surfaceContainer / 卡=surfaceBright /
+   正文=onSurfaceVariant / 卡上文字=onSurface / 条目=itemColor），
+   BackgroundCard 平面卡（0 阴影无边框）、TextRailItem 胶囊选中、
+   MaterialExpressiveTheme + MD3 Typography。
+   深色模式：html[data-mode="dark"]（跟随系统/浅色/深色，仅 ZL2 族响应）。
+   请勿手改本文件——修改请编辑生成脚本后重跑。
+   ================================================================ */
+
+/* ---- 釉烬（Embermire）· Light ---- */
+[data-theme="zl2-embermire"] {
+  color-scheme: light;
+  --bg-app: #FFE9E4;
+  --bg-panel: #FFF8F6;
+  --bg-panel-2: #FAE3DD;
+  --bg-inset: #FAE3DD;
+  --bg-field: #FAE3DD;
+  --bg-nav: #FFE9E4;
+  --bg-hover: rgba(88, 66, 59, 0.08);
+  --bg-active: rgba(88, 66, 59, 0.12);
+  --border-w: 1px;
+  --border: #DFC0B7;
+  --border-strong: #8B716A;
+  --border-dim: #DFC0B7;
+  --text: #241916;
+  --text-dim: #58423B;
+  --text-faint: #8B716A;
+  --text-on-accent: #FFFFFF;
+  --accent: #A63A17;
+  --accent-hover: #953415;
+  --accent-dim: rgba(166, 58, 23, 0.12);
+  --accent-border: #A63A17;
+  --accent-2: #6E5E00;
+  --accent-2-dim: rgba(110, 94, 0, 0.10);
+  --ok: #1B6E3C;  --ok-dim: rgba(27, 110, 60, 0.16);
+  --warn: #7A5900;  --warn-dim: rgba(122, 89, 0, 0.16);
+  --err: #BA1A1A;  --err-dim: rgba(186, 26, 26, 0.14);
+  --info: #894F3D;  --info-dim: rgba(137, 79, 61, 0.12);
+  --purple: #6E5E00;  --purple-dim: rgba(110, 94, 0, 0.12);
+  --secondary-container: #FFBBA7;  --on-secondary-container: #5C2B1C;
+  --primary-container: #FE7A52;  --on-primary-container: #2F0700;
+  --inverse-surface: #3B2D2A;  --inverse-on-surface: #FFEDE8;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #FFFFFF;
+  --console-text: #58423B;
+  --console-err: #BA1A1A;
+  --console-sys: #6E5E00;
+  --console-dim: #8B716A;
+  --selection-bg: rgba(166, 58, 23, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 釉烬（Embermire）· Dark ---- */
+[data-theme="zl2-embermire"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg-app: #291D19;
+  --bg-panel: #443632;
+  --bg-panel-2: #342723;
+  --bg-inset: #58423B;
+  --bg-field: #58423B;
+  --bg-nav: #291D19;
+  --bg-hover: rgba(223, 192, 183, 0.08);
+  --bg-active: rgba(223, 192, 183, 0.12);
+  --border-w: 1px;
+  --border: #58423B;
+  --border-strong: #A68B83;
+  --border-dim: #58423B;
+  --text: #F4DED8;
+  --text-dim: #DFC0B7;
+  --text-faint: #A68B83;
+  --text-on-accent: #5F1600;
+  --accent: #FFB59F;
+  --accent-hover: #FFBCA9;
+  --accent-dim: rgba(255, 181, 159, 0.12);
+  --accent-border: #FFB59F;
+  --accent-2: #F0D44C;
+  --accent-2-dim: rgba(240, 212, 76, 0.10);
+  --ok: #8BD99B;  --ok-dim: rgba(139, 217, 155, 0.16);
+  --warn: #FFB947;  --warn-dim: rgba(255, 185, 71, 0.16);
+  --err: #FFB4AB;  --err-dim: rgba(255, 180, 171, 0.14);
+  --info: #FFB59F;  --info-dim: rgba(255, 181, 159, 0.12);
+  --purple: #F0D44C;  --purple-dim: rgba(240, 212, 76, 0.12);
+  --secondary-container: #643122;  --on-secondary-container: #FFC8B9;
+  --primary-container: #C4502B;  --on-primary-container: #FFFFFF;
+  --inverse-surface: #F4DED8;  --inverse-on-surface: #3B2D2A;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #160C09;
+  --console-text: #DFC0B7;
+  --console-err: #FFB4AB;
+  --console-sys: #F0D44C;
+  --console-dim: #A68B83;
+  --selection-bg: rgba(255, 181, 159, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 绒玫（Velvet Rose）· Light ---- */
+[data-theme="zl2-velvet-rose"] {
+  color-scheme: light;
+  --bg-app: #F7EBED;
+  --bg-panel: #FFF8F8;
+  --bg-panel-2: #F1E5E8;
+  --bg-inset: #F1E5E8;
+  --bg-field: #F1E5E8;
+  --bg-nav: #F7EBED;
+  --bg-hover: rgba(80, 67, 72, 0.08);
+  --bg-active: rgba(80, 67, 72, 0.12);
+  --border-w: 1px;
+  --border: #D4C2C8;
+  --border-strong: #827378;
+  --border-dim: #D4C2C8;
+  --text: #1F1A1C;
+  --text-dim: #504348;
+  --text-faint: #827378;
+  --text-on-accent: #FFFFFF;
+  --accent: #723D57;
+  --accent-hover: #67374E;
+  --accent-dim: rgba(114, 61, 87, 0.12);
+  --accent-border: #723D57;
+  --accent-2: #773F27;
+  --accent-2-dim: rgba(119, 63, 39, 0.10);
+  --ok: #1B6E3C;  --ok-dim: rgba(27, 110, 60, 0.16);
+  --warn: #7A5900;  --warn-dim: rgba(122, 89, 0, 0.16);
+  --err: #BA1A1A;  --err-dim: rgba(186, 26, 26, 0.14);
+  --info: #725762;  --info-dim: rgba(114, 87, 98, 0.12);
+  --purple: #773F27;  --purple-dim: rgba(119, 63, 39, 0.12);
+  --secondary-container: #FFDAE8;  --on-secondary-container: #5B414D;
+  --primary-container: #9B607C;  --on-primary-container: #FFFFFF;
+  --inverse-surface: #352F31;  --inverse-on-surface: #F9EEF0;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #FFFFFF;
+  --console-text: #504348;
+  --console-err: #BA1A1A;
+  --console-sys: #773F27;
+  --console-dim: #827378;
+  --selection-bg: rgba(114, 61, 87, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 绒玫（Velvet Rose）· Dark ---- */
+[data-theme="zl2-velvet-rose"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg-app: #241E20;
+  --bg-panel: #3E373A;
+  --bg-panel-2: #2E282A;
+  --bg-inset: #504348;
+  --bg-field: #504348;
+  --bg-nav: #241E20;
+  --bg-hover: rgba(212, 194, 200, 0.08);
+  --bg-active: rgba(212, 194, 200, 0.12);
+  --border-w: 1px;
+  --border: #504348;
+  --border-strong: #9D8C92;
+  --border-dim: #504348;
+  --text: #EBE0E2;
+  --text-dim: #D4C2C8;
+  --text-faint: #9D8C92;
+  --text-on-accent: #4F2039;
+  --accent: #F9B2D2;
+  --accent-hover: #FABAD6;
+  --accent-dim: rgba(249, 178, 210, 0.12);
+  --accent-border: #F9B2D2;
+  --accent-2: #FFB598;
+  --accent-2-dim: rgba(255, 181, 152, 0.10);
+  --ok: #8BD99B;  --ok-dim: rgba(139, 217, 155, 0.16);
+  --warn: #FFB947;  --warn-dim: rgba(255, 185, 71, 0.16);
+  --err: #FFB4AB;  --err-dim: rgba(255, 180, 171, 0.14);
+  --info: #E0BDCB;  --info-dim: rgba(224, 189, 203, 0.12);
+  --purple: #FFB598;  --purple-dim: rgba(255, 181, 152, 0.12);
+  --secondary-container: #4F3641;  --on-secondary-container: #EBC7D5;
+  --primary-container: #915873;  --on-primary-container: #FFFFFF;
+  --inverse-surface: #EBE0E2;  --inverse-on-surface: #352F31;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #120D0F;
+  --console-text: #D4C2C8;
+  --console-err: #FFB4AB;
+  --console-sys: #FFB598;
+  --console-dim: #9D8C92;
+  --selection-bg: rgba(249, 178, 210, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 雾澜（Mistwave）· Light ---- */
+[data-theme="zl2-mistwave"] {
+  color-scheme: light;
+  --bg-app: #EEEEEE;
+  --bg-panel: #FAF9F9;
+  --bg-panel-2: #E8E8E8;
+  --bg-inset: #E8E8E8;
+  --bg-field: #E8E8E8;
+  --bg-nav: #EEEEEE;
+  --bg-hover: rgba(65, 72, 73, 0.08);
+  --bg-active: rgba(65, 72, 73, 0.12);
+  --border-w: 1px;
+  --border: #C1C8C9;
+  --border-strong: #71787A;
+  --border-dim: #C1C8C9;
+  --text: #1A1C1C;
+  --text-dim: #414849;
+  --text-faint: #71787A;
+  --text-on-accent: #FFFFFF;
+  --accent: #426469;
+  --accent-hover: #3B5A5E;
+  --accent-dim: rgba(66, 100, 105, 0.12);
+  --accent-border: #426469;
+  --accent-2: #655975;
+  --accent-2-dim: rgba(101, 89, 117, 0.10);
+  --ok: #1B6E3C;  --ok-dim: rgba(27, 110, 60, 0.16);
+  --warn: #7A5900;  --warn-dim: rgba(122, 89, 0, 0.16);
+  --err: #BA1A1A;  --err-dim: rgba(186, 26, 26, 0.14);
+  --info: #546163;  --info-dim: rgba(84, 97, 99, 0.12);
+  --purple: #655975;  --purple-dim: rgba(101, 89, 117, 0.12);
+  --secondary-container: #D8E6E9;  --on-secondary-container: #3E4B4D;
+  --primary-container: #B1D5DB;  --on-primary-container: #1E4146;
+  --inverse-surface: #2F3131;  --inverse-on-surface: #F1F1F0;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #FFFFFF;
+  --console-text: #414849;
+  --console-err: #BA1A1A;
+  --console-sys: #655975;
+  --console-dim: #71787A;
+  --selection-bg: rgba(66, 100, 105, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 雾澜（Mistwave）· Dark ---- */
+[data-theme="zl2-mistwave"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg-app: #1E2020;
+  --bg-panel: #38393A;
+  --bg-panel-2: #292A2A;
+  --bg-inset: #414849;
+  --bg-field: #414849;
+  --bg-nav: #1E2020;
+  --bg-hover: rgba(193, 200, 201, 0.08);
+  --bg-active: rgba(193, 200, 201, 0.12);
+  --border-w: 1px;
+  --border: #414849;
+  --border-strong: #8B9293;
+  --border-dim: #414849;
+  --text: #E3E2E2;
+  --text-dim: #C1C8C9;
+  --text-faint: #8B9293;
+  --text-on-accent: #11353A;
+  --accent: #CEF3F9;
+  --accent-hover: #D3F4FA;
+  --accent-dim: rgba(206, 243, 249, 0.12);
+  --accent-border: #CEF3F9;
+  --accent-2: #F5E9FF;
+  --accent-2-dim: rgba(245, 233, 255, 0.10);
+  --ok: #8BD99B;  --ok-dim: rgba(139, 217, 155, 0.16);
+  --warn: #FFB947;  --warn-dim: rgba(255, 185, 71, 0.16);
+  --err: #FFB4AB;  --err-dim: rgba(255, 180, 171, 0.14);
+  --info: #BBC9CB;  --info-dim: rgba(187, 201, 203, 0.12);
+  --purple: #F5E9FF;  --purple-dim: rgba(245, 233, 255, 0.12);
+  --secondary-container: #333F41;  --on-secondary-container: #C5D3D6;
+  --primary-container: #A5C9CF;  --on-primary-container: #14383D;
+  --inverse-surface: #E3E2E2;  --inverse-on-surface: #2F3131;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #0D0E0F;
+  --console-text: #C1C8C9;
+  --console-err: #FFB4AB;
+  --console-sys: #F5E9FF;
+  --console-dim: #8B9293;
+  --selection-bg: rgba(206, 243, 249, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 冰川（Glacier）· Light ---- */
+[data-theme="zl2-glacier"] {
+  color-scheme: light;
+  --bg-app: #EBEEF1;
+  --bg-panel: #F6FAFD;
+  --bg-panel-2: #E5E9EC;
+  --bg-inset: #E5E9EC;
+  --bg-field: #E5E9EC;
+  --bg-nav: #EBEEF1;
+  --bg-hover: rgba(62, 72, 78, 0.08);
+  --bg-active: rgba(62, 72, 78, 0.12);
+  --border-w: 1px;
+  --border: #BEC8CE;
+  --border-strong: #6E797E;
+  --border-dim: #BEC8CE;
+  --text: #181C1F;
+  --text-dim: #3E484E;
+  --text-faint: #6E797E;
+  --text-on-accent: #FFFFFF;
+  --accent: #006684;
+  --accent-hover: #005C77;
+  --accent-dim: rgba(0, 102, 132, 0.12);
+  --accent-border: #006684;
+  --accent-2: #794C91;
+  --accent-2-dim: rgba(121, 76, 145, 0.10);
+  --ok: #1B6E3C;  --ok-dim: rgba(27, 110, 60, 0.16);
+  --warn: #7A5900;  --warn-dim: rgba(122, 89, 0, 0.16);
+  --err: #BA1A1A;  --err-dim: rgba(186, 26, 26, 0.14);
+  --info: #426372;  --info-dim: rgba(66, 99, 114, 0.12);
+  --purple: #794C91;  --purple-dim: rgba(121, 76, 145, 0.12);
+  --secondary-container: #CAECFE;  --on-secondary-container: #2E4F5D;
+  --primary-container: #4CAFD6;  --on-primary-container: #001B26;
+  --inverse-surface: #2D3134;  --inverse-on-surface: #EEF1F4;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #FFFFFF;
+  --console-text: #3E484E;
+  --console-err: #BA1A1A;
+  --console-sys: #794C91;
+  --console-dim: #6E797E;
+  --selection-bg: rgba(0, 102, 132, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 冰川（Glacier）· Dark ---- */
+[data-theme="zl2-glacier"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg-app: #1C2023;
+  --bg-panel: #353A3C;
+  --bg-panel-2: #262B2D;
+  --bg-inset: #3E484E;
+  --bg-field: #3E484E;
+  --bg-nav: #1C2023;
+  --bg-hover: rgba(190, 200, 206, 0.08);
+  --bg-active: rgba(190, 200, 206, 0.12);
+  --border-w: 1px;
+  --border: #3E484E;
+  --border-strong: #889298;
+  --border-dim: #3E484E;
+  --text: #DFE3E6;
+  --text-dim: #BEC8CE;
+  --text-faint: #889298;
+  --text-on-accent: #003546;
+  --accent: #73D2FB;
+  --accent-hover: #81D6FB;
+  --accent-dim: rgba(115, 210, 251, 0.12);
+  --accent-border: #73D2FB;
+  --accent-2: #E7B3FF;
+  --accent-2-dim: rgba(231, 179, 255, 0.10);
+  --ok: #8BD99B;  --ok-dim: rgba(139, 217, 155, 0.16);
+  --warn: #FFB947;  --warn-dim: rgba(255, 185, 71, 0.16);
+  --err: #FFB4AB;  --err-dim: rgba(255, 180, 171, 0.14);
+  --info: #AACBDD;  --info-dim: rgba(170, 203, 221, 0.12);
+  --purple: #E7B3FF;  --purple-dim: rgba(231, 179, 255, 0.12);
+  --secondary-container: #204250;  --on-secondary-container: #B4D6E8;
+  --primary-container: #007EA2;  --on-primary-container: #FFFFFF;
+  --inverse-surface: #DFE3E6;  --inverse-on-surface: #2D3134;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #0A0F11;
+  --console-text: #BEC8CE;
+  --console-err: #FFB4AB;
+  --console-sys: #E7B3FF;
+  --console-dim: #889298;
+  --selection-bg: rgba(115, 210, 251, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 原野暮光（Verdant Field）· Light ---- */
+[data-theme="zl2-verdant-field"] {
+  color-scheme: light;
+  --bg-app: #F2EEE0;
+  --bg-panel: #FEF9EB;
+  --bg-panel-2: #EDE8DA;
+  --bg-inset: #EDE8DA;
+  --bg-field: #EDE8DA;
+  --bg-nav: #F2EEE0;
+  --bg-hover: rgba(73, 71, 58, 0.08);
+  --bg-active: rgba(73, 71, 58, 0.12);
+  --border-w: 1px;
+  --border: #CBC7B5;
+  --border-strong: #7A7768;
+  --border-dim: #CBC7B5;
+  --text: #1D1C14;
+  --text-dim: #49473A;
+  --text-faint: #7A7768;
+  --text-on-accent: #FFFFFF;
+  --accent: #676014;
+  --accent-hover: #5D5612;
+  --accent-dim: rgba(103, 96, 20, 0.12);
+  --accent-border: #676014;
+  --accent-2: #406653;
+  --accent-2-dim: rgba(64, 102, 83, 0.10);
+  --ok: #1B6E3C;  --ok-dim: rgba(27, 110, 60, 0.16);
+  --warn: #7A5900;  --warn-dim: rgba(122, 89, 0, 0.16);
+  --err: #BA1A1A;  --err-dim: rgba(186, 26, 26, 0.14);
+  --info: #635F41;  --info-dim: rgba(99, 95, 65, 0.12);
+  --purple: #406653;  --purple-dim: rgba(64, 102, 83, 0.12);
+  --secondary-container: #EAE3BE;  --on-secondary-container: #1E1C05;
+  --primary-container: #EFE58B;  --on-primary-container: #1F1C00;
+  --inverse-surface: #323128;  --inverse-on-surface: #F5F0E3;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #FFFFFF;
+  --console-text: #49473A;
+  --console-err: #BA1A1A;
+  --console-sys: #406653;
+  --console-dim: #7A7768;
+  --selection-bg: rgba(103, 96, 20, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 原野暮光（Verdant Field）· Dark ---- */
+[data-theme="zl2-verdant-field"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg-app: #212017;
+  --bg-panel: #3B3930;
+  --bg-panel-2: #2C2A21;
+  --bg-inset: #49473A;
+  --bg-field: #49473A;
+  --bg-nav: #212017;
+  --bg-hover: rgba(203, 199, 181, 0.08);
+  --bg-active: rgba(203, 199, 181, 0.12);
+  --border-w: 1px;
+  --border: #49473A;
+  --border-strong: #949181;
+  --border-dim: #49473A;
+  --text: #E7E2D5;
+  --text-dim: #CBC7B5;
+  --text-faint: #949181;
+  --text-on-accent: #353100;
+  --accent: #D2C972;
+  --accent-hover: #D6CE80;
+  --accent-dim: rgba(210, 201, 114, 0.12);
+  --accent-border: #D2C972;
+  --accent-2: #A6D0B9;
+  --accent-2-dim: rgba(166, 208, 185, 0.10);
+  --ok: #8BD99B;  --ok-dim: rgba(139, 217, 155, 0.16);
+  --warn: #FFB947;  --warn-dim: rgba(255, 185, 71, 0.16);
+  --err: #FFB4AB;  --err-dim: rgba(255, 180, 171, 0.14);
+  --info: #CDC7A3;  --info-dim: rgba(205, 199, 163, 0.12);
+  --purple: #A6D0B9;  --purple-dim: rgba(166, 208, 185, 0.12);
+  --secondary-container: #4B482C;  --on-secondary-container: #EAE3BE;
+  --primary-container: #4E4800;  --on-primary-container: #EFE58B;
+  --inverse-surface: #E7E2D5;  --inverse-on-surface: #323128;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #0F0E07;
+  --console-text: #CBC7B5;
+  --console-err: #FFB4AB;
+  --console-sys: #A6D0B9;
+  --console-dim: #949181;
+  --selection-bg: rgba(210, 201, 114, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 钛影（Urban Ash）· Light ---- */
+[data-theme="zl2-urban-ash"] {
+  color-scheme: light;
+  --bg-app: #F1EDEC;
+  --bg-panel: #FCF8F8;
+  --bg-panel-2: #EBE7E7;
+  --bg-inset: #EBE7E7;
+  --bg-field: #EBE7E7;
+  --bg-nav: #F1EDEC;
+  --bg-hover: rgba(68, 71, 72, 0.08);
+  --bg-active: rgba(68, 71, 72, 0.12);
+  --border-w: 1px;
+  --border: #C4C7C7;
+  --border-strong: #747878;
+  --border-dim: #C4C7C7;
+  --text: #1C1B1B;
+  --text-dim: #444748;
+  --text-faint: #747878;
+  --text-on-accent: #FFFFFF;
+  --accent: #5E5E5F;
+  --accent-hover: #555556;
+  --accent-dim: rgba(94, 94, 95, 0.12);
+  --accent-border: #5E5E5F;
+  --accent-2: #615D5F;
+  --accent-2-dim: rgba(97, 93, 95, 0.10);
+  --ok: #1B6E3C;  --ok-dim: rgba(27, 110, 60, 0.16);
+  --warn: #7A5900;  --warn-dim: rgba(122, 89, 0, 0.16);
+  --err: #BA1A1A;  --err-dim: rgba(186, 26, 26, 0.14);
+  --info: #5F5E5E;  --info-dim: rgba(95, 94, 94, 0.12);
+  --purple: #615D5F;  --purple-dim: rgba(97, 93, 95, 0.12);
+  --secondary-container: #E8E6E5;  --on-secondary-container: #4A4A4A;
+  --primary-container: #AEAEAE;  --on-primary-container: #222324;
+  --inverse-surface: #313030;  --inverse-on-surface: #F4F0EF;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #FFFFFF;
+  --console-text: #444748;
+  --console-err: #BA1A1A;
+  --console-sys: #615D5F;
+  --console-dim: #747878;
+  --selection-bg: rgba(94, 94, 95, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 钛影（Urban Ash）· Dark ---- */
+[data-theme="zl2-urban-ash"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg-app: #201F1F;
+  --bg-panel: #3A3939;
+  --bg-panel-2: #2A2A2A;
+  --bg-inset: #444748;
+  --bg-field: #444748;
+  --bg-nav: #201F1F;
+  --bg-hover: rgba(196, 199, 199, 0.08);
+  --bg-active: rgba(196, 199, 199, 0.12);
+  --border-w: 1px;
+  --border: #444748;
+  --border-strong: #8E9192;
+  --border-dim: #444748;
+  --text: #E5E2E1;
+  --text-dim: #C4C7C7;
+  --text-faint: #8E9192;
+  --text-on-accent: #2F3131;
+  --accent: #C7C6C6;
+  --accent-hover: #CDCCCC;
+  --accent-dim: rgba(199, 198, 198, 0.12);
+  --accent-border: #C7C6C6;
+  --accent-2: #CBC5C7;
+  --accent-2-dim: rgba(203, 197, 199, 0.10);
+  --ok: #8BD99B;  --ok-dim: rgba(139, 217, 155, 0.16);
+  --warn: #FFB947;  --warn-dim: rgba(255, 185, 71, 0.16);
+  --err: #FFB4AB;  --err-dim: rgba(255, 180, 171, 0.14);
+  --info: #C8C6C6;  --info-dim: rgba(200, 198, 198, 0.12);
+  --purple: #CBC5C7;  --purple-dim: rgba(203, 197, 199, 0.12);
+  --secondary-container: #3D3D3D;  --on-secondary-container: #D3D0D0;
+  --primary-container: #9B9B9B;  --on-primary-container: #0B0C0D;
+  --inverse-surface: #E5E2E1;  --inverse-on-surface: #313030;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #0E0E0E;
+  --console-text: #C4C7C7;
+  --console-err: #FFB4AB;
+  --console-sys: #CBC5C7;
+  --console-dim: #8E9192;
+  --selection-bg: rgba(199, 198, 198, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 静林之晨（Verdant Dawn）· Light ---- */
+[data-theme="zl2-verdant-dawn"] {
+  color-scheme: light;
+  --bg-app: #ECEFE6;
+  --bg-panel: #F7FBF2;
+  --bg-panel-2: #E6E9E1;
+  --bg-inset: #E6E9E1;
+  --bg-field: #E6E9E1;
+  --bg-nav: #ECEFE6;
+  --bg-hover: rgba(64, 73, 62, 0.08);
+  --bg-active: rgba(64, 73, 62, 0.12);
+  --border-w: 1px;
+  --border: #C0C9BB;
+  --border-strong: #707A6D;
+  --border-dim: #C0C9BB;
+  --text: #181D18;
+  --text-dim: #40493E;
+  --text-faint: #707A6D;
+  --text-on-accent: #FFFFFF;
+  --accent: #004814;
+  --accent-hover: #004112;
+  --accent-dim: rgba(0, 72, 20, 0.12);
+  --accent-border: #004814;
+  --accent-2: #003C77;
+  --accent-2-dim: rgba(0, 60, 119, 0.10);
+  --ok: #1B6E3C;  --ok-dim: rgba(27, 110, 60, 0.16);
+  --warn: #7A5900;  --warn-dim: rgba(122, 89, 0, 0.16);
+  --err: #BA1A1A;  --err-dim: rgba(186, 26, 26, 0.14);
+  --info: #4A6548;  --info-dim: rgba(74, 101, 72, 0.12);
+  --purple: #003C77;  --purple-dim: rgba(0, 60, 119, 0.12);
+  --secondary-container: #CFEFCA;  --on-secondary-container: #365135;
+  --primary-container: #276E31;  --on-primary-container: #FFFFFF;
+  --inverse-surface: #2D322C;  --inverse-on-surface: #EEF2E9;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #FFFFFF;
+  --console-text: #40493E;
+  --console-err: #BA1A1A;
+  --console-sys: #003C77;
+  --console-dim: #707A6D;
+  --selection-bg: rgba(0, 72, 20, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+/* ---- 静林之晨（Verdant Dawn）· Dark ---- */
+[data-theme="zl2-verdant-dawn"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg-app: #1C211B;
+  --bg-panel: #363A34;
+  --bg-panel-2: #272B26;
+  --bg-inset: #40493E;
+  --bg-field: #40493E;
+  --bg-nav: #1C211B;
+  --bg-hover: rgba(192, 201, 187, 0.08);
+  --bg-active: rgba(192, 201, 187, 0.12);
+  --border-w: 1px;
+  --border: #40493E;
+  --border-strong: #8A9386;
+  --border-dim: #40493E;
+  --text: #E0E4DB;
+  --text-dim: #C0C9BB;
+  --text-faint: #8A9386;
+  --text-on-accent: #00390F;
+  --accent: #8ED88E;
+  --accent-hover: #99DC99;
+  --accent-dim: rgba(142, 216, 142, 0.12);
+  --accent-border: #8ED88E;
+  --accent-2: #A7C8FF;
+  --accent-2-dim: rgba(167, 200, 255, 0.10);
+  --ok: #8BD99B;  --ok-dim: rgba(139, 217, 155, 0.16);
+  --warn: #FFB947;  --warn-dim: rgba(255, 185, 71, 0.16);
+  --err: #FFB4AB;  --err-dim: rgba(255, 180, 171, 0.14);
+  --info: #B0CFAB;  --info-dim: rgba(176, 207, 171, 0.12);
+  --purple: #A7C8FF;  --purple-dim: rgba(167, 200, 255, 0.12);
+  --secondary-container: #294329;  --on-secondary-container: #B9D9B5;
+  --primary-container: #005219;  --on-primary-container: #A6F2A5;
+  --inverse-surface: #E0E4DB;  --inverse-on-surface: #2D322C;
+  --r-lg: 12px;
+  --r-md: 16px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-accent: none;
+  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 15px;
+  --weight-display: 400;
+  --ls-display: 0;
+  --tt-display: none;
+  --tt-label: none;
+  --ls-label: 0.01em;
+  --btn-hover-t: none;
+  --btn-active-t: scale(0.95);
+  --nav-indicator: 0px;
+  --motion-fast: 150ms;
+  --motion-nav: 250ms;
+  --motion-surface: 300ms;
+  --motion-status: 200ms;
+  --ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --panel-blur: none;
+  --console-bg: #0B0F0B;
+  --console-text: #C0C9BB;
+  --console-err: #FFB4AB;
+  --console-sys: #A7C8FF;
+  --console-dim: #8A9386;
+  --selection-bg: rgba(142, 216, 142, 0.30);
+  --sidebar-w: 232px;
+  --card-pad: 16px;
+}
+
+
+/* ============================================================
+   ZL2 结构规则（组件语言层，全部消费上方 Token，七套共享）
+   蓝本：BackgroundCard（平面卡无边框）、TextRailItem（胶囊选中）、
+   ScalingActionButton（按压缩放）、Palette.kt 语义映射、
+   MainScreen.kt（顶栏 40dp 无底色）、TaskMenu（extraLarge 圆角浮层）。
+   ============================================================ */
+
+/* 表面：卡片无边框平面（BackgroundCard elevation 0） */
+[data-theme^="zl2-"] .panel { border-color: transparent; }
+[data-theme^="zl2-"] .version-list { border-color: transparent; }
+[data-theme^="zl2-"] .backdrop { background-image: none; }
+
+/* 侧栏 = ZL2 直接坐在 surfaceContainer 上，无玻璃层 */
+[data-theme^="zl2-"] .sidebar {
+  background: transparent;
+  border-right-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* 顶栏 = MainScreen 40dp 窄条，无底色无描边 */
+[data-theme^="zl2-"] .topbar {
+  background: transparent;
+  border-bottom-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  padding: 6px 12px;
+}
+[data-theme^="zl2-"] .topbar .brand-name { font-weight: 500; font-size: 15px; }
+[data-theme^="zl2-"] .topbar-rail-btn { border-color: transparent; }
+[data-theme^="zl2-"] .topbar-rail-btn:hover { background: var(--bg-hover); }
+
+/* 导航项 = TextRailItem：选中胶囊 secondaryContainer，无左侧指示条 */
+[data-theme^="zl2-"] .nav { padding: 0 6px; }
+[data-theme^="zl2-"] .nav-item { border-radius: 999px; font-weight: 500; }
+[data-theme^="zl2-"] .nav-item.active::before { display: none; }
+[data-theme^="zl2-"] .nav-item.active {
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+}
+[data-theme^="zl2-"] .bottom-nav { border-radius: 28px; border-color: transparent; }
+[data-theme^="zl2-"] .bottom-nav .nav-item { border-radius: 999px; }
+
+/* 按钮 = MD3 pill + 无描边；主按钮无彩色投影 */
+[data-theme^="zl2-"] .btn {
+  border-color: transparent;
+  border-radius: 999px;
+  min-height: 40px;
+  font-weight: 500;
+}
+[data-theme^="zl2-"] .btn-primary { box-shadow: none; }
+[data-theme^="zl2-"] .btn-ghost:hover { border-color: transparent; background: var(--bg-hover); }
+[data-theme^="zl2-"] .btn-danger { background: var(--err-dim); border-color: transparent; color: var(--err); }
+[data-theme^="zl2-"] .btn-danger:hover { border-color: transparent; filter: brightness(0.96); }
+/* 启动按钮 = MD3 FAB：primaryContainer + 16dp 圆角 + primary 图标 */
+[data-theme^="zl2-"] .btn-launch {
+  border-color: transparent;
+  border-radius: 16px;
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+  box-shadow: none;
+  font-weight: 500;
+  font-size: 16px;
+}
+[data-theme^="zl2-"] .btn-launch:hover { background: var(--primary-container); filter: brightness(0.95); transform: none; }
+
+/* Chips = MD3 8dp；选中 = secondaryContainer */
+[data-theme^="zl2-"] .chip { border-radius: 8px; }
+[data-theme^="zl2-"] .chip.active {
+  background: var(--secondary-container);
+  border-color: transparent;
+  color: var(--on-secondary-container);
+}
+
+/* 输入 = MD3 filled field：surfaceVariant 实底、无描边、8dp；焦点 primary 描边 */
+[data-theme^="zl2-"] input, [data-theme^="zl2-"] select, [data-theme^="zl2-"] textarea {
+  background: var(--bg-field);
+  border-color: transparent;
+  border-radius: 8px;
+}
+[data-theme^="zl2-"] input:focus, [data-theme^="zl2-"] select:focus, [data-theme^="zl2-"] textarea:focus {
+  border-color: var(--accent);
+  box-shadow: none;
+  background: var(--bg-field);
+}
+[data-theme^="zl2-"] .search-box {
+  border-color: transparent;
+  border-radius: 999px;
+  background: var(--bg-field);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-theme^="zl2-"] .search-box:focus-within { border-color: var(--accent); box-shadow: none; }
+[data-theme^="zl2-"] select option, [data-theme^="zl2-"] select optgroup { background: var(--bg-panel-2); }
+
+/* 文字 = MD3 字阶：页面标题 headlineSmall 22/400，卡题 titleSmall 500 */
+[data-theme^="zl2-"] .page-head h2 { font-size: 22px; font-weight: 400; }
+[data-theme^="zl2-"] .card-title-row h3 { font-weight: 500; }
+[data-theme^="zl2-"] .brand-name { font-weight: 500; }
+
+/* Toast = MD3 snackbar：inverseSurface 实底 */
+[data-theme^="zl2-"] .toast {
+  background: var(--inverse-surface);
+  color: var(--inverse-on-surface);
+  border: none;
+  border-radius: 8px;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-theme^="zl2-"] .toast.ok, [data-theme^="zl2-"] .toast.err { border-color: transparent; }
+
+/* 进度 = MD3 LinearProgressIndicator：4dp、无描边 */
+[data-theme^="zl2-"] .progress-bar { border: none; height: 6px; background: var(--bg-inset); }
+[data-theme^="zl2-"] .task-bar { border-radius: 2px; background: var(--bg-inset); }
+
+/* 品牌图形 */
+[data-theme^="zl2-"] .logo { border-radius: 24px; box-shadow: none; }
+[data-theme^="zl2-"] .avatar { border-color: transparent; }
+[data-theme^="zl2-"] .td-dot, [data-theme^="zl2-"] .tp-btn { border-radius: 8px; }
+[data-theme^="zl2-"] .tp-btn { border-color: transparent; box-shadow: none; }
+[data-theme^="zl2-"] .tp-preview .tp-btn { border-color: transparent; }
+[data-theme^="zl2-"] .tp-card { border-radius: 12px; }
+
+/* 状态徽标：MD3 容器语义（无边框） */
+[data-theme^="zl2-"] .badge { border: none; }
+[data-theme^="zl2-"] .badge-dim { background: var(--bg-inset); }
+[data-theme^="zl2-"] .account-card.selected { border-color: var(--accent); background: var(--bg-hover); }
+
+/* 分隔线（MD3 divider = outlineVariant） */
+[data-theme^="zl2-"] .v-row { border-bottom-color: var(--border-dim); }
+[data-theme^="zl2-"] .kv { border-bottom-color: var(--border-dim); }
+[data-theme^="zl2-"] .sidebar-foot { border-top-color: var(--border-dim); }
+[data-theme^="zl2-"] .instance-settings { border-top-color: var(--border-dim); }
+[data-theme^="zl2-"] .perm-banner { border-radius: 12px; }
+
+/* 任务侧板 = ZL2 TaskMenu：实色 surfaceContainer + elevation 阴影，无玻璃 */
+[data-theme^="zl2-"] .task-panel {
+  background: var(--bg-app) !important;
+  border-left: none;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.32) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+[data-theme^="zl2-"] .task-card {
+  background: var(--bg-panel) !important;
+  border: none;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+[data-theme^="zl2-"] .task-card.task-err { border: none; box-shadow: inset 0 0 0 1px var(--err); }
+
+/* 选中态文字统一 onSecondaryContainer */
+[data-theme^="zl2-"] .motion-switch.on .knob { background: var(--secondary-container); border-color: var(--secondary-container); }
+[data-theme^="zl2-"] .motion-switch.on .knob::after { background: var(--on-secondary-container); }

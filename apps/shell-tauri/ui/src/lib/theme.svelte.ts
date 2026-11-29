@@ -9,6 +9,13 @@
    - 五组划分对应 Atlas 的选型维度（氛围 / 产品 / 极简 / 趣味 / 深色）。 */
 
 export type ThemeId =
+  | "zl2-embermire"
+  | "zl2-velvet-rose"
+  | "zl2-mistwave"
+  | "zl2-glacier"
+  | "zl2-verdant-field"
+  | "zl2-urban-ash"
+  | "zl2-verdant-dawn"
   | "glass"
   | "liquid"
   | "aurora"
@@ -42,12 +49,111 @@ export interface ThemeMeta {
   dark: boolean;
   /** Android 状态栏 theme-color */
   metaColor: string;
+  /** 深色模式下的状态栏颜色（仅 ZL2 族双模式主题） */
+  metaColorDark?: string;
+  /** 是否支持明暗双模式（仅 ZL2 族：跟随系统/浅色/深色） */
+  dualMode?: boolean;
   /** 快捷切换点的双面色 */
   dot: [string, string];
 }
 
 export const THEMES: ThemeMeta[] = [
-  /* ============ 玻璃与光（主打） ============ */
+  /* ============ ZL2 移植（默认）：与 ZalithLauncher2 ColorThemeType 一一对应 ============
+     七套预设的色板/语义/组件语言逐值移植自 ZL2 ui/theme（Color.kt + Palette.kt），
+     中文名抄录 ZL2 values-zh-rCN：釉烬/绒玫/雾澜/冰川/原野暮光/钛影/静林之晨。 */
+  {
+    id: "zl2-embermire",
+    name: "釉烬",
+    en: "ZL2 · Embermire",
+    group: "ZL2 移植",
+    tagline: "ZalithLauncher2 默认主题：焰橙色主色、surfaceBright 平面卡与 MD3 表达式动效",
+    tags: ["ZL2 默认", "MD3"],
+    dark: false,
+    metaColor: "#ffe9e4",
+    metaColorDark: "#291d19",
+    dualMode: true,
+    dot: ["#ffe9e4", "#a63a17"],
+  },
+  {
+    id: "zl2-velvet-rose",
+    name: "绒玫",
+    en: "ZL2 · Velvet Rose",
+    group: "ZL2 移植",
+    tagline: "ZL2 预设之二：玫瑰豆沙主色，柔和的粉调容器体系",
+    tags: ["ZL2", "MD3"],
+    dark: false,
+    metaColor: "#f7ebed",
+    metaColorDark: "#241e20",
+    dualMode: true,
+    dot: ["#f7ebed", "#723d57"],
+  },
+  {
+    id: "zl2-mistwave",
+    name: "雾澜",
+    en: "ZL2 · Mistwave",
+    group: "ZL2 移植",
+    tagline: "ZL2 预设之三：雾灰青主色，安静的水色表面层级",
+    tags: ["ZL2", "MD3"],
+    dark: false,
+    metaColor: "#eeeeee",
+    metaColorDark: "#1e2020",
+    dualMode: true,
+    dot: ["#eeeeee", "#426469"],
+  },
+  {
+    id: "zl2-glacier",
+    name: "冰川",
+    en: "ZL2 · Glacier",
+    group: "ZL2 移植",
+    tagline: "ZL2 预设之四：冰川蓝主色，冷调透明感容器",
+    tags: ["ZL2", "MD3"],
+    dark: false,
+    metaColor: "#ebeef1",
+    metaColorDark: "#1c2023",
+    dualMode: true,
+    dot: ["#ebeef1", "#006684"],
+  },
+  {
+    id: "zl2-verdant-field",
+    name: "原野暮光",
+    en: "ZL2 · Verdant Field",
+    group: "ZL2 移植",
+    tagline: "ZL2 预设之五：橄榄暮色主色，田野般的暖黄容器",
+    tags: ["ZL2", "MD3"],
+    dark: false,
+    metaColor: "#f2eee0",
+    metaColorDark: "#212017",
+    dualMode: true,
+    dot: ["#f2eee0", "#676014"],
+  },
+  {
+    id: "zl2-urban-ash",
+    name: "钛影",
+    en: "ZL2 · Urban Ash",
+    group: "ZL2 移植",
+    tagline: "ZL2 预设之六：钛灰中性色，去色相的都市灰阶",
+    tags: ["ZL2", "MD3"],
+    dark: false,
+    metaColor: "#f1edec",
+    metaColorDark: "#201f1f",
+    dualMode: true,
+    dot: ["#f1edec", "#5e5e5f"],
+  },
+  {
+    id: "zl2-verdant-dawn",
+    name: "静林之晨",
+    en: "ZL2 · Verdant Dawn",
+    group: "ZL2 移植",
+    tagline: "ZL2 预设之七：静林深绿主色，晨曦般的清新容器",
+    tags: ["ZL2", "MD3"],
+    dark: false,
+    metaColor: "#ecefe6",
+    metaColorDark: "#1c211b",
+    dualMode: true,
+    dot: ["#ecefe6", "#004814"],
+  },
+
+  /* ============ 玻璃与光 ============ */
   {
     id: "glass",
     name: "玻璃拟态",
@@ -289,28 +395,53 @@ export const THEMES: ThemeMeta[] = [
   },
 ];
 
-/** 主打设计语言：玻璃拟态（Atlas 01 号卡） */
-const DEFAULT_THEME: ThemeId = "glass";
-const THEME_KEY = "quartz.theme";
+/** 默认设计语言：ZL2 釉烬（ZalithLauncher2 默认主题的 1:1 迁移） */
+const DEFAULT_THEME: ThemeId = "zl2-embermire";
+const THEME_KEY = "quartz.theme.v2";
+const MODE_KEY = "quartz.theme.mode";
 const MOTION_KEY = "quartz.motion";
 
-export const themeState = $state<{ id: ThemeId; motion: boolean }>({
+export type ThemeMode = "system" | "light" | "dark";
+
+export const themeState = $state<{ id: ThemeId; motion: boolean; mode: ThemeMode }>({
   id: DEFAULT_THEME,
   motion: true,
+  mode: "system",
 });
 
 function isThemeId(v: string | null): v is ThemeId {
   return v !== null && THEMES.some((t) => t.id === v);
 }
 
-function readStored(): { id: ThemeId; motion: boolean } {
+function isThemeMode(v: string | null): v is ThemeMode {
+  return v === "system" || v === "light" || v === "dark";
+}
+
+/** 解析实际深浅：仅 ZL2 族双模式主题响应 mode，其余主题固定原样 */
+function resolvedDark(): boolean {
+  const t = THEMES.find((x) => x.id === themeState.id);
+  if (!t?.dualMode) return t?.dark ?? false;
+  if (themeState.mode === "system") {
+    try {
+      return window.matchMedia("(prefers-color-scheme: dark)").matches;
+    } catch {
+      return false;
+    }
+  }
+  return themeState.mode === "dark";
+}
+
+function readStored(): { id: ThemeId; motion: boolean; mode: ThemeMode } {
   let id: ThemeId = DEFAULT_THEME;
   let motion = true;
+  let mode: ThemeMode = "system";
   try {
     const sid = window.localStorage.getItem(THEME_KEY);
     if (isThemeId(sid)) id = sid;
     const sm = window.localStorage.getItem(MOTION_KEY);
     if (sm === "0") motion = false;
+    const smode = window.localStorage.getItem(MODE_KEY);
+    if (isThemeMode(smode)) mode = smode;
     // 首次使用尊重系统级减少动态偏好
     if (sm === null && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       motion = false;
@@ -318,17 +449,21 @@ function readStored(): { id: ThemeId; motion: boolean } {
   } catch {
     /* 隐私模式等场景下静默降级 */
   }
-  return { id, motion };
+  return { id, motion, mode };
 }
 
 function applyDom() {
   const root = document.documentElement;
   root.dataset.theme = themeState.id;
   root.dataset.motion = themeState.motion ? "on" : "off";
+  root.dataset.mode = resolvedDark() ? "dark" : "light";
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     const t = THEMES.find((x) => x.id === themeState.id);
-    if (t) meta.setAttribute("content", t.metaColor);
+    if (t) {
+      const dark = resolvedDark();
+      meta.setAttribute("content", (dark ? t.metaColorDark : undefined) ?? t.metaColor);
+    }
   }
 }
 
@@ -337,7 +472,17 @@ export function initTheme() {
   const s = readStored();
   themeState.id = s.id;
   themeState.motion = s.motion;
+  themeState.mode = s.mode;
   applyDom();
+  // ZL2 族「跟随系统」：系统深浅切换时实时跟随
+  try {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", () => {
+      if (themeState.mode === "system") applyDom();
+    });
+  } catch {
+    /* 老内核静默降级 */
+  }
 }
 
 /** 实时切换设计语言（点击即应用，无需刷新） */
@@ -346,6 +491,15 @@ export function setTheme(id: ThemeId) {
   themeState.id = id;
   try {
     window.localStorage.setItem(THEME_KEY, id);
+  } catch { /* ignore */ }
+  applyDom();
+}
+
+/** 深色模式（ZL2 设置页「深色模式」同款三态：跟随系统/浅色/深色） */
+export function setThemeMode(mode: ThemeMode) {
+  themeState.mode = mode;
+  try {
+    window.localStorage.setItem(MODE_KEY, mode);
   } catch { /* ignore */ }
   applyDom();
 }

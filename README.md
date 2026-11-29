@@ -19,8 +19,10 @@ Prism Launcher、Amethyst-iOS（Pojav_iOS 继任），以及 Rust 侧先例 Modr
 - **UI 网页演示**：<https://gsjsjzhznsz.github.io/Rust-Minecraft-Launcher/demo/>
   （Svelte 5 UI + 内置模拟后端，仅供演示 —— 下载/启动均为模拟动画，真实功能请用 APK；
   源码在 `apps/shell-tauri/ui/`，由 `VITE_DEMO=1` 构建开关注入 mock）
-  支持 21 种设计语言实时切换（五组：玻璃与光 / 产品语言 / 极简理性 / 质感趣味 / 极客霓虹；
-  主打玻璃拟态 Glassmorphism），配色取材 [Style Atlas](https://weepwood.github.io/style-atlas/)
+  支持 28 种设计语言实时切换（六组：**ZL2 移植** / 玻璃与光 / 产品语言 / 极简理性 /
+  质感趣味 / 极客霓虹）。默认 = **ZL2 釉烬**：与 ZalithLauncher2 七套预设主题
+  （釉烬/绒玫/雾澜/冰川/原野暮光/钛影/静林之晨）一一对应且色板逐值取自其源码；
+  其余语言配色取材 [Style Atlas](https://weepwood.github.io/style-atlas/)
   各风格实测值，Token 契约见 [docs/UI-THEMES.md](docs/UI-THEMES.md)
 
 ## 当前状态（M0 基础已就位）
@@ -32,10 +34,34 @@ Prism Launcher、Amethyst-iOS（Pojav_iOS 继任），以及 Rust 侧先例 Modr
 - `apps/shell-tauri` —— Tauri 2 壳 + Web UI（桌面可 dev；浏览器预览走桩数据）
 - `docs/` —— 架构 / 路线图 / ui-pack 热更协议
 
+## UI 设计语言 1:1 迁移 ZalithLauncher2
+
+视觉层以 ZL2 源码为唯一蓝本逐值迁移（唯一改动：默认设计语言从玻璃拟态切为
+ZL2 釉烬，玻璃拟态保留在图鉴中可一键切回）：
+
+- **七套预设主题** ← ZL2 `ui/theme/Color.kt` 七套 MD3 色板（Embermire/Velvet Rose/
+  Mistwave/Glacier/Verdant Field/Urban Ash/Verdant Dawn）× 明暗两版逐值抄录，
+  中文名抄录 `values-zh-rCN`（釉烬/绒玫/雾澜/冰川/原野暮光/钛影/静林之晨）；
+  生成器 `scripts/gen_zl2_css.py` → `ui/src/styles/zl2.css`（40+ 语义 Token × 14 块）
+- **语义映射** ← ZL2 `Palette.kt`：应用背景 = surfaceContainer、正文 = onSurfaceVariant、
+  卡片 = surfaceBright、卡上文字 = onSurface、卡内条目 = itemColor（暗 surfaceVariant /
+  亮 surface@2dp）、卡片标题条 = surface@50%
+- **组件语言** ← `BackgroundCard.kt` 平面卡（elevation 0、无边框、12dp）、
+  `_SimpleRail.kt` TextRailItem（选中胶囊 = secondaryContainer，28dp 圆角、无左侧指示条）、
+  `Buttons.kt` ScalingActionButton（按压缩放 0.95、MD3 pill 按钮）、
+  启动按钮 = MD3 FAB（primaryContainer + 16dp）、Toast = MD3 snackbar
+  （inverseSurface）、进度条 4dp、`MainScreen.kt` 40dp 无底色顶栏
+- **字阶与动效** ← `Theme.kt` MaterialExpressiveTheme + `Typography()`（MD3 原生字阶：
+  展示字重 400、卡题 500）+ MD3 曲线（standard 200,0,0,1 / emphasized decelerate）
+- **明暗双模式**：跟随系统 / 浅色 / 深色三态（ZL2 设置页「深色模式」同款），
+  状态栏 theme-color 随模式切换；仅 ZL2 族响应模式，其余语言保持原样
+- 验收：18 屏走查（含釉烬浅色 / 冰川深色 / 任务侧板实色 / 宽屏胶囊导航 / 模式三态断言）
+  零页面错误；玻璃拟态与其余 20 种语言无回归
+
 ## 功能层 1:1 对标 ZL2 / FCL
 
-UI 视觉保持自有多设计语言体系（见 docs/UI-THEMES.md），**功能与操作架构对标
-ZalithLauncher2（main b827540 穷尽清单）与 Fold Craft Launcher（v1.3.4.9 全源码级清单）**，
+UI 操作架构与视觉设计均对标 ZalithLauncher2（main b827540 穷尽清单 + `ui/theme` 源码）
+与 Fold Craft Launcher（v1.3.4.9 全源码级清单），
 Rust 核心按 ZL2 `game/` 包结构重构：
 
 **Rust 核心架构同构（ZL2 包位 1:1）**
@@ -77,7 +103,7 @@ REQUIRED 依赖闭包解析/SHA-1 校验/同名跳过）、整合包双通道导
 
 **诚实差距清单（需原生层/新数据源，按 roadmap 交付）**：CurseForge/MCIM 文件解析、
 皮肤衣柜与本地 Yggdrasil、控件编辑器与样式收藏柜、手柄映射 UI、整合包导出向导、
-多游戏目录、Terracotta 联机后端、节日彩蛋/桌宠/视频背景（视觉层刻意保持自有设计）。
+多游戏目录、Terracotta 联机后端、节日彩蛋/桌宠/视频背景（ZL2 有而未迁移的架构位）。
 
 ## 快速开始
 
