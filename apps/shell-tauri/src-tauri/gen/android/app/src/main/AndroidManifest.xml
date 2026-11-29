@@ -26,10 +26,13 @@
             android:label="@string/main_activity_title"
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="portrait">
-            <!-- 启动器 UI 固定竖屏（启动器界面为竖屏设计）；configChanges 含
-                 orientation/screenSize：进游戏切横屏时不重建 Activity（WebView 状态不丢）。
-                 横屏切换经 MainActivity 伴生对象静态方法（Rust JNI 调用）实现 -->
+            android:screenOrientation="sensorLandscape">
+            <!-- 启动器 UI 固定横屏（ZL2 1:1：ZalithLauncher2 全部 Activity 均
+                 sensorLandscape —— 2026-11-29 用户实测竖屏布局离谱的根因：此前锁
+                 portrait，在 2460x1080 设备上竖屏 CSS 视口仅 309px 宽，UI 横向
+                 挤压不可用；与 ZL2 一致后始终以长边为宽渲染（703x309）。
+                 configChanges 含 orientation/screenSize：游戏仍横屏不重建
+                 Activity（WebView 状态不丢）。 -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -3,6 +3,7 @@
   import Icon from "../components/Icon.svelte";
   import {
     contentState,
+    setSubTitle,
     session,
     toast,
     deleteContent,
@@ -87,8 +88,21 @@
     | "saves"
     | "screenshots"
     | "servers";
+  /* 顶栏子标题：ZL2 zh 同款（「管理版本 - 版本概览」一类，截图实测） */
+  const vTabNames: Record<VTab, string> = {
+    overview: "版本概览",
+    mods: "模组管理",
+    resourcepacks: "资源包管理",
+    shaderpacks: "光影包管理",
+    saves: "存档管理",
+    screenshots: "截图管理",
+    servers: "服务器列表",
+  };
   let expandedId = $state<string | null>(null);
   let vTab = $state<VTab>("overview");
+  $effect(() => {
+    setSubTitle(expandedId ? vTabNames[vTab] : "");
+  });
   let memDraft = $state<Record<string, number>>({});
   let renamingId = $state<string | null>(null);
   let renameDraft = $state("");
@@ -526,18 +540,18 @@
 
 <style>
   .page-wide { max-width: 1100px; }
-  /* ZL2：Row[ LeftMenu 2.5 | 版本列表 7.5 ] */
+  /* ZL2：Row[ LeftMenu 2.5 | 版本列表 7.5 ]（横屏锁定后常驻，仅极窄窗折叠） */
   .vm-layout {
     display: flex;
     gap: 14px;
     align-items: stretch;
   }
-  @media (max-width: 860px) {
+  @media (max-width: 540px) {
     .vm-layout { flex-direction: column; }
   }
   .vm-left {
-    flex: 2.5;
-    min-width: 200px;
+    flex: 0 0 25%;
+    min-width: 150px;
     display: flex;
     flex-direction: column;
     gap: 10px;

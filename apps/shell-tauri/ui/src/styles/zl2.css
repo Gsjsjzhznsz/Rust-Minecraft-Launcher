@@ -1010,17 +1010,25 @@
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-/* 顶栏 = MainScreen 40dp 窄条，无底色无描边 */
+/* 顶栏 = ZL2 MainScreen TopBar 40dp：透明无描边（间距由内部元素自带） */
 [data-theme^="zl2-"] .topbar {
   background: transparent;
   border-bottom-color: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  padding: 6px 12px;
 }
-[data-theme^="zl2-"] .topbar .brand-name { font-weight: 500; font-size: 15px; }
 [data-theme^="zl2-"] .topbar-rail-btn { border-color: transparent; }
 [data-theme^="zl2-"] .topbar-rail-btn:hover { background: var(--bg-hover); }
+/* 顶栏 Rail 项 = ZL2 TextRailItem：选中胶囊 secondaryContainer、labelMD 字号 */
+[data-theme^="zl2-"] .topbar-rail { border-radius: 999px; font-weight: 500; }
+[data-theme^="zl2-"] .topbar-rail.selected {
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+}
+[data-theme^="zl2-"] .topbar-rail.selected .topbar-rail-label { font-weight: 500; }
+/* 任务胶囊 = ZL2 透明 pill：进度条 surfaceVariant */
+[data-theme^="zl2-"] .topbar-task-pill { border-color: transparent; }
+[data-theme^="zl2-"] .topbar-task-line { background: var(--bg-inset); }
 
 /* 导航项 = TextRailItem：选中胶囊 secondaryContainer，无左侧指示条 */
 [data-theme^="zl2-"] .nav { padding: 0 6px; }
@@ -1030,8 +1038,6 @@
   background: var(--secondary-container);
   color: var(--on-secondary-container);
 }
-[data-theme^="zl2-"] .bottom-nav { border-radius: 28px; border-color: transparent; }
-[data-theme^="zl2-"] .bottom-nav .nav-item { border-radius: 999px; }
 
 /* 按钮 = MD3 pill + 无描边；主按钮无彩色投影 */
 [data-theme^="zl2-"] .btn {

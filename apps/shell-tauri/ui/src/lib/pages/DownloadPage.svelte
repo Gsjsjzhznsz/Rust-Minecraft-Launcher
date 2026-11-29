@@ -4,6 +4,7 @@
   import ModrinthPanel from "../components/ModrinthPanel.svelte";
   import Icon from "../components/Icon.svelte";
   import {
+    setSubTitle,
     downloadNav,
     downloadState,
     installLoader,
@@ -38,10 +39,15 @@
     { id: "mod", label: "模组", icon: "grid" },
     { id: "resourcepack", label: "资源包", icon: "note" },
     { id: "saves", label: "存档", icon: "file" },
-    { id: "shaderpack", label: "光影", icon: "layers", division: true },
+    { id: "shaderpack", label: "光影包", icon: "layers", division: true },
     { id: "byid", label: "按ID下载", icon: "search" },
     { id: "favorites", label: "收藏", icon: "check" },
   ];
+
+  /* 顶栏标题子段：ZL2「下载 - 模组」同款（当前分区名） */
+  $effect(() => {
+    setSubTitle(rail.find((r) => r.id === tab)?.label ?? "");
+  });
 
   /* ZL2 navigateToDownload 语义：版本管理「安装新版本」直达游戏分区 */
   $effect(() => {
@@ -444,7 +450,9 @@
     flex-direction: column;
     gap: 16px;
   }
-  @media (max-width: 860px) {
+  /* 横屏锁定后视口宽度 ≥ ~600px（用户设备 703）：左侧 Rail 常驻（ZL2 无折叠档），
+     仅极窄窗口（网页演示缩窗）才退化为横向 chip 行 */
+  @media (max-width: 540px) {
     .dl-layout { flex-direction: column; }
     .dl-rail { display: none; }
     .dl-rail-mobile { display: flex; overflow-x: auto; padding-bottom: 4px; }

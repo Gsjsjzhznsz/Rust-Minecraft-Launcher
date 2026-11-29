@@ -5,11 +5,13 @@
   margin: 1.5rem 0;
 }
 .demo-frame iframe {
+  /* 横屏手机框（与 ZL2 sensorLandscape 一致：2460x1080 设备 ≈ 703x309 CSS 视口） */
   width: 100%;
-  max-width: 430px;
-  height: 780px;
+  max-width: 840px;
+  aspect-ratio: 703 / 309;
+  height: auto;
   border: 1px solid var(--sl-color-hairline-shade);
-  border-radius: 24px;
+  border-radius: 18px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
   background: #06080f;
 }

@@ -1,25 +1,45 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
+  import { setSubTitle, toast } from "../store.svelte";
 
-  /* 多人联机页 = ZL2 MultiplayerScreen 1:1（源码对照 Terracotta）：
-     主菜单 = 启用多人联机（开关）/ 自定义备注列表 / 导出联机日志分享 / EasyTier；
-     教学菜单 = 房主教学（启用联机 → 打开联机菜单 → 成为房主 → 对局域网开放 →
-       VPN 权限 → 复制邀请码 → 发送邀请码）与房客教学（启用 → 打开联机菜单 →
-       成为房客 → VPN 权限 → 加入房间）+ 注意事项（离线账号支持 / 互通性）。
-     底层为 EasyTier P2P VPN；本项目联机后端（VPN 服务 + 邀请码协议）为原生层差距，
-     开关与加入操作在 APK 后端接入前不可用 —— 页面结构、文案与操作位 1:1 对齐 ZL2。 */
+  /* 多人联机页 = ZL2 MultiplayerScreen 1:1（源码对照 b827540）：
+     AnimatedRow[ TutorialMenu (weight .5) | MainMenu (weight .5) ]
+     - TutorialMenu = BackgroundCard + SecondaryTabRow（用户须知 / 房主教程 / 房客教程）
+       + pager 内容（确认条款 / 房主步骤 / 房客步骤）；
+     - MainMenu = SettingsCardColumn（启用多人联机 / 自定义 EasyTier 服务器节点 /
+       分享联机核心日志 / 关于 EasyTier）。
+     底层为 EasyTier P2P VPN；联机后端（VPN 服务 + 邀请码协议）为原生层差距，
+     开关与分享操作在 APK 后端接入前不可用 —— 页面结构、文案与操作位 1:1 对齐 ZL2。 */
+
+  $effect(() => {
+    setSubTitle("");
+  });
 
   let mpEnabled = $state(false);
-  let noteInput = $state("");
-  const notes = $state<string[]>([]);
+  let customNodes = $state(false);
 
-  function addNote() {
-    const v = noteInput.trim();
-    if (!v) return;
-    notes.push(v);
-    noteInput = "";
-  }
+  type TutTab = "notice" | "host" | "guest";
+  let tutTab = $state<TutTab>("notice");
+  const tutTabs: { id: TutTab; label: string }[] = [
+    { id: "notice", label: "用户须知" },
+    { id: "host", label: "房主教程" },
+    { id: "guest", label: "房客教程" },
+  ];
+
+  const confirmTerms = [
+    {
+      key: "软件",
+      val: "陶瓦联机是第三方开源自由软件，问题请通过相关渠道反馈",
+    },
+    {
+      key: "P2P",
+      val: "使用 P2P 技术，联机成功后用户直接连接，不经第三方服务器转发流量，体验与参与者网络情况相关",
+    },
+    {
+      key: "法律",
+      val: "须遵守所在国家与地区法律法规",
+    },
+  ];
 
   const hostSteps = [
     "启用多人联机（首次需确认软件 / P2P / 法律条款）",
@@ -30,10 +50,6 @@
     "复制邀请码",
     "把邀请码发送给房客",
   ];
-  const hostNotes = [
-    "离线账号同样支持联机",
-    "与旧版陶瓦 / PCL CE 邀请码互通（ZL2 同款协议位）",
-  ];
   const guestSteps = [
     "启用多人联机（首次需确认软件 / P2P / 法律条款）",
     "打开游戏内联机菜单",
@@ -41,140 +57,199 @@
     "授予 VPN 权限（虚拟网卡）",
     "输入邀请码加入房间",
   ];
-  const guestNotes = [
+  const tutNotes = [
     "离线账号同样支持联机",
     "邀请码失效时可让房主重新生成 / 备用服务器地址直连",
   ];
-  const confirmTerms = [
-    "软件：联机能力由启动器内置组件提供，仅用于游戏联机。",
-    "P2P：联机经 P2P 隧道直连，流量不经中转服务器（ZL2 EasyTier 同架构）。",
-    "法律：请遵守当地法规使用联机功能。",
-  ];
+
+  function shareLogs() {
+    toast("联机核心日志分享为原生层能力（后端接入后生效）");
+  }
+  function aboutEasyTier() {
+    toast("EasyTier：开源 P2P 组网（easytier.top）——底层与 ZL2 Terracotta 同架构");
+  }
 </script>
 
 <section class="page">
-  <div class="page-head rise" style="--i:0">
-    <h2>多人联机</h2>
-    <p class="page-sub">Terracotta 联机（ZalithLauncher2 MultiplayerScreen 同款操作结构；后端接入中）</p>
-  </div>
+  <div class="mp-layout rise" style="--i:0">
+    <!-- TutorialMenu（ZL2 weight .5）：SecondaryTabRow + 分页内容 -->
+    <div class="card panel mp-tutorial">
+      <div class="mp-tabs" role="tablist">
+        {#each tutTabs as t (t.id)}
+          <button
+            class="mp-tab"
+            class:active={tutTab === t.id}
+            role="tab"
+            aria-selected={tutTab === t.id}
+            onclick={() => (tutTab = t.id)}
+          >{t.label}</button>
+        {/each}
+      </div>
 
-  <!-- ZL2 MultiplayerOperation：服务未就绪提示 -->
-  <div class="card panel rise" style="--i:1">
-    <div class="card-title-row">
-      <Icon name="cube" />
-      <h3>联机服务</h3>
-      <span class="badge badge-warn">后端接入中</span>
-    </div>
-    <p class="page-sub">
-      联机依赖 VPN 服务与邀请码协议（原生层能力），当前 APK 尚未内置；下方开关与
-      操作位已按 ZL2 结构就位，后端交付后原地生效。
-    </p>
-  </div>
-
-  <!-- ZL2 MainMenu（SlidingCard 同款四项） -->
-  <div class="card panel rise" style="--i:2">
-    <div class="card-title-row">
-      <Icon name="settings" />
-      <h3>联机设置</h3>
-    </div>
-    <div class="kv kv-row">
-      <span class="kv-key">启用多人联机</span>
-      <span class="kv-val">{mpEnabled ? "已启用（等待后端）" : "未启用"}</span>
-      <button
-        class="btn btn-sm {mpEnabled ? 'btn-ghost' : 'btn-primary'}"
-        disabled={true}
-        onclick={() => (mpEnabled = !mpEnabled)}
-        title="联机后端接入后可用"
-      >{mpEnabled ? "关闭" : "开启"}</button>
-    </div>
-    <div class="kv">
-      <span class="kv-key">自定义备注列表</span>
-      <span class="kv-val">给联机邀请加备注（如「周末生存服」），ZL2 自定义备注列表同位</span>
-    </div>
-    <div class="add-row">
-      <input placeholder="备注内容" autocomplete="off" bind:value={noteInput} onkeydown={(e) => e.key === "Enter" && addNote()} />
-      <button class="btn btn-sm btn-primary" onclick={addNote}>添加</button>
-    </div>
-    {#if notes.length > 0}
-      <div class="note-list">
-        {#each notes as n, i (i)}
-          <div class="v-row">
-            <span class="v-name" style="min-width:auto">{n}</span>
-            <span class="v-actions">
-              <button class="btn btn-sm btn-danger" onclick={() => notes.splice(i, 1)}>删除</button>
-            </span>
+      <div class="mp-tab-body">
+        {#if tutTab === "notice"}
+          <div class="kv-list">
+            {#each confirmTerms as t (t.key)}
+              <div class="kv">
+                <span class="kv-key">{t.key}</span>
+                <span class="kv-val">{t.val}</span>
+              </div>
+            {/each}
           </div>
-        {/each}
+        {:else if tutTab === "host"}
+          <ol class="tutorial-steps">
+            {#each hostSteps as s, i (i)}
+              <li>{s}</li>
+            {/each}
+          </ol>
+        {:else}
+          <ol class="tutorial-steps">
+            {#each guestSteps as s, i (i)}
+              <li>{s}</li>
+            {/each}
+          </ol>
+        {/if}
+        {#if tutTab !== "notice"}
+          <div class="mp-note">
+            {#each tutNotes as n, i (i)}
+              <span>· {n}</span>
+            {/each}
+          </div>
+        {/if}
       </div>
-    {/if}
-    <div class="kv" style="margin-top:10px">
-      <span class="kv-key">导出联机日志分享</span>
-      <span class="kv-val">联机异常时导出日志分享排查（后端接入后与日志页打通）</span>
     </div>
-    <div class="kv">
-      <span class="kv-key">EasyTier</span>
-      <span class="kv-val">底层为 EasyTier P2P VPN（虚拟网卡 + NAT 穿透），与 ZL2 Terracotta 同架构</span>
-    </div>
-  </div>
 
-  <!-- ZL2 TutorialMenu：房主 / 房客教学 -->
-  <div class="bento rise" style="--i:3">
-    <div class="card panel">
+    <!-- MainMenu（ZL2 weight .5）：SettingsCardColumn -->
+    <div class="card panel mp-main">
       <div class="card-title-row">
-        <Icon name="user" />
-        <h3>房主教学</h3>
+        <Icon name="settings" />
+        <h3>联机设置</h3>
       </div>
-      <ol class="tutorial-steps">
-        {#each hostSteps as s, i (i)}
-          <li>{s}</li>
-        {/each}
-      </ol>
-      <div class="kv">
-        <span class="kv-key">注意事项</span>
-        {#each hostNotes as n, i (i)}
-          <span class="kv-val">· {n}</span>
-        {/each}
+      <div class="kv kv-row">
+        <span class="kv-key">启用多人联机</span>
+        <span class="kv-val">{mpEnabled ? "已启用（等待后端）" : "未启用"}</span>
+        <button
+          class="btn btn-sm mp-switch {mpEnabled ? 'on' : ''}"
+          disabled={true}
+          onclick={() => (mpEnabled = !mpEnabled)}
+          title="联机后端接入后可用"
+          aria-pressed={mpEnabled}
+        ><span class="mp-knob"></span></button>
+      </div>
+      <div class="kv kv-row">
+        <span class="kv-key">自定义 EasyTier 服务器节点</span>
+        <span class="kv-val">{customNodes ? "已开启" : "已关闭"}</span>
+        <button
+          class="btn btn-sm mp-switch {customNodes ? 'on' : ''}"
+          disabled={true}
+          onclick={() => (customNodes = !customNodes)}
+          title="联机后端接入后可用"
+          aria-pressed={customNodes}
+        ><span class="mp-knob"></span></button>
+      </div>
+      <div class="kv kv-row">
+        <span class="kv-key">分享联机核心日志</span>
+        <span class="kv-val">联机异常时导出核心日志分享排查</span>
+        <button class="btn btn-sm btn-ghost" onclick={shareLogs}>分享</button>
+      </div>
+      <div class="kv kv-row">
+        <span class="kv-key">关于 EasyTier</span>
+        <span class="kv-val">底层 P2P 组网引擎（开源）</span>
+        <button class="btn btn-sm btn-ghost" onclick={aboutEasyTier}>关于</button>
       </div>
     </div>
-    <div class="card panel">
-      <div class="card-title-row">
-        <Icon name="cube" />
-        <h3>房客教学</h3>
-      </div>
-      <ol class="tutorial-steps">
-        {#each guestSteps as s, i (i)}
-          <li>{s}</li>
-        {/each}
-      </ol>
-      <div class="kv">
-        <span class="kv-key">注意事项</span>
-        {#each guestNotes as n, i (i)}
-          <span class="kv-val">· {n}</span>
-        {/each}
-      </div>
-    </div>
-  </div>
-
-  <!-- ZL2 terracotta_confirm 条款说明 -->
-  <div class="card panel rise" style="--i:4">
-    <div class="card-title-row">
-      <Icon name="shield" />
-      <h3>启用前确认</h3>
-    </div>
-    {#each confirmTerms as t, i (i)}
-      <div class="kv"><span class="kv-key">{["软件", "P2P", "法律"][i]}</span><span class="kv-val">{t}</span></div>
-    {/each}
   </div>
 </section>
 
 <style>
+  /* ZL2 AnimatedRow[ TutorialMenu .5 | MainMenu .5 ] */
+  .mp-layout {
+    display: flex;
+    gap: 14px;
+    align-items: stretch;
+  }
+  .mp-tutorial,
+  .mp-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+  @media (max-width: 540px) {
+    .mp-layout { flex-direction: column; }
+  }
+
+  /* SecondaryTabRow：顶贴标签栏 */
+  .mp-tabs {
+    display: flex;
+    gap: 0;
+    border-bottom: var(--border-w) solid var(--border-dim);
+    margin-bottom: 12px;
+  }
+  .mp-tab {
+    flex: 1;
+    padding: 9px 6px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: -1px;
+  }
+  .mp-tab:hover { color: var(--text); background: var(--bg-hover); }
+  .mp-tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+  .mp-tab-body { min-height: 120px; }
+  .kv-list { display: flex; flex-direction: column; gap: 8px; }
+  .mp-note {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+
   .kv-row {
     flex-direction: row;
     align-items: center;
     gap: 12px;
   }
   .kv-row .kv-val { flex: 1; }
-  .note-list { margin-top: 8px; }
+
+  /* ZL2 SwitchSettingsCard 开关位（后端接入前禁用态） */
+  .mp-switch {
+    position: relative;
+    width: 44px;
+    height: 26px;
+    padding: 0;
+    border-radius: var(--r-pill);
+    border: var(--border-w) solid var(--border);
+    background: var(--bg-inset);
+    flex: none;
+    opacity: 0.75;
+    cursor: not-allowed;
+  }
+  .mp-switch .mp-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: var(--r-pill);
+    background: var(--bg-panel);
+    border: var(--border-w) solid var(--border-dim);
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  .mp-switch.on { background: var(--accent-dim); border-color: var(--accent); }
+  .mp-switch.on .mp-knob {
+    transform: translateX(18px);
+    background: var(--accent);
+    border-color: transparent;
+  }
+
   .tutorial-steps {
     margin: 0;
     padding-left: 20px;

@@ -19,7 +19,7 @@
   <button class="task-scrim" aria-label="关闭任务菜单" onclick={closeTaskMenu}></button>
   <aside class="task-panel" transition:fade={{ duration: 160 }}>
     <div class="card-title-row">
-      <Icon name="download" />
+      <Icon name="assignment" />
       <h3>任务菜单</h3>
       <span class="badge badge-dim">{taskState.list.filter((f) => !f.done).length} 进行中</span>
       <span class="title-spacer"></span>
@@ -50,22 +50,26 @@
 {/if}
 
 <style>
+  /* ZL2 MainScreen TaskMenu 同款覆盖层：fillMaxWidth(0.3) + CenterStart 锚定 + 6dp 内边距
+     （挂在 .content 内，覆盖内容区而非整屏，不遮顶栏） */
   .task-scrim {
-    position: fixed;
+    position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.32);
+    background: rgba(0, 0, 0, 0.12);
     border: 0;
     z-index: 60;
   }
   .task-panel {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: min(360px, 92vw);
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    bottom: 6px;
+    width: 30%;
+    min-width: 220px;
+    max-width: 480px;
     overflow-y: auto;
     z-index: 61;
-    padding: 18px;
+    padding: 14px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -74,7 +78,8 @@
     backdrop-filter: var(--panel-blur, none);
     -webkit-backdrop-filter: var(--panel-blur, none);
     box-shadow: var(--shadow-pop);
-    border-left: var(--border-w) solid var(--border);
+    border: var(--border-w) solid var(--border);
+    border-radius: var(--r-lg, 16px);
   }
   .task-card {
     padding: 12px 14px;

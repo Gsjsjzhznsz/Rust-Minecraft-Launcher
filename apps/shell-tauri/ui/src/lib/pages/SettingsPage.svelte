@@ -3,6 +3,7 @@
   import Icon from "../components/Icon.svelte";
   import ProgressCard from "../components/ProgressCard.svelte";
   import {
+    setSubTitle,
     downloadLwjgl,
     downloadRenderer,
     downloadJavaRuntime,
@@ -39,7 +40,8 @@
     | "controlmanage"
     | "about";
   let sec = $state<Sec>("renderer");
-  /* ZL2 settingItems 同款：顺序与两条分隔线（Java 管理后、关于后） */
+  /* ZL2 settingItems 同款：顺序与两条分隔线（Java 管理后、关于后）。
+     顶栏子标题用 ZL2 zh 同款全称（渲染设置/游戏设置/…，截图同款「设置 - 渲染设置」） */
   const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
     { id: "renderer", label: "渲染器", icon: "cube" },
     { id: "game", label: "游戏", icon: "play" },
@@ -50,6 +52,19 @@
     { id: "controlmanage", label: "控制管理", icon: "grid" },
     { id: "about", label: "关于", icon: "check", division: true },
   ];
+  const secFullNames: Record<Sec, string> = {
+    renderer: "渲染设置",
+    game: "游戏设置",
+    control: "控制设置",
+    gamepad: "手柄设置",
+    launcher: "启动器设置",
+    java: "Java 管理",
+    controlmanage: "控制管理",
+    about: "关于",
+  };
+  $effect(() => {
+    setSubTitle(secFullNames[sec]);
+  });
 
   let jvmInput = $state("");
   let memSlider = $state(1024);
@@ -514,7 +529,9 @@
     flex-direction: column;
     gap: 16px;
   }
-  @media (max-width: 860px) {
+  /* 横屏锁定后视口宽度 ≥ ~600px（用户设备 703）：左侧 Rail 常驻（ZL2 无折叠档），
+     仅极窄窗口（网页演示缩窗）才退化为两列网格 */
+  @media (max-width: 540px) {
     .set-layout { flex-direction: column; }
     .set-rail {
       width: 100%;

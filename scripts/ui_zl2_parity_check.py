@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""ZL2 操作架构走查（源码对照版）：主页 HomeGrid 卡片网格 + ActionMenu（停泊侧+
-长按锚定快切）→ 任务菜单胶囊 → 版本管理（游戏目录侧栏 / 安装新版本【无「新建版本」
-表单——ZL2 无此物】/ 分类计数 / 置顶 / 版本设置嵌套面板含日志入口）→ 下载页左侧
-Rail 8 分区 + 游戏两步流（选版本 → 选加载器）+ 搜索筛选面板（ZL2 SearchFilter 同款
-二级菜单：平台/排序/分类/加载器筛选卡）→ 日志查看（启动控制台）→ 多人联机
-（房主/房客教学）→ 设置左侧 Rail 8 分区 → ZL2 设计语言（釉烬默认 / 28 套全循环 /
-深色模式 / 宽屏侧栏）→ 外壳导航：底栏（主页/版本/下载/联机/日志/设置，应用户要求恢复）
-+ 顶栏精简（导航图标全部下沉底栏）→ 内容生态真数据（官方 version_manifest_v2 +
-Modrinth v2：真结果/真图标/完整描述/截图画廊——离线时演示态回退内置目录，走查仍通过）。
+"""ZL2 操作架构走查（源码对照版）：外壳 = ZL2 MainScreen 1:1（40px 顶栏：
+返回/主页/标题「父 - 子」‖ 任务胶囊(120px)+文件夹+多人联机/下载/设置 Rail（选中项
+展开文字标签）；无底栏、无宽屏侧栏、无顶栏主题点）——视口 703x309 = 用户设备横屏
+（2460x1080 / 3.5 density，sensorLandscape）。页面：主页 HomeGrid + ActionMenu（停泊侧+
+长按锚定快切）→ 版本管理（游戏目录侧栏 / 安装新版本 / 分类计数 / 版本设置嵌套面板含
+日志入口）→ 下载页左侧 Rail 8 分区 + 游戏两步流 + 搜索筛选面板 → 多人联机（教程页签
++ 设置卡五五分布）→ 设置左侧 Rail 8 分区 → ZL2 设计语言（釉烬默认 / 28 套全循环 /
+深色模式）→ 内容生态真数据（官方 version_manifest_v2 + Modrinth v2 / CurseForge@MCIM）。
 
 演示构建（VITE_DEMO=1）+ 模拟后端（内容与版本清单走真 API 直连），
 验证 ZL2 屏幕架构、设计语言与真内容链路在浏览器里全链路可用。
@@ -39,27 +38,41 @@ async def main() -> None:
     serve_dist()
     async with async_playwright() as p:
         browser = await p.chromium.launch()
-        page = await browser.new_page(viewport={"width": 393, "height": 851}, device_scale_factor=2)
+        # 用户设备横屏视口（2460x1080 / 3.5，ZL2 sensorLandscape 同款）
+        page = await browser.new_page(viewport={"width": 703, "height": 309}, device_scale_factor=2)
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.goto(f"http://127.0.0.1:{PORT}/index.html")
         await page.wait_for_timeout(2200)
 
         async def go_rail(label: str) -> None:
-            """底部导航（应用户要求恢复）：主页/版本/下载/联机/日志/设置"""
-            await page.locator(".bottom-nav .nav-item", has_text=label).first.click()
+            """顶栏 Rail（ZL2 TopBarRailItem）：多人联机 / 下载 / 设置"""
+            await page.locator(f".topbar-rail[aria-label='{label}']").first.click()
             await page.wait_for_timeout(900)
 
         async def go_home() -> None:
             await page.locator("button[aria-label='回到主页']").click()
             await page.wait_for_timeout(800)
 
-        # ---- 外壳：底栏恢复 + 顶栏精简（导航图标全部下沉底栏，反杂乱断言） ----
-        assert await page.locator(".bottom-nav .nav-item").count() == 6, "底栏 ≠ 6 项（主页/版本/下载/联机/日志/设置）"
-        for nav_label in ("下载", "多人联机", "设置"):
-            assert await page.locator(f".topbar-rail-btn[aria-label='{nav_label}']").count() == 0, (
-                f"顶栏残留导航图标 {nav_label}：应全部下沉底栏（顶栏反杂乱）"
+        # ---- 外壳：ZL2 MainScreen 1:1（无底栏 / 无宽屏侧栏 / 无顶栏主题点） ----
+        assert await page.locator(".bottom-nav").count() == 0, "底栏仍存在：ZL2 无底栏"
+        assert await page.locator(".sidebar").count() == 0, "宽屏侧栏仍存在：ZL2 无宽屏侧栏"
+        assert await page.locator(".topbar .theme-dots").count() == 0, "顶栏残留主题色点：ZL2 无此物"
+        rail_n = await page.locator(".topbar-rail").count()
+        assert rail_n == 3, f"顶栏 Rail ≠ 3（多人联机/下载/设置）：{rail_n}"
+        for rail_label in ("多人联机", "下载", "设置"):
+            assert await page.locator(f".topbar-rail[aria-label='{rail_label}']").count() == 1, (
+                f"顶栏缺 Rail 项 {rail_label}（ZL2 TopBarRailItem）"
             )
+        assert await page.locator(".topbar-rail-btn[aria-label='文件管理器']").count() == 1, "顶栏缺文件夹图标（ZL2 openFileManager 同位）"
+        assert await page.locator(".topbar-task-pill").count() == 1, "顶栏缺任务胶囊（ZL2 120dp 任务菜单 pill）"
+        # 顶栏高度 = ZL2 TopBar 40dp
+        topbar_h = await page.eval_on_selector(".topbar", "el => el.getBoundingClientRect().height")
+        assert 38 <= topbar_h <= 42, f"顶栏高度 {topbar_h} ≠ 40px（ZL2 TopBar 40dp）"
+        # 横向溢出 = 0（ZL2 外壳任何页不横向滚动）
+        overflow_px = await page.evaluate(
+            "document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow_px <= 0, f"外壳横向溢出 {overflow_px}px（ZL2 无此现象）"
 
         # ---- 主页：HomeGrid 卡片网格 + ActionMenu（ZL2 LauncherScreen 同构） ----
         grid_cards = await page.locator(".home-card").count()
@@ -81,15 +94,21 @@ async def main() -> None:
         quick_n = await page.locator(".quick-item").count()
         assert quick_n >= 1, "长按快切菜单未弹出或无版本项"
         await page.screenshot(path=str(OUT / "03-quick-switch.png"))
-        await page.locator(".quick-scrim").click()
+        # 703x309 视口下 quick-panel 覆盖 scrim 中心：JS 直点规避拦截
+        await page.locator(".quick-scrim").evaluate("el => el.click()")
         await page.wait_for_timeout(300)
 
-        # 启动 → 任务菜单胶囊（ZL2 任务菜单 pill）
+        # 启动 → 任务菜单胶囊（ZL2：任务运行中胶囊隐藏，结束后回归）
         launch_btn = page.locator(".action-version-launch")
         if await launch_btn.count():
             await launch_btn.click()
             await page.wait_for_timeout(900)
-        await page.locator(".topbar-task-pill").click()
+        pill = page.locator(".topbar-task-pill")
+        try:
+            await pill.wait_for(state="visible", timeout=9000)
+        except Exception:
+            print("[note] 任务胶囊在任务运行中隐藏（ZL2 同款），等待超时——跳过菜单截图")
+        await pill.click(timeout=4000)
         await page.wait_for_timeout(700)
         await page.screenshot(path=str(OUT / "04-task-menu.png"))
         await page.locator(".task-panel .btn", has_text="关闭").click()
@@ -171,7 +190,7 @@ async def main() -> None:
         await page.locator("button[aria-label='返回版本列表']").click()
         await page.wait_for_timeout(400)
         # 按ID下载（Rail 项在窄屏为横向 chips）
-        await page.locator(".dl-rail-mobile .chip", has_text="按ID下载").first.click()
+        await page.locator(".dl-rail-item", has_text="按ID下载").first.click()
         await page.wait_for_timeout(500)
         await page.screenshot(path=str(OUT / "07-download-byid.png"))
         await page.locator("input[placeholder='项目 ID / Slug']").fill("sodium")
@@ -180,11 +199,11 @@ async def main() -> None:
         await page.screenshot(path=str(OUT / "08-byid-versions.png"))
         await page.locator(".card.panel .btn", has_text="收藏").first.click()
         await page.wait_for_timeout(400)
-        await page.locator(".dl-rail-mobile .chip", has_text="收藏").first.click()
+        await page.locator(".dl-rail-item", has_text="收藏").first.click()
         await page.wait_for_timeout(500)
         await page.screenshot(path=str(OUT / "09-favorites.png"))
         # 存档分区 = CurseForge 真数据（Modrinth 无存档分类，ZL2 同款；MCIM 镜像通道）
-        await page.locator(".dl-rail-mobile .chip", has_text="存档").first.click()
+        await page.locator(".dl-rail-item", has_text="存档").first.click()
         await page.wait_for_timeout(2200)
         saves_rows = await page.locator(".mr-card").count()
         assert saves_rows >= 1, f"存档分区结果 {saves_rows} = 0：CurseForge 搜索未生效"
@@ -193,14 +212,14 @@ async def main() -> None:
         await page.screenshot(path=str(OUT / "10-download-saves-cf.png"))
 
         # 整合包分区：搜索筛选面板含「导入整合包」按钮卡（ZL2 extraFilter 同款位置）
-        await page.locator(".dl-rail-mobile .chip", has_text="整合包").first.click()
+        await page.locator(".dl-rail-item", has_text="整合包").first.click()
         await page.wait_for_timeout(2600)
         assert await page.locator(".mr-import").count() == 1, "整合包分区缺「导入整合包」按钮卡（ZL2 extraFilter）"
         assert await page.locator(".filter-card").count() >= 4, "整合包分区筛选卡 < 4（ZL2 enableModLoader=整合包启用）"
         await page.screenshot(path=str(OUT / "10s-modpack-filter.png"))
 
         # 模组分区 = Modrinth v2 真搜索：真结果 / 真图标 / 快速下载按钮（ZL2 同位）
-        await page.locator(".dl-rail-mobile .chip", has_text="模组").first.click()
+        await page.locator(".dl-rail-item", has_text="模组").first.click()
         await page.wait_for_timeout(2600)
         mod_rows = await page.locator(".mr-card").count()
         assert mod_rows >= 10, f"模组分区结果卡 {mod_rows} < 10：Modrinth 真搜索未生效"
@@ -290,17 +309,22 @@ async def main() -> None:
         await page.locator(".filter-card", has_text="搜索平台").locator(".fc-item", has_text="Modrinth").click()
         await page.wait_for_timeout(2200)
 
-        # ---- 多人联机（底栏：ZL2 Terracotta 同款教学结构） ----
-        await go_rail("联机")
-        assert await page.get_by_text("房主教学").count() == 1, "缺房主教学（ZL2 TutorialMenu）"
-        assert await page.get_by_text("房客教学").count() == 1, "缺房客教学"
+        # ---- 多人联机（顶栏 Rail：ZL2 Terracotta 教程页签 + 设置卡五五分布） ----
+        await go_rail("多人联机")
+        assert await page.get_by_text("房主教程").count() == 1, "缺房主教程页签（ZL2 TutorialMenu）"
+        assert await page.get_by_text("房客教程").count() == 1, "缺房客教程页签"
         assert await page.get_by_text("启用多人联机").count() >= 1, "缺启用联机开关（ZL2 MainMenu）"
+        assert await page.locator(".mp-tab").count() == 3, "教程页签 ≠ 3（用户须知/房主/房客，ZL2 SecondaryTabRow）"
+        assert await page.get_by_text("用户须知").count() >= 1, "缺「用户须知」页签（ZL2 TutorialMenu）"
+        assert await page.get_by_text("自定义 EasyTier 服务器节点").count() >= 1, "缺自定义节点开关（ZL2 MainMenu）"
         await page.screenshot(path=str(OUT / "11-multiplayer.png"))
 
         # ---- 设置：左侧 Rail 8 分区（两条分隔线） ----
         await go_rail("设置")
         await page.wait_for_timeout(400)
         assert await page.locator(".set-rail-item").count() == 8, "设置分区 ≠ 8（ZL2 settingItems）"
+        title_txt = await page.locator(".topbar-title").first.text_content()
+        assert title_txt == "设置 - 渲染设置", f"顶栏标题 ≠ 「设置 - 渲染设置」（ZL2 父-子格式）：{title_txt!r}"
         assert await page.locator(".set-rail-divider").count() == 2, "设置分区分隔线 ≠ 2（ZL2 同款）"
         await page.screenshot(path=str(OUT / "12-settings-renderer.png"))
         await page.locator(".set-rail-item", has_text="Java 管理").click()
@@ -372,10 +396,11 @@ async def main() -> None:
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "17b-theme-catalog-28.png"))
 
-        # 宽屏：侧栏导航 + HomeGrid 双栏（ZL2 Row[7|3] 布局）
+        # 宽屏（平板/桌面浏览器）：外壳同构（ZL2 不随宽度换壳），HomeGrid 双栏 Row[7|3]
         await page.set_viewport_size({"width": 1280, "height": 800})
         await page.wait_for_timeout(300)
-        await page.locator(".sidebar .nav-item", has_text="主页").first.click()
+        assert await page.locator(".sidebar").count() == 0, "宽屏出现侧栏：ZL2 全宽度单一外壳"
+        await page.locator(".topbar-rail-btn[aria-label='回到主页']").first.click()
         await page.wait_for_timeout(700)
         await page.screenshot(path=str(OUT / "18-home-wide-embermire.png"))
 

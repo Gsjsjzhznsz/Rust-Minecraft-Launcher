@@ -207,7 +207,6 @@
           {session.account ? avatarLetter(session.account.username) : "+"}
         </span>
         <span class="action-account-name">{session.account?.username ?? "添加新账号"}</span>
-        <span class="badge badge-dim">{session.account?.kind ?? "offline"}</span>
         <Icon name="arrow" />
       </button>
 
@@ -288,17 +287,22 @@
     gap: 10px;
   }
   .action-col {
-    flex: 3;
-    min-width: 250px;
+    flex: 0 0 32%;
+    min-width: 208px;
     display: flex;
     flex-direction: column;
     gap: 6px;
     order: -1;
+    /* ZL2 语义：ActionMenu 全高常驻、HomeGrid 滚动 —— sticky 让长网格滚动时菜单不离开视口 */
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
   }
   .action-col.side-right {
     order: 2;
   }
-  @media (max-width: 860px) {
+  /* 横屏锁定后 Row[7|3] 常驻（ZL2 LauncherScreen 无折叠档）；仅极窄窗退化为单列 */
+  @media (max-width: 540px) {
     .zl-home {
       flex-direction: column;
     }
@@ -321,7 +325,7 @@
     grid-template-columns: repeat(6, 1fr);
     gap: 10px;
   }
-  @media (max-width: 860px) {
+  @media (max-width: 540px) {
     .home-grid {
       grid-template-columns: repeat(2, 1fr);
     }
@@ -335,7 +339,7 @@
     padding: 14px;
     min-height: 148px;
   }
-  @media (max-width: 860px) {
+  @media (max-width: 540px) {
     .home-card {
       grid-column: span 2;
     }
@@ -433,13 +437,15 @@
   }
   .skin-model {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
-    gap: 12px;
-    padding: 18px 0 8px;
+    gap: 10px;
+    padding: 16px 8px 10px;
     min-height: 96px;
     border-radius: var(--r-md, 12px);
     background: var(--bg-inset);
+    overflow: hidden;
   }
   .skin-avatar {
     width: 56px;

@@ -10,11 +10,25 @@
     refreshAuthlib,
     removeAccount,
     saveAzureClientId,
+    setSubTitle,
     startMsLogin,
     switchAccount,
     settingsState,
+    toast,
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
+
+  /* 账号页 = ZL2 AccountManageScreen 1:1（源码对照 b827540）：
+     Row[ ActionsLayout (weight 3) | AccountsLayout (weight 7) ]
+     - ActionsLayout = 玩家皮肤模型预览（3D 模型为原生层能力，当前以当前账号
+       皮肤占位卡呈现）+「添加账号」按钮（打开登录方式菜单弹窗）；
+     - AccountsLayout = 账号卡列表（单选圆点 + 头像 + 用户名 + 账号类型 +
+       操作：皮肤管理 / 刷新 / 复制 UUID / 删除——ZL2 同款四操作位）；
+     - 登录 = 弹窗内三方式（离线 / 微软设备码 / authlib 外置）。 */
+
+  $effect(() => {
+    setSubTitle("");
+  });
 
   let newName = $state("");
   let adding = $state(false);
@@ -23,12 +37,18 @@
   let authlibUser = $state("");
   let authlibPass = $state("");
 
-  /* 微软登录一次性配置（ZL2/FCL 内置凭据不暴露；本项目凭据由使用者自备，
-     仅在首次使用微软登录时按需展示，平时不占设置页） */
+  /* 登录方式弹窗（ZL2 LoginMenuOperation）：离线 / 微软 / authlib */
+  type LoginMethod = "offline" | "microsoft" | "authlib";
+  let loginOpen = $state(false);
+  let loginMethod = $state<LoginMethod>("offline");
+
+  /* 微软登录一次性配置（ZL2/FCL 内置凭据不暴露；本项目凭据由使用者自备） */
   let azureInput = $state("");
 
   const confirmArmed = $state<{ uuid: string | null }>({ uuid: null });
   let armTimer: number | undefined;
+
+  const current = $derived(accountsState.list.find((a) => a.selected) ?? null);
 
   async function submitAdd() {
     if (!newName.trim()) {
@@ -59,112 +79,279 @@
   async function submitAuthlib() {
     await authlibLogin(authlibServer.trim(), authlibUser.trim(), authlibPass);
   }
+
+  function copyUuid(uuid: string) {
+    navigator.clipboard?.writeText(uuid).then(
+      () => toast("已复制账号 UUID", "ok"),
+      () => toast(uuid),
+    );
+  }
+
+  function skinManage() {
+    toast("皮肤管理为原生层能力（3D 预览 + 皮肤上传后端接入后生效）");
+  }
 </script>
 
 <section class="page">
-  <div class="page-head rise" style="--i:0">
-    <h2>账号管理</h2>
-    <p class="page-sub">离线 / 微软 / authlib 外置登录（ZalithLauncher2 AccountManageScreen 同款操作）</p>
-  </div>
-
-  <div class="card panel rise" style="--i:1">
-    <div class="card-title-row">
-      <Icon name="user" />
-      <h3>添加离线账号</h3>
-    </div>
-    <div class="add-row">
-      <input
-        maxlength="16"
-        placeholder="输入用户名（3-16 位字母 / 数字 / 下划线）"
-        autocomplete="off"
-        bind:value={newName}
-        onkeydown={(e) => e.key === "Enter" && submitAdd()}
-      />
-      <button class="btn btn-primary" disabled={adding} onclick={submitAdd}>添加</button>
-    </div>
-    {#if accountsState.error}
-      <div class="alert alert-error" transition:fade>{accountsState.error}</div>
-    {/if}
-  </div>
-
-  <div class="card panel rise" style="--i:2">
-    <div class="card-title-row">
-      <Icon name="cube" />
-      <h3>微软账号（设备码登录）</h3>
-    </div>
-    <p class="page-sub">设备码流程：验证代码自动复制到剪贴板 → 浏览器完成授权 → 自动回到应用</p>
-    {#if settingsState.azureState.startsWith("未配置")}
-      <div class="alert alert-warn" style="margin-top:8px">
-        首次使用微软登录需要配置一次 Azure Public Client ID（ZL2/FCL 为内置凭据；本项目凭据由使用者自备）。
-        <div class="add-row" style="margin-top:8px">
-          <input placeholder="Azure client_id（GUID）" autocomplete="off" bind:value={azureInput} />
-          <button class="btn btn-sm btn-primary" onclick={() => saveAzureClientId(azureInput.trim())}>保存</button>
-        </div>
+  <div class="acc-layout rise" style="--i:0">
+    <!-- ActionsLayout（ZL2 weight 3）：皮肤模型预览 + 添加账号 -->
+    <div class="card panel acc-actions">
+      <div class="acc-preview" class:empty={!current}>
+        {#if current}
+          <span class="avatar acc-avatar" style={avatarStyle(current.uuid)}>
+            {avatarLetter(current.username)}
+          </span>
+          <div class="acc-preview-name">{current.username}</div>
+          <div class="acc-preview-note">
+            {current.kind === "offline" ? "离线账号" : current.kind === "microsoft" ? "微软账号" : "外置登录账号"} · 皮肤 3D 模型预览为原生层能力
+          </div>
+        {:else}
+          <span class="avatar acc-avatar">{accountsState.list.length ? avatarLetter(accountsState.list[0].username) : "?"}</span>
+          <div class="acc-preview-name">未选择账号</div>
+          <div class="acc-preview-note">添加账号后此处显示当前账号皮肤预览</div>
+        {/if}
       </div>
-    {/if}
-    <button class="btn btn-primary" style="margin-top:10px" onclick={startMsLogin}>开始微软登录</button>
-    {#if settingsState.msPrompt}
-      <div class="alert alert-warn" transition:fade>{settingsState.msPrompt}</div>
-    {/if}
-    {#if settingsState.msResult}
-      <div class="alert alert-{settingsState.msResult.ok ? 'ok' : 'error'}" transition:fade>
-        {settingsState.msResult.text}
-      </div>
-    {/if}
-  </div>
+      <button class="btn btn-primary acc-add" onclick={() => (loginOpen = true)}>添加账号</button>
+    </div>
 
-  <div class="card panel rise" style="--i:3">
-    <div class="card-title-row">
-      <Icon name="shield" />
-      <h3>外置登录（authlib-injector）</h3>
-    </div>
-    <p class="page-sub">Yggdrasil 协议；agent jar 首次使用前需下载一次</p>
-    <div class="kv">
-      <span class="kv-key">Agent</span>
-      <span class="kv-val">{settingsState.authlibState}</span>
-      <button class="btn btn-sm btn-primary" onclick={downloadAuthlibAgent}>下载 agent</button>
-    </div>
-    <div class="add-row" style="margin-top:10px">
-      <input
-        placeholder="认证服务器地址，如 https://littleskin.cn/api/yggdrasil"
-        autocomplete="off"
-        bind:value={authlibServer}
-      />
-    </div>
-    <div class="add-row" style="margin-top:10px">
-      <input placeholder="邮箱或用户名" autocomplete="off" bind:value={authlibUser} />
-      <input type="password" placeholder="密码" autocomplete="off" bind:value={authlibPass} />
-      <button class="btn btn-primary" onclick={submitAuthlib}>登录</button>
-    </div>
-    {#if authlibForm.error}
-      <div class="alert alert-error" transition:fade>{authlibForm.error}</div>
-    {/if}
-  </div>
-
-  <div class="account-list rise" style="--i:4">
-    {#if accountsState.list.length === 0}
-      <div class="list-note panel">还没有账号，先添加一个离线账号</div>
-    {:else}
-      {#each accountsState.list as a (a.uuid)}
-        <div class="card panel account-card" class:selected={a.selected}>
-          <span class="avatar" style={avatarStyle(a.uuid)}>{avatarLetter(a.username)}</span>
-          <div class="account-info">
-            <div class="account-name">
-              {a.username}
-              {#if a.selected}<span class="badge badge-ok">当前</span>{/if}
+    <!-- AccountsLayout（ZL2 weight 7）：账号卡列表 -->
+    <div class="acc-list">
+      {#if accountsState.list.length === 0}
+        <div class="card panel list-note acc-empty">还没有账号，先添加一个离线账号</div>
+      {:else}
+        {#each accountsState.list as a (a.uuid)}
+          <div
+            class="card panel acc-card"
+            class:selected={a.selected}
+            role="button"
+            tabindex="0"
+            onclick={() => !a.selected && switchAccount(a.uuid, a.username)}
+            onkeydown={(e) => (e.key === "Enter" || e.key === " ") && !a.selected && switchAccount(a.uuid, a.username)}
+          >
+            <span class="acc-radio" aria-hidden="true"></span>
+            <span class="avatar" style={avatarStyle(a.uuid)}>{avatarLetter(a.username)}</span>
+            <div class="acc-info">
+              <div class="acc-name">{a.username}</div>
+              <div class="acc-type">
+                {a.kind === "offline" ? "离线账号" : a.kind === "microsoft" ? "微软账号" : "外置登录账号"}
+              </div>
             </div>
-            <div class="account-uuid">{a.uuid}</div>
+            <div class="acc-actions-row" role="toolbar">
+              <button class="acc-act" title="皮肤管理" onclick={() => skinManage()}>
+                <Icon name="user" />
+              </button>
+              <button class="acc-act" title="刷新" onclick={() => void refreshAuthlib()}>
+                <Icon name="refresh" />
+              </button>
+              <button class="acc-act" title="复制 UUID" onclick={() => copyUuid(a.uuid)}>
+                <Icon name="note" />
+              </button>
+              <button
+                class="acc-act danger"
+                title="删除"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  armDelete(a.uuid, a.username, e.currentTarget);
+                }}
+              >删除</button>
+            </div>
           </div>
-          <div class="account-actions">
-            {#if !a.selected}
-              <button class="btn btn-sm" onclick={() => switchAccount(a.uuid, a.username)}>切换</button>
-            {/if}
-            <button class="btn btn-sm btn-danger" onclick={(e) => armDelete(a.uuid, a.username, e.currentTarget)}>
-              删除
-            </button>
-          </div>
-        </div>
-      {/each}
-    {/if}
+        {/each}
+      {/if}
+    </div>
   </div>
+
+  <!-- 登录方式弹窗（ZL2 LoginMenuOperation：离线 / 微软 / authlib） -->
+  {#if loginOpen}
+    <div class="dlg-scrim" onclick={() => (loginOpen = false)}></div>
+    <div class="dlg login-dlg card panel" transition:fade={{ duration: 160 }}>
+      <div class="dlg-tabs">
+        {#each [{ id: "offline", label: "离线账号" }, { id: "microsoft", label: "微软账号" }, { id: "authlib", label: "外置登录" }] as m (m.id)}
+          <button
+            class="chip"
+            class:active={loginMethod === m.id}
+            onclick={() => (loginMethod = m.id as LoginMethod)}
+          >{m.label}</button>
+        {/each}
+      </div>
+
+      {#if loginMethod === "offline"}
+        <div class="add-row">
+          <input
+            maxlength="16"
+            placeholder="输入用户名（3-16 位字母 / 数字 / 下划线）"
+            autocomplete="off"
+            bind:value={newName}
+            onkeydown={(e) => e.key === "Enter" && submitAdd()}
+          />
+          <button class="btn btn-primary" disabled={adding} onclick={submitAdd}>添加</button>
+        </div>
+      {:else if loginMethod === "microsoft"}
+        <p class="page-sub">设备码流程：验证代码自动复制到剪贴板 → 浏览器完成授权 → 自动回到应用</p>
+        {#if settingsState.azureState.startsWith("未配置")}
+          <div class="alert alert-warn" style="margin-top:8px">
+            首次使用微软登录需要配置一次 Azure Public Client ID（ZL2/FCL 为内置凭据；本项目凭据由使用者自备）。
+            <div class="add-row" style="margin-top:8px">
+              <input placeholder="Azure client_id（GUID）" autocomplete="off" bind:value={azureInput} />
+              <button class="btn btn-sm btn-primary" onclick={() => saveAzureClientId(azureInput.trim())}>保存</button>
+            </div>
+          </div>
+        {/if}
+        <button class="btn btn-primary" style="margin-top:10px" onclick={startMsLogin}>开始微软登录</button>
+        {#if settingsState.msPrompt}
+          <div class="alert alert-warn" transition:fade>{settingsState.msPrompt}</div>
+        {/if}
+        {#if settingsState.msResult}
+          <div class="alert alert-{settingsState.msResult.ok ? 'ok' : 'error'}" transition:fade>
+            {settingsState.msResult.text}
+          </div>
+        {/if}
+      {:else}
+        <div class="kv">
+          <span class="kv-key">Agent</span>
+          <span class="kv-val">{settingsState.authlibState}</span>
+          <button class="btn btn-sm btn-primary" onclick={downloadAuthlibAgent}>下载 agent</button>
+        </div>
+        <div class="add-row" style="margin-top:10px">
+          <input
+            placeholder="认证服务器地址，如 https://littleskin.cn/api/yggdrasil"
+            autocomplete="off"
+            bind:value={authlibServer}
+          />
+        </div>
+        <div class="add-row" style="margin-top:10px">
+          <input placeholder="邮箱或用户名" autocomplete="off" bind:value={authlibUser} />
+          <input type="password" placeholder="密码" autocomplete="off" bind:value={authlibPass} />
+          <button class="btn btn-primary" onclick={submitAuthlib}>登录</button>
+        </div>
+        {#if authlibForm.error}
+          <div class="alert alert-error" transition:fade>{authlibForm.error}</div>
+        {/if}
+      {/if}
+
+      {#if accountsState.error}
+        <div class="alert alert-error" transition:fade>{accountsState.error}</div>
+      {/if}
+
+      <div class="dlg-foot">
+        <button class="btn btn-sm btn-ghost" onclick={() => (loginOpen = false)}>关闭</button>
+      </div>
+    </div>
+  {/if}
 </section>
+
+<style>
+  /* ZL2 Row[ ActionsLayout 3 | AccountsLayout 7 ] */
+  .acc-layout {
+    display: flex;
+    gap: 14px;
+    align-items: stretch;
+  }
+  .acc-actions {
+    flex: 0 0 30%;
+    min-width: 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .acc-preview {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 18px 12px;
+    border-radius: var(--r-md, 12px);
+    background: var(--bg-inset);
+    min-height: 140px;
+    text-align: center;
+  }
+  .acc-avatar { width: 64px; height: 64px; font-size: 26px; }
+  .acc-preview-name { font-weight: 800; font-size: 15px; }
+  .acc-preview-note { font-size: 11.5px; color: var(--text-faint); line-height: 1.5; }
+  .acc-add { width: 100%; }
+  .acc-list {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .acc-empty { padding: 28px 16px; text-align: center; color: var(--text-faint); }
+  .acc-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    text-align: left;
+    cursor: pointer;
+    border-color: var(--border-dim);
+  }
+  .acc-card.selected { border-color: var(--primary, var(--accent)); }
+  .acc-radio {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    border: 2px solid var(--text-faint);
+    flex: none;
+    position: relative;
+  }
+  .acc-card.selected .acc-radio { border-color: var(--primary, var(--accent)); }
+  .acc-card.selected .acc-radio::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border-radius: 999px;
+    background: var(--primary, var(--accent));
+  }
+  .acc-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .acc-name { font-weight: 700; font-size: 14px; }
+  .acc-type { font-size: 11.5px; color: var(--text-faint); }
+  .acc-actions-row { display: flex; align-items: center; gap: 4px; flex: none; }
+  .acc-act {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--r-sm, 8px);
+    border: none;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 11px;
+  }
+  .acc-act:hover { background: var(--bg-hover); color: var(--text); }
+  .acc-act.danger { color: var(--err); width: auto; padding: 0 8px; font-weight: 700; }
+  .acc-act :global(.icon) { width: 18px; height: 18px; }
+
+  @media (max-width: 540px) {
+    .acc-layout { flex-direction: column; }
+    .acc-actions { flex-direction: row; align-items: stretch; }
+    .acc-preview { min-height: 0; }
+  }
+
+  /* 登录方式弹窗（ZL2 LoginMenuOperation 位置语义） */
+  .dlg-scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 90;
+  }
+  .login-dlg {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(420px, 92vw);
+    max-height: 86vh;
+    overflow-y: auto;
+    z-index: 91;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .dlg-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .dlg-foot { display: flex; justify-content: flex-end; }
+</style>

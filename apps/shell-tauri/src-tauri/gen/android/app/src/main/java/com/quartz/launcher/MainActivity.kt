@@ -46,7 +46,10 @@ class MainActivity : TauriActivity() {
     }
 
     /**
-     * Rust 侧经 JNI 调用的方向切换入口：进游戏切横屏，游戏退出切回竖屏。
+     * Rust 侧经 JNI 调用的方向切换入口（历史保留）。
+     * v0.2.31：启动器 UI 与 ZL2 一致锁 sensorLandscape（Manifest），
+     * 方向不再需要任何切换 —— 进游戏/游戏退出后均保持横屏，函数只做
+     * 横屏自愈，不再回竖屏（2026-11-29 用户实测：竖屏 309px 宽布局离谱）。
      * runOnUiThread：requestedOrientation 只能在主线程改；切方向不重建
      * Activity（Manifest 已声明 configChanges 含 orientation|screenSize）。
      */
@@ -54,10 +57,8 @@ class MainActivity : TauriActivity() {
     fun setGameOrientationStatic(landscape: Boolean) {
       val act = instance ?: return
       act.runOnUiThread {
-        act.requestedOrientation = if (landscape) {
-          ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-          ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (act.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+          act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
       }
     }
@@ -80,7 +81,8 @@ class MainActivity : TauriActivity() {
       }
     }
 
-    /** 隐藏游戏层并恢复竖屏启动器 UI（游戏退出 / 启动失败时调用）。 */
+    /** 隐藏游戏层，恢复启动器 UI（游戏退出 / 启动失败时调用）。
+     *  v0.2.31：不再回竖屏 —— 启动器与 ZL2 一致常驻 sensorLandscape。 */
     @JvmStatic
     fun hideGameSurfaceStatic() {
       val act = instance ?: return
@@ -89,7 +91,6 @@ class MainActivity : TauriActivity() {
         GameHost.gameActive = false
         GameHost.surfaceSeq++
         act.hideGameSurface()
-        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
       }
     }
 

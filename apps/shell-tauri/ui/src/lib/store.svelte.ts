@@ -60,7 +60,15 @@ export const session = $state({
   account: null as Account | null,
   entered: false,
   page: "home" as Page,
+  /* ZL2 顶栏标题「父 - 子」格式的子段（各页上报当前分区/子屏名，
+     如「管理版本 - 版本概览」「下载 - 模组」「设置 - 渲染设置」） */
+  subTitle: "" as string,
 });
+
+/** 各页上报子标题（ZL2 TitledNavKey parent-child 同款语义） */
+export function setSubTitle(sub: string) {
+  session.subTitle = sub;
+}
 
 /* ============ 诊断横幅 ============ */
 export const diag = $state({ visible: false, text: "" });
@@ -1156,6 +1164,7 @@ export async function copyExitDetail() {
 /* ============ 页面切换（懒加载） ============ */
 export function showPage(page: Page) {
   session.page = page;
+  session.subTitle = "";
   if (page === "versions") void refreshInstances();
   if (page === "settings") void loadSettings();
   if (page === "accounts") void refreshAuthlib();
@@ -1185,6 +1194,15 @@ export async function refreshTasks() {
 export function toggleTaskMenu() {
   taskState.open = !taskState.open;
   if (taskState.open) void refreshTasks();
+}
+
+/* ============ 文件夹快捷面板（顶栏文件夹图标，ZL2 快捷操作同款目录列表） ============ */
+export const folderState = $state({ open: false });
+export function toggleFolderPanel() {
+  folderState.open = !folderState.open;
+}
+export function closeFolderPanel() {
+  folderState.open = false;
 }
 
 export function closeTaskMenu() {

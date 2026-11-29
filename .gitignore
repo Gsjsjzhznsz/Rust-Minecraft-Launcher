@@ -35,3 +35,6 @@ skills/
 .zl2-cache/
 scripts/zl2_ref/
 .zl2-src/
+
+# Python 运行缓存
+__pycache__/
