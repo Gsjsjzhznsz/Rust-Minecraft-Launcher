@@ -13,13 +13,31 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- 大屏/平板支持声明（2026-11-29 用户实测平板上底栏不贴两边的根因）：
+         国产平板 ROM（MIUI/HyperOS、ColorOS 等）对未声明大屏支持的应用按手机
+         比例信箱式居中（兼容窗口），整套 UI 贴不到屏幕两缘。声明全部屏幕档位
+         + anyDensity 后按全屏渲染。supports-screens 是低 targetSdk（28）应用
+         的标准声明，与 resizeableActivity 互补。 -->
+    <supports-screens
+        android:smallScreens="true"
+        android:normalScreens="true"
+        android:largeScreens="true"
+        android:xlargeScreens="true"
+        android:anyDensity="true" />
+
     <application
         android:name=".QuartzApp"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.quartz_shell_tauri"
         android:requestLegacyExternalStorage="true"
+        android:appCategory="game"
+        android:resizeableActivity="true"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <!-- resizeableActivity=true：ZL2 Manifest 同款（ZalithLauncher2
+             application 节逐字对照），声明应用支持任意窗口尺寸，平板/自由窗口/
+             分屏下不再被信箱居中，WebView 随窗口全宽渲染，底栏贴两缘；
+             appCategory=game：ZL2 同款，游戏分类。 -->
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density"
             android:launchMode="singleTask"

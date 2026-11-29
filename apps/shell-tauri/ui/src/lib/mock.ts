@@ -161,6 +161,9 @@ let renderers: DemoRenderer[] = [
 
 let authlibInstalled = false;
 let gameRunning = false;
+/* 联机内核模拟态（demo 走查用） */
+let mpCoreInstalled = false;
+let mpRunning = false;
 let mockGameSource = "auto";
 let mockAddonSource = "auto";
 
@@ -781,6 +784,67 @@ const commands: Record<string, Cmd> = {
     item.name = item.disabled ? name.replace(/\.disabled$/, "") + ".disabled" : name.replace(/\.disabled$/, "");
     return item.name;
   },
+  /* 截图原图（demo：1x1 PNG 占位；真实 APK 返回 base64 data URL） */
+  read_screenshot_data: () =>
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+
+  /* --- 多人联机（EasyTier 内核模拟：下载/启停/状态/日志） --- */
+  multiplayer_status: () => ({
+    coreInstalled: mpCoreInstalled,
+    coreVersion: mpCoreInstalled ? "2.6.4" : null,
+    corePath: "/files/multiplayer/easytier-core",
+    running: mpRunning,
+    pid: mpRunning ? 4321 : null,
+    peers: mpRunning ? 2 : 0,
+    forwarded: mpRunning,
+    error: null,
+    logTail: mpRunning
+      ? [
+          "2026-11-29T12:00:00Z  INFO CORE: Starting easytier from cli with config:",
+          "2026-11-29T12:00:01Z  INFO CORE::INSTANCE: port forward added local=127.0.0.1:25565 remote=10.144.144.1:25565 proto=TCP",
+          "2026-11-29T12:00:02Z  INFO CORE::INSTANCE::CONNECTION: new peer added peer_id=311088272",
+          "2026-11-29T12:00:03Z  INFO CORE::INSTANCE::CONNECTION: new peer added peer_id=2580093286",
+        ]
+      : [],
+  }),
+  multiplayer_download_core: async () => {
+    /* 真实 APK 中该命令 await 下载完成后才返回 —— mock 同语义（阻塞至 simProgress 结束），
+       保证 mpToggle「下载完成→启动」链路时序一致 */
+    await simProgress(
+      "mp://progress",
+      [
+        { stage: "download", weight: 80, file: "easytier-core（2.6.4）" },
+        { stage: "unpack", weight: 20, file: "/multiplayer/easytier-core" },
+      ],
+      2600,
+    );
+    mpCoreInstalled = true;
+    return null;
+  },
+  multiplayer_start: () => {
+    if (!mpCoreInstalled) throw new Error("请先下载联机内核");
+    mpRunning = true;
+    return {
+      coreInstalled: true,
+      coreVersion: "2.6.4",
+      corePath: "/files/multiplayer/easytier-core",
+      running: true,
+      pid: 4321,
+      peers: 0,
+      forwarded: true,
+      error: null,
+      logTail: [],
+    };
+  },
+  multiplayer_stop: () => {
+    mpRunning = false;
+    return null;
+  },
+  multiplayer_log_tail: () => [
+    "2026-11-29T12:00:00Z  INFO CORE: Starting easytier from cli with config:",
+    "2026-11-29T12:00:01Z  INFO CORE::INSTANCE: new listener added listener=tcp://0.0.0.0:11010",
+    "2026-11-29T12:00:02Z  INFO CORE::INSTANCE::CONNECTION: new peer added peer_id=311088272",
+  ],
 
   /* --- 启动 --- */
   launch_preflight: () => ({

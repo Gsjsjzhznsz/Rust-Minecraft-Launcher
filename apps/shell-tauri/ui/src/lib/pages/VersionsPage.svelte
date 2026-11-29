@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
+  import { invoke } from "@tauri-apps/api/core";
   import {
     contentState,
     setSubTitle,
@@ -123,6 +124,41 @@
       contentState.kind = t;
       void refreshContent();
     }
+  }
+
+  /* 截图查看器（ZL2 ScreenshotsManager 大图预览同位）：全屏浮层展示原图 */
+  let shotViewer = $state<{ name: string; url: string } | null>(null);
+  let shotLoading = $state(false);
+
+  /* portal：浮层挂 document.body（卡片祖先 .rise 的 transform 动画结束后
+     identity matrix 会把 position:fixed 后代劫持为相对定位 —— Chromium
+     实机实锤，DownloadDialog 同款处理） */
+  function shotPortal(node: HTMLElement) {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      },
+    };
+  }
+
+  async function openScreenshot(name: string) {
+    if (shotLoading) return;
+    shotLoading = true;
+    try {
+      const url = await invoke<string>("read_screenshot_data", {
+        instanceId: instancesState.selectedId,
+        name,
+      });
+      shotViewer = { name, url };
+    } catch (e) {
+      toast(String(e), "err");
+    } finally {
+      shotLoading = false;
+    }
+  }
+  function closeScreenshot() {
+    shotViewer = null;
   }
 
   function armRename(inst: { id: string; name: string }) {
@@ -468,6 +504,9 @@
                                   {item.disabled ? "启用" : "禁用"}
                                 </button>
                               {/if}
+                              {#if vTab === "screenshots" && !item.isDir}
+                                <button class="btn btn-sm" onclick={() => openScreenshot(item.name)}>查看</button>
+                              {/if}
                               <button class="btn btn-sm btn-danger" onclick={() => deleteContent(item.name)}>删除</button>
                             </span>
                           </div>
@@ -536,9 +575,64 @@
       {/if}
     </div>
   </div>
+
+  {#if shotViewer}
+    <div class="shot-root" use:shotPortal transition:fade={{ duration: 140 }}>
+      <button class="shot-backdrop" aria-label="关闭截图" onclick={closeScreenshot}></button>
+      <img class="shot-img" src={shotViewer.url} alt={shotViewer.name} />
+      <div class="shot-bar">
+        <span class="shot-name">{shotViewer.name}</span>
+        <button class="btn btn-sm btn-ghost" onclick={closeScreenshot}>关闭</button>
+      </div>
+    </div>
+  {/if}
 </section>
 
 <style>
+  /* 截图查看器：portal 挂 body 的全屏浮层（.rise 祖先把 fixed 劫持为相对定位，
+     ZL2 ScreenshotsManager 大图预览同位；z 70 = 盖外壳低于对话框 90） */
+  .shot-root {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .shot-backdrop {
+    position: absolute;
+    inset: 0;
+    border: none;
+    background: rgba(0, 0, 0, 0.82);
+    cursor: zoom-out;
+  }
+  .shot-img {
+    position: relative;
+    max-width: 92vw;
+    max-height: 86vh;
+    object-fit: contain;
+    border-radius: var(--r-md, 12px);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+    background: #000;
+  }
+  .shot-bar {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #fff;
+    font-size: 12.5px;
+  }
+  .shot-name {
+    max-width: 40vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.85;
+  }
+
   .page-wide { max-width: 1100px; }
   /* ZL2：Row[ LeftMenu 2.5 | 版本列表 7.5 ]（横屏锁定后常驻，仅极窄窗折叠） */
   .vm-layout {

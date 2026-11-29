@@ -76,6 +76,30 @@ async def main() -> None:
             "document.documentElement.scrollWidth - document.documentElement.clientWidth")
         assert overflow_px <= 0, f"外壳横向溢出 {overflow_px}px（ZL2 无此现象）"
 
+        # ---- 平板全宽（2026-11-29 用户反馈「平板底栏不贴两边」）----
+        # Manifest 已加 resizeableActivity=true + supports-screens 全档（ZL2 同款），
+        # 平板（1280x800 CSS 视口）下 WebView 全宽渲染：底栏 x=0 且宽度=视口宽，
+        # 首项左缘贴 0、末项右缘贴视口右缘（无信箱居中）。
+        await page.set_viewport_size({"width": 1280, "height": 800})
+        await page.wait_for_timeout(500)
+        vp = page.viewport_size
+        bn_box = await page.locator(".bottom-nav").bounding_box()
+        assert bn_box and abs(bn_box["x"]) < 1, f"平板底栏未贴左缘：x={bn_box and bn_box['x']}"
+        assert bn_box and abs(bn_box["width"] - vp["width"]) < 2, (
+            f"平板底栏宽度 {bn_box and bn_box['width']} ≠ 视口 {vp['width']}：底栏未贴两边（信箱居中回潮）"
+        )
+        first_item = await page.locator(".bottom-nav .bn-item").first.bounding_box()
+        last_item = await page.locator(".bottom-nav .bn-item").last.bounding_box()
+        assert first_item and first_item["x"] < 8, f"平板底栏首项未贴左缘：x={first_item and first_item['x']}"
+        assert last_item and abs(last_item["x"] + last_item["width"] - vp["width"]) < 8, (
+            "平板底栏末项未贴右缘"
+        )
+        tb_box = await page.locator(".topbar").bounding_box()
+        assert tb_box and abs(tb_box["width"] - vp["width"]) < 2, "平板顶栏未全宽"
+        await page.screenshot(path=str(OUT / "00b-tablet-1280-shell.png"))
+        await page.set_viewport_size({"width": 703, "height": 309})
+        await page.wait_for_timeout(400)
+
         # ---- 主页：HomeGrid 卡片网格 + ActionMenu（ZL2 LauncherScreen 同构） ----
         grid_cards = await page.locator(".home-card").count()
         assert grid_cards >= 1, f"主页卡片网格 {grid_cards} < 1：HomeGrid 未渲染"
@@ -148,6 +172,27 @@ async def main() -> None:
             await page.wait_for_timeout(400)
             assert await page.get_by_text("走查测试服").count() >= 1, "服务器条目未落列表（ZL2 ServerListScreen）"
             await page.screenshot(path=str(OUT / "06f-version-servers.png"))
+            # 截图查看器（ZL2 ScreenshotsManager 大图预览）：全屏浮层贴满视口
+            await page.locator(".instance-settings .chip", has_text="截图").first.click()
+            await page.wait_for_timeout(600)
+            shot_rows = await page.locator(".instance-settings .v-row").count()
+            assert shot_rows >= 1, "截图分区无条目（demoContent.screenshots 未生效）"
+            await page.locator(".instance-settings .v-row", has_text=".png").first.locator("button", has_text="查看").click()
+            await page.wait_for_timeout(700)
+            assert await page.locator(".shot-root").count() == 1, "点「查看」后截图浮层未渲染"
+            shot_box = await page.locator(".shot-root").bounding_box()
+            vp = page.viewport_size
+            assert shot_box and abs(shot_box["x"]) < 1 and abs(shot_box["y"]) < 1, (
+                f"截图浮层未贴满视口原点：{shot_box}（portal 劫持回潮）"
+            )
+            assert shot_box and abs(shot_box["width"] - vp["width"]) < 2 and abs(shot_box["height"] - vp["height"]) < 2, (
+                f"截图浮层尺寸 {shot_box} ≠ 视口 {vp}"
+            )
+            assert await page.locator(".shot-root img.shot-img").count() == 1, "浮层内缺截图图片"
+            await page.screenshot(path=str(OUT / "06h-screenshot-viewer.png"))
+            await page.locator(".shot-bar button", has_text="关闭").click()
+            await page.wait_for_timeout(400)
+            assert await page.locator(".shot-root").count() == 0, "关闭后截图浮层残留"
             # 版本导出三步流（ZL2 VersionExports：选格式 → 编辑信息 → 选文件）
             await page.locator(".account-actions .btn", has_text="导出").first.click()
             await page.wait_for_timeout(400)
@@ -332,7 +377,36 @@ async def main() -> None:
         assert await page.locator(".mp-tab").count() == 3, "教程页签 ≠ 3（用户须知/房主/房客，ZL2 SecondaryTabRow）"
         assert await page.get_by_text("用户须知").count() >= 1, "缺「用户须知」页签（ZL2 TutorialMenu）"
         assert await page.get_by_text("自定义 EasyTier 服务器节点").count() >= 1, "缺自定义节点开关（ZL2 MainMenu）"
+        # ---- 联机后端真实接线（2026-11-29 落地：EasyTier 内核 --no-tun 直连）----
+        mp_switch = page.locator(".mp-main .mp-switch").first
+        assert await mp_switch.is_enabled(), "启用联机开关仍是禁用态（等待后端回潮）"
+        assert await page.get_by_text("等待后端").count() == 0, "残留「等待后端」占位文案"
+        # 配置表单（网络名/密码/房主 IP/端口 = MpConfig 全字段）
+        assert await page.locator(".mp-form input").count() >= 3, "联机配置表单字段 < 3"
+        await page.locator(".mp-form input").nth(0).fill("quartz-walkthrough")
+        await page.locator(".mp-form input").nth(1).fill("pw-walkthrough")
+        # 开关 → 自动下载内核（demo 模拟 2.6s）→ 启动 → 状态行「运行中/已组网」
+        await mp_switch.click()
+        await page.wait_for_timeout(1200)
+        assert "下载内核" in (await page.locator(".mp-status-text").first.text_content() or ""), (
+            "启用联机后未进入内核下载（mpToggle 自动下载链未生效）"
+        )
+        await page.wait_for_timeout(4200)
+        status_txt = await page.locator(".mp-status-text").first.text_content()
+        assert status_txt and ("运行中" in status_txt or "已组网" in status_txt), (
+            f"联机状态行未到运行态：{status_txt!r}（multiplayer_start 链未生效）"
+        )
+        assert await page.get_by_text("127.0.0.1:25565").count() >= 1, "运行态缺游戏内直连地址提示"
+        assert await page.locator(".mp-switch.on").count() >= 1, "开关未呈启用态"
         await page.screenshot(path=str(OUT / "11-multiplayer.png"))
+        # 分享日志按钮真实可点（复制到剪贴板）
+        await page.locator(".kv-row", has_text="分享联机核心日志").locator("button", has_text="分享").click()
+        await page.wait_for_timeout(500)
+        # 停用（mpStop 链）
+        await mp_switch.click()
+        await page.wait_for_timeout(900)
+        off_txt = await page.locator(".mp-status-text").first.text_content()
+        assert off_txt and "未启用" in off_txt, f"停用后状态未复位：{off_txt!r}"
 
         # ---- 设置：左侧 Rail 8 分区（两条分隔线） ----
         await go_rail("设置")

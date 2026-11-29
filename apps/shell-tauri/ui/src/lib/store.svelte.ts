@@ -1289,6 +1289,18 @@ export async function initEvents() {
     else taskState.list.unshift(ev.payload);
   });
   await listen<DownloadProgress>("modrinth://progress", (ev) => onModrinthProgress(ev.payload));
+  /* 联机内核下载进度（mp://progress）：页面状态行内联展示
+     （完成 toast 由 mpDownloadCore 统一发，避免双份） */
+  await listen<DownloadProgress>("mp://progress", (ev) => {
+    const p = ev.payload;
+    if (p.stage === "error") {
+      toast(p.error ?? "联机内核下载失败", "err");
+      mpState.downloadPercent = 0;
+      return;
+    }
+    mpState.downloadPercent = p.percent;
+    if (p.done) void refreshMultiplayer();
+  });
   /* CurseForge 安装进度复用同一进度卡（事件源不同、UI 相同，ZL2 双平台同款） */
   await listen<DownloadProgress>("curseforge://progress", (ev) => onModrinthProgress(ev.payload));
   await listen<MsPrompt>("ms://prompt", (ev) => onMsPrompt(ev.payload));
@@ -1846,6 +1858,175 @@ export async function downloadJavaRuntime(major: number) {
   } catch (e) {
     runtimeDownloading = false;
     rtState.visible = false;
+    toast(String(e), "err");
+  }
+}
+
+/* ============ 多人联机（EasyTier 内核真实后端，2026-11-29 落地） ============
+   内核 = EasyTier 官方静态二进制（运行时下载），--no-tun + port-forward
+   直连模式：平板侧免 VPN 权限，游戏内直连 127.0.0.1:<本地端口> 进虚拟网络。 */
+export type MpStatus = {
+  coreInstalled: boolean;
+  coreVersion: string | null;
+  corePath: string;
+  running: boolean;
+  pid: number | null;
+  peers: number;
+  forwarded: boolean;
+  error: string | null;
+  logTail: string[];
+};
+
+export type MpConfig = {
+  peer: string;
+  networkName: string;
+  networkSecret: string;
+  hostVip: string;
+  gamePort: number;
+  localPort: number;
+  enableUdp: boolean;
+};
+
+/* 联机配置持久化（quartz.mp.v1）：节点/网络名/密码/房主 IP/端口 */
+const MP_CFG_KEY = "quartz.mp.v1";
+export function loadMpConfig(): MpConfig {
+  try {
+    const raw = localStorage.getItem(MP_CFG_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<MpConfig>;
+      return {
+        peer: String(p.peer ?? "tcp://public.easytier.top:11010"),
+        networkName: String(p.networkName ?? ""),
+        networkSecret: String(p.networkSecret ?? ""),
+        hostVip: String(p.hostVip ?? "10.144.144.1"),
+        gamePort: Number(p.gamePort ?? 25565) || 25565,
+        localPort: Number(p.localPort ?? 25565) || 25565,
+        enableUdp: Boolean(p.enableUdp ?? false),
+      };
+    }
+  } catch {
+    /* 损坏即回默认 */
+  }
+  return {
+    peer: "tcp://public.easytier.top:11010",
+    networkName: "",
+    networkSecret: "",
+    hostVip: "10.144.144.1",
+    gamePort: 25565,
+    localPort: 25565,
+    enableUdp: false,
+  };
+}
+
+function saveMpConfig(cfg: MpConfig) {
+  try {
+    localStorage.setItem(MP_CFG_KEY, JSON.stringify(cfg));
+  } catch {
+    /* 隐身模式等场景忽略 */
+  }
+}
+
+export const mpState = $state({
+  status: null as MpStatus | null,
+  cfg: loadMpConfig(),
+  enabled: false,
+  downloading: false,
+  downloadPercent: 0,
+  busy: false,
+});
+
+export async function refreshMultiplayer() {
+  try {
+    mpState.status = await invoke<MpStatus>("multiplayer_status");
+    // 内核未安装或未运行时开关复位为关（真实状态优先于本地记忆）
+    if (!mpState.status.running) mpState.enabled = false;
+  } catch {
+    /* 演示外环境缺失时静默 */
+  }
+}
+
+export async function mpDownloadCore(): Promise<boolean> {
+  if (mpState.downloading) return false;
+  mpState.downloading = true;
+  mpState.downloadPercent = 0;
+  let ok = false;
+  try {
+    /* 真实 APK：命令 await 下载完成后才返回（mock 同语义），进度经 mp://progress */
+    await invoke("multiplayer_download_core");
+    ok = true;
+  } catch (e) {
+    toast(String(e), "err");
+  } finally {
+    mpState.downloading = false;
+    await refreshMultiplayer();
+  }
+  if (ok) toast("联机内核就绪", "ok");
+  return mpState.status?.coreInstalled ?? false;
+}
+
+export async function mpStart(): Promise<boolean> {
+  const cfg = mpState.cfg;
+  if (mpState.busy) return false;
+  if (!cfg.networkName.trim()) {
+    toast("请先填写网络名称（同一网络必一致）", "err");
+    return false;
+  }
+  mpState.busy = true;
+  try {
+    saveMpConfig(cfg);
+    mpState.status = await invoke<MpStatus>("multiplayer_start", { cfg });
+    mpState.enabled = true;
+    toast(
+      mpState.status.running
+        ? `联机已启用：游戏内直连 127.0.0.1:${cfg.localPort}`
+        : "联机内核启动失败（见状态行）",
+      mpState.status.running ? "ok" : "err",
+    );
+    return mpState.status.running;
+  } catch (e) {
+    toast(String(e), "err");
+    return false;
+  } finally {
+    mpState.busy = false;
+  }
+}
+
+export async function mpStop() {
+  mpState.enabled = false;
+  try {
+    await invoke("multiplayer_stop");
+    toast("联机已停用", "");
+  } catch (e) {
+    toast(String(e), "err");
+  } finally {
+    void refreshMultiplayer();
+  }
+}
+
+export async function mpToggle(): Promise<void> {
+  if (mpState.enabled) {
+    await mpStop();
+    return;
+  }
+  if (!mpState.status?.coreInstalled) {
+    const ok = await mpDownloadCore();
+    if (!ok) return;
+  }
+  await mpStart();
+}
+
+/* 联机内核日志尾部（分享排查） */
+export async function mpShareLogs() {
+  try {
+    const lines = await invoke<string[]>("multiplayer_log_tail", { max: 60 });
+    const text = lines.join("\n");
+    if (!text.trim()) {
+      toast("暂无联机日志", "err");
+      return;
+    }
+    await navigator.clipboard?.writeText(text).catch(() => {});
+    toast(`联机日志已复制（${lines.length} 行），可粘贴分享排查`, "ok");
+  } catch (e) {
     toast(String(e), "err");
   }
 }

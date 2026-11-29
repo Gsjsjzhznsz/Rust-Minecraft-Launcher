@@ -2675,8 +2675,9 @@ dependencies = [
 
 [[package]]
 name = "quartz-shell-tauri"
-version = "0.1.8"
+version = "0.2.32"
 dependencies = [
+ "base64 0.22.1",
  "jni",
  "jni-sys 0.3.1",
  "libc",

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""用户设备真实视口走查：703x309 横屏（2460x1080 / 3.5 density，ZL2 同款 sensorLandscape）。
-导航 = ZL2 顶栏 Rail（多人联机/下载/设置）+ 主页链接（版本/账号）。
-"""
+"""用户设备真实视口走查：703x309 横屏（2460x1080 / 3.5 density，ZL2 同款 sensorLandscape）+ 平板
+1280x800。导航 = 底栏 6 项（v0.2.32 用户裁定：导航图标全部下沉底栏，顶栏无 Rail）。"""
 import asyncio, functools, http.server, pathlib, sys, threading
 from playwright.async_api import async_playwright
 
@@ -33,14 +32,14 @@ async def run(browser, w: int, h: int, tag: str) -> None:
         pass
     await page.screenshot(path=str(OUT / f"{tag}-home.png"))
 
-    # 顶栏 Rail（ZL2：多人联机/下载/设置）
-    for aria, name in [("多人联机", "mp"), ("下载", "dl"), ("设置", "set")]:
+    # 底栏 6 项（v0.2.32 起：主页/版本/下载/联机/日志/设置）
+    for label, name in [("联机", "mp"), ("下载", "dl"), ("设置", "set")]:
         try:
-            await page.locator(f".topbar-rail[aria-label='{aria}']").first.click(timeout=2500)
+            await page.locator(".bottom-nav .bn-item", has_text=label).first.click(timeout=2500)
             await page.wait_for_timeout(800)
             await page.screenshot(path=str(OUT / f"{tag}-{name}.png"))
         except Exception as e:
-            print(f"[{tag}] rail {aria} failed: {e}")
+            print(f"[{tag}] bottom-nav {label} failed: {e}")
 
     # 主页 → 版本管理（版本行点击）/ 账号（账号条点击）
     try:
@@ -73,6 +72,7 @@ async def main() -> None:
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         await run(browser, 703, 309, "L")   # 用户设备横屏（ZL2 同视口）
+        await run(browser, 1280, 800, "T")   # 平板横屏（v0.2.33：底栏贴两边验证视口）
         await run(browser, 309, 703, "P")    # 极窄兜底（网页演示缩窗一类）
         await browser.close()
     print("done:", OUT)

@@ -1,7 +1,7 @@
 [package]
 name = "quartz-shell-tauri"
 description = "Quartz 桌面/移动 Tauri 2 壳层（方案 A：系统 WebView UI + Rust 核心直调）"
-version = "0.2.32"
+version = "0.2.33"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -19,6 +19,8 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 # 整合包导入（MultiMC / MCBBS / CurseForge overrides 解压；与 quartz-core 同版本特性）
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# 截图预览（read_screenshot_data 原图 base64 data URL）
+base64 = "0.22"
 quartz-core = { path = "../../../crates/quartz-core" }
 
 # Android：JNI 解析真实可写存储目录（getExternalFilesDir / getFilesDir）

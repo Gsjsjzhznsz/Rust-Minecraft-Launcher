@@ -33,6 +33,7 @@ use quartz_core::{
     auth, content, curseforge, host_arch, instance, jvmops, lwjgl, meta, model, modkit, modrinth,
     paths, platform, renderers, rules, runtime, settings, RuntimeCtx,
 };
+use base64::Engine as _;
 use serde::Serialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "android")]
 mod game_bridge;
+
+mod multiplayer;
 
 /// 下载并发互斥：同一时刻只允许一个下载任务。
 #[derive(Default)]
@@ -2754,11 +2757,82 @@ fn delete_content_cmd(
     content::delete_content(k, &name, dir.as_deref()).map_err(|e| e.to_string())
 }
 
+/// 读取截图原图（base64 data URL 前端直接展示；ZL2 ScreenshotsManager
+/// 大图预览同位）。名称经白名单校验（禁路径分隔符/..），30MB 上限防误读。
+#[tauri::command]
+fn read_screenshot_data(instance_id: Option<String>, name: String) -> Result<String, String> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.starts_with('.')
+    {
+        return Err("非法截图文件名".to_string());
+    }
+    let dir = instance_dir_for(&instance_id);
+    let screenshots = content::content_dir(content::ContentKind::Screenshots, dir.as_deref());
+    let path = screenshots.join(&name);
+    let meta = std::fs::metadata(&path).map_err(|_| "截图不存在".to_string())?;
+    if !meta.is_file() {
+        return Err("非法截图路径".to_string());
+    }
+    if meta.len() > 30 * 1024 * 1024 {
+        return Err("截图过大（>30MB），无法预览".to_string());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("截图读取失败：{e}"))?;
+    let ext = name
+        .rsplit('.')
+        .next()
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => "image/png",
+    };
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 /// 实例内容目录解析（None = 全局 .minecraft）。
 fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> {
     instance_id
         .as_ref()
         .map(|id| instances_store().instance_dir(id))
+}
+
+// ---- 多人联机（EasyTier 内核：下载 / 启动 / 停止 / 状态 / 日志） ----
+// 架构见 multiplayer.rs 模块头（--no-tun + port-forward 直连，实测 E2E PASS）。
+
+/// 联机状态（内核安装态 + 运行态 + 组网对端数 + 日志尾）。
+#[tauri::command]
+fn multiplayer_status() -> serde_json::Value {
+    json!(multiplayer::status())
+}
+
+/// 后台下载联机内核（EasyTier 官方静态二进制），进度经 `mp://progress` 上报。
+#[tauri::command]
+async fn multiplayer_download_core(app: AppHandle) -> Result<(), String> {
+    check_download_floor(&paths::game_root().join("multiplayer"))?;
+    multiplayer::download_core(app).await
+}
+
+/// 启动联机内核（--no-tun + port-forward），返回启动后即时状态。
+#[tauri::command]
+fn multiplayer_start(cfg: multiplayer::MpConfig) -> Result<serde_json::Value, String> {
+    multiplayer::start(&cfg).map_err(|e| e)?;
+    Ok(json!(multiplayer::status()))
+}
+
+/// 停止联机内核。
+#[tauri::command]
+fn multiplayer_stop() -> Result<(), String> {
+    multiplayer::stop()
+}
+
+/// 联机内核日志尾部（分享排查）。
+#[tauri::command]
+fn multiplayer_log_tail(max: Option<u32>) -> Vec<String> {
+    multiplayer::log_tail(max.unwrap_or(40).max(1) as usize)
 }
 
 // ---- 设置 ----
@@ -3949,6 +4023,12 @@ pub fn run() {
             toggle_content_cmd,
             list_content_cmd,
             delete_content_cmd,
+            read_screenshot_data,
+            multiplayer_status,
+            multiplayer_download_core,
+            multiplayer_start,
+            multiplayer_stop,
+            multiplayer_log_tail,
             get_settings,
             set_jvm_args_cmd,
             set_azure_client_id,
