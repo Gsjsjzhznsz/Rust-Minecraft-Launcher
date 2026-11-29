@@ -1,44 +1,78 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
-  import ProgressCard from "../components/ProgressCard.svelte";
   import {
-    copyExitDetail,
-    downloadState,
     launch,
-    launchState,
-    clearConsole,
-    rtState,
-    stopGame,
     versionsState,
-    envState,
     instancesState,
     session,
     showPage,
-    isSelectedInstalled,
-    refreshAssetsStatus,
+    navigateToDownload,
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
 
-  /* 主页 = ZL2 LauncherScreen 1:1 操作架构：
-     「操作菜单」浮层（账号条 → 当前版本区 → 悬浮启动按钮）+ 可切换停泊侧
-     （左右拖拽等价物 = 停泊切换钮，localStorage 持久化）；
-     版本区点按进版本管理，长按弹出 ZL2 同款「版本快切列表」。 */
+  /* 主页 = ZL2 LauncherScreen 1:1（源码对照）：
+     Row[ 内容区 HomeGrid 用户卡片网格 (weight 7) | 操作菜单卡 (weight 3，停泊侧可换) ]。
+     HomeGrid：版本卡片（图标+名称+MC 版本·加载器信息行+描述+启动按钮，可移除、持久化）
+       + 服务器卡片（地址+快速联机，ZL2 ServerCard 同位）。
+     操作菜单卡（ActionMenuContent）：皮肤模型区（原生层能力占位）→ 账号条（点击进账号管理）
+       → 版本行（版本图标块 → 版本设置；版本名/摘要 点按进版本管理、长按弹 ZL2 同款
+       VersionListMenu 锚定快切菜单：每项 = 版本信息 + 直接启动按钮，点击项 = 切换当前版本）
+       + 启动图标按钮。无版本时显示「暂无版本」+ 右箭头 → 版本管理安装。 */
 
   const selected = $derived(versionsState.selected);
-  /* ZL2 主屏 = 当前实例卡：选中实例时展示实例名 + 版本·加载器徽标 */
   const curInst = $derived(
     (instancesState.list ?? []).find((i) => i.id === instancesState.selectedId) ?? null,
   );
-  const installedBadge = $derived(
-    !selected
-      ? { text: "未选择版本", cls: "dim" }
-      : isSelectedInstalled()
-        ? { text: "已安装", cls: "ok" }
-        : { text: "未安装，可在下载页获取", cls: "warn" },
-  );
 
-  /* 停泊侧（ZL2 ActionMenuSide Start/End 同款语义，持久化） */
+  /* ---- HomeGrid：版本卡片（ZL2 VersionCardContent 同构） ---- */
+  type GridCard =
+    | { kind: "version"; id: string; instId: string | null }
+    | { kind: "server"; id: string; address: string; note: string };
+
+  const gridCards = $state<GridCard[]>(
+    JSON.parse(
+      window.localStorage.getItem("quartz.homeGrid") ?? "null",
+    ) as GridCard[] | null ?? [],
+  );
+  /* 默认卡片：首次进入时为每个实例生成一张版本卡（ZL2 VersionCardManager 默认同款） */
+  function ensureDefaultCards() {
+    const insts = instancesState.list ?? [];
+    for (const inst of insts) {
+      const id = `version:${inst.id}`;
+      if (!gridCards.some((c) => c.id === id)) {
+        gridCards.push({ kind: "version", id, instId: inst.id });
+      }
+    }
+    if (!gridCards.some((c) => c.id === "server:default")) {
+      gridCards.push({ kind: "server", id: "server:default", address: "", note: "快速联机卡" });
+    }
+    persistGrid();
+  }
+  function persistGrid() {
+    window.localStorage.setItem("quartz.homeGrid", JSON.stringify(gridCards));
+  }
+  function removeCard(id: string) {
+    const i = gridCards.findIndex((c) => c.id === id);
+    if (i >= 0) gridCards.splice(i, 1);
+    persistGrid();
+  }
+  $effect(() => {
+    void instancesState.list;
+    ensureDefaultCards();
+  });
+
+  function launchInstance(instId: string | null) {
+    if (instId) instancesState.selectedId = instId;
+    void launch();
+  }
+  function openServerCardQuickPlay() {
+    /* ZL2 ServerCard quick play：以指定服务器地址启动（Onboarding quick play 同语义）；
+       演示态网页无游戏运行时，提示走 APK。 */
+    alert("快速联机需游戏运行时（APK 内可用）；网页演示态仅展示服务器卡内容。");
+  }
+
+  /* ---- 停泊侧（ZL2 ActionMenuSide START/END 同款语义，持久化） ---- */
   type Side = "left" | "right";
   let side = $state<Side>(
     (window.localStorage.getItem("quartz.actionSide") as Side) || "left",
@@ -49,7 +83,7 @@
     window.localStorage.setItem("quartz.actionSide", next);
   }
 
-  /* 长按版本区 → 版本快切列表（ZL2 长按弹出版本列表 1:1） */
+  /* ---- 长按版本区 → VersionListMenu（ZL2 锚定下拉：上方弹出，每项带直接启动） ---- */
   let quickSwitch = $state(false);
   let pressTimer: number | undefined;
   function pressStart() {
@@ -60,208 +94,359 @@
   function pressEnd() {
     window.clearTimeout(pressTimer);
   }
-
-  function onVersionChange(e: Event) {
-    versionsState.selected = (e.target as HTMLSelectElement).value;
-    window.localStorage.setItem("quartz.selectedVersion", versionsState.selected);
-    refreshAssetsStatus();
+  function pickVersion(id: string) {
+    versionsState.selected = id;
+    window.localStorage.setItem("quartz.selectedVersion", id);
+    quickSwitch = false;
   }
-
-  const consoleBox: { box: HTMLDivElement | null } = { box: null };
-  $effect(() => {
-    if (consoleBox.box) consoleBox.box.scrollTop = consoleBox.box.scrollHeight;
-  });
+  function launchVersionFrom(id: string) {
+    versionsState.selected = id;
+    window.localStorage.setItem("quartz.selectedVersion", id);
+    quickSwitch = false;
+    void launch();
+  }
 </script>
 
-<section class="page">
-  <div class="page-head rise" style="--i:0">
-    <h2>主页</h2>
-    <p class="page-sub">操作菜单 + 一键启动（ZalithLauncher2 主屏同款操作架构）</p>
+<div class="zl-home">
+  <!-- 内容区：HomeGrid 用户卡片网格 -->
+  <div class="home-grid-area">
+    <div class="home-grid">
+      {#each gridCards as card (card.id)}
+        {#if card.kind === "version"}
+          {@const inst = (instancesState.list ?? []).find((i) => i.id === card.instId)}
+            {#if inst}
+              <div class="card panel home-card">
+                <button class="home-card-close" aria-label="移除卡片" onclick={() => removeCard(card.id)}>×</button>
+                <div class="home-card-head">
+                  <span class="home-card-icon">{inst.name.slice(0, 1).toUpperCase()}</span>
+                  <div class="home-card-title">
+                    <span class="home-card-name">{inst.name}</span>
+                    <span class="home-card-info">{inst.mcVersion} · {inst.loaderDesc}</span>
+                  </div>
+                </div>
+                {#if inst.javaMajor || inst.memoryMb}
+                  <p class="home-card-desc">Java {inst.javaMajor} · 内存 {inst.memoryMb}MB{inst.renderer ? ` · 渲染层 ${inst.renderer}` : ""}</p>
+                {:else}
+                  <p class="home-card-desc">版本隔离实例</p>
+                {/if}
+                <div class="home-card-actions">
+                  <button class="btn btn-sm btn-ghost" onclick={() => showPage("versions")}>设置</button>
+                  <button class="btn-launch-icon" aria-label="启动游戏" onclick={() => launchInstance(inst.id)}>
+                    <Icon name="play" />
+                  </button>
+                </div>
+              </div>
+            {/if}
+        {:else}
+          <div class="card panel home-card">
+            <button class="home-card-close" aria-label="移除卡片" onclick={() => removeCard(card.id)}>×</button>
+            <div class="home-card-head">
+              <span class="home-card-icon server"><Icon name="cube" /></span>
+              <div class="home-card-title">
+                <span class="home-card-name">{card.address || "服务器卡片"}</span>
+                <span class="home-card-info">{card.note}</span>
+              </div>
+            </div>
+            <p class="home-card-desc">
+              {card.address
+                ? "保存服务器地址，游戏内可直接加入（ZL2 ServerCard 快速联机同位）"
+                : "编辑卡片保存服务器地址后可快速联机"}
+            </p>
+            <div class="home-card-actions">
+              <button
+                class="btn btn-sm btn-ghost"
+                onclick={() => {
+                  const addr = window.prompt("服务器地址（host:port）", card.address);
+                  if (addr !== null) {
+                    card.address = addr.trim();
+                    persistGrid();
+                  }
+                }}
+              >编辑</button>
+              {#if card.address}
+                <button class="btn-launch-icon" aria-label="快速联机" onclick={openServerCardQuickPlay}>
+                  <Icon name="play" />
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      {/each}
+    </div>
+    <p class="hint">卡片网格可移除（持久化）；新版本安装后自动生成版本卡片（ZL2 HomeGrid 同款语义）。</p>
   </div>
 
-  <!-- 操作菜单浮层（停泊侧可切换） -->
-  <div class="action-row rise" style="--i:1" class:side-right={side === "right"}>
+  <!-- 操作菜单卡（停泊侧可换） -->
+  <div class="action-col" class:side-right={side === "right"}>
+    <div class="action-dock">
+      <button class="btn btn-sm btn-ghost" aria-label="切换停泊侧" onclick={flipSide}>
+        {side === "left" ? "停泊：左" : "停泊：右"}
+      </button>
+    </div>
+
     <div class="card panel action-menu">
-      <div class="action-dock">
-        <button class="btn btn-sm btn-ghost" aria-label="切换停泊侧" onclick={flipSide}>
-          {side === "left" ? "停泊：左" : "停泊：右"}
-        </button>
+      <!-- 皮肤模型区（ZL2 PetModelContent：原生 3D 皮肤渲染；演示态用头像块占位） -->
+      <div class="skin-model">
+        {#if session.account}
+          <span class="avatar skin-avatar" style={avatarStyle(session.account.uuid)}>
+            {avatarLetter(session.account.username)}
+          </span>
+          <span class="badge badge-dim">皮肤模型（原生层能力）</span>
+        {:else}
+          <span class="avatar skin-avatar skin-empty">?</span>
+          <span class="badge badge-dim">暂无账号</span>
+        {/if}
       </div>
-      <!-- 账号条：点击进账号管理（ZL2 同款） -->
-      <button
-        class="action-account"
-        onclick={() => showPage("accounts")}
-      >
+
+      <!-- 账号条：点击进账号管理（ZL2 AccountAvatarRow 同款） -->
+      <button class="action-account" onclick={() => showPage("accounts")}>
         <span
           class="avatar avatar-sm"
           style={session.account ? avatarStyle(session.account.uuid) : ""}
         >
-          {session.account ? avatarLetter(session.account.username) : "?"}
+          {session.account ? avatarLetter(session.account.username) : "+"}
         </span>
-        <span class="action-account-name">{session.account?.username ?? "未登录"}</span>
+        <span class="action-account-name">{session.account?.username ?? "添加新账号"}</span>
         <span class="badge badge-dim">{session.account?.kind ?? "offline"}</span>
         <Icon name="arrow" />
       </button>
-      <!-- 当前版本区：点按进版本管理；长按 = 版本快切列表 -->
-      <button
-        class="action-version"
-        onclick={() => showPage("versions")}
-        onpointerdown={pressStart}
-        onpointerup={pressEnd}
-        onpointerleave={pressEnd}
-        oncontextmenu={(e) => e.preventDefault()}
-      >
-        <span class="field-label">{curInst ? "当前实例（长按快切）" : "当前版本（长按快切）"}</span>
-        <span class="action-version-name">{curInst ? curInst.name : (selected || "未选择")}</span>
-        {#if curInst}
-          <span class="badge badge-ok">{curInst.mcVersion} · {curInst.loaderDesc}</span>
-        {:else}
-          <span class="badge badge-{installedBadge.cls}">{installedBadge.text}</span>
-        {/if}
-      </button>
-      <!-- 悬浮启动按钮（ZL2 同款一键启动） -->
-      <button class="btn-launch" onclick={launch}>
-        <Icon name="play" size="lg" />
-        <span>启动游戏</span>
-      </button>
-      <div class="hero-meta">
-        <span class="badge badge-{envState.runtimeBadge.cls}">{envState.runtimeBadge.text}</span>
-        <button class="btn btn-sm btn-ghost" onclick={() => showPage("download")}>
-          获取更多版本 / 内容
-        </button>
-      </div>
-      <p class="hint">
-        启动编排（ZL2 GameLaunchFlow 同款）：账号校验 → 模组扫描 → 缺失资源自动补齐 → 启动
-      </p>
-    </div>
 
-    <!-- 版本快切弹层（长按触发） -->
-    {#if quickSwitch}
-      <button class="quick-scrim" aria-label="关闭快切" onclick={() => (quickSwitch = false)}></button>
-      <div class="card panel quick-panel" transition:fade={{ duration: 140 }}>
-        <div class="card-title-row">
-          <Icon name="grid" />
-          <h3>切换版本</h3>
-          <span class="title-spacer"></span>
-          <button class="btn btn-sm btn-ghost" onclick={() => (quickSwitch = false)}>关闭</button>
-        </div>
-        {#if (instancesState.list ?? []).length}
-          <select
-            value={instancesState.selectedId ?? ""}
-            onchange={(e) => (instancesState.selectedId = (e.target as HTMLSelectElement).value || null)}
-            style="width:100%"
+      <!-- 版本行：图标块（→版本设置） + 版本名/摘要（点按进版本管理 / 长按快切） + 启动按钮 -->
+      {#if curInst || selected}
+        <div class="action-version-row">
+          <button class="action-version-icon" aria-label="版本设置" onclick={() => showPage("versions")}>
+            <span class="avatar avatar-sm">{(curInst?.name ?? selected ?? "?").slice(0, 1).toUpperCase()}</span>
+            <span class="action-version-icon-gear"><Icon name="settings" /></span>
+          </button>
+          <button
+            class="action-version"
+            onclick={() => showPage("versions")}
+            onpointerdown={pressStart}
+            onpointerup={pressEnd}
+            onpointerleave={pressEnd}
+            oncontextmenu={(e) => e.preventDefault()}
           >
-            <option value="">全局 .minecraft（不选实例）</option>
-            {#each instancesState.list as inst (inst.id)}
-              <option value={inst.id}>{inst.name} · {inst.mcVersion} · {inst.loaderDesc}</option>
-            {/each}
-          </select>
-        {/if}
-        <select value={selected} onchange={onVersionChange} style="width:100%">
-          {#each versionsState.installed as iv (iv)}
-            <option value={iv}>{iv}</option>
-          {/each}
-          {#if selected && !versionsState.installed.includes(selected)}
-            <option value={selected}>{selected}（未安装）</option>
-          {/if}
-        </select>
-        <button class="btn btn-sm btn-primary" style="margin-top:10px" onclick={() => { quickSwitch = false; showPage("versions"); }}>
-          前往版本管理
-        </button>
-      </div>
-    {/if}
-  </div>
-
-  <!-- 游戏下载进度（home/dl 共享状态） -->
-  <ProgressCard
-    title="下载任务"
-    stage={downloadState.stage}
-    percent={downloadState.percent}
-    current={downloadState.current}
-    total={downloadState.total}
-    file={downloadState.file}
-    visible={downloadState.visible}
-    status={downloadState.status}
-  />
-
-  <!-- Bento：控制台 + 游戏目录 -->
-  <div class="bento">
-    <div class="card panel console-card rise" style="--i:2">
-      <div class="card-title-row">
-        <Icon name="console" />
-        <h3>启动控制台</h3>
-        <span class="badge badge-{launchState.badgeCls}">{launchState.badgeText}</span>
-        <span class="title-spacer"></span>
-        {#if launchState.stopVisible}
-          <button class="btn btn-sm btn-danger" onclick={stopGame}>停止游戏</button>
-        {/if}
-        <button class="btn btn-sm btn-ghost" onclick={clearConsole}>清屏</button>
-      </div>
-      <div class="console-box" bind:this={consoleBox.box}>
-        {#each launchState.lines as l}
-          <div class="console-line {l.source === 'stderr' ? 'err' : l.source === 'quartz' ? 'sys' : l.source === 'dim' ? 'dim' : ''}">{l.line}</div>
-        {/each}
-      </div>
-      {#if launchState.exitText !== null}
-        <div class="exit-detail" transition:fade>
-          <div class="exit-detail-head">
-            <span class="exit-detail-title">游戏退出详情（含日志尾部）</span>
-            <button class="btn btn-sm btn-ghost" onclick={copyExitDetail}>复制</button>
-            <button class="btn btn-sm btn-ghost" onclick={() => (launchState.exitText = null)}>关闭</button>
-          </div>
-          <pre class="exit-detail-text">{launchState.exitText}</pre>
+            <span class="action-version-name">{curInst ? curInst.name : selected}</span>
+            <span class="action-version-summary">
+              {curInst ? `${curInst.mcVersion} · ${curInst.loaderDesc}` : "未安装，可在下载页获取"}
+            </span>
+          </button>
+          <button class="btn-launch-icon action-version-launch" aria-label="启动游戏" onclick={launch}>
+            <Icon name="play" size="lg" />
+          </button>
         </div>
+      {:else}
+        <button class="action-version-empty" onclick={() => navigateToDownload("game")}>
+          <span>暂无版本</span>
+          <Icon name="arrow" />
+        </button>
       {/if}
-      <ProgressCard
-        title="Java 运行时"
-        stage={rtState.stage}
-        percent={rtState.percent}
-        current={rtState.current}
-        total={rtState.total}
-        file={rtState.file}
-        visible={rtState.visible}
-        status={null}
-      />
-    </div>
-
-    <div class="card panel rise" style="--i:3">
-      <div class="card-title-row">
-        <Icon name="folder" />
-        <h3>游戏目录</h3>
-        <span class="badge badge-{envState.storageBadge.cls}">{envState.storageBadge.text}</span>
-      </div>
-      <code class="path-line">{envState.gameDir}</code>
-      <p class="hint">标准 .minecraft 布局：versions / libraries / assets / saves / mods / resourcepacks / config / logs</p>
     </div>
   </div>
-</section>
+
+  <!-- VersionListMenu（ZL2 锚定下拉快切：每项 = 版本信息 + 直接启动按钮；点击项 = 切换当前版本） -->
+  {#if quickSwitch}
+    <button class="quick-scrim" aria-label="关闭快切" onclick={() => (quickSwitch = false)}></button>
+    <div class="card panel quick-panel" transition:fade={{ duration: 140 }}>
+      {#if versionsState.installed.length === 0}
+        <div class="list-note">暂无版本：先在下载页安装</div>
+      {:else}
+        {#each versionsState.installed as iv (iv)}
+          <div class="quick-item" class:quick-item-current={iv === selected}>
+            <button class="quick-item-select" onclick={() => pickVersion(iv)}>
+              <span class="quick-item-info">
+                <span class="quick-item-name">{iv}</span>
+                {#if curInst && instancesState.selectedId}
+                  <span class="quick-item-sub">{instancesState.list?.find((i) => i.id === instancesState.selectedId)?.loaderDesc ?? ""}</span>
+                {/if}
+              </span>
+            </button>
+            <button class="quick-item-play" aria-label="启动 {iv}" onclick={() => launchVersionFrom(iv)}>
+              <Icon name="play" />
+            </button>
+          </div>
+        {/each}
+      {/if}
+    </div>
+  {/if}
+</div>
 
 <style>
-  /* 操作菜单行：停泊侧切换（宽屏左右互换；窄屏自然堆叠） */
-  .action-row {
+  /* ZL2 LauncherScreen：Row[ HomeGrid 7 | ActionMenu 3 ] */
+  .zl-home {
     display: flex;
-    align-items: flex-start;
     gap: 14px;
-    position: relative;
+    align-items: stretch;
+    max-width: 1100px;
+    margin: 0 auto;
   }
-  .action-row.side-right {
-    flex-direction: row-reverse;
-  }
-  .action-row > .action-menu {
-    flex: 1;
+  .home-grid-area {
+    flex: 7;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
-  @media (max-width: 720px) {
-    .action-row,
-    .action-row.side-right {
+  .action-col {
+    flex: 3;
+    min-width: 250px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    order: -1;
+  }
+  .action-col.side-right {
+    order: 2;
+  }
+  @media (max-width: 860px) {
+    .zl-home {
       flex-direction: column;
+    }
+    .action-col {
+      min-width: 0;
+      order: 1 !important;
+    }
+    .home-grid-area {
+      order: 0 !important;
     }
   }
   .action-dock {
     display: flex;
     justify-content: flex-end;
-    margin-bottom: 4px;
   }
+
+  /* HomeGrid 卡片（ZL2 CardGrid：12 列网格，默认版本卡大跨度） */
+  .home-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 10px;
+  }
+  @media (max-width: 860px) {
+    .home-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+  .home-card {
+    position: relative;
+    grid-column: span 4;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px;
+    min-height: 148px;
+  }
+  @media (max-width: 860px) {
+    .home-card {
+      grid-column: span 2;
+    }
+  }
+  .home-card-close {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    border: none;
+    background: var(--bg-inset);
+    color: var(--text-faint);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .home-card-close:hover { color: var(--text); }
+  .home-card-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-right: 20px;
+  }
+  .home-card-icon {
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    border-radius: 28%;
+    background: var(--primary-soft, var(--bg-inset));
+    color: var(--text);
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+  .home-card-icon.server { color: var(--primary); }
+  .home-card-title {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .home-card-name {
+    font-weight: 800;
+    font-size: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .home-card-info {
+    font-size: 12px;
+    color: var(--text-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .home-card-desc {
+    flex: 1;
+    font-size: 12.5px;
+    color: var(--text-faint);
+    margin: 0;
+    overflow: hidden;
+  }
+  .home-card-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .btn-launch-icon {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    border: var(--border-w) solid var(--border);
+    background: var(--bg-inset);
+    color: var(--primary);
+    cursor: pointer;
+  }
+  .btn-launch-icon:hover {
+    border-color: var(--primary);
+    transform: var(--btn-hover-t, none);
+  }
+  .btn-launch-icon:active { transform: var(--btn-active-t, scale(0.97)); }
+
+  /* 操作菜单卡 */
+  .action-menu {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+  }
+  .skin-model {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 18px 0 8px;
+    min-height: 96px;
+    border-radius: var(--r-md, 12px);
+    background: var(--bg-inset);
+  }
+  .skin-avatar {
+    width: 56px;
+    height: 56px;
+    font-size: 24px;
+  }
+  .skin-empty { color: var(--text-faint); }
   .action-account {
     display: flex;
     align-items: center;
@@ -278,15 +463,43 @@
     flex: 1;
     text-align: left;
     font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
+  .action-version-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .action-version-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 52px;
+    border-radius: var(--r-md, 12px);
+    border: var(--border-w) solid var(--border);
+    background: var(--bg-inset);
+    color: var(--text);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .action-version-icon-gear {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    color: var(--text-faint);
+    display: flex;
+  }
+  .action-version-icon-gear :global(.icon) { width: 13px; height: 13px; }
   .action-version {
+    flex: 1;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
-    width: 100%;
-    padding: 12px;
-    margin-top: 10px;
+    justify-content: center;
+    gap: 4px;
+    padding: 10px 12px;
     border-radius: var(--r-md, 12px);
     border: var(--border-w) solid var(--border);
     background: var(--bg-inset);
@@ -295,13 +508,45 @@
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
+    min-width: 0;
   }
   .action-version-name {
-    font-size: 22px;
     font-weight: 800;
-    letter-spacing: 0.2px;
+    font-size: 16px;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  /* 版本快切弹层 */
+  .action-version-summary {
+    font-size: 12px;
+    color: var(--text-faint);
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .action-version-launch {
+    align-self: center;
+    width: 46px;
+    height: 46px;
+    flex-shrink: 0;
+  }
+  .action-version-empty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 16px 12px;
+    border-radius: var(--r-md, 12px);
+    border: var(--border-w) solid var(--border);
+    background: var(--bg-inset);
+    color: var(--text-faint);
+    cursor: pointer;
+    font-weight: 700;
+  }
+
+  /* VersionListMenu（ZL2：锚点上方弹出，260dp 宽，extraLarge 圆角） */
   .quick-scrim {
     position: fixed;
     inset: 0;
@@ -312,10 +557,67 @@
   .quick-panel {
     position: fixed;
     left: 50%;
-    top: 38%;
+    bottom: 18%;
     transform: translateX(-50%);
-    width: min(360px, 92vw);
+    width: min(280px, 92vw);
     z-index: 61;
-    padding: 16px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 60vh;
+    overflow-y: auto;
   }
+  .quick-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 2px;
+    border: none;
+    border-radius: var(--r-md, 12px);
+    background: transparent;
+    color: var(--text);
+  }
+  .quick-item:hover { background: var(--bg-hover); }
+  .quick-item-current { background: var(--bg-inset); }
+  .quick-item-select {
+    flex: 1;
+    display: flex;
+    min-width: 0;
+    padding: 8px;
+    border: none;
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .quick-item-info {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .quick-item-name {
+    font-weight: 700;
+    font-size: 13.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .quick-item-sub {
+    font-size: 11.5px;
+    color: var(--text-faint);
+  }
+  .quick-item-play {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 999px;
+    color: var(--primary);
+  }
+  .quick-item-play:hover { background: var(--bg-hover); }
 </style>

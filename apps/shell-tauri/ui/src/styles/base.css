@@ -186,6 +186,7 @@ html, body {
 /* ============ 按钮 ============ */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  white-space: nowrap;
   border: var(--border-w) solid var(--border);
   background: var(--bg-panel-2);
   color: var(--text);

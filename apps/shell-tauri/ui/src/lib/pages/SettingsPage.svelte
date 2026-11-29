@@ -36,15 +36,16 @@
     | "controlmanage"
     | "about";
   let sec = $state<Sec>("renderer");
-  const sections: { id: Sec; label: string }[] = [
-    { id: "renderer", label: "渲染器" },
-    { id: "game", label: "游戏" },
-    { id: "control", label: "控制" },
-    { id: "gamepad", label: "手柄" },
-    { id: "launcher", label: "启动器" },
-    { id: "java", label: "Java 管理" },
-    { id: "controlmanage", label: "控制管理" },
-    { id: "about", label: "关于" },
+  /* ZL2 settingItems 同款：顺序与两条分隔线（Java 管理后、关于后） */
+  const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
+    { id: "renderer", label: "渲染器", icon: "cube" },
+    { id: "game", label: "游戏", icon: "play" },
+    { id: "control", label: "控制", icon: "grid" },
+    { id: "gamepad", label: "手柄", icon: "console" },
+    { id: "launcher", label: "启动器", icon: "settings" },
+    { id: "java", label: "Java 管理", icon: "layers", division: true },
+    { id: "controlmanage", label: "控制管理", icon: "grid" },
+    { id: "about", label: "关于", icon: "check", division: true },
   ];
 
   let jvmInput = $state("");
@@ -67,19 +68,26 @@
   }
 </script>
 
-<section class="page">
+<section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>设置</h2>
-    <p class="page-sub">八分区（ZalithLauncher2 SettingsScreen 同款结构）</p>
+    <p class="page-sub">八分区侧栏（ZalithLauncher2 SettingsScreen 同款结构与分隔线）</p>
   </div>
 
-  <div class="chip-row rise" style="--i:0">
-    {#each sections as s (s.id)}
-      <button class="chip" class:active={sec === s.id} onclick={() => (sec = s.id)}>
-        {s.label}
-      </button>
-    {/each}
-  </div>
+  <div class="set-layout rise" style="--i:1">
+    <!-- ZL2 TabMenu：NavigationRailItem 分区列表（Java 管理 / 关于后分隔线） -->
+    <nav class="set-rail card panel" aria-label="设置分区">
+      {#each sections as s (s.id)}
+        {#if s.division}
+          <div class="set-rail-divider"></div>
+        {/if}
+        <button class="set-rail-item" class:active={sec === s.id} onclick={() => (sec = s.id)}>
+          <Icon name={s.icon} />
+          <span>{s.label}</span>
+        </button>
+      {/each}
+    </nav>
+    <div class="set-content">
 
   <!-- 渲染器分区 -->
   {#if sec === "renderer"}
@@ -338,4 +346,71 @@
 └── jres/&lt;jre-id&gt;/</pre>
     </div>
   {/if}
+    </div>
+  </div>
 </section>
+
+<style>
+  .page-wide { max-width: 1100px; }
+  .set-layout {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  .set-rail {
+    width: 104px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 12px 8px;
+    position: sticky;
+    top: 12px;
+  }
+  .set-rail-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 9px 6px;
+    border: none;
+    border-radius: var(--r-md, 12px);
+    background: transparent;
+    color: var(--text-faint);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .set-rail-item:hover { background: var(--bg-hover); color: var(--text); }
+  .set-rail-item.active {
+    background: var(--bg-inset);
+    color: var(--text);
+    border: var(--border-w) solid var(--border);
+  }
+  .set-rail-divider {
+    width: 40%;
+    margin: 8px auto;
+    border-top: 1px solid var(--border);
+    opacity: 0.4;
+  }
+  .set-content {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  @media (max-width: 860px) {
+    .set-layout { flex-direction: column; }
+    .set-rail {
+      width: 100%;
+      flex-direction: row;
+      flex-wrap: wrap;
+      position: static;
+    }
+    .set-rail-divider { display: none; }
+    .set-rail-item { flex: 1 1 40%; flex-direction: row; justify-content: center; }
+    .set-content { width: 100%; }
+  }
+</style>

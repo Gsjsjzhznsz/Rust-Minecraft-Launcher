@@ -1157,6 +1157,14 @@ export function showPage(page: Page) {
   if (page === "multiplayer") void refreshTasks();
 }
 
+/* 下载页分区焦点（ZL2 navigateToDownload 语义：版本管理「安装新版本」直达游戏分区） */
+export const downloadNav = $state({ tab: "game" as string, nonce: 0 });
+export function navigateToDownload(tab: string = "game") {
+  downloadNav.tab = tab;
+  downloadNav.nonce++;
+  showPage("download");
+}
+
 /* ============ 全局任务菜单（ZL2 TaskSystem UI 同款侧板） ============ */
 export const taskState = $state({ open: false, list: [] as TaskFlow[] });
 

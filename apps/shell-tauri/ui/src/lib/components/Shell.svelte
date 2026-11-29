@@ -4,7 +4,6 @@
   import ThemeDots from "./ThemeDots.svelte";
   import TaskMenu from "./TaskMenu.svelte";
   import { showPage, session, permBanners, requestPermission, envState, toggleTaskMenu, taskState, refreshTasks } from "../store.svelte";
-  import { avatarLetter, avatarStyle } from "../format";
   import { IS_DEMO } from "../demo";
   import HomePage from "../pages/HomePage.svelte";
   import VersionsPage from "../pages/VersionsPage.svelte";
@@ -14,64 +13,71 @@
   import LogsPage from "../pages/LogsPage.svelte";
   import MultiplayerPage from "../pages/MultiplayerPage.svelte";
 
-  /* 操作架构 1:1 对齐 ZalithLauncher2 NormalNavKey 屏幕树：
-     主页 / 账号管理 / 版本管理 / 下载 / 设置 / 多人联机 / 日志查看。
-     （联机与日志在 ZL2 位于顶栏 Rail；宽屏侧栏直达、窄屏收进顶栏入口） */
-  const nav = [
-    { page: "home", label: "主页", icon: "home" },
-    { page: "versions", label: "版本管理", icon: "grid" },
-    { page: "download", label: "下载", icon: "download" },
-    { page: "accounts", label: "账号管理", icon: "user" },
-    { page: "settings", label: "设置", icon: "settings" },
-  ] as const;
-
+  /* 外壳 = ZalithLauncher2 MainScreen 顶栏 1:1 同构：
+     左（非主页时）返回 + 主页 图标 → 标题（主页时为启动器名）；
+     右：任务菜单胶囊（进度条 + 图标）→ 文件管理 → 多人联机 → 下载 → 设置（TopBarRailItem：
+     未选中仅图标、选中图标+文字）。ZL2 无侧栏/底部导航：宽屏侧栏是顶栏 rail 的等价
+     摆放，导航项与 ZL2 可达路径一致（版本管理/账号管理在 ZL2 从主页操作菜单进入）。 */
   const railNav = [
-    { page: "logs", label: "日志查看", icon: "file" },
     { page: "multiplayer", label: "多人联机", icon: "cube" },
-  ] as const;
-
-  const bottomNav = [
-    { page: "home", label: "主页", icon: "home" },
-    { page: "versions", label: "版本", icon: "grid" },
     { page: "download", label: "下载", icon: "download" },
-    { page: "accounts", label: "账号", icon: "user" },
     { page: "settings", label: "设置", icon: "settings" },
   ] as const;
 
-  function avatarBg(): string {
-    return session.account ? avatarStyle(session.account.uuid) : "";
+  const sideNav = [
+    { page: "home", label: "主页", icon: "home" },
+    ...railNav,
+  ] as const;
+
+  const sideSubNav = [
+    { page: "versions", label: "版本管理", icon: "grid" },
+    { page: "accounts", label: "账号管理", icon: "user" },
+  ] as const;
+
+  const titles: Record<string, string> = {
+    home: "Quartz",
+    versions: "版本管理",
+    download: "下载",
+    accounts: "账号管理",
+    settings: "设置",
+    logs: "日志查看",
+    multiplayer: "多人联机",
+  };
+
+  function goRail(page: string) {
+    showPage(page as never);
+    if (page === "multiplayer") void refreshTasks();
   }
 
-  function goRail(page: "logs" | "multiplayer") {
-    showPage(page);
-    void refreshTasks();
+  function goHome() {
+    showPage("home");
   }
 </script>
 
 <section class="screen app-shell">
-  <!-- 侧栏（宽屏）：主页级页 + ZL2 顶栏 Rail 项（日志/联机/任务菜单） -->
+  <!-- 宽屏侧栏：ZL2 顶栏 rail 项的等价摆放（联机/下载/设置）+ 主页级页 -->
   <aside class="sidebar">
     <div class="brand">
       <div class="logo logo-sm">Q</div>
       <div class="brand-name">Quartz</div>
     </div>
     <nav class="nav" id="nav">
-      {#each nav as item (item.page)}
+      {#each sideNav as item (item.page)}
         <button
-          class="nav-item"
+          class="nav-item rail-item"
           class:active={session.page === item.page}
-          onclick={() => showPage(item.page)}
+          onclick={() => goRail(item.page)}
         >
           <Icon name={item.icon} />
           <span>{item.label}</span>
         </button>
       {/each}
       <div class="nav-divider"></div>
-      {#each railNav as item (item.page)}
+      {#each sideSubNav as item (item.page)}
         <button
           class="nav-item"
           class:active={session.page === item.page}
-          onclick={() => goRail(item.page)}
+          onclick={() => showPage(item.page)}
         >
           <Icon name={item.icon} />
           <span>{item.label}</span>
@@ -87,12 +93,6 @@
     </nav>
     <div class="sidebar-foot">
       <ThemeDots />
-      <div class="mini-account">
-        <span class="avatar avatar-sm" style={avatarBg()}>
-          {session.account ? avatarLetter(session.account.username) : "?"}
-        </span>
-        <span class="mini-name">{session.account?.username ?? "未登录"}</span>
-      </div>
       <div class="version-tag">v{envState.meta?.version ?? "-"}</div>
       {#if IS_DEMO}
         <div class="demo-tag" title="网页演示：数据为模拟，完整功能请下载 APK">演示模式</div>
@@ -100,33 +100,42 @@
     </div>
   </aside>
 
-  <!-- 顶栏（窄屏）：ZL2 MainScreen 顶栏同构 —— 任务菜单 / 日志 / 联机入口 -->
+  <!-- 顶栏（窄屏）：ZL2 MainScreen 顶栏同构 -->
   <header class="topbar">
-    <div class="brand small">
-      <div class="logo logo-sm">Q</div>
-      <div class="brand-name">Quartz</div>
+    <div class="topbar-left">
+      {#if session.page !== "home"}
+        <button class="topbar-rail-btn" aria-label="返回" onclick={() => window.history.length > 1 ? window.history.back() : goHome()}>
+          <Icon name="arrow-back" />
+        </button>
+        <button class="topbar-rail-btn" aria-label="回到主页" onclick={goHome}>
+          <Icon name="home" />
+        </button>
+      {/if}
+      <span class="topbar-title">{titles[session.page] ?? "Quartz"}</span>
     </div>
-    <button
-      id="topbar-account"
-      class="mini-account topbar-account-btn"
-      onclick={() => showPage("accounts")}
-    >
-      <span class="avatar avatar-sm" style={avatarBg()}>
-        {session.account ? avatarLetter(session.account.username) : "?"}
-      </span>
-      <span class="mini-name">{session.account?.username ?? "未登录"}</span>
-    </button>
-    <button class="topbar-rail-btn" aria-label="任务菜单" onclick={toggleTaskMenu}>
-      <Icon name="download" />
-      {#if taskState.list.some((f) => !f.done)}<span class="task-dot"></span>{/if}
-    </button>
-    <button class="topbar-rail-btn" aria-label="日志查看" onclick={() => goRail("logs")}>
-      <Icon name="file" />
-    </button>
-    <ThemeDots />
-    {#if IS_DEMO}
-      <span class="demo-tag" title="网页演示：数据为模拟，完整功能请下载 APK">演示</span>
-    {/if}
+    <div class="topbar-right">
+      <button
+        class="topbar-task-pill"
+        aria-label="任务菜单"
+        onclick={toggleTaskMenu}
+      >
+        <span class="topbar-task-line"></span>
+        <Icon name="download" />
+        {#if taskState.list.some((f) => !f.done)}<span class="task-dot"></span>{/if}
+      </button>
+      {#each railNav as item (item.page)}
+        <button
+          class="topbar-rail-btn"
+          class:topbar-rail-selected={session.page === item.page}
+          aria-label={item.label}
+          onclick={() => goRail(item.page)}
+        >
+          <Icon name={item.icon} />
+          {#if session.page === item.page}<span>{item.label}</span>{/if}
+        </button>
+      {/each}
+      <ThemeDots />
+    </div>
   </header>
 
   <main class="content">
@@ -160,19 +169,129 @@
     {/key}
   </main>
 
-  <!-- 底部导航（窄屏玻璃条）：ZL2 一级页同构 -->
-  <nav class="bottom-nav" id="bottom-nav">
-    {#each bottomNav as item (item.page)}
-      <button
-        class="nav-item"
-        class:active={session.page === item.page}
-        onclick={() => showPage(item.page)}
-      >
-        <Icon name={item.icon} />
-        <span>{item.label}</span>
-      </button>
-    {/each}
-  </nav>
-
   <TaskMenu />
 </section>
+
+<style>
+  /* ZL2 MainScreen 顶栏同构（窄屏） */
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+  .topbar-title {
+    font-weight: 800;
+    font-size: 15px;
+    letter-spacing: 0.2px;
+    margin-left: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex-shrink: 1;
+    justify-content: flex-end;
+  }
+  /* 顶栏色点限宽：超出部分内部滚动（base.css 主题快捷点为 28 个） */
+  .topbar-right :global(.theme-dots) {
+    max-width: 110px;
+    margin-left: 0;
+    padding: 0;
+  }
+  /* 任务菜单胶囊（ZL2：进度条 + assignment 图标，等宽 pill） */
+  .topbar-task-pill {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 120px;
+    padding: 8px 10px;
+    border-radius: var(--r-lg, 16px);
+    border: var(--border-w) solid var(--border);
+    background: var(--bg-inset);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .topbar-task-line {
+    flex: 1;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-hover);
+    position: relative;
+    overflow: hidden;
+  }
+  .topbar-task-line::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 40%;
+    border-radius: 999px;
+    background: var(--primary);
+    animation: taskline 1.6s ease-in-out infinite;
+  }
+  @keyframes taskline {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(260%); }
+  }
+  /* TopBarRailItem：未选中仅图标，选中图标 + 文字 */
+  .topbar-rail-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    border-radius: var(--r-md, 12px);
+    border: var(--border-w) solid transparent;
+    background: transparent;
+    color: var(--text-faint);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .topbar-rail-btn:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+  .topbar-rail-selected {
+    color: var(--text);
+    background: var(--bg-inset);
+    border-color: var(--border);
+    padding: 8px 12px;
+  }
+  /* 宽屏侧栏 rail 项 = ZL2 TopBarRailItem 语义 */
+  .rail-item.active {
+    border-color: var(--primary);
+  }
+  /* 窄屏收纳：任务胶囊退化为图标、标题收缩，避免顶栏溢出遮挡 rail 按钮 */
+  @media (max-width: 560px) {
+    .topbar-task-pill {
+      width: auto;
+      padding: 8px;
+    }
+    .topbar-task-line {
+      display: none;
+    }
+    .topbar-right {
+      gap: 2px;
+    }
+    .topbar-title {
+      max-width: 110px;
+    }
+    /* 选中态窄屏只留图标（ZL2 未选中同款），给标题留空间且不换行 */
+    .topbar-rail-selected span {
+      display: none;
+    }
+    .topbar-rail-selected {
+      padding: 8px;
+    }
+  }
+  .topbar-rail-btn {
+    white-space: nowrap;
+  }
+</style>

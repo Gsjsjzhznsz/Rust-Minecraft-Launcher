@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
+  import ProgressCard from "../components/ProgressCard.svelte";
   import {
     copyLogTail,
     uploadLogTail,
@@ -8,21 +9,72 @@
     viewLogTail,
     settingsState,
     refreshLogList,
+    launchState,
+    rtState,
+    stopGame,
+    clearConsole,
+    copyExitDetail,
   } from "../store.svelte";
   import { bytes } from "../format";
 
   /* 日志查看页（ZL2 LogViewScreen 1:1 操作架构）：
-     日志列表 → 查看 / 复制 / 上传 mclo.gs 生成分享链接 / 刷新。 */
+     日志列表 → 查看 / 复制 / 上传 mclo.gs 生成分享链接 / 刷新；
+     「启动控制台」为 ZL2 GameScreen 日志（游戏内日志球）的演示态等价物：
+     网页端无游戏窗口，实时输出在此展示。 */
   let logSelect = $state("");
+
+  const consoleBox: { box: HTMLDivElement | null } = { box: null };
+  $effect(() => {
+    if (consoleBox.box) consoleBox.box.scrollTop = consoleBox.box.scrollHeight;
+  });
 </script>
 
 <section class="page">
   <div class="page-head rise" style="--i:0">
     <h2>日志查看</h2>
-    <p class="page-sub">启动日志浏览 / 上传分享（ZalithLauncher2 LogViewScreen 同款操作）</p>
+    <p class="page-sub">日志文件浏览 / 实时输出 / 上传分享（ZalithLauncher2 LogViewScreen 同款操作）</p>
   </div>
 
+  <!-- 启动控制台（实时输出） -->
   <div class="card panel rise" style="--i:1">
+    <div class="card-title-row">
+      <Icon name="console" />
+      <h3>启动控制台</h3>
+      <span class="badge badge-{launchState.badgeCls}">{launchState.badgeText}</span>
+      <span class="title-spacer"></span>
+      {#if launchState.stopVisible}
+        <button class="btn btn-sm btn-danger" onclick={stopGame}>停止游戏</button>
+      {/if}
+      <button class="btn btn-sm btn-ghost" onclick={clearConsole}>清屏</button>
+    </div>
+    <div class="console-box" bind:this={consoleBox.box}>
+      {#each launchState.lines as l}
+        <div class="console-line {l.source === 'stderr' ? 'err' : l.source === 'quartz' ? 'sys' : l.source === 'dim' ? 'dim' : ''}">{l.line}</div>
+      {/each}
+    </div>
+    {#if launchState.exitText !== null}
+      <div class="exit-detail" transition:fade>
+        <div class="exit-detail-head">
+          <span class="exit-detail-title">游戏退出详情（含日志尾部）</span>
+          <button class="btn btn-sm btn-ghost" onclick={copyExitDetail}>复制</button>
+          <button class="btn btn-sm btn-ghost" onclick={() => (launchState.exitText = null)}>关闭</button>
+        </div>
+        <pre class="exit-detail-text">{launchState.exitText}</pre>
+      </div>
+    {/if}
+    <ProgressCard
+      title="Java 运行时"
+      stage={rtState.stage}
+      percent={rtState.percent}
+      current={rtState.current}
+      total={rtState.total}
+      file={rtState.file}
+      visible={rtState.visible}
+      status={null}
+    />
+  </div>
+
+  <div class="card panel rise" style="--i:2">
     <div class="card-title-row">
       <Icon name="file" />
       <h3>启动日志</h3>
@@ -61,7 +113,7 @@
     {/if}
   </div>
 
-  <div class="card panel rise" style="--i:2">
+  <div class="card panel rise" style="--i:3">
     <div class="card-title-row">
       <Icon name="console" />
       <h3>排障指引</h3>

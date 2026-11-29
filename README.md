@@ -81,21 +81,31 @@ Rust 核心按 ZL2 `game/` 包结构重构：
 - `game/addon.rs` ← ZL2 `Platform.kt` + `QuickDownloadPlanner.kt`：平台矩阵
   （Modrinth 全量 / CurseForge+MCIM 架构位）+ 快装规划（按项目取首个匹配版本直装）
 
-**操作架构同构（ZL2 NormalNavKey 屏幕树 1:1）**
-- 一级页：主页 / 版本管理 / 下载 / 账号管理 / 设置 + 顶栏 Rail：任务菜单 / 日志查看 /
-  多人联机（ZL2 MainScreen 同构；窄屏顶栏 Rail 按钮，宽屏侧栏直达）
-- 主页 = ZL2 LauncherScreen 操作菜单解剖：停泊侧可切换（左右，持久化）+ 账号条
-  （点击进账号管理）+ 当前版本区（**长按弹出版本快切列表**）+ 悬浮启动按钮
-- 版本管理 = ZL2 VersionsManageScreen：分类（全部/原版/带加载器）+ 搜索 +
-  卡片操作（设为当前/置顶 Pin/设置/重命名/复制/删除）+ 内容分区（模组/资源包/
-  光影/存档/截图 = ZL2 版本详情嵌套页同构）
-- 下载页 = ZL2 DownloadScreen 8 分区：游戏 / 整合包 / 模组 / 资源包 / 存档 / 光影 /
-  按ID下载 / 收藏（收藏 = ZL2 FavoritesScreen 同款 localStorage 持久化；
-  按ID = SearchIdScreen 同款直查；存档为 CurseForge 源占位）
-- 设置 = ZL2 SettingsScreen 八分区：渲染器 / 游戏 / 控制 / 手柄 / 启动器 /
-  Java 管理 / 控制管理 / 关于（控制/手柄/控制管理为原生层架构位）
-- 日志查看 = ZL2 LogViewScreen（列表/查看/复制/上传 mclo.gs 分享）
-- 多人联机 = ZL2 MultiplayerScreen 同位架构页（EasyTier/Terracotta 底层接入排期中）
+**操作架构同构（ZL2 源码逐屏对照，2026-11 全量重校）**
+- 外壳 = ZL2 MainScreen 顶栏 1:1：左（非主页时）返回+主页 → 标题；右 = 任务菜单胶囊
+  （进度条+图标）/ 多人联机 / 下载 / 设置（TopBarRailItem：未选中仅图标、选中图标+文字）；
+  宽屏侧栏为顶栏 rail 等价摆放（版本管理/账号管理在 ZL2 从主页操作菜单进入）
+- 主页 = ZL2 LauncherScreen 1:1：Row[HomeGrid 用户卡片网格 (7) | 操作菜单卡 (3)]——
+  版本卡片（图标+名称+MC 版本·加载器信息行+描述+启动按钮，可移除、持久化）+
+  服务器卡片（快速联机同位）；操作菜单 = 皮肤模型区（原生层能力占位）+ 账号条 +
+  版本行（版本图标块→版本设置；**长按弹 VersionListMenu 锚定快切：每项带直接启动
+  按钮，点击项 = 切换当前版本**）+ 启动图标按钮；无版本时「暂无版本」→版本管理
+- 版本管理 = ZL2 VersionsManageScreen 1:1：Row[游戏目录侧栏 (2.5)：目录列表 +
+  添加游戏路径 + 清理游戏文件 | 版本列表 (7.5)：悬浮操作栏（刷新 | 安装新版本）+
+  分类（全部/原版/带加载器，**带计数**）+ 版本项（点按=设为当前；设置/重命名/复制/
+  导出/删除/置顶）]；**无「新建实例」表单（ZL2 无此物）——版本只能通过「安装新版本」
+  从下载页游戏分区获取**；模组/资源包/光影/存档/截图/日志在「设置」展开的版本设置
+  嵌套面板（ZL2 VersionSettings 嵌套屏同构）
+- 下载页 = ZL2 DownloadScreen：左侧 NavigationRailItem 分区列表（8 项 + 两条分隔线：
+  游戏 / 整合包 ‖ 模组 / 资源包 / 存档 / 光影 ‖ 按ID / 收藏）+ 游戏分区**两步流**
+  （SelectGameVersionScreen 选版本 → DownloadGameWithAddon 加载器列表：原版/Fabric/
+  Quilt/Forge/NeoForge/OptiFine + loader 版本 + 开始下载）
+- 设置 = ZL2 SettingsScreen 八分区左侧 Rail（渲染器 / 游戏 / 控制 / 手柄 / 启动器 ‖
+  Java 管理 / 控制管理 ‖ 关于，**两条分隔线同款**；控制/手柄/控制管理为原生层架构位）
+- 日志查看 = ZL2 LogViewScreen（启动控制台[游戏内日志的演示态等价] + 日志列表/查看/
+  复制/上传 mclo.gs 分享；ZL2 中日志入口在版本概览）
+- 多人联机 = ZL2 MultiplayerScreen 内容 1:1（主菜单：启用多人联机/自定义备注列表/
+  导出联机日志分享/EasyTier + 房主/房客教学步骤 + 启用前确认条款；后端接入排期中）
 
 **功能交付（上轮起累计）**：Modrinth 全链（搜索/筛选/排序/版本列表/**项目详情 =
 完整描述 + 截图画廊 + 原站主页跳转**（ZL2 详情页同款）/一键安装含

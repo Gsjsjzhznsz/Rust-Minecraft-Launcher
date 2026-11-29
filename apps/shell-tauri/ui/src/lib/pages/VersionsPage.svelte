@@ -3,43 +3,40 @@
   import Icon from "../components/Icon.svelte";
   import {
     contentState,
-    createInstance,
     deleteContent,
     duplicateInstance,
     instanceAction,
     instancesState,
+    navigateToDownload,
     refreshContent,
+    refreshInstances,
     renameInstance,
     setInstanceMemory,
     setInstanceRenderer,
     toggleContent,
+    showPage,
     envState,
   } from "../store.svelte";
   import { bytes } from "../format";
 
-  /* 版本管理页 = ZL2 VersionsManageScreen 1:1：分类（全部/原版/带加载器）+ 搜索 +
-     卡片操作（设为当前/置顶 Pin/设置/重命名/复制/删除）；内容分区（模组/资源包/
-     光影/存档/截图）= ZL2 版本详情嵌套页同构，不再单独设一级页。 */
-  type Tab = "instances" | "mods" | "resourcepacks" | "shaderpacks" | "saves" | "screenshots";
-  let tab = $state<Tab>("instances");
-  const tabs: { id: Tab; label: string }[] = [
-    { id: "instances", label: "版本列表" },
-    { id: "mods", label: "模组" },
-    { id: "resourcepacks", label: "资源包" },
-    { id: "shaderpacks", label: "光影" },
-    { id: "saves", label: "存档" },
-    { id: "screenshots", label: "截图" },
-  ];
+  /* 版本管理页 = ZL2 VersionsManageScreen 1:1（源码对照）：
+     Row[ LeftMenu 游戏目录侧栏 (weight 2.5) | 版本列表 (weight 7.5) ]。
+     LeftMenu：游戏目录列表（选中/切换/删除/重命名）+「添加游戏路径」+「清理游戏文件」
+       （多游戏目录为原生层差距，演示态为默认目录单项 + 说明）。
+     悬浮操作栏：Surface[刷新 | 安装新版本]（安装 = navigateToDownload，ZL2 同款——
+       ZL2 没有「新建实例」表单，版本只能通过下载游戏分区安装）+
+       分类 Surface[全部 n / 原版 n / 带加载器 n]。
+     版本项：点按 = 设为当前版本；操作 = 设置 / 重命名 / 复制 / 导出 / 删除 / 置顶。
+     「设置」展开版本设置面板 = ZL2 VersionSettings 嵌套屏同构
+       （概览 / 模组 / 资源包 / 光影 / 存档 / 截图 / 日志）。 */
 
-  /* ZL2 同款分类：全部 / 原版 / 带加载器 */
+  /* ZL2 同款分类：全部 / 原版 / 带加载器（带计数） */
   type Cat = "all" | "vanilla" | "modded";
   let cat = $state<Cat>("all");
   let search = $state("");
-  /* 置顶 Pin（ZL2 同款；持久化到 localStorage） */
   const pinned = $state<string[]>(
     JSON.parse(window.localStorage.getItem("quartz.pinnedInstances") ?? "[]") as string[],
   );
-
   function savePin() {
     window.localStorage.setItem("quartz.pinnedInstances", JSON.stringify(pinned));
   }
@@ -48,12 +45,13 @@
     if (i >= 0) pinned.splice(i, 1);
     else pinned.push(id);
     savePin();
+    void refreshInstances();
   }
 
   const isVanilla = (desc: string): boolean => desc.includes("原版");
 
   const filteredInstances = $derived.by(() => {
-    let list = [...instancesState.list];
+    let list = [...(instancesState.list ?? [])];
     if (cat === "vanilla") list = list.filter((i) => isVanilla(i.loaderDesc));
     if (cat === "modded") list = list.filter((i) => !isVanilla(i.loaderDesc));
     if (search.trim()) {
@@ -69,35 +67,35 @@
     });
     return list;
   });
+  const counts = $derived.by(() => {
+    const all = instancesState.list ?? [];
+    return {
+      all: all.length,
+      vanilla: all.filter((i) => isVanilla(i.loaderDesc)).length,
+      modded: all.filter((i) => !isVanilla(i.loaderDesc)).length,
+    };
+  });
 
-  const loaders = ["", "fabric", "quilt", "forge", "neoforge", "optifine"];
-
-  let name = $state("");
-  let mc = $state("");
-  let loader = $state("");
-  let loaderVer = $state("");
-  let creating = $state(false);
-
-  /* 展开的实例设置（内存/渲染器按实例覆盖，ZL2 VersionConfig 同款） */
+  /* 展开的版本设置面板（ZL2 VersionSettings 嵌套屏同构） */
+  type VTab = "overview" | "mods" | "resourcepacks" | "shaderpacks" | "saves" | "screenshots";
   let expandedId = $state<string | null>(null);
+  let vTab = $state<VTab>("overview");
   let memDraft = $state<Record<string, number>>({});
   let renamingId = $state<string | null>(null);
   let renameDraft = $state("");
 
-  async function submit() {
-    creating = true;
-    const ok = await createInstance(name.trim(), mc.trim(), loader, loaderVer.trim());
-    if (ok) {
-      name = "";
-      mc = "";
-      loaderVer = "";
+  function toggleExpand(inst: { id: string; memoryMb: number }) {
+    if (expandedId === inst.id) {
+      expandedId = null;
+    } else {
+      expandedId = inst.id;
+      vTab = "overview";
+      memDraft[inst.id] = inst.memoryMb;
     }
-    creating = false;
   }
-
-  function switchTab(t: Tab) {
-    tab = t;
-    if (t !== "instances") {
+  function switchVTab(t: VTab) {
+    vTab = t;
+    if (t !== "overview") {
       contentState.kind = t;
       void refreshContent();
     }
@@ -111,209 +109,344 @@
     void renameInstance(inst.id, renameDraft);
     renamingId = null;
   }
-  function toggleExpand(inst: { id: string; memoryMb: number }) {
-    if (expandedId === inst.id) {
-      expandedId = null;
-    } else {
-      expandedId = inst.id;
-      memDraft[inst.id] = inst.memoryMb;
-    }
+
+  async function selectVersion(inst: { id: string; selected: boolean }) {
+    if (inst.selected) return;
+    await instanceAction("select", inst.id);
+    void refreshInstances();
+  }
+  async function deleteVersion(inst: { id: string }) {
+    await instanceAction("delete", inst.id);
+    void refreshInstances();
   }
 </script>
 
-<section class="page">
+<section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>版本管理</h2>
-    <p class="page-sub">版本隔离 + 模组 / 资源包 / 光影 / 存档 / 截图集中管理（ZL2 VersionsManageScreen 同款）</p>
+    <p class="page-sub">
+      版本通过「安装新版本」从下载页获取（ZL2 同款，无新建实例表单）；模组 / 资源包 /
+      光影 / 存档 / 截图在各版本的设置面板中管理（ZL2 嵌套屏同构）
+    </p>
   </div>
 
-  <div class="chip-row rise" style="--i:0">
-    {#each tabs as t (t.id)}
-      <button class="chip" class:active={tab === t.id} onclick={() => switchTab(t.id)}>
-        {t.label}
-      </button>
-    {/each}
-  </div>
+  <div class="vm-layout rise" style="--i:1">
+    <!-- LeftMenu：游戏目录侧栏（ZL2 weight 2.5） -->
+    <aside class="vm-left card panel">
+      <div class="vm-left-title">
+        <Icon name="folder" />
+        <span>游戏目录</span>
+      </div>
+      <div class="game-path-list">
+        <div class="game-path-item selected">
+          <span class="game-path-name">默认目录</span>
+          <code class="game-path">{envState.gameDir}</code>
+        </div>
+        <p class="hint">
+          多游戏目录（添加/切换/删除/重命名，ZL2 GamePathManager 同款）为原生层差距项，
+          当前仅内置默认目录。
+        </p>
+      </div>
+      <button
+        class="btn btn-ghost vm-left-btn"
+        onclick={() => alert("多游戏目录为原生层差距项（需存储权限流程），后端接入后此处交付 ZL2 同款文件选择器。")}
+      >添加游戏路径</button>
+      <button
+        class="btn btn-ghost vm-left-btn"
+        onclick={() => alert("清理游戏文件（未引用库/资源去重）为后端接入项；ZL2 CleanupOperation 同款交互。")}
+      >清理游戏文件</button>
+    </aside>
 
-  {#if tab === "instances"}
-    <!-- ZL2 同款：分类筛选 + 搜索 + 排序工具条 -->
-    <div class="toolbar rise" style="--i:1">
-      <div class="search-box">
-        <Icon name="search" />
-        <input
-          placeholder="搜索版本名 / MC 版本"
-          autocomplete="off"
-          bind:value={search}
-        />
-      </div>
-      <div class="chip-row">
-        {#each [{ id: "all", label: "全部" }, { id: "vanilla", label: "原版" }, { id: "modded", label: "带加载器" }] as c (c.id)}
-          <button class="chip" class:active={cat === c.id} onclick={() => (cat = c.id)}>{c.label}</button>
-        {/each}
-      </div>
-    </div>
-
-    <div class="card panel rise" style="--i:2">
-      <div class="card-title-row">
-        <Icon name="grid" />
-        <h3>新建版本</h3>
-      </div>
-      <div class="add-row">
-        <input placeholder="实例名称，如 生存服整合" autocomplete="off" bind:value={name} />
-      </div>
-      <div class="add-row" style="margin-top:10px">
-        <input placeholder="MC 版本，如 1.20.4" autocomplete="off" bind:value={mc} />
-      </div>
-      <div class="add-row" style="margin-top:10px">
-        <select bind:value={loader} style="flex:1">
-          <option value="">无（原版）</option>
-          {#each loaders.slice(1) as l (l)}
-            <option value={l}>{l.charAt(0).toUpperCase() + l.slice(1)}</option>
+    <!-- 版本列表（ZL2 weight 7.5）：悬浮操作栏 + 分类 + 列表 -->
+    <div class="vm-main">
+      <div class="vm-toolbar">
+        <div class="vm-toolbar-actions card panel">
+          <button class="btn btn-sm btn-ghost vm-tool-btn" onclick={() => void refreshInstances()}>
+            <Icon name="refresh" />
+            <span>刷新</span>
+          </button>
+          <button class="btn btn-sm btn-ghost vm-tool-btn" onclick={() => navigateToDownload("game")}>
+            <Icon name="download" />
+            <span>安装新版本</span>
+          </button>
+        </div>
+        <div class="vm-toolbar-cats card panel">
+          {#each [{ id: "all", label: "全部", n: counts.all }, { id: "vanilla", label: "原版", n: counts.vanilla }, { id: "modded", label: "带加载器", n: counts.modded }] as c (c.id)}
+            <button class="chip" class:active={cat === c.id} onclick={() => (cat = c.id as Cat)}>
+              {c.label}（{c.n}）
+            </button>
           {/each}
-        </select>
-        <input placeholder="loader 版本（可留空自动选最新稳定）" autocomplete="off" bind:value={loaderVer} />
+        </div>
+        <div class="search-box vm-search">
+          <Icon name="search" />
+          <input placeholder="搜索版本名 / MC 版本" autocomplete="off" bind:value={search} />
+        </div>
       </div>
-      <button class="btn btn-primary" style="margin-top:14px" disabled={creating} onclick={submit}>
-        创建实例
-      </button>
-      {#if instancesState.formError}
-        <div class="alert alert-error" transition:fade>{instancesState.formError}</div>
-      {/if}
-    </div>
 
-    <div class="account-list rise" style="--i:3">
-      {#if filteredInstances.length === 0}
-        <div class="list-note panel">
-          {instancesState.list.length === 0 ? "还没有版本：在上方创建，或直接使用全局 .minecraft" : "没有匹配当前筛选的版本"}
+      {#if instancesState.list === null}
+        <div class="list-note panel">加载中…</div>
+      {:else if filteredInstances.length === 0}
+        <div class="vm-empty panel">
+          {instancesState.list.length === 0
+            ? "暂无版本 —— 点上方「安装新版本」从下载页获取"
+            : "没有匹配当前筛选的版本"}
         </div>
       {:else}
-        {#each filteredInstances as inst (inst.id)}
-          <div class="card panel account-card" class:selected={inst.selected}>
-            <span class="avatar">{inst.name.slice(0, 1).toUpperCase()}</span>
-            <div class="account-info">
-              {#if renamingId === inst.id}
-                <div class="add-row" style="margin-top:0">
-                  <input bind:value={renameDraft} onkeydown={(e) => e.key === "Enter" && submitRename(inst)} />
-                  <button class="btn btn-sm btn-primary" onclick={() => submitRename(inst)}>保存</button>
-                  <button class="btn btn-sm btn-ghost" onclick={() => (renamingId = null)}>取消</button>
+        <div class="account-list">
+          {#each filteredInstances as inst (inst.id)}
+            <div class="card panel account-card" class:selected={inst.selected}>
+              <button class="vm-item-main" onclick={() => selectVersion(inst)} aria-label="设为当前版本">
+                <span class="avatar">{inst.name.slice(0, 1).toUpperCase()}</span>
+                <div class="account-info">
+                  {#if renamingId === inst.id}
+                    <div class="add-row" style="margin-top:0">
+                      <input bind:value={renameDraft} onkeydown={(e) => e.key === "Enter" && submitRename(inst)} />
+                      <button class="btn btn-sm btn-primary" onclick={() => submitRename(inst)}>保存</button>
+                      <button class="btn btn-sm btn-ghost" onclick={() => (renamingId = null)}>取消</button>
+                    </div>
+                  {:else}
+                    <div class="account-name">
+                      {#if pinned.includes(inst.id)}<span class="badge badge-warn">置顶</span>{/if}
+                      {inst.name}
+                      {#if inst.selected}<span class="badge badge-ok">当前</span>{/if}
+                      {#if inst.renderer}<span class="badge badge-dim">渲染层覆盖：{inst.renderer}</span>{/if}
+                    </div>
+                    <div class="account-sub">
+                      {inst.mcVersion} · {inst.loaderDesc} · Java {inst.javaMajor} · {inst.memoryMb}MB
+                    </div>
+                  {/if}
                 </div>
-              {:else}
-                <div class="account-name">
-                  {#if pinned.includes(inst.id)}<span class="badge badge-warn">置顶</span>{/if}
-                  {inst.name}
-                  {#if inst.selected}<span class="badge badge-ok">当前</span>{/if}
-                  {#if inst.renderer}<span class="badge badge-dim">渲染层覆盖：{inst.renderer}</span>{/if}
-                </div>
-                <div class="account-sub">
-                  {inst.mcVersion} · {inst.loaderDesc} · Java {inst.javaMajor} · {inst.memoryMb}MB
-                </div>
-              {/if}
-            </div>
-            <div class="account-actions">
-              {#if !inst.selected}
-                <button class="btn btn-sm btn-primary" onclick={() => instanceAction("select", inst.id)}>设为当前</button>
-              {/if}
-              <button class="btn btn-sm btn-ghost" onclick={() => togglePin(inst.id)}>
-                {pinned.includes(inst.id) ? "取消置顶" : "置顶"}
               </button>
-              <button class="btn btn-sm btn-ghost" onclick={() => toggleExpand(inst)}>
-                {expandedId === inst.id ? "收起设置" : "设置"}
-              </button>
-              <button class="btn btn-sm btn-ghost" onclick={() => armRename(inst)}>重命名</button>
-              <button class="btn btn-sm btn-ghost" onclick={() => duplicateInstance(inst.id)}>复制</button>
-              <button class="btn btn-sm btn-danger" onclick={() => instanceAction("delete", inst.id)}>删除</button>
-            </div>
-            {#if expandedId === inst.id}
-              <div class="instance-settings" in:fade={{ duration: 140 }}>
-                <div class="kv">
-                  <span class="kv-key">内存分配</span>
-                  <span class="kv-val">{memDraft[inst.id] ?? inst.memoryMb} MB</span>
-                </div>
-                <input
-                  type="range"
-                  min="512"
-                  max="4096"
-                  step="256"
-                  value={memDraft[inst.id] ?? inst.memoryMb}
-                  oninput={(e) => (memDraft[inst.id] = Number((e.target as HTMLInputElement).value))}
-                />
+              <div class="account-actions">
+                <button class="btn btn-sm btn-ghost" onclick={() => toggleExpand(inst)}>
+                  {expandedId === inst.id ? "收起设置" : "设置"}
+                </button>
+                <button class="btn btn-sm btn-ghost" onclick={() => armRename(inst)}>重命名</button>
+                <button class="btn btn-sm btn-ghost" onclick={() => duplicateInstance(inst.id)}>复制</button>
                 <button
-                  class="btn btn-sm btn-primary"
-                  style="margin-top:8px"
-                  onclick={() => setInstanceMemory(inst.id, memDraft[inst.id] ?? inst.memoryMb)}
-                >
-                  保存内存
+                  class="btn btn-sm btn-ghost"
+                  onclick={() => alert("整合包导出为后端接入项（ZL2 VersionExports：选格式 → 编辑信息 → 选文件）。")}
+                >导出</button>
+                <button class="btn btn-sm btn-ghost" onclick={() => togglePin(inst.id)}>
+                  {pinned.includes(inst.id) ? "取消置顶" : "置顶"}
                 </button>
-                <div class="kv" style="margin-top:10px">
-                  <span class="kv-key">渲染层（按实例覆盖）</span>
-                  <select
-                    style="flex:1"
-                    value={inst.renderer ?? ""}
-                    onchange={(e) =>
-                      setInstanceRenderer(inst.id, (e.target as HTMLSelectElement).value || null)}
-                  >
-                    <option value="">跟随全局</option>
-                    {#each envState.renderers.filter((r) => r.installed) as r (r.id)}
-                      <option value={r.id}>{r.name}</option>
-                    {/each}
-                  </select>
-                </div>
-                <p class="hint">实例设置优先于全局设置（FCL/ZL2 版本覆盖语义）；渲染层需已安装才可选用</p>
+                <button class="btn btn-sm btn-danger" onclick={() => deleteVersion(inst)}>删除</button>
               </div>
-            {/if}
-          </div>
-        {/each}
-      {/if}
-    </div>
-  {:else}
-    <!-- 内容分区（模组/资源包/光影/存档/截图）：列表 + 启用禁用 + 删除 -->
-    <div class="kv rise" style="--i:1">
-      <span class="kv-key">作用域</span>
-      <span class="kv-val">
-        {instancesState.selectedId ? `实例 ${instancesState.selectedId}` : "全局 .minecraft"}
-      </span>
-      <button class="btn btn-sm btn-ghost" style="margin-left:auto" onclick={() => instanceAction("unselect", "")}>
-        切回全局
-      </button>
-    </div>
 
-    <div class="version-list rise" style="--i:2">
-      {#if contentState.error}
-        <div class="list-note">加载失败：{contentState.error}</div>
-      {:else if contentState.list === null}
-        <div class="list-note">加载中…</div>
-      {:else if contentState.list.length === 0}
-        <div class="list-note">暂无内容（{tab === "mods" ? "mods" : tab}）—— 可在「下载」页获取</div>
-      {:else}
-        {#each contentState.list as item (item.name)}
-          <div class="v-row">
-            <span class="avatar avatar-sm">{item.isDir ? "D" : "F"}</span>
-            <span class="v-name" style="min-width:auto" class:disabled-item={item.disabled}>{item.name}</span>
-            <span class="v-badges">
-              {bytes(item.sizeBytes)}
-              {#if item.modifiedAt}
-                · {new Date(item.modifiedAt * 1000).toLocaleDateString()}
+              <!-- 版本设置面板（ZL2 VersionSettings 嵌套屏同构） -->
+              {#if expandedId === inst.id}
+                <div class="instance-settings" in:fade={{ duration: 140 }}>
+                  <div class="chip-row">
+                    {#each [{ id: "overview", label: "概览" }, { id: "mods", label: "模组" }, { id: "resourcepacks", label: "资源包" }, { id: "shaderpacks", label: "光影" }, { id: "saves", label: "存档" }, { id: "screenshots", label: "截图" }] as t (t.id)}
+                      <button class="chip" class:active={vTab === t.id} onclick={() => switchVTab(t.id as VTab)}>
+                        {t.label}
+                      </button>
+                    {/each}
+                    <button class="chip" onclick={() => showPage("logs")}>日志</button>
+                  </div>
+
+                  {#if vTab === "overview"}
+                    <div class="kv">
+                      <span class="kv-key">内存分配</span>
+                      <span class="kv-val">{memDraft[inst.id] ?? inst.memoryMb} MB</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="512"
+                      max="4096"
+                      step="256"
+                      value={memDraft[inst.id] ?? inst.memoryMb}
+                      oninput={(e) => (memDraft[inst.id] = Number((e.target as HTMLInputElement).value))}
+                    />
+                    <button
+                      class="btn btn-sm btn-primary"
+                      style="margin-top:8px"
+                      onclick={() => setInstanceMemory(inst.id, memDraft[inst.id] ?? inst.memoryMb)}
+                    >
+                      保存内存
+                    </button>
+                    <div class="kv" style="margin-top:10px">
+                      <span class="kv-key">渲染层（按版本覆盖）</span>
+                      <select
+                        style="flex:1"
+                        value={inst.renderer ?? ""}
+                        onchange={(e) =>
+                          setInstanceRenderer(inst.id, (e.target as HTMLSelectElement).value || null)}
+                      >
+                        <option value="">跟随全局</option>
+                        {#each envState.renderers.filter((r) => r.installed) as r (r.id)}
+                          <option value={r.id}>{r.name}</option>
+                        {/each}
+                      </select>
+                    </div>
+                    <p class="hint">版本设置优先于全局设置（ZL2 VersionConfig 同款语义）；渲染层需已安装才可选用</p>
+                  {:else}
+                    <div class="kv">
+                      <span class="kv-key">作用域</span>
+                      <span class="kv-val">
+                        {instancesState.selectedId === inst.id ? `版本 ${inst.name}` : "切到该版本后生效（点版本项选中）"}
+                      </span>
+                    </div>
+                    <div class="version-list">
+                      {#if contentState.error}
+                        <div class="list-note">加载失败：{contentState.error}</div>
+                      {:else if contentState.list === null}
+                        <div class="list-note">加载中…</div>
+                      {:else if contentState.list.length === 0}
+                        <div class="list-note">暂无内容 —— 可在「下载」页获取</div>
+                      {:else}
+                        {#each contentState.list as item (item.name)}
+                          <div class="v-row">
+                            <span class="v-name" style="min-width:auto" class:disabled-item={item.disabled}>{item.name}</span>
+                            <span class="v-badges">
+                              {bytes(item.sizeBytes)}
+                              {#if item.modifiedAt}
+                                · {new Date(item.modifiedAt * 1000).toLocaleDateString()}
+                              {/if}
+                              {#if item.disabled}
+                                <span class="badge badge-warn">已禁用</span>
+                              {/if}
+                            </span>
+                            <span class="v-actions">
+                              {#if vTab === "mods" && !item.isDir}
+                                <button class="btn btn-sm" onclick={() => toggleContent(item.name)}>
+                                  {item.disabled ? "启用" : "禁用"}
+                                </button>
+                              {/if}
+                              <button class="btn btn-sm btn-danger" onclick={() => deleteContent(item.name)}>删除</button>
+                            </span>
+                          </div>
+                        {/each}
+                      {/if}
+                    </div>
+                    {#if vTab === "mods"}
+                      <p class="hint">
+                        禁用 = 文件改名加 .disabled 后缀（ZL2/FCL 同款语义），文件保留、随时可启用。
+                      </p>
+                    {/if}
+                  {/if}
+                </div>
               {/if}
-              {#if item.disabled}
-                <span class="badge badge-warn">已禁用</span>
-              {/if}
-            </span>
-            <span class="v-actions">
-              {#if tab === "mods" && !item.isDir}
-                <button class="btn btn-sm" onclick={() => toggleContent(item.name)}>
-                  {item.disabled ? "启用" : "禁用"}
-                </button>
-              {/if}
-              <button class="btn btn-sm btn-danger" onclick={() => deleteContent(item.name)}>删除</button>
-            </span>
-          </div>
-        {/each}
+            </div>
+          {/each}
+        </div>
       {/if}
     </div>
-    {#if tab === "mods"}
-      <p class="hint rise" style="--i:3">
-        禁用 = 文件改名加 .disabled 后缀（FCL/ZL2 同款语义），文件保留、随时可启用。
-      </p>
-    {/if}
-  {/if}
+  </div>
 </section>
+
+<style>
+  .page-wide { max-width: 1100px; }
+  /* ZL2：Row[ LeftMenu 2.5 | 版本列表 7.5 ] */
+  .vm-layout {
+    display: flex;
+    gap: 14px;
+    align-items: stretch;
+  }
+  @media (max-width: 860px) {
+    .vm-layout { flex-direction: column; }
+  }
+  .vm-left {
+    flex: 2.5;
+    min-width: 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+  }
+  .vm-left-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 800;
+  }
+  .game-path-list {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .game-path-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border-radius: var(--r-md, 12px);
+    border: var(--border-w) solid var(--border);
+    background: var(--bg-inset);
+  }
+  .game-path-item.selected {
+    border-color: var(--primary);
+  }
+  .game-path-name {
+    font-weight: 700;
+    font-size: 13.5px;
+  }
+  .game-path {
+    font-size: 11px;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+  .vm-left-btn { width: 100%; }
+  .vm-main {
+    flex: 7.5;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  /* 悬浮操作栏：Surface[刷新|安装新版本] + 分类 Surface（ZL2 同款两块 Surface） */
+  .vm-toolbar {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+  .vm-toolbar-actions {
+    display: flex;
+    gap: 8px;
+    padding: 8px;
+  }
+  .vm-tool-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .vm-toolbar-cats {
+    display: flex;
+    gap: 8px;
+    padding: 8px;
+    overflow-x: auto;
+  }
+  .vm-search {
+    flex: 1;
+    min-width: 160px;
+  }
+  .vm-empty {
+    padding: 48px 12px;
+    text-align: center;
+    color: var(--text-faint);
+  }
+  .vm-item-main {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .instance-settings {
+    flex-basis: 100%;
+    border-top: 1px dashed var(--border-dim);
+    padding-top: 12px;
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+</style>
