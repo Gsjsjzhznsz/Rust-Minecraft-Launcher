@@ -138,7 +138,7 @@
     <TaskMenu />
   </main>
 
-  <!-- 主导航 6 项（矮横屏=左侧 Rail，平板/桌面=底部导航）：主页/版本/下载/联机/日志/设置 -->
+  <!-- 主导航 6 项（横屏=左侧 Rail，竖屏=底部导航）：主页/版本/下载/联机/日志/设置 -->
   <nav class="bottom-nav" aria-label="导航栏">
     {#each bottomNav as item (item.page)}
       <button
@@ -289,11 +289,13 @@
     .topbar-rail-btn { width: 34px; height: 34px; }
     .topbar-rail-btn :global(.icon) { width: 20px; height: 20px; }
   }
-  /* 矮横屏（2026-11-30 用户裁定「横屏放弃底栏」：300px 高视口下底栏吃 46px
-     纵向空间，每页内容都被它切断）：外壳转 grid，6 个导航项原地变左侧 Rail
-     （M3 NavigationRail 同构：窄列 + 图标叠小标签），纵向空间全数还给内容；
-     平板/桌面（视口高 > 420px）仍是底部导航，DOM 不动、纯布局切换。 */
-  @media (max-height: 420px) {
+  /* 横屏一律左侧 Rail（v0.2.37 用户裁定「横屏必须侧栏」：v0.2.36 只在矮横屏
+     ≤420px 高生效，iPad 横屏（1024x768/1366x1024 等高视口）仍底栏被用户实测
+     否决）：外壳转 grid，6 个导航项原地变左侧 Rail（M3 NavigationRail 同构：
+     窄列 + 图标叠小标签），纵向空间全数还给内容；orientation:landscape 覆盖
+     手机横屏（矮视口）与平板/桌面横窗（高视口）全部形态；竖屏仍是底部导航。
+     DOM 不动、纯布局切换。 */
+  @media (orientation: landscape) {
     .app-shell {
       display: grid;
       grid-template-columns: 56px minmax(0, 1fr);

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- v0.2.37 交互反馈：点击振动（navigator.vibrate 经 WebView 落到系统振动器；
+         设置页可关，权限常驻无风险） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Android 10- 旧存储模型（targetSdk 28）：运行时弹窗授权后获得
          /storage/emulated/0 完整读写；弹窗由 MainActivity.requestStorageAccess 触发 -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />

@@ -25,6 +25,7 @@
     switchRenderer,
   } from "../store.svelte";
   import ThemePicker from "../components/ThemePicker.svelte";
+  import { feedbackState, setSfx, setHaptics } from "../feedback.svelte";
 
   /* 设置页 = 参照实现 SettingsScreen 1:1 八分区：渲染器 / 游戏 / 控制 / 手柄 /
      启动器 / Java 管理 / 控制管理 / 关于。
@@ -328,6 +329,22 @@
         </button>
       </div>
       <p class="hint">全屏覆盖浏览器/WebView 安全区，隐藏系统状态栏</p>
+      <!-- v0.2.37 交互反馈：清脆音效 + 振动（全局点击捕获，开关即时生效） -->
+      <div class="kv kv-row" style="margin-top:10px">
+        <span class="kv-key">清脆音效</span>
+        <span class="kv-val">{feedbackState.sfx ? "已开启" : "已关闭"}</span>
+        <button class="btn btn-sm {feedbackState.sfx ? 'btn-ghost' : 'btn-primary'}" onclick={() => setSfx(!feedbackState.sfx)}>
+          {feedbackState.sfx ? "关闭" : "开启"}
+        </button>
+      </div>
+      <div class="kv kv-row">
+        <span class="kv-key">振动反馈</span>
+        <span class="kv-val">{feedbackState.haptics ? "已开启" : "已关闭"}</span>
+        <button class="btn btn-sm {feedbackState.haptics ? 'btn-ghost' : 'btn-primary'}" onclick={() => setHaptics(!feedbackState.haptics)}>
+          {feedbackState.haptics ? "关闭" : "开启"}
+        </button>
+      </div>
+      <p class="hint">点击按钮播放合成提示音（高频短音 40ms）并轻振 8ms；振动需设备支持（iOS 网页自动降级为仅音效）</p>
     </div>
 
     <div class="card panel rise" style="--i:3">

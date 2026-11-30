@@ -78,36 +78,42 @@ async def main() -> None:
 
         # ---- 平板全宽（2026-11-29 用户反馈「平板底栏不贴两边」）----
         # Manifest 已加 resizeableActivity=true + supports-screens 全档（参照实现 同款），
-        # 平板下 WebView 全宽渲染：底栏 x=0 且宽度=视口宽，首项左缘贴 0、末项
-        # 右缘贴视口右缘（无信箱居中）。
+        # 平板下 WebView 全宽渲染。
         # ---- 横屏适配（2026-11-30 用户裁定「给横屏适配」）----
         # 0.2.33 APK 实测 Manifest 已带 resizeableActivity 仍被报不行：
         # ①页面容器 1100px 居中上限 → 宽横屏下内容成条不贴边，0.2.34 移除上限
         #   全宽流式；②Android 7/8 max_aspect 信箱规则 → Manifest 补声明。
-        # 宽横屏三档视口断言：外壳顶/底栏全宽贴两边、页面容器 x=16（content
-        # padding）且宽=视口-32、无横向溢出（信箱居中 / 上限回潮即失败）。
+        # ---- 横屏一律侧栏（v0.2.37 用户裁定「横屏必须侧栏」：iPad 横屏等高视口
+        #   仍底栏被实测否决，v0.2.36 的矮横屏限位拓宽为 orientation:landscape）----
+        # 宽横屏三档视口断言：导航已转左侧 Rail（x=0 窄列、占满内容区高），
+        # 顶栏全宽贴边、页面容器 x=16（content padding）且宽=视口-32、无横向溢出
+        # （底栏形态 / 信箱居中 / 1100px 上限回潮即失败）。
         for tw, th, tag in ((1280, 800, "1280"), (1366, 1024, "1366"), (1600, 900, "1600")):
             await page.set_viewport_size({"width": tw, "height": th})
             await page.wait_for_timeout(450)
             vp = page.viewport_size
-            bn_box = await page.locator(".bottom-nav").bounding_box()
-            assert bn_box and abs(bn_box["x"]) < 1 and abs(bn_box["width"] - vp["width"]) < 2, (
-                f"{tw}x{th} 底栏未贴两边：{bn_box}"
+            rail_box = await page.locator(".bottom-nav").bounding_box()
+            assert rail_box and abs(rail_box["x"]) < 1 and rail_box["width"] <= 80, (
+                f"{tw}x{th} 横屏导航未转左侧 Rail（底栏回潮）：{rail_box}"
+            )
+            assert rail_box and rail_box["y"] >= 38 and rail_box["height"] >= th - 60, (
+                f"{tw}x{th} 左侧 Rail 未占满内容区高度：{rail_box}"
             )
             first_item = await page.locator(".bottom-nav .bn-item").first.bounding_box()
             last_item = await page.locator(".bottom-nav .bn-item").last.bounding_box()
-            assert first_item and first_item["x"] < 8, f"{tw}x{th} 底栏首项未贴左缘：x={first_item and first_item['x']}"
-            assert last_item and abs(last_item["x"] + last_item["width"] - vp["width"]) < 8, (
-                f"{tw}x{th} 底栏末项未贴右缘"
+            assert first_item and first_item["x"] < 8, f"{tw}x{th} Rail 首项未贴左缘：x={first_item and first_item['x']}"
+            assert last_item and last_item["y"] + last_item["height"] <= th + 1, (
+                f"{tw}x{th} Rail 末项溢出视口：y={last_item and round(last_item['y'] + last_item['height'])}/{th}"
             )
             tb_box = await page.locator(".topbar").bounding_box()
             assert tb_box and abs(tb_box["width"] - vp["width"]) < 2, f"{tw}x{th} 顶栏未全宽"
             zl_box = await page.locator(".classic-home").bounding_box()
-            assert zl_box and abs(zl_box["x"] - 16) < 6, (
-                f"{tw}x{th} 主页容器未贴左缘（应=content padding 16）：x={zl_box and zl_box['x']}"
+            # 左侧 Rail 56px + content padding 16px = 容器 x=72（v0.2.37 横屏一律侧栏）
+            assert zl_box and abs(zl_box["x"] - 72) < 6, (
+                f"{tw}x{th} 主页容器未贴 Rail 右缘（应=56+16=72）：x={zl_box and zl_box['x']}"
             )
-            assert zl_box and zl_box["width"] >= vp["width"] - 36, (
-                f"{tw}x{th} 主页容器宽 {zl_box and zl_box['width']}px < 视口-32：1100px 居中上限回潮"
+            assert zl_box and zl_box["width"] >= vp["width"] - 56 - 36, (
+                f"{tw}x{th} 主页容器宽 {zl_box and zl_box['width']}px < 视口-56-32：1100px 居中上限回潮"
             )
             overflow_px = await page.evaluate(
                 "document.documentElement.scrollWidth - document.documentElement.clientWidth")
@@ -120,14 +126,19 @@ async def main() -> None:
                 f" / grid_w={wgrid_box and round(wgrid_box['width'])}"
             )
             await page.screenshot(path=str(OUT / f"00c-landscape-{tag}-fullwidth.png"))
-        # 版本页 .page 全局容器同规则（.page + .page-wide 双类）
+        # 版本页 .page 全局容器同规则（.page + .page-wide 双类）+ iPad 横屏
+        # Rail 形态显式断言（1366x1024 = iPad 横屏典型视口，v0.2.37 用户实测视口）
         await page.set_viewport_size({"width": 1366, "height": 1024})
         await page.wait_for_timeout(400)
+        ipad_rail = await page.locator(".bottom-nav").bounding_box()
+        assert ipad_rail and abs(ipad_rail["x"]) < 1 and ipad_rail["width"] <= 80, (
+            f"iPad 横屏（1366x1024）导航未转左侧 Rail：{ipad_rail}"
+        )
         await go_rail("版本")
         pg_box = await page.locator("section.page").first.bounding_box()
         vp = page.viewport_size
-        assert pg_box and abs(pg_box["x"] - 16) < 6 and pg_box["width"] >= vp["width"] - 36, (
-            f"1366 版本页 .page 未全宽贴边：{pg_box}"
+        assert pg_box and abs(pg_box["x"] - 72) < 6 and pg_box["width"] >= vp["width"] - 56 - 36, (
+            f"1366 版本页 .page 未贴 Rail 右缘全宽：{pg_box}"
         )
         await page.screenshot(path=str(OUT / "00d-landscape-1366-versions.png"))
         await go_home()
@@ -143,9 +154,8 @@ async def main() -> None:
         #      桌面密度在 300px 高视口下第一屏只剩碎片 = 拉伸不是适配）----
         # 动作菜单卡（停泊行+皮肤区+账号条+版本行）必须一屏放下（底缘不越过
         # 底栏顶缘）；版本/服务器卡 span 3/6 两列并排（参照实现 CardGrid 手机档）。
-        # ---- 横屏侧栏（2026-11-30 用户裁定「横屏放弃底栏」：300px 高视口下
-        #      底栏吃 46px 纵向空间、每页内容被它切断；6 项转左侧 Rail——
-        #      x=0 窄列、占满内容区高度；平板/桌面(>420px)仍为底部导航）----
+        # ---- 横屏侧栏（v0.2.37 用户裁定「横屏必须侧栏」：orientation:landscape
+        #      全部生效——6 项转左侧 Rail：x=0 窄列、占满内容区高度；竖屏仍为底部导航）----
         rail_box = await page.locator(".bottom-nav").bounding_box()
         assert rail_box and abs(rail_box["x"]) < 1 and rail_box["width"] <= 80, (
             f"矮横屏下导航未转左侧 Rail：{rail_box}"
@@ -164,6 +174,16 @@ async def main() -> None:
             f" / grid_w={grid_box and round(grid_box['width'])}"
         )
         await page.screenshot(path=str(OUT / "01-home-action-menu.png"))
+        # ---- 竖屏兜底（orientation:landscape 收窄后竖屏仍为底部导航形态：
+        #      309x703 兜底视口，底栏全宽贴底、高度 52px）----
+        await page.set_viewport_size({"width": 309, "height": 703})
+        await page.wait_for_timeout(450)
+        p_bn = await page.locator(".bottom-nav").bounding_box()
+        assert p_bn and abs(p_bn["y"] + p_bn["height"] - 703) < 2 and p_bn["width"] >= 307, (
+            f"竖屏底部导航形态丢失（被 Rail 劫持）：{p_bn}"
+        )
+        await page.set_viewport_size({"width": 703, "height": 309})
+        await page.wait_for_timeout(450)
         # 停泊侧切换（参照实现 ActionMenuSide 同款语义）
         await page.get_by_text("停泊：左").click()
         await page.wait_for_timeout(400)
@@ -367,8 +387,15 @@ async def main() -> None:
         # + Row[版本列表 6.5 | 项目信息 3.5]（参照实现 DownloadAddonScreen 同款）
         # + 只看MC正式版 / 搜索MC版本筛选（参照实现 Versions 同款）
         await page.locator(".mr-card .btn", has_text="版本列表").first.click()
-        await page.wait_for_timeout(2600)
+        await page.wait_for_timeout(600)
         assert await page.locator(".mr-detail-ov").count() == 1, "详情覆盖层未渲染（全屏展开）"
+        # 版本数据 = Modrinth 真接口：detailLoading 归零前筛选条不渲染，
+        # 固定 sleep 在接口慢时必假失败 —— 条件等待 18s 上限
+        try:
+            await page.wait_for_selector(".mr-ver-filter", timeout=18000)
+        except Exception:
+            loading = await page.locator(".mr-detail .list-note").all_inner_texts()
+            raise AssertionError(f"版本筛选条 18s 未渲染（真接口未归位）：loading={loading}")
         ov_box = await page.eval_on_selector(
             ".mr-detail-ov",
             "el => { const r = el.getBoundingClientRect(); return [r.top, r.left, r.width, r.height].join(','); }")

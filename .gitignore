@@ -38,3 +38,4 @@ scripts/zl2_ref/
 
 # Python 运行缓存
 __pycache__/
+.ref-cache/

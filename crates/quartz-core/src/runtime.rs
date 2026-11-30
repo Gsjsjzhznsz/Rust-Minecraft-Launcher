@@ -17,8 +17,13 @@
 //!    include_bytes）：否则 GC 线程 scudo CHECK -> SIGABRT（退出码 134）。
 //!    壳层在 spawn java 时注入，pack 内容无需改动。
 //!
-//! Java 版本覆盖：JRE17 覆盖 Minecraft 1.13–1.20.4；1.20.5+ 需要 Java 21、
-//! 1.12- 需要 Java 8 —— 下载源待 M1 接入（见 [`spec_for`] 与 ROADMAP）。
+//! Java 版本覆盖（与参照实现 Jre 枚举逐位对齐：8/17/21/25）：
+//! - Java 25 —— MC 1.20.5+ 新档（1.21.x 实际要求 Java 21，25 为下代预留）
+//! - Java 21 —— MC 1.20.5+（1.20.5–1.21.x）
+//! - Java 17 —— MC 1.13–1.20.4
+//! - Java 8  —— MC <= 1.12（JDK8 老布局：libjvm 在 lib/<arch>/server/）
+//! 来源：17 = Pojav 官方 jre17-ec28559；8/21/25 = 参照实现 APK 内置包合并
+//! （universal + bin-arm64 → 顶层 bin/java 单包，见 scripts/assets_release.py）。
 
 use crate::error::{Error, Result};
 use crate::instance::DownloadProgress;
@@ -45,15 +50,16 @@ impl RuntimeSpec {
 }
 
 /// 按目标 Java 主版本 + 设备架构返回 pack 清单；无收录来源时返回 None。
+/// 收录：17 三架构（Pojav 官方）+ 8/21/25 arm64（参照实现 APK 内置合并包，
+/// 与本壳层 APK 的 aarch64 单架构一致）。
 pub fn spec_for(java_major: u32, arch: &str) -> Option<RuntimeSpec> {
-    if java_major != 17 {
-        // Java 21（MC 1.20.5+）/ Java 8（MC <= 1.12）来源待 M1 接入
-        return None;
-    }
-    let (arch, file, size): (&'static str, &'static str, u64) = match arch {
-        "arm64" => ("arm64", "jre17-arm64-20210825-release.tar.xz", 38_065_004),
-        "arm" => ("arm", "jre17-arm-20210914-release.tar.xz", 37_378_360),
-        "x86_64" => ("x86_64", "jre17-x86_64-20210825-release.tar.xz", 39_230_848),
+    let (arch, file, size): (&'static str, &'static str, u64) = match (java_major, arch) {
+        (17, "arm64") => ("arm64", "jre17-arm64-20210825-release.tar.xz", 38_065_004),
+        (17, "arm") => ("arm", "jre17-arm-20210914-release.tar.xz", 37_378_360),
+        (17, "x86_64") => ("x86_64", "jre17-x86_64-20210825-release.tar.xz", 39_230_848),
+        (21, "arm64") => ("arm64", "jre21-arm64.tar.xz", 25_647_852),
+        (25, "arm64") => ("arm64", "jre25-arm64.tar.xz", 38_032_856),
+        (8, "arm64") => ("arm64", "jre8-arm64.tar.xz", 13_850_488),
         _ => return None,
     };
     Some(RuntimeSpec {
@@ -74,12 +80,23 @@ pub fn java_bin(java_major: u32) -> PathBuf {
     install_dir(java_major).join("bin/java")
 }
 
+/// JVM libjvm.so 相对路径：JDK8 老布局为 lib/<arch>/server/（arm64 构建即
+/// lib/aarch64/server/），JDK9+ 为 lib/server/。is_installed/verify_install
+/// 两个路径都接受（防 8/17 装在同一目录语义混乱）。
+fn jvm_lib_paths(java_major: u32) -> [&'static str; 2] {
+    if java_major == 8 {
+        ["lib/aarch64/server/libjvm.so", "lib/server/libjvm.so"]
+    } else {
+        ["lib/server/libjvm.so", "lib/aarch64/server/libjvm.so"]
+    }
+}
+
 /// 是否已安装（bin/java + libjvm.so 双重判定，防半截解包）。
 pub fn is_installed(java_major: u32) -> bool {
     java_bin(java_major).exists()
-        && install_dir(java_major)
-            .join("lib/server/libjvm.so")
-            .exists()
+        && jvm_lib_paths(java_major)
+            .iter()
+            .any(|p| install_dir(java_major).join(p).exists())
 }
 
 /// 从 release 元文件读 JAVA_VERSION（不 spawn 进程，纯文件读取）。
@@ -102,9 +119,12 @@ pub fn verify_install(java_major: u32) -> Result<String> {
             dir.join("bin/java").display()
         )));
     }
-    if !dir.join("lib/server/libjvm.so").exists() {
+    if !jvm_lib_paths(java_major)
+        .iter()
+        .any(|p| dir.join(p).exists())
+    {
         return Err(Error::Other(
-            "JRE pack 不完整（缺少 lib/server/libjvm.so）".to_string(),
+            "JRE pack 不完整（缺少 lib*/server/libjvm.so）".to_string(),
         ));
     }
     Ok(installed_version(java_major).unwrap_or_else(|| format!("{java_major}")))
@@ -124,7 +144,7 @@ pub async fn download_and_install(
 ) -> Result<PathBuf> {
     let spec = spec_for(java_major, arch).ok_or_else(|| {
         Error::Other(format!(
-            "暂无 Java {java_major}（{arch}）的运行时 pack 下载源（Java 21/8 来源待 M1 接入）"
+            "暂无 Java {java_major}（{arch}）的运行时 pack 下载源（收录：8/21/25 arm64、17 三架构）"
         ))
     })?;
 
@@ -286,13 +306,42 @@ pub(crate) mod tests {
         );
         assert!(arm64.size > 30_000_000);
 
-        // arm32 / x86_64 也有源
+        // arm32 / x86_64 也有源（17）
         assert!(spec_for(17, "arm").is_some());
         assert!(spec_for(17, "x86_64").is_some());
-        // 未收录：Java 21 / 8 / 未知架构
-        assert!(spec_for(21, "arm64").is_none());
-        assert!(spec_for(8, "arm64").is_none());
+        // v0.2.37 补齐：Java 8/21/25 arm64（参照实现 APK 内置合并包）
+        let j21 = spec_for(21, "arm64").expect("arm64 JRE21 必须有源");
+        assert_eq!(j21.file, "jre21-arm64.tar.xz");
+        assert!(j21.size > 20_000_000 && j21.size < 30_000_000);
+        let j25 = spec_for(25, "arm64").expect("arm64 JRE25 必须有源");
+        assert_eq!(j25.file, "jre25-arm64.tar.xz");
+        let j8 = spec_for(8, "arm64").expect("arm64 JRE8 必须有源");
+        assert_eq!(j8.file, "jre8-arm64.tar.xz");
+        assert!(j8.size > 10_000_000 && j8.size < 16_000_000);
+        // 未收录：8/21/25 的非 arm64 架构、未知架构
+        assert!(spec_for(21, "arm").is_none());
+        assert!(spec_for(8, "x86_64").is_none());
         assert!(spec_for(17, "riscv").is_none());
+    }
+
+    #[test]
+    fn jre8_layout_compat() {
+        // JDK8 老布局：libjvm 在 lib/aarch64/server/ —— 两个判定路径都能命中
+        assert_eq!(jvm_lib_paths(8)[0], "lib/aarch64/server/libjvm.so");
+        assert_eq!(jvm_lib_paths(21)[0], "lib/server/libjvm.so");
+        let _guard = TEST_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("qz-rt8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        paths::set_runtime_jres_root(root.clone());
+        std::fs::create_dir_all(java_bin(8).parent().unwrap()).unwrap();
+        std::fs::write(java_bin(8), b"fake").unwrap();
+        std::fs::create_dir_all(install_dir(8).join("lib/aarch64/server")).unwrap();
+        std::fs::write(install_dir(8).join("lib/aarch64/server/libjvm.so"), b"fake").unwrap();
+        assert!(is_installed(8));
+        assert_eq!(verify_install(8).unwrap(), "8");
+        std::fs::remove_dir_all(&root).ok();
+        paths::set_runtime_jres_root(std::env::temp_dir().join("quartz-test-jres"));
     }
 
     #[test]

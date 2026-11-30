@@ -24,13 +24,18 @@ App 全部经固定直链消费：
   renderer-mobileglues-aarch64.apk  MobileGL-Dev 官方 V2.0.0 APK（原样）
   pojavlauncher-gladiolus.apk       Pojav gladiolus 官方 APK（LWJGL pack 提取源）
   jre17-arm64/arm/x86_64.tar.xz     PojavLauncherTeam jre17-ec28559 官方 tar.xz
+  jre8/21/25-arm64.tar.xz           参照实现 APK assets/runtimes 内置双包合并
+                                    （universal + bin-arm64 → 顶层 bin/java 单包）
 """
 import argparse
 import hashlib
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.request
 import zipfile
 
@@ -81,6 +86,47 @@ def from_ref_apk(entries):
     return [((REF_APK, f"lib/arm64-v8a/{n}"), n) for n in entries]
 
 
+def merge_jre(java_major):
+    """JVM 8/21/25：参照实现 APK 内置包（assets/runtimes/jre-<m>/）为 Pojav 运行时
+    拆分格式 —— universal.tar.xz（跨架构类库）+ bin-arm64.tar.xz（arm64 本体：
+    bin/java、release、架构专属 lib）。合并 = universal 先铺、bin-arm64 覆盖，
+    得到与 jre17 官方单包一致的顶层布局（./bin/java + lib*/server/libjvm.so +
+    release）。注意 JRE8 的 libjvm 在 lib/aarch64/server/（JDK8 老布局，
+    runtime.rs 的 jvm_lib 已兼容）。"""
+    out_name = f"jre{java_major}-arm64.tar.xz"
+    out_path = os.path.join(STAGE, out_name)
+    if os.path.exists(out_path):
+        print(f"[cache] {out_name} ({os.path.getsize(out_path)//1024} KB)")
+        return out_path
+    if not os.path.exists(REF_APK):
+        sys.exit("参照实现 APK 不在缓存（merge_jre 依赖其内置 JVM 包）")
+    work = os.path.join(STAGE, f".jre-{java_major}-merge")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    with zipfile.ZipFile(REF_APK) as apk:
+        for entry in (f"assets/runtimes/jre-{java_major}/universal.tar.xz",
+                      f"assets/runtimes/jre-{java_major}/bin-arm64.tar.xz"):
+            with tarfile.open(fileobj=io.BytesIO(apk.read(entry)), mode="r:xz") as t:
+                t.extractall(work, filter="data")  # noqa: S202 — 上游字节，sha256 锁定
+    merged = []
+    for root, dirs, names in os.walk(work):
+        for n in dirs + names:
+            p = os.path.join(root, n)
+            merged.append((p, os.path.relpath(p, work)))
+    merged.sort(key=lambda x: x[1])
+    if not merged:
+        sys.exit(f"jre{java_major} 合并结果为空 —— 提取步骤失效，禁止产出空包")
+    if not os.path.exists(os.path.join(work, "bin", "java")):
+        sys.exit(f"jre{java_major} 合并后缺 bin/java —— 布局异常")
+    with tarfile.open(out_path, "w:xz", preset=6) as out:
+        for p, rel in merged:
+            out.add(p, arcname=rel, recursive=False)
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"[merge] {out_name} ({os.path.getsize(out_path)//1024} KB, {len(merged)} 项)"
+          f" <- universal + bin-arm64")
+    return out_path
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--upload", action="store_true", help="上传到 GitHub 预发行版")
@@ -127,9 +173,14 @@ def main():
        os.path.join(STAGE, "pojavlauncher-gladiolus.apk"))
 
     # ---- JRE ----
+    # JRE17：Pojav 官方单包（tag jre17-ec28559，三架构）。
     jbase = "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559"
     for name in ("jre17-arm64-20210825-release.tar.xz", "jre17-arm-20210914-release.tar.xz", "jre17-x86_64-20210825-release.tar.xz"):
         dl(f"{jbase}/{name}", os.path.join(STAGE, name))
+    # JRE 8 / 21 / 25：参照实现 APK 内置双包合并（v0.2.37 起补齐，跟参照实现一模一样）。
+    # APK 只带 arm64 本体，故这三档仅 arm64 收录（本 APK 也只出 aarch64）。
+    for major in (8, 21, 25):
+        merge_jre(major)
 
     # ---- 指纹 ----
     # 散装中间件不入发行版（已打进各自 zip）
@@ -139,12 +190,16 @@ def main():
             os.remove(p)
     manifest = {}
     for f in sorted(os.listdir(STAGE)):
+        if f.startswith(".jre-"):
+            continue
         h = hashlib.sha256(open(os.path.join(STAGE, f), "rb").read()).hexdigest()
         manifest[f] = h
         print(f"{h[:16]}…  {f}  ({os.path.getsize(os.path.join(STAGE, f))//1024} KB)")
     with open(os.path.join(STAGE, "SHA256SUMS.txt"), "w") as fh:
         for f, h in manifest.items():
             fh.write(f"{h}  {f}\n")
+    manifest["SHA256SUMS.txt"] = hashlib.sha256(
+        open(os.path.join(STAGE, "SHA256SUMS.txt"), "rb").read()).hexdigest()
 
     if not args.upload:
         print("[done] 仅打包（--upload 上传）")
@@ -181,17 +236,22 @@ def main():
         print(f"[release] 已创建 {TAG}（id={rel['id']}）")
 
     upload_url = rel["upload_url"].split("{")[0] + "?name={name}"
-    existing = {a["name"] for a in rel.get("assets", [])}
+    assets_by_name = {a["name"]: a for a in rel.get("assets", [])}
 
     files = sorted(os.listdir(STAGE))
     for f in files:
+        if f.startswith(".jre-"):
+            continue
         path = os.path.join(STAGE, f)
-        if f in existing:
-            req = urllib.request.Request(f"{api}/releases/assets/{rel['id'] if False else ''}", headers=hdr)  # placeholder
-            # 删除旧资产再传（clobber 语义）
-            assets = json.load(urllib.request.urlopen(urllib.request.Request(f"{api}/releases/tags/{TAG}", headers=hdr)))["assets"]
-            aid = next(a["id"] for a in assets if a["name"] == f)
-            urllib.request.urlopen(urllib.request.Request(f"{api}/releases/assets/{aid}", headers=hdr, method="DELETE"))
+        local = manifest[f]
+        remote = assets_by_name.get(f)
+        # 内容一致跳过（GitHub 资产 digest = sha256），替换维护只传变更文件
+        if remote and remote.get("digest") == f"sha256:{local}":
+            print(f"[skip] {f}（远端一致）")
+            continue
+        if remote:
+            urllib.request.urlopen(urllib.request.Request(
+                f"{api}/releases/assets/{remote['id']}", headers=hdr, method="DELETE"))
             print(f"[re-upload] {f}（旧资产已删）")
         data = open(path, "rb").read()
         req = urllib.request.Request(upload_url.format(name=f), data=data,

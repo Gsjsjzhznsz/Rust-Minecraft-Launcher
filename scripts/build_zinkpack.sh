@@ -45,21 +45,21 @@ set -e
 
 ROOT=/home/z/my-project
 OUT=$ROOT/download/renderer-zink-aarch64.zip
-CACHE=$ROOT/.zl2-cache
+CACHE=$ROOT/.ref-cache
 mkdir -p "$ROOT/download" "$CACHE"
 
-参照实现_VER=2.8.2
-参照实现_APK_URL="https://github.com/ZalithLauncher/参照启动器/releases/download/${参照实现_VER}/ZalithLauncher-2.8.2-arm64-v8a.apk"
-参照实现_APK_SHA=532503adeb3a9a5b7236ba027f2c9473fd3fb19a1cf0e1970262dca52294fca8
-APK="$CACHE/ZalithLauncher-${参照实现_VER}-arm64-v8a.apk"
+REF_VER=2.8.2
+REF_APK_URL="https://github.com/ZalithLauncher/ZalithLauncher2/releases/download/${REF_VER}/ZalithLauncher-2.8.2-arm64-v8a.apk"
+REF_APK_SHA=532503adeb3a9a5b7236ba027f2c9473fd3fb19a1cf0e1970262dca52294fca8
+APK="$CACHE/ZalithLauncher-${REF_VER}-arm64-v8a.apk"
 
-echo "[zinkpack] 获取 参照实现 ${参照实现_VER} 官方 arm64 APK（缓存优先）"
+echo "[zinkpack] 获取 参照实现 ${REF_VER} 官方 arm64 APK（缓存优先）"
 if [ ! -f "$APK" ]; then
-  curl -fSL --retry 3 --connect-timeout 30 -o "$APK" "$参照实现_APK_URL"
+  curl -fSL --retry 3 --connect-timeout 30 -o "$APK" "$REF_APK_URL"
 fi
 ACTUAL_SHA=$(sha256sum "$APK" | awk '{print $1}')
-if [ "$ACTUAL_SHA" != "$参照实现_APK_SHA" ]; then
-  echo "[zinkpack] FATAL：参照实现 APK sha256 不匹配（期望 $参照实现_APK_SHA，实际 $ACTUAL_SHA）" >&2
+if [ "$ACTUAL_SHA" != "$REF_APK_SHA" ]; then
+  echo "[zinkpack] FATAL：参照实现 APK sha256 不匹配（期望 $REF_APK_SHA，实际 $ACTUAL_SHA）" >&2
   exit 1
 fi
 echo "[zinkpack] sha256 校验通过：$ACTUAL_SHA"
