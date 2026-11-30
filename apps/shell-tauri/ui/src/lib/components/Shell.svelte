@@ -138,8 +138,8 @@
     <TaskMenu />
   </main>
 
-  <!-- 底部导航（用户裁定恢复）：主页 / 版本 / 下载 / 联机 / 日志 / 设置 -->
-  <nav class="bottom-nav" aria-label="底部导航">
+  <!-- 主导航 6 项（矮横屏=左侧 Rail，平板/桌面=底部导航）：主页/版本/下载/联机/日志/设置 -->
+  <nav class="bottom-nav" aria-label="导航栏">
     {#each bottomNav as item (item.page)}
       <button
         class="bn-item"
@@ -289,6 +289,34 @@
     .topbar-rail-btn { width: 34px; height: 34px; }
     .topbar-rail-btn :global(.icon) { width: 20px; height: 20px; }
   }
+  /* 矮横屏（2026-11-30 用户裁定「横屏放弃底栏」：300px 高视口下底栏吃 46px
+     纵向空间，每页内容都被它切断）：外壳转 grid，6 个导航项原地变左侧 Rail
+     （M3 NavigationRail 同构：窄列 + 图标叠小标签），纵向空间全数还给内容；
+     平板/桌面（视口高 > 420px）仍是底部导航，DOM 不动、纯布局切换。 */
+  @media (max-height: 420px) {
+    .app-shell {
+      display: grid;
+      grid-template-columns: 56px minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .topbar { grid-column: 1 / -1; grid-row: 1; }
+    .content { grid-column: 2; grid-row: 2; min-width: 0; }
+    .bottom-nav {
+      grid-column: 1; grid-row: 2;
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: flex-start;
+      width: 56px;
+      height: auto;
+      padding-bottom: 0;
+      border-top: none;
+      border-right: var(--border-w) solid var(--border-dim);
+      overflow-y: auto;
+    }
+    .bn-item { padding: 3px 2px; gap: 1px; font-size: 10px; }
+    .bn-item :global(.icon) { width: 18px; height: 18px; }
+  }
+
   /* 演示 / 版本角标（低调放角落） */
   .demo-tag-shell,
   .version-tag-shell {

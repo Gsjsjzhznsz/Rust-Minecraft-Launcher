@@ -143,11 +143,19 @@ async def main() -> None:
         #      桌面密度在 300px 高视口下第一屏只剩碎片 = 拉伸不是适配）----
         # 动作菜单卡（停泊行+皮肤区+账号条+版本行）必须一屏放下（底缘不越过
         # 底栏顶缘）；版本/服务器卡 span 3/6 两列并排（ZL2 CardGrid 手机档）。
-        bn_h = (await page.locator(".bottom-nav").bounding_box())["height"]
+        # ---- 横屏侧栏（2026-11-30 用户裁定「横屏放弃底栏」：300px 高视口下
+        #      底栏吃 46px 纵向空间、每页内容被它切断；6 项转左侧 Rail——
+        #      x=0 窄列、占满内容区高度；平板/桌面(>420px)仍为底部导航）----
+        rail_box = await page.locator(".bottom-nav").bounding_box()
+        assert rail_box and abs(rail_box["x"]) < 1 and rail_box["width"] <= 80, (
+            f"矮横屏下导航未转左侧 Rail：{rail_box}"
+        )
+        assert rail_box and rail_box["y"] >= 38 and rail_box["height"] >= 180, (
+            f"左侧 Rail 未占满内容区高度：{rail_box}"
+        )
         am_box = await page.locator(".action-menu").bounding_box()
-        assert am_box and am_box["y"] + am_box["height"] <= 309 - bn_h + 2, (
-            f"矮横屏下动作菜单卡仍被底栏切断：bottom={am_box and round(am_box['y'] + am_box['height'], 1)}"
-            f" / 可用底缘={309 - bn_h}"
+        assert am_box and am_box["y"] + am_box["height"] <= 309 + 1, (
+            f"矮横屏下动作菜单卡超出视口：bottom={am_box and round(am_box['y'] + am_box['height'], 1)} / 309"
         )
         grid_box = await page.locator(".home-grid").bounding_box()
         card_box = await page.locator(".home-card").first.bounding_box()
