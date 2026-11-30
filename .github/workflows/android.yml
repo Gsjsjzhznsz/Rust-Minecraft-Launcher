@@ -59,11 +59,16 @@ jobs:
           path: /home/z/my-project/.toolchain
           key: toolchain-v2-${{ hashFiles('scripts/ensure-toolchain.sh') }}
       # ② cargo 编译产物（桥 + 壳层，aarch64-android 全量重编 ~15min → 增量秒级）
+      #    注意：hashFiles 的 pattern 必须真实存在——字面路径不存在（如
+      #    src-tauri/tauri/Cargo.lock，src-tauri/tauri 是一个普通文件不是目录）
+      #    会让 runner 抛「Fail to hash files under directory」直接终止 job
+      #    （v0.2.38 首跑 run 46437780370 即栽在这里）。
+      #    workspace 统一用根 Cargo.lock（覆盖 crates/*），壳层用自己的。
       - name: 缓存·cargo
         uses: actions/cache@v4
         with:
           path: /tmp/my-project/.qz-cargo-target
-          key: cargo-target-${{ hashFiles('apps/shell-tauri/src-tauri/Cargo.lock', 'crates/*/Cargo.lock', 'apps/shell-tauri/src-tauri/tauri/Cargo.lock') }}
+          key: cargo-target-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: cargo-target-
       # ③ gradle（wrapper 下载 + 构建缓存）
       - name: 缓存·gradle
