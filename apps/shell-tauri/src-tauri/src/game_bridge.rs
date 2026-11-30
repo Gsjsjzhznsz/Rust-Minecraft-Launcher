@@ -648,13 +648,21 @@ fn probe_renderer_egl(id: &str) -> Result<(), String> {
     let egl_lib = crate::renderers::spec_for(id)
         .map(|s| s.egl_lib)
         .unwrap_or("libEGL.so");
-    let path = dir.join(egl_lib);
+    // v0.2.38：egl_lib == "libEGL.so" = 系统 EGL 特殊值（gl4es/nggl4es 包装器
+    // 不带 EGL 实现，参照实现 同款走系统 libEGL）—— 按裸名 dlopen，
+    // 不做渲染层目录存在性检查。
+    let system_egl = egl_lib == "libEGL.so";
+    let path = if system_egl {
+        std::path::PathBuf::from("libEGL.so")
+    } else {
+        dir.join(egl_lib)
+    };
     let fail = |detail: String| -> Result<(), String> {
         let msg = format!("QUARTZ_RENDERER_EGL_FAIL:renderer={id}:{detail}");
         eprintln!("[quartz] 渲染层 EGL 预检失败：{msg}");
         Err(msg)
     };
-    if !path.exists() {
+    if !system_egl && !path.exists() {
         return fail(format!("渲染层库缺失 {}", path.display()));
     }
     unsafe {
@@ -2004,9 +2012,14 @@ unsafe fn run_game_from_spec(
     let egl_lib = crate::renderers::spec_for(&active_renderer)
         .map(|s| s.egl_lib)
         .unwrap_or("libEGL.so");
+    // v0.2.38：egl_lib == "libEGL.so" = 系统 EGL 特殊值（gl4es/nggl4es 包装器
+    // 同款，参照实现 dlsym_EGL 默认分支）—— 不设 POJAVEXEC_EGL，桥接层
+    // load_api 空值兜底自然落到系统 libEGL.so；SDL_EGL_LIBRARY 同理不设
+    // （渲染层目录下不存在该文件，is_file() 恒 false）。
+    let renderer_is_system_egl = egl_lib == "libEGL.so";
     // v0.2.37：OSM/VirGL 渲染层不设 POJAVEXEC_EGL（无 EGL 实现；VirGL 服务端
     // 由桥内部经系统 libEGL.so 初始化，见 quartz-bridge osm_bridge::virgl_init）。
-    if !renderer_is_osm {
+    if !renderer_is_osm && !renderer_is_system_egl {
         std::env::set_var(
             "POJAVEXEC_EGL",
             crate::renderers::install_dir(&active_renderer).join(egl_lib),
@@ -2035,7 +2048,10 @@ unsafe fn run_game_from_spec(
         //（NG-GL4ES 走 opengles3 EGL 桥；Panfrost/Freedreno/VirGL 走
         // gallium_* 离屏桥，quartz-bridge 按 gallium 前缀分流）。
         let pojav_renderer = match active_renderer.as_str() {
+            // v0.2.38：gl4es/nggl4es 对齐 参照实现 getRendererId（GL4ESRenderer
+            // = opengles2，NGGL4ESRenderer = opengles3）。
             "nggl4es" => "opengles3".to_string(),
+            "gl4es" => "opengles2".to_string(),
             "panfrost" => "gallium_panfrost".to_string(),
             "freedreno" => "gallium_freedreno".to_string(),
             "virgl" => "gallium_virgl".to_string(),

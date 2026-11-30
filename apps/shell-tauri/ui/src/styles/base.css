@@ -479,17 +479,18 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 /* 顶栏（参照实现 TopBar 40dp 常驻，全部宽度下唯一外壳）。
-   height = 40dp + 安全区：edge-to-edge（enableEdgeToEdge）下窗口延伸到状态
-   栏后面，env(safe-area-inset-top) 把顶栏内容推到时钟/电量下方；无延伸
-   （env=0）时恒等 40px，走查断言与桌面行为不变。 */
+   height = 40dp + 安全区：v0.2.38 起优先读壳层注入的 --qz-safe-top
+   （Android WebView 的 env(safe-area-inset-*) 恒为 0，挖孔机不避让 ——
+   MainActivity 经 WindowInsets 手动注入 px 值），网页演示态走 env() 兜底
+   （桌面 env=0 恒等 40px，走查断言不变）。 */
 .topbar {
   display: flex;
   align-items: center; justify-content: space-between;
   gap: 10px;
-  height: calc(40px + env(safe-area-inset-top, 0px));
+  height: calc(40px + var(--qz-safe-top, env(safe-area-inset-top, 0px)));
   flex: none;
   padding: 0;
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--qz-safe-top, env(safe-area-inset-top, 0px));
   background: var(--bg-nav);
   border-bottom: var(--border-w) solid var(--border-dim);
   position: relative; z-index: 10;
@@ -702,7 +703,7 @@ button.v-row:last-child { border-bottom: none; }
 .toast-wrap {
   position: fixed;
   left: 50%;
-  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(10px + var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)));
   transform: translateX(-50%);
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   z-index: 100;

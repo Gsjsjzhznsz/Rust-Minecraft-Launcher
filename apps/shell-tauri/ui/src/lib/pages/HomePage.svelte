@@ -66,10 +66,10 @@
     if (instId) instancesState.selectedId = instId;
     void launch();
   }
-  function openServerCardQuickPlay() {
-    /* 参照实现 ServerCard quick play：以指定服务器地址启动（Onboarding quick play 同语义）；
-       演示态网页无游戏运行时，提示走 APK。 */
-    alert("快速联机需游戏运行时（APK 内可用）；网页演示态仅展示服务器卡内容。");
+  /* v0.2.38：服务器卡快速联机 = 真实 --quickPlayServer 启动（MC 1.20+ / 26.x，
+     壳层门控；版本过老时后端报错 toast 提示）。不再 alert 占位。 */
+  function openServerCardQuickPlay(address: string) {
+    void launch(address);
   }
 
   /* ---- 停泊侧（参照实现 ActionMenuSide START/END 同款语义，持久化） ---- */
@@ -149,22 +149,28 @@
             </div>
             <p class="home-card-desc">
               {card.address
-                ? "保存服务器地址，游戏内可直接加入"
-                : "编辑卡片保存服务器地址后可快速联机"}
+                ? "已保存；点启动直接进服（1.20+）"
+                : "填入服务器地址后可快速联机"}
             </p>
             <div class="home-card-actions">
-              <button
-                class="btn btn-sm btn-ghost"
-                onclick={() => {
-                  const addr = window.prompt("服务器地址（host:port）", card.address);
-                  if (addr !== null) {
-                    card.address = addr.trim();
-                    persistGrid();
-                  }
+              <!-- v0.2.38：地址改为行内输入（Android WebView 不支持 window.prompt，
+                   旧版「编辑」按钮静默无效） -->
+              <input
+                class="server-addr-input"
+                placeholder="host:port"
+                aria-label="服务器地址"
+                value={card.address}
+                onchange={(e) => {
+                  card.address = (e.currentTarget as HTMLInputElement).value.trim();
+                  persistGrid();
                 }}
-              >编辑</button>
+              />
               {#if card.address}
-                <button class="btn-launch-icon" aria-label="快速联机" onclick={openServerCardQuickPlay}>
+                <button
+                  class="btn-launch-icon"
+                  aria-label="快速联机"
+                  onclick={() => openServerCardQuickPlay(card.address)}
+                >
                   <Icon name="play" />
                 </button>
               {/if}
@@ -173,29 +179,37 @@
         {/if}
       {/each}
     </div>
-    <p class="hint">卡片网格可移除（持久化）；新版本安装后自动生成版本卡片。</p>
   </div>
 
-  <!-- 操作菜单卡（停泊侧可换） -->
+    <!-- 操作菜单卡（停泊侧可换；v0.2.38 停泊切换收进卡内右上角小钮，
+         独立占位行撤除 —— 主页信息密度修复） -->
   <div class="action-col" class:side-right={side === "right"}>
-    <div class="action-dock">
-      <button class="btn btn-sm btn-ghost" aria-label="切换停泊侧" onclick={flipSide}>
-        {side === "left" ? "停泊：左" : "停泊：右"}
-      </button>
-    </div>
-
     <div class="card panel action-menu">
-      <!-- 皮肤模型区（参照实现 PetModelContent：原生 3D 皮肤渲染；演示态用头像块占位） -->
+      <!-- 皮肤模型区（参照实现 PetModelContent：原生 3D 皮肤渲染；演示态用头像块占位）
+           v0.2.38 压缩为一行（头像 + 账号类型徽标 + 停泊切换小钮），去掉
+           「原生层能力」占位文案与 96px 居中留白。 -->
       <div class="skin-model">
         {#if session.account}
           <span class="avatar skin-avatar" style={avatarStyle(session.account.uuid)}>
             {avatarLetter(session.account.username)}
           </span>
-          <span class="badge badge-dim">皮肤模型（原生层能力）</span>
+          <span class="badge badge-dim">{
+            session.account.kind === "offline"
+              ? "离线账号"
+              : session.account.kind === "microsoft"
+                ? "微软账号"
+                : "外置登录"
+          }</span>
         {:else}
           <span class="avatar skin-avatar skin-empty">?</span>
           <span class="badge badge-dim">暂无账号</span>
         {/if}
+        <button
+          class="side-toggle"
+          aria-label="切换停泊侧"
+          title="切换停泊侧"
+          onclick={flipSide}
+        >{side === "left" ? "停泊：左" : "停泊：右"}</button>
       </div>
 
       <!-- 账号条：点击进账号管理（参照实现 AccountAvatarRow 同款） -->
@@ -317,10 +331,6 @@
       order: 0 !important;
     }
   }
-  .action-dock {
-    display: flex;
-    justify-content: flex-end;
-  }
 
   /* HomeGrid 卡片（参照实现 CardGrid：12 列网格，默认版本卡大跨度） */
   .home-grid {
@@ -416,6 +426,23 @@
     justify-content: flex-end;
     gap: 8px;
   }
+  /* v0.2.38：服务器卡地址行内输入（Android WebView 无 window.prompt） */
+  .server-addr-input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--r-md, 12px);
+    border: var(--border-w) solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+  }
+  .server-addr-input:focus {
+    outline: none;
+    border-color: var(--primary);
+  }
   .btn-launch-icon {
     display: grid;
     place-items: center;
@@ -441,24 +468,49 @@
     gap: 10px;
     padding: 14px;
   }
+  /* 皮肤模型区：v0.2.38 压缩为一行（头像 + 账号类型徽标 + 停泊切换小钮）
+     —— 原 96px 居中留白与「原生层能力」占位文案是主页信息杂乱的主因之一 */
   .skin-model {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    justify-content: center;
     gap: 10px;
-    padding: 16px 8px 10px;
-    min-height: 96px;
+    padding: 6px 8px;
+    min-height: 0;
     border-radius: var(--r-md, 12px);
     background: var(--bg-inset);
     overflow: hidden;
   }
   .skin-avatar {
-    width: 56px;
-    height: 56px;
-    font-size: 24px;
+    width: 34px;
+    height: 34px;
+    font-size: 15px;
+    flex-shrink: 0;
   }
   .skin-empty { color: var(--text-faint); }
+  /* 徽标可收缩（窄卡下省略号让位给停泊钮） */
+  .skin-model :global(.badge) {
+    min-width: 0;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 停泊切换小钮：右对齐收在皮肤行内（原独立占位行撤除） */
+  .side-toggle {
+    margin-left: auto;
+    flex: none;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: var(--border-w) solid transparent;
+    background: transparent;
+    color: var(--text-faint);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .side-toggle:hover { color: var(--text); background: var(--bg-hover); }
   .action-account {
     display: flex;
     align-items: center;
@@ -637,13 +689,11 @@
      703-800x300 视口下按桌面密度渲染 = 一屏一张巨卡 + 皮肤区 96px 居中留白 +
      账号行被底栏切断。本档对齐 参照实现 手机横屏密度：
      - 版本/服务器卡 span 3/6 → 两列并排（参照实现 CardGrid 手机档同款跨度）；
-     - 皮肤区横排左对齐（头像+徽标同行）压到 ~46px；
-     - 动作菜单卡（停泊行+皮肤区+账号条+版本行）一屏放下不滚动。
+     - 皮肤区/动作菜单卡已默认紧凑（v0.2.38），仅再收紧内距与字号。
      平板/桌面（视口高 > 420px）不受影响。 */
   @media (max-height: 420px) {
     .classic-home { gap: 10px; }
     .home-grid-area { gap: 6px; }
-    .home-grid-area .hint { display: none; }
     .home-grid { gap: 8px; }
     .home-card { min-height: 0; padding: 10px 12px; gap: 5px; }
     .home-card-head { gap: 8px; }
@@ -653,18 +703,11 @@
     .home-card-desc { font-size: 11.5px; }
     .btn-launch-icon { width: 32px; height: 32px; }
     .action-col { gap: 4px; min-width: 190px; max-width: none; }
-    .action-dock { line-height: 1; }
-    .action-dock .btn { padding: 3px 10px; font-size: 12px; }
     .action-menu { padding: 10px; gap: 7px; }
-    .skin-model {
-      min-height: 0;
-      padding: 6px 8px;
-      gap: 8px;
-      justify-content: flex-start;
-      flex-wrap: nowrap;
-    }
-    .skin-avatar { width: 34px; height: 34px; font-size: 15px; }
+    .skin-model { padding: 4px 6px; gap: 8px; }
+    .skin-avatar { width: 28px; height: 28px; font-size: 12px; }
     .skin-model :global(.badge) { font-size: 10.5px; }
+    .side-toggle { padding: 2px 8px; font-size: 11px; }
     .action-account { padding: 5px 10px; gap: 8px; }
     .action-version-row { gap: 6px; }
     .action-version-icon { width: 42px; }

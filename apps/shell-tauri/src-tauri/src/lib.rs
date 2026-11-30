@@ -1125,6 +1125,7 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
         window: None,
         client_jar_path: None,
         lwjgl_classes_jar: None,
+            quick_play_server: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -1895,17 +1896,21 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
 // ---- authlib-injector 外置登录 ----
 
 /// authlib 外置登录（Yggdrasil 协议）：成功后写入 accounts.json 并选中。
+/// v0.2.38：多角色账号支持 —— `profile` 可选角色名，按名在
+/// availableProfiles 里选（不填沿用 selectedProfile/单档案自动选）。
 #[tauri::command]
 async fn authlib_login(
     server: String,
     username: String,
     password: String,
+    profile: Option<String>,
 ) -> Result<auth::Account, String> {
     let client = meta::http_client();
-    let account = auth::authlib::login(&client, &server, &username, &password)
-        .await
-        .map_err(|e| format!("外置登录失败：{e}"))?;
-    // injector jar 未就绪只警告不阻塞（启动时再检查）
+    let account =
+        auth::authlib::login(&client, &server, &username, &password, profile.as_deref())
+            .await
+            .map_err(|e| format!("外置登录失败：{e}"))?;
+    // injector jar 未就绪只警告不阻塞（v0.2.38 起 launch_game 启动前自动补下）
     auth::add_account(account.clone()).map_err(|e| e.to_string())?;
     Ok(account)
 }
@@ -2958,12 +2963,30 @@ fn launch_preflight(version_id: String) -> serde_json::Value {
     })
 }
 
+/// --quickPlayServer 版本门控：1.20+（旧式版本号 1.x.y）与 26.x（新版式）。
+fn supports_quick_play(version_id: &str) -> bool {
+    // --quickPlayServer：MC 1.20+（1.7.x~1.19.x 用 --server/--port 且需自定义
+    // Connect 逻辑，不提供）；2026 起新版式 26.x 同样支持。
+    if let Some(rest) = version_id.strip_prefix("1.") {
+        let minor = rest.split(['.', '-']).next().unwrap_or("");
+        return minor.parse::<u32>().map(|n| n >= 20).unwrap_or(false);
+    }
+    version_id
+        .split(['.', '-'])
+        .next()
+        .unwrap_or("")
+        .parse::<u32>()
+        .map(|n| n >= 26)
+        .unwrap_or(false)
+}
+
 /// 解析版本 JSON（含 inheritsFrom 链）并装配 LaunchPlan。
 /// 实例隔离：instance_id 有值时游戏目录 = 实例目录（saves/mods/config 隔离，
 /// 资产/库仍全局共享，与 FCL 的版本隔离语义一致）。
 fn build_plan_for(
     version_id: &str,
     instance_id: Option<&str>,
+    quick_play_server: Option<&str>,
 ) -> Result<(model::VersionJson, jvmops::LaunchPlan, u32), String> {
     let resolved =
         meta::resolve_version_chain(version_id).map_err(|e| format!("版本解析失败：{e}"))?;
@@ -3031,6 +3054,7 @@ fn build_plan_for(
         java_path: None,
         window: None,
         lwjgl_classes_jar: lwjgl_jar,
+        quick_play_server: quick_play_server.map(String::from),
     })
     .map_err(|e| format!("启动计划装配失败：{e}"))?;
     Ok((version, plan, major))
@@ -3787,9 +3811,10 @@ fn ensure_turnip_pack(app: &AppHandle) {
 /// 桌面：JVM 子进程。JVM pack 缺失时返回 `RUNTIME_MISSING:<major>`，UI 自动触发下载。
 /// instance_id 有值时启动到实例隔离目录（FCL 版本隔离语义）。
 #[tauri::command]
-fn launch_game(
+async fn launch_game(
     version_id: String,
     instance_id: Option<String>,
+    quick_play_server: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -3810,7 +3835,48 @@ fn launch_game(
     if running {
         return Err("已有游戏进程在运行，请先停止后再启动".to_string());
     }
-    let (_version, plan, major) = build_plan_for(&version_id, instance_id.as_deref())?;
+    // v0.2.38：服务器快速启动版本门控 —— --quickPlayServer 为 1.20+（旧式
+    // 版本号）与 26.x（新版式）语法，更老版本直接报错（否则静默不带参启动，
+    // 用户以为已连接）。
+    if let Some(qs) = quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !supports_quick_play(&version_id) {
+            return Err(format!(
+                "版本 {version_id} 不支持服务器快速启动（需 1.20+ / 26.x）：{qs}"
+            ));
+        }
+    }
+    // v0.2.38：外置登录账号启动前自动补装 authlib-injector agent —— 此前
+    // 只依赖用户手动点「下载 agent」，漏点则 -javaagent 指向不存在的 jar，
+    // JVM 直接起不来（用户视角 =「外置登录用不了」）。
+    if let Ok(Some(acc)) = auth::active_account() {
+        if matches!(acc.kind, auth::AccountKind::Authlib)
+            && !auth::authlib::injector_jar().exists()
+        {
+            let _ = app.emit(
+                "launch://log",
+                &LaunchLog {
+                    source: "quartz".into(),
+                    line: "[quartz] 外置登录账号：authlib-injector agent 未就绪，自动下载…".into(),
+                },
+            );
+            let client = meta::http_client();
+            let ver = auth::authlib::download_injector(&client)
+                .await
+                .map_err(|e| format!("authlib-injector agent 下载失败：{e}（外置登录必需，可在账户页手动重试）"))?;
+            let _ = app.emit(
+                "launch://log",
+                &LaunchLog {
+                    source: "quartz".into(),
+                    line: format!("[quartz] authlib-injector agent 就绪（{ver}）"),
+                },
+            );
+        }
+    }
+    let (version, plan, major) = build_plan_for(
+        &version_id,
+        instance_id.as_deref(),
+        quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    )?;
     if !runtime::is_installed(major) {
         return Err(format!("RUNTIME_MISSING:{major}"));
     }

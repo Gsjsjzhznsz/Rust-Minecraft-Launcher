@@ -122,7 +122,14 @@ pub fn catalog() -> &'static [RendererSpec] {
         RendererSpec {
             id: "nggl4es",
             name: "Krypton Wrapper (NG-GL4ES)",
-            egl_lib: "libng_gl4es.so",
+            // v0.2.38 修复「切换不了渲染器」（实机 launch-1796045020：
+            // QUARTZ_RENDERER_EGL_FAIL:eglGetDisplay 符号缺失 → 永远回退
+            // MobileGlues）：Krypton 不带 EGL wrapper —— 参照实现
+            // NGGL4ESRenderer 无 POJAVEXEC_EGL，EGL 走系统 libEGL（真 GLES3
+            // 上下文），gl* 符号经 -Dorg.lwjgl.opengl.libname 从本库解析。
+            // egl_lib = "libEGL.so" = 系统 EGL 特殊值（按名 dlopen，
+            // 不落渲染层目录）。
+            egl_lib: "libEGL.so",
             gl_lib: "libng_gl4es.so",
             note: "GL4ES 增强分支，GLES3 直转；高版本支持至 26.2（新机型推荐）",
             source: Some(PackSource::ZipExtract(URL_NGGL4ES_ZIP, &[
@@ -132,7 +139,7 @@ pub fn catalog() -> &'static [RendererSpec] {
             ])),
             // 预载顺序 = 依赖拓扑：libc++_shared（shaderconv 的 NEEDED）->
             // shaderconv（libng_gl4es 运行期按名 dlopen，同目录预载后全局
-            // 命中）。主库本体经 POJAVEXEC_EGL 加载，不在预载清单。
+            // 命中）。主库本体经 -Dorg.lwjgl.opengl.libname 加载，不在预载清单。
             preload: &["libc++_shared.so", "libshaderconv.so"],
             size_hint: "约 9 MB",
             rev: 0,
@@ -140,7 +147,11 @@ pub fn catalog() -> &'static [RendererSpec] {
         RendererSpec {
             id: "gl4es",
             name: "Holy GL4ES",
-            egl_lib: "libgl4es_114.so",
+            // v0.2.38：同 nggl4es —— libgl4es_114.so（Pojav v3_openjdk 构建）
+            // 也不导出 EGL 符号（readelf 实测仅 gl*），参照实现 GL4ESRenderer
+            // 同样无 POJAVEXEC_EGL，EGL 走系统 libEGL。原配置预检必败，
+            // 与 nggl4es 同为「切换不了渲染器」的根因。
+            egl_lib: "libEGL.so",
             gl_lib: "libgl4es_114.so",
             note: "GL2.1→GLES2，老版本/低配兜底",
             source: Some(PackSource::ZipExtract(URL_GL4ES_ZIP, &[

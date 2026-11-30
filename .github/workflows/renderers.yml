@@ -1,0 +1,71 @@
+name: Renderer packs
+
+# 渲染层驱动包构建（v0.2.38 从 android.yml 剥离，2026-11-30 用户裁定
+# 「去除掉没有用的构建，把它分离出来」）：
+# - Turnip（Mesa freedreno Vulkan ICD）与 Zink（Mesa 五件套）驱动包独立构建；
+# - App 运行时统一从 runtime-assets 预发行版固定直链消费（scripts/assets_release.py
+#   负责上传到 runtime-assets），版本 Release 的 renderer zip 无消费者；
+# - 本流水线只做「包还能不能构建出来」的验证 + Artifact 存档，
+#   不阻塞 APK 主流水线，也不写 Release。
+# 触发：手动（workflow_dispatch）或驱动构建脚本/补丁变更时自动。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/build_turnip.sh"
+      - "scripts/build_zinkpack.sh"
+      - "scripts/mesa-turnip-plain-gpa.patch"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renderers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 路径兼容层
+        run: |
+          sudo mkdir -p /home/z
+          sudo ln -sfn "$GITHUB_WORKSPACE" /home/z/my-project
+          mkdir -p /tmp/my-project/.qz-tmp /tmp/my-project/.qz-cargo-target
+
+      - name: 缓存·工具链
+        uses: actions/cache@v4
+        with:
+          path: /home/z/my-project/.toolchain
+          key: toolchain-v2-${{ hashFiles('scripts/ensure-toolchain.sh') }}
+
+      # zink pack 提取依赖 JDK（apk 解包校验脚本）；turnip 需要 SDK/NDK 工具链
+      - name: 构建工具链
+        run: sh scripts/ensure-toolchain.sh
+
+      - name: 构建 Turnip 驱动包
+        run: sh scripts/build_turnip.sh
+
+      - name: 构建 Zink 渲染层包
+        run: sh scripts/build_zinkpack.sh
+
+      - name: 产物信息
+        run: |
+          ls -la /home/z/my-project/download/renderer-turnip-aarch64.zip
+          ls -la /home/z/my-project/download/renderer-zink-aarch64.zip
+
+      - name: 上传 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renderer-packs
+          path: |
+            /home/z/my-project/download/renderer-turnip-aarch64.zip
+            /home/z/my-project/download/renderer-zink-aarch64.zip
+          if-no-files-found: error
+          retention-days: 30

@@ -36,6 +36,8 @@
   let authlibServer = $state("");
   let authlibUser = $state("");
   let authlibPass = $state("");
+  /* v0.2.38：多角色账号 —— 服务器返回多个 availableProfiles 时按名选。 */
+  let authlibProfile = $state("");
 
   /* 登录方式弹窗（参照实现 LoginMenuOperation）：离线 / 微软 / authlib */
   type LoginMethod = "offline" | "microsoft" | "authlib";
@@ -77,7 +79,7 @@
   }
 
   async function submitAuthlib() {
-    await authlibLogin(authlibServer.trim(), authlibUser.trim(), authlibPass);
+    await authlibLogin(authlibServer.trim(), authlibUser.trim(), authlibPass, authlibProfile);
   }
 
   function copyUuid(uuid: string) {
@@ -222,8 +224,18 @@
         <div class="add-row" style="margin-top:10px">
           <input placeholder="邮箱或用户名" autocomplete="off" bind:value={authlibUser} />
           <input type="password" placeholder="密码" autocomplete="off" bind:value={authlibPass} />
+        </div>
+        <div class="add-row" style="margin-top:8px">
+          <input
+            placeholder="角色名（可选；账号有多角色时填）"
+            autocomplete="off"
+            bind:value={authlibProfile}
+          />
           <button class="btn btn-primary" onclick={submitAuthlib}>登录</button>
         </div>
+        <p class="hint" style="margin-top:6px">
+          登录成功后启动会自动下载 authlib-injector agent（无需手动）。
+        </p>
         {#if authlibForm.error}
           <div class="alert alert-error" transition:fade>{authlibForm.error}</div>
         {/if}

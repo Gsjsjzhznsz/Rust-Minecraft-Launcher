@@ -104,6 +104,9 @@ pub struct PlanInputs<'a> {
     /// Android 专用：移植版 LWJGL 合并类 jar（提供时整体替换 org.lwjgl:* 类路径，
     /// 因 Mojang natives-linux 为 glibc 构建、bionic 无法加载；见 [`crate::lwjgl`]）。
     pub lwjgl_classes_jar: Option<PathBuf>,
+    /// 服务器快速启动（v0.2.38）：主页服务器卡的地址（host:port），有值时
+    /// 追加 --quickPlayServer（MC 1.20+ / 26.x 语法，门控在壳层 launch_game）。
+    pub quick_play_server: Option<String>,
 }
 
 pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
@@ -250,6 +253,11 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
     } else if let Some(legacy) = &version.minecraft_arguments {
         game_args.extend(legacy.split_whitespace().map(|s| expand_str(s, &vars)));
     }
+    // 服务器快速启动（v0.2.38）：主页服务器卡 → --quickPlayServer host:port。
+    if let Some(server) = input.quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        game_args.push("--quickPlayServer".into());
+        game_args.push(server.to_string());
+    }
 
     Ok(LaunchPlan {
         java_path: input.java_path.clone(),
@@ -389,6 +397,7 @@ mod tests {
             java_path: None,
             window: None,
             lwjgl_classes_jar: None,
+            quick_play_server: None,
         })
         .unwrap();
 
@@ -472,6 +481,7 @@ mod tests {
             java_path: None,
             window: None,
             lwjgl_classes_jar: Some(fake_jar.clone()),
+            quick_play_server: None,
         })
         .unwrap();
 

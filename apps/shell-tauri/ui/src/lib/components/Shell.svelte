@@ -242,17 +242,19 @@
   .topbar-rail-btn:hover { color: var(--text); background: var(--bg-hover); }
   .topbar-rail-btn :global(.icon) { width: 24px; height: 24px; }
 
-  /* 底部导航：6 项图标 + 小标签（用户裁定恢复，常驻全部宽度） */
+  /* 底部导航：6 项图标 + 小标签（用户裁定恢复，常驻全部宽度）
+     v0.2.38：padding-bottom 优先读壳层注入的 --qz-safe-bottom
+     （Android WebView env() 恒 0，手势条/挖孔避让靠注入值）。 */
   .bottom-nav {
     display: flex;
     align-items: stretch;
     flex: none;
-    height: 52px;
+    height: calc(52px + var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)));
     background: var(--bg-nav);
     border-top: var(--border-w) solid var(--border-dim);
     position: relative;
     z-index: 10;
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-bottom: var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px));
   }
   .bn-item {
     flex: 1;
@@ -298,13 +300,14 @@
   @media (orientation: landscape) {
     .app-shell {
       display: grid;
-      grid-template-columns: 56px minmax(0, 1fr);
+      /* 第一列 = 安全区（挖孔在侧缘时不压 Rail 图标；桌面/无缺口 = 0） */
+      grid-template-columns: var(--qz-safe-left, 0px) 56px minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr);
     }
     .topbar { grid-column: 1 / -1; grid-row: 1; }
-    .content { grid-column: 2; grid-row: 2; min-width: 0; }
+    .content { grid-column: 3; grid-row: 2; min-width: 0; }
     .bottom-nav {
-      grid-column: 1; grid-row: 2;
+      grid-column: 2; grid-row: 2;
       flex-direction: column;
       align-items: stretch;
       justify-content: flex-start;

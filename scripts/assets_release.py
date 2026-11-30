@@ -164,9 +164,19 @@ def main():
     import shutil
     shutil.copy(zink, os.path.join(STAGE, "renderer-zink-aarch64.zip"))
 
-    # turnip：mesa 本地重编不现实（CI 产物），取最近版本 Release 同名资产
-    dl("https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/v0.2.36/renderer-turnip-aarch64.zip",
-       os.path.join(STAGE, "renderer-turnip-aarch64.zip"))
+    # turnip：v0.2.38 起本地构建（build_turnip.sh，Mesa 源码自建）—— 不再依赖
+    # 版本 Release 资产（renderer zip 自该版起已从 android.yml 剥离，版本
+    # Release 不再上传；runtime-assets 是唯一线上入口，自给自足）。
+    turnip = os.path.join(STAGE, "renderer-turnip-aarch64.zip")
+    if os.path.exists(turnip) and os.path.getsize(turnip) > 0:
+        print(f"[cache] renderer-turnip-aarch64.zip ({os.path.getsize(turnip)//1024} KB)")
+    else:
+        subprocess.run(["sh", os.path.join(ROOT, "scripts", "build_turnip.sh")], check=True)
+        built = os.path.join(ROOT, "download", "renderer-turnip-aarch64.zip")
+        if not os.path.exists(built):
+            sys.exit("turnip pack 构建失败")
+        import shutil
+        shutil.copy(built, turnip)
 
     # ---- LWJGL 源 APK ----
     dl("https://github.com/PojavLauncherTeam/PojavLauncher/releases/download/gladiolus/PojavLauncher.apk",

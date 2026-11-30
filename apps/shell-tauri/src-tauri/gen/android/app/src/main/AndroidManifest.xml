@@ -56,13 +56,14 @@
             android:name=".MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize"
-            android:screenOrientation="sensorLandscape">
-            <!-- 启动器 UI 固定横屏（ZL2 1:1：ZalithLauncher2 全部 Activity 均
-                 sensorLandscape —— 2026-11-29 用户实测竖屏布局离谱的根因：此前锁
-                 portrait，在 2460x1080 设备上竖屏 CSS 视口仅 309px 宽，UI 横向
-                 挤压不可用；与 ZL2 一致后始终以长边为宽渲染（703x309）。
-                 configChanges 含 orientation/screenSize：游戏仍横屏不重建
-                 Activity（WebView 状态不丢）。 -->
+            android:screenOrientation="fullSensor">
+            <!-- v0.2.38 恢复竖屏可用（2026-11-30 用户裁定「怎么用不了竖屏了」）：
+                 此前锁 sensorLandscape（ZL2 1:1），实机永远无法竖持使用 —— 现在
+                 launcher UI 竖屏布局已可用（v0.2.37 竖屏兜底断言 + 底栏形态），
+                 改 fullSensor 跟随物理方向（含倒置），游戏会话期间仍由壳层
+                 ensureGameLandscape/setGameOrientationStatic 强制横屏（MC 玩法
+                 人体工学，与 ZL2 游戏内一致）。configChanges 含
+                 orientation|screenSize：旋转不重建 Activity，WebView 状态不丢。 -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

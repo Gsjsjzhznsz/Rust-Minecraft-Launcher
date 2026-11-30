@@ -149,6 +149,8 @@ export const rtState = $state({
 });
 let runtimeDownloading = false;
 let pendingLaunchVersion: string | null = null;
+/* v0.2.38：运行时自动下载完成后续启时要透传的快速启动地址（服务器卡）。 */
+let pendingQuickPlayServer: string | undefined = undefined;
 
 /* ============ 渲染层 / LWJGL（共用进度卡） ============ */
 export const rendererState = $state({
@@ -374,6 +376,7 @@ function onRuntimeProgress(p: DownloadProgress) {
     appendLog("quartz", `[quartz] 运行时下载失败：${p.error ?? "未知错误"}`);
     toast("运行时下载失败，可重试", "err");
     pendingLaunchVersion = null;
+    pendingQuickPlayServer = undefined;
     return;
   }
   if (p.stage === "done") {
@@ -384,7 +387,9 @@ function onRuntimeProgress(p: DownloadProgress) {
     refreshRuntimeBadge();
     const v = pendingLaunchVersion;
     pendingLaunchVersion = null;
-    if (v) void doLaunch(v);
+    const qs = pendingQuickPlayServer;
+    pendingQuickPlayServer = undefined;
+    if (v) void doLaunch(v, qs);
     return;
   }
   rtState.stage = p.stage === "runtime-download" ? "下载" : "解包";
@@ -815,14 +820,21 @@ export async function saveAzureClientId(v: string) {
 }
 
 /* ============ 启动游戏 ============ */
-async function doLaunch(versionId: string) {
+async function doLaunch(versionId: string, quickPlayServer?: string) {
   try {
     setLaunchBadge("启动中…", "warn");
     if (instancesState.selectedId) {
       appendLog("quartz", `[quartz] 实例隔离模式：${instancesState.selectedId}`);
     }
+    if (quickPlayServer) {
+      appendLog("quartz", `[quartz] 服务器快速启动：${quickPlayServer}`);
+    }
     appendLog("quartz", `[quartz] 启动 Minecraft ${versionId}…`);
-    await invoke("launch_game", { versionId, instanceId: instancesState.selectedId || null });
+    await invoke("launch_game", {
+      versionId,
+      instanceId: instancesState.selectedId || null,
+      quickPlayServer: quickPlayServer ?? null,
+    });
     setLaunchBadge("运行中", "ok");
     launchState.stopVisible = true;
   } catch (e) {
@@ -848,7 +860,7 @@ async function doLaunch(versionId: string) {
   }
 }
 
-export async function launch() {
+export async function launch(quickPlayServer?: string) {
   const versionId = versionsState.selected;
   if (!versionId) {
     toast("请先选择版本", "err");
@@ -880,6 +892,8 @@ export async function launch() {
       await invoke("download_runtime", { javaMajor: pf.javaMajor });
       return; // 完成事件回调里继续 doLaunch
     }
+    // v0.2.38：快速启动地址透传（服务器卡 → doLaunch → launch_game）
+    pendingQuickPlayServer = quickPlayServer;
     // 参照实现 GameLaunchFlow 1:1 编排（后端驱动）：账号凭据校验→模组扫描→完整性修复
     // 每步经 task://update 上报任务菜单；步骤报告打进启动控制台
     try {
@@ -899,7 +913,7 @@ export async function launch() {
       toast(String(e), "err");
       return;
     }
-    await doLaunch(versionId);
+    await doLaunch(versionId, quickPlayServer);
   } catch (e) {
     toast(String(e), "err");
   }
@@ -1130,6 +1144,7 @@ export async function authlibLogin(
   server: string,
   user: string,
   pass: string,
+  profile?: string,
 ): Promise<boolean> {
   const err = el_authlibError;
   err.text = "";
@@ -1138,7 +1153,13 @@ export async function authlibLogin(
     return false;
   }
   try {
-    const acc = await invoke<Account>("authlib_login", { server, username: user, password: pass });
+    // v0.2.38：多角色账号 —— profile 为可选角色名，服务器返回多角色时按名选。
+    const acc = await invoke<Account>("authlib_login", {
+      server,
+      username: user,
+      password: pass,
+      profile: profile?.trim() || null,
+    });
     toast(`外置登录成功：${acc.username}`, "ok");
     await loadAccounts();
     return true;
@@ -1538,50 +1559,58 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
   modrinthState.detail = { hit, versions: [], project: null, platform: platformOf(kind), kind };
   modrinthState.detailLoading = true;
   const platform = platformOf(kind);
-  try {
-    const f = modrinthFiltersFor(kind);
-    if (platform === "curseforge") {
-      const list = await invoke<CfFile[]>("curseforge_versions", {
-        projectId: Number(hit.project_id),
-        gameVersion: f.gameVersions[0] ?? null,
-        loader: modrinthState.loader,
-      });
-      if (modrinthState.detail) modrinthState.detail.versions = list.map(cfFileToVersion);
-    } else {
-      const list = await invoke<ProjectVersion[]>("modrinth_versions", {
-        projectId: hit.project_id,
-        loaders: f.loaders,
-        gameVersions: f.gameVersions,
-      });
-      if (modrinthState.detail) modrinthState.detail.versions = list;
-    }
-  } catch (e) {
-    toast(`版本列表加载失败：${String(e)}`, "err");
-  }
-  /* 完整描述与截图（参照实现 详情页同款）；失败不影响版本列表展示 */
-  try {
-    if (platform === "curseforge") {
-      const proj = await invoke<CfProject>("curseforge_project", { projectId: Number(hit.project_id) });
-      if (modrinthState.detail) {
-        modrinthState.detail.project = {
-          project_id: String(proj.id),
-          slug: proj.slug,
-          title: proj.name,
-          description: proj.summary,
-          body: proj.summary,
-          icon_url: proj.logo?.url ?? null,
-          gallery: [],
-          downloads: proj.downloadCount,
-        };
+  /* v0.2.38 提速「模组等加载慢」：版本列表与详情描述改为并行请求 ——
+     原实现串行 await（慢接口下首屏翻倍）；任一失败不影响另一侧展示。 */
+  const f = modrinthFiltersFor(kind);
+  const versionsTask = (async () => {
+    try {
+      if (platform === "curseforge") {
+        const list = await invoke<CfFile[]>("curseforge_versions", {
+          projectId: Number(hit.project_id),
+          gameVersion: f.gameVersions[0] ?? null,
+          loader: modrinthState.loader,
+        });
+        if (modrinthState.detail) modrinthState.detail.versions = list.map(cfFileToVersion);
+      } else {
+        const list = await invoke<ProjectVersion[]>("modrinth_versions", {
+          projectId: hit.project_id,
+          loaders: f.loaders,
+          gameVersions: f.gameVersions,
+        });
+        if (modrinthState.detail) modrinthState.detail.versions = list;
       }
-    } else {
-      const proj = await invoke<ProjectDetail>("modrinth_project", { project: hit.project_id });
-      if (modrinthState.detail) modrinthState.detail.project = proj;
+    } catch (e) {
+      toast(`版本列表加载失败：${String(e)}`, "err");
     }
-  } catch {
-    /* 详情可选 */
+  })();
+  const projectTask = (async () => {
+    try {
+      if (platform === "curseforge") {
+        const proj = await invoke<CfProject>("curseforge_project", { projectId: Number(hit.project_id) });
+        if (modrinthState.detail) {
+          modrinthState.detail.project = {
+            project_id: String(proj.id),
+            slug: proj.slug,
+            title: proj.name,
+            description: proj.summary,
+            body: proj.summary,
+            icon_url: proj.logo?.url ?? null,
+            gallery: [],
+            downloads: proj.downloadCount,
+          };
+        }
+      } else {
+        const proj = await invoke<ProjectDetail>("modrinth_project", { project: hit.project_id });
+        if (modrinthState.detail) modrinthState.detail.project = proj;
+      }
+    } catch {
+      /* 详情失败不影响版本列表展示（原语义保留） */
+    }
+  })();
+  await Promise.all([versionsTask, projectTask]);
+  if (modrinthState.detail?.hit.project_id === hit.project_id) {
+    modrinthState.detailLoading = false;
   }
-  modrinthState.detailLoading = false;
 }
 
 export function modrinthCloseDetail() {

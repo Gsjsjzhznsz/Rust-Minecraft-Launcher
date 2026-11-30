@@ -147,11 +147,17 @@ pub fn normalize_server(url: &str) -> Result<String> {
 }
 
 /// Yggdrasil 密码登录 -> 账号（写入 accounts.json 并选中）。
+///
+/// `prefer_profile`：角色名偏好 —— 账号在认证服务器上有多个角色档案时
+/// 按名匹配（大小写不敏感）；不匹配/未指定时沿用：单档案自动选，多档案
+/// 报错列出可选名（v0.2.38 起 UI 表单带「角色名」可选项，多角色账号不再
+/// 无解）。
 pub async fn login(
     client: &reqwest::Client,
     server_url: &str,
     username: &str,
     password: &str,
+    prefer_profile: Option<&str>,
 ) -> Result<Account> {
     let server = normalize_server(server_url)?;
     let client_token = client_token();
@@ -181,7 +187,25 @@ pub async fn login(
         return Err(Error::Other("登录失败：服务器未返回 accessToken".into()));
     }
 
-    let profile = if let Some(p) = parsed.selected_profile {
+    let profile = if let Some(pref) = prefer_profile.map(str::trim).filter(|s| !s.is_empty()) {
+        // 角色名优先：按名匹配（大小写不敏感），匹配不到直接报错列出可选。
+        parsed
+            .available_profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(pref))
+            .cloned()
+            .ok_or_else(|| {
+                let names: Vec<String> = parsed
+                    .available_profiles
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect();
+                Error::Other(format!(
+                    "认证服务器上没有角色「{pref}」，可选：{}",
+                    names.join("、")
+                ))
+            })?
+    } else if let Some(p) = parsed.selected_profile {
         p
     } else if parsed.available_profiles.len() == 1 {
         parsed.available_profiles[0].clone()
@@ -194,7 +218,7 @@ pub async fn login(
             .map(|p| p.name.clone())
             .collect();
         return Err(Error::Other(format!(
-            "账号有多个角色档案，请选择其一后重试：{}",
+            "账号有多个角色档案，请填写角色名后重试：{}",
             names.join("、")
         )));
     };

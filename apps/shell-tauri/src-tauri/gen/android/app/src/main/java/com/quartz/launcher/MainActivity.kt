@@ -24,6 +24,7 @@ import android.widget.FrameLayout
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -47,9 +48,8 @@ class MainActivity : TauriActivity() {
 
     /**
      * Rust 侧经 JNI 调用的方向切换入口（历史保留）。
-     * v0.2.31：启动器 UI 与 ZL2 一致锁 sensorLandscape（Manifest），
-     * 方向不再需要任何切换 —— 进游戏/游戏退出后均保持横屏，函数只做
-     * 横屏自愈，不再回竖屏（2026-11-29 用户实测：竖屏 309px 宽布局离谱）。
+     * v0.2.38：launcher 已恢复竖屏可用（Manifest fullSensor）；本函数保留
+     * 游戏会话开始时的横屏强制（MC 玩法人体工学，与 ZL2 游戏内一致）。
      * runOnUiThread：requestedOrientation 只能在主线程改；切方向不重建
      * Activity（Manifest 已声明 configChanges 含 orientation|screenSize）。
      */
@@ -82,7 +82,8 @@ class MainActivity : TauriActivity() {
     }
 
     /** 隐藏游戏层，恢复启动器 UI（游戏退出 / 启动失败时调用）。
-     *  v0.2.31：不再回竖屏 —— 启动器与 ZL2 一致常驻 sensorLandscape。 */
+     *  v0.2.38：退出游戏后解除横屏锁定（requestedOrientation 回 fullSensor）
+     *  —— launcher 恢复自由方向（竖屏可用），游戏会话内仍锁横屏。 */
     @JvmStatic
     fun hideGameSurfaceStatic() {
       val act = instance ?: return
@@ -90,6 +91,7 @@ class MainActivity : TauriActivity() {
         // v0.2.14：清除游戏会话标记 + 代次递增使未决恢复计时器失效。
         GameHost.gameActive = false
         GameHost.surfaceSeq++
+        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         act.hideGameSurface()
       }
     }
@@ -173,6 +175,14 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    // v0.2.38 沉浸式启动器（2026-11-30 用户裁定「为什么没有隐藏状态栏」）：
+    // 启动器 UI 也隐藏状态栏/导航栏（下拉可唤出），不再只有游戏层沉浸；
+    // 同时挖孔/刘海窗口穿透（SHORT_EDGES），配合 insets 注入（下）给网页
+    // --qz-safe-* 变量 —— Android WebView 的 env(safe-area-inset-*) 恒为 0，
+    // 壳层手动注入是唯一可靠通路。
+    applyCutoutShortEdges()
+    applyImmersive()
+    installSafeAreaInjection()
     // 竖屏 UI 修复配套：禁用 WebView 缩放（viewport meta 同时 user-scalable=no）。
     // Tauri 的 WebView 为异步创建，轮询等待并配置。
     scheduleWebViewZoomConfigure(0)
@@ -235,8 +245,13 @@ class MainActivity : TauriActivity() {
       showGameSurface()
     }
     if (gameView != null) {
+      // 游戏会话：横屏锁定 + 全沉浸（v0.2.10 自愈语义不变）。
       ensureGameLandscape("onWindowFocusChanged")
       enterGameImmersive()
+    } else {
+      // v0.2.38：launcher 沉浸自愈 —— ROM（HyperOS/MIUI）会在焦点恢复时
+      // 重新亮出系统栏，这里重新隐藏（与游戏层同款机制）。
+      applyImmersive()
     }
   }
 
@@ -248,18 +263,14 @@ class MainActivity : TauriActivity() {
   }
 
   // ------------------------------------------------------------------
-  // 游戏层沉浸模式（v0.2.9）
+  // 沉浸模式（v0.2.38：启动器 UI 常驻沉浸；游戏层沿用 v0.2.9 机制）
   // ------------------------------------------------------------------
 
   /**
-   * 游戏层沉浸全屏：隐藏状态栏/导航栏 + 刘海短边穿透。
-   *
-   * v0.2.9 实机根因：状态栏/导航栏常驻游戏上层（截图顶部可见 17:47/电量），
-   * GameControls 被 insets 打了 padding —— 顶部功能键被推下、左缘挖孔把系统
-   * 键列右推、热键横排在「padding 内容区」居中整体右偏。沉浸后 insets 归零，
-   * 控件回到真实屏幕边缘（类 FCL 全屏体验），退出游戏恢复系统栏。
+   * 挖孔/刘海穿透：窗口延伸到系统栏与屏幕缺口下面（SHORT_EDGES），
+   * 配合下方 insets 注入给网页 --qz-safe-* 变量补偿避让。
    */
-  private fun enterGameImmersive() {
+  private fun applyCutoutShortEdges() {
     try {
       WindowCompat.setDecorFitsSystemWindows(window, false)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -268,6 +279,19 @@ class MainActivity : TauriActivity() {
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
       }
+    } catch (_: Throwable) {
+    }
+  }
+
+  /**
+   * 沉浸全屏：隐藏状态栏/导航栏（下拉瞬时唤出）。
+   * v0.2.38 起启动器 UI 也常驻沉浸（用户裁定「为什么没有隐藏状态栏」），
+   * 游戏层（v0.2.9）与启动器共用本实现；WebView 内容经 --qz-safe-* 变量
+   * 避让挖孔，顶栏/底栏不会被缺口压住。
+   */
+  private fun applyImmersive() {
+    try {
+      applyCutoutShortEdges()
       WindowCompat.getInsetsController(window, window.decorView).apply {
         systemBarsBehavior =
           WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -277,13 +301,11 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  /** 退出游戏层：恢复状态栏/导航栏（启动器 WebView UI 需要常规系统栏）。 */
-  private fun exitGameImmersive() {
-    try {
-      WindowCompat.getInsetsController(window, window.decorView)
-        .show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-    } catch (_: Throwable) {
-    }
+  /**
+   * 游戏层沉浸全屏（v0.2.9 原语义，v0.2.38 起委托 applyImmersive）。
+   */
+  private fun enterGameImmersive() {
+    applyImmersive()
   }
 
   // ------------------------------------------------------------------
@@ -305,6 +327,12 @@ class MainActivity : TauriActivity() {
           }
         } catch (_: Throwable) {
         }
+        // v0.2.38：WebView 就绪后立刻补发一次安全区注入 —— insets 回调可能
+        // 早于 WebView 创建（首次 onApplyWindowInsets 时 webView 还是 null）。
+        injectSafeArea()
+        // 演示/前端 SPA 重建 documentElement 场景兜底：延迟再发两次。
+        window.decorView.postDelayed({ injectSafeArea() }, 1500)
+        window.decorView.postDelayed({ injectSafeArea() }, 4000)
       } else {
         scheduleWebViewZoomConfigure(attempt + 1)
       }
@@ -319,6 +347,64 @@ class MainActivity : TauriActivity() {
       }
     }
     return null
+  }
+
+  // ------------------------------------------------------------------
+  // v0.2.38 挖孔屏安全区：WindowInsets → WebView CSS 变量注入
+  // ------------------------------------------------------------------
+
+  /**
+   * 最近一次安全区 insets（px）。insets 回调早于 WebView 创建时先缓存，
+   * WebView 就绪后由 injectSafeArea() 补发。
+   */
+  private var safeLast = IntArray(4)
+
+  /**
+   * decorView insets 监听：systemBars ∪ displayCutout 取各边最大值，
+   * 注入网页根元素 CSS 变量 --qz-safe-top/right/bottom/left。
+   *
+   * 根因（2026-11-30 用户实测挖孔机「怎么挖孔屏没有安全区」）：Android
+   * WebView 不向页面暴露 display cutout —— CSS env(safe-area-inset-*) 在
+   * WebView 里恒为 0（iOS Safari 才有值），UI 的 env() 补偿在 APK 上永远
+   * 落 0px。壳层手动注入是唯一可靠通路：UI 侧改读
+   * var(--qz-safe-top, env(safe-area-inset-top, 0px))，网页演示态走 env()
+   * 兜底，APK 走注入值。
+   */
+  private fun installSafeAreaInjection() {
+    try {
+      ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->
+        try {
+          val combined = insets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or
+              WindowInsetsCompat.Type.displayCutout()
+          )
+          safeLast = intArrayOf(combined.left, combined.top, combined.right, combined.bottom)
+          injectSafeArea()
+        } catch (_: Throwable) {
+        }
+        // 消费掉：WebView 不需要再收原始 insets（env() 恒 0，注入值已覆盖）。
+        WindowInsetsCompat.CONSUMED
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  /** 把 safeLast 注入 WebView（主线程；WebView 未就绪时静默跳过）。 */
+  private fun injectSafeArea() {
+    val wv = webView ?: return
+    try {
+      val (l, t, r, b) = safeLast
+      val js = buildString {
+        append("(()=>{const s=document.documentElement.style;")
+        append("s.setProperty('--qz-safe-top','${t}px');")
+        append("s.setProperty('--qz-safe-right','${r}px');")
+        append("s.setProperty('--qz-safe-bottom','${b}px');")
+        append("s.setProperty('--qz-safe-left','${l}px');")
+        append("document.documentElement.dispatchEvent(new CustomEvent('qz-safe'))})()")
+      }
+      wv.evaluateJavascript(js, null)
+    } catch (_: Throwable) {
+    }
   }
 
   // ------------------------------------------------------------------
@@ -388,7 +474,9 @@ class MainActivity : TauriActivity() {
     try {
       val content = findViewById<ViewGroup>(android.R.id.content) ?: return
       window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-      exitGameImmersive()
+      // v0.2.38：启动器 UI 本身也常驻沉浸（不再恢复系统栏），
+      // 安全区由 --qz-safe-* 注入持续生效。
+      applyImmersive()
       gameControls?.let {
         (it.parent as? ViewGroup)?.removeView(it)
       }

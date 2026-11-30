@@ -1,7 +1,12 @@
 name: Android APK CI
 
-# Quartz Android debug APK 云端构建：
-# - 每次从零构建，不依赖本地沙箱工具链（rust/SDK/NDK/JDK 由 ensure-toolchain.sh 幂等安装）
+# Quartz Android debug APK 云端构建（v0.2.38 提速改造，2026-11-30 用户裁定
+# 「能不能加速ci。去除掉没有用的构建，把它分离出来」）：
+# - 渲染层包构建（turnip/zink）已从本流水线剥离 → renderers.yml（独立触发）。
+#   App 运行时统一从 runtime-assets 预发行版固定直链下载，版本 Release 里
+#   的 renderer zip 自 v0.2.37 起已无消费者 —— 不再重复构建/上传。
+# - 工具链 / cargo / gradle 三级缓存：首次跑完后续构建直接复用
+#   （rustup+SDK+NDK 安装 ~10min、cargo 全量重编 ~15min 均跳过）。
 # - 手动触发可指定 release_tag 直接发 GitHub Release（APK 持久化）
 # - 推送 v* tag 自动构建并发布
 
@@ -9,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "发布 Release 的 tag（如 v0.2.2）；留空则只构建不发布"
+        description: "发布 Release 的 tag（如 v0.2.38）；留空则只构建不发布"
         required: false
         default: ""
       release_notes:
@@ -23,8 +28,9 @@ permissions:
   contents: write
 
 concurrency:
-  group: android-ci
-  cancel-in-progress: false
+  # 按 ref 分组：v* tag 推送与手动发布互不影响；同一 ref 重跑自动取消旧的
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -43,10 +49,41 @@ jobs:
           mkdir -p /tmp/my-project/.qz-tmp /tmp/my-project/.qz-cargo-target /tmp/my-project/.qz-gradle-home /tmp/my-project/.qz-gradle-build
           echo "path shim OK: $(readlink -f /home/z/my-project)"
 
+      # ---- 三级缓存（v0.2.38 提速核心）----
+      # ① 工具链（rustup stable + aarch64 target + rust-src + tauri-cli + JDK21
+      #    + SDK36 + NDK27，全部装进 .toolchain/，约 2GB）：key 绑定
+      #    ensure-toolchain.sh 内容，脚本升级自动失效。
+      - name: 缓存·工具链
+        uses: actions/cache@v4
+        with:
+          path: /home/z/my-project/.toolchain
+          key: toolchain-v2-${{ hashFiles('scripts/ensure-toolchain.sh') }}
+      # ② cargo 编译产物（桥 + 壳层，aarch64-android 全量重编 ~15min → 增量秒级）
+      - name: 缓存·cargo
+        uses: actions/cache@v4
+        with:
+          path: /tmp/my-project/.qz-cargo-target
+          key: cargo-target-${{ hashFiles('apps/shell-tauri/src-tauri/Cargo.lock', 'crates/*/Cargo.lock', 'apps/shell-tauri/src-tauri/tauri/Cargo.lock') }}
+          restore-keys: cargo-target-
+      # ③ gradle（wrapper 下载 + 构建缓存）
+      - name: 缓存·gradle
+        uses: actions/cache@v4
+        with:
+          path: /tmp/my-project/.qz-gradle-home
+          key: gradle-v2-${{ hashFiles('apps/shell-tauri/src-tauri/gen/android/**/*.gradle*', 'apps/shell-tauri/src-tauri/gen/android/**/gradle-wrapper.properties') }}
+          restore-keys: gradle-v2-
+
       # 幂等安装 rust(aarch64-linux-android) / tauri-cli / SDK(platform36+build-tools36) / NDK27 / JDK21
-      # 与本地 scripts/ensure-toolchain.sh 完全一致，保证 CI 与本地产物可复现
+      # 与本地 scripts/ensure-toolchain.sh 完全一致；缓存命中时全部跳过安装
       - name: 构建工具链
         run: sh scripts/ensure-toolchain.sh
+
+      - name: npm 缓存定位
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
 
       - name: UI 依赖
         run: npm ci --prefix apps/shell-tauri/ui
@@ -61,33 +98,16 @@ jobs:
       - name: 打包收尾
         run: sh scripts/finalize_apk.sh
 
-      # v0.2.17：Turnip（Mesa freedreno Vulkan ICD，KGSL + Android WSI）驱动包
-      # —— 骁龙 zink 的免 root Vulkan 驱动，随 Release 发布 renderer-turnip-aarch64.zip
-      #（运行时在线下载，不内置 APK；mesa-26.3.1 + 导出补丁，详见脚本头注释）
-      - name: 构建 Turnip 驱动包
-        run: sh scripts/build_turnip.sh
-
-      # v0.2.20：Zink 渲染层包 —— 从 ZalithLauncher2 官方 Release APK 字节级
-      # 提取 Mesa 五件套（与 ZL2 内置逐字节相同，sha256 锁定），随 Release
-      # 发布 renderer-zink-aarch64.zip（运行时在线下载，不内置 APK）
-      - name: 构建 Zink 渲染层包
-        run: sh scripts/build_zinkpack.sh
-
       - name: 产物信息
         run: |
           ls -la /home/z/my-project/download/Quartz.apk
           sha256sum /home/z/my-project/download/Quartz.apk
-          ls -la /home/z/my-project/download/renderer-turnip-aarch64.zip
-          ls -la /home/z/my-project/download/renderer-zink-aarch64.zip
 
       - name: 上传 Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Quartz-debug-apk
-          path: |
-            /home/z/my-project/download/Quartz.apk
-            /home/z/my-project/download/renderer-turnip-aarch64.zip
-            /home/z/my-project/download/renderer-zink-aarch64.zip
+          path: /home/z/my-project/download/Quartz.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -108,20 +128,15 @@ jobs:
             exit 0
           fi
           cp /home/z/my-project/download/Quartz.apk "/tmp/Quartz-${TAG}.apk"
-          # 带版本号（存档）+ 不带版本号（运行时 releases/latest/download 直链）双名
-          cp /home/z/my-project/download/renderer-turnip-aarch64.zip "/tmp/renderer-turnip-aarch64-${TAG}.zip"
-          cp /home/z/my-project/download/renderer-turnip-aarch64.zip "/tmp/renderer-turnip-aarch64.zip"
-          cp /home/z/my-project/download/renderer-zink-aarch64.zip "/tmp/renderer-zink-aarch64-${TAG}.zip"
-          cp /home/z/my-project/download/renderer-zink-aarch64.zip "/tmp/renderer-zink-aarch64.zip"
           NOTES="$REL_NOTES"
           if [ -z "$NOTES" ]; then
-            NOTES=$(printf '%b' "Quartz Android debug APK（自动构建）。\n\n- 包名：\`com.quartz.launcher\`\n- ABI：arm64-v8a\n- 构建提交：${GITHUB_SHA}\n- 安装前请先卸载旧版本（签名变更会导致安装失败）")
+            NOTES=$(printf '%b' "Quartz Android debug APK（自动构建）。\n\n- 包名：\`com.quartz.launcher\`\n- ABI：arm64-v8a\n- 渲染层包 / JRE：启动器内在线下载（runtime-assets 预发行版统一入口）\n- 构建提交：${GITHUB_SHA}\n- 安装前请先卸载旧版本（签名变更会导致安装失败）")
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "/tmp/Quartz-${TAG}.apk" "/tmp/renderer-turnip-aarch64-${TAG}.zip" "/tmp/renderer-turnip-aarch64.zip" "/tmp/renderer-zink-aarch64-${TAG}.zip" "/tmp/renderer-zink-aarch64.zip" --clobber
+            gh release upload "$TAG" "/tmp/Quartz-${TAG}.apk" --clobber
             echo "[ci] 已上传资产到已有 Release $TAG"
           else
-            gh release create "$TAG" "/tmp/Quartz-${TAG}.apk" "/tmp/renderer-turnip-aarch64-${TAG}.zip" "/tmp/renderer-turnip-aarch64.zip" "/tmp/renderer-zink-aarch64-${TAG}.zip" "/tmp/renderer-zink-aarch64.zip" \
+            gh release create "$TAG" "/tmp/Quartz-${TAG}.apk" \
               --title "Quartz ${TAG}" \
               --notes "$NOTES" \
               --target "$GITHUB_SHA"

@@ -6,8 +6,10 @@
 //!   把 `127.0.0.1:<local>` 转发进虚拟网络 → 房主虚拟 IP:游戏端口；
 //! - 游戏内「直接连接」`127.0.0.1:<local>` 即可达房主（MC Java 为 TCP）。
 //! - 内核 = EasyTier 官方静态链接 aarch64 二进制（v2.6.4，5.9MB），运行时
-//!   下载到 <game_root>/multiplayer/（targetSdk 28 允许 data 目录 exec，
-//!   与 JVM pack 同通道），不进 APK。
+//!   下载到 runtime_dir()/multiplayer/ —— v0.2.38 修复「联机不行」：此前落
+//!   game_root（/storage/emulated/0，FUSE 挂载 noexec），spawn 必报
+//!   PermissionDenied；runtime_dir() 是应用私有内部目录（data 目录
+//!   targetSdk 28 允许 exec，与 JVM pack 同通道）。
 //!
 //! 状态解析基于实测日志行：
 //! - 组网成功：`new peer added peer_id=...`（每成功一个对端一行）；
@@ -44,9 +46,10 @@ static MP_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// 内核下载互斥（与 renderer/lwjgl 下载同语义）。
 static MP_BUSY: AtomicBool = AtomicBool::new(false);
 
-/// 联机目录（<game_root>/multiplayer/）。
+/// 联机目录（v0.2.38：runtime_dir()/multiplayer/，可 exec 的应用私有内部
+/// 目录；原 game_root 落在 /storage/emulated/0 FUSE noexec 上无法启动）。
 fn mp_dir() -> PathBuf {
-    paths::game_root().join("multiplayer")
+    paths::runtime_dir().join("multiplayer")
 }
 
 fn core_path() -> PathBuf {
@@ -252,7 +255,9 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
-            "内核无法执行（PermissionDenied）：请重新下载联机内核".to_string()
+            // v0.2.38：FUSE noexec（旧版本内核在 /storage/emulated/0 时）或
+            // 内核损坏都会走到这里 —— 提示重新下载（新版本已落到可 exec 目录）。
+            "内核无法执行（PermissionDenied）：请删除旧内核后重新下载联机内核".to_string()
         } else {
             format!("内核启动失败：{e}")
         }
