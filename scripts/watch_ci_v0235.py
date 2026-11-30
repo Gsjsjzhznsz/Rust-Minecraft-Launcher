@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.2.34 CI 轮询：workflow_dispatch 运行状态 + 结束后 Release/APK 资产校验。
+"""v0.2.35 CI 轮询：workflow_dispatch 运行状态 + 结束后 Release/APK 资产校验。
 失败时自动拉取失败 job 日志前若干行错误。
 用法：python3 scripts/watch_ci_v0234.py [--once]
 凭据运行时从 git remote 提取（与 ci_trigger.sh 同模式，不落盘）。"""
@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 
 REPO = "Gsjsjzhznsz/Rust-Minecraft-Launcher"
-TAG = "v0.2.34"
+TAG = "v0.2.35"
 
 
 def token() -> str:
