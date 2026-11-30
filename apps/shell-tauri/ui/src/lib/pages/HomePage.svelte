@@ -289,6 +289,9 @@
   .action-col {
     flex: 0 0 32%;
     min-width: 208px;
+    /* 极宽视口（≥1200px）下 32% 会胖到 400px+，占位卡居中后大片留白；
+       上限 380px 后余宽全部让给卡片网格（ZL2 权重语义不变，仅防肥壮） */
+    max-width: 380px;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -332,7 +335,10 @@
   }
   .home-card {
     position: relative;
-    grid-column: span 4;
+    /* span 3/6 = 两列并排（2026-11-30 用户实机截图：span 4 在 6 列网格里放不下
+       两张 → 一行一张 + 右侧空列，宽屏大片留白 = 拉伸不是适配）；
+       ZL2 CardGrid 手机档同款两列跨度 */
+    grid-column: span 3;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -626,4 +632,46 @@
     color: var(--primary);
   }
   .quick-item-play:hover { background: var(--bg-hover); }
+
+  /* 矮横屏紧凑档（2026-11-30 用户实机截图裁定「你管这叫横屏适配吗」）：
+     703-800x300 视口下按桌面密度渲染 = 一屏一张巨卡 + 皮肤区 96px 居中留白 +
+     账号行被底栏切断。本档对齐 ZL2 手机横屏密度：
+     - 版本/服务器卡 span 3/6 → 两列并排（ZL2 CardGrid 手机档同款跨度）；
+     - 皮肤区横排左对齐（头像+徽标同行）压到 ~46px；
+     - 动作菜单卡（停泊行+皮肤区+账号条+版本行）一屏放下不滚动。
+     平板/桌面（视口高 > 420px）不受影响。 */
+  @media (max-height: 420px) {
+    .zl-home { gap: 10px; }
+    .home-grid-area { gap: 6px; }
+    .home-grid-area .hint { display: none; }
+    .home-grid { gap: 8px; }
+    .home-card { min-height: 0; padding: 10px 12px; gap: 5px; }
+    .home-card-head { gap: 8px; }
+    .home-card-icon { width: 32px; height: 32px; }
+    .home-card-name { font-size: 13.5px; }
+    .home-card-info { font-size: 11px; }
+    .home-card-desc { font-size: 11.5px; }
+    .btn-launch-icon { width: 32px; height: 32px; }
+    .action-col { gap: 4px; min-width: 190px; max-width: none; }
+    .action-dock { line-height: 1; }
+    .action-dock .btn { padding: 3px 10px; font-size: 12px; }
+    .action-menu { padding: 10px; gap: 7px; }
+    .skin-model {
+      min-height: 0;
+      padding: 6px 8px;
+      gap: 8px;
+      justify-content: flex-start;
+      flex-wrap: nowrap;
+    }
+    .skin-avatar { width: 34px; height: 34px; font-size: 15px; }
+    .skin-model :global(.badge) { font-size: 10.5px; }
+    .action-account { padding: 5px 10px; gap: 8px; }
+    .action-version-row { gap: 6px; }
+    .action-version-icon { width: 42px; }
+    .action-version { padding: 6px 10px; gap: 2px; }
+    .action-version-name { font-size: 13.5px; }
+    .action-version-summary { font-size: 11px; }
+    .action-version-launch { width: 36px; height: 36px; }
+    .action-version-empty { padding: 8px 10px; }
+  }
 </style>

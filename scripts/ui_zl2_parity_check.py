@@ -112,6 +112,13 @@ async def main() -> None:
             overflow_px = await page.evaluate(
                 "document.documentElement.scrollWidth - document.documentElement.clientWidth")
             assert overflow_px <= 0, f"{tw}x{th} 横向溢出 {overflow_px}px（横屏适配回归）"
+            # 卡片两列并排（span 3/6）：span 4 回潮 = 一行一张 + 右侧空列（用户实机截图问题）
+            wgrid_box = await page.locator(".home-grid").bounding_box()
+            wcard_box = await page.locator(".home-card").first.bounding_box()
+            assert wcard_box and wcard_box["width"] <= wgrid_box["width"] * 0.6, (
+                f"{tw}x{th} 首页卡独占整行（应两列并排）：card_w={wcard_box and round(wcard_box['width'])}"
+                f" / grid_w={wgrid_box and round(wgrid_box['width'])}"
+            )
             await page.screenshot(path=str(OUT / f"00c-landscape-{tag}-fullwidth.png"))
         # 版本页 .page 全局容器同规则（.page + .page-wide 双类）
         await page.set_viewport_size({"width": 1366, "height": 1024})
@@ -132,6 +139,22 @@ async def main() -> None:
         assert grid_cards >= 1, f"主页卡片网格 {grid_cards} < 1：HomeGrid 未渲染"
         assert await page.locator(".action-account").count() == 1, "主页缺账号条"
         assert await page.locator(".action-version-row").count() >= 0, "主页缺版本行容器"
+        # ---- 矮横屏紧凑档（2026-11-30 用户实机截图裁定「你管这叫横屏适配吗」：
+        #      桌面密度在 300px 高视口下第一屏只剩碎片 = 拉伸不是适配）----
+        # 动作菜单卡（停泊行+皮肤区+账号条+版本行）必须一屏放下（底缘不越过
+        # 底栏顶缘）；版本/服务器卡 span 3/6 两列并排（ZL2 CardGrid 手机档）。
+        bn_h = (await page.locator(".bottom-nav").bounding_box())["height"]
+        am_box = await page.locator(".action-menu").bounding_box()
+        assert am_box and am_box["y"] + am_box["height"] <= 309 - bn_h + 2, (
+            f"矮横屏下动作菜单卡仍被底栏切断：bottom={am_box and round(am_box['y'] + am_box['height'], 1)}"
+            f" / 可用底缘={309 - bn_h}"
+        )
+        grid_box = await page.locator(".home-grid").bounding_box()
+        card_box = await page.locator(".home-card").first.bounding_box()
+        assert card_box and card_box["width"] <= grid_box["width"] * 0.75, (
+            f"矮横屏下首页卡仍独占整行（应两列并排）：card_w={card_box and round(card_box['width'])}"
+            f" / grid_w={grid_box and round(grid_box['width'])}"
+        )
         await page.screenshot(path=str(OUT / "01-home-action-menu.png"))
         # 停泊侧切换（ZL2 ActionMenuSide 同款语义）
         await page.get_by_text("停泊：左").click()

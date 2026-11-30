@@ -1126,3 +1126,23 @@ button.v-row:last-child { border-bottom: none; }
   border-radius: 50%;
   background: var(--warn);
 }
+
+/* ============ 矮横屏密度档（2026-11-30 用户实机截图裁定「你管这叫横屏适配吗」） ============ */
+/* 手机横屏视口高约 250-380px：桌面密度（16px 页距 / --card-pad 卡距 / 22-24px
+   大标题）下第一屏只剩碎片——用户实机（2460x1080@3.5，Edge 横屏 ≈703-800x300）
+   主页一屏一张巨卡 + 大量留白，账号行被底栏切断。全宽（0.2.34）只是拉伸，
+   本档把垂直节奏收紧到 ZL2 手机横屏密度，让核心内容一屏可见；平板/桌面
+   （视口高 > 420px）不受影响。themes.css / zl2.css 对卡片内距与页头字号有
+   同权重覆盖（且导入在后），故这两处用 !important 压过 28 套主题。 */
+@media (max-height: 420px) {
+  .content { padding: 10px 12px 8px; }
+  .page { gap: 10px; }
+  .page-head h2 { font-size: 18px !important; }
+  .page-sub { font-size: 12px; margin-top: 2px; line-height: 1.45; }
+  .card { padding: 10px 12px !important; }
+  .card-title-row { margin-bottom: 8px; }
+  .card-title-row h3 { font-size: 15px; }
+  .hint { font-size: 11px; margin-top: 6px; }
+  .perm-banner { padding: 8px 10px; }
+}
+
