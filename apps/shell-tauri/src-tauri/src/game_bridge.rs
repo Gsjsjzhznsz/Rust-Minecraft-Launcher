@@ -33,11 +33,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Emitter;
 
-// v0.2.18~21 曾在此挂载 zl2_linker 模块（ZL2 nsbypass.c/loadTurnipVulkan 的
-// namespace 旁路移植 + RimDroid 救场链）。v0.2.22 对照 ZL2 2.8.2 实物源码
+// v0.2.18~21 曾在此挂载 linker-shim 模块（参照实现 nsbypass.c/loadTurnipVulkan 的
+// namespace 旁路移植 + RimDroid 救场链）。v0.2.22 对照 参照实现 2.8.2 实物源码
 // 反汇编实锤：driver_helper.c 整段包在 `#ifdef ADRENO_POSSIBLE` 且宏被注释
-// —— ZL2 编译产物中根本不存在这条链路，zink 的 Vulkan 装载是无条件
-// dlopen("libvulkan.so")。按用户指令「跟 ZL2 完全一样」，本模块整体删除
+// —— 参照实现 编译产物中根本不存在这条链路，zink 的 Vulkan 装载是无条件
+// dlopen("libvulkan.so")。按用户指令「跟 参照实现 完全一样」，本模块整体删除
 //（git 历史保留 v0.2.18~21 移植实现）。
 
 type EnvPtr = *mut jni_sys::JNIEnv;
@@ -192,12 +192,12 @@ fn short_dl(s: &str) -> String {
 }
 
 /// v0.2.20：v0.2.16 的 sphal 命名空间加载与 ICD 补载已随探针编队一并删除
-///（ZL2 无此机制，详见 1.4.5 段注释）。
+///（参照实现 无此机制，详见 1.4.5 段注释）。
 
 /// v0.2.16：Vulkan 探针隔离子进程环境净化。:game 进程带着渲染层 launch_env
 /// 启动（GALLIUM_DRIVER/MESA_* 等），fork 子进程原样继承 —— VK_* 变量直接
 /// 改变系统 loader 的 ICD/层发现行为，LD_PRELOAD/LD_AUDIT 更是子进程首批
-/// 加载对象。探针要的是「贴着 FCL/ZL2 条件」的最小环境。仅在子进程生效
+/// 加载对象。探针要的是「贴着 FCL/参照实现 条件」的最小环境。仅在子进程生效
 /// （_exit 收尾），游戏进程环境不动。
 fn sanitize_vk_probe_env() {
     for k in [
@@ -217,9 +217,9 @@ fn sanitize_vk_probe_env() {
 }
 
 /// v0.2.20：按子进程胜出通道补载 ICD 的 open_icd_handle 已随探针编队删除
-///（ZL2 无此机制）。
+///（参照实现 无此机制）。
 /// v0.2.22：turnip ICD JSON 绝对路径改写（ensure_turnip_icd_json_absolute）
-/// 随 namespace 通道一并删除 —— ZL2 zink 从不设置 VK_ICD_FILENAMES，系统
+/// 随 namespace 通道一并删除 —— 参照实现 zink 从不设置 VK_ICD_FILENAMES，系统
 /// loader 按平台默认规则发现厂商 ICD。
 
 /// 内嵌资产刷新 = 内容级比对 + 临时文件原子替换（v0.2.27）。
@@ -283,11 +283,11 @@ pub fn ensure_hook_jar() -> Result<(), String> {
 // v0.2.22：libcutils shim（ensure_zink_cutils_shim / bridge/libcutils_shim.c /
 // libqzcutils.so）整体删除。shim 是 IronizedZink 时代（v0.2.0-e 实机）的
 // 变通 —— 当时 pack 的 libcutils 无 SONAME 且我们的装载链路靠绝对路径
-// 预载，DT_NEEDED 按名解析不通。ZL2 2.8.2 实物证明：其自带 libcutils
+// 预载，DT_NEEDED 按名解析不通。参照实现 2.8.2 实物证明：其自带 libcutils
 // 同样无 DT_SONAME（本会话 ELF 解析实锤），zink 照常工作 —— 靠的是
 // LD_LIBRARY_PATH 目录按文件名解析（Mesa 补丁版 loader 亦按
-// LD_LIBRARY_PATH 搜 libzink_dri.so）。v0.2.22 装载链对齐 ZL2 后，
-// shim 沦为「覆盖 ZL2 原版库」的非 1:1 污染，删除。
+// LD_LIBRARY_PATH 搜 libzink_dri.so）。v0.2.22 装载链对齐 参照实现 后，
+// shim 沦为「覆盖 参照实现 原版库」的非 1:1 污染，删除。
 
 // ---------------------------------------------------------------------------
 // Vulkan 设备就绪探针（v0.2.13，zink 专用）
@@ -297,7 +297,7 @@ pub fn ensure_hook_jar() -> Result<(), String> {
 static VULKAN_PROBE_REPORT: OnceLock<String> = OnceLock::new();
 
 /// Vulkan 探针用 FFI 最小集。语义与 zink 对 VULKAN_PTR 句柄的消费完全同构
-/// （LXK-98/zalith-voxy 对 amethyst mesa-fork 的补丁：zink 从句柄只取
+/// （上游 voxy 分叉 对 amethyst mesa-fork 的补丁：zink 从句柄只取
 /// vkGetInstanceProcAddr，其余函数经 gpa(NULL/instance, ...) 逐级解析）。
 #[repr(C)]
 struct VkApplicationInfoProbe {
@@ -443,7 +443,7 @@ unsafe fn probe_with_gpa(handle: *mut c_void, gpa_p: *mut c_void) -> Result<Stri
 }
 
 /// v0.2.20：厂商 ICD 直连候选（vendor_icd_candidates）已随探针编队删除
-///（ZL2 无此机制 —— 系统通道由 loader 自行发现 ICD）。
+///（参照实现 无此机制 —— 系统通道由 loader 自行发现 ICD）。
 
 /// 采集 Mesa 在 logcat 的诊断行（Android 构建的 mesa_log 走
 /// __android_log_print 而非 stderr —— 仅靠 MESA_DEBUG 和游戏日志
@@ -605,7 +605,7 @@ where
 /// 渲染层（见 fallback_renderer_after_exit）。预检与后续 load_api 的二次
 /// dlopen/eglInitialize 幂等（句柄复用，EGL 对已初始化 display 返回 TRUE）。
 fn probe_renderer_egl(id: &str) -> Result<(), String> {
-    // v0.2.20：探针 fail-fast 已删除（ZL2 无此机制）—— VULKAN_PTR 无条件
+    // v0.2.20：探针 fail-fast 已删除（参照实现 无此机制）—— VULKAN_PTR 无条件
     // 落位后，zink 的成败由本次 EGL 预检实战判定（fork 隔离，崩在子进程
     // 只损失子进程，QUARTZ_RENDERER_EGL_FAIL 交回退链）。
 
@@ -680,7 +680,7 @@ fn probe_renderer_egl(id: &str) -> Result<(), String> {
         }
         // EGL_MESA_platform_surfaceless（0x31DD）：Mesa Android 构建的
         // eglGetDisplay(NULL) 可能落在 android 平台（需要本地窗口语义），
-        // surfaceless 才是 FCL/Zalith2 系 zink 的实际工作面 —— 默认显示
+        // surfaceless 才是 FCL/参照启动器 系 zink 的实际工作面 —— 默认显示
         // 初始化失败后用它重试一次。
         let gpd: Option<GetPlatformDisplay> = {
             let cs = CString::new("eglGetPlatformDisplayEXT").unwrap();
@@ -1963,12 +1963,12 @@ unsafe fn run_game_from_spec(
     std::env::set_var("JAVA_HOME", &jre_home);
     std::env::set_var("HOME", &workdir);
     let active_renderer = crate::renderers::active();
-    // LD_LIBRARY_PATH = ZL2 Launcher.kt getLibraryPath() 同款顺序（角色映射：
+    // LD_LIBRARY_PATH = 参照实现 Launcher.kt getLibraryPath() 同款顺序（角色映射：
     // lwjglNativesDir→lwjgl natives；RendererPlugin.path→渲染层安装目录；
     // DIR_NATIVE_LIB→runtime_dir；mod 运行时目录无对应物，省略）。amethyst
     // kopper_zink 构建的 Mesa loader 按 {LIBGL_DRIVERS_PATH, LD_LIBRARY_PATH}
     // 逐目录搜 libzink_dri.so（格式 dir/tls/<n>_dri.so → dir/<n>_dri.so →
-    // dir/lib<n>_dri.so，第三式为补丁新增）—— 渲染层目录在列即 ZL2 同款
+    // dir/lib<n>_dri.so，第三式为补丁新增）—— 渲染层目录在列即 参照实现 同款
     // 发现路径；/system_ext/lib64 兼顾厂商包装层依赖。
     //
     // 【v0.2.23 机制注记】:game 是 Zygote 派生的 Android 子进程，Rust 壳层
@@ -1977,7 +1977,7 @@ unsafe fn run_game_from_spec(
     // LD_LIBRARY_PATH 只影响「自己读环境变量再拼绝对路径」的读者（Mesa
     // loader，正合需求），对 clns 的按名解析**无效**。因此无 SONAME 的
     // 按名依赖（libcutils.so，libEGL_mesa/libzink_dri 的 DT_NEEDED）必须
-    // 由 APK jniLibs 携带（= ZL2 的做法：其 APK lib/arm64-v8a 原样带着
+    // 由 APK jniLibs 携带（= 参照实现 的做法：其 APK lib/arm64-v8a 原样带着
     // libcutils.so，finalize_apk.py 注入 lib/arm64-v8a/，sha256 锁定）。
     let ld = [
         crate::lwjgl::natives_dir().display().to_string(),
@@ -1993,49 +1993,64 @@ unsafe fn run_game_from_spec(
     let tmp_dir = crate::paths::runtime_dir().join("tmp");
     let _ = std::fs::create_dir_all(&tmp_dir);
     std::env::set_var("TMPDIR", &tmp_dir);
-    // POJAVEXEC_EGL = 绝对路径（v0.2.23 回滚 v0.2.22 的「ZL2 裸名」改动）。
-    // ZL2 GameLauncher.kt:469 的裸名（libEGL_mesa.so）能在它的进程里成立，
-    // 是因为 ZL2 把 Mesa 六件库打进自家 APK lib/arm64-v8a —— nativeLibraryDir
+    // POJAVEXEC_EGL = 绝对路径（v0.2.23 回滚 v0.2.22 的「参照实现 裸名」改动）。
+    // 参照实现 GameLauncher.kt:469 的裸名（libEGL_mesa.so）能在它的进程里成立，
+    // 是因为 参照实现 把 Mesa 六件库打进自家 APK lib/arm64-v8a —— nativeLibraryDir
     // 天生在 classloader namespace 搜索路径里，按名 dlopen 直接命中。Quartz
     // 的 Mesa 在数据目录（renderers/zink/），clns 搜索路径里没有它，裸名
     // dlopen 必败（v0.2.23 修 jniLibs 只补 libcutils 一件，EGL 库仍走数据
-    // 目录绝对路径）。SDL_EGL_LIBRARY = ZL2 同款绝对路径（eglName 拼库目录）。
+    // 目录绝对路径）。SDL_EGL_LIBRARY = 参照实现 同款绝对路径（eglName 拼库目录）。
+    let renderer_is_osm = matches!(active_renderer.as_str(), "panfrost" | "freedreno" | "virgl");
     let egl_lib = crate::renderers::spec_for(&active_renderer)
         .map(|s| s.egl_lib)
         .unwrap_or("libEGL.so");
-    std::env::set_var(
-        "POJAVEXEC_EGL",
-        crate::renderers::install_dir(&active_renderer).join(egl_lib),
-    );
+    // v0.2.37：OSM/VirGL 渲染层不设 POJAVEXEC_EGL（无 EGL 实现；VirGL 服务端
+    // 由桥内部经系统 libEGL.so 初始化，见 quartz-bridge osm_bridge::virgl_init）。
+    if !renderer_is_osm {
+        std::env::set_var(
+            "POJAVEXEC_EGL",
+            crate::renderers::install_dir(&active_renderer).join(egl_lib),
+        );
+    }
     let sdl_egl = crate::renderers::install_dir(&active_renderer).join(egl_lib);
     if sdl_egl.is_file() {
         std::env::set_var("SDL_EGL_LIBRARY", &sdl_egl);
     }
-    // Zink（Mesa GL4.6→Vulkan）走真桌面 GL 上下文（ZL2 gl_bridge.c 1:1，
+    // Zink（Mesa GL4.6→Vulkan）走真桌面 GL 上下文（参照实现 gl_bridge.c 1:1，
     // v0.2.25：桥按 POJAV_RENDERER 19 字符前缀 "opengles3_desktopgl" 分流，
-    // 与 ZL2 gl_bridge.c:114 strncmp 逐字符同语义）；其余渲染层维持 GLES 语义。
+    // 与 参照实现 gl_bridge.c:114 strncmp 逐字符同语义）；其余渲染层维持 GLES 语义。
     if active_renderer == "zink" {
-        // v0.2.12：POJAV_RENDERER 对齐 FCL/ZL2 完整同款值（= ZL2
+        // v0.2.12：POJAV_RENDERER 对齐 FCL/参照实现 完整同款值（= 参照实现
         // KopperZinkRenderer.getRendererId）。桥接层按前缀分流（v0.2.25 起
-        // ZL2 gl_bridge 同款 19 字符前缀判断，改值不影响）；尾部 _kopper 是
+        // 参照实现 gl_bridge 同款 19 字符前缀判断，改值不影响）；尾部 _kopper 是
         // Pojav 系 Mesa fork 的窗口层门控 —— kopper 用 Vulkan swapchain
         // 作窗口系统（绕过 DRM），设备发现走进程内 Vulkan loader。
         std::env::set_var("POJAV_RENDERER", "opengles3_desktopgl_zink_kopper");
-        // LIBGL_DRIVERS_PATH：ZL2 不设（amethyst loader 的 search_path_vars
+        // LIBGL_DRIVERS_PATH：参照实现 不设（amethyst loader 的 search_path_vars
         // = {LIBGL_DRIVERS_PATH, LD_LIBRARY_PATH}，首项未设时自然落到
-        // LD_LIBRARY_PATH —— 与 ZL2 运行时路径完全一致，v0.2.22 删除本
+        // LD_LIBRARY_PATH —— 与 参照实现 运行时路径完全一致，v0.2.22 删除本
         // set_var，驱动发现统一走 LD_LIBRARY_PATH）。
     } else {
-        std::env::set_var("POJAV_RENDERER", format!("opengles_{active_renderer}"));
+        // v0.2.37：各渲染层 POJAV_RENDERER = 参照实现 getRendererId() 1:1
+        //（NG-GL4ES 走 opengles3 EGL 桥；Panfrost/Freedreno/VirGL 走
+        // gallium_* 离屏桥，quartz-bridge 按 gallium 前缀分流）。
+        let pojav_renderer = match active_renderer.as_str() {
+            "nggl4es" => "opengles3".to_string(),
+            "panfrost" => "gallium_panfrost".to_string(),
+            "freedreno" => "gallium_freedreno".to_string(),
+            "virgl" => "gallium_virgl".to_string(),
+            other => format!("opengles_{other}"),
+        };
+        std::env::set_var("POJAV_RENDERER", pojav_renderer);
     }
     for (k, v) in crate::renderers::launch_env(&active_renderer) {
         std::env::set_var(k, v);
     }
 
-    // 1.4) zink：Vulkan 装载 + VULKAN_PTR 落位（v0.2.22 = ZL2 egl_bridge.c
-    //        load_vulkan() 完全 1:1，用户指令「跟 ZL2 完全一样」）。
+    // 1.4) zink：Vulkan 装载 + VULKAN_PTR 落位（v0.2.22 = 参照实现 egl_bridge.c
+    //        load_vulkan() 完全 1:1，用户指令「跟 参照实现 完全一样」）。
     //
-    // ZL2 原文（ZalithLauncher2 2.8.2 jni/egl_bridge.c）：
+    // 参照实现 原文（参照启动器 2.8.2 jni/egl_bridge.c）：
     //   pojavInitOpenGL() kopper 分支：
     //     load_vulkan(); GALLIUM_DRIVER=zink; MESA_ANDROID_NO_KMS_SWRAST=1;
     //   load_vulkan()：
@@ -2046,17 +2061,17 @@ unsafe fn run_game_from_spec(
     //     set_vulkan_ptr(vulkanPtr);   // 无条件落位，NULL 也照设
     //
     // 实锤链（本会话反汇编 + 源码对照）：driver_helper.c 整段在
-    // #ifdef ADRENO_POSSIBLE 内且宏被注释 —— ZL2 2.8.2 编译产物中
+    // #ifdef ADRENO_POSSIBLE 内且宏被注释 —— 参照实现 2.8.2 编译产物中
     // namespace 旁路/loadTurnipVulkan/救场链一律不存在。v0.2.18~21 的
-    // zl2_linker 模块（含 RimDroid 三级救场链）与 VK_ICD_FILENAMES 设置
+    // linker-shim 模块（含 RimDroid 三级救场链）与 VK_ICD_FILENAMES 设置
     // 全部删除；探针编队（厂商 ICD 直连/厂商自动发现/验证制 loader）
-    // 与 ZINK_SKIP_PRECHECK fail-fast 维持已删。ZL2 的哲学：把 loader
+    // 与 ZINK_SKIP_PRECHECK fail-fast 维持已删。参照实现 的哲学：把 loader
     // 交给 Mesa，成败由 EGL 初始化实战说话。fork 隔离的 EGL 预检保留为
     // 安全网（真失败 → QUARTZ_RENDERER_EGL_FAIL → 回退链），成功路径
-    // 与 ZL2 完全一致。
+    // 与 参照实现 完全一致。
     if active_renderer == "zink" {
-        // ZL2 GameLauncher.kt:189 同款：选了驱动插件（turnip 包 = 我们的
-        // 驱动插件等位物）时设 DRIVER_PATH = 插件库目录。ZL2 2.8.2 的
+        // 参照实现 GameLauncher.kt:189 同款：选了驱动插件（turnip 包 = 我们的
+        // 驱动插件等位物）时设 DRIVER_PATH = 插件库目录。参照实现 2.8.2 的
         // native 端不消费该变量（消费点 driver_helper.c 已被 ifdef 关闭）
         // —— 1:1 = 仅设不读。
         if crate::renderers::is_installed(crate::renderers::TURNIP_PACK_ID) {
@@ -2066,34 +2081,34 @@ unsafe fn run_game_from_spec(
             );
         }
 
-        // POJAV_ZINK_PREFER_SYSTEM_DRIVER（ZL2 egl_bridge.c:115 读取）：
-        // ADRENO_POSSIBLE 未编译时该开关在 ZL2 编译产物里不产生行为差异，
+        // POJAV_ZINK_PREFER_SYSTEM_DRIVER（参照实现 egl_bridge.c:115 读取）：
+        // ADRENO_POSSIBLE 未编译时该开关在 参照实现 编译产物里不产生行为差异，
         // 这里读取仅作日志证据。
         let prefer_system = std::env::var_os("POJAV_ZINK_PREFER_SYSTEM_DRIVER").is_some();
         eprintln!(
-            "[quartz] zink：load_vulkan（ZL2 1:1）POJAV_ZINK_PREFER_SYSTEM_DRIVER={}",
+            "[quartz] zink：load_vulkan（参照实现 1:1）POJAV_ZINK_PREFER_SYSTEM_DRIVER={}",
             if prefer_system { "1" } else { "0" }
         );
-        // 系统 loader 通道（ZL2 唯一路径）：默认命名空间 dlopen("libvulkan.so")，
+        // 系统 loader 通道（参照实现 唯一路径）：默认命名空间 dlopen("libvulkan.so")，
         // VULKAN_PTR 无条件落位 —— 句柄为 NULL 也照设（set_vulkan_ptr(NULL)
         // 同款，Mesa 内部自兜底）。天玑/Mali 的系统 libvulkan 包装层
         //（DT_NEEDED libgpud_sys.so，本体在 /system_ext/lib64）在默认命名
-        // 空间天然解析 —— 这正是 ZL2 在该设备跑通 zink 的通路。
+        // 空间天然解析 —— 这正是 参照实现 在该设备跑通 zink 的通路。
         let loader = CString::new("libvulkan.so").unwrap();
         let vh = dlopen(loader.as_ptr(), RTLD_LAZY | RTLD_LOCAL);
         if !vh.is_null() {
             std::env::set_var("VULKAN_PTR", format!("{:x}", vh as usize));
             eprintln!(
-                "[quartz] zink：VULKAN_PTR=系统 loader（默认命名空间 dlopen libvulkan.so，ZL2 OSMDroid 通道）"
+                "[quartz] zink：VULKAN_PTR=系统 loader（默认命名空间 dlopen libvulkan.so，参照实现 OSMDroid 通道）"
             );
         } else {
             std::env::set_var("VULKAN_PTR", "0");
             eprintln!(
-                "[quartz] zink：libvulkan.so 默认命名空间 dlopen 失败（{}）—— VULKAN_PTR=0 照设（ZL2 set_vulkan_ptr(NULL) 同款，Mesa 内部自兜底）",
+                "[quartz] zink：libvulkan.so 默认命名空间 dlopen 失败（{}）—— VULKAN_PTR=0 照设（参照实现 set_vulkan_ptr(NULL) 同款，Mesa 内部自兜底）",
                 short_dl(&last_dlerror())
             );
         }
-        // 诊断探针（仅日志证据，不参与任何胜负 —— ZL2 无探针，Mesa 成败由
+        // 诊断探针（仅日志证据，不参与任何胜负 —— 参照实现 无探针，Mesa 成败由
         // EGL 预检实战说话）：隔离子进程枚举设备，devices=N 证据落日志。
         let report = if !vh.is_null() {
             match fork_isolated_probe(4000, move || unsafe {
@@ -2118,15 +2133,15 @@ unsafe fn run_game_from_spec(
         let _ = VULKAN_PROBE_REPORT.set(report);
     }
 
-    // 1.5) 渲染层依赖预载（v0.2.22 落盘名 = ZL2 原名；本预载为 Quartz 侧
-    //      诊断加厚 —— ZL2 等价动作是 Java 侧 dlopen libglxshim + Mesa
+    // 1.5) 渲染层依赖预载（v0.2.22 落盘名 = 参照实现 原名；本预载为 Quartz 侧
+    //      诊断加厚 —— 参照实现 等价动作是 Java 侧 dlopen libglxshim + Mesa
     //      loader 按 LD_LIBRARY_PATH 搜 libzink_dri.so）。两遍执行：第一遍
     //      失败的多为依赖未就绪，第二遍补刀；仍失败则记录 dlerror 详情
     //      （设备日志可直读根因）。
     //      v0.2.23：libcutils.so 的按名解析改由 APK jniLibs 携带（见 1)
     //      机制注记）—— 数据目录这份预载只为诊断与 soinfo 占位，真正的
     //      DT_NEEDED 命中走 nativeLibraryDir 的同名文件（无 SONAME，按
-    //      clns 搜索路径按文件名解析，ZL2 同款）。
+    //      clns 搜索路径按文件名解析，参照实现 同款）。
     {
         let rdir = crate::renderers::install_dir(&active_renderer);
         let mut list: Vec<String> = crate::renderers::preload_libs(&active_renderer)

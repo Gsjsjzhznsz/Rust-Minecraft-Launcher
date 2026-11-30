@@ -2,20 +2,21 @@
    参照 Style Atlas 方法论：风格是 Token + 组件约束的集合体，
    切换 = 换 html[data-theme] 属性，选择即时应用、localStorage 持久化。
 
-   主题体系（21 种，全部取材 https://weepwood.github.io/style-atlas/ ）：
+   主题体系（28 种，全部取材 https://weepwood.github.io/style-atlas/ ）：
    - 配色 / 材质常量 / 圆角 / 动效节奏一律以 Atlas 每款风格的
      palette + tokens 实测值为蓝本（提取脚本 scripts/extract_atlas_styles.js）。
    - 主打 = 玻璃拟态（Atlas 01 号卡），首次使用默认应用。
-   - 五组划分对应 Atlas 的选型维度（氛围 / 产品 / 极简 / 趣味 / 深色）。 */
+   - 「经典预设」组为参照启动器配色语言的七套 MD3 预设（支持明暗双模式）。
+   - 其余分组对应 Atlas 的选型维度（玻璃与光 / 产品 / 极简 / 趣味 / 极客）。 */
 
 export type ThemeId =
-  | "zl2-embermire"
-  | "zl2-velvet-rose"
-  | "zl2-mistwave"
-  | "zl2-glacier"
-  | "zl2-verdant-field"
-  | "zl2-urban-ash"
-  | "zl2-verdant-dawn"
+  | "embermire"
+  | "velvet-rose"
+  | "mistwave"
+  | "glacier"
+  | "verdant-field"
+  | "urban-ash"
+  | "verdant-dawn"
   | "glass"
   | "liquid"
   | "aurora"
@@ -49,25 +50,25 @@ export interface ThemeMeta {
   dark: boolean;
   /** Android 状态栏 theme-color */
   metaColor: string;
-  /** 深色模式下的状态栏颜色（仅 ZL2 族双模式主题） */
+  /** 深色模式下的状态栏颜色（仅双模式主题） */
   metaColorDark?: string;
-  /** 是否支持明暗双模式（仅 ZL2 族：跟随系统/浅色/深色） */
+  /** 是否支持明暗双模式（仅经典预设七套：跟随系统/浅色/深色） */
   dualMode?: boolean;
   /** 快捷切换点的双面色 */
   dot: [string, string];
 }
 
 export const THEMES: ThemeMeta[] = [
-  /* ============ ZL2 移植（默认）：与 ZalithLauncher2 ColorThemeType 一一对应 ============
-     七套预设的色板/语义/组件语言逐值移植自 ZL2 ui/theme（Color.kt + Palette.kt），
-     中文名抄录 ZL2 values-zh-rCN：釉烬/绒玫/雾澜/冰川/原野暮光/钛影/静林之晨。 */
+  /* ============ 经典预设：参照启动器配色语言的七套 MD3 预设 ============
+     色板/语义/组件语言为 MD3 表达式体系，支持明暗双模式（跟随系统）。
+     七套：釉烬/绒玫/雾澜/冰川/原野暮光/钛影/静林之晨。 */
   {
-    id: "zl2-embermire",
+    id: "embermire",
     name: "釉烬",
-    en: "ZL2 · Embermire",
-    group: "ZL2 移植",
-    tagline: "ZalithLauncher2 默认主题：焰橙色主色、surfaceBright 平面卡与 MD3 表达式动效",
-    tags: ["ZL2 默认", "MD3"],
+    en: "Embermire",
+    group: "经典预设",
+    tagline: "预设一：焰橙色主色，surfaceBright 平面卡与 MD3 表达式动效",
+    tags: ["MD3"],
     dark: false,
     metaColor: "#ffe9e4",
     metaColorDark: "#291d19",
@@ -75,12 +76,12 @@ export const THEMES: ThemeMeta[] = [
     dot: ["#ffe9e4", "#a63a17"],
   },
   {
-    id: "zl2-velvet-rose",
+    id: "velvet-rose",
     name: "绒玫",
-    en: "ZL2 · Velvet Rose",
-    group: "ZL2 移植",
-    tagline: "ZL2 预设之二：玫瑰豆沙主色，柔和的粉调容器体系",
-    tags: ["ZL2", "MD3"],
+    en: "Velvet Rose",
+    group: "经典预设",
+    tagline: "预设二：玫瑰豆沙主色，柔和的粉调容器体系",
+    tags: ["MD3"],
     dark: false,
     metaColor: "#f7ebed",
     metaColorDark: "#241e20",
@@ -88,12 +89,12 @@ export const THEMES: ThemeMeta[] = [
     dot: ["#f7ebed", "#723d57"],
   },
   {
-    id: "zl2-mistwave",
+    id: "mistwave",
     name: "雾澜",
-    en: "ZL2 · Mistwave",
-    group: "ZL2 移植",
-    tagline: "ZL2 预设之三：雾灰青主色，安静的水色表面层级",
-    tags: ["ZL2", "MD3"],
+    en: "Mistwave",
+    group: "经典预设",
+    tagline: "预设三：雾灰青主色，安静的水色表面层级",
+    tags: ["MD3"],
     dark: false,
     metaColor: "#eeeeee",
     metaColorDark: "#1e2020",
@@ -101,12 +102,12 @@ export const THEMES: ThemeMeta[] = [
     dot: ["#eeeeee", "#426469"],
   },
   {
-    id: "zl2-glacier",
+    id: "glacier",
     name: "冰川",
-    en: "ZL2 · Glacier",
-    group: "ZL2 移植",
-    tagline: "ZL2 预设之四：冰川蓝主色，冷调透明感容器",
-    tags: ["ZL2", "MD3"],
+    en: "Glacier",
+    group: "经典预设",
+    tagline: "预设四：冰川蓝主色，冷调透明感容器",
+    tags: ["MD3"],
     dark: false,
     metaColor: "#ebeef1",
     metaColorDark: "#1c2023",
@@ -114,12 +115,12 @@ export const THEMES: ThemeMeta[] = [
     dot: ["#ebeef1", "#006684"],
   },
   {
-    id: "zl2-verdant-field",
+    id: "verdant-field",
     name: "原野暮光",
-    en: "ZL2 · Verdant Field",
-    group: "ZL2 移植",
-    tagline: "ZL2 预设之五：橄榄暮色主色，田野般的暖黄容器",
-    tags: ["ZL2", "MD3"],
+    en: "Verdant Field",
+    group: "经典预设",
+    tagline: "预设五：橄榄暮色主色，田野般的暖黄容器",
+    tags: ["MD3"],
     dark: false,
     metaColor: "#f2eee0",
     metaColorDark: "#212017",
@@ -127,12 +128,12 @@ export const THEMES: ThemeMeta[] = [
     dot: ["#f2eee0", "#676014"],
   },
   {
-    id: "zl2-urban-ash",
+    id: "urban-ash",
     name: "钛影",
-    en: "ZL2 · Urban Ash",
-    group: "ZL2 移植",
-    tagline: "ZL2 预设之六：钛灰中性色，去色相的都市灰阶",
-    tags: ["ZL2", "MD3"],
+    en: "Urban Ash",
+    group: "经典预设",
+    tagline: "预设六：钛灰中性色，去色相的都市灰阶",
+    tags: ["MD3"],
     dark: false,
     metaColor: "#f1edec",
     metaColorDark: "#201f1f",
@@ -140,12 +141,12 @@ export const THEMES: ThemeMeta[] = [
     dot: ["#f1edec", "#5e5e5f"],
   },
   {
-    id: "zl2-verdant-dawn",
+    id: "verdant-dawn",
     name: "静林之晨",
-    en: "ZL2 · Verdant Dawn",
-    group: "ZL2 移植",
-    tagline: "ZL2 预设之七：静林深绿主色，晨曦般的清新容器",
-    tags: ["ZL2", "MD3"],
+    en: "Verdant Dawn",
+    group: "经典预设",
+    tagline: "预设七：静林深绿主色，晨曦般的清新容器",
+    tags: ["MD3"],
     dark: false,
     metaColor: "#ecefe6",
     metaColorDark: "#1c211b",
@@ -395,8 +396,8 @@ export const THEMES: ThemeMeta[] = [
   },
 ];
 
-/** 默认设计语言：ZL2 釉烬（ZalithLauncher2 默认主题的 1:1 迁移） */
-const DEFAULT_THEME: ThemeId = "zl2-embermire";
+/** 默认设计语言：玻璃拟态（Atlas 主打款） */
+const DEFAULT_THEME: ThemeId = "glass";
 const THEME_KEY = "quartz.theme.v2";
 const MODE_KEY = "quartz.theme.mode";
 const MOTION_KEY = "quartz.motion";
@@ -417,7 +418,7 @@ function isThemeMode(v: string | null): v is ThemeMode {
   return v === "system" || v === "light" || v === "dark";
 }
 
-/** 解析实际深浅：仅 ZL2 族双模式主题响应 mode，其余主题固定原样 */
+/** 解析实际深浅：仅双模式主题响应 mode，其余主题固定原样 */
 function resolvedDark(): boolean {
   const t = THEMES.find((x) => x.id === themeState.id);
   if (!t?.dualMode) return t?.dark ?? false;
@@ -437,7 +438,9 @@ function readStored(): { id: ThemeId; motion: boolean; mode: ThemeMode } {
   let mode: ThemeMode = "system";
   try {
     const sid = window.localStorage.getItem(THEME_KEY);
-    if (isThemeId(sid)) id = sid;
+    // v0.2.37 迁移：主题 id 去 "zl2-" 前缀（旧存储无损升级；其余非法值忽略）
+    const migrated = sid?.startsWith("zl2-") ? sid.slice(4) : sid;
+    if (isThemeId(migrated)) id = migrated;
     const sm = window.localStorage.getItem(MOTION_KEY);
     if (sm === "0") motion = false;
     const smode = window.localStorage.getItem(MODE_KEY);
@@ -474,7 +477,7 @@ export function initTheme() {
   themeState.motion = s.motion;
   themeState.mode = s.mode;
   applyDom();
-  // ZL2 族「跟随系统」：系统深浅切换时实时跟随
+  // 双模式主题「跟随系统」：系统深浅切换时实时跟随
   try {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     mq.addEventListener("change", () => {
@@ -495,7 +498,7 @@ export function setTheme(id: ThemeId) {
   applyDom();
 }
 
-/** 深色模式（ZL2 设置页「深色模式」同款三态：跟随系统/浅色/深色） */
+/** 深色模式三态：跟随系统/浅色/深色 */
 export function setThemeMode(mode: ThemeMode) {
   themeState.mode = mode;
   try {

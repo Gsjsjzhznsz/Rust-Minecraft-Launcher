@@ -1,4 +1,4 @@
-//! Modloader 元数据获取（对标 FCL / ZL2 的安装器数据源）：
+//! Modloader 元数据获取（对标 FCL / 参照实现 的安装器数据源）：
 //! - Fabric / Quilt：官方 meta API（profile/json 即可直接当版本 JSON 使用）；
 //! - Forge / NeoForge：maven-metadata.xml 版本列表 + 官方 installer 下载；
 //! - OptiFine：BMCLAPI 版本列表与下载（官方站点广告墙不可直连）。

@@ -18,12 +18,12 @@
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
 
-  /* 账号页 = ZL2 AccountManageScreen 1:1（源码对照 b827540）：
+  /* 账号页 = 参照实现 AccountManageScreen 1:1（源码对照 b827540）：
      Row[ ActionsLayout (weight 3) | AccountsLayout (weight 7) ]
      - ActionsLayout = 玩家皮肤模型预览（3D 模型为原生层能力，当前以当前账号
        皮肤占位卡呈现）+「添加账号」按钮（打开登录方式菜单弹窗）；
      - AccountsLayout = 账号卡列表（单选圆点 + 头像 + 用户名 + 账号类型 +
-       操作：皮肤管理 / 刷新 / 复制 UUID / 删除——ZL2 同款四操作位）；
+       操作：皮肤管理 / 刷新 / 复制 UUID / 删除——参照实现 同款四操作位）；
      - 登录 = 弹窗内三方式（离线 / 微软设备码 / authlib 外置）。 */
 
   $effect(() => {
@@ -37,12 +37,12 @@
   let authlibUser = $state("");
   let authlibPass = $state("");
 
-  /* 登录方式弹窗（ZL2 LoginMenuOperation）：离线 / 微软 / authlib */
+  /* 登录方式弹窗（参照实现 LoginMenuOperation）：离线 / 微软 / authlib */
   type LoginMethod = "offline" | "microsoft" | "authlib";
   let loginOpen = $state(false);
   let loginMethod = $state<LoginMethod>("offline");
 
-  /* 微软登录一次性配置（ZL2/FCL 内置凭据不暴露；本项目凭据由使用者自备） */
+  /* 微软登录一次性配置（参照实现/FCL 内置凭据不暴露；本项目凭据由使用者自备） */
   let azureInput = $state("");
 
   const confirmArmed = $state<{ uuid: string | null }>({ uuid: null });
@@ -94,7 +94,7 @@
 
 <section class="page">
   <div class="acc-layout rise" style="--i:0">
-    <!-- ActionsLayout（ZL2 weight 3）：皮肤模型预览 + 添加账号 -->
+    <!-- ActionsLayout（参照实现 weight 3）：皮肤模型预览 + 添加账号 -->
     <div class="card panel acc-actions">
       <div class="acc-preview" class:empty={!current}>
         {#if current}
@@ -114,7 +114,7 @@
       <button class="btn btn-primary acc-add" onclick={() => (loginOpen = true)}>添加账号</button>
     </div>
 
-    <!-- AccountsLayout（ZL2 weight 7）：账号卡列表 -->
+    <!-- AccountsLayout（参照实现 weight 7）：账号卡列表 -->
     <div class="acc-list">
       {#if accountsState.list.length === 0}
         <div class="card panel list-note acc-empty">还没有账号，先添加一个离线账号</div>
@@ -161,7 +161,7 @@
     </div>
   </div>
 
-  <!-- 登录方式弹窗（ZL2 LoginMenuOperation：离线 / 微软 / authlib） -->
+  <!-- 登录方式弹窗（参照实现 LoginMenuOperation：离线 / 微软 / authlib） -->
   {#if loginOpen}
     <div class="dlg-scrim" onclick={() => (loginOpen = false)}></div>
     <div class="dlg login-dlg card panel" transition:fade={{ duration: 160 }}>
@@ -190,7 +190,7 @@
         <p class="page-sub">设备码流程：验证代码自动复制到剪贴板 → 浏览器完成授权 → 自动回到应用</p>
         {#if settingsState.azureState.startsWith("未配置")}
           <div class="alert alert-warn" style="margin-top:8px">
-            首次使用微软登录需要配置一次 Azure Public Client ID（ZL2/FCL 为内置凭据；本项目凭据由使用者自备）。
+            首次使用微软登录需要配置一次 Azure Public Client ID（参照实现/FCL 为内置凭据；本项目凭据由使用者自备）。
             <div class="add-row" style="margin-top:8px">
               <input placeholder="Azure client_id（GUID）" autocomplete="off" bind:value={azureInput} />
               <button class="btn btn-sm btn-primary" onclick={() => saveAzureClientId(azureInput.trim())}>保存</button>
@@ -241,7 +241,7 @@
 </section>
 
 <style>
-  /* ZL2 Row[ ActionsLayout 3 | AccountsLayout 7 ] */
+  /* 参照实现 Row[ ActionsLayout 3 | AccountsLayout 7 ] */
   .acc-layout {
     display: flex;
     gap: 14px;
@@ -332,7 +332,7 @@
     .acc-preview { min-height: 0; }
   }
 
-  /* 登录方式弹窗（ZL2 LoginMenuOperation 位置语义） */
+  /* 登录方式弹窗（参照实现 LoginMenuOperation 位置语义） */
   .dlg-scrim {
     position: fixed;
     inset: 0;

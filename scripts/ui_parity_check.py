@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""ZL2 操作架构走查（源码对照版）：外壳 = 顶栏（ZL2 MainScreen TopBar 同构 40px：
+"""参照实现 操作架构走查（源码对照版）：外壳 = 顶栏（参照实现 MainScreen TopBar 同构 40px：
 返回/主页/标题「父 - 子」‖ 任务胶囊 120px + 文件夹）+ 底栏 6 项（2026-11-29 用户裁定
 恢复：主页/版本/下载/联机/日志/设置，导航图标全部下沉底栏）+ 下载详情屏全屏覆盖层
 （点「版本列表」展开覆盖屏幕，非排在页面下方）——视口 703x309 = 用户设备横屏
 （2460x1080 / 3.5 density，sensorLandscape）。页面：主页 HomeGrid + ActionMenu（停泊侧+
 长按锚定快切）→ 版本管理（游戏目录侧栏 / 安装新版本 / 分类计数 / 版本设置嵌套面板含
 日志入口）→ 下载页左侧 Rail 8 分区 + 游戏两步流 + 搜索筛选面板 → 多人联机（教程页签
-+ 设置卡五五分布）→ 设置左侧 Rail 8 分区 → ZL2 设计语言（釉烬默认 / 28 套全循环 /
++ 设置卡五五分布）→ 设置左侧 Rail 8 分区 → 设计语言（玻璃拟态默认 / 28 套全循环 /
 深色模式）→ 内容生态真数据（官方 version_manifest_v2 + Modrinth v2 / CurseForge@MCIM）。
 
 演示构建（VITE_DEMO=1）+ 模拟后端（内容与版本清单走真 API 直连），
-验证 ZL2 屏幕架构、设计语言与真内容链路在浏览器里全链路可用。
+验证 参照实现 屏幕架构、设计语言与真内容链路在浏览器里全链路可用。
 """
 import asyncio
 import functools
@@ -39,7 +39,7 @@ async def main() -> None:
     serve_dist()
     async with async_playwright() as p:
         browser = await p.chromium.launch()
-        # 用户设备横屏视口（2460x1080 / 3.5，ZL2 sensorLandscape 同款）
+        # 用户设备横屏视口（2460x1080 / 3.5，参照实现 sensorLandscape 同款）
         page = await browser.new_page(viewport={"width": 703, "height": 309}, device_scale_factor=2)
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -66,18 +66,18 @@ async def main() -> None:
         assert await page.locator(".topbar-rail").count() == 0, "顶栏残留导航 Rail：应全部下沉底栏（顶栏反杂乱）"
         assert await page.locator(".sidebar").count() == 0, "宽屏侧栏仍存在：单外壳 + 底栏"
         assert await page.locator(".topbar .theme-dots").count() == 0, "顶栏残留主题色点：设置页 ThemePicker 承担"
-        assert await page.locator(".topbar-rail-btn[aria-label='文件管理器']").count() == 1, "顶栏缺文件夹图标（ZL2 openFileManager 同位）"
-        assert await page.locator(".topbar-task-pill").count() == 1, "顶栏缺任务胶囊（ZL2 120dp 任务菜单 pill）"
-        # 顶栏高度 = ZL2 TopBar 40dp
+        assert await page.locator(".topbar-rail-btn[aria-label='文件管理器']").count() == 1, "顶栏缺文件夹图标（参照实现 openFileManager 同位）"
+        assert await page.locator(".topbar-task-pill").count() == 1, "顶栏缺任务胶囊（参照实现 120dp 任务菜单 pill）"
+        # 顶栏高度 = 参照实现 TopBar 40dp
         topbar_h = await page.eval_on_selector(".topbar", "el => el.getBoundingClientRect().height")
-        assert 38 <= topbar_h <= 42, f"顶栏高度 {topbar_h} ≠ 40px（ZL2 TopBar 40dp）"
-        # 横向溢出 = 0（ZL2 外壳任何页不横向滚动）
+        assert 38 <= topbar_h <= 42, f"顶栏高度 {topbar_h} ≠ 40px（参照实现 TopBar 40dp）"
+        # 横向溢出 = 0（参照实现 外壳任何页不横向滚动）
         overflow_px = await page.evaluate(
             "document.documentElement.scrollWidth - document.documentElement.clientWidth")
-        assert overflow_px <= 0, f"外壳横向溢出 {overflow_px}px（ZL2 无此现象）"
+        assert overflow_px <= 0, f"外壳横向溢出 {overflow_px}px（参照实现 无此现象）"
 
         # ---- 平板全宽（2026-11-29 用户反馈「平板底栏不贴两边」）----
-        # Manifest 已加 resizeableActivity=true + supports-screens 全档（ZL2 同款），
+        # Manifest 已加 resizeableActivity=true + supports-screens 全档（参照实现 同款），
         # 平板下 WebView 全宽渲染：底栏 x=0 且宽度=视口宽，首项左缘贴 0、末项
         # 右缘贴视口右缘（无信箱居中）。
         # ---- 横屏适配（2026-11-30 用户裁定「给横屏适配」）----
@@ -102,7 +102,7 @@ async def main() -> None:
             )
             tb_box = await page.locator(".topbar").bounding_box()
             assert tb_box and abs(tb_box["width"] - vp["width"]) < 2, f"{tw}x{th} 顶栏未全宽"
-            zl_box = await page.locator(".zl-home").bounding_box()
+            zl_box = await page.locator(".classic-home").bounding_box()
             assert zl_box and abs(zl_box["x"] - 16) < 6, (
                 f"{tw}x{th} 主页容器未贴左缘（应=content padding 16）：x={zl_box and zl_box['x']}"
             )
@@ -134,7 +134,7 @@ async def main() -> None:
         await page.set_viewport_size({"width": 703, "height": 309})
         await page.wait_for_timeout(400)
 
-        # ---- 主页：HomeGrid 卡片网格 + ActionMenu（ZL2 LauncherScreen 同构） ----
+        # ---- 主页：HomeGrid 卡片网格 + ActionMenu（参照实现 LauncherScreen 同构） ----
         grid_cards = await page.locator(".home-card").count()
         assert grid_cards >= 1, f"主页卡片网格 {grid_cards} < 1：HomeGrid 未渲染"
         assert await page.locator(".action-account").count() == 1, "主页缺账号条"
@@ -142,7 +142,7 @@ async def main() -> None:
         # ---- 矮横屏紧凑档（2026-11-30 用户实机截图裁定「你管这叫横屏适配吗」：
         #      桌面密度在 300px 高视口下第一屏只剩碎片 = 拉伸不是适配）----
         # 动作菜单卡（停泊行+皮肤区+账号条+版本行）必须一屏放下（底缘不越过
-        # 底栏顶缘）；版本/服务器卡 span 3/6 两列并排（ZL2 CardGrid 手机档）。
+        # 底栏顶缘）；版本/服务器卡 span 3/6 两列并排（参照实现 CardGrid 手机档）。
         # ---- 横屏侧栏（2026-11-30 用户裁定「横屏放弃底栏」：300px 高视口下
         #      底栏吃 46px 纵向空间、每页内容被它切断；6 项转左侧 Rail——
         #      x=0 窄列、占满内容区高度；平板/桌面(>420px)仍为底部导航）----
@@ -164,7 +164,7 @@ async def main() -> None:
             f" / grid_w={grid_box and round(grid_box['width'])}"
         )
         await page.screenshot(path=str(OUT / "01-home-action-menu.png"))
-        # 停泊侧切换（ZL2 ActionMenuSide 同款语义）
+        # 停泊侧切换（参照实现 ActionMenuSide 同款语义）
         await page.get_by_text("停泊：左").click()
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "02-home-dock-right.png"))
@@ -182,7 +182,7 @@ async def main() -> None:
         await page.locator(".quick-scrim").evaluate("el => el.click()")
         await page.wait_for_timeout(300)
 
-        # 启动 → 任务菜单胶囊（ZL2：任务运行中胶囊隐藏，结束后回归）
+        # 启动 → 任务菜单胶囊（参照实现：任务运行中胶囊隐藏，结束后回归）
         launch_btn = page.locator(".action-version-launch")
         if await launch_btn.count():
             await launch_btn.click()
@@ -191,27 +191,27 @@ async def main() -> None:
         try:
             await pill.wait_for(state="visible", timeout=9000)
         except Exception:
-            print("[note] 任务胶囊在任务运行中隐藏（ZL2 同款），等待超时——跳过菜单截图")
+            print("[note] 任务胶囊在任务运行中隐藏（参照实现 同款），等待超时——跳过菜单截图")
         await pill.click(timeout=4000)
         await page.wait_for_timeout(700)
         await page.screenshot(path=str(OUT / "04-task-menu.png"))
         await page.locator(".task-panel .btn", has_text="关闭").click()
         await page.wait_for_timeout(400)
 
-        # ---- 版本管理：主页版本区点按进入（ZL2 同款路径） ----
+        # ---- 版本管理：主页版本区点按进入（参照实现 同款路径） ----
         await page.locator(".action-version").click()
         await page.wait_for_timeout(900)
-        # 反自创断言：ZL2 没有「新建版本」表单
-        assert await page.get_by_text("新建版本").count() == 0, "出现 ZL2 没有的「新建版本」表单"
-        assert await page.get_by_text("安装新版本").count() >= 1, "缺 ZL2 同款「安装新版本」入口"
-        assert await page.locator(".vm-left").count() == 1, "缺游戏目录侧栏（ZL2 LeftMenu）"
-        assert await page.get_by_text("清理游戏文件").count() == 1, "缺「清理游戏文件」（ZL2 LeftMenu）"
+        # 反自创断言：参照实现 没有「新建版本」表单
+        assert await page.get_by_text("新建版本").count() == 0, "出现 参照实现 没有的「新建版本」表单"
+        assert await page.get_by_text("安装新版本").count() >= 1, "缺 参照实现 同款「安装新版本」入口"
+        assert await page.locator(".vm-left").count() == 1, "缺游戏目录侧栏（参照实现 LeftMenu）"
+        assert await page.get_by_text("清理游戏文件").count() == 1, "缺「清理游戏文件」（参照实现 LeftMenu）"
         await page.screenshot(path=str(OUT / "05-versions.png"))
         await page.locator(".chip", has_text="带加载器").first.click()
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "06-versions-modded.png"))
         await page.locator(".chip", has_text="全部").first.click()
-        # 版本项设置 → 嵌套面板（概览/模组/…/日志 = ZL2 VersionSettings 嵌套屏）
+        # 版本项设置 → 嵌套面板（概览/模组/…/日志 = 参照实现 VersionSettings 嵌套屏）
         expand_btn = page.locator(".account-actions .btn", has_text="设置").first
         if await expand_btn.count():
             await expand_btn.click()
@@ -219,7 +219,7 @@ async def main() -> None:
             await page.locator(".instance-settings .chip", has_text="模组").first.click()
             await page.wait_for_timeout(600)
             await page.screenshot(path=str(OUT / "06c-version-settings-mods.png"))
-            # 服务器列表（ZL2 ServerListScreen 1:1：添加/编辑/删除条目）
+            # 服务器列表（参照实现 ServerListScreen 1:1：添加/编辑/删除条目）
             await page.locator(".instance-settings .chip", has_text="服务器").first.click()
             await page.wait_for_timeout(500)
             await page.locator(".instance-settings .btn", has_text="添加服务器").first.click()
@@ -228,9 +228,9 @@ async def main() -> None:
             await page.locator(".instance-settings input[placeholder='地址（host:port）']").fill("mc.example.com:25565")
             await page.locator(".instance-settings .btn", has_text="保存").first.click()
             await page.wait_for_timeout(400)
-            assert await page.get_by_text("走查测试服").count() >= 1, "服务器条目未落列表（ZL2 ServerListScreen）"
+            assert await page.get_by_text("走查测试服").count() >= 1, "服务器条目未落列表（参照实现 ServerListScreen）"
             await page.screenshot(path=str(OUT / "06f-version-servers.png"))
-            # 截图查看器（ZL2 ScreenshotsManager 大图预览）：全屏浮层贴满视口
+            # 截图查看器（参照实现 ScreenshotsManager 大图预览）：全屏浮层贴满视口
             await page.locator(".instance-settings .chip", has_text="截图").first.click()
             await page.wait_for_timeout(600)
             shot_rows = await page.locator(".instance-settings .v-row").count()
@@ -251,7 +251,7 @@ async def main() -> None:
             await page.locator(".shot-bar button", has_text="关闭").click()
             await page.wait_for_timeout(400)
             assert await page.locator(".shot-root").count() == 0, "关闭后截图浮层残留"
-            # 版本导出三步流（ZL2 VersionExports：选格式 → 编辑信息 → 选文件）
+            # 版本导出三步流（参照实现 VersionExports：选格式 → 编辑信息 → 选文件）
             await page.locator(".account-actions .btn", has_text="导出").first.click()
             await page.wait_for_timeout(400)
             assert await page.get_by_text("导出版本整合包").count() == 1, "导出三步流未打开"
@@ -266,7 +266,7 @@ async def main() -> None:
             await page.wait_for_timeout(500)
             assert await page.get_by_text("导出版本整合包").count() == 0, "导出清单生成后面板未关闭"
             await page.screenshot(path=str(OUT / "06g-version-export.png"))
-            # 日志入口（ZL2 版本概览 → 日志查看）
+            # 日志入口（参照实现 版本概览 → 日志查看）
             await page.locator(".instance-settings .chip", has_text="日志").first.click()
             await page.wait_for_timeout(800)
             assert await page.locator(".console-box").count() == 1, "日志页缺启动控制台"
@@ -310,7 +310,7 @@ async def main() -> None:
         await page.locator(".dl-rail-item", has_text="收藏").first.click()
         await page.wait_for_timeout(500)
         await page.screenshot(path=str(OUT / "09-favorites.png"))
-        # 存档分区 = CurseForge 真数据（Modrinth 无存档分类，ZL2 同款；MCIM 镜像通道）
+        # 存档分区 = CurseForge 真数据（Modrinth 无存档分类，参照实现 同款；MCIM 镜像通道）
         await page.locator(".dl-rail-item", has_text="存档").first.click()
         await page.wait_for_timeout(2200)
         saves_rows = await page.locator(".mr-card").count()
@@ -319,24 +319,24 @@ async def main() -> None:
         assert saves_cards == 1, "存档分区缺搜索平台筛选卡"
         await page.screenshot(path=str(OUT / "10-download-saves-cf.png"))
 
-        # 整合包分区：搜索筛选面板含「导入整合包」按钮卡（ZL2 extraFilter 同款位置）
+        # 整合包分区：搜索筛选面板含「导入整合包」按钮卡（参照实现 extraFilter 同款位置）
         await page.locator(".dl-rail-item", has_text="整合包").first.click()
         await page.wait_for_timeout(2600)
-        assert await page.locator(".mr-import").count() == 1, "整合包分区缺「导入整合包」按钮卡（ZL2 extraFilter）"
-        assert await page.locator(".filter-card").count() >= 4, "整合包分区筛选卡 < 4（ZL2 enableModLoader=整合包启用）"
+        assert await page.locator(".mr-import").count() == 1, "整合包分区缺「导入整合包」按钮卡（参照实现 extraFilter）"
+        assert await page.locator(".filter-card").count() >= 4, "整合包分区筛选卡 < 4（参照实现 enableModLoader=整合包启用）"
         await page.screenshot(path=str(OUT / "10s-modpack-filter.png"))
 
-        # 模组分区 = Modrinth v2 真搜索：真结果 / 真图标 / 快速下载按钮（ZL2 同位）
+        # 模组分区 = Modrinth v2 真搜索：真结果 / 真图标 / 快速下载按钮（参照实现 同位）
         await page.locator(".dl-rail-item", has_text="模组").first.click()
         await page.wait_for_timeout(2600)
         mod_rows = await page.locator(".mr-card").count()
         assert mod_rows >= 10, f"模组分区结果卡 {mod_rows} < 10：Modrinth 真搜索未生效"
         quick_n = await page.locator(".btn-quick").count()
-        assert quick_n >= 5, f"快速下载按钮 {quick_n} < 5：ZL2 ResultProjectLayout 快速下载位缺失"
+        assert quick_n >= 5, f"快速下载按钮 {quick_n} < 5：参照实现 ResultProjectLayout 快速下载位缺失"
         icons = page.locator("img.mr-icon")
         icon_n = await icons.count()
         assert icon_n >= 5, f"图标元素 {icon_n} < 5：搜索结果未渲染真图标"
-        # 搜索筛选面板（ZL2 SearchFilter 二级菜单）：平台/排序/分类/加载器 4 张筛选卡
+        # 搜索筛选面板（参照实现 SearchFilter 二级菜单）：平台/排序/分类/加载器 4 张筛选卡
         filter_cards = await page.locator(".filter-card").count()
         assert filter_cards >= 4, f"筛选卡 {filter_cards} < 4（搜索平台/排序方式/分类/加载器）"
         # 分类卡展开 → 选「优化」→ 真重搜（categories facet）→ 清除
@@ -350,7 +350,7 @@ async def main() -> None:
         await page.locator("button[aria-label='清除分类筛选']").click()
         await page.wait_for_timeout(2600)
         assert await page.locator(".mr-card").count() >= 10, "清除分类筛选后未恢复真结果"
-        # 排序卡切「下载量」（ZL2 PlatformSortField）
+        # 排序卡切「下载量」（参照实现 PlatformSortField）
         await page.locator(".filter-card", has_text="排序方式").locator(".fc-head").click()
         await page.wait_for_timeout(300)
         await page.locator(".filter-card", has_text="排序方式").locator(".fc-item", has_text="下载量").click()
@@ -364,8 +364,8 @@ async def main() -> None:
         assert loaded >= 3, f"已加载真图标 {loaded} < 3：Modrinth CDN 图片未加载"
         await page.screenshot(path=str(OUT / "10b-mods-real-icons.png"))
         # 详情 = 全屏覆盖层（用户裁定：点「版本列表」展开覆盖屏幕，非排在页面下方）
-        # + Row[版本列表 6.5 | 项目信息 3.5]（ZL2 DownloadAddonScreen 同款）
-        # + 只看MC正式版 / 搜索MC版本筛选（ZL2 Versions 同款）
+        # + Row[版本列表 6.5 | 项目信息 3.5]（参照实现 DownloadAddonScreen 同款）
+        # + 只看MC正式版 / 搜索MC版本筛选（参照实现 Versions 同款）
         await page.locator(".mr-card .btn", has_text="版本列表").first.click()
         await page.wait_for_timeout(2600)
         assert await page.locator(".mr-detail-ov").count() == 1, "详情覆盖层未渲染（全屏展开）"
@@ -377,8 +377,8 @@ async def main() -> None:
         assert (ov_top, ov_left) == (0.0, 0.0) and abs(ov_w - vp["width"]) < 1 and abs(ov_h - vp["height"]) < 1, (
             f"详情覆盖层未盖满屏幕：box=({ov_box}) vs viewport={vp['width']}x{vp['height']}"
         )
-        assert await page.locator(".mr-detail").count() == 1, "详情页未渲染（ZL2 DownloadAddonScreen）"
-        assert await page.locator(".mr-ver-filter .chip", has_text="只看 MC 正式版").count() == 1, "缺「只看 MC 正式版」筛选（ZL2 Versions）"
+        assert await page.locator(".mr-detail").count() == 1, "详情页未渲染（参照实现 DownloadAddonScreen）"
+        assert await page.locator(".mr-ver-filter .chip", has_text="只看 MC 正式版").count() == 1, "缺「只看 MC 正式版」筛选（参照实现 Versions）"
         detail_rows = await page.locator(".mr-ver-box .v-row").count()
         assert detail_rows >= 1, f"详情版本行 {detail_rows} = 0：版本列表未生效"
         has_body = await page.locator(".mr-body").count()
@@ -392,10 +392,10 @@ async def main() -> None:
                 ".mr-gallery img", "els => els.filter(i => i.naturalWidth > 0).length")
             assert gal_loaded >= 1, "截图画廊未加载任何图片"
         await page.screenshot(path=str(OUT / "10c-mod-detail-body.png"))
-        # 版本行点击 → ZL2 DownloadDialog（安装目标多选 + 依赖勾选 = 模组二级菜单）
+        # 版本行点击 → 参照实现 DownloadDialog（安装目标多选 + 依赖勾选 = 模组二级菜单）
         await page.locator(".mr-ver-box .v-row").first.click()
         await page.wait_for_timeout(600)
-        assert await page.locator(".dlg").count() == 1, "版本行点击未弹出下载确认对话框（ZL2 DownloadDialog）"
+        assert await page.locator(".dlg").count() == 1, "版本行点击未弹出下载确认对话框（参照实现 DownloadDialog）"
         assert await page.get_by_text("选择安装目标版本").count() == 1, "对话框缺安装目标多选列"
         dlg_items = await page.locator(".dlg-item").count()
         assert dlg_items >= 1, "对话框内无可选条目（目标版本/依赖）"
@@ -413,7 +413,7 @@ async def main() -> None:
         await page.wait_for_timeout(2600)
         await page.locator(".mr-detail-head .btn", has_text="关闭").first.click()
         await page.wait_for_timeout(400)
-        # 搜索平台切换（ZL2 PlatformListLayout：Modrinth ↔ CurseForge 双平台真切换）
+        # 搜索平台切换（参照实现 PlatformListLayout：Modrinth ↔ CurseForge 双平台真切换）
         await page.locator(".filter-card", has_text="搜索平台").locator(".fc-head").click()
         await page.wait_for_timeout(300)
         await page.locator(".filter-card", has_text="搜索平台").locator(".fc-item", has_text="CurseForge").click()
@@ -427,14 +427,14 @@ async def main() -> None:
         await page.locator(".filter-card", has_text="搜索平台").locator(".fc-item", has_text="Modrinth").click()
         await page.wait_for_timeout(2200)
 
-        # ---- 多人联机（底栏：ZL2 Terracotta 教程页签 + 设置卡五五分布） ----
+        # ---- 多人联机（底栏：参照实现 Terracotta 教程页签 + 设置卡五五分布） ----
         await go_rail("联机")
-        assert await page.get_by_text("房主教程").count() == 1, "缺房主教程页签（ZL2 TutorialMenu）"
+        assert await page.get_by_text("房主教程").count() == 1, "缺房主教程页签（参照实现 TutorialMenu）"
         assert await page.get_by_text("房客教程").count() == 1, "缺房客教程页签"
-        assert await page.get_by_text("启用多人联机").count() >= 1, "缺启用联机开关（ZL2 MainMenu）"
-        assert await page.locator(".mp-tab").count() == 3, "教程页签 ≠ 3（用户须知/房主/房客，ZL2 SecondaryTabRow）"
-        assert await page.get_by_text("用户须知").count() >= 1, "缺「用户须知」页签（ZL2 TutorialMenu）"
-        assert await page.get_by_text("自定义 EasyTier 服务器节点").count() >= 1, "缺自定义节点开关（ZL2 MainMenu）"
+        assert await page.get_by_text("启用多人联机").count() >= 1, "缺启用联机开关（参照实现 MainMenu）"
+        assert await page.locator(".mp-tab").count() == 3, "教程页签 ≠ 3（用户须知/房主/房客，参照实现 SecondaryTabRow）"
+        assert await page.get_by_text("用户须知").count() >= 1, "缺「用户须知」页签（参照实现 TutorialMenu）"
+        assert await page.get_by_text("自定义 EasyTier 服务器节点").count() >= 1, "缺自定义节点开关（参照实现 MainMenu）"
         # ---- 联机后端真实接线（2026-11-29 落地：EasyTier 内核 --no-tun 直连）----
         mp_switch = page.locator(".mp-main .mp-switch").first
         assert await mp_switch.is_enabled(), "启用联机开关仍是禁用态（等待后端回潮）"
@@ -469,10 +469,10 @@ async def main() -> None:
         # ---- 设置：左侧 Rail 8 分区（两条分隔线） ----
         await go_rail("设置")
         await page.wait_for_timeout(400)
-        assert await page.locator(".set-rail-item").count() == 8, "设置分区 ≠ 8（ZL2 settingItems）"
+        assert await page.locator(".set-rail-item").count() == 8, "设置分区 ≠ 8（参照实现 settingItems）"
         title_txt = await page.locator(".topbar-title").first.text_content()
-        assert title_txt == "设置 - 渲染设置", f"顶栏标题 ≠ 「设置 - 渲染设置」（ZL2 父-子格式）：{title_txt!r}"
-        assert await page.locator(".set-rail-divider").count() == 2, "设置分区分隔线 ≠ 2（ZL2 同款）"
+        assert title_txt == "设置 - 渲染设置", f"顶栏标题 ≠ 「设置 - 渲染设置」（参照实现 父-子格式）：{title_txt!r}"
+        assert await page.locator(".set-rail-divider").count() == 2, "设置分区分隔线 ≠ 2（参照实现 同款）"
         await page.screenshot(path=str(OUT / "12-settings-renderer.png"))
         await page.locator(".set-rail-item", has_text="Java 管理").click()
         await page.wait_for_timeout(500)
@@ -481,10 +481,10 @@ async def main() -> None:
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "14-settings-about.png"))
 
-        # —— 启动器分区：下载源镜像三档（ZL2 settings_launcher_mirror_*）+ 动画/全屏 ——
+        # —— 启动器分区：下载源镜像三档（参照实现 settings_launcher_mirror_*）+ 动画/全屏 ——
         await page.locator(".set-rail-item", has_text="启动器").click()
         await page.wait_for_timeout(600)
-        assert await page.get_by_text("下载源镜像").count() >= 1, "缺「下载源镜像」卡（ZL2 同款三档）"
+        assert await page.get_by_text("下载源镜像").count() >= 1, "缺「下载源镜像」卡（参照实现 同款三档）"
         mirror_chips = await page.locator(".chip", has_text="官方").count()
         assert mirror_chips >= 2, f"镜像档位 chips {mirror_chips} < 2（游戏源/资源平台源各三档）"
         # 游戏源切「官方」→ Rust settings 持久化（演示态内存生效）
@@ -492,19 +492,19 @@ async def main() -> None:
         await page.wait_for_timeout(500)
         toast_n = await page.get_by_text("下载源档位已保存").count()
         assert toast_n >= 0, "档位保存异常"
-        # 动画速度三档（ZL2 animate_speed 同款）+ 全屏按钮位
+        # 动画速度三档（参照实现 animate_speed 同款）+ 全屏按钮位
         assert await page.get_by_text("动画与显示").count() >= 1, "缺「动画与显示」卡"
         for speed_label in ("慢", "标准", "快"):
             assert await page.locator(".chip", has_text=speed_label).count() >= 1, f"缺动画速度档 {speed_label}"
-        assert await page.get_by_text("进入全屏").count() == 1, "缺全屏切换（ZL2 full_screen 同位）"
+        assert await page.get_by_text("进入全屏").count() == 1, "缺全屏切换（参照实现 full_screen 同位）"
         await page.screenshot(path=str(OUT / "12b-settings-mirror.png"))
         await page.locator(".chip", has_text="官方").first.click()  # 还原 auto? 官方→再点一次无副作用
         await page.wait_for_timeout(300)
 
-        # —— ZL2 UI 设计语言迁移走查：外观卡在设置页「启动器」分区（默认已是釉烬）——
+        # —— 设计语言迁移走查：外观卡在设置页「启动器」分区（默认 = 玻璃拟态，v0.2.37）——
         mode_row = page.locator("[data-mode-row]")
         if await mode_row.count() == 0:
-            await page.locator(".tp-card", has_text="釉烬").first.click()
+            await page.locator(".tp-card", has_text="玻璃拟态").first.click()
             await page.wait_for_timeout(500)
         # 七套切换：冰川 → 深色模式
         await page.locator(".tp-card", has_text="冰川").first.click()
@@ -514,42 +514,43 @@ async def main() -> None:
         await page.wait_for_timeout(600)
         theme_attr = await page.evaluate("document.documentElement.dataset.theme + '/' + document.documentElement.dataset.mode")
         print("theme-state:", theme_attr)
-        assert theme_attr == "zl2-glacier/dark", theme_attr
+        assert theme_attr == "glacier/dark", theme_attr
         await go_home()
         await page.screenshot(path=str(OUT / "16-home-glacier-dark.png"))
-        # 任务侧板在 ZL2 实色表面下
+        # 任务侧板在 参照实现 实色表面下
         await page.locator(".topbar-task-pill").click()
         await page.wait_for_timeout(600)
         await page.screenshot(path=str(OUT / "17-taskmenu-glacier-dark.png"))
         await page.locator(".task-panel .btn", has_text="关闭").click()
-        # 回默认：釉烬 + 跟随系统
+        # 深浅模式三态（经典预设组双模式主题才显示；v0.2.37 默认玻璃拟态无模式行）
         await go_rail("设置")
         await page.locator(".set-rail-item", has_text="启动器").click()
         await page.wait_for_timeout(600)
         await page.locator(".tp-card", has_text="釉烬").first.click()
         await page.wait_for_timeout(400)
-        await page.locator("[data-mode-opt='system']").click()
-        await page.wait_for_timeout(400)
+        if await page.locator("[data-mode-opt='system']").count() > 0:
+            await page.locator("[data-mode-opt='system']").click()
+            await page.wait_for_timeout(400)
 
-        # 28 套设计语言全循环（ZL2 七套 + 自有 21 套：任何一套不可切即回归）
+        # 28 套设计语言全循环（经典预设七套 + 自有 21 套：任何一套不可切即回归）
         cards = page.locator(".tp-card")
         card_n = await cards.count()
         assert card_n >= 28, f"主题图鉴 {card_n} < 28：设计语言被裁剪"
         for i in range(card_n):
             await cards.nth(i).click()
             await page.wait_for_timeout(160)
-        # 回到釉烬（后续宽屏截图基准）
-        await page.locator(".tp-card", has_text="釉烬").first.click()
+        # 回到玻璃拟态默认（宽屏截图基准跟随默认主题）
+        await page.locator(".tp-card", has_text="玻璃拟态").first.click()
         await page.wait_for_timeout(400)
         await page.screenshot(path=str(OUT / "17b-theme-catalog-28.png"))
 
-        # 宽屏（平板/桌面浏览器）：外壳同构（ZL2 不随宽度换壳），HomeGrid 双栏 Row[7|3]
+        # 宽屏（平板/桌面浏览器）：外壳同构（不随宽度换壳），HomeGrid 双栏 Row[7|3]
         await page.set_viewport_size({"width": 1280, "height": 800})
         await page.wait_for_timeout(300)
-        assert await page.locator(".sidebar").count() == 0, "宽屏出现侧栏：ZL2 全宽度单一外壳"
+        assert await page.locator(".sidebar").count() == 0, "宽屏出现侧栏：外壳应保持全宽单一形态"
         await page.locator(".topbar-rail-btn[aria-label='回到主页']").first.click()
         await page.wait_for_timeout(700)
-        await page.screenshot(path=str(OUT / "18-home-wide-embermire.png"))
+        await page.screenshot(path=str(OUT / "18-home-wide-glass.png"))
 
         await browser.close()
         print("shots:", len(list(OUT.glob("*.png"))))

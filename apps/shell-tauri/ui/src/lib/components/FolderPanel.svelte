@@ -3,8 +3,8 @@
   import Icon from "./Icon.svelte";
   import { closeFolderPanel, envState, folderState, toast } from "../store.svelte";
 
-  /* 顶栏文件夹快捷面板（ZL2 TopBar 文件夹图标同位）：
-     打开游戏目录的常用子目录清单（ZL2 版本概览「快捷操作」同款列表：
+  /* 顶栏文件夹快捷面板（参照实现 TopBar 文件夹图标同位）：
+     打开游戏目录的常用子目录清单（参照实现 版本概览「快捷操作」同款列表：
      版本 / 存档 / 资源包 / 光影包 / 模组 / 屏幕截图 / 日志 / 崩溃报告）。
      点击 = 复制完整路径（文件管理器完整界面为原生层后续接入项）。 */
   const folders: { name: string; sub: string; icon: string }[] = [

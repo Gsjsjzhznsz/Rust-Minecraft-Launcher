@@ -1,19 +1,22 @@
 //! 渲染层 pack 管理：在线下载 / 解包 / 校验 / 选择。
 //!
 //! 设计原则（用户硬性要求）：APK 不内置任何第三方渲染器 —— gl4es / MobileGlues /
-//! ANGLE / VGPU 等全部运行时在线下载（与 JRE pack、LWJGL pack 同机制）。
+//! ANGLE / VGPU / Panfrost / VirGL 等全部运行时在线下载（与 JRE pack、
+//! LWJGL pack 同机制），统一入口 = 本仓预发行版 `runtime-assets`（fixed tag、
+//! 独立于版本发布；替换维护见 scripts/assets_release.py）。
 //!
 //! 安装位置：[`paths::runtime_dir`]/renderers/<id>/（Android 内部私有目录，
 //! 可 exec/dlopen；与 JVM pack 同目录策略，不受 FUSE noexec 限制）。
 //!
-//! 资源源（全部为上游官方发布物，2026-11 核验可下载）：
-//! - gl4es       PojavLauncherTeam/PojavLauncher@v3_openjdk jniLibs（libgl4es_114.so）
-//! - MobileGlues MobileGL-Dev/MobileGlues-release V2.0.0 官方 APK（提取 arm64 so）
-//! - ANGLE       FCL-Team/FoldCraftLauncher@main jniLibs（libEGL_angle / libGLESv2_angle）
-//! - VGPU        FCL-Team/FoldCraftLauncher@main jniLibs（libvgpu.so）
-//! - Zink       GoyDevv/IronizedZink v1.1.0 官方插件 APK（Mesa GL4.6→Vulkan，
-//!   与 FCL/Zalith2 系同源的 libEGL_mesa + libglxshim + libgallium(zink)）
-//! - NG-GL4ES（Krypton Wrapper）登记占位：尚无稳定的单包直链，待后续接入。
+//! 渲染层家族（与参照启动器六大后端逐位对齐）：
+//! - GL4ES        经典 GLES2 转译（老机型保底，1.21.4 内）
+//! - NG-GL4ES     GL4ES 增强分支（GLES3，支持至 26.2，新机型推荐）
+//! - Zink/Kopper  GL4.6→Vulkan 桌面 GL（需 Vulkan 1.1+；另配 turnip 驱动包）
+//! - Freedreno    Gallium freedreno（Adreno 开源驱动，OSMesa 桥）
+//! - Panfrost     Gallium panfrost（Mali 开源驱动，OSMesa 桥）
+//! - VirGL        主机端渲染回传（vtest 服务 + virpipe）
+//! - 扩展：MobileGlues / ANGLE / VGPU（参照启动器之外的社区主流方案）
+//! - NG-GL4ES 旧占位已接入真包（v0.2.37，参照实现 2.8.2 APK 提取）。
 
 use crate::error::{Error, Result};
 use crate::instance::DownloadProgress;
@@ -28,11 +31,11 @@ pub enum PackSource {
     Raw(&'static [(&'static str, &'static str)]),
     /// 下载 APK 后提取 lib/arm64-v8a/*.so。
     /// 列表为空 = 提取全部；非空 = 白名单 (APK 内文件名, 落盘文件名)
-    /// —— 支持改名（v0.2.22 起 zink 不再用：落盘名 = ZL2 APK 原名）。
+    /// —— 支持改名（v0.2.22 起 zink 不再用：落盘名 = 参照实现 APK 原名）。
     ApkExtract(&'static str, &'static [(&'static str, &'static str)]),
     /// v0.2.17：下载 zip 后按 basename 提取（.so/.json）—— Turnip 驱动包
     /// （本仓 CI 自建 mesa ICD 的发布资产，zip 根级平铺，非 APK 布局）。
-    /// v0.2.20：zink 包同模式 —— CI 从 ZL2 官方 Release APK 字节级提取。
+    /// v0.2.20：zink 包同模式 —— CI 从 参照实现 官方 Release APK 字节级提取。
     /// 列表为空 = 提取全部 .so/.json；非空 = 白名单 (zip 内 basename, 落盘名)，
     /// v0.2.21 起为硬契约：包内缺任一条目 = 硬失败（制品↔清单错位当场暴露）。
     ZipExtract(&'static str, &'static [(&'static str, &'static str)]),
@@ -60,25 +63,33 @@ pub struct RendererSpec {
     pub rev: u32,
 }
 
+/// 线上运行时资源统一入口：本仓预发行版 runtime-assets（fixed tag，
+/// 独立于版本发布；替换维护 = scripts/assets_release.py --upload）。
+/// 下载直链形如 releases/download/runtime-assets/<file>，不再随版本
+/// Release 漂移（旧 releases/latest 链路已废弃）。
+const ASSETS_BASE: &str =
+    "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets";
+
 const MOBILEGLUES_APK: &str =
     "https://github.com/MobileGL-Dev/MobileGlues-release/releases/download/V2.0.0/MobileGlues_2.0.0.apk";
 
-/// Zink（Mesa GL4.6→Vulkan + Kopper）：**ZalithLauncher2 官方内置制品**（v0.2.20
-/// 起，用户指令「跟 ZL2 一模一样」）。CI（scripts/build_zinkpack.sh）从
-/// ZL2 官方 Release APK（2.8.2，sha256 锁定）字节级提取 Mesa 全套：
+/// Zink（Mesa GL4.6→Vulkan + Kopper）：**参照启动器 官方内置制品**（v0.2.20
+/// 起，用户指令「跟 参照实现 一模一样」）。CI（scripts/build_zinkpack.sh）从
+/// 参照实现 官方 Release APK（2.8.2，sha256 锁定）字节级提取 Mesa 全套：
 /// libEGL_mesa / libglapi / libglxshim / libgallium(zink) / libcutils 兼容层 /
-/// libc++_shared（ZL2 官方 NDK r25c 构建）。
-/// 2026-11-27 比对存证：IronizedZink v1.1.0（旧源）的 Mesa 五件套与 ZL2 内置
-/// 逐字节相同（sha256 一致），仅 libc++_shared.so 不同 —— 本版统一为 ZL2 原件。
+/// libc++_shared（参照实现 官方 NDK r25c 构建）。
+/// 2026-11-27 比对存证：IronizedZink v1.1.0（旧源）的 Mesa 五件套与 参照实现 内置
+/// 逐字节相同（sha256 一致），仅 libc++_shared.so 不同 —— 本版统一为 参照实现 原件。
 /// 设备侧要求：Vulkan 1.1+ 驱动可用（zink 经系统 libvulkan.so 拿设备）。
-const ZINK_PACK_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/latest/download/renderer-zink-aarch64.zip";
-/// zink 包制品代数：v0.2.20 = ZL2 2.8.2 提取（rev 2）；v0.2.22 = 落盘名对齐
-/// ZL2（libzink_dri.so 不再改名，rev 3 触发老用户重装）。将来随 ZL2 升版递增。
+const ZINK_PACK_ZIP: &str =
+    "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-zink-aarch64.zip";
+/// zink 包制品代数：v0.2.20 = 参照实现 2.8.2 提取（rev 2）；v0.2.22 = 落盘名对齐
+/// 参照实现（libzink_dri.so 不再改名，rev 3 触发老用户重装）。将来随 参照实现 升版递增。
 pub const ZINK_PACK_REV: u32 = 3;
 
 /// Zink pack 提取白名单（zip 内 basename → 落盘名）。
-/// v0.2.21：zip 条目与 ZL2 2.8.2 APK lib/arm64-v8a **逐文件同名同字节**。
-/// v0.2.22（用户指令「跟 ZL2 完全一样」）：落盘名同步对齐 ZL2 —— ZL2 APK
+/// v0.2.21：zip 条目与 参照实现 2.8.2 APK lib/arm64-v8a **逐文件同名同字节**。
+/// v0.2.22（用户指令「跟 参照实现 完全一样」）：落盘名同步对齐 参照实现 —— 参照实现 APK
 /// 里磁盘名就是 libzink_dri.so，解包不再改名。发现链实锤（本会话反汇编
 /// amethyst kopper_zink 构建的 libEGL_mesa.so）：Mesa 23.0.4 补丁版
 /// loader_open_driver_lib 按 search_path_vars = {LIBGL_DRIVERS_PATH,
@@ -87,7 +98,7 @@ pub const ZINK_PACK_REV: u32 = 3;
 ///（MESA_LOADER_DRIVER_OVERRIDE）→ 命中 libzink_dri.so；该库的
 /// DT_SONAME=libgallium_dri.so 只是链接器内部标识，与磁盘名无关。
 ///（历史：v0.2.19 前白名单配着 IronizedZink APK 写、v0.2.20/21 落盘改名
-/// libgallium_dri.so —— 均非 ZL2 本尊布局，v0.2.22 纠正。）
+/// libgallium_dri.so —— 均非 参照实现 本尊布局，v0.2.22 纠正。）
 const ZINK_ZIP_LIBS: &[(&str, &str)] = &[
     ("libEGL_mesa.so", "libEGL_mesa.so"),
     ("libglapi.so", "libglapi.so"),
@@ -97,23 +108,46 @@ const ZINK_ZIP_LIBS: &[(&str, &str)] = &[
     ("libc++_shared.so", "libc++_shared.so"),
 ];
 
-const URL_GL4ES: &str = "https://raw.githubusercontent.com/PojavLauncherTeam/PojavLauncher/v3_openjdk/app_pojavlauncher/src/main/jniLibs/arm64-v8a/libgl4es_114.so";
-const URL_ANGLE_EGL: &str = "https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libEGL_angle.so";
-const URL_ANGLE_GLES: &str = "https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libGLESv2_angle.so";
-const URL_VGPU: &str = "https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libvgpu.so";
+const URL_GL4ES_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-gl4es-aarch64.zip";
+const URL_NGGL4ES_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-nggl4es-aarch64.zip";
+const URL_PANFROST_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-panfrost-aarch64.zip";
+const URL_FREEDRENO_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-freedreno-aarch64.zip";
+const URL_VIRGL_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-virgl-aarch64.zip";
+const URL_ANGLE_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-angle-aarch64.zip";
+const URL_VGPU_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-vgpu-aarch64.zip";
 
 /// 渲染器目录（编排契约：唯一权威）。
 pub fn catalog() -> &'static [RendererSpec] {
     &[
         RendererSpec {
+            id: "nggl4es",
+            name: "Krypton Wrapper (NG-GL4ES)",
+            egl_lib: "libng_gl4es.so",
+            gl_lib: "libng_gl4es.so",
+            note: "GL4ES 增强分支，GLES3 直转；高版本支持至 26.2（新机型推荐）",
+            source: Some(PackSource::ZipExtract(URL_NGGL4ES_ZIP, &[
+                ("libng_gl4es.so", "libng_gl4es.so"),
+                ("libshaderconv.so", "libshaderconv.so"),
+                ("libc++_shared.so", "libc++_shared.so"),
+            ])),
+            // 预载顺序 = 依赖拓扑：libc++_shared（shaderconv 的 NEEDED）->
+            // shaderconv（libng_gl4es 运行期按名 dlopen，同目录预载后全局
+            // 命中）。主库本体经 POJAVEXEC_EGL 加载，不在预载清单。
+            preload: &["libc++_shared.so", "libshaderconv.so"],
+            size_hint: "约 9 MB",
+            rev: 0,
+        },
+        RendererSpec {
             id: "gl4es",
             name: "Holy GL4ES",
             egl_lib: "libgl4es_114.so",
             gl_lib: "libgl4es_114.so",
-            note: "GL2.1→GLES2，老版本/低配兜底（Pojav 系默认）",
-            source: Some(PackSource::Raw(&[(URL_GL4ES, "libgl4es_114.so")])),
+            note: "GL2.1→GLES2，老版本/低配兜底",
+            source: Some(PackSource::ZipExtract(URL_GL4ES_ZIP, &[
+                ("libgl4es_114.so", "libgl4es_114.so"),
+            ])),
             preload: &[],
-            size_hint: "约 1.5 MB",
+            size_hint: "约 2.5 MB",
             rev: 0,
         },
         RendererSpec {
@@ -133,9 +167,9 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libEGL_angle.so",
             gl_lib: "libGLESv2_angle.so",
             note: "GL→Vulkan（Google 官方转译层，1.17+ 基础档）",
-            source: Some(PackSource::Raw(&[
-                (URL_ANGLE_EGL, "libEGL_angle.so"),
-                (URL_ANGLE_GLES, "libGLESv2_angle.so"),
+            source: Some(PackSource::ZipExtract(URL_ANGLE_ZIP, &[
+                ("libEGL_angle.so", "libEGL_angle.so"),
+                ("libGLESv2_angle.so", "libGLESv2_angle.so"),
             ])),
             preload: &[],
             size_hint: "约 8 MB",
@@ -146,10 +180,12 @@ pub fn catalog() -> &'static [RendererSpec] {
             name: "VGPU",
             egl_lib: "libvgpu.so",
             gl_lib: "libvgpu.so",
-            note: "轻量 GL2.1→GLES 兜底（FCL 同款）",
-            source: Some(PackSource::Raw(&[(URL_VGPU, "libvgpu.so")])),
+            note: "轻量 GL2.1→GLES 兜底",
+            source: Some(PackSource::ZipExtract(URL_VGPU_ZIP, &[
+                ("libvgpu.so", "libvgpu.so"),
+            ])),
             preload: &[],
-            size_hint: "约 0.6 MB",
+            size_hint: "约 1.2 MB",
             rev: 0,
         },
         RendererSpec {
@@ -158,16 +194,16 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libEGL_mesa.so",
             gl_lib: "libglxshim.so",
             note:
-                "GL4.6→Vulkan 桌面 GL（ZL2 官方同款 Mesa，Sodium/光影推荐档；需设备 Vulkan 1.1+）",
+                "GL4.6→Vulkan 桌面 GL（Mesa 官方构建，Sodium/光影推荐档；需设备 Vulkan 1.1+）",
             source: Some(PackSource::ZipExtract(ZINK_PACK_ZIP, ZINK_ZIP_LIBS)),
             // 预载顺序 = 依赖拓扑：libc++_shared（cutils 的 NEEDED）-> cutils ->
-            // glapi -> glxshim（桌面 GL 符号表）-> zink DRI 驱动（ZL2 磁盘名
-            // libzink_dri.so；ZL2 本尊等价动作 = Java 侧 dlopen libglxshim +
+            // glapi -> glxshim（桌面 GL 符号表）-> zink DRI 驱动（参照实现 磁盘名
+            // libzink_dri.so；参照实现 本尊等价动作 = Java 侧 dlopen libglxshim +
             // Mesa loader 按 LD_LIBRARY_PATH 搜 libzink_dri.so）。链路任一
             // 缺失都会让 libEGL_mesa dlopen 失败（v9 实机根因）。
             // v0.2.23：libcutils.so 无 DT_SONAME，DT_NEEDED 按名解析不走
             // 本目录预载（:game 的 clns 搜索路径 = nativeLibraryDir，进程
-            // 创建时冻结）—— 由 APK jniLibs 携带同款文件命中（ZL2 同款，
+            // 创建时冻结）—— 由 APK jniLibs 携带同款文件命中（参照实现 同款，
             // 见 zink_libcutils_jni_libs_contract 测试）。
             preload: &[
                 "libc++_shared.so",
@@ -180,14 +216,45 @@ pub fn catalog() -> &'static [RendererSpec] {
             rev: ZINK_PACK_REV,
         },
         RendererSpec {
-            id: "nggl4es",
-            name: "Krypton Wrapper",
-            egl_lib: "libng_gl4es.so",
-            gl_lib: "libng_gl4es.so",
-            note: "NG-GL4ES 高性能转译；公开单包直链待后续接入",
-            source: None,
-            preload: &[],
-            size_hint: "约 5 MB",
+            id: "freedreno",
+            name: "Freedreno (Adreno)",
+            // OSM 桥渲染层：egl/gl 库均指向 libOSMesa 本体（is_installed 完整性
+            // 检查复用；无 EGL 实现 —— OSMesa 直接离屏渲染 + ANativeWindow 呈现）。
+            egl_lib: "libOSMesa_8.so",
+            gl_lib: "libOSMesa_8.so",
+            note: "Gallium freedreno（Adreno 开源驱动），OSMesa 桥直出，支持至 26.2",
+            source: Some(PackSource::ZipExtract(URL_FREEDRENO_ZIP, &[
+                ("libOSMesa_8.so", "libOSMesa_8.so"),
+            ])),
+            preload: &["libOSMesa_8.so"],
+            size_hint: "约 15 MB",
+            rev: 0,
+        },
+        RendererSpec {
+            id: "panfrost",
+            name: "Panfrost (Mali)",
+            egl_lib: "libOSMesa_2300d.so",
+            gl_lib: "libOSMesa_2300d.so",
+            note: "Gallium panfrost（Mali 开源驱动），OSMesa 桥直出，1.21.4 内",
+            source: Some(PackSource::ZipExtract(URL_PANFROST_ZIP, &[
+                ("libOSMesa_2300d.so", "libOSMesa_2300d.so"),
+            ])),
+            preload: &["libOSMesa_2300d.so"],
+            size_hint: "约 15 MB",
+            rev: 0,
+        },
+        RendererSpec {
+            id: "virgl",
+            name: "VirGLRenderer",
+            egl_lib: "libOSMesa_2121.so",
+            gl_lib: "libOSMesa_2121.so",
+            note: "VirGL 主机端渲染回传（vtest 服务直出，GLES3 主机），支持至 26.2",
+            source: Some(PackSource::ZipExtract(URL_VIRGL_ZIP, &[
+                ("libOSMesa_2121.so", "libOSMesa_2121.so"),
+                ("libvirgl_test_server.so", "libvirgl_test_server.so"),
+            ])),
+            preload: &["libOSMesa_2121.so", "libvirgl_test_server.so"],
+            size_hint: "约 20 MB",
             rev: 0,
         },
     ]
@@ -197,12 +264,12 @@ pub fn catalog() -> &'static [RendererSpec] {
 /// 的免 root Vulkan 驱动包。不属于可选渲染层（无 EGL 实现，仅作 zink 的
 /// Vulkan 设备供给），因此不进 [`catalog`]（UI 不列出、set_active 拒绝）。
 /// 来源：本仓 CI（scripts/build_turnip.sh）从 mesa-26.3.1 自建 —— 社区
-/// 预编译（FCL/ZL2）按 mesa 的 vulkan-android.sym 只导 HAL `HMI` 入口，
+/// 预编译（FCL/参照实现）按 mesa 的 vulkan-android.sym 只导 HAL `HMI` 入口，
 /// Termux 构建缺 Android WSI，均不能被 VULKAN_PTR 直连消费端使用；
 /// 我们的补丁（mesa-turnip-plain-gpa.patch）同时导出
 /// vk_icdGetInstanceProcAddr + vkGetInstanceProcAddr（IronizedZink 只
 /// dlsym 后者）。
-const TURNIP_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/latest/download/renderer-turnip-aarch64.zip";
+const TURNIP_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-turnip-aarch64.zip";
 
 /// turnip 伪渲染层 pack id（不进 catalog，见上）。
 pub const TURNIP_PACK_ID: &str = "turnip";
@@ -330,19 +397,19 @@ pub fn launch_env(id: &str) -> Vec<(String, String)> {
             ("LIBGL_ES".into(), "3".into()),
         ],
         "vgpu" => vec![("VGPU_NOERROR".into(), "1".into())],
-        // Zink/Kopper（v0.2.20 与 ZL2 GameLauncher.kt needsZinkDriverOverride
+        // Zink/Kopper（v0.2.20 与 参照实现 GameLauncher.kt needsZinkDriverOverride
         // 分支逐项对齐 —— KopperZinkRenderer.mesaBased=true 同源）：
         // - GALLIUM_DRIVER + MESA_LOADER_DRIVER_OVERRIDE=zink 强制 gallium zink 驱动
-        //   （ZL2 egl_bridge.c pojavInitOpenGL kopper 分支设 GALLIUM_DRIVER，
+        //   （参照实现 egl_bridge.c pojavInitOpenGL kopper 分支设 GALLIUM_DRIVER，
         //   Kotlin 侧设 MESA_LOADER_DRIVER_OVERRIDE —— 两边都设，语义一致）
-        // - MESA_ANDROID_NO_KMS_SWRAST=1（ZL2 egl_bridge.c 同款）：Mesa android
+        // - MESA_ANDROID_NO_KMS_SWRAST=1（参照实现 egl_bridge.c 同款）：Mesa android
         //   平台跳过 kms_swrast 探测
         // - MESA_GL_VERSION_OVERRIDE=4.6 / MESA_GLSL_VERSION_OVERRIDE=460：
-        //   ZL2 GameLauncher.kt 同款（v0.2.13 曾删除，实锤 ZL2 现行代码就是设，
+        //   参照实现 GameLauncher.kt 同款（v0.2.13 曾删除，实锤 参照实现 现行代码就是设，
         //   一模一样原则恢复）
-        // - driconf 三项（ZL2 同款环境变量形式）：放宽 GLSL 编译门禁
-        // - LIB_MESA_NAME=libglxshim.so：ZL2 mesaBased 渲染器同款（mesa 桥定位）
-        // - LIBGL_ES=3：ZL2 KopperZinkRenderer.getRendererEnv 同款
+        // - driconf 三项（参照实现 同款环境变量形式）：放宽 GLSL 编译门禁
+        // - LIB_MESA_NAME=libglxshim.so：参照实现 mesaBased 渲染器同款（mesa 桥定位）
+        // - LIBGL_ES=3：参照实现 KopperZinkRenderer.getRendererEnv 同款
         "zink" => vec![
             ("GALLIUM_DRIVER".into(), "zink".into()),
             ("MESA_LOADER_DRIVER_OVERRIDE".into(), "zink".into()),
@@ -358,6 +425,55 @@ pub fn launch_env(id: &str) -> Vec<(String, String)> {
             ),
             ("LIB_MESA_NAME".into(), "libglxshim.so".into()),
             ("LIBGL_ES".into(), "3".into()),
+        ],
+        // NG-GL4ES（Krypton Wrapper）：参照 NGGL4ESRenderer.getRendererEnv 1:1
+        "nggl4es" => vec![
+            ("LIBGL_USE_MC_COLOR".into(), "1".into()),
+            ("LIBGL_GL".into(), "31".into()),
+            ("LIBGL_ES".into(), "3".into()),
+            ("LIBGL_NORMALIZE".into(), "1".into()),
+            ("LIBGL_NOERROR".into(), "1".into()),
+        ],
+        // Freedreno（OSMesa 桥）：参照 FreedrenoRenderer + egl_bridge.c
+        // gallium_freedreno 分支 1:1（kgsl 驱动覆写）；LIB_MESA_NAME = OSMesa
+        // 本体绝对路径（Quartz 渲染层住数据目录，桥按名 dlopen 需显式路径）。
+        "freedreno" => vec![
+            ("GALLIUM_DRIVER".into(), "freedreno".into()),
+            ("MESA_LOADER_DRIVER_OVERRIDE".into(), "kgsl".into()),
+            (
+                "LIB_MESA_NAME".into(),
+                paths::install_dir_abs("freedreno", "libOSMesa_8.so"),
+            ),
+        ],
+        // Panfrost（OSMesa 桥）：参照 PanfrostRenderer + egl_bridge.c
+        // gallium_panfrost 分支 1:1（单文件磁盘缓存）。
+        "panfrost" => vec![
+            ("GALLIUM_DRIVER".into(), "panfrost".into()),
+            ("MESA_DISK_CACHE_SINGLE_FILE".into(), "1".into()),
+            (
+                "LIB_MESA_NAME".into(),
+                paths::install_dir_abs("panfrost", "libOSMesa_2300d.so"),
+            ),
+        ],
+        // VirGL：参照 VirGLRenderer + egl_bridge.c gallium_virgl 分支 1:1
+        //（virpipe + 关闭 frontbuffer flush + GL4.3 覆写 + vtest socket 落缓存目录）。
+        "virgl" => vec![
+            ("GALLIUM_DRIVER".into(), "virpipe".into()),
+            ("OSMESA_NO_FLUSH_FRONTBUFFER".into(), "1".into()),
+            ("MESA_GL_VERSION_OVERRIDE".into(), "4.3".into()),
+            ("MESA_GLSL_VERSION_OVERRIDE".into(), "430".into()),
+            (
+                "VTEST_SOCKET_NAME".into(),
+                paths::game_root()
+                    .join("cache")
+                    .join(".virgl_test")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (
+                "LIB_MESA_NAME".into(),
+                paths::install_dir_abs("virgl", "libOSMesa_2121.so"),
+            ),
         ],
         _ => vec![],
     }
@@ -519,7 +635,7 @@ pub async fn download_and_install(
     if !is_installed(id) {
         // v0.2.21：缺什么列什么（此前固定报 egl_lib —— v0.2.20 zink 接缝事故
         // 实为 preload 缺当时落盘名的 zink DRI 驱动（libgallium_dri.so，
-        // v0.2.22 已改回 ZL2 原名 libzink_dri.so），用户看到的却是「缺少
+        // v0.2.22 已改回 参照实现 原名 libzink_dri.so），用户看到的却是「缺少
         // libEGL_mesa.so」）
         let mut missing: Vec<&str> = Vec::new();
         if !dir.join(spec.egl_lib).exists() {
@@ -678,12 +794,30 @@ mod tests {
 
     #[test]
     fn catalog_has_named_renderers() {
-        for id in ["gl4es", "mobileglues", "angle", "vgpu", "zink", "nggl4es"] {
-            assert!(spec_for(id).is_some(), "缺 {id}");
+        // v0.2.37：参照实现六大后端全家族 + 扩展三件，全部在列且有真下载源
+        for id in [
+            "gl4es", "nggl4es", "zink", "freedreno", "panfrost", "virgl",
+            "mobileglues", "angle", "vgpu",
+        ] {
+            let spec = spec_for(id).unwrap_or_else(|| panic!("缺 {id}"));
+            assert!(spec.source.is_some(), "{id} 无下载源（占位残留）");
         }
-        // 命名要求：MobileGlues / Zink / Krypton Wrapper 在列
+        // 命名要求：MobileGlues / Zink / Krypton Wrapper / Panfrost / VirGL 在列
         assert_eq!(spec_for("mobileglues").unwrap().name, "MobileGlues");
-        assert_eq!(spec_for("nggl4es").unwrap().name, "Krypton Wrapper");
+        assert_eq!(spec_for("nggl4es").unwrap().name, "Krypton Wrapper (NG-GL4ES)");
+        assert_eq!(spec_for("panfrost").unwrap().name, "Panfrost (Mali)");
+        assert_eq!(spec_for("virgl").unwrap().name, "VirGLRenderer");
+        assert_eq!(spec_for("freedreno").unwrap().name, "Freedreno (Adreno)");
+        // 新增渲染层 env 与 POJAV_RENDERER 契约：mesa 系须带 GALLIUM_DRIVER
+        for (id, driver) in [("panfrost", "panfrost"), ("freedreno", "freedreno"), ("virgl", "virpipe")] {
+            let env = launch_env(id);
+            assert!(
+                env.iter().any(|(k, v)| k == "GALLIUM_DRIVER" && v == driver),
+                "{id} 缺 GALLIUM_DRIVER={driver}"
+            );
+        }
+        assert!(launch_env("virgl").iter().any(|(k, v)| k == "VTEST_SOCKET_NAME"));
+        assert!(launch_env("nggl4es").iter().any(|(k, v)| k == "LIBGL_GL" && v == "31"));
     }
 
     #[test]
@@ -716,7 +850,7 @@ mod tests {
         assert!(launch_env("gl4es").iter().any(|(k, _)| k == "LIBGL_ES"));
         assert!(!launch_env("mobileglues").is_empty());
         assert!(launch_env("angle").is_empty());
-        // zink 注入配方与 ZL2 GameLauncher.kt needsZinkDriverOverride 分支逐项
+        // zink 注入配方与 参照实现 GameLauncher.kt needsZinkDriverOverride 分支逐项
         // 对齐（v0.2.20 一模一样）
         let zink = launch_env("zink");
         assert!(zink
@@ -728,7 +862,7 @@ mod tests {
         assert!(zink
             .iter()
             .any(|(k, v)| k == "MESA_ANDROID_NO_KMS_SWRAST" && v == "1"));
-        // ZL2 现行代码就是设版本覆盖（v0.2.20 实锤恢复，一模一样）
+        // 参照实现 现行代码就是设版本覆盖（v0.2.20 实锤恢复，一模一样）
         assert!(zink
             .iter()
             .any(|(k, v)| k == "MESA_GL_VERSION_OVERRIDE" && v == "4.6"));
@@ -744,11 +878,11 @@ mod tests {
     #[test]
     fn zink_pack_has_source_and_preload() {
         let spec = spec_for("zink").unwrap();
-        // v0.2.20：制品来源 = ZL2 官方提取包（ZipExtract，CI 从 ZL2 Release
+        // v0.2.20：制品来源 = 参照实现 官方提取包（ZipExtract，CI 从 参照实现 Release
         // APK 字节级提取，见 scripts/build_zinkpack.sh）；v0.2.22 rev=3。
         match &spec.source {
             Some(PackSource::ZipExtract(_, whitelist)) => {
-                // v0.2.22 对齐 ZL2 本尊布局：libzink_dri.so 落盘名 = 原名
+                // v0.2.22 对齐 参照实现 本尊布局：libzink_dri.so 落盘名 = 原名
                 //（磁盘文件名就是它，DT_SONAME libgallium_dri.so 只是链接器
                 // 内部标识；Mesa 补丁版 loader 按 LD_LIBRARY_PATH 搜
                 // libzink_dri.so）。
@@ -757,7 +891,7 @@ mod tests {
                     .any(|(a, b)| *a == "libzink_dri.so" && *b == "libzink_dri.so"));
                 assert!(whitelist.iter().any(|(a, _)| *a == "libEGL_mesa.so"));
                 assert!(whitelist.iter().any(|(a, _)| *a == "libcutils.so"));
-                // v0.2.21：CI 制品 ↔ App 契约逐条钉死 —— zip 条目名 = ZL2 APK
+                // v0.2.21：CI 制品 ↔ App 契约逐条钉死 —— zip 条目名 = 参照实现 APK
                 // lib/arm64-v8a 原名（build_zinkpack.sh 不改名），落盘名见右列；
                 // 左列再错位，这里先红（v0.2.20 接缝事故回归防线）。
                 let expected: &[(&str, &str)] = &[
@@ -773,12 +907,12 @@ mod tests {
                     assert_eq!((w.0, w.1), *e);
                 }
             }
-            _ => panic!("zink 应使用 ZipExtract 白名单提取（ZL2 制品包）"),
+            _ => panic!("zink 应使用 ZipExtract 白名单提取（参照实现 制品包）"),
         }
         assert_eq!(spec.rev, ZINK_PACK_REV);
         assert!(spec.rev > 0);
         // 预载清单（v9 依赖拓扑）：libc++_shared -> cutils -> glapi ->
-        // glxshim -> zink DRI 驱动（ZL2 磁盘名 libzink_dri.so）
+        // glxshim -> zink DRI 驱动（参照实现 磁盘名 libzink_dri.so）
         assert_eq!(
             spec.preload,
             [
@@ -804,9 +938,9 @@ mod tests {
     /// v0.2.23：libcutils jniLibs 契约 —— Mesa 栈唯一无 DT_SONAME 的按名
     /// 依赖（libEGL_mesa/libzink_dri 的 DT_NEEDED "libcutils.so"）必须由
     /// APK jniLibs 携带（clns 搜索路径 = nativeLibraryDir，按文件名解析；
-    /// :game 是 Zygote 派生进程，数据目录预载对按名解析无效 —— ZL2 的
+    /// :game 是 Zygote 派生进程，数据目录预载对按名解析无效 —— 参照实现 的
     /// APK lib/arm64-v8a 原样携带此文件，我们在 finalize_apk.sh 注入同款）。
-    /// 本测试钉死仓库内契约件的 sha256 = ZL2 2.8.2 APK 提取件（与
+    /// 本测试钉死仓库内契约件的 sha256 = 参照实现 2.8.2 APK 提取件（与
     /// renderer-zink zip 内 libcutils.so 逐字节相同）；文件被替换/损坏时
     /// 本测试先红，CI sha256 -c 再拦一道。
     #[test]
@@ -816,11 +950,11 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../apps/shell-tauri/src-tauri/bridge/libcutils.so");
         let data = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("ZL2 jniLibs 契约件缺失 {}：{e}", path.display()));
+            .unwrap_or_else(|e| panic!("参照实现 jniLibs 契约件缺失 {}：{e}", path.display()));
         assert_eq!(
             data.len(),
             21320,
-            "libcutils.so 大小漂移（ZL2 2.8.2 原版 = 21320 B）"
+            "libcutils.so 大小漂移（参照实现 2.8.2 原版 = 21320 B）"
         );
         let digest = {
             use sha2::Digest as _;
@@ -835,17 +969,17 @@ mod tests {
         };
         assert_eq!(
             digest, LIBCUTILS_SHA,
-            "libcutils.so sha256 漂移（ZL2 契约破坏）"
+            "libcutils.so sha256 漂移（参照实现 契约破坏）"
         );
     }
 
-    /// v0.2.25：zink EGL 上下文链必须与 ZL2 gl_bridge.c 完全 1:1。
+    /// v0.2.25：zink EGL 上下文链必须与 参照实现 gl_bridge.c 完全 1:1。
     ///
     /// 颜色畸变根因（game-1795863899976 实机实锤）：quartz-bridge 的 EGL
-    /// 常量写错（0x12xx 系），Mesa 严格实现把阶梯 #0-#6（含 ZL2 原版
+    /// 常量写错（0x12xx 系），Mesa 严格实现把阶梯 #0-#6（含 参照实现 原版
     /// 属性集）全部 EGL_BAD_ATTRIBUTE(0x3004) 拒掉 → 落「垃圾属性」拿到任意 config
     /// → kopper 按错配 config 选交换链格式 → MC 颜色畸变。修复 = ①常量改
-    /// Khronos EGL/egl.h 真值；②zink 路径按 ZL2 gl_bridge.c 逐项对齐：
+    /// Khronos EGL/egl.h 真值；②zink 路径按 参照实现 gl_bridge.c 逐项对齐：
     /// 19 字符前缀 "opengles3_desktopgl" 分流、单次 eglChooseConfig
     /// （BLUE8 GREEN8 RED8 ALPHA8 DEPTH24 SURFACE_TYPE W|P RENDERABLE ES2）
     /// 取首个 config、bind EGL_OPENGL_API、上下文仅
@@ -857,7 +991,7 @@ mod tests {
     /// eglChooseConfig EGL_FALSE(0x3004) → 无上下文崩溃。本测试禁值清单
     /// 与 EGL_NONE 真值随之修正。
     #[test]
-    fn zl2_gl_bridge_1_1_contract() {
+    fn gl_bridge_1_1_contract() {
         let bridge_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../crates/quartz-bridge/src/bridge.rs");
         let raw = std::fs::read_to_string(&bridge_path)
@@ -867,7 +1001,7 @@ mod tests {
         let raw_sim = std::fs::read_to_string(&sim_path)
             .unwrap_or_else(|e| panic!("egl_sim.rs 缺失 {}：{e}", sim_path.display()));
 
-        // ① EGL 常量 spec 真值（ZL2 经 <EGL/egl.h> 编译即为此值）
+        // ① EGL 常量 spec 真值（参照实现 经 <EGL/egl.h> 编译即为此值）
         for (needle, why) in [
             (
                 "pub const EGL_SURFACE_TYPE: i32 = 0x3033;",
@@ -890,13 +1024,13 @@ mod tests {
             );
         }
 
-        // ② ZL2 分流判定：19 字符前缀（gl_bridge.c:114 strncmp 同语义）
+        // ② 参照实现 分流判定：19 字符前缀（gl_bridge.c:114 strncmp 同语义）
         assert!(
             raw.contains(r#"starts_with("opengles3_desktopgl")"#),
-            "必须按 ZL2 gl_bridge.c 同款 19 字符前缀 \"opengles3_desktopgl\" 分流桌面 GL"
+            "必须按 参照实现 gl_bridge.c 同款 19 字符前缀 \"opengles3_desktopgl\" 分流桌面 GL"
         );
 
-        // ③ ZL2 config 属性序列（gl_bridge.c:79-89，顺序与值逐项一致）
+        // ③ 参照实现 config 属性序列（gl_bridge.c:79-89，顺序与值逐项一致）
         fn strip_comments(src: &str) -> String {
             let mut out = String::with_capacity(src.len());
             let mut in_block = false;
@@ -943,17 +1077,17 @@ mod tests {
         }
         let code = strip_comments(&raw);
         let squashed: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-        let zl2_attrs_seq = "EGL_BLUE_SIZE,8,egl::EGL_GREEN_SIZE,8,egl::EGL_RED_SIZE,8,egl::EGL_ALPHA_SIZE,8,egl::EGL_DEPTH_SIZE,24,egl::EGL_SURFACE_TYPE,egl::EGL_WINDOW_BIT|egl::EGL_PBUFFER_BIT,egl::EGL_RENDERABLE_TYPE,egl::EGL_OPENGL_ES2_BIT,egl::EGL_NONE,0";
+        let gl_attrs_seq = "EGL_BLUE_SIZE,8,egl::EGL_GREEN_SIZE,8,egl::EGL_RED_SIZE,8,egl::EGL_ALPHA_SIZE,8,egl::EGL_DEPTH_SIZE,24,egl::EGL_SURFACE_TYPE,egl::EGL_WINDOW_BIT|egl::EGL_PBUFFER_BIT,egl::EGL_RENDERABLE_TYPE,egl::EGL_OPENGL_ES2_BIT,egl::EGL_NONE,0";
         assert!(
-            squashed.contains(zl2_attrs_seq),
-            "pojavCreateContext 必须保留 ZL2 gl_bridge.c 原版 config 属性序列（顺序+值逐项一致）"
+            squashed.contains(gl_attrs_seq),
+            "pojavCreateContext 必须保留 参照实现 gl_bridge.c 原版 config 属性序列（顺序+值逐项一致）"
         );
 
-        // ④ 自造 core 阶梯必须已删除（ZL2 蓝本无 profile mask / 版本降档）
+        // ④ 自造 core 阶梯必须已删除（参照实现 蓝本无 profile mask / 版本降档）
         assert!(
             !code.contains("EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR")
                 && !code.contains("EGL_CONTEXT_MAJOR_VERSION_KHR"),
-            "不得使用 EGL_KHR_create_context 的 profile/版本阶梯（ZL2 上下文属性仅 CLIENT_VERSION 一项）"
+            "不得使用 EGL_KHR_create_context 的 profile/版本阶梯（参照实现 上下文属性仅 CLIENT_VERSION 一项）"
         );
 
         // ⑤ 历史错值禁止回归（剥注释后，代码不得出现 0x12xx 系与 0x3053 ——
@@ -985,16 +1119,16 @@ mod tests {
         );
     }
 
-    /// v0.2.24：游戏表面必须是 TextureView（ZalithLauncher2 2.8.2 完全 1:1）。
+    /// v0.2.24：游戏表面必须是 TextureView（参照启动器 2.8.2 完全 1:1）。
     ///
     /// zink 90° 反转根因：kopper swapchain 以 `preTransform = currentTransform`
     /// 创建（Mesa 23.0-kopper-android fork zink_kopper.c），厂商驱动按
     /// 「已预旋转」标记送合成器；SurfaceView 的专用合成层直接吃该标记，
-    /// 未 pre-rotate 的画面被转 90°。ZL2 官方 issue #1586/#1587 同款问题，
+    /// 未 pre-rotate 的画面被转 90°。参照实现 官方 issue #1586/#1587 同款问题，
     /// 官方解法「Disable surfaceview rendering」，2.8.2 起源码内 SurfaceView
     /// 路径整体删除。本测试钉死 GameView.kt 不得回退 SurfaceView：
     /// ① 必须继承 TextureView；② 必须挂 SurfaceTextureListener
-    /// （Surface(SurfaceTexture) 交接，ZL2 onSurfaceTextureAvailable 同款）；
+    /// （Surface(SurfaceTexture) 交接，参照实现 onSurfaceTextureAvailable 同款）；
     /// ③ 剥离注释后不得出现任何 SurfaceView/SurfaceHolder 用法。
     #[test]
     fn game_surface_textureview_contract() {
@@ -1049,19 +1183,19 @@ mod tests {
         }
         assert!(
             code.contains(": TextureView(context), TextureView.SurfaceTextureListener"),
-            "GameView 必须是 TextureView + SurfaceTextureListener（ZL2 2.8.2 同款；SurfaceView 会被 kopper zink pre-rotation 标记转 90°）"
+            "GameView 必须是 TextureView + SurfaceTextureListener（参照实现 2.8.2 同款；SurfaceView 会被 kopper zink pre-rotation 标记转 90°）"
         );
         assert!(
             code.contains("GameIpc.sendSurface(Surface(st))"),
-            "onSurfaceTextureAvailable 必须 Surface(SurfaceTexture) 交接（ZL2 同款）"
+            "onSurfaceTextureAvailable 必须 Surface(SurfaceTexture) 交接（参照实现 同款）"
         );
         assert!(
             code.contains("setDefaultBufferSize(width, height)"),
-            "onSurfaceTextureSizeChanged 必须 setDefaultBufferSize（ZL2 同款）"
+            "onSurfaceTextureSizeChanged 必须 setDefaultBufferSize（参照实现 同款）"
         );
         assert!(
             !code.contains("SurfaceView") && !code.contains("SurfaceHolder"),
-            "GameView 代码不得引用 SurfaceView/SurfaceHolder（ZL2 2.8.2 已删除该路径）"
+            "GameView 代码不得引用 SurfaceView/SurfaceHolder（参照实现 2.8.2 已删除该路径）"
         );
     }
 

@@ -30,6 +30,10 @@ mod bridge;
 #[cfg(any(target_os = "android", feature = "host-sim"))]
 pub use bridge::*;
 
+// OSM/VirGL 桥（Panfrost/Freedreno/VirGL 渲染层；bridge::egl::RenderWindow 复用）
+#[cfg(any(target_os = "android", feature = "host-sim"))]
+pub mod osm_bridge;
+
 // 主机仿真 EGL（EGL-on-GLX）：见 egl_sim.rs 头注（bridge::egl::load_api 内部经 super::egl_sim 使用）
 #[cfg(all(feature = "host-sim", not(target_os = "android")))]
 mod egl_sim;

@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import { closeTaskMenu, taskState } from "../store.svelte";
 
-  /* 任务菜单侧板（ZL2 MainScreen 顶部任务菜单 1:1）：
+  /* 任务菜单侧板（参照实现 MainScreen 顶部任务菜单 1:1）：
      全局任务流列表 —— 下载/导入/修复/启动编排实时进度卡，失败红、完成绿。 */
   const kindIcon: Record<string, string> = {
     download: "download",
@@ -50,7 +50,7 @@
 {/if}
 
 <style>
-  /* ZL2 MainScreen TaskMenu 同款覆盖层：fillMaxWidth(0.3) + CenterStart 锚定 + 6dp 内边距
+  /* 参照实现 MainScreen TaskMenu 同款覆盖层：fillMaxWidth(0.3) + CenterStart 锚定 + 6dp 内边距
      （挂在 .content 内，覆盖内容区而非整屏，不遮顶栏） */
   .task-scrim {
     position: absolute;
@@ -73,7 +73,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    /* 侧板需要可读性：玻璃主题 = panel-2 + 模糊；ZL2 族由 themes 层压成实色 */
+    /* 侧板需要可读性：玻璃主题 = panel-2 + 模糊；参照实现 族由 themes 层压成实色 */
     background: var(--bg-panel-2);
     backdrop-filter: var(--panel-blur, none);
     -webkit-backdrop-filter: var(--panel-blur, none);

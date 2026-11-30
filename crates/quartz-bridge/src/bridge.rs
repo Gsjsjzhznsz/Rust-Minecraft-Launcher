@@ -44,9 +44,9 @@ const RENDERER_VK_ZINK: i32 = 2;
 // keyDownBuffer 下标 = GLFW 键码 - 32（GLFW_KEY_SPACE=32 -> 0）。
 const KEY_BUF_SIZE: usize = 317;
 const MOUSE_BUF_SIZE: usize = 8;
-const WINDOW_FORMAT_RGBX_8888: i32 = 2;
+pub const WINDOW_FORMAT_RGBX_8888: i32 = 2;
 
-fn log(line: &str) {
+pub fn log(line: &str) {
     // stderr 会被壳层 fd 重定向捕获进启动控制台（与 [quartz] 行同流）。
     eprintln!("[quartz-bridge] {line}");
 }
@@ -370,7 +370,7 @@ pub mod egl {
     pub const EGL_OPENGL_ES_API: u32 = 0x30A0;
     pub const EGL_OPENGL_API: u32 = 0x30A2;
     // EGL config 属性真值表（Khronos EGL/egl.h；GLFW egl_context.h 同值行级可查）
-    // —— ZL2 的 egl_bridge.c/gl_bridge.c #include <EGL/egl.h>，编译即此表。
+    // —— 参照实现 的 egl_bridge.c/gl_bridge.c #include <EGL/egl.h>，编译即此表。
     // 错值两段史（都实机实锤）：①v0.2.25 前 SURFACE_TYPE/BLUE/GREEN/RED/
     // ALPHA/DEPTH/RENDERABLE_TYPE 写成 0x12xx 系，Mesa 严格实现以未知属性 id
     // 拒掉全部正经属性档（EGL_BAD_ATTRIBUTE 0x3004），垃圾兜底 config →
@@ -393,7 +393,7 @@ pub mod egl {
     pub const EGL_NONE: i32 = 0x3038;
     pub const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
     // v0.2.25：EGL_KHR_create_context 的 MAJOR/MINOR/PROFILE_MASK 常量随自造
-    // core 阶梯一并删除 —— ZL2 gl_bridge.c 不使用它们（0x3098 在
+    // core 阶梯一并删除 —— 参照实现 gl_bridge.c 不使用它们（0x3098 在
     // EGL_OPENGL_API 绑定下即 EGL_CONTEXT_MAJOR_VERSION_KHR 语义）。
     pub const EGL_NATIVE_VISUAL_ID: i32 = 0x302E;
     pub const EGL_BAD_SURFACE: i32 = 0x300D;
@@ -564,6 +564,11 @@ pub mod egl {
         /// 对 pbuffer swap 在 MobileGlues/GL 转译层行为不可控（实机 launch-1795694032
         /// 原生崩溃点），改为丢帧输出，新 Surface 到来后自动恢复真窗口。
         pub is_pbuffer: std::cell::Cell<bool>,
+        /// OSM 桥扩展状态（Panfrost/Freedreno/VirGL）：当前锁定的图形缓冲、
+        /// 禁渲染标记（无 Surface 兑底）、已应用的行距（OSMESA_ROW_LENGTH 变更检测）。
+        pub osm_buffer: std::cell::Cell<crate::osm_bridge::ANativeWindow_Buffer>,
+        pub osm_disable: std::cell::Cell<bool>,
+        pub osm_last_stride: std::cell::Cell<i32>,
     }
 
     unsafe impl Send for RenderWindow {}
@@ -680,24 +685,48 @@ pub extern "C" fn pojav_init() -> c_int {
         let renderer_env = std::env::var("POJAV_RENDERER").unwrap_or_default();
         if renderer_env.starts_with("vulkan_zink") {
             // Pojav 的 vulkan_zink 走 Vulkan WSI 直连（VkSurface/VkSwapchain），
-            // 本桥未实现该路径；Mesa 系渲染器（FCL/Zalith 的 Zink/Kopper pack）
+            // 本桥未实现该路径；Mesa 系渲染器（参照系 Mesa fork 的 Zink/Kopper pack）
             // 自带完整 EGL 实现（libEGL_mesa.so），经 POJAVEXEC_EGL 走本桥
             // 标准 EGL 窗口路径即可 —— 不再中断，继续 EGL 初始化。
             log("渲染桥：vulkan_zink（Vulkan WSI 直连）未启用，回退 EGL 路径");
         }
-        s.renderer.store(RENDERER_GL4ES, Ordering::Release);
-        if let Some(api) = egl::load_api() {
-            let display = (api.get_display.unwrap())(egl::EGL_DEFAULT_DISPLAY);
-            if display != egl::EGL_NO_DISPLAY
-                && (api.initialize.unwrap())(display, ptr::null_mut(), ptr::null_mut())
-                    == egl::EGL_TRUE
-            {
-                *EGL_STATE.lock().unwrap() = Some((api, display as usize));
-                log("EGL 桥就绪（渲染层实现库）");
-                ok = true;
-            } else {
-                let err = (api.get_error.unwrap())();
-                log(&format!("EGL 初始化失败：{err:#06x}"));
+        // v0.2.37：OSM/VirGL 桥分流（Panfrost/Freedreno/VirGL 三层）——
+        // 语义 = 参照实现 egl_bridge.c pojavInitOpenGL 的 gallium_* 分支：
+        // OSM 模式无 EGL 参与（libOSMesa 直接渲染）；VirGL 模式另有
+        // 系统 EGL + vtest 服务线程（见 osm_bridge::virgl_init）。
+        let osm_mode = crate::osm_bridge::mode_for(&renderer_env);
+        if osm_mode == crate::osm_bridge::MODE_OSM {
+            match crate::osm_bridge::load_api() {
+                Ok(()) => {
+                    log("渲染桥：OSM 模式就绪（libOSMesa 符号已解析）");
+                    ok = true;
+                }
+                Err(e) => log(&format!("渲染桥：OSM 模式初始化失败：{e}")),
+            }
+        } else if osm_mode == crate::osm_bridge::MODE_VIRGL {
+            let win = s.window.load(Ordering::Acquire);
+            match crate::osm_bridge::virgl_init(win) {
+                Ok(()) => {
+                    log("渲染桥：VirGL 模式就绪（vtest 服务线程已拉起）");
+                    ok = true;
+                }
+                Err(e) => log(&format!("渲染桥：VirGL 模式初始化失败：{e}")),
+            }
+        } else {
+            s.renderer.store(RENDERER_GL4ES, Ordering::Release);
+            if let Some(api) = egl::load_api() {
+                let display = (api.get_display.unwrap())(egl::EGL_DEFAULT_DISPLAY);
+                if display != egl::EGL_NO_DISPLAY
+                    && (api.initialize.unwrap())(display, ptr::null_mut(), ptr::null_mut())
+                        == egl::EGL_TRUE
+                {
+                    *EGL_STATE.lock().unwrap() = Some((api, display as usize));
+                    log("EGL 桥就绪（渲染层实现库）");
+                    ok = true;
+                } else {
+                    let err = (api.get_error.unwrap())();
+                    log(&format!("EGL 初始化失败：{err:#06x}"));
+                }
             }
         }
         log(&format!("pojavInit：窗口 {w}x{h}"));
@@ -715,6 +744,54 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
     let mut result: *mut c_void = ptr::null_mut();
     guard!({
         let s = state();
+        // v0.2.37：OSM/VirGL 模式 —— OSMesaCreateContext 直创上下文，
+        // 共享上下文查表（share 句柄 → bundle.context）；EGL 阶梯不参与。
+        if crate::osm_bridge::current_mode() != crate::osm_bridge::MODE_EGL {
+            let share_ctx = if share.is_null() {
+                ptr::null_mut()
+            } else {
+                s.windows
+                    .lock()
+                    .unwrap()
+                    .get(&(share as usize))
+                    .map(|w| w.context.get())
+                    .unwrap_or(ptr::null_mut())
+            };
+            let context = crate::osm_bridge::osm_create_context(share_ctx);
+            if context.is_null() {
+                log("pojavCreateContext：OSMesaCreateContext 失败");
+                return;
+            }
+            let (w, h) = (
+                s.saved_w.load(Ordering::Acquire),
+                s.saved_h.load(Ordering::Acquire),
+            );
+            let bundle = Arc::new(RenderWindow {
+                state: std::cell::Cell::new(egl::STATE_ALIVE),
+                config: std::cell::Cell::new(ptr::null_mut()),
+                context: std::cell::Cell::new(context),
+                surface: std::cell::Cell::new(ptr::null_mut()),
+                format: std::cell::Cell::new(WINDOW_FORMAT_RGBX_8888),
+                native_surface: std::cell::Cell::new(ptr::null_mut()),
+                new_native_surface: std::cell::Cell::new(ptr::null_mut()),
+                is_pbuffer: std::cell::Cell::new(false),
+                osm_buffer: std::cell::Cell::new(crate::osm_bridge::ANativeWindow_Buffer {
+                    width: 1,
+                    height: 1,
+                    stride: 0,
+                    bits: ptr::null_mut(),
+                }),
+                osm_disable: std::cell::Cell::new(false),
+                osm_last_stride: std::cell::Cell::new(i32::MIN),
+            });
+            let handle = Arc::as_ptr(&bundle) as usize;
+            s.windows.lock().unwrap().insert(handle, bundle);
+            log(&format!(
+                "pojavCreateContext：窗口 {handle:#x}（OSM 模式，初始 {w}x{h}）"
+            ));
+            result = handle as *mut c_void;
+            return;
+        }
         let guard = EGL_STATE.lock().unwrap();
         let Some((api, display)) = guard.as_ref() else {
             log("pojavCreateContext：EGL 未初始化");
@@ -905,25 +982,25 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
         let mut format: i32 = 0;
         let mut matched_es_bit: i32 = 0;
         let mut matched_tier: i32 = -1;
-        // v0.2.25 颜色畸变终局：ZL2 gl_bridge.c 1:1 判定 —— 蓝本以 19 字符前缀
+        // v0.2.25 颜色畸变终局：参照实现 gl_bridge.c 1:1 判定 —— 蓝本以 19 字符前缀
         // "opengles3_desktopgl"（KopperZinkRenderer.getRendererId =
         // opengles3_desktopgl_zink_kopper，game_bridge 注入同款值）决定桌面 GL
-        // 语义。命中即走 ZL2 单次 config + 单调用上下文；其余渲染层维持
-        // Quartz 阶梯语义不变（v0.2.22 同款分界：ZL2 本尊渲染器 1:1，
+        // 语义。命中即走 参照实现 单次 config + 单调用上下文；其余渲染层维持
+        // Quartz 阶梯语义不变（v0.2.22 同款分界：参照实现 本尊渲染器 1:1，
         // 非本尊渲染器保留 Quartz 稳健层）。
         let renderer_env = std::env::var("POJAV_RENDERER").unwrap_or_default();
-        let zl2_desktopgl = renderer_env.starts_with("opengles3_desktopgl");
-        if zl2_desktopgl {
-            // ---- ZL2 gl_bridge.c gl_init_context config 段 1:1 ----
-            // 属性顺序与值逐项对齐 ZL2（gl_bridge.c:79-89）：BLUE8 GREEN8 RED8
+        let desktop_gl = renderer_env.starts_with("opengles3_desktopgl");
+        if desktop_gl {
+            // ---- 参照实现 gl_bridge.c gl_init_context config 段 1:1 ----
+            // 属性顺序与值逐项对齐 参照实现（gl_bridge.c:79-89）：BLUE8 GREEN8 RED8
             // ALPHA8 DEPTH24 SURFACE_TYPE WINDOW|PBUFFER RENDERABLE_TYPE ES2。
             // 单次调用取首个 config + NATIVE_VISUAL_ID（gl_bridge.c:92-109）。
-            // 失败即 ZL2 同款放弃（蓝本返回 NULL = 游戏拿不到上下文退出），
+            // 失败即 参照实现 同款放弃（蓝本返回 NULL = 游戏拿不到上下文退出），
             // 绝不落「兜底 config」——错配 config 正是 v0.2.24 及之前颜色畸变的
             // 根源（game-1795863899976：错值常量让 Mesa 0x3004 拒掉全部正经
             // 属性档，落进垃圾属性拿到任意 config，kopper 按错配 config 选
             // 交换链格式 → 颜色畸变）。
-            let zl2_attrs: [i32; 16] = [
+            let desktopgl_attrs: [i32; 16] = [
                 egl::EGL_BLUE_SIZE,
                 8,
                 egl::EGL_GREEN_SIZE,
@@ -944,7 +1021,7 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
             let mut num_configs: i32 = 0;
             if (api.choose_config.unwrap())(
                 display,
-                zl2_attrs.as_ptr(),
+                desktopgl_attrs.as_ptr(),
                 ptr::null_mut(),
                 0,
                 &mut num_configs,
@@ -959,7 +1036,7 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
                 return;
             }
             let mut got: i32 = 0;
-            (api.choose_config.unwrap())(display, zl2_attrs.as_ptr(), &mut config, 1, &mut got);
+            (api.choose_config.unwrap())(display, desktopgl_attrs.as_ptr(), &mut config, 1, &mut got);
             (api.get_config_attrib.unwrap())(
                 display,
                 config,
@@ -969,7 +1046,7 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
             matched_es_bit = A_ES2;
             matched_tier = 0;
         }
-        if !zl2_desktopgl {
+        if !desktop_gl {
             for (tier, lad) in ladders.iter().enumerate() {
                 let mut num_configs: i32 = 0;
                 let rc = (api.choose_config.unwrap())(
@@ -1095,9 +1172,9 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
             return;
         }
 
-        // v0.2.25：绑定语义 = ZL2 gl_bridge.c:114-123 1:1 —— 前缀
+        // v0.2.25：绑定语义 = 参照实现 gl_bridge.c:114-123 1:1 —— 前缀
         // "opengles3_desktopgl"（19 字符）绑定 EGL_OPENGL_API，否则 ES。
-        let bind = if zl2_desktopgl {
+        let bind = if desktop_gl {
             log("EGLBridge: Binding to OpenGL");
             (api.bind_api.unwrap())(egl::EGL_OPENGL_API)
         } else {
@@ -1118,24 +1195,24 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
                 None => egl::EGL_NO_CONTEXT,
             }
         };
-        // GLES 主版本（非 ZL2 桌面层）：LIBGL_ES 显式指定优先；否则按匹配
+        // GLES 主版本（非 参照实现 桌面层）：LIBGL_ES 显式指定优先；否则按匹配
         // config 的 RENDERABLE_TYPE 位自适应（ES3 config 用 3，否则 2）——
         // MobileGlues 等仅暴露 ES3 config 的渲染层由此自动落对。
-        // 桌面 GL（zink）：v0.2.25 改为 ZL2 gl_bridge.c:125-129 完全 1:1 ——
+        // 桌面 GL（zink）：v0.2.25 改为 参照实现 gl_bridge.c:125-129 完全 1:1 ——
         // 上下文属性仅 {EGL_CONTEXT_CLIENT_VERSION, LIBGL_ES}（0x3098 在
         // EGL_OPENGL_API 绑定下被 Mesa 读作主版本，未指定 profile = compat
-        // 缺省，配合 MESA_GL_VERSION_OVERRIDE=4.6 即 ZL2 实际产出的桌面 GL
-        // 4.6 compat）。删除自造的 4.6/3.3/3.2 core 阶梯 —— ZL2 蓝本无此物，
+        // 缺省，配合 MESA_GL_VERSION_OVERRIDE=4.6 即 参照实现 实际产出的桌面 GL
+        // 4.6 compat）。删除自造的 4.6/3.3/3.2 core 阶梯 —— 参照实现 蓝本无此物，
         // 且实机 0x3009×3 全败（game-1795863899976）。
-        // v9 兜底语义保留：ZL2 蓝本创建失败即返回 NULL（LWJGL 拿 NULL 函数
+        // v9 兜底语义保留：参照实现 蓝本创建失败即返回 NULL（LWJGL 拿 NULL 函数
         // 指针 pc=0 SIGSEGV）；Quartz 在其后接 ES 安全网，仅以日志区分。
         let (context, es_label): (egl::EGLContext, String) = {
             let mut got = egl::EGL_NO_CONTEXT;
             let mut label = String::new();
-            if zl2_desktopgl {
-                // ZL2 gl_bridge.c:125-127：LIBGL_ES 按 strtol(base 0) 语义
+            if desktop_gl {
+                // 参照实现 gl_bridge.c:125-127：LIBGL_ES 按 strtol(base 0) 语义
                 // 解析，缺省 2，越界（<0 || >INT16_MAX）回 2。
-                let es_zl2 = std::env::var("LIBGL_ES")
+                let es_ref = std::env::var("LIBGL_ES")
                     .ok()
                     .and_then(|v| {
                         let t = v.trim();
@@ -1153,20 +1230,20 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
                         }
                     })
                     .unwrap_or(2) as i32;
-                let ctx_attrs = [egl::EGL_CONTEXT_CLIENT_VERSION, es_zl2, egl::EGL_NONE];
+                let ctx_attrs = [egl::EGL_CONTEXT_CLIENT_VERSION, es_ref, egl::EGL_NONE];
                 got = (api.create_context.unwrap())(display, config, share_ctx, ctx_attrs.as_ptr());
                 if got != egl::EGL_NO_CONTEXT {
-                    label = format!("GL(desktopgl) cv={es_zl2}（ZL2 gl_bridge 1:1）");
+                    label = format!("GL(desktopgl) cv={es_ref}（参照实现 gl_bridge 1:1）");
                 } else {
                     let err = (api.get_error.unwrap())();
                     log(&format!(
-                        "bridge_eglCreateContext() finished with error: {err:#06x}（ZL2 同款到此为止；接 Quartz ES 安全网防 LWJGL NULL 上下文 SIGSEGV）"
+                        "bridge_eglCreateContext() finished with error: {err:#06x}（参照实现 同款到此为止；接 Quartz ES 安全网防 LWJGL NULL 上下文 SIGSEGV）"
                     ));
                 }
             }
             if got == egl::EGL_NO_CONTEXT {
-                if zl2_desktopgl {
-                    // 安全网需要把当前 client API 从 GL 切回 ES（ZL2 蓝本无此步）
+                if desktop_gl {
+                    // 安全网需要把当前 client API 从 GL 切回 ES（参照实现 蓝本无此步）
                     (api.bind_api.unwrap())(egl::EGL_OPENGL_ES_API);
                 }
                 let es = std::env::var("LIBGL_ES")
@@ -1202,6 +1279,14 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
             native_surface: std::cell::Cell::new(ptr::null_mut()),
             new_native_surface: std::cell::Cell::new(ptr::null_mut()),
             is_pbuffer: std::cell::Cell::new(false),
+            osm_buffer: std::cell::Cell::new(crate::osm_bridge::ANativeWindow_Buffer {
+                width: 1,
+                height: 1,
+                stride: 0,
+                bits: ptr::null_mut(),
+            }),
+            osm_disable: std::cell::Cell::new(false),
+            osm_last_stride: std::cell::Cell::new(i32::MIN),
         });
         let handle = Arc::as_ptr(&bundle) as usize;
         s.windows.lock().unwrap().insert(handle, bundle);
@@ -1276,15 +1361,21 @@ pub extern "C" fn pojav_make_current(window: *mut c_void) {
         let s = state();
         let handle = window as usize;
         if window.is_null() {
-            let guard = EGL_STATE.lock().unwrap();
-            if let Some((api, display)) = guard.as_ref() {
-                let display = *display as egl::EGLDisplay;
-                (api.make_current.unwrap())(
-                    display,
-                    egl::EGL_NO_SURFACE,
-                    egl::EGL_NO_SURFACE,
-                    egl::EGL_NO_CONTEXT,
-                );
+            // OSM：OSMesa 无解绑语义，置 NULL（参照实现 osm_make_current(NULL) 同款）
+            let mode = crate::osm_bridge::current_mode();
+            if mode == crate::osm_bridge::MODE_OSM {
+                crate::osm_bridge::osm_make_current_null();
+            } else if mode == crate::osm_bridge::MODE_EGL {
+                let guard = EGL_STATE.lock().unwrap();
+                if let Some((api, display)) = guard.as_ref() {
+                    let display = *display as egl::EGLDisplay;
+                    (api.make_current.unwrap())(
+                        display,
+                        egl::EGL_NO_SURFACE,
+                        egl::EGL_NO_SURFACE,
+                        egl::EGL_NO_CONTEXT,
+                    );
+                }
             }
             CURRENT_WINDOW.with(|c| c.set(0));
             return;
@@ -1292,6 +1383,34 @@ pub extern "C" fn pojav_make_current(window: *mut c_void) {
         let Some(bundle) = s.windows.lock().unwrap().get(&handle).cloned() else {
             return;
         };
+        // v0.2.37：OSM/VirGL 模式 —— osm_make_current / virgl_make_current
+        //（参照实现 osm_bridge.c / virgl_bridge.c 逐语义移植）。
+        let mode = crate::osm_bridge::current_mode();
+        if mode != crate::osm_bridge::MODE_EGL {
+            let mut first_main = false;
+            {
+                let mut main_slot = s.main_window.lock().unwrap();
+                if main_slot.is_none() {
+                    *main_slot = Some(handle);
+                    first_main = true;
+                    bundle
+                        .new_native_surface
+                        .set(s.window.load(Ordering::Acquire));
+                    log(&format!("主窗口 bundle = {handle:#x}"));
+                }
+            }
+            if mode == crate::osm_bridge::MODE_OSM {
+                unsafe { crate::osm_bridge::osm_make_current(&bundle, first_main) };
+            } else {
+                let (w, h) = (
+                    s.saved_w.load(Ordering::Acquire),
+                    s.saved_h.load(Ordering::Acquire),
+                );
+                unsafe { crate::osm_bridge::virgl_make_current(&bundle, w, h) };
+            }
+            CURRENT_WINDOW.with(|c| c.set(handle));
+            return;
+        }
         let guard = EGL_STATE.lock().unwrap();
         let Some((api, display)) = guard.as_ref() else {
             return;
@@ -1338,6 +1457,23 @@ pub extern "C" fn pojav_make_current(window: *mut c_void) {
 #[export_name = "pojavSwapBuffers"]
 pub extern "C" fn pojav_swap_buffers(_window: *mut c_void) {
     guard!({
+        // v0.2.37：OSM/VirGL 呈现分流（先于 EGL 状态检查 —— OSM 模式无 EGL）。
+        let mode = crate::osm_bridge::current_mode();
+        if mode != crate::osm_bridge::MODE_EGL {
+            let handle = CURRENT_WINDOW.with(|c| c.get());
+            if handle == 0 {
+                return;
+            }
+            let Some(bundle) = state().windows.lock().unwrap().get(&handle).cloned() else {
+                return;
+            };
+            if mode == crate::osm_bridge::MODE_OSM {
+                unsafe { crate::osm_bridge::osm_swap_buffers(&bundle) };
+            } else {
+                unsafe { crate::osm_bridge::virgl_swap_buffers() };
+            }
+            return;
+        }
         let guard = EGL_STATE.lock().unwrap();
         let Some((api, display)) = guard.as_ref() else {
             return;
@@ -1406,6 +1542,16 @@ pub extern "C" fn pojav_swap_interval(interval: c_int) {
         {
             interval = 1;
         }
+        // v0.2.37：OSM 模式无帧率接口（ANativeWindow 隔帧同步需 Pojav 内部
+        // setNativeWindowSwapInterval，本桥未暴露）；VirGL 走服务端 EGL。
+        let mode = crate::osm_bridge::current_mode();
+        if mode == crate::osm_bridge::MODE_VIRGL {
+            crate::osm_bridge::virgl_swap_interval(interval);
+            return;
+        }
+        if mode == crate::osm_bridge::MODE_OSM {
+            return;
+        }
         let guard = EGL_STATE.lock().unwrap();
         if let Some((api, display)) = guard.as_ref() {
             let display = *display as egl::EGLDisplay;
@@ -1424,6 +1570,21 @@ pub extern "C" fn pojav_terminate() {
     guard!({
         let s = state();
         s.input_ready.store(false, Ordering::Release);
+        // v0.2.37：OSM/VirGL 收尾（OSMesaDestroyContext；VirGL 另收 EGL 服务端）。
+        let mode = crate::osm_bridge::current_mode();
+        if mode != crate::osm_bridge::MODE_EGL {
+            let mut windows = s.windows.lock().unwrap();
+            for (_, bundle) in windows.iter() {
+                crate::osm_bridge::osm_destroy_context(bundle.context.get());
+            }
+            windows.clear();
+            s.main_window.lock().unwrap().take();
+            if mode == crate::osm_bridge::MODE_VIRGL {
+                crate::osm_bridge::virgl_terminate();
+            }
+            log("pojavTerminate 完成（OSM 模式）");
+            return;
+        }
         let guard = EGL_STATE.lock().unwrap();
         if let Some((api, display)) = guard.as_ref() {
             let display = *display as egl::EGLDisplay;
@@ -2571,7 +2732,7 @@ pub extern "C" fn quartz_bridge_api_version() -> c_int {
 mod egl_const_tests {
     use super::egl;
 
-    /// ZL2 编译锚：egl_bridge.c/gl_bridge.c #include <EGL/egl.h>，其属性
+    /// 参照实现 编译锚：egl_bridge.c/gl_bridge.c #include <EGL/egl.h>，其属性
     /// 请求值即下表真值（Khronos EGL 1.5 头文件）。
     #[test]
     fn egl_constants_match_khronos_spec() {
@@ -2595,7 +2756,7 @@ mod egl_const_tests {
         assert_eq!(egl::EGL_OPENGL_ES_API, 0x30A0);
         assert_eq!(egl::EGL_OPENGL_API, 0x30A2);
         // 0x3098 = EGL_CONTEXT_CLIENT_VERSION = EGL_CONTEXT_MAJOR_VERSION_KHR
-        //（ZL2 gl_bridge.c:128 借同值语义在 EGL_OPENGL_API 下传主版本）
+        //（参照实现 gl_bridge.c:128 借同值语义在 EGL_OPENGL_API 下传主版本）
         assert_eq!(egl::EGL_CONTEXT_CLIENT_VERSION, 0x3098);
         assert_eq!(egl::EGL_NATIVE_VISUAL_ID, 0x302E);
         assert_eq!(egl::EGL_BAD_SURFACE, 0x300D);

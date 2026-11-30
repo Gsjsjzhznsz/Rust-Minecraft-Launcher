@@ -1,8 +1,8 @@
-//! 全局任务流系统（ZL2 `coroutine/TaskSystem.kt` + `TaskFlowExecutor.kt` 1:1 架构）。
+//! 全局任务流系统（参照实现 `coroutine/TaskSystem.kt` + `TaskFlowExecutor.kt` 1:1 架构）。
 //!
 //! 所有长时操作（游戏下载 / 整合包导入 / 资产修复 / Java 运行时 / 渲染层 /
 //! 启动编排）注册为一条 TaskFlow；UI 的「任务菜单」侧板实时渲染全部任务卡
-//! （label / stage / percent / 失败态），与 ZL2 顶部任务菜单同款交互。
+//! （label / stage / percent / 失败态），与 参照实现 顶部任务菜单同款交互。
 //!
 //! 进度通知经 [`TaskSystem::set_notifier`] 注入（壳层把它接到 `task://update`
 //! 事件通道），核心自身不依赖任何 UI 框架。
@@ -76,7 +76,7 @@ impl TaskSystem {
         if let Ok(mut flows) = self.flows.lock() {
             flows.retain(|f| f.id != id);
             flows.push(flow.clone());
-            // 最多保留 8 条历史（ZL2 任务侧板同款有限列表）
+            // 最多保留 8 条历史（参照实现 任务侧板同款有限列表）
             while flows.len() > 8 {
                 flows.remove(0);
             }

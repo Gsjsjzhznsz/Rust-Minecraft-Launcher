@@ -30,8 +30,9 @@ use crate::paths;
 use std::path::PathBuf;
 
 /// gladiolus 官方发布 APK（jar + 全部 bionic natives 单一来源）。
-const POJAV_APK: &str =
-    "https://github.com/PojavLauncherTeam/PojavLauncher/releases/download/gladiolus/PojavLauncher.apk";
+/// v0.2.37 起统一走本仓预发行版 runtime-assets（提取源 = gladiolus 官方
+/// Release APK 原样转存；替换维护见 scripts/assets_release.py）。
+const POJAV_APK: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/pojavlauncher-gladiolus.apk";
 
 /// APK 内需提取的文件清单：(APK 条目路径, 落盘相对路径)。
 ///

@@ -26,7 +26,7 @@
   } from "../store.svelte";
   import ThemePicker from "../components/ThemePicker.svelte";
 
-  /* 设置页 = ZL2 SettingsScreen 1:1 八分区：渲染器 / 游戏 / 控制 / 手柄 /
+  /* 设置页 = 参照实现 SettingsScreen 1:1 八分区：渲染器 / 游戏 / 控制 / 手柄 /
      启动器 / Java 管理 / 控制管理 / 关于。
      控制/手柄/控制管理为原生层能力（虚拟按键引擎 + 游戏内菜单同款可调项），
      分区位先立，能力随原生层交付。 */
@@ -40,8 +40,8 @@
     | "controlmanage"
     | "about";
   let sec = $state<Sec>("renderer");
-  /* ZL2 settingItems 同款：顺序与两条分隔线（Java 管理后、关于后）。
-     顶栏子标题用 ZL2 zh 同款全称（渲染设置/游戏设置/…，截图同款「设置 - 渲染设置」） */
+  /* 参照实现 settingItems 同款：顺序与两条分隔线（Java 管理后、关于后）。
+     顶栏子标题用 参照实现 zh 同款全称（渲染设置/游戏设置/…，截图同款「设置 - 渲染设置」） */
   const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
     { id: "renderer", label: "渲染器", icon: "cube" },
     { id: "game", label: "游戏", icon: "play" },
@@ -85,7 +85,7 @@
     memSlider = Number((e.target as HTMLInputElement).value);
   }
 
-  /* ---- 下载源镜像三档（ZL2 settings_launcher_mirror_* 同款） ---- */
+  /* ---- 下载源镜像三档（参照实现 settings_launcher_mirror_* 同款） ---- */
   const MIRROR_OPTIONS = [
     { id: "auto", label: "自动" },
     { id: "official", label: "官方" },
@@ -102,7 +102,7 @@
   }
   void refreshMirrorSources;
 
-  /* ---- 动画速度三档（ZL2 settings_launcher_animate_speed 同款；CSS 变量档位） ---- */
+  /* ---- 动画速度三档（参照实现 settings_launcher_animate_speed 同款；CSS 变量档位） ---- */
   const MOTION_OPTIONS = [
     { id: "slow", label: "慢" },
     { id: "normal", label: "标准" },
@@ -123,7 +123,7 @@
     document.documentElement.dataset.motion = motionSpeed;
   });
 
-  /* ---- 全屏（ZL2 settings_launcher_full_screen 同款语义） ---- */
+  /* ---- 全屏（参照实现 settings_launcher_full_screen 同款语义） ---- */
   let isFullscreen = $state(!!document.fullscreenElement);
   async function toggleFullscreen() {
     try {
@@ -143,11 +143,11 @@
 <section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>设置</h2>
-    <p class="page-sub">八分区侧栏（ZalithLauncher2 SettingsScreen 同款结构与分隔线）</p>
+    <p class="page-sub">八分区侧栏（参照启动器 SettingsScreen 同款结构与分隔线）</p>
   </div>
 
   <div class="set-layout rise" style="--i:1">
-    <!-- ZL2 TabMenu：NavigationRailItem 分区列表（Java 管理 / 关于后分隔线） -->
+    <!-- 参照实现 TabMenu：NavigationRailItem 分区列表（Java 管理 / 关于后分隔线） -->
     <nav class="set-rail card panel" aria-label="设置分区">
       {#each sections as s (s.id)}
         {#if s.division}
@@ -208,7 +208,7 @@
         visible={rendererState.visible}
         status={null}
       />
-      <p class="hint">按实例覆盖渲染层：版本管理 → 版本卡片 → 设置（ZL2 版本覆盖语义同款）</p>
+      <p class="hint">按实例覆盖渲染层：版本管理 → 版本卡片 → 设置（版本级优先于全局）</p>
     </div>
 
   <!-- 游戏分区 -->
@@ -266,7 +266,7 @@
       </div>
       <p class="page-sub">
         虚拟按键 / 摇杆 / 手势由原生控件层（GameControls）承载，运行时调整入口与
-        ZL2 一致：游戏内菜单 → 控制分区（灵敏度 / 光标 / 半屏屏蔽 / 振动反馈）。
+        参照实现 一致：游戏内菜单 → 控制分区（灵敏度 / 光标 / 半屏屏蔽 / 振动反馈）。
         布局编辑器（拖拽 / 图层 / 样式收藏柜）随原生层交付。
       </p>
       <div class="kv"><span class="kv-key">指针模式</span><span class="kv-val">点击 / 滑动（游戏内菜单可切）</span></div>
@@ -282,7 +282,7 @@
         <span class="badge badge-dim">原生层</span>
       </div>
       <p class="page-sub">
-        物理手柄经 GLFW 桥直通（ZL2 SDL 直通同位能力）；蓝牙 / USB 手柄即插即用，
+        物理手柄经 GLFW 桥直通（参照实现 SDL 直通同位能力）；蓝牙 / USB 手柄即插即用，
         按键映射与死区设置随原生层交付。
       </p>
     </div>
@@ -296,10 +296,10 @@
         <span class="badge badge-dim">实时切换</span>
       </div>
       <p class="page-sub">
-        28 种设计语言，分六组：ZL2 移植 / 玻璃与光 / 产品语言 / 极简理性 / 质感趣味 / 极客霓虹。
-        ZL2 移植组七套预设与 ZalithLauncher2 ColorThemeType 一一对应（釉烬/绒玫/雾澜/冰川/原野暮光/钛影/静林之晨），
-        色板逐值取自 ZL2 源码并支持明暗双模式；其余语言配色取材 Style Atlas 图鉴。
-        点击卡片即时应用全站，选择会被记住；侧栏与顶栏的色点可随时快切。默认：ZL2 釉烬。
+        28 种设计语言，分六组：经典预设 / 玻璃与光 / 产品语言 / 极简理性 / 质感趣味 / 极客霓虹。
+        经典预设组为七套 MD3 表达式预设（釉烬/绒玫/雾澜/冰川/原野暮光/钛影/静林之晨），
+        支持明暗双模式跟随系统；其余语言配色取材 Style Atlas 图鉴。
+        点击卡片即时应用全站，选择会被记住；侧栏与顶栏的色点可随时快切。默认：玻璃拟态。
       </p>
       <ThemePicker />
     </div>
@@ -311,7 +311,7 @@
       </div>
       <div class="kv kv-row">
         <span class="kv-key">动画速度</span>
-        <span class="kv-val">界面过渡与反馈节奏（ZL2 animate_speed 同款三档）</span>
+        <span class="kv-val">界面过渡与反馈节奏（慢 / 标准 / 快 三档）</span>
       </div>
       <div class="chip-row">
         {#each MOTION_OPTIONS as m (m.id)}
@@ -327,7 +327,7 @@
           {isFullscreen ? "退出全屏" : "进入全屏"}
         </button>
       </div>
-      <p class="hint">全屏覆盖浏览器/WebView 安全区（ZL2 settings_launcher_full_screen 同款语义）</p>
+      <p class="hint">全屏覆盖浏览器/WebView 安全区，隐藏系统状态栏</p>
     </div>
 
     <div class="card panel rise" style="--i:3">
@@ -337,9 +337,9 @@
         <span class="badge badge-{mirrorBadge.cls}">{mirrorBadge.text}</span>
       </div>
       <p class="page-sub">
-        ZL2 同款三档策略（自动 / 官方 / 镜像）：游戏源 = Mojang 官方 ↔ BMCLAPI
+        三档策略（自动 / 官方 / 镜像）：游戏源 = Mojang 官方 ↔ BMCLAPI
         （bmclapi2.bangbang93.com）；资源平台源 = Modrinth / CurseForge 官方 ↔ MCIM
-        公共镜像（mod.mcimirror.top，ZL2 MCIMMirror 同款镜像位，CurseForge 免密钥）。
+        公共镜像（mod.mcimirror.top，CurseForge 免密钥）。
         镜像档位下镜像优先、失败自动回退官方。
       </p>
       <div class="kv"><span class="kv-key">游戏源（版本清单/库/资源）</span></div>
@@ -437,9 +437,9 @@
         <span class="badge badge-dim">原生层</span>
       </div>
       <p class="page-sub">
-        多布局并存 / 新建 / 复制 / 导入导出（json/zip）/ 设为默认 —— ZL2
+        多布局并存 / 新建 / 复制 / 导入导出（json/zip）/ 设为默认 —— 参照实现
         ControlManageScreen 同款能力矩阵；布局文件引擎与编辑器属原生层，
-        按版本选择布局已在版本设置分区预留（ZL2 VersionConfig 同字段位）。
+        按版本选择布局已在版本设置分区预留（参照实现 VersionConfig 同字段位）。
       </p>
     </div>
 
@@ -530,7 +530,7 @@
     flex-direction: column;
     gap: 16px;
   }
-  /* 横屏锁定后视口宽度 ≥ ~600px（用户设备 703）：左侧 Rail 常驻（ZL2 无折叠档），
+  /* 横屏锁定后视口宽度 ≥ ~600px（用户设备 703）：左侧 Rail 常驻（参照实现 无折叠档），
      仅极窄窗口（网页演示缩窗）才退化为两列网格 */
   @media (max-width: 540px) {
     .set-layout { flex-direction: column; }

@@ -1,10 +1,10 @@
-/* CurseForge / Modrinth 分类与加载器枚举 —— 从 ZL2 源码逐字提取（2026-11-29，
-   脚本 scripts/extract_zl2_cf_enums.py；中文标签抄录 ZL2 values-zh-rCN）。
+/* CurseForge / Modrinth 分类与加载器枚举 —— 从 参照实现 源码逐字提取（2026-11-29，
+   脚本 scripts/extract_cf_enums.py；中文标签抄录 参照实现 values-zh-rCN）。
    CF 分类码 = CurseForge REST categoryId；MR 分类 = facets categories 值。 */
 
 export interface AddonCategory { id: string; label: string }
 
-/* ---- CurseForge 分类（ZL2 CurseForgeModCategory 等枚举同款码表） ---- */
+/* ---- CurseForge 分类（参照实现 CurseForgeModCategory 等枚举同款码表） ---- */
 export const CF_CATEGORIES: Record<string, AddonCategory[]> = {
   mod: [
     { id: "406", label: "世界元素" },
@@ -82,7 +82,7 @@ export const CF_CATEGORIES: Record<string, AddonCategory[]> = {
   ],
 };
 
-/* ---- CurseForge 加载器（ZL2 curseForgeModLoaderFilters 同款 + modLoaderType 码） ---- */
+/* ---- CurseForge 加载器（参照实现 curseForgeModLoaderFilters 同款 + modLoaderType 码） ---- */
 export const CF_LOADERS: { id: string; label: string; code: number }[] = [
   { id: "forge", label: "Forge", code: 1 },
   { id: "fabric", label: "Fabric", code: 4 },
@@ -90,7 +90,7 @@ export const CF_LOADERS: { id: string; label: string; code: number }[] = [
   { id: "neoforge", label: "NeoForge", code: 6 },
 ];
 
-/* ---- Modrinth 分类（ZL2 ModrinthModCategory 等枚举同款 facets 值） ---- */
+/* ---- Modrinth 分类（参照实现 ModrinthModCategory 等枚举同款 facets 值） ---- */
 export const MR_CATEGORIES: Record<string, AddonCategory[]> = {
   mod: [
     { id: "worldgen", label: "世界元素" },
@@ -151,7 +151,7 @@ export const MR_CATEGORIES: Record<string, AddonCategory[]> = {
   ],
 };
 
-/* ---- Modrinth Features（ZL2 ModrinthFeatures：模组分区的补充分类 facet） ---- */
+/* ---- Modrinth Features（参照实现 ModrinthFeatures：模组分区的补充分类 facet） ---- */
 export const MR_FEATURES: AddonCategory[] = [
   { id: "audio", label: "音频" },
   { id: "blocks", label: "方块" },
@@ -165,7 +165,7 @@ export const MR_FEATURES: AddonCategory[] = [
   { id: "models", label: "模型" },
 ];
 
-/* ---- 加载器（ZL2 modrinthModLoaderFilters 同款顺序：Fabric 先） ---- */
+/* ---- 加载器（参照实现 modrinthModLoaderFilters 同款顺序：Fabric 先） ---- */
 export const MR_LOADERS: AddonCategory[] = [
   { id: "fabric", label: "Fabric" },
   { id: "forge", label: "Forge" },

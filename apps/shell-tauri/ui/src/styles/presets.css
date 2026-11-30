@@ -1,17 +1,16 @@
 /* ================================================================
-   Quartz —— ZL2 设计语言层（zl2.css，由 scripts/gen_zl2_css.py 生成）
+   Quartz —— 经典预设设计语言层（presets.css，由 scripts/gen_presets_css.py 生成）
    ----------------------------------------------------------------
-   蓝本：ZalithLauncher2 ui/theme/Color.kt 七套预设 MD3 色板逐字抄录，
-   Palette.kt 语义映射（背景=surfaceContainer / 卡=surfaceBright /
+   蓝本：MD3 表达式体系的七套经典预设色板逐值移植（预设一~七），
+   语义映射（背景=surfaceContainer / 卡=surfaceBright /
    正文=onSurfaceVariant / 卡上文字=onSurface / 条目=itemColor），
    BackgroundCard 平面卡（0 阴影无边框）、TextRailItem 胶囊选中、
    MaterialExpressiveTheme + MD3 Typography。
-   深色模式：html[data-mode="dark"]（跟随系统/浅色/深色，仅 ZL2 族响应）。
+   深色模式：html[data-mode="dark"]（跟随系统/浅色/深色，仅本组七套响应）。
    请勿手改本文件——修改请编辑生成脚本后重跑。
    ================================================================ */
 
-/* ---- 釉烬（Embermire）· Light ---- */
-[data-theme="zl2-embermire"] {
+[data-theme="embermire"] {
   color-scheme: light;
   --bg-app: #FFE9E4;
   --bg-panel: #FFF8F6;
@@ -81,7 +80,7 @@
 }
 
 /* ---- 釉烬（Embermire）· Dark ---- */
-[data-theme="zl2-embermire"][data-mode="dark"] {
+[data-theme="embermire"][data-mode="dark"] {
   color-scheme: dark;
   --bg-app: #291D19;
   --bg-panel: #443632;
@@ -151,7 +150,7 @@
 }
 
 /* ---- 绒玫（Velvet Rose）· Light ---- */
-[data-theme="zl2-velvet-rose"] {
+[data-theme="velvet-rose"] {
   color-scheme: light;
   --bg-app: #F7EBED;
   --bg-panel: #FFF8F8;
@@ -221,7 +220,7 @@
 }
 
 /* ---- 绒玫（Velvet Rose）· Dark ---- */
-[data-theme="zl2-velvet-rose"][data-mode="dark"] {
+[data-theme="velvet-rose"][data-mode="dark"] {
   color-scheme: dark;
   --bg-app: #241E20;
   --bg-panel: #3E373A;
@@ -291,7 +290,7 @@
 }
 
 /* ---- 雾澜（Mistwave）· Light ---- */
-[data-theme="zl2-mistwave"] {
+[data-theme="mistwave"] {
   color-scheme: light;
   --bg-app: #EEEEEE;
   --bg-panel: #FAF9F9;
@@ -361,7 +360,7 @@
 }
 
 /* ---- 雾澜（Mistwave）· Dark ---- */
-[data-theme="zl2-mistwave"][data-mode="dark"] {
+[data-theme="mistwave"][data-mode="dark"] {
   color-scheme: dark;
   --bg-app: #1E2020;
   --bg-panel: #38393A;
@@ -431,7 +430,7 @@
 }
 
 /* ---- 冰川（Glacier）· Light ---- */
-[data-theme="zl2-glacier"] {
+[data-theme="glacier"] {
   color-scheme: light;
   --bg-app: #EBEEF1;
   --bg-panel: #F6FAFD;
@@ -501,7 +500,7 @@
 }
 
 /* ---- 冰川（Glacier）· Dark ---- */
-[data-theme="zl2-glacier"][data-mode="dark"] {
+[data-theme="glacier"][data-mode="dark"] {
   color-scheme: dark;
   --bg-app: #1C2023;
   --bg-panel: #353A3C;
@@ -571,7 +570,7 @@
 }
 
 /* ---- 原野暮光（Verdant Field）· Light ---- */
-[data-theme="zl2-verdant-field"] {
+[data-theme="verdant-field"] {
   color-scheme: light;
   --bg-app: #F2EEE0;
   --bg-panel: #FEF9EB;
@@ -641,7 +640,7 @@
 }
 
 /* ---- 原野暮光（Verdant Field）· Dark ---- */
-[data-theme="zl2-verdant-field"][data-mode="dark"] {
+[data-theme="verdant-field"][data-mode="dark"] {
   color-scheme: dark;
   --bg-app: #212017;
   --bg-panel: #3B3930;
@@ -711,7 +710,7 @@
 }
 
 /* ---- 钛影（Urban Ash）· Light ---- */
-[data-theme="zl2-urban-ash"] {
+[data-theme="urban-ash"] {
   color-scheme: light;
   --bg-app: #F1EDEC;
   --bg-panel: #FCF8F8;
@@ -781,7 +780,7 @@
 }
 
 /* ---- 钛影（Urban Ash）· Dark ---- */
-[data-theme="zl2-urban-ash"][data-mode="dark"] {
+[data-theme="urban-ash"][data-mode="dark"] {
   color-scheme: dark;
   --bg-app: #201F1F;
   --bg-panel: #3A3939;
@@ -851,7 +850,7 @@
 }
 
 /* ---- 静林之晨（Verdant Dawn）· Light ---- */
-[data-theme="zl2-verdant-dawn"] {
+[data-theme="verdant-dawn"] {
   color-scheme: light;
   --bg-app: #ECEFE6;
   --bg-panel: #F7FBF2;
@@ -921,7 +920,7 @@
 }
 
 /* ---- 静林之晨（Verdant Dawn）· Dark ---- */
-[data-theme="zl2-verdant-dawn"][data-mode="dark"] {
+[data-theme="verdant-dawn"][data-mode="dark"] {
   color-scheme: dark;
   --bg-app: #1C211B;
   --bg-panel: #363A34;
@@ -992,66 +991,66 @@
 
 
 /* ============================================================
-   ZL2 结构规则（组件语言层，全部消费上方 Token，七套共享）
+   参照实现 结构规则（组件语言层，全部消费上方 Token，七套共享）
    蓝本：BackgroundCard（平面卡无边框）、TextRailItem（胶囊选中）、
    ScalingActionButton（按压缩放）、Palette.kt 语义映射、
    MainScreen.kt（顶栏 40dp 无底色）、TaskMenu（extraLarge 圆角浮层）。
    ============================================================ */
 
 /* 表面：卡片无边框平面（BackgroundCard elevation 0） */
-[data-theme^="zl2-"] .panel { border-color: transparent; }
-[data-theme^="zl2-"] .version-list { border-color: transparent; }
-[data-theme^="zl2-"] .backdrop { background-image: none; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .panel { border-color: transparent; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .version-list { border-color: transparent; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .backdrop { background-image: none; }
 
-/* 侧栏 = ZL2 直接坐在 surfaceContainer 上，无玻璃层 */
-[data-theme^="zl2-"] .sidebar {
+/* 侧栏 = 参照实现 直接坐在 surfaceContainer 上，无玻璃层 */
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .sidebar {
   background: transparent;
   border-right-color: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-/* 顶栏 = ZL2 MainScreen TopBar 40dp：透明无描边（间距由内部元素自带） */
-[data-theme^="zl2-"] .topbar {
+/* 顶栏 = 参照实现 MainScreen TopBar 40dp：透明无描边（间距由内部元素自带） */
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .topbar {
   background: transparent;
   border-bottom-color: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-[data-theme^="zl2-"] .topbar-rail-btn { border-color: transparent; }
-[data-theme^="zl2-"] .topbar-rail-btn:hover { background: var(--bg-hover); }
-/* 顶栏 Rail 项 = ZL2 TextRailItem：选中胶囊 secondaryContainer、labelMD 字号 */
-[data-theme^="zl2-"] .topbar-rail { border-radius: 999px; font-weight: 500; }
-[data-theme^="zl2-"] .topbar-rail.selected {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .topbar-rail-btn { border-color: transparent; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .topbar-rail-btn:hover { background: var(--bg-hover); }
+/* 顶栏 Rail 项 = 参照实现 TextRailItem：选中胶囊 secondaryContainer、labelMD 字号 */
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .topbar-rail { border-radius: 999px; font-weight: 500; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .topbar-rail.selected {
   background: var(--secondary-container);
   color: var(--on-secondary-container);
 }
-[data-theme^="zl2-"] .topbar-rail.selected .topbar-rail-label { font-weight: 500; }
-/* 任务胶囊 = ZL2 透明 pill：进度条 surfaceVariant */
-[data-theme^="zl2-"] .topbar-task-pill { border-color: transparent; }
-[data-theme^="zl2-"] .topbar-task-line { background: var(--bg-inset); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .topbar-rail.selected .topbar-rail-label { font-weight: 500; }
+/* 任务胶囊 = 参照实现 透明 pill：进度条 surfaceVariant */
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .topbar-task-pill { border-color: transparent; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .topbar-task-line { background: var(--bg-inset); }
 
 /* 导航项 = TextRailItem：选中胶囊 secondaryContainer，无左侧指示条 */
-[data-theme^="zl2-"] .nav { padding: 0 6px; }
-[data-theme^="zl2-"] .nav-item { border-radius: 999px; font-weight: 500; }
-[data-theme^="zl2-"] .nav-item.active::before { display: none; }
-[data-theme^="zl2-"] .nav-item.active {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .nav { padding: 0 6px; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .nav-item { border-radius: 999px; font-weight: 500; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .nav-item.active::before { display: none; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .nav-item.active {
   background: var(--secondary-container);
   color: var(--on-secondary-container);
 }
 
 /* 按钮 = MD3 pill + 无描边；主按钮无彩色投影 */
-[data-theme^="zl2-"] .btn {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .btn {
   border-color: transparent;
   border-radius: 999px;
   min-height: 40px;
   font-weight: 500;
 }
-[data-theme^="zl2-"] .btn-primary { box-shadow: none; }
-[data-theme^="zl2-"] .btn-ghost:hover { border-color: transparent; background: var(--bg-hover); }
-[data-theme^="zl2-"] .btn-danger { background: var(--err-dim); border-color: transparent; color: var(--err); }
-[data-theme^="zl2-"] .btn-danger:hover { border-color: transparent; filter: brightness(0.96); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .btn-primary { box-shadow: none; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .btn-ghost:hover { border-color: transparent; background: var(--bg-hover); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .btn-danger { background: var(--err-dim); border-color: transparent; color: var(--err); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .btn-danger:hover { border-color: transparent; filter: brightness(0.96); }
 /* 启动按钮 = MD3 FAB：primaryContainer + 16dp 圆角 + primary 图标 */
-[data-theme^="zl2-"] .btn-launch {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .btn-launch {
   border-color: transparent;
   border-radius: 16px;
   background: var(--primary-container);
@@ -1060,44 +1059,44 @@
   font-weight: 500;
   font-size: 16px;
 }
-[data-theme^="zl2-"] .btn-launch:hover { background: var(--primary-container); filter: brightness(0.95); transform: none; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .btn-launch:hover { background: var(--primary-container); filter: brightness(0.95); transform: none; }
 
 /* Chips = MD3 8dp；选中 = secondaryContainer */
-[data-theme^="zl2-"] .chip { border-radius: 8px; }
-[data-theme^="zl2-"] .chip.active {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .chip { border-radius: 8px; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .chip.active {
   background: var(--secondary-container);
   border-color: transparent;
   color: var(--on-secondary-container);
 }
 
 /* 输入 = MD3 filled field：surfaceVariant 实底、无描边、8dp；焦点 primary 描边 */
-[data-theme^="zl2-"] input, [data-theme^="zl2-"] select, [data-theme^="zl2-"] textarea {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) input, :is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) select, :is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) textarea {
   background: var(--bg-field);
   border-color: transparent;
   border-radius: 8px;
 }
-[data-theme^="zl2-"] input:focus, [data-theme^="zl2-"] select:focus, [data-theme^="zl2-"] textarea:focus {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) input:focus, :is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) select:focus, :is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) textarea:focus {
   border-color: var(--accent);
   box-shadow: none;
   background: var(--bg-field);
 }
-[data-theme^="zl2-"] .search-box {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .search-box {
   border-color: transparent;
   border-radius: 999px;
   background: var(--bg-field);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-[data-theme^="zl2-"] .search-box:focus-within { border-color: var(--accent); box-shadow: none; }
-[data-theme^="zl2-"] select option, [data-theme^="zl2-"] select optgroup { background: var(--bg-panel-2); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .search-box:focus-within { border-color: var(--accent); box-shadow: none; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) select option, :is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) select optgroup { background: var(--bg-panel-2); }
 
 /* 文字 = MD3 字阶：页面标题 headlineSmall 22/400，卡题 titleSmall 500 */
-[data-theme^="zl2-"] .page-head h2 { font-size: 22px; font-weight: 400; }
-[data-theme^="zl2-"] .card-title-row h3 { font-weight: 500; }
-[data-theme^="zl2-"] .brand-name { font-weight: 500; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .page-head h2 { font-size: 22px; font-weight: 400; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .card-title-row h3 { font-weight: 500; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .brand-name { font-weight: 500; }
 
 /* Toast = MD3 snackbar：inverseSurface 实底 */
-[data-theme^="zl2-"] .toast {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .toast {
   background: var(--inverse-surface);
   color: var(--inverse-on-surface);
   border: none;
@@ -1105,55 +1104,55 @@
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-[data-theme^="zl2-"] .toast.ok, [data-theme^="zl2-"] .toast.err { border-color: transparent; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .toast.ok, :is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .toast.err { border-color: transparent; }
 
 /* 进度 = MD3 LinearProgressIndicator：4dp、无描边 */
-[data-theme^="zl2-"] .progress-bar { border: none; height: 6px; background: var(--bg-inset); }
-[data-theme^="zl2-"] .task-bar { border-radius: 2px; background: var(--bg-inset); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .progress-bar { border: none; height: 6px; background: var(--bg-inset); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .task-bar { border-radius: 2px; background: var(--bg-inset); }
 
 /* 品牌图形 */
-[data-theme^="zl2-"] .logo { border-radius: 24px; box-shadow: none; }
-[data-theme^="zl2-"] .avatar { border-color: transparent; }
-[data-theme^="zl2-"] .td-dot, [data-theme^="zl2-"] .tp-btn { border-radius: 8px; }
-[data-theme^="zl2-"] .tp-btn { border-color: transparent; box-shadow: none; }
-[data-theme^="zl2-"] .tp-preview .tp-btn { border-color: transparent; }
-[data-theme^="zl2-"] .tp-card { border-radius: 12px; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .logo { border-radius: 24px; box-shadow: none; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .avatar { border-color: transparent; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .td-dot, :is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .tp-btn { border-radius: 8px; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .tp-btn { border-color: transparent; box-shadow: none; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .tp-preview .tp-btn { border-color: transparent; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .tp-card { border-radius: 12px; }
 
 /* 状态徽标：MD3 容器语义（无边框） */
-[data-theme^="zl2-"] .badge { border: none; }
-[data-theme^="zl2-"] .badge-dim { background: var(--bg-inset); }
-[data-theme^="zl2-"] .account-card.selected { border-color: var(--accent); background: var(--bg-hover); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .badge { border: none; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .badge-dim { background: var(--bg-inset); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .account-card.selected { border-color: var(--accent); background: var(--bg-hover); }
 
 /* 分隔线（MD3 divider = outlineVariant） */
-[data-theme^="zl2-"] .v-row { border-bottom-color: var(--border-dim); }
-[data-theme^="zl2-"] .kv { border-bottom-color: var(--border-dim); }
-[data-theme^="zl2-"] .sidebar-foot { border-top-color: var(--border-dim); }
-[data-theme^="zl2-"] .instance-settings { border-top-color: var(--border-dim); }
-[data-theme^="zl2-"] .perm-banner { border-radius: 12px; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .v-row { border-bottom-color: var(--border-dim); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .kv { border-bottom-color: var(--border-dim); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .sidebar-foot { border-top-color: var(--border-dim); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .instance-settings { border-top-color: var(--border-dim); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .perm-banner { border-radius: 12px; }
 
-/* 任务侧板 = ZL2 TaskMenu：实色 surfaceContainer + elevation 阴影，无玻璃 */
-[data-theme^="zl2-"] .task-panel {
+/* 任务侧板 = 参照实现 TaskMenu：实色 surfaceContainer + elevation 阴影，无玻璃 */
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .task-panel {
   background: var(--bg-app) !important;
   border-left: none;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.32) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-[data-theme^="zl2-"] .task-card {
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .task-card {
   background: var(--bg-panel) !important;
   border: none;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-[data-theme^="zl2-"] .task-card.task-err { border: none; box-shadow: inset 0 0 0 1px var(--err); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .task-card.task-err { border: none; box-shadow: inset 0 0 0 1px var(--err); }
 
 /* 选中态文字统一 onSecondaryContainer */
-[data-theme^="zl2-"] .motion-switch.on .knob { background: var(--secondary-container); border-color: var(--secondary-container); }
-[data-theme^="zl2-"] .motion-switch.on .knob::after { background: var(--on-secondary-container); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .motion-switch.on .knob { background: var(--secondary-container); border-color: var(--secondary-container); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .motion-switch.on .knob::after { background: var(--on-secondary-container); }
 
 /* Modrinth 内容图标 / 详情 = MD3：8dp 圆角实底图标、无描边画廊、描述用 onSurfaceVariant */
-[data-theme^="zl2-"] .mr-icon { border-color: transparent; background: var(--bg-inset); border-radius: 8px; }
-[data-theme^="zl2-"] .mr-gallery img { border-color: transparent; border-radius: 12px; }
-[data-theme^="zl2-"] .mr-detail-head { border-bottom-color: var(--border-dim); }
-[data-theme^="zl2-"] .mr-body { color: var(--text-dim); }
-[data-theme^="zl2-"] .mr-link { color: var(--accent); font-weight: 500; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .mr-icon { border-color: transparent; background: var(--bg-inset); border-radius: 8px; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .mr-gallery img { border-color: transparent; border-radius: 12px; }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .mr-detail-head { border-bottom-color: var(--border-dim); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .mr-body { color: var(--text-dim); }
+:is([data-theme="embermire"], [data-theme="velvet-rose"], [data-theme="mistwave"], [data-theme="glacier"], [data-theme="verdant-field"], [data-theme="urban-ash"], [data-theme="verdant-dawn"]) .mr-link { color: var(--accent); font-weight: 500; }

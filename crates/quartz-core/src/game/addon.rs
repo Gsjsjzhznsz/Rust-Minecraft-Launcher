@@ -1,11 +1,11 @@
-//! 内容生态平台层（ZL2 `game/download/addon/platform/Platform.kt` 1:1 架构位）。
+//! 内容生态平台层（参照实现 `game/download/addon/platform/Platform.kt` 1:1 架构位）。
 //!
 //! 平台矩阵：
 //! - Modrinth：全量支持（搜索 / 版本 / 一键安装，见 [`crate::modrinth`]）
-//! - CurseForge：架构位预留（需 API key 或 MCIM 镜像，ZL2 走 mod.mcimirror.top）
+//! - CurseForge：架构位预留（需 API key 或 MCIM 镜像，参照实现 走 mod.mcimirror.top）
 //! - MCIM 镜像：架构位预留（中国大陆 CDN 替换）
 //!
-//! 快装规划（ZL2 `quick/QuickDownloadPlanner.kt` 同款语义）：
+//! 快装规划（参照实现 `quick/QuickDownloadPlanner.kt` 同款语义）：
 //! 按项目 ID 自动取第一个匹配当前筛选的版本并安装（含依赖闭包）。
 
 /// Modrinth 平台（当前唯一全量数据源）。
@@ -17,23 +17,23 @@ pub mod modrinth {
     };
 }
 
-/// CurseForge 平台架构位（ZL2 Platform.kt 的 curseforge 条目同位）。
+/// CurseForge 平台架构位（参照实现 Platform.kt 的 curseforge 条目同位）。
 ///
-/// 未接原因：CurseForge API 需要 x-api-key（ZL2/FCL 均内置各自凭据）；
+/// 未接原因：CurseForge API 需要 x-api-key（参照实现/FCL 均内置各自凭据）；
 /// 接入路径 = MCIM 公共镜像（mod.mcimirror.top 替换 edge.forgecdn / CF API），
 /// 届时与 Modrinth 平台并列挂载，UI 平台切换 Chips 直接可用。
 pub mod curseforge {
     pub const AVAILABLE: bool = false;
-    pub const NOTE: &str = "CurseForge 数据源接入中（ZL2 同款分区位）；当前请用 Modrinth 源";
+    pub const NOTE: &str = "CurseForge 数据源接入中（参照实现 同款分区位）；当前请用 Modrinth 源";
 }
 
-/// MCIM 镜像架构位（ZL2 `_MCIM.kt` 同位：中国大陆自动启用 CDN 替换）。
+/// MCIM 镜像架构位（参照实现 `_MCIM.kt` 同位：中国大陆自动启用 CDN 替换）。
 pub mod mcim {
     pub const AVAILABLE: bool = false;
     pub const BASE: &str = "https://mod.mcimirror.top";
 }
 
-/// 快装规划（ZL2 QuickDownloadPlanner 1:1 语义）：
+/// 快装规划（参照实现 QuickDownloadPlanner 1:1 语义）：
 /// 项目 ID → 版本列表（按 loaders/game_versions 过滤）→ 取第一个 → 安装。
 /// 返回安装报告；找不到匹配版本报错。
 pub async fn quick_download(

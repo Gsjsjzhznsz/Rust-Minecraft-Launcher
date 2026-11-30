@@ -21,15 +21,15 @@
   } from "../store.svelte";
   import { KIND_LABELS } from "../types";
 
-  /* 下载页 = ZL2 DownloadScreen 1:1（源码对照）：
+  /* 下载页 = 参照实现 DownloadScreen 1:1（源码对照）：
      左侧 NavigationRailItem 分区列表（8 项 + 两条分隔线：游戏/整合包 ‖ 模组/资源包/
      存档/光影 ‖ 按ID/收藏），右侧为当前分区内容。
-     游戏分区 = ZL2 两步流：SelectGameVersionScreen（版本列表，点行进入）→
+     游戏分区 = 参照实现 两步流：SelectGameVersionScreen（版本列表，点行进入）→
      DownloadGameWithAddonScreen（加载器列表：原版/Fabric/Quilt/Forge/NeoForge/OptiFine
      + loader 版本列表 + 开始下载）。
      模组/整合包/资源包/光影/存档 = 双平台搜索屏（Modrinth + CurseForge@MCIM 镜像，
-     ZL2 Platform 枚举同款）；存档仅 CurseForge（Modrinth 无存档分类，ZL2 同款）；
-     版本行点击 = ZL2 DownloadDialog（目标版本多选 + 依赖勾选）。 */
+     参照实现 Platform 枚举同款）；存档仅 CurseForge（Modrinth 无存档分类，参照实现 同款）；
+     版本行点击 = 参照实现 DownloadDialog（目标版本多选 + 依赖勾选）。 */
 
   type Tab = "game" | Exclude<ModrinthKind, "saves"> | "saves" | "byid" | "favorites";
   let tab = $state<Tab>(downloadNav.tab as Tab);
@@ -44,12 +44,12 @@
     { id: "favorites", label: "收藏", icon: "check" },
   ];
 
-  /* 顶栏标题子段：ZL2「下载 - 模组」同款（当前分区名） */
+  /* 顶栏标题子段：参照实现「下载 - 模组」同款（当前分区名） */
   $effect(() => {
     setSubTitle(rail.find((r) => r.id === tab)?.label ?? "");
   });
 
-  /* ZL2 navigateToDownload 语义：版本管理「安装新版本」直达游戏分区 */
+  /* 参照实现 navigateToDownload 语义：版本管理「安装新版本」直达游戏分区 */
   $effect(() => {
     void downloadNav.nonce;
     tab = downloadNav.tab as Tab;
@@ -95,7 +95,7 @@
     versionsState.kindFilter = kind;
     versionsState.shown = 50;
   }
-  /* ZL2 SelectGameVersionScreen：点版本行 → 附加内容（加载器）步进 */
+  /* 参照实现 SelectGameVersionScreen：点版本行 → 附加内容（加载器）步进 */
   function pickGameVersion(id: string) {
     pickedVersion = id;
     pickedLoader = "";
@@ -117,9 +117,9 @@
     }
   }
 
-  /* 整合包本地导入已移入搜索筛选面板底部（ZL2 extraFilter 同款位置） */
+  /* 整合包本地导入已移入搜索筛选面板底部（参照实现 extraFilter 同款位置） */
 
-  /* ---- 按ID下载（ZL2 SearchIdScreen 同款） ---- */
+  /* ---- 按ID下载（参照实现 SearchIdScreen 同款） ---- */
   let byIdInput = $state("");
   let byIdKind = $state<ModrinthKind>("mod");
   function submitById() {
@@ -149,11 +149,11 @@
 <section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>下载</h2>
-    <p class="page-sub">游戏 / 整合包 ‖ 模组 / 资源包 / 存档 / 光影 ‖ 按ID / 收藏（ZalithLauncher2 同款分区）</p>
+    <p class="page-sub">游戏 / 整合包 ‖ 模组 / 资源包 / 存档 / 光影 ‖ 按ID / 收藏（参照启动器 同款分区）</p>
   </div>
 
   <div class="dl-layout rise" style="--i:1">
-    <!-- ZL2 TabMenu：NavigationRailItem 分区列表（两条分隔线） -->
+    <!-- 参照实现 TabMenu：NavigationRailItem 分区列表（两条分隔线） -->
     <nav class="dl-rail card panel" aria-label="下载分区">
       {#each rail as item (item.id)}
         {#if item.division}
@@ -255,7 +255,7 @@
                 <span class="badge badge-ok">基版本已安装</span>
               {/if}
             </div>
-            <p class="page-sub">选择加载器（原版直接开始；加载器自动先装基版本再装组件，ZL2 附加内容步进同款）</p>
+            <p class="page-sub">选择加载器（原版直接开始；加载器自动先装基版本再装组件）</p>
             <div class="chip-row" style="margin-top:10px">
               {#each gameLoaders as l (l.id)}
                 <button
@@ -315,7 +315,7 @@
           status={loaderState.status}
         />
       {:else if tab === "modpack"}
-        <!-- 整合包分区：Modrinth 在线搜索 + 筛选面板（含「导入整合包」按钮卡，ZL2 extraFilter） -->
+        <!-- 整合包分区：Modrinth 在线搜索 + 筛选面板（含「导入整合包」按钮卡，参照实现 extraFilter） -->
         <ModrinthPanel kind="modpack" />
         <ProgressCard
           title="整合包导入"
@@ -328,12 +328,12 @@
           status={importState.progress.status}
         />
       {:else if tab === "saves"}
-        <!-- 存档分区：ZL2 同款分区位，数据源 CurseForge（Modrinth 无存档分类）。
-             CurseForge 走 MCIM 公共镜像（mod.mcimirror.top，ZL2 MCIMMirror 同款
+        <!-- 存档分区：参照实现 同款分区位，数据源 CurseForge（Modrinth 无存档分类）。
+             CurseForge 走 MCIM 公共镜像（mod.mcimirror.top，参照实现 MCIMMirror 同款
              通道，免密钥）；存档安装 = zip 解压到 saves/（Rust curseforge.rs）。 -->
         <ModrinthPanel kind="saves" />
       {:else if tab === "byid"}
-        <!-- 按ID下载（ZL2 SearchIdScreen 同款：直接输入 project ID / Slug） -->
+        <!-- 按ID下载（参照实现 SearchIdScreen 同款：直接输入 project ID / Slug） -->
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
             <Icon name="search" />
@@ -359,7 +359,7 @@
         </div>
         <ModrinthPanel kind={byIdKind} />
       {:else if tab === "favorites"}
-        <!-- 收藏（ZL2 FavoritesScreen 同款：跨分区收藏，点击查版本） -->
+        <!-- 收藏（参照实现 FavoritesScreen 同款：跨分区收藏，点击查版本） -->
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
             <Icon name="check" />
@@ -400,7 +400,7 @@
 <style>
   /* 0.2.34 横屏适配：全宽贴两缘（上限移除，类名保留作语义锚点） */
   .page-wide { width: 100%; }
-  /* ZL2：左侧 NavigationRailItem 分区列表 + 右侧内容 */
+  /* 参照实现：左侧 NavigationRailItem 分区列表 + 右侧内容 */
   .dl-layout {
     display: flex;
     gap: 14px;
@@ -451,7 +451,7 @@
     flex-direction: column;
     gap: 16px;
   }
-  /* 横屏锁定后视口宽度 ≥ ~600px（用户设备 703）：左侧 Rail 常驻（ZL2 无折叠档），
+  /* 横屏锁定后视口宽度 ≥ ~600px（用户设备 703）：左侧 Rail 常驻（参照实现 无折叠档），
      仅极窄窗口（网页演示缩窗）才退化为横向 chip 行 */
   @media (max-width: 540px) {
     .dl-layout { flex-direction: column; }

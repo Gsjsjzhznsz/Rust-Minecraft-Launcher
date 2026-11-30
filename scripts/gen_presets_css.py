@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""生成 ui/src/styles/zl2.css —— ZL2 UI 设计语言 1:1 迁移的 Token 层。
+"""生成 ui/src/styles/presets.css —— 参照实现 UI 设计语言 1:1 迁移的 Token 层。
 
 蓝本（唯一来源）：
-  ZalithLauncher/ZalithLauncher2 ui/theme/Color.kt
+  ZalithLauncher/参照启动器 ui/theme/Color.kt
     —— 七套预设 MD3 色板（Embermire/VelvetRose/Mistwave/Glacier/
        VerdantField/UrbanAsh/VerdantDawn）× 明暗两版，全部精确抄录。
   ui/theme/Palette.kt 的语义映射：
@@ -17,18 +17,18 @@
   ui/components/_SimpleRail.kt TextRailItem：选中胶囊 = secondaryContainer /
     onSecondaryContainer，extraLarge 圆角，300ms FastOutSlowIn 中心扩散。
 
-运行：python scripts/gen_zl2_css.py  （幂等重写 zl2.css）
+运行：python scripts/gen_presets_css.py  （幂等重写 presets.css）
 """
 import os
 
 # 每套主题： (id, 中文名, 英文名, 明, 暗)
-# scheme 键为 MD3 colorScheme 语义槽；值取自 ZL2 Color.kt 逐字抄录。
+# scheme 键为 MD3 colorScheme 语义槽；值取自 参照实现 Color.kt 逐字抄录。
 def hx(v: str) -> str:
     """0xRRGGBB / 0xAARRGGBB(alpha=FF) → #RRGGBB"""
     assert v.startswith("0x"), v
     body = v[2:]
     if len(body) == 8:
-        assert body[:2].upper() == "FF", (v, "ZL2 色值应全不透明")
+        assert body[:2].upper() == "FF", (v, "参照实现 色值应全不透明")
         body = body[2:]
     assert len(body) == 6, v
     return "#" + body.upper()
@@ -72,8 +72,8 @@ def scheme(
     ).items()}
 
 THEMES = [
-    ("zl2-embermire", "釉烬", "Embermire",
-        # ---- Embermire Light（ZL2 默认主题）----
+    ("embermire", "釉烬", "Embermire",
+        # ---- Embermire Light（参照实现 默认主题）----
         scheme("0xA63A17", "0xFFFFFFFF", "0xFE7A52", "0x2F0700",
                "0x894F3D", "0xFFFFFFFF", "0xFFBBA7", "0x5C2B1C",
                "0x6E5E00", "0xFFFFFFFF", "0xBAA015", "0x1A1500",
@@ -91,7 +91,7 @@ THEMES = [
                "0xA68B83", "0x58423B",
                "0xF4DED8", "0x3B2D2A", "0x1C110E", "0x443632",
                "0x160C09", "0x241916", "0x291D19", "0x342723", "0x3F322E")),
-    ("zl2-velvet-rose", "绒玫", "Velvet Rose",
+    ("velvet-rose", "绒玫", "Velvet Rose",
         scheme("0x723D57", "0xFFFFFFFF", "0x9B607C", "0xFFFFFFFF",
                "0x725762", "0xFFFFFFFF", "0xFFDAE8", "0x5B414D",
                "0x773F27", "0xFFFFFFFF", "0xA26247", "0xFFFFFFFF",
@@ -108,7 +108,7 @@ THEMES = [
                "0x9D8C92", "0x504348",
                "0xEBE0E2", "0x352F31", "0x171214", "0x3E373A",
                "0x120D0F", "0x1F1A1C", "0x241E20", "0x2E282A", "0x393335")),
-    ("zl2-mistwave", "雾澜", "Mistwave",
+    ("mistwave", "雾澜", "Mistwave",
         scheme("0x426469", "0xFFFFFFFF", "0xB1D5DB", "0x1E4146",
                "0x546163", "0xFFFFFFFF", "0xD8E6E9", "0x3E4B4D",
                "0x655975", "0xFFFFFFFF", "0xD8C9E9", "0x423751",
@@ -125,7 +125,7 @@ THEMES = [
                "0x8B9293", "0x414849",
                "0xE3E2E2", "0x2F3131", "0x121414", "0x38393A",
                "0x0D0E0F", "0x1A1C1C", "0x1E2020", "0x292A2A", "0x333535")),
-    ("zl2-glacier", "冰川", "Glacier",
+    ("glacier", "冰川", "Glacier",
         scheme("0x006684", "0xFFFFFFFF", "0x4CAFD6", "0x001B26",
                "0x426372", "0xFFFFFFFF", "0xCAECFE", "0x2E4F5D",
                "0x794C91", "0xFFFFFFFF", "0xC390DB", "0x2B0041",
@@ -142,7 +142,7 @@ THEMES = [
                "0x889298", "0x3E484E",
                "0xDFE3E6", "0x2D3134", "0x101416", "0x353A3C",
                "0x0A0F11", "0x181C1F", "0x1C2023", "0x262B2D", "0x313538")),
-    ("zl2-verdant-field", "原野暮光", "Verdant Field",
+    ("verdant-field", "原野暮光", "Verdant Field",
         scheme("0x676014", "0xFFFFFFFF", "0xEFE58B", "0x1F1C00",
                "0x635F41", "0xFFFFFFFF", "0xEAE3BE", "0x1E1C05",
                "0x406653", "0xFFFFFFFF", "0xC1ECD4", "0x002114",
@@ -159,7 +159,7 @@ THEMES = [
                "0x949181", "0x49473A",
                "0xE7E2D5", "0x323128", "0x15140C", "0x3B3930",
                "0x0F0E07", "0x1D1C14", "0x212017", "0x2C2A21", "0x37352C")),
-    ("zl2-urban-ash", "钛影", "Urban Ash",
+    ("urban-ash", "钛影", "Urban Ash",
         scheme("0x5E5E5F", "0xFFFFFFFF", "0xAEAEAE", "0x222324",
                "0x5F5E5E", "0xFFFFFFFF", "0xE8E6E5", "0x4A4A4A",
                "0x615D5F", "0xFFFFFFFF", "0xB2ADAF", "0x252324",
@@ -176,7 +176,7 @@ THEMES = [
                "0x8E9192", "0x444748",
                "0xE5E2E1", "0x313030", "0x141313", "0x3A3939",
                "0x0E0E0E", "0x1C1B1B", "0x201F1F", "0x2A2A2A", "0x353434")),
-    ("zl2-verdant-dawn", "静林之晨", "Verdant Dawn",
+    ("verdant-dawn", "静林之晨", "Verdant Dawn",
         scheme("0x004814", "0xFFFFFFFF", "0x276E31", "0xFFFFFFFF",
                "0x4A6548", "0xFFFFFFFF", "0xCFEFCA", "0x365135",
                "0x003C77", "0xFFFFFFFF", "0x2960A6", "0xFFFFFFFF",
@@ -258,11 +258,11 @@ def token_block(s: dict, dark: bool) -> str:
     L.append('  --r-md: 16px;')
     L.append('  --r-sm: 8px;')
     L.append('  --r-pill: 999px;')
-    # 阴影：ZL2 BackgroundCard elevation=0（平面卡）；弹层 = MD3 elevation3
+    # 阴影：参照实现 BackgroundCard elevation=0（平面卡）；弹层 = MD3 elevation3
     L.append('  --shadow-card: none;')
     L.append('  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28);')
     L.append('  --shadow-accent: none;')
-    # 字体（ZL2 Typography() = MD3 原生字阶；Roboto / 系统黑体栈）
+    # 字体（参照实现 Typography() = MD3 原生字阶；Roboto / 系统黑体栈）
     L.append('  --font-body: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;')
     L.append('  --font-display: "Roboto", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;')
     L.append('  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;')
@@ -272,7 +272,7 @@ def token_block(s: dict, dark: bool) -> str:
     L.append('  --tt-display: none;')
     L.append('  --tt-label: none;')
     L.append('  --ls-label: 0.01em;')
-    # 控件姿态：ZL2 ScalingActionButton 按压缩放 0.95，无悬停位移
+    # 控件姿态：参照实现 ScalingActionButton 按压缩放 0.95，无悬停位移
     L.append('  --btn-hover-t: none;')
     L.append('  --btn-active-t: scale(0.95);')
     L.append('  --nav-indicator: 0px;')
@@ -305,7 +305,7 @@ def _rgb_removed():
 
 STRUCTURAL = r'''
 /* ============================================================
-   ZL2 结构规则（组件语言层，全部消费上方 Token，七套共享）
+   参照实现 结构规则（组件语言层，全部消费上方 Token，七套共享）
    蓝本：BackgroundCard（平面卡无边框）、TextRailItem（胶囊选中）、
    ScalingActionButton（按压缩放）、Palette.kt 语义映射、
    MainScreen.kt（顶栏 40dp 无底色）、TaskMenu（extraLarge 圆角浮层）。
@@ -316,7 +316,7 @@ STRUCTURAL = r'''
 [data-theme^="zl2-"] .version-list { border-color: transparent; }
 [data-theme^="zl2-"] .backdrop { background-image: none; }
 
-/* 侧栏 = ZL2 直接坐在 surfaceContainer 上，无玻璃层 */
+/* 侧栏 = 参照实现 直接坐在 surfaceContainer 上，无玻璃层 */
 [data-theme^="zl2-"] .sidebar {
   background: transparent;
   border-right-color: transparent;
@@ -438,7 +438,7 @@ STRUCTURAL = r'''
 [data-theme^="zl2-"] .instance-settings { border-top-color: var(--border-dim); }
 [data-theme^="zl2-"] .perm-banner { border-radius: 12px; }
 
-/* 任务侧板 = ZL2 TaskMenu：实色 surfaceContainer + elevation 阴影，无玻璃 */
+/* 任务侧板 = 参照实现 TaskMenu：实色 surfaceContainer + elevation 阴影，无玻璃 */
 [data-theme^="zl2-"] .task-panel {
   background: var(--bg-app) !important;
   border-left: none;
@@ -463,14 +463,14 @@ STRUCTURAL = r'''
 def main():
     out = []
     out.append("/* ================================================================")
-    out.append("   Quartz —— ZL2 设计语言层（zl2.css，由 scripts/gen_zl2_css.py 生成）")
+    out.append("   Quartz —— 参照实现 设计语言层（presets.css，由 scripts/gen_presets_css.py 生成）")
     out.append("   ----------------------------------------------------------------")
-    out.append("   蓝本：ZalithLauncher2 ui/theme/Color.kt 七套预设 MD3 色板逐字抄录，")
+    out.append("   蓝本：参照启动器 ui/theme/Color.kt 七套预设 MD3 色板逐字抄录，")
     out.append("   Palette.kt 语义映射（背景=surfaceContainer / 卡=surfaceBright /")
     out.append("   正文=onSurfaceVariant / 卡上文字=onSurface / 条目=itemColor），")
     out.append("   BackgroundCard 平面卡（0 阴影无边框）、TextRailItem 胶囊选中、")
     out.append("   MaterialExpressiveTheme + MD3 Typography。")
-    out.append("   深色模式：html[data-mode=\"dark\"]（跟随系统/浅色/深色，仅 ZL2 族响应）。")
+    out.append("   深色模式：html[data-mode=\"dark\"]（跟随系统/浅色/深色，仅 参照实现 族响应）。")
     out.append("   请勿手改本文件——修改请编辑生成脚本后重跑。")
     out.append("   ================================================================ */")
     out.append("")
@@ -487,7 +487,7 @@ def main():
         out.append("")
     out.append(STRUCTURAL)
     target = os.path.join(os.path.dirname(__file__), "..",
-                          "apps/shell-tauri/ui/src/styles/zl2.css")
+                          "apps/shell-tauri/ui/src/styles/presets.css")
     target = os.path.normpath(target)
     with open(target, "w", encoding="utf-8") as f:
         f.write("\n".join(out))

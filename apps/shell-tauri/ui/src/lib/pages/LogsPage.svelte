@@ -17,9 +17,9 @@
   } from "../store.svelte";
   import { bytes } from "../format";
 
-  /* 日志查看页（ZL2 LogViewScreen 1:1 操作架构）：
+  /* 日志查看页（参照实现 LogViewScreen 1:1 操作架构）：
      日志列表 → 查看 / 复制 / 上传 mclo.gs 生成分享链接 / 刷新；
-     「启动控制台」为 ZL2 GameScreen 日志（游戏内日志球）的演示态等价物：
+     「启动控制台」为 参照实现 GameScreen 日志（游戏内日志球）的演示态等价物：
      网页端无游戏窗口，实时输出在此展示。 */
   let logSelect = $state("");
 
@@ -32,7 +32,7 @@
 <section class="page">
   <div class="page-head rise" style="--i:0">
     <h2>日志查看</h2>
-    <p class="page-sub">日志文件浏览 / 实时输出 / 上传分享（ZalithLauncher2 LogViewScreen 同款操作）</p>
+    <p class="page-sub">日志文件浏览 / 实时输出 / 上传分享（参照启动器 LogViewScreen 同款操作）</p>
   </div>
 
   <!-- 启动控制台（实时输出） -->

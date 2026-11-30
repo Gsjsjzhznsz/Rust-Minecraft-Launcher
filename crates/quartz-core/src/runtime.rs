@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 /// pack 下载源：「JRE17 for Android」（tag jre17-ec28559，官方 GitHub Release）。
 const RELEASE_BASE: &str =
-    "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559";
+    "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets";
 
 /// 单个运行时 pack 的下载清单条目（size 为预校验的精确字节数，进度条确定性）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,7 +282,7 @@ pub(crate) mod tests {
         assert_eq!(arm64.file, "jre17-arm64-20210825-release.tar.xz");
         assert_eq!(
             arm64.url(),
-            "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz"
+            "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/jre17-arm64-20210825-release.tar.xz"
         );
         assert!(arm64.size > 30_000_000);
 

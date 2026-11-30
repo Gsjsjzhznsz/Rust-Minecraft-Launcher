@@ -5,7 +5,7 @@
 ## 平板全屏（底栏贴两边）
 
 - 根因：Manifest 未声明大屏支持，国产平板 ROM（MIUI/HyperOS 等）会把应用按手机比例信箱式居中，整套 UI 贴不到屏幕两缘；
-- 修复：补 ZL2 Manifest 同款属性 `resizeableActivity="true"` + `appCategory="game"` + `<supports-screens>` 全档声明（small/normal/large/xlarge/anyDensity）；
+- 修复：补 参照实现 Manifest 同款属性 `resizeableActivity="true"` + `appCategory="game"` + `<supports-screens>` 全档声明（small/normal/large/xlarge/anyDensity）；
 - 平板/自由窗口/分屏下 WebView 随窗口全宽渲染，底栏与顶栏贴两缘；页面容器上限 880→1100px（平板近全宽，手机视口不受影响）。
 
 ## 多人联机（从"等待后端"到真实可用）
@@ -18,7 +18,7 @@
 
 ## 截图查看器
 
-- 版本管理 → 截图分区新增「查看」：全屏浮层展示原图（ZL2 ScreenshotsManager 大图预览同位），背景点击或关闭按钮退出。
+- 版本管理 → 截图分区新增「查看」：全屏浮层展示原图（参照实现 ScreenshotsManager 大图预览同位），背景点击或关闭按钮退出。
 
 ## 验证
 

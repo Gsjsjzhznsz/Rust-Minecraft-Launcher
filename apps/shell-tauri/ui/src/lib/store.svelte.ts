@@ -60,12 +60,12 @@ export const session = $state({
   account: null as Account | null,
   entered: false,
   page: "home" as Page,
-  /* ZL2 顶栏标题「父 - 子」格式的子段（各页上报当前分区/子屏名，
+  /* 参照实现 顶栏标题「父 - 子」格式的子段（各页上报当前分区/子屏名，
      如「管理版本 - 版本概览」「下载 - 模组」「设置 - 渲染设置」） */
   subTitle: "" as string,
 });
 
-/** 各页上报子标题（ZL2 TitledNavKey parent-child 同款语义） */
+/** 各页上报子标题（参照实现 TitledNavKey parent-child 同款语义） */
 export function setSubTitle(sub: string) {
   session.subTitle = sub;
 }
@@ -100,7 +100,7 @@ async function loadVersions(showLoading = true) {
     if (!prev || !(list.some((v) => v.id === prev) || versionsState.installed.includes(prev))) {
       versionsState.selected = list[0]?.id ?? "";
     }
-    // ZL2/FCL 语义：主页「当前版本」应是已安装实例 —— 默认选中优先落到已安装版本
+    // 参照实现/FCL 语义：主页「当前版本」应是已安装实例 —— 默认选中优先落到已安装版本
     if (
       versionsState.installed.length > 0 &&
       !versionsState.installed.includes(versionsState.selected)
@@ -880,7 +880,7 @@ export async function launch() {
       await invoke("download_runtime", { javaMajor: pf.javaMajor });
       return; // 完成事件回调里继续 doLaunch
     }
-    // ZL2 GameLaunchFlow 1:1 编排（后端驱动）：账号凭据校验→模组扫描→完整性修复
+    // 参照实现 GameLaunchFlow 1:1 编排（后端驱动）：账号凭据校验→模组扫描→完整性修复
     // 每步经 task://update 上报任务菜单；步骤报告打进启动控制台
     try {
       setLaunchBadge("启动编排中…", "warn");
@@ -1092,7 +1092,7 @@ export async function startMsLogin() {
 function onMsPrompt(dc: MsPrompt) {
   settingsState.msPrompt = `请在浏览器打开 ${dc.verificationUri} 并输入代码 ${dc.userCode}，等待授权完成…`;
   settingsState.msResult = null;
-  // ZL2 同款自动化：设备码自动复制到剪贴板，用户打开验证页后直接粘贴
+  // 参照实现 同款自动化：设备码自动复制到剪贴板，用户打开验证页后直接粘贴
   void navigator.clipboard?.writeText(dc.userCode).then(
     () => toast("验证代码已复制到剪贴板", "ok"),
     () => {},
@@ -1172,7 +1172,7 @@ export function showPage(page: Page) {
   if (page === "multiplayer") void refreshTasks();
 }
 
-/* 下载页分区焦点（ZL2 navigateToDownload 语义：版本管理「安装新版本」直达游戏分区） */
+/* 下载页分区焦点（参照实现 navigateToDownload 语义：版本管理「安装新版本」直达游戏分区） */
 export const downloadNav = $state({ tab: "game" as string, nonce: 0 });
 export function navigateToDownload(tab: string = "game") {
   downloadNav.tab = tab;
@@ -1180,7 +1180,7 @@ export function navigateToDownload(tab: string = "game") {
   showPage("download");
 }
 
-/* ============ 全局任务菜单（ZL2 TaskSystem UI 同款侧板） ============ */
+/* ============ 全局任务菜单（参照实现 TaskSystem UI 同款侧板） ============ */
 export const taskState = $state({ open: false, list: [] as TaskFlow[] });
 
 export async function refreshTasks() {
@@ -1196,7 +1196,7 @@ export function toggleTaskMenu() {
   if (taskState.open) void refreshTasks();
 }
 
-/* ============ 文件夹快捷面板（顶栏文件夹图标，ZL2 快捷操作同款目录列表） ============ */
+/* ============ 文件夹快捷面板（顶栏文件夹图标，参照实现 快捷操作同款目录列表） ============ */
 export const folderState = $state({ open: false });
 export function toggleFolderPanel() {
   folderState.open = !folderState.open;
@@ -1301,7 +1301,7 @@ export async function initEvents() {
     mpState.downloadPercent = p.percent;
     if (p.done) void refreshMultiplayer();
   });
-  /* CurseForge 安装进度复用同一进度卡（事件源不同、UI 相同，ZL2 双平台同款） */
+  /* CurseForge 安装进度复用同一进度卡（事件源不同、UI 相同，参照实现 双平台同款） */
   await listen<DownloadProgress>("curseforge://progress", (ev) => onModrinthProgress(ev.payload));
   await listen<MsPrompt>("ms://prompt", (ev) => onMsPrompt(ev.payload));
   await listen<MsResult>("ms://result", (ev) => onMsResult(ev.payload));
@@ -1342,11 +1342,11 @@ export async function initEvents() {
   });
 }
 
-/* ============ Modrinth 内容生态（ZL2/FCL 下载页同款分区） ============ */
+/* ============ Modrinth 内容生态（参照实现/FCL 下载页同款分区） ============ */
 export type ModrinthKind = "mod" | "resourcepack" | "shaderpack" | "modpack" | "saves";
 export type { AddonPlatform };
 
-/* 已安装资源记录（ZL2 DownloadModViewModel.scan 同款语义的演示态等价：
+/* 已安装资源记录（参照实现 DownloadModViewModel.scan 同款语义的演示态等价：
    `${platform}:${projectId}` -> 安装过的实例 id 列表，localStorage 持久化） */
 const INSTALLED_KEY = "quartz.addonInstalls";
 function loadInstalledRecords(): Record<string, string[]> {
@@ -1368,7 +1368,7 @@ export function isAddonInstalled(platform: AddonPlatform, projectId: string): bo
   return (installedRecords[`${platform}:${projectId}`] ?? []).length > 0;
 }
 
-/* 每分区搜索平台（ZL2 每个搜索屏各有持久化平台设置：searchModPlatform 等同款；
+/* 每分区搜索平台（参照实现 每个搜索屏各有持久化平台设置：searchModPlatform 等同款；
    存档分区固定 CurseForge——Modrinth 无存档分类） */
 const PLATFORMS_KEY = "quartz.addonPlatforms";
 const DEFAULT_PLATFORMS: Record<ModrinthKind, AddonPlatform> = {
@@ -1388,9 +1388,9 @@ function loadPlatforms(): Record<ModrinthKind, AddonPlatform> {
 
 export const modrinthState = $state({
   query: "",
-  /* 搜索平台（ZL2 Platform 枚举同款：Modrinth / CurseForge，按分区记忆持久化） */
+  /* 搜索平台（参照实现 Platform 枚举同款：Modrinth / CurseForge，按分区记忆持久化） */
   platforms: loadPlatforms(),
-  /* ZL2 搜索筛选（SearchFilter 同款语义）：加载器单选 / 分类多选 / 排序 / 游戏版本 */
+  /* 参照实现 搜索筛选（SearchFilter 同款语义）：加载器单选 / 分类多选 / 排序 / 游戏版本 */
   loader: null as string | null,
   categories: [] as string[],
   gameVersions: "",
@@ -1402,7 +1402,7 @@ export const modrinthState = $state({
   shown: 20,
   /* 当前生效的分区（切 Tab 时触发重搜） */
   lastKind: null as ModrinthKind | null,
-  /* 项目详情（版本列表 + 完整描述与截图，ZL2 详情页同款） */
+  /* 项目详情（版本列表 + 完整描述与截图，参照实现 详情页同款） */
   detail: null as {
     hit: SearchHit;
     versions: ProjectVersion[];
@@ -1473,7 +1473,7 @@ export function modrinthFiltersFor(kind: ModrinthKind): {
 } {
   const gv = modrinthState.gameVersions.trim();
   return {
-    /* 加载器筛选：ZL2 enableModLoader 语义（模组/整合包分区启用） */
+    /* 加载器筛选：参照实现 enableModLoader 语义（模组/整合包分区启用） */
     loaders: (kind === "mod" || kind === "modpack") && modrinthState.loader ? [modrinthState.loader] : [],
     gameVersions: gv ? [gv] : [],
     categories: modrinthState.categories,
@@ -1491,7 +1491,7 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
   try {
     const f = modrinthFiltersFor(kind);
     if (platform === "curseforge") {
-      /* CurseForge（MCIM 镜像优先，ZL2 同款数据通道）：
+      /* CurseForge（MCIM 镜像优先，参照实现 同款数据通道）：
          单选 categoryId / gameVersion / modLoaderType（CF API 语义） */
       const resp = await invoke<CfSearchResp>("curseforge_search", {
         query: modrinthState.query,
@@ -1507,10 +1507,10 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
       modrinthState.totalHits = resp.pagination?.totalCount ?? resp.data.length;
     } else {
       if (kind === "saves") {
-        /* Modrinth 无存档分类（ZL2 同款：存档走 CurseForge） */
+        /* Modrinth 无存档分类（参照实现 同款：存档走 CurseForge） */
         modrinthState.hits = [];
         modrinthState.totalHits = 0;
-        modrinthState.error = "Modrinth 没有存档分类（ZL2 同款数据源为 CurseForge）—— 请把搜索平台切到 CurseForge";
+        modrinthState.error = "Modrinth 没有存档分类（数据源为 CurseForge）—— 请把搜索平台切到 CurseForge";
       } else {
         const resp = await invoke<SearchResp>("modrinth_search", {
           query: modrinthState.query,
@@ -1558,7 +1558,7 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
   } catch (e) {
     toast(`版本列表加载失败：${String(e)}`, "err");
   }
-  /* 完整描述与截图（ZL2 详情页同款）；失败不影响版本列表展示 */
+  /* 完整描述与截图（参照实现 详情页同款）；失败不影响版本列表展示 */
   try {
     if (platform === "curseforge") {
       const proj = await invoke<CfProject>("curseforge_project", { projectId: Number(hit.project_id) });
@@ -1588,7 +1588,7 @@ export function modrinthCloseDetail() {
   modrinthState.detail = null;
 }
 
-/* ---- 收藏系统（ZL2 FavoritesScreen 同款：跨分区收藏 + localStorage 持久化） ---- */
+/* ---- 收藏系统（参照实现 FavoritesScreen 同款：跨分区收藏 + localStorage 持久化） ---- */
 export type FavoriteEntry = {
   project_id: string;
   slug: string;
@@ -1636,7 +1636,7 @@ export function toggleFavorite(hit: SearchHit, kind: ModrinthKind) {
   saveFavorites();
 }
 
-/** 按 ID/Slug 直查项目版本（ZL2 按ID下载分区 1:1；Modrinth API 两者皆收）。 */
+/** 按 ID/Slug 直查项目版本（参照实现 按ID下载分区 1:1；Modrinth API 两者皆收）。 */
 export async function openById(idOrSlug: string, kind: ModrinthKind) {
   const q = idOrSlug.trim();
   if (!q) {
@@ -1692,7 +1692,7 @@ function onModrinthProgress(p: DownloadProgress) {
   }
 }
 
-/* ZL2 DownloadDialog 同款安装计划：目标实例多选 + 勾选依赖，逐目标串行执行 */
+/* 参照实现 DownloadDialog 同款安装计划：目标实例多选 + 勾选依赖，逐目标串行执行 */
 export async function addonInstall(plan: AddonInstallPlan): Promise<boolean> {
   if (plan.targets.length === 0) {
     toast("请至少选择一个安装目标版本", "err");
@@ -1742,7 +1742,7 @@ export async function addonInstall(plan: AddonInstallPlan): Promise<boolean> {
   return ok;
 }
 
-/* 快速下载选版（ZL2 QuickDownload 同语义：优先当前游戏版本适配的发布版） */
+/* 快速下载选版（参照实现 QuickDownload 同语义：优先当前游戏版本适配的发布版） */
 export function pickQuickVersion(
   versions: ProjectVersion[],
   mcVersion: string,
@@ -1753,7 +1753,7 @@ export function pickQuickVersion(
   return pool.find((v) => v.featured) ?? pool[0];
 }
 
-/* ---- 镜像源档位（ZL2 settings_launcher_mirror_* 三档：auto/official/mirror） ---- */
+/* ---- 镜像源档位（参照实现 settings_launcher_mirror_* 三档：auto/official/mirror） ---- */
 export const mirrorState = $state<MirrorSources>({ gameSource: "auto", addonSource: "auto" });
 export let mirrorStateLoaded = false;
 
@@ -1809,7 +1809,7 @@ export async function importModpackFile(file: File): Promise<boolean> {
   }
 }
 
-/** 外部「打开方式」投递的整合包自动导入（ZL2/FCL 文件关联同款自动化）。 */
+/** 外部「打开方式」投递的整合包自动导入（参照实现/FCL 文件关联同款自动化）。 */
 export async function takePendingImport() {
   try {
     const path = await invoke<string | null>("take_pending_import");
@@ -1823,7 +1823,7 @@ export async function takePendingImport() {
   }
 }
 
-/* ============ Java 运行时管理（ZL2 JavaManage / FCL JavaManageDialog 同款） ============ */
+/* ============ Java 运行时管理（参照实现 JavaManage / FCL JavaManageDialog 同款） ============ */
 export const JAVA_MAJORS = [8, 17, 21, 25] as const;
 
 export const javaState = $state({
@@ -2031,7 +2031,7 @@ export async function mpShareLogs() {
   }
 }
 
-/* ============ 日志上传分享（ZL2 mclo.gs / FCL logshare 同款） ============ */
+/* ============ 日志上传分享（参照实现 mclo.gs / FCL logshare 同款） ============ */
 export const logUpload = $state({ busy: false, url: null as string | null, error: "" });
 
 export async function uploadLogTail(name: string) {

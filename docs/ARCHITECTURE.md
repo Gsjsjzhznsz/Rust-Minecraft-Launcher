@@ -1,6 +1,6 @@
 # Quartz 架构设计 v0.1
 
-> 一句话：把 Pojav/FCL/ZL2/Prism/Amethyst 五家十年踩出来的 C/C++ 资产当作可插拔积木，
+> 一句话：把 Pojav/FCL/参照实现/Prism/Amethyst 五家十年踩出来的 C/C++ 资产当作可插拔积木，
 > 用 Rust 重写恰好被每家重复写了三遍的「启动器大脑」，五端只写壳。
 > UI 路线为方案 A：Tauri 2 / 系统 WebView，支持 ui-pack 实时更新（见 UI-PACK.md）。
 
@@ -116,7 +116,7 @@ LICENSE                GPL-3.0-or-later
 | --- | --- | --- |
 | PojavLauncher | Android 主仓 2025-09 归档 → Amethyst-Android 接棒 | JVM 移植、渲染 pack、进程内模型 |
 | FCL | Pojav 二开，Modrinth/CurseForge 原生集成 | 内容层范式 |
-| ZalithLauncher2 | Compose UI 重写，核心仍用 Pojav | 证明「壳易换、核心是壁垒」 |
+| 参照启动器 | Compose UI 重写，核心仍用 Pojav | 证明「壳易换、核心是壁垒」 |
 | Prism Launcher | 桌面 C++/Qt 标杆 | 实例体系 / 内容 API 范式 |
 | Theseus (Modrinth App) | Tauri 2 + Rust 核心生产级（桌面） | Rust 核心可行性先例 |
 | Amethyst-iOS | Pojav_iOS 继任 | iOS 静态 JVM + JIT entitlement 路线 |

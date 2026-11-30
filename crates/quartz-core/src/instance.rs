@@ -195,7 +195,7 @@ impl InstanceStore {
         Ok(self.load()?.into_iter().find(|i| i.id == id))
     }
 
-    /// 复制实例（FCL「复制实例」/ ZL2「复制版本」同款）：克隆登记并递归复制实例目录。
+    /// 复制实例（FCL「复制实例」/ 参照实现「复制版本」同款）：克隆登记并递归复制实例目录。
     /// 返回新实例。id 冲突 / 原实例不存在报错。
     pub fn duplicate(&self, id: &str, new_id: &str, new_name: &str) -> Result<Instance> {
         let src = self
@@ -608,7 +608,7 @@ pub async fn execute_download_plan(
 // ---------------------------------------------------------------------------
 // Modloader 安装（Fabric / Quilt / Forge / NeoForge / OptiFine）
 //
-// 对标 FCL / ZL2 的安装器编排：
+// 对标 FCL / 参照实现 的安装器编排：
 // - Fabric / Quilt：官方 meta profile JSON（自带 inheritsFrom）直接落位为
 //   版本 JSON，再下载其 libraries —— 纯 Rust，不需要跑 JVM 安装器；
 // - Forge / NeoForge：下载官方 installer，用已装运行时 java 以

@@ -1,13 +1,13 @@
 //! Modrinth 聚合内容生态：搜索 / 项目版本 / 一键安装（含 REQUIRED 依赖闭包自动解析）。
 //!
-//! 对标 ZL2（Modrinth+CurseForge 双平台下载页）与 FCL（双源聚合搜索 + 依赖闭包
+//! 对标 参照实现（Modrinth+CurseForge 双平台下载页）与 FCL（双源聚合搜索 + 依赖闭包
 //! 一键下载）的内容下载能力；数据源取 Modrinth 公开 API（无需密钥）。
 //!
 //! - 搜索：`/v2/search`，facets 支持 project_type / loaders / game_versions；
 //! - 版本：`/v2/project/{id}/version`，按加载器与游戏版本过滤；
 //! - 安装：主文件 + 全部 `dependency_type == "required"` 依赖逐个解析下载，
 //!   深度与数量双重上限防病态依赖图（FCL ModDependenciesResolver 同款语义）；
-//!   文件名已存在则跳过（不覆盖用户文件，FCL/ZL2 同款）。
+//!   文件名已存在则跳过（不覆盖用户文件，FCL/参照实现 同款）。
 //! - 下载统一走 [`crate::mirror`] 候选策略（BMCLAPI / 直连自适应），SHA-1 校验。
 
 use crate::download::HashSpec;
@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const API: &str = "https://api.modrinth.com/v2";
-/// MCIM 公共镜像（mod.mcimirror.top/modrinth/v2，ZL2 MCIM_MODRINTH_API 同款镜像位）。
+/// MCIM 公共镜像（mod.mcimirror.top/modrinth/v2，参照实现 MCIM_MODRINTH_API 同款镜像位）。
 pub const MCIM_API: &str = "https://mod.mcimirror.top/modrinth/v2";
 
-/// 按设置档位返回 API 基址候选（镜像优先 / 仅官方；ZL2 MirrorPriority 同款语义）。
+/// 按设置档位返回 API 基址候选（镜像优先 / 仅官方；参照实现 MirrorPriority 同款语义）。
 pub fn api_bases() -> Vec<String> {
     let addon_source = crate::settings::load()
         .addon_source
@@ -149,7 +149,7 @@ pub struct ProjectVersion {
     pub dependencies: Vec<VersionDependency>,
 }
 
-/// 项目详情画廊截图（详情页展示完整描述与截图，ZL2 同款）。
+/// 项目详情画廊截图（详情页展示完整描述与截图，参照实现 同款）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct GalleryItem {
@@ -200,7 +200,7 @@ pub struct SearchQuery {
     pub project_type: String,
     pub loaders: Vec<String>,
     pub game_versions: Vec<String>,
-    /// 分类筛选（Modrinth categories facet，ZL2 搜索筛选卡同款多选）。
+    /// 分类筛选（Modrinth categories facet，参照实现 搜索筛选卡同款多选）。
     pub categories: Vec<String>,
     /// 排序：relevance / downloads / follows / newest / updated。
     pub index: String,
@@ -285,7 +285,7 @@ pub async fn version(client: &reqwest::Client, version_id: &str) -> Result<Proje
     get_json::<ProjectVersion>(client, &format!("/version/{version_id}"), &[]).await
 }
 
-/// 项目完整详情（完整描述 body + 截图 gallery；ZL2 详情页同款内容）。
+/// 项目完整详情（完整描述 body + 截图 gallery；参照实现 详情页同款内容）。
 /// 接受 project_id 或 slug，Modrinth 两者皆收。
 pub async fn project(client: &reqwest::Client, id_or_slug: &str) -> Result<ProjectDetail> {
     get_json::<ProjectDetail>(client, &format!("/project/{id_or_slug}"), &[]).await
@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn facets_categories_shape() {
-        /* ZL2 搜索筛选卡同款：分类 facet 为多选同组 OR 语义 */
+        /* 参照实现 搜索筛选卡同款：分类 facet 为多选同组 OR 语义 */
         let v = build_facets("modpack", &[], &[], &["technology".into(), "magic".into()]);
         let arr = v.as_array().unwrap();
         assert_eq!(arr.len(), 2);

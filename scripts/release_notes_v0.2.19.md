@@ -1,4 +1,4 @@
-# Quartz v0.2.19 —— ZL2 同款机制的完全体：MediaTek 小米系统 libvulkan 包装层兼容 + RimDroid 救场链移植
+# Quartz v0.2.19 —— 参照实现 同款机制的完全体：MediaTek 小米系统 libvulkan 包装层兼容 + RimDroid 救场链移植
 
 ## 直接回答：v0.2.18 还不是一模一样，差在这一口
 
@@ -9,7 +9,7 @@ stage=zl2-loader-load:dlopen failed: library "libgpud_sys.so" not found:
 needed by /data/user/0/com.quartz.launcher/files/jres/qzvulkan_000.so
 ```
 
-你这台设备（xaga，天玑 8100，Mali-G610）的 **系统 `/system/lib64/libvulkan.so` 本身是个包装层** —— 它的 DT_NEEDED 直接挂着 `libgpud_sys.so`，而这块库的本体在 **`/system_ext/lib64/`**。普通 app（包括 ZL2 跑 zink 的常规路径）走系统默认链接器命名空间，天然看得到 /system_ext；Quartz v0.2.18 的 driver_namespace 搜索路径只有 `/system/lib64` + vendor/odm —— **permitted 允许了 /system_ext，搜索路径却没写它**，于是全新 loader 实例在第一步 dlopen 就死，zink 根本没得到机会。
+你这台设备（xaga，天玑 8100，Mali-G610）的 **系统 `/system/lib64/libvulkan.so` 本身是个包装层** —— 它的 DT_NEEDED 直接挂着 `libgpud_sys.so`，而这块库的本体在 **`/system_ext/lib64/`**。普通 app（包括 参照实现 跑 zink 的常规路径）走系统默认链接器命名空间，天然看得到 /system_ext；Quartz v0.2.18 的 driver_namespace 搜索路径只有 `/system/lib64` + vendor/odm —— **permitted 允许了 /system_ext，搜索路径却没写它**，于是全新 loader 实例在第一步 dlopen 就死，zink 根本没得到机会。
 
 这不是猜测：RimDroid/ValDroid/StormDroid（Unity 上安卓项目）的源码注释原文就是同款事故 —— *"The loader too can need vendor libraries (libgpud_sys.so on a MediaTek Xiaomi, 2026-10-07)"*，VectorJet/Mali-G77 的测试代码也实锤了 `libgpud_sys.so` 位于 `/system_ext/lib64/`。
 
@@ -32,4 +32,4 @@ needed by /data/user/0/com.quartz.launcher/files/jres/qzvulkan_000.so
 ## 交付验证（四 bug 收口）
 
 - 控件错乱 / 虚拟鼠标 / 分辨率 DPI：已收口（v0.2.14/15）。
-- zink：v0.2.15 安全网 → v0.2.16 回退自愈 → v0.2.17 驱动供给 → v0.2.18 ZL2 同款机制 → **v0.2.19 机制完全体（本版）**。
+- zink：v0.2.15 安全网 → v0.2.16 回退自愈 → v0.2.17 驱动供给 → v0.2.18 参照实现 同款机制 → **v0.2.19 机制完全体（本版）**。

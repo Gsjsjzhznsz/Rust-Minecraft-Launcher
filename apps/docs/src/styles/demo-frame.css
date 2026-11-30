@@ -5,7 +5,7 @@
   margin: 1.5rem 0;
 }
 .demo-frame iframe {
-  /* 横屏手机框（与 ZL2 sensorLandscape 一致：2460x1080 设备 ≈ 703x309 CSS 视口） */
+  /* 横屏手机框（与 参照实现 sensorLandscape 一致：2460x1080 设备 ≈ 703x309 CSS 视口） */
   width: 100%;
   max-width: 840px;
   aspect-ratio: 703 / 309;

@@ -6,7 +6,7 @@
 - replicates each entry's original compression method (STORED entries must
   stay STORED for extractNativeLibs=false; zipalign restores offsets)
 - v0.2.23: injects extra jniLibs from /tmp/apkwork/jniextra/*.so into
-  lib/arm64-v8a/ as STORED entries (currently ZL2 2.8.2 原版 libcutils.so
+  lib/arm64-v8a/ as STORED entries (currently 参照实现 2.8.2 原版 libcutils.so
   —— 无 DT_SONAME 的按名依赖必须住在 nativeLibraryDir，见 game_bridge.rs
   v0.2.23 机制注记)
 """

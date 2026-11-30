@@ -1,4 +1,4 @@
-//! 标准目录布局唯一权威（与官方 Minecraft / ZL2 互通）。
+//! 标准目录布局唯一权威（与官方 Minecraft / 参照实现 互通）。
 //!
 //! Android 端根目录按存储权限分级（壳层启动时解析后注入）：
 //! - 已授权 READ/WRITE_EXTERNAL_STORAGE（targetSdk 28 旧模型）->
@@ -78,6 +78,17 @@ pub fn runtime_dir() -> PathBuf {
         return p;
     }
     game_root().join("jres")
+}
+
+/// 渲染层 pack 内文件的绝对路径（renderers::install_dir 的 paths 侧快捷方式，
+/// 供 launch_env 动态注入 LIB_MESA_NAME 等绝对路径环境变量）。
+pub fn install_dir_abs(renderer_id: &str, file: &str) -> String {
+    runtime_dir()
+        .join("renderers")
+        .join(renderer_id)
+        .join(file)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// 游戏根目录（唯一权威）。优先级：运行时注入 > 环境变量 > 平台默认。

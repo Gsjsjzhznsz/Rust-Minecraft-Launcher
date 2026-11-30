@@ -1,5 +1,5 @@
 //! 内容管理：mods / resourcepacks / shaderpacks / saves / screenshots
-//! 列表与删除（对标 FCL / ZL2 的内容页）。
+//! 列表与删除（对标 FCL / 参照实现 的内容页）。
 //!
 //! 目录来源：全局 .minecraft 标准目录；实例隔离模式下传 instance_dir，
 //! 内容落到 <instance>/mods 等（与 FCL 的版本隔离语义一致）。
@@ -54,7 +54,7 @@ pub struct ContentEntry {
     pub is_dir: bool,
     /// 最后修改时间（epoch 秒；不可得为 0）。
     pub modified_at: u64,
-    /// 是否处于禁用态（FCL/ZL2 同款：文件以 .disabled 结尾）。
+    /// 是否处于禁用态（FCL/参照实现 同款：文件以 .disabled 结尾）。
     pub disabled: bool,
 }
 
@@ -126,7 +126,7 @@ fn guard_name(kind: ContentKind, name: &str, instance_dir: Option<&Path>) -> Res
     Ok(content_dir(kind, instance_dir).join(name))
 }
 
-/// 启用/禁用切换（FCL/ZL2 同款语义：改名 `.disabled` 后缀，不删文件）。
+/// 启用/禁用切换（FCL/参照实现 同款语义：改名 `.disabled` 后缀，不删文件）。
 /// 返回切换后的新文件名。
 pub fn toggle_content(
     kind: ContentKind,

@@ -28,15 +28,15 @@
   import { bytes } from "../format";
   import type { SearchHit, ProjectVersion, AddonInstallPlan } from "../types";
 
-  /* 单个资源分区面板 = ZL2 搜索屏 + 详情屏 1:1（源码同构）：
+  /* 单个资源分区面板 = 参照实现 搜索屏 + 详情屏 1:1（源码同构）：
      搜索屏：Row[ 结果列表(weight 7) | 筛选面板(weight 3) ]（SearchAddonScreen +
      _Search.Filter.kt）；筛选面板 = 搜索名 / 游戏版本建议 → 搜索平台 → 排序 →
      分类（多选）→ 加载器（单选，模组/整合包启用）→ 整合包导入（extraFilter）。
      详情屏：Row[ 版本列表(6.5) | 项目信息(3.5) ]（DownloadAddonScreen 同款）：
      版本区 = 只看MC正式版 CheckChip + 搜索MC版本输入（Versions 同构），
      版本按「游戏版本 × 加载器」分组（VersionInfoMap 同构），适配当前版本自动滚动；
-     版本行点击 = ZL2 DownloadDialog（安装目标多选 + 依赖勾选）。
-     分类/加载器数据 = ZL2 枚举逐字提取（cf-data.ts，脚本生成）。 */
+     版本行点击 = 参照实现 DownloadDialog（安装目标多选 + 依赖勾选）。
+     分类/加载器数据 = 参照实现 枚举逐字提取（cf-data.ts，脚本生成）。 */
   let { kind }: { kind: ModrinthKind } = $props();
 
   /* portal：详情覆盖层挂 document.body（卡片祖先带 .rise 动画 —— Chromium 在
@@ -63,24 +63,24 @@
     { id: "modrinth", label: "Modrinth" },
     { id: "curseforge", label: "CurseForge" },
   ];
-  /* 每分区可用平台（ZL2 PlatformClasses.modrinth 为 null 的分区仅 CurseForge：
+  /* 每分区可用平台（参照实现 PlatformClasses.modrinth 为 null 的分区仅 CurseForge：
      存档 = Modrinth 无此分类） */
   const platformDisabled = $derived(kind === "saves" ? ["modrinth"] : []);
 
-  /* 分类（ZL2 枚举逐字提取：Modrinth mod 分区含 Features 补充分类） */
+  /* 分类（参照实现 枚举逐字提取：Modrinth mod 分区含 Features 补充分类） */
   const categories = $derived.by(() => {
     if (platform === "curseforge") return CF_CATEGORIES[kind] ?? [];
     if (kind === "mod") return [...(MR_CATEGORIES.mod ?? []), ...MR_FEATURES];
     return MR_CATEGORIES[kind] ?? [];
   });
-  /* 加载器（ZL2 enableModLoader：模组/整合包分区启用；CF/Modrinth 各自枚举） */
+  /* 加载器（参照实现 enableModLoader：模组/整合包分区启用；CF/Modrinth 各自枚举） */
   const loaderItems = $derived(
     platform === "curseforge"
       ? CF_LOADERS.map((l) => ({ id: l.id, label: l.label }))
       : MR_LOADERS,
   );
 
-  /* 排序方式：ZL2 PlatformSortField 枚举顺序（相关/下载量/人气/最新创建/最近更新） */
+  /* 排序方式：参照实现 PlatformSortField 枚举顺序（相关/下载量/人气/最新创建/最近更新） */
   const sortItems = [
     { id: "relevance", label: "相关度" },
     { id: "downloads", label: "下载量" },
@@ -89,7 +89,7 @@
     { id: "updated", label: "最近更新" },
   ];
 
-  /* 游戏版本建议：ZL2 popularVersions 同款列表（输入过滤 / 空时全量，取 20 条） */
+  /* 游戏版本建议：参照实现 popularVersions 同款列表（输入过滤 / 空时全量，取 20 条） */
   const POPULAR_VERSIONS = [
     "26.3", "26.2", "26.1",
     "1.21.11", "1.21.4", "1.21.1",
@@ -112,9 +112,9 @@
     return list.slice(0, 20);
   });
 
-  /* 切到本分区时未加载过则自动搜索；分类/加载器为分区级筛选，切分区时清空（ZL2
+  /* 切到本分区时未加载过则自动搜索；分类/加载器为分区级筛选，切分区时清空（参照实现
      换平台时 copy(categories = emptyList(), modloader = null) 同款语义）。
-     存档分区固定 CurseForge（ZL2 PlatformClasses.SAVES.modrinth = null：搜索屏
+     存档分区固定 CurseForge（参照实现 PlatformClasses.SAVES.modrinth = null：搜索屏
      直接以 CurseForge 打开，SearchSavesScreen 同款）。 */
   $effect(() => {
     if (modrinthState.lastKind !== kind) {
@@ -123,7 +123,7 @@
       }
       modrinthState.categories = [];
       modrinthState.loader = null;
-      /* 换分区关闭上一项目的详情（ZL2 详情是分区导航屏的子页：换屏即销毁） */
+      /* 换分区关闭上一项目的详情（参照实现 详情是分区导航屏的子页：换屏即销毁） */
       if (modrinthState.detail && modrinthState.detail.kind !== kind) {
         modrinthCloseDetail();
       }
@@ -169,7 +169,7 @@
     return String(n);
   }
 
-  /* ---- 详情页：版本行（ZL2 Versions + VersionInfoMap 同构） ---- */
+  /* ---- 详情页：版本行（参照实现 Versions + VersionInfoMap 同构） ---- */
   const curInst = $derived(
     (instancesState.list ?? []).find((i) => i.id === instancesState.selectedId) ?? null,
   );
@@ -211,7 +211,7 @@
   });
   const versionsBox: { box: HTMLDivElement | null } = { box: null };
   $effect(() => {
-    /* 自动滚动到适配当前游戏版本的资源版本（ZL2 Versions LaunchedEffect 同款） */
+    /* 自动滚动到适配当前游戏版本的资源版本（参照实现 Versions LaunchedEffect 同款） */
     if (!modrinthState.detail) return;
     const firstAdapted = detailRows.findIndex((r) => r.adapted);
     if (firstAdapted >= 0 && versionsBox.box) {
@@ -220,10 +220,10 @@
     }
   });
 
-  /* ---- 下载对话框（ZL2 DownloadDialog：版本行点击 / 快速下载入口） ---- */
+  /* ---- 下载对话框（参照实现 DownloadDialog：版本行点击 / 快速下载入口） ---- */
   let dialogOpen = $state(false);
   let dialogVersion = $state<ProjectVersion | null>(null);
-  /* 依赖项目元数据懒解析（ZL2 cachedDependencyProject 同款：标题/图标展示；
+  /* 依赖项目元数据懒解析（参照实现 cachedDependencyProject 同款：标题/图标展示；
      CF 依赖同时解析其最新文件 id，供勾选安装） */
   const depMeta = $state<Record<string, { title: string; icon: string | null; fileId?: string }>>({});
   function resolveDepMeta(v: ProjectVersion) {
@@ -263,8 +263,8 @@
     dialogOpen = true;
     resolveDepMeta(v);
   }
-  /* 快速下载（ZL2 QuickDownload：结果卡右下角按钮 → 自动选适配版本 → 对话框；
-     版本列表未开时先自行拉取，ZL2 同款自解析） */
+  /* 快速下载（参照实现 QuickDownload：结果卡右下角按钮 → 自动选适配版本 → 对话框；
+     版本列表未开时先自行拉取，参照实现 同款自解析） */
   async function quickDownload(hit: SearchHit) {
     if (modrinthState.detail?.hit.project_id !== hit.project_id) {
       await modrinthOpen(hit, kind);
@@ -279,7 +279,7 @@
     if (ok) toast(`安装已开始（${plan.targets.length} 个目标版本）`, "ok");
   }
 
-  /* 轻量 Markdown → 纯文本（详情完整描述展示；ZL2 详情页展示完整描述） */
+  /* 轻量 Markdown → 纯文本（详情完整描述展示；参照实现 详情页展示完整描述） */
   function mdToText(md: string): string {
     return md
       .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
@@ -291,7 +291,7 @@
       .replace(/\n{3,}/g, "\n\n")
       .trim();
   }
-  /* ZL2 CurseForgeClassID.slug 同款：mod=mc-mods / modpack=modpacks /
+  /* 参照实现 CurseForgeClassID.slug 同款：mod=mc-mods / modpack=modpacks /
      resourcepack=texture-packs / saves=worlds / shaderpack=shaders */
   const CF_SLUG_PATHS: Record<string, string> = {
     mod: "mc-mods",
@@ -307,7 +307,7 @@
     return `https://modrinth.com/${kind}/${hit.slug}`;
   }
 
-  /* ---- 整合包本地导入（ZL2 extraFilter：筛选面板底部「导入整合包」按钮卡） ---- */
+  /* ---- 整合包本地导入（参照实现 extraFilter：筛选面板底部「导入整合包」按钮卡） ---- */
   let fileInput = $state<HTMLInputElement | null>(null);
   function pickModpack() {
     fileInput?.click();
@@ -321,7 +321,7 @@
 </script>
 
 <div class="mr-layout rise" style="--i:1">
-  <!-- 结果列表（ZL2 ResultListLayout，weight 7） -->
+  <!-- 结果列表（参照实现 ResultListLayout，weight 7） -->
   <div class="mr-results">
     <div class="kv">
       <span class="kv-key">安装作用域</span>
@@ -359,7 +359,7 @@
               </div>
             </div>
             <span class="mr-card-actions">
-              <!-- ZL2 ResultProjectLayout：快速下载按钮（右下 ScalingIconButton 同位） -->
+              <!-- 参照实现 ResultProjectLayout：快速下载按钮（右下 ScalingIconButton 同位） -->
               <button
                 class="btn-quick"
                 aria-label={`快速下载 ${h.title}`}
@@ -383,7 +383,7 @@
     </div>
   </div>
 
-  <!-- 筛选面板（ZL2 SearchFilter，weight 3） -->
+  <!-- 筛选面板（参照实现 SearchFilter，weight 3） -->
   <aside class="mr-filter" aria-label="搜索筛选">
     <div class="mr-field">
       <input
@@ -422,7 +422,7 @@
       {/if}
     </div>
 
-    <!-- 搜索平台（ZL2 PlatformListLayout：单选卡；双平台可用，存档仅 CurseForge） -->
+    <!-- 搜索平台（参照实现 PlatformListLayout：单选卡；双平台可用，存档仅 CurseForge） -->
     <FilterCard
       title="搜索平台"
       items={platformItems}
@@ -434,7 +434,7 @@
       disabledNote={kind === "saves" ? "Modrinth 无存档分类" : ""}
     />
 
-    <!-- 排序方式（ZL2 PlatformSortField：单选，不可清除） -->
+    <!-- 排序方式（参照实现 PlatformSortField：单选，不可清除） -->
     <FilterCard
       title="排序方式"
       items={sortItems}
@@ -444,7 +444,7 @@
       onSelection={setSort}
     />
 
-    <!-- 分类（ZL2 FilterListLayout 多选卡：选后立即重搜；CF 单选进 API） -->
+    <!-- 分类（参照实现 FilterListLayout 多选卡：选后立即重搜；CF 单选进 API） -->
     <FilterCard
       title="分类"
       items={categories}
@@ -454,7 +454,7 @@
       onSelection={setCategories}
     />
 
-    <!-- 加载器（ZL2 enableModLoader：模组/整合包分区启用，单选） -->
+    <!-- 加载器（参照实现 enableModLoader：模组/整合包分区启用，单选） -->
     {#if kind === "mod" || kind === "modpack"}
       <FilterCard
         title="加载器"
@@ -466,7 +466,7 @@
       />
     {/if}
 
-    <!-- 整合包导入（ZL2 extraFilter 同款：筛选面板底部按钮卡） -->
+    <!-- 整合包导入（参照实现 extraFilter 同款：筛选面板底部按钮卡） -->
     {#if kind === "modpack"}
       <input
         bind:this={fileInput}
@@ -485,7 +485,7 @@
 {#if modrinthState.detail}
   <!-- 详情屏 = 全屏覆盖层（用户裁定 2026-11-29：点「版本列表」展开覆盖在屏幕上，
        不排在页面最下面）；内部 Row[ 版本列表(6.5) | 项目信息(3.5) ]
-       （ZL2 DownloadAddonScreen 同款，独立屏 = 整屏导航语义） -->
+       （参照实现 DownloadAddonScreen 同款，独立屏 = 整屏导航语义） -->
   <div class="mr-detail-ov" use:portal>
     <div class="mr-detail rise" style="--i:1">
       <div class="mr-detail-head card panel">
@@ -507,7 +507,7 @@
           {#if modrinthState.detailLoading}
             <div class="list-note">版本加载中…</div>
           {:else}
-            <!-- 简单过滤（ZL2 Versions：只看MC正式版 CheckChip + 搜索MC版本输入） -->
+            <!-- 简单过滤（参照实现 Versions：只看MC正式版 CheckChip + 搜索MC版本输入） -->
             <div class="mr-ver-filter">
               <button
                 class="chip"
@@ -551,7 +551,7 @@
           {/if}
         </div>
 
-        <!-- 项目信息（weight 3.5；ZL2 ProjectInfo 同构） -->
+        <!-- 项目信息（weight 3.5；参照实现 ProjectInfo 同构） -->
         <div class="mr-info">
           {#if modrinthState.detail.project}
             <div class="mr-info-head">
@@ -614,7 +614,7 @@
 />
 
 <style>
-  /* ZL2 搜索屏 Row[结果 7 | 筛选 3] 布局 */
+  /* 参照实现 搜索屏 Row[结果 7 | 筛选 3] 布局 */
   .mr-layout {
     display: flex;
     gap: 14px;
@@ -680,7 +680,7 @@
   .mr-suggest-item:hover {
     background: var(--bg-hover);
   }
-  /* 整合包导入按钮卡（ZL2 extraFilter：BaseFilterLayout onClick 同款） */
+  /* 整合包导入按钮卡（参照实现 extraFilter：BaseFilterLayout onClick 同款） */
   .mr-import {
     padding: 13px 16px;
     border: var(--border-w) solid var(--border-dim);
@@ -699,7 +699,7 @@
     opacity: 0.6;
     cursor: default;
   }
-  /* 结果卡（ZL2 ResultProjectLayout：图标 + 标题/标签 + 快速下载按钮同位） */
+  /* 结果卡（参照实现 ResultProjectLayout：图标 + 标题/标签 + 快速下载按钮同位） */
   .mr-card {
     display: flex;
     align-items: flex-start;
@@ -746,7 +746,7 @@
     border-color: var(--accent);
     background: var(--accent-dim, var(--bg-hover));
   }
-  /* 详情屏（ZL2 DownloadAddonScreen Row[6.5|3.5]）= 全屏覆盖层：
+  /* 详情屏（参照实现 DownloadAddonScreen Row[6.5|3.5]）= 全屏覆盖层：
      fixed inset 0 + 实底背景，盖住顶栏/内容/底栏（z 70：低于对话框 90 / Toast 100） */
   .mr-detail-ov {
     position: fixed;
@@ -875,7 +875,7 @@
     max-height: 320px;
     overflow-y: auto;
   }
-  /* 窄屏：筛选面板移到结果上方（保持完整筛选能力，ZL2 手机端同内容） */
+  /* 窄屏：筛选面板移到结果上方（保持完整筛选能力，参照实现 手机端同内容） */
   @media (max-width: 880px) {
     .mr-layout {
       flex-direction: column-reverse;

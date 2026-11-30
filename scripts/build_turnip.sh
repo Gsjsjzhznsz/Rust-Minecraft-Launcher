@@ -3,7 +3,7 @@
 #
 # 背景（v0.2.17）：骁龙设备的 zink 需要一个「免 root 可用」的 Vulkan 驱动。
 # 厂商 Adreno blob 在 App 进程内不可加载（v0.2.15/16 实机日志：ICD dlsym 失败 +
-# 系统 loader 路径 SIGSEGV）；社区预编译（FCL/ZL2 的 libvulkan_freedreno.so）是
+# 系统 loader 路径 SIGSEGV）；社区预编译（FCL/参照实现 的 libvulkan_freedreno.so）是
 # 老式 HAL 模块（只导出 HMI），Termux 构建缺 Android WSI —— 均不能被我们
 # 的 VULKAN_PTR 直连消费端（IronizedZink 只 dlsym vkGetInstanceProcAddr）使用。
 # 因此从 Mesa 源码自建：
@@ -12,7 +12,7 @@
 #   - -Dplatforms=android -Dandroid-stub=true（假库仅链接期，部署时用系统真库）
 #   - 补丁 scripts/mesa-turnip-plain-gpa.patch：version script 增加
 #     vk_icdGetInstanceProcAddr / vkGetInstanceProcAddr 导出（mesa 的
-#     vulkan-android.sym 默认只导 HMI —— 这就是 FCL/ZL2 预编译「没有入口」
+#     vulkan-android.sym 默认只导 HMI —— 这就是 FCL/参照实现 预编译「没有入口」
 #     的根源），源码补 plain gpa 转发。
 # 产物：download/renderer-turnip-aarch64.zip（libvulkan_freedreno.so +
 # libc++_shared.so + freedreno_icd.json），随 Release 发布，运行时在线下载。

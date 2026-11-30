@@ -10,7 +10,7 @@
     mpShareLogs,
   } from "../store.svelte";
 
-  /* 多人联机页 = ZL2 MultiplayerScreen 1:1（源码对照 b827540）：
+  /* 多人联机页 = 参照实现 MultiplayerScreen 1:1（源码对照 b827540）：
      AnimatedRow[ TutorialMenu (weight .5) | MainMenu (weight .5) ]
      - TutorialMenu = BackgroundCard + SecondaryTabRow（用户须知 / 房主教程 / 房客教程）
        + pager 内容（确认条款 / 房主步骤 / 房客步骤）；
@@ -89,7 +89,7 @@
 
 <section class="page">
   <div class="mp-layout rise" style="--i:0">
-    <!-- TutorialMenu（ZL2 weight .5）：SecondaryTabRow + 分页内容 -->
+    <!-- TutorialMenu（参照实现 weight .5）：SecondaryTabRow + 分页内容 -->
     <div class="card panel mp-tutorial">
       <div class="mp-tabs" role="tablist">
         {#each tutTabs as t (t.id)}
@@ -136,7 +136,7 @@
       </div>
     </div>
 
-    <!-- MainMenu（ZL2 weight .5）：SettingsCardColumn -->
+    <!-- MainMenu（参照实现 weight .5）：SettingsCardColumn -->
     <div class="card panel mp-main">
       <div class="card-title-row">
         <Icon name="settings" />
@@ -268,7 +268,7 @@
 </section>
 
 <style>
-  /* ZL2 AnimatedRow[ TutorialMenu .5 | MainMenu .5 ] */
+  /* 参照实现 AnimatedRow[ TutorialMenu .5 | MainMenu .5 ] */
   .mp-layout {
     display: flex;
     gap: 14px;
@@ -393,7 +393,7 @@
     font-weight: 500 !important;
   }
 
-  /* ZL2 SwitchSettingsCard 开关位 */
+  /* 参照实现 SwitchSettingsCard 开关位 */
   .mp-switch {
     position: relative;
     width: 44px;

@@ -108,7 +108,7 @@ export const STAGE_LABELS: Record<string, string> = {
 };
 
 /* ---- Modrinth 内容生态（与 Rust modrinth.rs 契约一致，snake_case） ---- */
-/* ---- ZL2 game/ 模块族契约 ---- */
+/* ---- 参照实现 game/ 模块族契约 ---- */
 export type TaskFlow = {
   id: string;
   kind: string;
@@ -213,7 +213,7 @@ export type CfSearchResp = {
   pagination: { index: number; pageSize: number; totalCount: number };
 };
 
-/* ---- 双平台下载（ZL2 Platform 枚举同款 + 下载计划契约） ---- */
+/* ---- 双平台下载（参照实现 Platform 枚举同款 + 下载计划契约） ---- */
 export type AddonPlatform = "modrinth" | "curseforge";
 export type AddonKind = "mod" | "modpack" | "resourcepack" | "shaderpack" | "saves";
 export type AddonInstallPlan = {
@@ -222,11 +222,11 @@ export type AddonInstallPlan = {
   projectId: string;
   /** MR：版本 id；CF：文件 id（十进制字符串） */
   versionId: string;
-  /** MR 勾选依赖版本（ZL2 DownloadDialog 勾选即安装语义） */
+  /** MR 勾选依赖版本（参照实现 DownloadDialog 勾选即安装语义） */
   depVersionIds: string[];
   /** CF 勾选依赖文件（依赖文件属于其自身项目） */
   depFiles: { projectId: string; fileId: string }[];
-  /** 安装目标实例 id 列表（ZL2 DownloadDialog 目标版本多选） */
+  /** 安装目标实例 id 列表（参照实现 DownloadDialog 目标版本多选） */
   targets: string[];
 };
 export type MirrorSources = {
@@ -236,7 +236,7 @@ export type MirrorSources = {
 export type ServerEntry = { id: string; name: string; address: string };
 export type ExportFormat = "curseforge" | "multimc";
 
-/* 项目完整详情（ZL2 详情页同款：完整描述 body + 截图 gallery） */
+/* 项目完整详情（参照实现 详情页同款：完整描述 body + 截图 gallery） */
 export type GalleryItem = {
   url: string;
   title: string | null;

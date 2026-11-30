@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""runtime-assets 预发行版维护脚本（v0.2.37 起）。
+
+线上运行时资源（渲染器 pack / JRE / LWJGL 源 APK）统一收进本仓 GitHub
+预发行版 `runtime-assets`（fixed tag、prerelease=true，独立于版本发布），
+App 全部经固定直链消费：
+
+  https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/<file>
+
+替换维护 = 改一个上游文件后重跑：
+  python3 scripts/assets_release.py            # 下载 + 打包（缓存优先）
+  python3 scripts/assets_release.py --upload   # 打包 + 上传（clobber 覆盖）
+
+资产清单（与 crates/quartz-core/src/renderers.rs / lwjgl.rs / runtime.rs 对账）：
+  renderer-gl4es-aarch64.zip        Pojav v3_openjdk jniLibs libgl4es_114.so
+  renderer-nggl4es-aarch64.zip      参照实现 2.8.2 APK：libng_gl4es/libshaderconv/libc++_shared
+  renderer-panfrost-aarch64.zip     参照实现 2.8.2 APK：libOSMesa_2300d.so
+  renderer-freedreno-aarch64.zip    参照实现 2.8.2 APK：libOSMesa_8.so
+  renderer-virgl-aarch64.zip        参照实现 2.8.2 APK：libOSMesa_2121 + libvirgl_test_server
+  renderer-zink-aarch64.zip         scripts/build_zinkpack.sh 产物（参照实现 2.8.2 六件）
+  renderer-turnip-aarch64.zip       本仓 CI build_turnip.sh 产物（取自最近版本 Release）
+  renderer-angle-aarch64.zip        FCL main jniLibs：libEGL_angle + libGLESv2_angle
+  renderer-vgpu-aarch64.zip         FCL main jniLibs：libvgpu.so
+  renderer-mobileglues-aarch64.apk  MobileGL-Dev 官方 V2.0.0 APK（原样）
+  pojavlauncher-gladiolus.apk       Pojav gladiolus 官方 APK（LWJGL pack 提取源）
+  jre17-arm64/arm/x86_64.tar.xz     PojavLauncherTeam jre17-ec28559 官方 tar.xz
+"""
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STAGE = os.path.join(ROOT, "download", "assets-staging")
+CACHE = os.path.join(ROOT, ".ref-cache")
+REPO = "Gsjsjzhznsz/Rust-Minecraft-Launcher"
+TAG = "runtime-assets"
+REF_APK = os.path.join(CACHE, "ZalithLauncher-2.8.2-arm64-v8a.apk")
+参照实现_SHA = "532503adeb3a9a5b7236ba027f2c9473fd3fb19a1cf0e1970262dca52294fca8"
+
+os.makedirs(STAGE, exist_ok=True)
+os.makedirs(CACHE, exist_ok=True)
+
+
+def dl(url, dest):
+    """缓存优先下载（断点续传语义交给 urllib 整文件覆盖）。"""
+    if os.path.exists(dest) and os.path.getsize(dest) > 0:
+        print(f"[cache] {os.path.basename(dest)} ({os.path.getsize(dest)//1024} KB)")
+        return
+    print(f"[dl] {url}")
+    tmp = dest + ".part"
+    urllib.request.urlretrieve(url, tmp)
+    os.replace(tmp, dest)
+
+
+def zip_files(zipname, members):
+    """members: [(源, zip内名)]；源为字符串路径或 (apk路径, APK内条目名) 二元组。"""
+    out = os.path.join(STAGE, zipname)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for src, arcname in members:
+            if isinstance(src, tuple):
+                apk_path, entry = src
+                with zipfile.ZipFile(apk_path) as apk:
+                    z.writestr(arcname, apk.read(entry))
+            else:
+                z.write(src, arcname)
+    print(f"[zip] {zipname}: {[a for _, a in members]}")
+
+
+def from_ref_apk(entries):
+    if not os.path.exists(REF_APK):
+        url = "https://github.com/ZalithLauncher/ZalithLauncher2/releases/download/2.8.2/ZalithLauncher-2.8.2-arm64-v8a.apk"
+        dl(url, REF_APK)
+    sha = hashlib.sha256(open(REF_APK, "rb").read()).hexdigest()
+    if sha != 参照实现_SHA:
+        sys.exit(f"参照实现 APK sha256 不符：{sha}")
+    return [((REF_APK, f"lib/arm64-v8a/{n}"), n) for n in entries]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--upload", action="store_true", help="上传到 GitHub 预发行版")
+    args = ap.parse_args()
+
+    ref_apk = lambda *names: from_ref_apk(names)
+
+    # ---- 渲染器 pack ----
+    dl("https://raw.githubusercontent.com/PojavLauncherTeam/PojavLauncher/v3_openjdk/app_pojavlauncher/src/main/jniLibs/arm64-v8a/libgl4es_114.so",
+       os.path.join(STAGE, "libgl4es_114.so"))
+    zip_files("renderer-gl4es-aarch64.zip", [(os.path.join(STAGE, "libgl4es_114.so"), "libgl4es_114.so")])
+
+    zip_files("renderer-nggl4es-aarch64.zip", ref_apk("libng_gl4es.so", "libshaderconv.so", "libc++_shared.so"))
+    zip_files("renderer-panfrost-aarch64.zip", ref_apk("libOSMesa_2300d.so"))
+    zip_files("renderer-freedreno-aarch64.zip", ref_apk("libOSMesa_8.so"))
+    zip_files("renderer-virgl-aarch64.zip", ref_apk("libOSMesa_2121.so", "libvirgl_test_server.so"))
+
+    egl_a = os.path.join(STAGE, "libEGL_angle.so")
+    gles_a = os.path.join(STAGE, "libGLESv2_angle.so")
+    dl("https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libEGL_angle.so", egl_a)
+    dl("https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libGLESv2_angle.so", gles_a)
+    zip_files("renderer-angle-aarch64.zip", [(egl_a, "libEGL_angle.so"), (gles_a, "libGLESv2_angle.so")])
+
+    vgpu = os.path.join(STAGE, "libvgpu.so")
+    dl("https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libvgpu.so", vgpu)
+    zip_files("renderer-vgpu-aarch64.zip", [(vgpu, "libvgpu.so")])
+
+    dl("https://github.com/MobileGL-Dev/MobileGlues-release/releases/download/V2.0.0/MobileGlues_2.0.0.apk",
+       os.path.join(STAGE, "renderer-mobileglues-aarch64.apk"))
+
+    subprocess.run(["sh", os.path.join(ROOT, "scripts", "build_zinkpack.sh")], check=True)
+    zink = os.path.join(ROOT, "download", "renderer-zink-aarch64.zip")
+    if not os.path.exists(zink):
+        sys.exit("zink pack 构建失败")
+    import shutil
+    shutil.copy(zink, os.path.join(STAGE, "renderer-zink-aarch64.zip"))
+
+    # turnip：mesa 本地重编不现实（CI 产物），取最近版本 Release 同名资产
+    dl("https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/v0.2.36/renderer-turnip-aarch64.zip",
+       os.path.join(STAGE, "renderer-turnip-aarch64.zip"))
+
+    # ---- LWJGL 源 APK ----
+    dl("https://github.com/PojavLauncherTeam/PojavLauncher/releases/download/gladiolus/PojavLauncher.apk",
+       os.path.join(STAGE, "pojavlauncher-gladiolus.apk"))
+
+    # ---- JRE ----
+    jbase = "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559"
+    for name in ("jre17-arm64-20210825-release.tar.xz", "jre17-arm-20210914-release.tar.xz", "jre17-x86_64-20210825-release.tar.xz"):
+        dl(f"{jbase}/{name}", os.path.join(STAGE, name))
+
+    # ---- 指纹 ----
+    # 散装中间件不入发行版（已打进各自 zip）
+    for f in ("libgl4es_114.so", "libEGL_angle.so", "libGLESv2_angle.so", "libvgpu.so"):
+        p = os.path.join(STAGE, f)
+        if os.path.exists(p):
+            os.remove(p)
+    manifest = {}
+    for f in sorted(os.listdir(STAGE)):
+        h = hashlib.sha256(open(os.path.join(STAGE, f), "rb").read()).hexdigest()
+        manifest[f] = h
+        print(f"{h[:16]}…  {f}  ({os.path.getsize(os.path.join(STAGE, f))//1024} KB)")
+    with open(os.path.join(STAGE, "SHA256SUMS.txt"), "w") as fh:
+        for f, h in manifest.items():
+            fh.write(f"{h}  {f}\n")
+
+    if not args.upload:
+        print("[done] 仅打包（--upload 上传）")
+        return
+
+    token = subprocess.run(
+        ["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True, cwd=ROOT
+    ).stdout.strip()
+    token = token.removeprefix("https://").removesuffix("@*")
+    token = token.split("@")[0]
+    if not token:
+        sys.exit("拿不到 git token")
+
+    api = f"https://api.github.com/repos/{REPO}"
+    hdr = {"Authorization": f"token {token}", "Accept": "application/vnd.github+json"}
+
+    req = urllib.request.Request(f"{api}/releases/tags/{TAG}", headers=hdr)
+    try:
+        rel = json.load(urllib.request.urlopen(req))
+        print(f"[release] {TAG} 已存在（id={rel['id']}）")
+    except Exception:
+        body = json.dumps({
+            "tag_name": TAG,
+            "target_commitish": "main",
+            "name": "运行时资源仓（Runtime Assets）",
+            "body": "线上运行时资源统一入口（预发行版，独立于版本发布）：渲染器 pack / JRE / LWJGL 源 APK。\n\n"
+                    "替换维护：修改上游文件后重跑 `scripts/assets_release.py --upload`（clobber 覆盖同名资产）。\n\n"
+                    f"当前资产指纹见 SHA256SUMS.txt（生成于 2026-11-30，v0.2.37）。",
+            "draft": False,
+            "prerelease": True,
+        }).encode()
+        req = urllib.request.Request(f"{api}/releases", data=body, headers=hdr, method="POST")
+        rel = json.load(urllib.request.urlopen(req))
+        print(f"[release] 已创建 {TAG}（id={rel['id']}）")
+
+    upload_url = rel["upload_url"].split("{")[0] + "?name={name}"
+    existing = {a["name"] for a in rel.get("assets", [])}
+
+    files = sorted(os.listdir(STAGE))
+    for f in files:
+        path = os.path.join(STAGE, f)
+        if f in existing:
+            req = urllib.request.Request(f"{api}/releases/assets/{rel['id'] if False else ''}", headers=hdr)  # placeholder
+            # 删除旧资产再传（clobber 语义）
+            assets = json.load(urllib.request.urlopen(urllib.request.Request(f"{api}/releases/tags/{TAG}", headers=hdr)))["assets"]
+            aid = next(a["id"] for a in assets if a["name"] == f)
+            urllib.request.urlopen(urllib.request.Request(f"{api}/releases/assets/{aid}", headers=hdr, method="DELETE"))
+            print(f"[re-upload] {f}（旧资产已删）")
+        data = open(path, "rb").read()
+        req = urllib.request.Request(upload_url.format(name=f), data=data,
+                                     headers={"Authorization": f"token {token}",
+                                              "Content-Type": "application/octet-stream"},
+                                     method="POST")
+        urllib.request.urlopen(req)
+        print(f"[upload] {f} ({len(data)//1024} KB)")
+    print("[done] runtime-assets 预发行版已同步")
+
+
+if __name__ == "__main__":
+    main()

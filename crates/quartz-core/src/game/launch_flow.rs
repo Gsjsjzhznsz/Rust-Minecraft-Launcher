@@ -1,20 +1,20 @@
-//! 启动编排（ZL2 `game/launch/GameLaunchFlow.kt` 1:1 架构）。
+//! 启动编排（参照实现 `game/launch/GameLaunchFlow.kt` 1:1 架构）。
 //!
 //! 启动前全链 = 四步流水，每步都是一条独立任务（任务菜单实时可见）：
 //! ① VerifyAccount —— 账号凭据校验（离线恒过；微软/外置查凭据在场）
 //! ② ScanMods —— 全量模组扫描联动（lwjgl3ify / TouchController / FPE 检测）
 //! ③ VerifyAndRepair —— 游戏文件完整性校验并修复（version json / client /
-//!    assets / libraries 全量补齐；ZL2 DownloadMode::VERIFY_AND_REPAIR 语义）
+//!    assets / libraries 全量补齐；参照实现 DownloadMode::VERIFY_AND_REPAIR 语义）
 //! ④ Launch —— 交给壳层进程装配（本模块只产出「可以启动」的裁定）
 //!
 //! 与旧 `launch_preflight` 的关系：preflight 是薄检查（快），本模块是
-//! ZL2 语义的完整编排（带任务流 + 修复 + 模组扫描报告），壳层两条都保留。
+//! 参照实现 语义的完整编排（带任务流 + 修复 + 模组扫描报告），壳层两条都保留。
 
 use crate::error::Result;
 use crate::game::task::TaskSystem;
 use serde::Serialize;
 
-/// 启动编排步骤（ZL2 GameLaunchFlow 阶段同款命名）。
+/// 启动编排步骤（参照实现 GameLaunchFlow 阶段同款命名）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchStep {
@@ -65,7 +65,7 @@ pub struct LaunchFlowReport {
     pub steps: Vec<StepResult>,
 }
 
-/// 模组扫描（ZL2 GameLaunchFlow.checkMods 同款联动检测，纯扫描不落盘）：
+/// 模组扫描（参照实现 GameLaunchFlow.checkMods 同款联动检测，纯扫描不落盘）：
 /// - lwjgl3ify：前置补丁标记
 /// - touchcontroller / TouchController：触控代理标记
 /// - fpe / fake-player：模拟模组标记

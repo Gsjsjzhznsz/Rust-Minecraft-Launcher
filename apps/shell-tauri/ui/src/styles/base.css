@@ -121,7 +121,7 @@
   --card-pad: 20px;
 }
 
-/* 动画速度三档（ZL2 settings_launcher_animate_speed 同款：慢/标准/快，
+/* 动画速度三档（参照实现 settings_launcher_animate_speed 同款：慢/标准/快，
    设置页写入 html[data-motion]；仅覆盖动效时长 token，其余 token 不动） */
 html[data-motion="slow"] {
   --motion-fast: 220ms;
@@ -371,7 +371,7 @@ input[type="range"]::-webkit-slider-thumb {
 .screen { height: 100%; position: relative; z-index: 1; }
 .app-shell { display: flex; flex-direction: column; height: 100%; }
 
-/* ZL2 无宽屏侧栏（2026-11-29 用户裁定与 ZL2 一模一样，外壳 = TopBar + 内容区） */
+/* 参照实现 无宽屏侧栏（2026-11-29 用户裁定与 参照实现 一模一样，外壳 = TopBar + 内容区） */
 .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
 .nav-item {
   display: flex; align-items: center; gap: 12px;
@@ -429,7 +429,7 @@ input[type="range"]::-webkit-slider-thumb {
 }
 .avatar-sm { width: 28px; height: 28px; font-size: 13px; }
 
-/* Modrinth 内容图标 / 详情画廊（ZL2 搜索列表与详情页同款：真图标 + 完整描述 + 截图） */
+/* Modrinth 内容图标 / 详情画廊（参照实现 搜索列表与详情页同款：真图标 + 完整描述 + 截图） */
 .mr-icon {
   width: 40px; height: 40px;
   border-radius: var(--r-sm);
@@ -478,7 +478,7 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text-dim);
 }
 
-/* 顶栏（ZL2 TopBar 40dp 常驻，全部宽度下唯一外壳）。
+/* 顶栏（参照实现 TopBar 40dp 常驻，全部宽度下唯一外壳）。
    height = 40dp + 安全区：edge-to-edge（enableEdgeToEdge）下窗口延伸到状态
    栏后面，env(safe-area-inset-top) 把顶栏内容推到时钟/电量下方；无延伸
    （env=0）时恒等 40px，走查断言与桌面行为不变。 */
@@ -508,7 +508,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 /* ============ 页面 ============ */
 /* 页面容器：全宽流式（2026-11-30 用户裁定横屏适配「贴两边」：宽横屏视口下
-   内容不再 1100px 居中成条，任何视口都贴内容区两缘 = ZL2 列表全宽同款；
+   内容不再 1100px 居中成条，任何视口都贴内容区两缘 = 参照实现 列表全宽同款；
    手机横屏 703px 行为不变；页面内部再按分区比例分栏） */
 .page { width: 100%; display: flex; flex-direction: column; gap: 16px; }
 .page-head h2 {
@@ -738,7 +738,7 @@ button.v-row:last-child { border-bottom: none; }
 }
 
 /* ============ 矮屏紧凑（横屏锁定的手机：703x309 一类视口） ============
-   ZL2 在该档以 40dp 顶栏 + 紧凑列表工作；这里只收紧间距/留白，不动结构。 */
+   参照实现 在该档以 40dp 顶栏 + 紧凑列表工作；这里只收紧间距/留白，不动结构。 */
 @media (max-height: 480px) {
   .content { padding: 14px 12px 10px; }
   .page { gap: 10px; }
@@ -1080,8 +1080,8 @@ button.v-row:last-child { border-bottom: none; }
   }
 }
 
-/* ============ 内容生态 / 实例扩展（对标 ZL2/FCL 功能层） ============ */
-/* 禁用态内容项（.disabled 后缀文件，FCL/ZL2 同款语义） */
+/* ============ 内容生态 / 实例扩展（对标 参照实现/FCL 功能层） ============ */
+/* 禁用态内容项（.disabled 后缀文件，FCL/参照实现 同款语义） */
 .disabled-item {
   color: var(--text-faint);
   text-decoration: line-through;
@@ -1099,7 +1099,7 @@ button.v-row:last-child { border-bottom: none; }
   border-top: var(--border-w) solid var(--border);
 }
 
-/* ============ ZL2 屏幕架构配套（侧栏 Rail 分隔 / 顶栏 Rail 按钮 / 任务点） ============ */
+/* ============ 参照实现 屏幕架构配套（侧栏 Rail 分隔 / 顶栏 Rail 按钮 / 任务点） ============ */
 .nav-divider {
   height: 1px;
   background: var(--border);
@@ -1131,8 +1131,8 @@ button.v-row:last-child { border-bottom: none; }
 /* 手机横屏视口高约 250-380px：桌面密度（16px 页距 / --card-pad 卡距 / 22-24px
    大标题）下第一屏只剩碎片——用户实机（2460x1080@3.5，Edge 横屏 ≈703-800x300）
    主页一屏一张巨卡 + 大量留白，账号行被底栏切断。全宽（0.2.34）只是拉伸，
-   本档把垂直节奏收紧到 ZL2 手机横屏密度，让核心内容一屏可见；平板/桌面
-   （视口高 > 420px）不受影响。themes.css / zl2.css 对卡片内距与页头字号有
+   本档把垂直节奏收紧到 参照实现 手机横屏密度，让核心内容一屏可见；平板/桌面
+   （视口高 > 420px）不受影响。themes.css / presets.css 对卡片内距与页头字号有
    同权重覆盖（且导入在后），故这两处用 !important 压过 28 套主题。 */
 @media (max-height: 420px) {
   .content { padding: 10px 12px 8px; }

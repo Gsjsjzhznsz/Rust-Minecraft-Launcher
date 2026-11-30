@@ -1,10 +1,10 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
 
-  /* ZL2 FilterListLayout 1:1 同构（download/addon/elements/_Search.Filter.kt）：
+  /* 参照实现 FilterListLayout 1:1 同构（download/addon/elements/_Search.Filter.kt）：
      可展开筛选卡 —— 头部 = 标题 + 已选标签（LittleTextLabel 同款小胶囊）+ 清除按钮 +
      展开箭头（AnimatedVisibility 同款展开体）；展开后为选项列表，单选/多选两种模式。
-     平台/排序方式/分类/加载器筛选全部走本组件（ZL2 搜索页右侧筛选面板语义）。 */
+     平台/排序方式/分类/加载器筛选全部走本组件（参照实现 搜索页右侧筛选面板语义）。 */
   let {
     title,
     items,
@@ -34,7 +34,7 @@
     const has = selected.includes(id);
     if (mode === "single") {
       if (has) {
-        /* ZL2 单选 + cancelable：再点已选项 = 清空选择 */
+        /* 参照实现 单选 + cancelable：再点已选项 = 清空选择 */
         if (clearable) onSelection([]);
       } else {
         onSelection([id]);

@@ -11,12 +11,12 @@
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
 
-  /* 主页 = ZL2 LauncherScreen 1:1（源码对照）：
+  /* 主页 = 参照实现 LauncherScreen 1:1（源码对照）：
      Row[ 内容区 HomeGrid 用户卡片网格 (weight 7) | 操作菜单卡 (weight 3，停泊侧可换) ]。
      HomeGrid：版本卡片（图标+名称+MC 版本·加载器信息行+描述+启动按钮，可移除、持久化）
-       + 服务器卡片（地址+快速联机，ZL2 ServerCard 同位）。
+       + 服务器卡片（地址+快速联机，参照实现 ServerCard 同位）。
      操作菜单卡（ActionMenuContent）：皮肤模型区（原生层能力占位）→ 账号条（点击进账号管理）
-       → 版本行（版本图标块 → 版本设置；版本名/摘要 点按进版本管理、长按弹 ZL2 同款
+       → 版本行（版本图标块 → 版本设置；版本名/摘要 点按进版本管理、长按弹 参照实现 同款
        VersionListMenu 锚定快切菜单：每项 = 版本信息 + 直接启动按钮，点击项 = 切换当前版本）
        + 启动图标按钮。无版本时显示「暂无版本」+ 右箭头 → 版本管理安装。 */
 
@@ -25,7 +25,7 @@
     (instancesState.list ?? []).find((i) => i.id === instancesState.selectedId) ?? null,
   );
 
-  /* ---- HomeGrid：版本卡片（ZL2 VersionCardContent 同构） ---- */
+  /* ---- HomeGrid：版本卡片（参照实现 VersionCardContent 同构） ---- */
   type GridCard =
     | { kind: "version"; id: string; instId: string | null }
     | { kind: "server"; id: string; address: string; note: string };
@@ -35,7 +35,7 @@
       window.localStorage.getItem("quartz.homeGrid") ?? "null",
     ) as GridCard[] | null ?? [],
   );
-  /* 默认卡片：首次进入时为每个实例生成一张版本卡（ZL2 VersionCardManager 默认同款） */
+  /* 默认卡片：首次进入时为每个实例生成一张版本卡（参照实现 VersionCardManager 默认同款） */
   function ensureDefaultCards() {
     const insts = instancesState.list ?? [];
     for (const inst of insts) {
@@ -67,12 +67,12 @@
     void launch();
   }
   function openServerCardQuickPlay() {
-    /* ZL2 ServerCard quick play：以指定服务器地址启动（Onboarding quick play 同语义）；
+    /* 参照实现 ServerCard quick play：以指定服务器地址启动（Onboarding quick play 同语义）；
        演示态网页无游戏运行时，提示走 APK。 */
     alert("快速联机需游戏运行时（APK 内可用）；网页演示态仅展示服务器卡内容。");
   }
 
-  /* ---- 停泊侧（ZL2 ActionMenuSide START/END 同款语义，持久化） ---- */
+  /* ---- 停泊侧（参照实现 ActionMenuSide START/END 同款语义，持久化） ---- */
   type Side = "left" | "right";
   let side = $state<Side>(
     (window.localStorage.getItem("quartz.actionSide") as Side) || "left",
@@ -83,7 +83,7 @@
     window.localStorage.setItem("quartz.actionSide", next);
   }
 
-  /* ---- 长按版本区 → VersionListMenu（ZL2 锚定下拉：上方弹出，每项带直接启动） ---- */
+  /* ---- 长按版本区 → VersionListMenu（参照实现 锚定下拉：上方弹出，每项带直接启动） ---- */
   let quickSwitch = $state(false);
   let pressTimer: number | undefined;
   function pressStart() {
@@ -107,7 +107,7 @@
   }
 </script>
 
-<div class="zl-home">
+<div class="classic-home">
   <!-- 内容区：HomeGrid 用户卡片网格 -->
   <div class="home-grid-area">
     <div class="home-grid">
@@ -149,7 +149,7 @@
             </div>
             <p class="home-card-desc">
               {card.address
-                ? "保存服务器地址，游戏内可直接加入（ZL2 ServerCard 快速联机同位）"
+                ? "保存服务器地址，游戏内可直接加入"
                 : "编辑卡片保存服务器地址后可快速联机"}
             </p>
             <div class="home-card-actions">
@@ -173,7 +173,7 @@
         {/if}
       {/each}
     </div>
-    <p class="hint">卡片网格可移除（持久化）；新版本安装后自动生成版本卡片（ZL2 HomeGrid 同款语义）。</p>
+    <p class="hint">卡片网格可移除（持久化）；新版本安装后自动生成版本卡片。</p>
   </div>
 
   <!-- 操作菜单卡（停泊侧可换） -->
@@ -185,7 +185,7 @@
     </div>
 
     <div class="card panel action-menu">
-      <!-- 皮肤模型区（ZL2 PetModelContent：原生 3D 皮肤渲染；演示态用头像块占位） -->
+      <!-- 皮肤模型区（参照实现 PetModelContent：原生 3D 皮肤渲染；演示态用头像块占位） -->
       <div class="skin-model">
         {#if session.account}
           <span class="avatar skin-avatar" style={avatarStyle(session.account.uuid)}>
@@ -198,7 +198,7 @@
         {/if}
       </div>
 
-      <!-- 账号条：点击进账号管理（ZL2 AccountAvatarRow 同款） -->
+      <!-- 账号条：点击进账号管理（参照实现 AccountAvatarRow 同款） -->
       <button class="action-account" onclick={() => showPage("accounts")}>
         <span
           class="avatar avatar-sm"
@@ -243,7 +243,7 @@
     </div>
   </div>
 
-  <!-- VersionListMenu（ZL2 锚定下拉快切：每项 = 版本信息 + 直接启动按钮；点击项 = 切换当前版本） -->
+  <!-- VersionListMenu（参照实现 锚定下拉快切：每项 = 版本信息 + 直接启动按钮；点击项 = 切换当前版本） -->
   {#if quickSwitch}
     <button class="quick-scrim" aria-label="关闭快切" onclick={() => (quickSwitch = false)}></button>
     <div class="card panel quick-panel" transition:fade={{ duration: 140 }}>
@@ -271,9 +271,9 @@
 </div>
 
 <style>
-  /* ZL2 LauncherScreen：Row[ HomeGrid 7 | ActionMenu 3 ]
+  /* 参照实现 LauncherScreen：Row[ HomeGrid 7 | ActionMenu 3 ]
      （0.2.34 横屏适配：去掉 1100px 居中上限，全宽贴两缘） */
-  .zl-home {
+  .classic-home {
     display: flex;
     gap: 14px;
     align-items: stretch;
@@ -290,13 +290,13 @@
     flex: 0 0 32%;
     min-width: 208px;
     /* 极宽视口（≥1200px）下 32% 会胖到 400px+，占位卡居中后大片留白；
-       上限 380px 后余宽全部让给卡片网格（ZL2 权重语义不变，仅防肥壮） */
+       上限 380px 后余宽全部让给卡片网格（参照实现 权重语义不变，仅防肥壮） */
     max-width: 380px;
     display: flex;
     flex-direction: column;
     gap: 6px;
     order: -1;
-    /* ZL2 语义：ActionMenu 全高常驻、HomeGrid 滚动 —— sticky 让长网格滚动时菜单不离开视口 */
+    /* 参照实现 语义：ActionMenu 全高常驻、HomeGrid 滚动 —— sticky 让长网格滚动时菜单不离开视口 */
     position: sticky;
     top: 0;
     align-self: flex-start;
@@ -304,9 +304,9 @@
   .action-col.side-right {
     order: 2;
   }
-  /* 横屏锁定后 Row[7|3] 常驻（ZL2 LauncherScreen 无折叠档）；仅极窄窗退化为单列 */
+  /* 横屏锁定后 Row[7|3] 常驻（参照实现 LauncherScreen 无折叠档）；仅极窄窗退化为单列 */
   @media (max-width: 540px) {
-    .zl-home {
+    .classic-home {
       flex-direction: column;
     }
     .action-col {
@@ -322,7 +322,7 @@
     justify-content: flex-end;
   }
 
-  /* HomeGrid 卡片（ZL2 CardGrid：12 列网格，默认版本卡大跨度） */
+  /* HomeGrid 卡片（参照实现 CardGrid：12 列网格，默认版本卡大跨度） */
   .home-grid {
     display: grid;
     grid-template-columns: repeat(6, 1fr);
@@ -337,7 +337,7 @@
     position: relative;
     /* span 3/6 = 两列并排（2026-11-30 用户实机截图：span 4 在 6 列网格里放不下
        两张 → 一行一张 + 右侧空列，宽屏大片留白 = 拉伸不是适配）；
-       ZL2 CardGrid 手机档同款两列跨度 */
+       参照实现 CardGrid 手机档同款两列跨度 */
     grid-column: span 3;
     display: flex;
     flex-direction: column;
@@ -558,7 +558,7 @@
     font-weight: 700;
   }
 
-  /* VersionListMenu（ZL2：锚点上方弹出，260dp 宽，extraLarge 圆角） */
+  /* VersionListMenu（参照实现：锚点上方弹出，260dp 宽，extraLarge 圆角） */
   .quick-scrim {
     position: fixed;
     inset: 0;
@@ -635,13 +635,13 @@
 
   /* 矮横屏紧凑档（2026-11-30 用户实机截图裁定「你管这叫横屏适配吗」）：
      703-800x300 视口下按桌面密度渲染 = 一屏一张巨卡 + 皮肤区 96px 居中留白 +
-     账号行被底栏切断。本档对齐 ZL2 手机横屏密度：
-     - 版本/服务器卡 span 3/6 → 两列并排（ZL2 CardGrid 手机档同款跨度）；
+     账号行被底栏切断。本档对齐 参照实现 手机横屏密度：
+     - 版本/服务器卡 span 3/6 → 两列并排（参照实现 CardGrid 手机档同款跨度）；
      - 皮肤区横排左对齐（头像+徽标同行）压到 ~46px；
      - 动作菜单卡（停泊行+皮肤区+账号条+版本行）一屏放下不滚动。
      平板/桌面（视口高 > 420px）不受影响。 */
   @media (max-height: 420px) {
-    .zl-home { gap: 10px; }
+    .classic-home { gap: 10px; }
     .home-grid-area { gap: 6px; }
     .home-grid-area .hint { display: none; }
     .home-grid { gap: 8px; }

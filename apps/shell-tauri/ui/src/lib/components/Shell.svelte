@@ -16,10 +16,10 @@
   /* 外壳 = 顶栏 + 内容区 + 底栏（2026-11-29 用户裁定恢复底栏）：
      - 底栏 6 项：主页 / 版本 / 下载 / 联机 / 日志 / 设置（导航图标全部下沉底栏，
        顶栏不再堆导航项）；
-     - 顶栏 = ZL2 MainScreen TopBar 同构（40px）：非主页时 [12dp][返回][主页]
+     - 顶栏 = 参照实现 MainScreen TopBar 同构（40px）：非主页时 [12dp][返回][主页]
        IconButton + 标题「父 - 子」两段拼接 ‖ 任务胶囊 120dp（展开中或任务运行时
-       隐藏 = ZL2 AnimatedVisibility 同款）+ 文件夹 IconButton；
-     - 账号走主页操作菜单账号条（ZL2 同款路径）。 */
+       隐藏 = 参照实现 AnimatedVisibility 同款）+ 文件夹 IconButton；
+     - 账号走主页操作菜单账号条（参照实现 同款路径）。 */
   const bottomNav = [
     { page: "home", label: "主页", icon: "home" },
     { page: "versions", label: "版本", icon: "grid" },
@@ -29,7 +29,7 @@
     { page: "settings", label: "设置", icon: "settings" },
   ] as const;
 
-  /* 父标题（ZL2 values-zh-rCN 同款：管理版本/下载/设置/多人联机） */
+  /* 父标题（参照实现 values-zh-rCN 同款：管理版本/下载/设置/多人联机） */
   const parentTitles: Record<string, string> = {
     home: "Quartz",
     versions: "管理版本",
@@ -62,7 +62,7 @@
   }
 
   /* 切页滚动复位：.content 是常驻滚动容器，不随 {#key} 重建 ——
-     残留上一页 scrollTop 会把新页标题滚没（ZL2 切屏永远从顶开始） */
+     残留上一页 scrollTop 会把新页标题滚没（参照实现 切屏永远从顶开始） */
   let contentEl = $state<HTMLElement | null>(null);
   $effect(() => {
     void session.page;
@@ -71,7 +71,7 @@
 </script>
 
 <section class="screen app-shell">
-  <!-- TopBar：ZL2 MainScreen.kt 同构（40px 高，全宽；导航项已下沉底栏） -->
+  <!-- TopBar：参照实现 MainScreen.kt 同构（40px 高，全宽；导航项已下沉底栏） -->
   <header class="topbar">
     <div class="topbar-left">
       {#if session.page !== "home"}
@@ -86,7 +86,7 @@
       <span class="topbar-title">{titleText}</span>
     </div>
     <div class="topbar-right">
-      <!-- 任务胶囊：展开中 / 任务运行时隐藏（ZL2 同款） -->
+      <!-- 任务胶囊：展开中 / 任务运行时隐藏（参照实现 同款） -->
       {#if !(taskState.open || taskRunning)}
         <button
           class="topbar-task-pill"
@@ -186,7 +186,7 @@
     justify-content: flex-end;
     padding-right: 12px;
   }
-  /* 任务胶囊（ZL2：120dp 宽，进度条 + assignment 22dp 图标） */
+  /* 任务胶囊（参照实现：120dp 宽，进度条 + assignment 22dp 图标） */
   .topbar-task-pill {
     display: flex;
     align-items: center;
@@ -224,7 +224,7 @@
     100% { transform: translateX(260%); }
   }
   .topbar-task-pill :global(.icon) { width: 22px; height: 22px; }
-  /* 返回/主页/文件夹 = ZL2 IconButton（40x40 命中区、24dp 图标） */
+  /* 返回/主页/文件夹 = 参照实现 IconButton（40x40 命中区、24dp 图标） */
   .topbar-rail-btn {
     display: flex;
     align-items: center;

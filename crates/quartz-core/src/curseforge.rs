@@ -1,28 +1,28 @@
-//! CurseForge 聚合内容生态：搜索 / 项目 / 版本文件 / 安装（ZL2 双平台下载页同款）。
+//! CurseForge 聚合内容生态：搜索 / 项目 / 版本文件 / 安装（参照实现 双平台下载页同款）。
 //!
-//! 对标 ZL2 `game/download/addon/platform/curseforge`（CurseForgeAPI.kt +
+//! 对标 参照实现 `game/download/addon/platform/curseforge`（CurseForgeAPI.kt +
 //! CurseForgeSearcher.kt）：官方源 `api.curseforge.com/v1` 需 x-api-key；
-//! MCIM 公共镜像 `mod.mcimirror.top/curseforge/v1` 免 key（ZL2 MCIMMirror.kt
+//! MCIM 公共镜像 `mod.mcimirror.top/curseforge/v1` 免 key（参照实现 MCIMMirror.kt
 //! 同款镜像位）。本模块默认镜像优先 + 官方兜底（官方在无 key 时自然失败回退），
 //! 策略档位（自动/官方/镜像）由 [`crate::settings`] 的 addon_source 控制。
 //!
 //! - 搜索：`/mods/search`，classId + categoryId + searchFilter + gameVersion +
-//!   sortField + modLoaderType + index + pageSize（ZL2 toCurseForgeRequest 同构）；
+//!   sortField + modLoaderType + index + pageSize（参照实现 toCurseForgeRequest 同构）；
 //! - 项目：`/mods/{id}`；版本文件：`/mods/{id}/files`；
-//! - 下载：downloadUrl 的 edge.forgecdn.net 宿主替换为 MCIM CDN（ZL2
+//! - 下载：downloadUrl 的 edge.forgecdn.net 宿主替换为 MCIM CDN（参照实现
 //!   REPLACE_MIRROR_HOLDERS 同款），再走 [`crate::mirror`] 候选策略；
 //! - 安装：模组/资源包/光影 = 文件落对应目录；存档（worlds）= zip 解压到
-//!   saves/（CF 存档为压缩包，ZL2 同语义）；文件名已存在则跳过。
+//!   saves/（CF 存档为压缩包，参照实现 同语义）；文件名已存在则跳过。
 
 // CF REST API v1 的 JSON 字段为 camelCase（downloadCount / gameVersions 等），
-// 与 ZL2 CurseForgeData.kt 的 @SerialName 同款处理：模型字段保留 API 原名。
+// 与 参照实现 CurseForgeData.kt 的 @SerialName 同款处理：模型字段保留 API 原名。
 #![allow(non_snake_case)]
 
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// CurseForge 官方 API（需 x-api-key；ZL2 内置 key，本项目不内置第三方凭据）。
+/// CurseForge 官方 API（需 x-api-key；参照实现 内置 key，本项目不内置第三方凭据）。
 pub const OFFICIAL_API: &str = "https://api.curseforge.com/v1";
 /// MCIM 公共镜像（免 key；mcim-rust-api 项目的 CurseForge 代理）。
 pub const MCIM_API: &str = "https://mod.mcimirror.top/curseforge/v1";
@@ -30,10 +30,10 @@ pub const MCIM_API: &str = "https://mod.mcimirror.top/curseforge/v1";
 pub const MCIM_CDN: &str = "https://mod.mcimirror.top";
 /// CurseForge 文件 CDN 宿主。
 pub const FORGECDN_HOST: &str = "https://edge.forgecdn.net";
-/// CurseForge 分页单页最大返回数量（ZL2 CURSEFORGE_MAX_PAGE_SIZE 同款）。
+/// CurseForge 分页单页最大返回数量（参照实现 CURSEFORGE_MAX_PAGE_SIZE 同款）。
 pub const MAX_PAGE_SIZE: u32 = 50;
 
-/// 资源大类 → CurseForge classId（ZL2 CurseForgeClassID 枚举同款）。
+/// 资源大类 → CurseForge classId（参照实现 CurseForgeClassID 枚举同款）。
 pub fn class_id_for(kind: &str) -> Option<i64> {
     match kind {
         "mod" => Some(6),
@@ -45,7 +45,7 @@ pub fn class_id_for(kind: &str) -> Option<i64> {
     }
 }
 
-/// 排序字段 → CurseForge sortField 码（ZL2 PlatformSortField.curseforge 同款映射）。
+/// 排序字段 → CurseForge sortField 码（参照实现 PlatformSortField.curseforge 同款映射）。
 pub fn sort_code_for(sort: &str) -> i64 {
     match sort {
         "relevance" => 1,
@@ -57,7 +57,7 @@ pub fn sort_code_for(sort: &str) -> i64 {
     }
 }
 
-/// 加载器名 → CurseForge modLoaderType 码（ZL2 CurseForgeModLoader 枚举同款）。
+/// 加载器名 → CurseForge modLoaderType 码（参照实现 CurseForgeModLoader 枚举同款）。
 pub fn loader_code_for(loader: &str) -> Option<i64> {
     match loader {
         "forge" => Some(1),
@@ -78,7 +78,7 @@ pub fn api_bases() -> Vec<String> {
     if addon_source == "official" {
         vec![official]
     } else {
-        // auto / mirror：镜像优先（ZL2 MirrorPriority.MIRROR_FIRST 同款）
+        // auto / mirror：镜像优先（参照实现 MirrorPriority.MIRROR_FIRST 同款）
         vec![mirror, official]
     }
 }
@@ -182,7 +182,7 @@ pub struct CfFile {
     pub fileLength: i64,
     #[serde(default)]
     pub downloadUrl: String,
-    /// 1=release 2=beta 3=alpha（ZL2 PlatformReleaseType 同款语义）
+    /// 1=release 2=beta 3=alpha（参照实现 PlatformReleaseType 同款语义）
     #[serde(default)]
     pub releaseType: i64,
     #[serde(default)]
@@ -236,7 +236,7 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     )))
 }
 
-/// 搜索请求（ZL2 CurseForgeSearchRequest 同构字段）。
+/// 搜索请求（参照实现 CurseForgeSearchRequest 同构字段）。
 #[derive(Debug, Clone, Default)]
 pub struct CfSearchQuery {
     pub query: String,
@@ -265,7 +265,7 @@ pub async fn search(client: &reqwest::Client, q: &CfSearchQuery) -> Result<Searc
         ("pageSize", limit),
     ];
     if q.categories.len() == 1 {
-        // CF 搜索一次只接受一个 categoryId（ZL2 同款：多选时取首个）
+        // CF 搜索一次只接受一个 categoryId（参照实现 同款：多选时取首个）
         if let Some(first) = q.categories.first() {
             query.push(("categoryId", first.clone()));
         }
@@ -296,7 +296,7 @@ struct CfProjectResp {
     data: CfProject,
 }
 
-/// 项目版本文件列表（可按游戏版本 / 加载器过滤，ZL2 getVersions 同构）。
+/// 项目版本文件列表（可按游戏版本 / 加载器过滤，参照实现 getVersions 同构）。
 pub async fn versions(
     client: &reqwest::Client,
     project_id: i64,
@@ -340,7 +340,7 @@ pub async fn file_detail(
 // 下载与安装
 // ---------------------------------------------------------------------------
 
-/// forgecdn 宿主 → MCIM CDN（ZL2 REPLACE_MIRROR_HOLDERS 同款：整段前缀替换，
+/// forgecdn 宿主 → MCIM CDN（参照实现 REPLACE_MIRROR_HOLDERS 同款：整段前缀替换，
 /// 保留 /files/... 路径）。其余 URL 原样返回。
 pub fn map_mcim_mirror(url: &str) -> Vec<String> {
     if let Some(rest) = url.strip_prefix(FORGECDN_HOST) {
@@ -491,7 +491,7 @@ async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
 }
 
 /// 安装：本体文件 + 用户勾选的依赖文件，全部落到同一目录。
-/// （ZL2 DownloadDialog 语义：依赖勾选由 UI 层给出，勾选即安装。）
+/// （参照实现 DownloadDialog 语义：依赖勾选由 UI 层给出，勾选即安装。）
 pub async fn install_files<F: FnMut(CfInstallProgress) + Send>(
     client: &reqwest::Client,
     main: CfFile,
@@ -537,7 +537,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn class_ids_match_zl2() {
+    fn class_ids_match_reference() {
         assert_eq!(class_id_for("mod"), Some(6));
         assert_eq!(class_id_for("modpack"), Some(4471));
         assert_eq!(class_id_for("resourcepack"), Some(12));
@@ -547,8 +547,8 @@ mod tests {
     }
 
     #[test]
-    fn sort_codes_match_zl2_platform_sort_field() {
-        // ZL2 PlatformSortField：RELEVANCE="1" DOWNLOADS="6" POPULARITY="2" NEWEST="11" UPDATED="3"
+    fn sort_codes_match_reference_platform_sort_field() {
+        // 参照实现 PlatformSortField：RELEVANCE="1" DOWNLOADS="6" POPULARITY="2" NEWEST="11" UPDATED="3"
         assert_eq!(sort_code_for("relevance"), 1);
         assert_eq!(sort_code_for("downloads"), 6);
         assert_eq!(sort_code_for("popularity"), 2);
@@ -557,8 +557,8 @@ mod tests {
     }
 
     #[test]
-    fn loader_codes_match_zl2() {
-        // ZL2 CurseForgeModLoader：FORGE(1) FABRIC(4) QUILT(5) NEOFORGE(6)
+    fn loader_codes_match_reference() {
+        // 参照实现 CurseForgeModLoader：FORGE(1) FABRIC(4) QUILT(5) NEOFORGE(6)
         assert_eq!(loader_code_for("forge"), Some(1));
         assert_eq!(loader_code_for("fabric"), Some(4));
         assert_eq!(loader_code_for("quilt"), Some(5));
@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn mcim_mirror_remaps_forgecdn() {
-        // ZL2 mapMCIMMirrorUrls：https://edge.forgecdn.net -> https://mod.mcimirror.top（保留路径）
+        // 参照实现 mapMCIMMirrorUrls：https://edge.forgecdn.net -> https://mod.mcimirror.top（保留路径）
         let urls = map_mcim_mirror("https://edge.forgecdn.net/files/4000/100/mod.jar");
         assert_eq!(urls[0], "https://mod.mcimirror.top/files/4000/100/mod.jar");
         assert!(urls[0].starts_with(MCIM_CDN));

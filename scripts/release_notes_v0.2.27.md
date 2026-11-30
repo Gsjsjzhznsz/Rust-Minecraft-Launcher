@@ -22,7 +22,7 @@
    `eglChooseConfig` 返 `EGL_FALSE + EGL_BAD_ATTRIBUTE(0x3004)` → 无 GL 上下文崩溃。
    历史巧合：v0.2.24→v0.2.25 桥改动**变长**（阶梯删改），size 判定恰好有效，掩盖了缺陷；
    v0.2.26 是第一个**等长**修复，缺陷立即现形。
-3. **Mesa 侧反汇编对照（ZL2 2.8.2 官方 libEGL_mesa.so 实物，capstone 全函数还原）**：
+3. **Mesa 侧反汇编对照（参照实现 2.8.2 官方 libEGL_mesa.so 实物，capstone 全函数还原）**：
    `eglChooseConfig` → `_eglParseConfigAttribList`（37 项校验表 + 0x128 字节 attr→offset 跳转表 +
    `_eglValidateConfig` 位掩码 0x4F/0x667 + epilogue 三检查）逐项模拟结论：
    **0x3038 正确终结的合法属性表（BLUE8 GREEN8 RED8 ALPHA8 DEPTH24 SURFACE_TYPE W|P RENDERABLE ES2）在该实现上必然 PASS**。
@@ -51,7 +51,7 @@
 
 ## 不变（1:1 承诺）
 
-- `bridge.rs`（EGL_NONE=0x3038 等 ZL2 gl_bridge.c 1:1 上下文链）、渲染层六件库制品、
+- `bridge.rs`（EGL_NONE=0x3038 等 参照实现 gl_bridge.c 1:1 上下文链）、渲染层六件库制品、
   load_vulkan、TextureView 链、pack rev=3 全部零改动 —— 本版只修「修复如何落盘」的资产刷新通道。
 
 ## 验收

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""从 ZL2 源码提取 CurseForge/Modrinth 分类枚举 + 中文标签 + 加载器枚举。
+"""从 参照实现 源码提取 CurseForge/Modrinth 分类枚举 + 中文标签 + 加载器枚举。
 
 产出（两份同源数据，保证 Rust/TS 字面一致）：
   scripts/out/cf_enums.json  —— 中间 JSON
-用法：python3 scripts/extract_zl2_cf_enums.py
+用法：python3 scripts/extract_cf_enums.py
 """
 import json
 import re
 import sys
 from pathlib import Path
 
-ZL2 = Path("/tmp/zl2/ZalithLauncher/src/main/java/com/movtery/zalithlauncher")
-MODELS = ZL2 / "game/download/addon/platform/curseforge/models"
+参照实现 = Path("/tmp/zl2/ZalithLauncher/src/main/java/com/movtery/zalithlauncher")
+MODELS = 参照实现 / "game/download/addon/platform/curseforge/models"
 STRINGS = Path("/tmp/zl2/ZalithLauncher/src/main/res/values-zh-rCN/strings.xml")
 
 def load_strings() -> dict[str, str]:
@@ -74,7 +74,7 @@ def main():
             lst.append({"id": code, "label": zh, "en": name})
         data["categories"][key] = lst
 
-    # 加载器（CF ModLoader：ZL2 curseForgeModLoaderFilters 同款四项 + 构造码）
+    # 加载器（CF ModLoader：参照实现 curseForgeModLoaderFilters 同款四项 + 构造码）
     ml_text = (MODELS / "_CurseForgeModLoader.kt").read_text(encoding="utf-8")
     for m in re.finditer(r"(\w+)\((\d+),\s*\"(\w+)\"\)", ml_text):
         name, code, api = m.group(1), m.group(2), m.group(3)
@@ -89,7 +89,7 @@ def main():
         }
 
     # ModrinthFeatures（模组分区的补充分类 facet）
-    mf = ZL2 / "game/download/addon/platform/modrinth/models/ModrinthFeatures.kt"
+    mf = 参照实现 / "game/download/addon/platform/modrinth/models/ModrinthFeatures.kt"
     if mf.exists():
         text = mf.read_text(encoding="utf-8")
         for em in re.finditer(r"(\w+)\s*\{\s*override fun facetValue\(\): String = \"([\w-]+)\"", text):

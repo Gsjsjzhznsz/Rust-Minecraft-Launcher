@@ -2,7 +2,7 @@
    __TAURI_INTERNALS__，并内置事件总线 + 全流程模拟器（下载进度 / 启动日志 /
    微软设备码登录等），让整个 UI 在纯网页里可完整"演示"。
    内容生态与版本清单走真 API 直连（Modrinth v2 + Mojang piston-meta 均开放
-   CORS，与 ZL2 同款数据源：真搜索/真图标/真完整描述与截图）；离线或接口
+   CORS，与 参照实现 同款数据源：真搜索/真图标/真完整描述与截图）；离线或接口
    不可达时回退内置演示目录，保证演示站离线也不白屏。
    APK 生产构建中 DEV === false 且 VITE_DEMO 未设，调用点被 dead-code 消除，
    本模块不会进入 APK。 */
@@ -70,7 +70,7 @@ async function mrVersions(pid: string, loaders: string[], gvs: string[]): Promis
   return list;
 }
 
-/** Modrinth 项目完整详情（完整描述 body + 截图 gallery，ZL2 详情页同款） */
+/** Modrinth 项目完整详情（完整描述 body + 截图 gallery，参照实现 详情页同款） */
 async function mrProject(pid: string): Promise<unknown> {
   const r = await netFetch(`${MR_API}/project/${encodeURIComponent(pid)}`);
   if (!r.ok) throw new Error(`modrinth ${r.status}`);
@@ -238,7 +238,7 @@ function modrinthVersionsFor(projectId: string): Record<string, unknown>[] {
   ];
 }
 
-/* ============ CurseForge 演示数据集（ZL2 双平台同款：MCIM 通道语义） ============ */
+/* ============ CurseForge 演示数据集（参照实现 双平台同款：MCIM 通道语义） ============ */
 
 interface CfDemoProject {
   id: number;
@@ -543,7 +543,7 @@ const commands: Record<string, Cmd> = {
     { version: "0.16.0-beta.1", stable: false },
   ],
 
-  /* --- 实例扩展操作（对标 ZL2/FCL） --- */
+  /* --- 实例扩展操作（对标 参照实现/FCL） --- */
   rename_instance_cmd: (a) => {
     const inst = instances.find((x) => x.id === a?.id);
     if (inst) inst.name = String(a?.name ?? inst.name);
@@ -861,7 +861,7 @@ const commands: Record<string, Cmd> = {
     runtimeVersion: "17",
     runtimeDir: "/jres/17",
   }),
-  /* ZL2 GameLaunchFlow 1:1 编排（演示模式同步任务流事件） */
+  /* 参照实现 GameLaunchFlow 1:1 编排（演示模式同步任务流事件） */
   launch_flow: (a) => {
     const versionId = String(a?.versionId ?? "");
     void (async () => {

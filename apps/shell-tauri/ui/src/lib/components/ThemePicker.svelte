@@ -4,10 +4,10 @@
   import Icon from "./Icon.svelte";
 
   /* 图鉴卡片：悬停只高亮，点击才应用全站主题（对齐 Style Atlas 交互约定）。
-     28 种设计语言按组展示；预览小窗用 scoped data-theme。 */
+     28 种设计语言按组展示；预览小窗用 scoped data-theme。默认组「玻璃与光」。 */
   const groups = [...new Set(THEMES.map((t) => t.group))];
 
-  /* 深色模式三态（ZL2 设置页「深色模式」同款，仅 ZL2 族双模式主题生效） */
+  /* 深色模式三态：跟随系统/浅色/深色（仅经典预设组双模式主题生效） */
   const modeOptions: { id: ThemeMode; label: string }[] = [
     { id: "system", label: "跟随系统" },
     { id: "light", label: "浅色" },

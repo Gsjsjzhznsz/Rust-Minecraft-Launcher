@@ -23,18 +23,18 @@
   } from "../store.svelte";
   import { bytes } from "../format";
 
-  /* 版本管理页 = ZL2 VersionsManageScreen 1:1（源码对照）：
+  /* 版本管理页 = 参照实现 VersionsManageScreen 1:1（源码对照）：
      Row[ LeftMenu 游戏目录侧栏 (weight 2.5) | 版本列表 (weight 7.5) ]。
      LeftMenu：游戏目录列表（选中/切换/删除/重命名）+「添加游戏路径」+「清理游戏文件」
        （多游戏目录为原生层差距，演示态为默认目录单项 + 说明）。
-     悬浮操作栏：Surface[刷新 | 安装新版本]（安装 = navigateToDownload，ZL2 同款——
-       ZL2 没有「新建实例」表单，版本只能通过下载游戏分区安装）+
+     悬浮操作栏：Surface[刷新 | 安装新版本]（安装 = navigateToDownload，参照实现 同款——
+       参照实现 没有「新建实例」表单，版本只能通过下载游戏分区安装）+
        分类 Surface[全部 n / 原版 n / 带加载器 n]。
      版本项：点按 = 设为当前版本；操作 = 设置 / 重命名 / 复制 / 导出 / 删除 / 置顶。
-     「设置」展开版本设置面板 = ZL2 VersionSettings 嵌套屏同构
+     「设置」展开版本设置面板 = 参照实现 VersionSettings 嵌套屏同构
        （概览 / 模组 / 资源包 / 光影 / 存档 / 截图 / 日志）。 */
 
-  /* ZL2 同款分类：全部 / 原版 / 带加载器（带计数） */
+  /* 参照实现 同款分类：全部 / 原版 / 带加载器（带计数） */
   type Cat = "all" | "vanilla" | "modded";
   let cat = $state<Cat>("all");
   let search = $state("");
@@ -80,7 +80,7 @@
     };
   });
 
-  /* 展开的版本设置面板（ZL2 VersionSettings 嵌套屏同构） */
+  /* 展开的版本设置面板（参照实现 VersionSettings 嵌套屏同构） */
   type VTab =
     | "overview"
     | "mods"
@@ -89,7 +89,7 @@
     | "saves"
     | "screenshots"
     | "servers";
-  /* 顶栏子标题：ZL2 zh 同款（「管理版本 - 版本概览」一类，截图实测） */
+  /* 顶栏子标题：参照实现 zh 同款（「管理版本 - 版本概览」一类，截图实测） */
   const vTabNames: Record<VTab, string> = {
     overview: "版本概览",
     mods: "模组管理",
@@ -126,7 +126,7 @@
     }
   }
 
-  /* 截图查看器（ZL2 ScreenshotsManager 大图预览同位）：全屏浮层展示原图 */
+  /* 截图查看器（参照实现 ScreenshotsManager 大图预览同位）：全屏浮层展示原图 */
   let shotViewer = $state<{ name: string; url: string } | null>(null);
   let shotLoading = $state(false);
 
@@ -180,7 +180,7 @@
     void refreshInstances();
   }
 
-  /* ---- 服务器列表（ZL2 ServerListScreen 1:1 交互：添加/编辑/删除服务器条目；
+  /* ---- 服务器列表（参照实现 ServerListScreen 1:1 交互：添加/编辑/删除服务器条目；
      演示态 localStorage 持久化，servers.dat NBT 写回为后端接入项） ---- */
   interface ServerEntryL {
     id: string;
@@ -227,7 +227,7 @@
     persistServers();
   }
 
-  /* ---- 版本导出三步流（ZL2 VersionExports：SelectType → EditInfo → SelectFiles；
+  /* ---- 版本导出三步流（参照实现 VersionExports：SelectType → EditInfo → SelectFiles；
      演示态生成导出清单，zip 打包写盘为后端接入项） ---- */
   type ExportStep = "type" | "info" | "files";
   const EXPORT_FORMATS = [
@@ -280,13 +280,13 @@
   <div class="page-head rise" style="--i:0">
     <h2>版本管理</h2>
     <p class="page-sub">
-      版本通过「安装新版本」从下载页获取（ZL2 同款，无新建实例表单）；模组 / 资源包 /
-      光影 / 存档 / 截图在各版本的设置面板中管理（ZL2 嵌套屏同构）
+      版本通过「安装新版本」从下载页获取（参照实现 同款，无新建实例表单）；模组 / 资源包 /
+      光影 / 存档 / 截图在各版本的设置面板中管理（参照实现 嵌套屏同构）
     </p>
   </div>
 
   <div class="vm-layout rise" style="--i:1">
-    <!-- LeftMenu：游戏目录侧栏（ZL2 weight 2.5） -->
+    <!-- LeftMenu：游戏目录侧栏（参照实现 weight 2.5） -->
     <aside class="vm-left card panel">
       <div class="vm-left-title">
         <Icon name="folder" />
@@ -298,21 +298,21 @@
           <code class="game-path">{envState.gameDir}</code>
         </div>
         <p class="hint">
-          多游戏目录（添加/切换/删除/重命名，ZL2 GamePathManager 同款）为原生层差距项，
+          多游戏目录（添加/切换/删除/重命名，参照实现 GamePathManager 同款）为原生层差距项，
           当前仅内置默认目录。
         </p>
       </div>
       <button
         class="btn btn-ghost vm-left-btn"
-        onclick={() => alert("多游戏目录为原生层差距项（需存储权限流程），后端接入后此处交付 ZL2 同款文件选择器。")}
+        onclick={() => alert("多游戏目录为原生层能力（需存储权限流程），将在后续版本接入。")}
       >添加游戏路径</button>
       <button
         class="btn btn-ghost vm-left-btn"
-        onclick={() => alert("清理游戏文件（未引用库/资源去重）为后端接入项；ZL2 CleanupOperation 同款交互。")}
+        onclick={() => alert("清理游戏文件（未引用库/资源去重）将在后续版本接入。")}
       >清理游戏文件</button>
     </aside>
 
-    <!-- 版本列表（ZL2 weight 7.5）：悬浮操作栏 + 分类 + 列表 -->
+    <!-- 版本列表（参照实现 weight 7.5）：悬浮操作栏 + 分类 + 列表 -->
     <div class="vm-main">
       <div class="vm-toolbar">
         <div class="vm-toolbar-actions card panel">
@@ -385,7 +385,7 @@
                 <button class="btn btn-sm btn-danger" onclick={() => deleteVersion(inst)}>删除</button>
               </div>
 
-              <!-- 版本设置面板（ZL2 VersionSettings 嵌套屏同构） -->
+              <!-- 版本设置面板（参照实现 VersionSettings 嵌套屏同构） -->
               {#if expandedId === inst.id}
                 <div class="instance-settings" in:fade={{ duration: 140 }}>
                   <div class="chip-row">
@@ -431,16 +431,16 @@
                         {/each}
                       </select>
                     </div>
-                    <p class="hint">版本设置优先于全局设置（ZL2 VersionConfig 同款语义）；渲染层需已安装才可选用</p>
+                    <p class="hint">版本设置优先于全局设置；渲染层需已安装才可选用</p>
                   {:else if vTab === "servers"}
-                    <!-- 服务器列表（ZL2 ServerListScreen 1:1：添加/编辑/删除条目） -->
+                    <!-- 服务器列表（参照实现 ServerListScreen 1:1：添加/编辑/删除条目） -->
                     <div class="kv kv-row">
                       <span class="kv-key">多人联机服务器（servers.dat）</span>
                       <span class="kv-val">{serversOf(inst.id).length} 个条目</span>
                       <button class="btn btn-sm btn-primary" onclick={() => armServerAdd(inst.id)}>添加服务器</button>
                     </div>
                     <p class="hint">
-                      ZL2 ServerListScreen 同款条目管理（名称 + 地址 + 延迟状态列）；
+                      参照实现 ServerListScreen 同款条目管理（名称 + 地址 + 延迟状态列）；
                       servers.dat NBT 写回为后端接入项，当前演示态存储于本地。
                     </p>
                     {#if serverEdit && serverEdit.instanceId === inst.id}
@@ -453,7 +453,7 @@
                     {/if}
                     <div class="version-list">
                       {#if serversOf(inst.id).length === 0}
-                        <div class="list-note">暂无服务器条目 —— 点「添加服务器」创建（ZL2 AddServer 同款）</div>
+                        <div class="list-note">暂无服务器条目 —— 点「添加服务器」创建</div>
                       {:else}
                         {#each serversOf(inst.id) as entry (entry.id)}
                           <div class="v-row">
@@ -515,19 +515,19 @@
                     </div>
                     {#if vTab === "mods"}
                       <p class="hint">
-                        禁用 = 文件改名加 .disabled 后缀（ZL2/FCL 同款语义），文件保留、随时可启用。
+                        禁用 = 文件改名加 .disabled 后缀（参照实现/FCL 同款语义），文件保留、随时可启用。
                       </p>
                     {/if}
                   {/if}
                 </div>
               {/if}
 
-              <!-- 版本导出三步流（ZL2 VersionExports：SelectType → EditInfo → SelectFiles） -->
+              <!-- 版本导出三步流（参照实现 VersionExports：SelectType → EditInfo → SelectFiles） -->
               {#if exportState && exportState.instanceId === inst.id}
                 <div class="instance-settings export-flow" in:fade={{ duration: 140 }}>
                   <div class="card-title-row">
                     <Icon name="download" />
-                    <h3>导出版本整合包（ZL2 VersionExports 同款三步）</h3>
+                    <h3>导出版本整合包</h3>
                     <span class="title-spacer"></span>
                     <button class="btn btn-sm btn-ghost" onclick={() => (exportState = null)}>关闭</button>
                   </div>
@@ -590,7 +590,7 @@
 
 <style>
   /* 截图查看器：portal 挂 body 的全屏浮层（.rise 祖先把 fixed 劫持为相对定位，
-     ZL2 ScreenshotsManager 大图预览同位；z 70 = 盖外壳低于对话框 90） */
+     参照实现 ScreenshotsManager 大图预览同位；z 70 = 盖外壳低于对话框 90） */
   .shot-root {
     position: fixed;
     inset: 0;
@@ -635,7 +635,7 @@
 
   /* 0.2.34 横屏适配：全宽贴两缘（上限移除，类名保留作语义锚点） */
   .page-wide { width: 100%; }
-  /* ZL2：Row[ LeftMenu 2.5 | 版本列表 7.5 ]（横屏锁定后常驻，仅极窄窗折叠） */
+  /* 参照实现：Row[ LeftMenu 2.5 | 版本列表 7.5 ]（横屏锁定后常驻，仅极窄窗折叠） */
   .vm-layout {
     display: flex;
     gap: 14px;
@@ -693,7 +693,7 @@
     flex-direction: column;
     gap: 12px;
   }
-  /* 悬浮操作栏：Surface[刷新|安装新版本] + 分类 Surface（ZL2 同款两块 Surface） */
+  /* 悬浮操作栏：Surface[刷新|安装新版本] + 分类 Surface（参照实现 同款两块 Surface） */
   .vm-toolbar {
     display: flex;
     gap: 10px;

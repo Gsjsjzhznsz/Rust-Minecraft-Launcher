@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""用户设备真实视口走查：703x309 横屏（2460x1080 / 3.5 density，ZL2 同款 sensorLandscape）+ 平板
+"""用户设备真实视口走查：703x309 横屏（2460x1080 / 3.5 density，参照实现 同款 sensorLandscape）+ 平板
 1280x800。导航 = 底栏 6 项（v0.2.32 用户裁定：导航图标全部下沉底栏，顶栏无 Rail）。"""
 import asyncio, functools, http.server, pathlib, sys, threading
 from playwright.async_api import async_playwright
@@ -57,7 +57,7 @@ async def run(browser, w: int, h: int, tag: str) -> None:
     except Exception as e:
         print(f"[{tag}] home nav failed: {e}")
 
-    # 横向溢出检测（ZL2 外壳：任何页面都不应有横向滚动）
+    # 横向溢出检测（参照实现 外壳：任何页面都不应有横向滚动）
     for f in sorted(OUT.glob(f"{tag}-*.png")):
         pass
     overflow = await page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
@@ -71,7 +71,7 @@ async def main() -> None:
     serve_dist()
     async with async_playwright() as p:
         browser = await p.chromium.launch()
-        await run(browser, 703, 309, "L")   # 用户设备横屏（ZL2 同视口）
+        await run(browser, 703, 309, "L")   # 用户设备横屏（参照实现 同视口）
         await run(browser, 1280, 800, "T")   # 平板横屏（v0.2.33：底栏贴两边验证视口）
         await run(browser, 309, 703, "P")    # 极窄兜底（网页演示缩窗一类）
         await browser.close()

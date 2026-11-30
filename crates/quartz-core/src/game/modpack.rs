@@ -1,7 +1,7 @@
-//! 整合包格式识别与统一安装计划（ZL2 `game/download/modpack/install/ModpackImporter.kt`
+//! 整合包格式识别与统一安装计划（参照实现 `game/download/modpack/install/ModpackImporter.kt`
 //! + `game/download/modpack/platform/PackPlatform.kt` 1:1 架构）。
 //!
-//! 四格式识别（与 ZL2 支持矩阵一致）：
+//! 四格式识别（与 参照实现 支持矩阵一致）：
 //! - [`PackFormat::Modrinth`] —— `modrinth.index.json`（.mrpack 标准格式）
 //! - [`PackFormat::CurseForge`] —— `manifest.json`（projectID/fileID 清单）
 //! - [`PackFormat::MultiMc`] —— `instance.cfg` + `mmc-pack.json`
@@ -11,7 +11,7 @@
 //! - Modrinth：全量安装（索引文件下载 + overrides，已有管线）
 //! - MultiMc / MCBBS：纯 overrides 解压即可完整安装（无远程文件依赖）
 //! - CurseForge：overrides 可装；文件清单需 CurseForge API/MCIM 镜像解析
-//!   （ZL2 走 mcimirror.top；本项目接入排期中，失败信息给出明确缺口）
+//!   （参照实现 走 mcimirror.top；本项目接入排期中，失败信息给出明确缺口）
 
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -137,7 +137,7 @@ struct CfFileRef {
     file_id: u64,
 }
 
-/// 识别整合包格式并解析元信息（ZL2 ModpackImporter 的 format-probe 步骤 1:1）。
+/// 识别整合包格式并解析元信息（参照实现 ModpackImporter 的 format-probe 步骤 1:1）。
 pub fn detect_format(mrpack_path: &Path) -> Result<PackMeta> {
     let file = std::fs::File::open(mrpack_path)?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))?;
@@ -286,7 +286,7 @@ pub fn detect_format(mrpack_path: &Path) -> Result<PackMeta> {
 
     Err(Error::Other(
         "无法识别整合包格式：缺少 modrinth.index.json / manifest.json / instance.cfg / mcbbs.packmeta \
-         （支持 Modrinth / CurseForge / MultiMC / MCBBS 四格式，与 ZalithLauncher2 同款）"
+         （支持 Modrinth / CurseForge / MultiMC / MCBBS 四格式，与 参照启动器 同款）"
             .into(),
     ))
 }
@@ -308,7 +308,7 @@ pub fn parse_cf_modloader(id: &str) -> Option<(String, String)> {
 }
 
 /// 提取 overrides/ 目录到实例目录（MultiMC / MCBBS / CurseForge 共用；
-/// ZL2 ModpackInstaller overrides 覆盖语义一致：实例目录内同名文件以包为准）。
+/// 参照实现 ModpackInstaller overrides 覆盖语义一致：实例目录内同名文件以包为准）。
 /// 返回解压文件数。
 pub fn extract_overrides<R: Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
@@ -352,7 +352,7 @@ pub fn plan_install(mrpack_path: &Path) -> Result<(PackMeta, String)> {
             if meta.remote_files > 0 {
                 Err(Error::Other(format!(
                     "CurseForge 整合包已识别（{} 个待解析文件）：文件清单需要 CurseForge API / MCIM 镜像解析，\
-                     该数据源正在接入（ZL2 走 mod.mcimirror.top）；可先用 Modrinth 格式整合包",
+                     该数据源正在接入（参照实现 走 mod.mcimirror.top）；可先用 Modrinth 格式整合包",
                     meta.remote_files
                 )))
             } else {

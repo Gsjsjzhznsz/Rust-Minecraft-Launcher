@@ -1,7 +1,7 @@
-//! `game/` —— 启动器游戏域模块族（ZL2 `game/` 包 1:1 架构同构）。
+//! `game/` —— 启动器游戏域模块族（参照实现 `game/` 包 1:1 架构同构）。
 //!
-//! 与 ZL2 包位对应：
-//! | ZalithLauncher2                                  | Quartz (Rust)                    |
+//! 与 参照实现 包位对应：
+//! | 参照启动器                                  | Quartz (Rust)                    |
 //! |--------------------------------------------------|----------------------------------|
 //! | game/launch/GameLaunchFlow.kt                     | game/launch_flow.rs              |
 //! | game/download/modpack/install/ModpackImporter.kt  | game/modpack.rs                  |

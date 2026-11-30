@@ -1537,7 +1537,7 @@ async fn download_lwjgl(app: AppHandle, state: State<'_, AppState>) -> Result<()
 
 // ---------------------------------------------------------------------------
 // Modloader 安装 / 实例体系 / 微软与 authlib 登录 / 整合包 / 内容管理 / 设置
-// （对标 FCL / ZL2 的完整启动器功能面；编排全部在 quartz-core，命令层只做接线）
+// （对标 FCL / 参照实现 的完整启动器功能面；编排全部在 quartz-core，命令层只做接线）
 // ---------------------------------------------------------------------------
 
 /// loader 类型校验与映射：fabric / quilt / forge / neoforge / optifine。
@@ -1960,7 +1960,7 @@ async fn import_mrpack(
     if !src.exists() {
         return Err(format!("整合包文件不存在：{path}"));
     }
-    // ZL2 ModpackImporter 1:1：四格式识别（Modrinth/CurseForge/MultiMC/MCBBS）→ 安装计划分派
+    // 参照实现 ModpackImporter 1:1：四格式识别（Modrinth/CurseForge/MultiMC/MCBBS）→ 安装计划分派
     let (meta, plan) =
         quartz_core::game::modpack::plan_install(&src).map_err(|e| format!("整合包解析失败：{e}"))?;
     match plan.as_str() {
@@ -2055,7 +2055,7 @@ async fn import_mrpack(
     }
 }
 
-/// 整合包安装管线（ZL2 ModpackImporter / FCL ModpackHelper 同款编排）：
+/// 整合包安装管线（参照实现 ModpackImporter / FCL ModpackHelper 同款编排）：
 /// loader 链式安装 → 基版本 → overrides 内容文件下载。调用方已完成
 /// 索引解析与实例创建；busy 由本函数置位并在任务结束时复位。
 fn spawn_modpack_install(
@@ -2135,15 +2135,15 @@ fn spawn_modpack_install(
     });
 }
 
-// ---- 内容生态与实例操作（对标 ZL2/FCL）----
+// ---- 内容生态与实例操作（对标 参照实现/FCL）----
 
-/// 全局任务流快照（任务菜单侧板，ZL2 TaskSystem UI 同款）。
+/// 全局任务流快照（任务菜单侧板，参照实现 TaskSystem UI 同款）。
 #[tauri::command]
 fn task_list() -> Vec<quartz_core::game::TaskFlow> {
     quartz_core::game::TaskSystem::global().list()
 }
 
-/// ZL2 GameLaunchFlow 1:1 启动编排：账号凭据校验 → 模组扫描 → 完整性校验修复。
+/// 参照实现 GameLaunchFlow 1:1 启动编排：账号凭据校验 → 模组扫描 → 完整性校验修复。
 /// 每步经 task://update 上报；返回步骤报告（UI 打进启动控制台），失败带步骤错误。
 #[tauri::command]
 async fn launch_flow(
@@ -2261,7 +2261,7 @@ fn consume_pending_import(app: AppHandle, path: String) -> bool {
     true
 }
 
-/// Modrinth 搜索（模组/资源包/光影/整合包聚合下载入口，ZL2/FCL 同款分区）。
+/// Modrinth 搜索（模组/资源包/光影/整合包聚合下载入口，参照实现/FCL 同款分区）。
 #[tauri::command]
 async fn modrinth_search(
     query: Option<String>,
@@ -2305,7 +2305,7 @@ async fn modrinth_versions(
     .map_err(|e| e.to_string())
 }
 
-/// Modrinth 项目完整详情（完整描述 body + 截图 gallery，ZL2 详情页同款）。
+/// Modrinth 项目完整详情（完整描述 body + 截图 gallery，参照实现 详情页同款）。
 #[tauri::command]
 async fn modrinth_project(project: String) -> Result<modrinth::ProjectDetail, String> {
     modrinth::project(&meta::http_client(), &project)
@@ -2322,7 +2322,7 @@ async fn modrinth_install(
     version_id: String,
     kind: String,
     instance_id: Option<String>,
-    // 显式依赖版本列表（ZL2 DownloadDialog 勾选语义：勾选即装、取消勾选即跳过；
+    // 显式依赖版本列表（参照实现 DownloadDialog 勾选语义：勾选即装、取消勾选即跳过；
     // None = 保持核心自动解析 REQUIRED 闭包的历史行为）。
     dep_version_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
@@ -2376,7 +2376,7 @@ async fn modrinth_install(
                 .await
                 .map_err(|e| format!("版本解析失败：{e}"))?;
             if let Some(dep_ids) = dep_version_ids {
-                // 显式依赖列表（ZL2 DownloadDialog 勾选语义）：先依赖后本体
+                // 显式依赖列表（参照实现 DownloadDialog 勾选语义）：先依赖后本体
                 let dir_kind = match kind.as_str() {
                     "mod" => "mods",
                     "resourcepack" => "resourcepacks",
@@ -2474,7 +2474,7 @@ pub struct CfDepRef {
     pub file_id: i64,
 }
 
-/// CurseForge 搜索（MCIM 镜像优先 + 官方兜底；ZL2 双平台下载页同款）。
+/// CurseForge 搜索（MCIM 镜像优先 + 官方兜底；参照实现 双平台下载页同款）。
 #[tauri::command]
 async fn curseforge_search(
     query: Option<String>,
@@ -2527,14 +2527,14 @@ async fn curseforge_versions(
 }
 
 /// CurseForge 安装：本体 + 勾选依赖文件落内容目录；存档 zip 自动解压。
-/// （ZL2 DownloadDialog 语义：目标版本/依赖勾选由 UI 层决定后传入。）
+/// （参照实现 DownloadDialog 语义：目标版本/依赖勾选由 UI 层决定后传入。）
 #[tauri::command]
 async fn curseforge_install(
     app: AppHandle,
     state: State<'_, AppState>,
     project_id: i64,
     file_id: i64,
-    // 勾选的依赖文件（各自所属项目 id + 文件 id；ZL2 DownloadDialog 勾选语义）
+    // 勾选的依赖文件（各自所属项目 id + 文件 id；参照实现 DownloadDialog 勾选语义）
     dep_files: Option<Vec<CfDepRef>>,
     kind: String,
     instance_id: Option<String>,
@@ -2694,7 +2694,7 @@ async fn spawn_modpack_install_from_file(
     Ok(())
 }
 
-/// 实例重命名（FCL/ZL2 同款：仅改显示名，目录 id 不变）。
+/// 实例重命名（FCL/参照实现 同款：仅改显示名，目录 id 不变）。
 #[tauri::command]
 fn rename_instance_cmd(id: String, name: String) -> Result<(), String> {
     instances_store()
@@ -2703,7 +2703,7 @@ fn rename_instance_cmd(id: String, name: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// 复制实例（FCL「复制实例」/ ZL2「复制版本」同款）。返回新实例 id。
+/// 复制实例（FCL「复制实例」/ 参照实现「复制版本」同款）。返回新实例 id。
 #[tauri::command]
 fn duplicate_instance_cmd(id: String, new_name: Option<String>) -> Result<String, String> {
     let src = instances_store()
@@ -2718,7 +2718,7 @@ fn duplicate_instance_cmd(id: String, new_name: Option<String>) -> Result<String
         .map_err(|e| e.to_string())
 }
 
-/// 内容启用/禁用（FCL/ZL2 同款语义：改名 .disabled，不删文件）。
+/// 内容启用/禁用（FCL/参照实现 同款语义：改名 .disabled，不删文件）。
 /// 返回切换后的新文件名。
 #[tauri::command]
 fn toggle_content_cmd(
@@ -2757,7 +2757,7 @@ fn delete_content_cmd(
     content::delete_content(k, &name, dir.as_deref()).map_err(|e| e.to_string())
 }
 
-/// 读取截图原图（base64 data URL 前端直接展示；ZL2 ScreenshotsManager
+/// 读取截图原图（base64 data URL 前端直接展示；参照实现 ScreenshotsManager
 /// 大图预览同位）。名称经白名单校验（禁路径分隔符/..），30MB 上限防误读。
 #[tauri::command]
 fn read_screenshot_data(instance_id: Option<String>, name: String) -> Result<String, String> {
@@ -2863,7 +2863,7 @@ fn get_mirror_sources() -> serde_json::Value {
     })
 }
 
-/// 设置镜像源档位（ZL2 三档：auto / official / mirror）。
+/// 设置镜像源档位（参照实现 三档：auto / official / mirror）。
 #[tauri::command]
 fn set_mirror_sources(game: Option<String>, addon: Option<String>) -> Result<(), String> {
     let mut s = settings::load();
@@ -3949,7 +3949,7 @@ pub fn run() {
             cleanup_stale_partials();
             let diag = init_storage();
             *STORAGE_DIAG.lock().expect("锁中毒") = Some(diag);
-            // ZL2 TaskSystem 1:1 接线：全局任务流变更 → task://update 事件（任务菜单侧板）
+            // 参照实现 TaskSystem 1:1 接线：全局任务流变更 → task://update 事件（任务菜单侧板）
             let handle = _app.handle().clone();
             quartz_core::game::TaskSystem::global().set_notifier(Box::new(move |flow| {
                 let _ = handle.emit("task://update", flow);

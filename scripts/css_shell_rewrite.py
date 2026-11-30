@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""base.css 骨架重写：ZL2 MainScreen 1:1（删侧栏/底栏样式，顶栏常驻 40px）+ 矮屏紧凑 token。"""
+"""base.css 骨架重写：参照实现 MainScreen 1:1（删侧栏/底栏样式，顶栏常驻 40px）+ 矮屏紧凑 token。"""
 import sys
 
 P = "/home/z/my-project/apps/shell-tauri/ui/src/styles/base.css"
@@ -12,7 +12,7 @@ def rep(old, new):
         sys.exit(1)
     s = s.replace(old, new, 1)
 
-# 1) 顶栏常驻 40px（ZL2 TopBar 40dp）
+# 1) 顶栏常驻 40px（参照实现 TopBar 40dp）
 rep(""".topbar {
   display: none;
   align-items: center; justify-content: space-between;
@@ -21,7 +21,7 @@ rep(""".topbar {
   background: var(--bg-nav);
   border-bottom: var(--border-w) solid var(--border-dim);
   position: sticky; top: 0; z-index: 10;""",
-    """/* 顶栏（ZL2 TopBar 40dp 常驻，全部宽度下唯一外壳） */
+    """/* 顶栏（参照实现 TopBar 40dp 常驻，全部宽度下唯一外壳） */
 .topbar {
   display: flex;
   align-items: center; justify-content: space-between;
@@ -49,7 +49,7 @@ rep(""".content {
   overflow-y: auto;
 }""")
 
-# 3) 删宽屏侧栏样式（ZL2 无宽屏侧栏）：.sidebar / .brand / .brand-name /
+# 3) 删宽屏侧栏样式（参照实现 无宽屏侧栏）：.sidebar / .brand / .brand-name /
 #    .sidebar-foot / .mini-account / .mini-name（.nav/.nav-item 保留为页内可复用件）
 rep(""".sidebar {
   display: flex; flex-direction: column;
@@ -72,7 +72,7 @@ rep(""".sidebar {
   text-transform: var(--tt-display, none);
 }
 .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }""",
-    """/* ZL2 无宽屏侧栏（2026-11-29 用户裁定与 ZL2 一模一样，外壳 = TopBar + 内容区） */
+    """/* 参照实现 无宽屏侧栏（2026-11-29 用户裁定与 参照实现 一模一样，外壳 = TopBar + 内容区） */
 .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }""")
 
 rep("""@keyframes pop { 0% { transform: scale(1); } 45% { transform: scale(1.18); } 100% { transform: scale(1); } }
@@ -121,7 +121,7 @@ rep("""/* ============ 底部导航（窄屏） ============ */
   .content { padding-bottom: 24px; }
 }""",
     """/* ============ 矮屏紧凑（横屏锁定的手机：703x309 一类视口） ============
-   ZL2 在该档以 40dp 顶栏 + 紧凑列表工作；这里只收紧间距/留白，不动结构。 */
+   参照实现 在该档以 40dp 顶栏 + 紧凑列表工作；这里只收紧间距/留白，不动结构。 */
 @media (max-height: 480px) {
   .content { padding: 10px 12px; }
   .page { gap: 10px; }

@@ -5,11 +5,11 @@
   import { bytes } from "../format";
   import type { AddonInstallPlan, AddonKind, ProjectVersion, SearchHit } from "../types";
 
-  /* ZL2 下载确认对话框 1:1（_Download.Single.kt DownloadDialog 源码同构）：
+  /* 参照实现 下载确认对话框 1:1（_Download.Single.kt DownloadDialog 源码同构）：
      左列 = ChoseGameVersionLayout：安装目标版本多选（已装实例列表，
-       默认勾选当前版本 —— ZL2 selectedVersions 默认 = VersionsManager.currentVersion）；
+       默认勾选当前版本 —— 参照实现 selectedVersions 默认 = VersionsManager.currentVersion）；
      右列 = dependencyLayout：必选依赖（默认勾选、本地已装的默认不勾，
-       ZL2 isModInstalled 同款默认状态）+ 可选依赖（手动勾选）；
+       参照实现 isModInstalled 同款默认状态）+ 可选依赖（手动勾选）；
      底部 = 取消 / 确认安装（依赖勾选由 UI 决定后传入安装计划）。 */
   let {
     open,
@@ -35,7 +35,7 @@
   const hasDeps = $derived(version.dependencies.length > 0);
 
   /* portal：对话框挂 document.body（卡片祖先是 backdrop-filter/transform 容器，
-     会把 position:fixed 劫持为相对定位 —— ZL2 AppDialog 同样是窗口级浮层） */
+     会把 position:fixed 劫持为相对定位 —— 参照实现 AppDialog 同样是窗口级浮层） */
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
     return {
@@ -92,7 +92,7 @@
         const key = d.version_id ?? `p:${d.project_id}`;
         if (depChecked[key] && d.project_id) {
           /* CF 依赖 = 其项目下解析到的最新文件（ModrinthPanel resolveDepMeta
-             懒解析；ZL2 downloadDependenciesForVersions 同语义），未解析到则跳过 */
+             懒解析；参照实现 downloadDependenciesForVersions 同语义），未解析到则跳过 */
           const fileId = depMeta[d.project_id]?.fileId;
           if (fileId) depFiles.push({ projectId: d.project_id, fileId });
         }
@@ -154,11 +154,11 @@
     </div>
 
     <div class="dlg-body">
-      <!-- 左列：安装目标版本多选（ZL2 ChoseGameVersionLayout） -->
+      <!-- 左列：安装目标版本多选（参照实现 ChoseGameVersionLayout） -->
       <div class="dlg-col">
         <div class="dlg-col-title">选择安装目标版本（可多选）</div>
         {#if (instancesState.list ?? []).length === 0}
-          <div class="list-note">暂无已安装版本 —— 请先在「下载 · 游戏」分区安装一个版本（ZL2 同款前置）</div>
+          <div class="list-note">暂无已安装版本 —— 请先在「下载 · 游戏」分区安装一个版本</div>
         {:else}
           <div class="dlg-list">
             {#each instancesState.list ?? [] as inst (inst.id)}
@@ -179,7 +179,7 @@
         {/if}
       </div>
 
-      <!-- 右列：依赖（ZL2 dependencyLayout：required / optional 两组） -->
+      <!-- 右列：依赖（参照实现 dependencyLayout：required / optional 两组） -->
       {#if hasDeps}
         <div class="dlg-col">
           <div class="dlg-col-title">依赖项</div>
@@ -267,7 +267,7 @@
     padding: 16px;
     overflow: hidden;
   }
-  /* ZL2：有依赖时对话框加宽（0.8f），无依赖 0.5f */
+  /* 参照实现：有依赖时对话框加宽（0.8f），无依赖 0.5f */
   .dlg.has-deps {
     width: min(720px, calc(100vw - 32px));
   }

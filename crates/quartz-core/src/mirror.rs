@@ -32,7 +32,7 @@ const BMCLAPI_BASE: &str = "https://bmclapi2.bangbang93.com";
 const STALL_SECS: u64 = 30;
 
 /// 生成候选 URL 列表（按设置的镜像档位；保序去重）。
-/// game_source = "official" 时仅官方直连（ZL2 MirrorPriority.OFFICIAL 同款语义）；
+/// game_source = "official" 时仅官方直连（参照实现 MirrorPriority.OFFICIAL 同款语义）；
 /// auto / mirror = 镜像优先 + 直连兜底。
 pub fn candidates(url: &str) -> Vec<String> {
     let all = candidates_all(url);
