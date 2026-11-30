@@ -478,14 +478,18 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text-dim);
 }
 
-/* 顶栏（ZL2 TopBar 40dp 常驻，全部宽度下唯一外壳） */
+/* 顶栏（ZL2 TopBar 40dp 常驻，全部宽度下唯一外壳）。
+   height = 40dp + 安全区：edge-to-edge（enableEdgeToEdge）下窗口延伸到状态
+   栏后面，env(safe-area-inset-top) 把顶栏内容推到时钟/电量下方；无延伸
+   （env=0）时恒等 40px，走查断言与桌面行为不变。 */
 .topbar {
   display: flex;
   align-items: center; justify-content: space-between;
   gap: 10px;
-  height: 40px;
+  height: calc(40px + env(safe-area-inset-top, 0px));
   flex: none;
   padding: 0;
+  padding-top: env(safe-area-inset-top, 0px);
   background: var(--bg-nav);
   border-bottom: var(--border-w) solid var(--border-dim);
   position: relative; z-index: 10;
@@ -503,9 +507,10 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 /* ============ 页面 ============ */
-/* 页面容器：1100px 上限（平板近全宽，ZL2 列表全宽同款语义）；手机横屏视口
-   （703px）不受影响；页面内部再按分区比例分栏 */
-.page { max-width: 1100px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+/* 页面容器：全宽流式（2026-11-30 用户裁定横屏适配「贴两边」：宽横屏视口下
+   内容不再 1100px 居中成条，任何视口都贴内容区两缘 = ZL2 列表全宽同款；
+   手机横屏 703px 行为不变；页面内部再按分区比例分栏） */
+.page { width: 100%; display: flex; flex-direction: column; gap: 16px; }
 .page-head h2 {
   font-size: 24px;
   font-weight: var(--weight-display, 800);

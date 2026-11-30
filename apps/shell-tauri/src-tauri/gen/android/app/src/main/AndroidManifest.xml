@@ -37,13 +37,22 @@
         <!-- resizeableActivity=true：ZL2 Manifest 同款（ZalithLauncher2
              application 节逐字对照），声明应用支持任意窗口尺寸，平板/自由窗口/
              分屏下不再被信箱居中，WebView 随窗口全宽渲染，底栏贴两缘；
-             appCategory=game：ZL2 同款，游戏分类。 -->
+             appCategory=game：ZL2 同款，游戏分类。
+             android.max_aspect：Android 7.0-8.1 的信箱规则——未声明该
+             meta-data 的应用长宽比上限 1.86，超出按兼容窗口居中；声明 2.4
+             （Play 官方推荐档）后任意平板比例（16:10/3:2）都按全屏渲染。
+             v0.2.33 实测 APK 已带 resizeableActivity 仍有设备反馈不行，
+             0.2.34 把全部已知信箱触发条件补齐。 -->
+        <meta-data
+            android:name="android.max_aspect"
+            android:value="2.4" />
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density"
             android:launchMode="singleTask"
             android:label="@string/main_activity_title"
             android:name=".MainActivity"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize"
             android:screenOrientation="sensorLandscape">
             <!-- 启动器 UI 固定横屏（ZL2 1:1：ZalithLauncher2 全部 Activity 均
                  sensorLandscape —— 2026-11-29 用户实测竖屏布局离谱的根因：此前锁

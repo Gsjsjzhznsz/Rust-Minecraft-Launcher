@@ -78,25 +78,52 @@ async def main() -> None:
 
         # ---- 平板全宽（2026-11-29 用户反馈「平板底栏不贴两边」）----
         # Manifest 已加 resizeableActivity=true + supports-screens 全档（ZL2 同款），
-        # 平板（1280x800 CSS 视口）下 WebView 全宽渲染：底栏 x=0 且宽度=视口宽，
-        # 首项左缘贴 0、末项右缘贴视口右缘（无信箱居中）。
-        await page.set_viewport_size({"width": 1280, "height": 800})
-        await page.wait_for_timeout(500)
+        # 平板下 WebView 全宽渲染：底栏 x=0 且宽度=视口宽，首项左缘贴 0、末项
+        # 右缘贴视口右缘（无信箱居中）。
+        # ---- 横屏适配（2026-11-30 用户裁定「给横屏适配」）----
+        # 0.2.33 APK 实测 Manifest 已带 resizeableActivity 仍被报不行：
+        # ①页面容器 1100px 居中上限 → 宽横屏下内容成条不贴边，0.2.34 移除上限
+        #   全宽流式；②Android 7/8 max_aspect 信箱规则 → Manifest 补声明。
+        # 宽横屏三档视口断言：外壳顶/底栏全宽贴两边、页面容器 x=16（content
+        # padding）且宽=视口-32、无横向溢出（信箱居中 / 上限回潮即失败）。
+        for tw, th, tag in ((1280, 800, "1280"), (1366, 1024, "1366"), (1600, 900, "1600")):
+            await page.set_viewport_size({"width": tw, "height": th})
+            await page.wait_for_timeout(450)
+            vp = page.viewport_size
+            bn_box = await page.locator(".bottom-nav").bounding_box()
+            assert bn_box and abs(bn_box["x"]) < 1 and abs(bn_box["width"] - vp["width"]) < 2, (
+                f"{tw}x{th} 底栏未贴两边：{bn_box}"
+            )
+            first_item = await page.locator(".bottom-nav .bn-item").first.bounding_box()
+            last_item = await page.locator(".bottom-nav .bn-item").last.bounding_box()
+            assert first_item and first_item["x"] < 8, f"{tw}x{th} 底栏首项未贴左缘：x={first_item and first_item['x']}"
+            assert last_item and abs(last_item["x"] + last_item["width"] - vp["width"]) < 8, (
+                f"{tw}x{th} 底栏末项未贴右缘"
+            )
+            tb_box = await page.locator(".topbar").bounding_box()
+            assert tb_box and abs(tb_box["width"] - vp["width"]) < 2, f"{tw}x{th} 顶栏未全宽"
+            zl_box = await page.locator(".zl-home").bounding_box()
+            assert zl_box and abs(zl_box["x"] - 16) < 6, (
+                f"{tw}x{th} 主页容器未贴左缘（应=content padding 16）：x={zl_box and zl_box['x']}"
+            )
+            assert zl_box and zl_box["width"] >= vp["width"] - 36, (
+                f"{tw}x{th} 主页容器宽 {zl_box and zl_box['width']}px < 视口-32：1100px 居中上限回潮"
+            )
+            overflow_px = await page.evaluate(
+                "document.documentElement.scrollWidth - document.documentElement.clientWidth")
+            assert overflow_px <= 0, f"{tw}x{th} 横向溢出 {overflow_px}px（横屏适配回归）"
+            await page.screenshot(path=str(OUT / f"00c-landscape-{tag}-fullwidth.png"))
+        # 版本页 .page 全局容器同规则（.page + .page-wide 双类）
+        await page.set_viewport_size({"width": 1366, "height": 1024})
+        await page.wait_for_timeout(400)
+        await go_rail("版本")
+        pg_box = await page.locator("section.page").first.bounding_box()
         vp = page.viewport_size
-        bn_box = await page.locator(".bottom-nav").bounding_box()
-        assert bn_box and abs(bn_box["x"]) < 1, f"平板底栏未贴左缘：x={bn_box and bn_box['x']}"
-        assert bn_box and abs(bn_box["width"] - vp["width"]) < 2, (
-            f"平板底栏宽度 {bn_box and bn_box['width']} ≠ 视口 {vp['width']}：底栏未贴两边（信箱居中回潮）"
+        assert pg_box and abs(pg_box["x"] - 16) < 6 and pg_box["width"] >= vp["width"] - 36, (
+            f"1366 版本页 .page 未全宽贴边：{pg_box}"
         )
-        first_item = await page.locator(".bottom-nav .bn-item").first.bounding_box()
-        last_item = await page.locator(".bottom-nav .bn-item").last.bounding_box()
-        assert first_item and first_item["x"] < 8, f"平板底栏首项未贴左缘：x={first_item and first_item['x']}"
-        assert last_item and abs(last_item["x"] + last_item["width"] - vp["width"]) < 8, (
-            "平板底栏末项未贴右缘"
-        )
-        tb_box = await page.locator(".topbar").bounding_box()
-        assert tb_box and abs(tb_box["width"] - vp["width"]) < 2, "平板顶栏未全宽"
-        await page.screenshot(path=str(OUT / "00b-tablet-1280-shell.png"))
+        await page.screenshot(path=str(OUT / "00d-landscape-1366-versions.png"))
+        await go_home()
         await page.set_viewport_size({"width": 703, "height": 309})
         await page.wait_for_timeout(400)
 

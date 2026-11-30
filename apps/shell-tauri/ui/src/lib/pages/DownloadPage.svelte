@@ -398,7 +398,8 @@
 </section>
 
 <style>
-  .page-wide { max-width: 1100px; }
+  /* 0.2.34 横屏适配：全宽贴两缘（上限移除，类名保留作语义锚点） */
+  .page-wide { width: 100%; }
   /* ZL2：左侧 NavigationRailItem 分区列表 + 右侧内容 */
   .dl-layout {
     display: flex;

@@ -271,13 +271,13 @@
 </div>
 
 <style>
-  /* ZL2 LauncherScreen：Row[ HomeGrid 7 | ActionMenu 3 ] */
+  /* ZL2 LauncherScreen：Row[ HomeGrid 7 | ActionMenu 3 ]
+     （0.2.34 横屏适配：去掉 1100px 居中上限，全宽贴两缘） */
   .zl-home {
     display: flex;
     gap: 14px;
     align-items: stretch;
-    max-width: 1100px;
-    margin: 0 auto;
+    width: 100%;
   }
   .home-grid-area {
     flex: 7;

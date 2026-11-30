@@ -758,8 +758,7 @@
   .mr-detail {
     height: 100%;
     width: 100%;
-    max-width: 1100px;
-    margin: 0 auto;
+    /* 0.2.34 横屏适配：去掉 1100px 居中上限，覆盖层内容全宽贴两缘 */
     display: flex;
     flex-direction: column;
     padding: 10px 14px 12px;

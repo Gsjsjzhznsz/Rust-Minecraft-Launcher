@@ -633,7 +633,8 @@
     opacity: 0.85;
   }
 
-  .page-wide { max-width: 1100px; }
+  /* 0.2.34 横屏适配：全宽贴两缘（上限移除，类名保留作语义锚点） */
+  .page-wide { width: 100%; }
   /* ZL2：Row[ LeftMenu 2.5 | 版本列表 7.5 ]（横屏锁定后常驻，仅极窄窗折叠） */
   .vm-layout {
     display: flex;
