@@ -323,6 +323,25 @@ pub fn install_dir(id: &str) -> PathBuf {
     paths::runtime_dir().join("renderers").join(id)
 }
 
+/// v0.2.38 起部分渲染器 egl_lib = 系统 EGL 特殊值：gl4es / nggl4es 的包装器
+/// 库不带 EGL 实现（readelf 实证无 EGL 导出），参照实现 NGGL4ESRenderer /
+/// GL4ESRenderer 同款走系统 libEGL —— 按裸名 dlopen，不落渲染层目录。
+pub const SYSTEM_EGL_LIB: &str = "libEGL.so";
+
+/// egl_lib 里真正需要落盘的部分：系统 EGL 特殊值返回 None（完整性校验跳过）。
+///
+/// v0.2.39 修复 v0.2.38 回归（实机「各种资源依旧不行」）：is_installed 与安装
+/// 后校验都按 `dir.join(egl_lib).exists()` 判完整性，而系统特殊值故意不落盘
+/// → 永假 —— gl4es / nggl4es 永远显示「未安装」、安装必报
+/// 「渲染层安装不完整（缺 libEGL.so）」、启动 ensure 走同一死循环。
+pub fn egl_lib_on_disk(spec: &RendererSpec) -> Option<&'static str> {
+    if spec.egl_lib == SYSTEM_EGL_LIB {
+        None
+    } else {
+        Some(spec.egl_lib)
+    }
+}
+
 /// 安装完整性：EGL 库、GL 库与全部预载依赖（preload 清单）均存在。
 /// v0.2.4 修复：旧版只查 egl/gl 两库 —— zink 白名单后补的 libc++_shared.so
 /// 在旧设备残缺包上探测不到，预载链断裂（EGL 初始化 0x3001）→ 启动即崩 255。
@@ -332,7 +351,11 @@ pub fn is_installed(id: &str) -> bool {
         return false;
     };
     let dir = install_dir(id);
-    if dir.join(spec.egl_lib).exists()
+    // v0.2.39：系统 EGL 特殊值（libEGL.so）不落盘，不参与磁盘校验。
+    let egl_ok = egl_lib_on_disk(spec)
+        .map(|e| dir.join(e).exists())
+        .unwrap_or(true);
+    if egl_ok
         && dir.join(spec.gl_lib).exists()
         && spec.preload.iter().all(|p| dir.join(p).exists())
     {
@@ -649,8 +672,11 @@ pub async fn download_and_install(
         // v0.2.22 已改回 参照实现 原名 libzink_dri.so），用户看到的却是「缺少
         // libEGL_mesa.so」）
         let mut missing: Vec<&str> = Vec::new();
-        if !dir.join(spec.egl_lib).exists() {
-            missing.push(spec.egl_lib);
+        // v0.2.39：系统 EGL 特殊值不落盘，不进缺失清单（见 egl_lib_on_disk）。
+        if let Some(e) = egl_lib_on_disk(spec) {
+            if !dir.join(e).exists() {
+                missing.push(e);
+            }
         }
         if !dir.join(spec.gl_lib).exists() {
             missing.push(spec.gl_lib);
@@ -829,6 +855,45 @@ mod tests {
         }
         assert!(launch_env("virgl").iter().any(|(k, v)| k == "VTEST_SOCKET_NAME"));
         assert!(launch_env("nggl4es").iter().any(|(k, v)| k == "LIBGL_GL" && v == "31"));
+    }
+
+    /// v0.2.39：系统 libEGL 特殊值不落盘 —— is_installed/安装校验必须跳过
+    ///（v0.2.38 回归：gl4es/nggl4es 永远「未安装」且安装必败
+    /// 「渲染层安装不完整（缺 libEGL.so）」，实机「各种资源依旧不行」根因之一）。
+    #[test]
+    fn system_egl_special_value_skipped_in_completeness() {
+        let _guard = crate::runtime::tests::TEST_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("qz-sysegl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        paths::set_runtime_root(root.clone());
+
+        // gl4es：只落 gl_lib（libgl4es_114.so），无 egl_lib 文件、无 preload
+        let dir = install_dir("gl4es");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("libgl4es_114.so"), b"x").unwrap();
+        assert!(
+            is_installed("gl4es"),
+            "系统 libEGL 特殊值不得参与磁盘完整性校验"
+        );
+
+        // nggl4es：gl_lib + preload 两件（libc++_shared -> shaderconv），无 egl_lib
+        let dir = install_dir("nggl4es");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("libng_gl4es.so"), b"x").unwrap();
+        std::fs::write(dir.join("libc++_shared.so"), b"x").unwrap();
+        std::fs::write(dir.join("libshaderconv.so"), b"x").unwrap();
+        assert!(is_installed("nggl4es"));
+
+        // 反例：egl_lib 真实落盘型（mobileglues）缺文件仍判未安装
+        assert!(!is_installed("mobileglues"));
+        // 反例：gl_lib 缺失仍判未安装
+        assert!(!is_installed("zink"));
+
+        paths::set_runtime_root(std::env::temp_dir().join("quartz-test-root"));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

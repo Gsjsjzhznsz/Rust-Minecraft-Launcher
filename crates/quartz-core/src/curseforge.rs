@@ -26,8 +26,9 @@ use std::path::{Path, PathBuf};
 pub const OFFICIAL_API: &str = "https://api.curseforge.com/v1";
 /// MCIM 公共镜像（免 key；mcim-rust-api 项目的 CurseForge 代理）。
 pub const MCIM_API: &str = "https://mod.mcimirror.top/curseforge/v1";
-/// MCIM CDN（替换 edge.forgecdn.net 的文件下载宿主）。
-pub const MCIM_CDN: &str = "https://mod.mcimirror.top";
+/// MCIM CDN（替换 edge.forgecdn.net 的文件下载宿主；v0.2.39 起归一到
+/// mirror::MCIM_CDN —— 双源易漂移）。
+pub use crate::mirror::MCIM_CDN;
 /// CurseForge 文件 CDN 宿主。
 pub const FORGECDN_HOST: &str = "https://edge.forgecdn.net";
 /// CurseForge 分页单页最大返回数量（参照实现 CURSEFORGE_MAX_PAGE_SIZE 同款）。

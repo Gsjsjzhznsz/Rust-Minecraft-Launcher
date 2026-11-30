@@ -394,12 +394,18 @@ class MainActivity : TauriActivity() {
     val wv = webView ?: return
     try {
       val (l, t, r, b) = safeLast
+      // v0.2.39 修复 v0.2.38 回归（实机「屏幕安全区位置过大」）：WindowInsets
+      // 给的是物理像素，而 WebView 的 CSS px = 密度无关像素（dp）—— 直接注入
+      // 会被放大 density 倍（2.75x 机型挖孔 ~100px 被当 ~100dp，顶栏被顶出天际）。
+      // 统一换算成 dp 再注入。
+      val d = resources.displayMetrics.density.coerceAtLeast(0.1f)
+      fun dp(v: Int): String = String.format(java.util.Locale.US, "%.2f", v / d)
       val js = buildString {
         append("(()=>{const s=document.documentElement.style;")
-        append("s.setProperty('--qz-safe-top','${t}px');")
-        append("s.setProperty('--qz-safe-right','${r}px');")
-        append("s.setProperty('--qz-safe-bottom','${b}px');")
-        append("s.setProperty('--qz-safe-left','${l}px');")
+        append("s.setProperty('--qz-safe-top','${dp(t)}px');")
+        append("s.setProperty('--qz-safe-right','${dp(r)}px');")
+        append("s.setProperty('--qz-safe-bottom','${dp(b)}px');")
+        append("s.setProperty('--qz-safe-left','${dp(l)}px');")
         append("document.documentElement.dispatchEvent(new CustomEvent('qz-safe'))})()")
       }
       wv.evaluateJavascript(js, null)

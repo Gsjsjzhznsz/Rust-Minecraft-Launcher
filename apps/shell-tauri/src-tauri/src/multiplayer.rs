@@ -334,21 +334,18 @@ pub async fn download_core(
         let url = release_zip_url();
 
         let client = quartz_core::meta::http_client();
-        let resp = client
-            .get(&url)
-            .send()
+        // v0.2.39：接入镜像候选链（原裸直连 GitHub —— 国内网络极易握手超时
+        // /传输中途重置，联机内核因此「下载不了」；渲染器/JRE 下载早已走
+        // 同款通道）。候选 = 3 个 GitHub 加速代理 + 官方直连兜底，读流带
+        // 30s 停滞检测。
+        let mut resp = quartz_core::mirror::get_stream(&client, &url)
             .await
-            .map_err(|e| format!("下载请求失败：{e}（检查网络/下载源）"))?;
-        if !resp.status().is_success() {
-            return Err(format!("下载失败：HTTP {}", resp.status()));
-        }
+            .map_err(|e| e.to_string())?;
         let total = resp.content_length().unwrap_or(0);
         let mut file = std::fs::File::create(&zip_path)
             .map_err(|e| format!("临时文件创建失败：{e}"))?;
         let mut got: u64 = 0;
-        let mut stream = resp;
-        while let Some(chunk) = stream
-            .chunk()
+        while let Some(chunk) = quartz_core::mirror::next_chunk(&mut resp)
             .await
             .map_err(|e| format!("下载中断：{e}"))?
         {

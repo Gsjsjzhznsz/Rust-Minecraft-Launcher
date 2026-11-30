@@ -28,6 +28,15 @@ const GH_PROXIES: &[&str] = &[
 /// Mojang 官方源国内镜像（BMCLAPI）。
 const BMCLAPI_BASE: &str = "https://bmclapi2.bangbang93.com";
 
+/// MCIM 文件镜像（mod.mcimirror.top）：Modrinth / CurseForge CDN 的社区镜像
+///（官方规则：cdn.modrinth.com -> mod.mcimirror.top；edge.forgecdn.net ->
+/// mod.mcimirror.top —— CF 侧候选由 curseforge::map_mcim_mirror 生成，走本常量）。
+/// MCIM 只缓存 Mod（≤20MB），整合包/资源包/大文件未缓存会 40x —— 候选链
+/// 自动落到官方直连，无害。
+pub const MCIM_CDN: &str = "https://mod.mcimirror.top";
+/// Modrinth CDN 宿主。
+const MODRINTH_CDN: &str = "https://cdn.modrinth.com/";
+
 /// 流停滞超时（秒）：读流间隔超过该值视为连接死亡（小区网络/代理抖动兜底）。
 const STALL_SECS: u64 = 30;
 
@@ -51,7 +60,9 @@ pub fn candidates(url: &str) -> Vec<String> {
 
 /// 判断候选是否为镜像/代理（official 档位下会被过滤掉）。
 fn is_mirror_candidate(url: &str) -> bool {
-    url.starts_with(BMCLAPI_BASE) || GH_PROXIES.iter().any(|p| url.starts_with(p))
+    url.starts_with(BMCLAPI_BASE)
+        || url.starts_with(MCIM_CDN)
+        || GH_PROXIES.iter().any(|p| url.starts_with(p))
 }
 
 /// 全量候选（镜像优先、直连兜底；保序去重）。
@@ -81,6 +92,12 @@ fn candidates_all(url: &str) -> Vec<String> {
         push(url.to_string());
     } else if let Some(rest) = url.strip_prefix(RESOURCES) {
         push(format!("{BMCLAPI_BASE}/assets/{rest}"));
+        push(url.to_string());
+    } else if let Some(rest) = url.strip_prefix(MODRINTH_CDN) {
+        // v0.2.39：Modrinth 文件下载接入 MCIM 镜像（此前只直连 cdn.modrinth.com
+        // —— Cloudflare 国内慢/抖动，模组下载是「各种资源不行」的常见受害者；
+        // 与 curseforge.rs 的 MCIM 候选同语义：镜像优先，直连兜底）。
+        push(format!("{MCIM_CDN}/{rest}"));
         push(url.to_string());
     } else if url.starts_with(GH_RAW) || url.starts_with(GH_MAIN) {
         for p in GH_PROXIES {
@@ -169,6 +186,19 @@ mod tests {
         assert_eq!(c.len(), 4);
         assert!(c[0].contains("ghfast.top/https://raw.githubusercontent.com/"));
         assert_eq!(c[3], url);
+    }
+
+    /// v0.2.39：Modrinth CDN 接入 MCIM 镜像（镜像优先、直连兜底）。
+    #[test]
+    fn modrinth_cdn_mcim_first_direct_fallback() {
+        let url = "https://cdn.modrinth.com/data/AANobbMI/versions/abc/sodium.jar";
+        let c = candidates(url);
+        assert_eq!(c.len(), 2, "1 MCIM 镜像 + 1 直连");
+        assert_eq!(
+            c[0],
+            "https://mod.mcimirror.top/data/AANobbMI/versions/abc/sodium.jar"
+        );
+        assert_eq!(c[1], url);
     }
 
     #[test]
