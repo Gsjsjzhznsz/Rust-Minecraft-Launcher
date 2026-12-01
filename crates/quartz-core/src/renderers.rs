@@ -514,7 +514,12 @@ pub fn launch_env(id: &str) -> Vec<(String, String)> {
             ),
         ],
         // VirGL：参照 VirGLRenderer + egl_bridge.c gallium_virgl 分支 1:1
-        //（virpipe + 关闭 frontbuffer flush + GL4.3 覆写 + vtest socket 落缓存目录）。
+        //（virpipe + 关闭 frontbuffer flush + GL4.3 覆写 + vtest socket）。
+        // v0.2.42：socket 落 runtime_dir/virgl/（应用私有内部存储）——原
+        // game_root/cache 在 /storage/emulated/0 FUSE 上 ①目录从未创建
+        // ②FUSE 文件系统不支持 unix socket bind，实测 ENOENT→服务端起不来→
+        // 客户端 lost connection→SIGABRT（launch-1796129407 实机日志）。
+        // 与 multiplayer.rs mp_dir 同址语义：内部目录可 bind。
         "virgl" => vec![
             ("GALLIUM_DRIVER".into(), "virpipe".into()),
             ("OSMESA_NO_FLUSH_FRONTBUFFER".into(), "1".into()),
@@ -522,8 +527,8 @@ pub fn launch_env(id: &str) -> Vec<(String, String)> {
             ("MESA_GLSL_VERSION_OVERRIDE".into(), "430".into()),
             (
                 "VTEST_SOCKET_NAME".into(),
-                paths::game_root()
-                    .join("cache")
+                paths::runtime_dir()
+                    .join("virgl")
                     .join(".virgl_test")
                     .to_string_lossy()
                     .into_owned(),
@@ -907,7 +912,7 @@ mod tests {
         }
         assert!(launch_env("virgl")
             .iter()
-            .any(|(k, v)| k == "VTEST_SOCKET_NAME"));
+            .any(|(k, _v)| k == "VTEST_SOCKET_NAME"));
         assert!(launch_env("nggl4es")
             .iter()
             .any(|(k, v)| k == "LIBGL_GL" && v == "31"));

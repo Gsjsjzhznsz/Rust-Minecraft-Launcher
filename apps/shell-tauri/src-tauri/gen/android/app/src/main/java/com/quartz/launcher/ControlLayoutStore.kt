@@ -94,6 +94,7 @@ object ControlLayoutStore {
                 "mouse" -> b.optInt("mouseButton", -1) in 0..2
                 "scroll" -> b.optDouble("scrollDelta", 0.0) != 0.0
                 "special" -> b.optString("action") in setOf("ime", "sensitivity", "sprint", "pick")
+                "joystick" -> b.optInt("w", 0) >= 96 && b.optInt("h", 0) >= 96
                 else -> false
             }
             if (ok) out.add(b)

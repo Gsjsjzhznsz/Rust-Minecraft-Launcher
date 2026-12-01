@@ -242,19 +242,32 @@
   .topbar-rail-btn:hover { color: var(--text); background: var(--bg-hover); }
   .topbar-rail-btn :global(.icon) { width: 24px; height: 24px; }
 
-  /* 底部导航：6 项图标 + 小标签（用户裁定恢复，常驻全部宽度）
-     v0.2.38：padding-bottom 优先读壳层注入的 --qz-safe-bottom
-     （Android WebView env() 恒 0，手势条/挖孔避让靠注入值）。 */
+  /* 底部导航 v0.2.42 胶囊悬浮化（用户裁定「底栏和侧栏改成胶囊悬浮」）：
+     竖屏 = 底部居中悬浮胶囊（fixed + 全圆角 + 毛玻璃 + 投影，手势条外推）；
+     横屏 = 左侧悬浮胶囊列（grid 列内 margin + 全圆角）。内容区让位：竖屏下
+     .content 底部预留胶囊高度，横屏恢复常规 padding。 */
   .bottom-nav {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)) + 10px);
+    z-index: 40;
     display: flex;
     align-items: stretch;
-    flex: none;
-    height: calc(52px + var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)));
+    width: min(520px, calc(100% - 24px));
+    height: 56px;
+    border-radius: 999px;
+    border: var(--border-w) solid var(--border-dim);
     background: var(--bg-nav);
-    border-top: var(--border-w) solid var(--border-dim);
-    position: relative;
-    z-index: 10;
-    padding-bottom: var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    overflow: hidden;
+    padding-bottom: 0;
+  }
+  /* 内容区让位（竖屏胶囊悬浮后不遮内容尾） */
+  .content {
+    padding-bottom: calc(76px + var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .bn-item {
     flex: 1;
@@ -276,9 +289,10 @@
   .bn-item :global(.icon) { width: 20px; height: 20px; flex: none; }
   .bn-item:hover { color: var(--text); }
   .bn-item.active { color: var(--accent); font-weight: 700; }
-  /* 矮屏（横屏手机 309px 高）：底栏收紧到 46px */
-  @media (max-height: 360px) {
-    .bottom-nav { height: 46px; }
+  .bn-item.active :global(.icon) { transform: translateY(-1px) scale(1.08); }
+  /* 矮竖屏：胶囊收紧 */
+  @media (max-height: 480px) and (orientation: portrait) {
+    .bottom-nav { height: 50px; }
     .bn-item { gap: 2px; font-size: 10px; }
     .bn-item :global(.icon) { width: 18px; height: 18px; }
   }
@@ -296,29 +310,36 @@
      否决）：外壳转 grid，6 个导航项原地变左侧 Rail（M3 NavigationRail 同构：
      窄列 + 图标叠小标签），纵向空间全数还给内容；orientation:landscape 覆盖
      手机横屏（矮视口）与平板/桌面横窗（高视口）全部形态；竖屏仍是底部导航。
-     DOM 不动、纯布局切换。 */
+     DOM 不动、纯布局切换。v0.2.42：Rail 悬浮胶囊列（全圆角 + 毛玻璃 + 投影）。 */
   @media (orientation: landscape) {
     .app-shell {
       display: grid;
       /* 第一列 = 安全区（挖孔在侧缘时不压 Rail 图标；桌面/无缺口 = 0） */
-      grid-template-columns: var(--qz-safe-left, 0px) 56px minmax(0, 1fr);
+      grid-template-columns: var(--qz-safe-left, 0px) 64px minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr);
     }
     .topbar { grid-column: 1 / -1; grid-row: 1; }
-    .content { grid-column: 3; grid-row: 2; min-width: 0; }
+    .content {
+      grid-column: 3; grid-row: 2;
+      min-width: 0;
+      padding-bottom: 16px;
+    }
     .bottom-nav {
+      position: static;
+      transform: none;
       grid-column: 2; grid-row: 2;
-      flex-direction: column;
-      align-items: stretch;
-      justify-content: flex-start;
+      align-self: start;
+      justify-self: center;
+      margin-top: 10px;
       width: 56px;
       height: auto;
-      padding-bottom: 0;
-      border-top: none;
-      border-right: var(--border-w) solid var(--border-dim);
+      flex-direction: column;
+      align-items: stretch;
+      padding: 6px 0;
+      border-radius: 999px;
       overflow-y: auto;
     }
-    .bn-item { padding: 3px 2px; gap: 1px; font-size: 10px; }
+    .bn-item { padding: 6px 2px; gap: 2px; font-size: 9.5px; }
     .bn-item :global(.icon) { width: 18px; height: 18px; }
   }
 

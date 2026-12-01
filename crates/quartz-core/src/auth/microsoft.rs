@@ -264,6 +264,7 @@ pub async fn device_code_login(
         refresh_token: msa.refresh_token.clone(),
         user_type: Some("msa".to_string()),
         authlib_server: None,
+        skin: None,
     })
 }
 

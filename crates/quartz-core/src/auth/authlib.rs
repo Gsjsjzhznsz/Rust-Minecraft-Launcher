@@ -248,6 +248,7 @@ pub async fn login(
         refresh_token: None,
         user_type: Some("msa".into()),
         authlib_server: Some(server),
+        skin: None,
     })
 }
 

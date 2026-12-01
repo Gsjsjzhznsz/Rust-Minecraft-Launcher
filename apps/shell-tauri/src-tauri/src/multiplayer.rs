@@ -80,9 +80,11 @@ fn release_zip_url_primary() -> String {
 }
 
 /// 官方 GitHub 直链（兜底；同样经 mirror 候选链 = GH 加速代理 + 直连）。
+/// v0.2.42：官方资产名带 v 前缀（easytier-linux-aarch64-v2.6.4.zip，
+/// 无 v 名 404 —— 本会话 gh 代理实测），预发行版收编名不变（无 v）。
 fn release_zip_url() -> String {
     format!(
-        "https://github.com/EasyTier/EasyTier/releases/download/{RELEASE_TAG}/{}-{MP_VERSION}.zip",
+        "https://github.com/EasyTier/EasyTier/releases/download/{RELEASE_TAG}/{}-{RELEASE_TAG}.zip",
         release_zip_name()
     )
 }

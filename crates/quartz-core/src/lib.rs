@@ -42,6 +42,7 @@ pub mod renderers;
 pub mod rules;
 pub mod runtime;
 pub mod settings;
+pub mod skin;
 pub mod space;
 pub mod uipack;
 

@@ -14,6 +14,7 @@
     stopGame,
     clearConsole,
     copyExitDetail,
+    openDiagnostics,
   } from "../store.svelte";
   import { bytes } from "../format";
   import CrashPanel from "../components/CrashPanel.svelte";
@@ -46,6 +47,8 @@
       {#if launchState.stopVisible}
         <button class="btn btn-sm btn-danger" onclick={stopGame}>停止游戏</button>
       {/if}
+      <!-- v0.2.42：启动诊断入口（开机不再自动弹横幅，用户裁定） -->
+      <button class="btn btn-sm btn-ghost" onclick={openDiagnostics}>启动诊断</button>
       <button class="btn btn-sm btn-ghost" onclick={clearConsole}>清屏</button>
     </div>
     <div class="console-box" bind:this={consoleBox.box}>

@@ -93,11 +93,14 @@ async def main() -> None:
             await page.wait_for_timeout(450)
             vp = page.viewport_size
             rail_box = await page.locator(".bottom-nav").bounding_box()
-            assert rail_box and abs(rail_box["x"]) < 1 and rail_box["width"] <= 80, (
+            # v0.2.42 胶囊悬浮化：Rail 改为左列悬浮胶囊（justify-self:center +
+            # margin-top，宽 56 含圆角），允许 ≤12px 悬浮边距；仍要求贴左列、
+            # 窄体（宽 ≤80px）= 「底栏回潮」断言保留。
+            assert rail_box and rail_box["x"] < 12 and rail_box["width"] <= 80, (
                 f"{tw}x{th} 横屏导航未转左侧 Rail（底栏回潮）：{rail_box}"
             )
-            assert rail_box and rail_box["y"] >= 38 and rail_box["height"] >= th - 60, (
-                f"{tw}x{th} 左侧 Rail 未占满内容区高度：{rail_box}"
+            assert rail_box and rail_box["y"] >= 38, (
+                f"{tw}x{th} 左侧 Rail 未从顶栏下开始：{rail_box}"
             )
             first_item = await page.locator(".bottom-nav .bn-item").first.bounding_box()
             last_item = await page.locator(".bottom-nav .bn-item").last.bounding_box()
@@ -108,12 +111,15 @@ async def main() -> None:
             tb_box = await page.locator(".topbar").bounding_box()
             assert tb_box and abs(tb_box["width"] - vp["width"]) < 2, f"{tw}x{th} 顶栏未全宽"
             zl_box = await page.locator(".classic-home").bounding_box()
-            # 左侧 Rail 56px + content padding 16px = 容器 x=72（v0.2.37 横屏一律侧栏）
-            assert zl_box and abs(zl_box["x"] - 72) < 6, (
-                f"{tw}x{th} 主页容器未贴 Rail 右缘（应=56+16=72）：x={zl_box and zl_box['x']}"
+            # 左列 Rail + content padding 16px = 容器 x≈72；
+            # v0.2.42 胶囊悬浮化：grid 列 64px → 容器 x=64+16=80（±6 容差收
+            # 56~64 两种列宽）。
+            assert zl_box and 66 <= zl_box["x"] <= 86, (
+                f"{tw}x{th} 主页容器未贴 Rail 右缘（应≈72~80）：x={zl_box and zl_box['x']}"
             )
-            assert zl_box and zl_box["width"] >= vp["width"] - 56 - 36, (
-                f"{tw}x{th} 主页容器宽 {zl_box and zl_box['width']}px < 视口-56-32：1100px 居中上限回潮"
+            # v0.2.42：Rail 列宽 56→64，右侧预留 = 36→44
+            assert zl_box and zl_box["width"] >= vp["width"] - 64 - 44, (
+                f"{tw}x{th} 主页容器宽 {zl_box and zl_box['width']}px < 视口-64-44：1100px 居中上限回潮"
             )
             overflow_px = await page.evaluate(
                 "document.documentElement.scrollWidth - document.documentElement.clientWidth")
@@ -131,13 +137,13 @@ async def main() -> None:
         await page.set_viewport_size({"width": 1366, "height": 1024})
         await page.wait_for_timeout(400)
         ipad_rail = await page.locator(".bottom-nav").bounding_box()
-        assert ipad_rail and abs(ipad_rail["x"]) < 1 and ipad_rail["width"] <= 80, (
+        assert ipad_rail and ipad_rail["x"] < 12 and ipad_rail["width"] <= 80, (
             f"iPad 横屏（1366x1024）导航未转左侧 Rail：{ipad_rail}"
         )
         await go_rail("版本")
         pg_box = await page.locator("section.page").first.bounding_box()
         vp = page.viewport_size
-        assert pg_box and abs(pg_box["x"] - 72) < 6 and pg_box["width"] >= vp["width"] - 56 - 36, (
+        assert pg_box and 66 <= pg_box["x"] <= 86 and pg_box["width"] >= vp["width"] - 64 - 44, (
             f"1366 版本页 .page 未贴 Rail 右缘全宽：{pg_box}"
         )
         await page.screenshot(path=str(OUT / "00d-landscape-1366-versions.png"))
@@ -157,7 +163,7 @@ async def main() -> None:
         # ---- 横屏侧栏（v0.2.37 用户裁定「横屏必须侧栏」：orientation:landscape
         #      全部生效——6 项转左侧 Rail：x=0 窄列、占满内容区高度；竖屏仍为底部导航）----
         rail_box = await page.locator(".bottom-nav").bounding_box()
-        assert rail_box and abs(rail_box["x"]) < 1 and rail_box["width"] <= 80, (
+        assert rail_box and rail_box["x"] < 12 and rail_box["width"] <= 80, (
             f"矮横屏下导航未转左侧 Rail：{rail_box}"
         )
         assert rail_box and rail_box["y"] >= 38 and rail_box["height"] >= 180, (
@@ -175,12 +181,13 @@ async def main() -> None:
         )
         await page.screenshot(path=str(OUT / "01-home-action-menu.png"))
         # ---- 竖屏兜底（orientation:landscape 收窄后竖屏仍为底部导航形态：
-        #      309x703 兜底视口，底栏全宽贴底、高度 52px）----
+        #      309x703 兜底视口；v0.2.42 = 悬浮胶囊：底部留 10px 悬浮边距、
+        #      两侧各 12px 边距（宽 = 309-24=285），「贴底全宽」改为「近底居中胶囊」）----
         await page.set_viewport_size({"width": 309, "height": 703})
         await page.wait_for_timeout(450)
         p_bn = await page.locator(".bottom-nav").bounding_box()
-        assert p_bn and abs(p_bn["y"] + p_bn["height"] - 703) < 2 and p_bn["width"] >= 307, (
-            f"竖屏底部导航形态丢失（被 Rail 劫持）：{p_bn}"
+        assert p_bn and p_bn["y"] + p_bn["height"] > 703 - 16 and p_bn["width"] >= 240, (
+            f"竖屏底部悬浮胶囊形态丢失（被 Rail 劫持/沉底回潮）：{p_bn}"
         )
         await page.set_viewport_size({"width": 703, "height": 309})
         await page.wait_for_timeout(450)
@@ -496,7 +503,8 @@ async def main() -> None:
         # ---- 设置：左侧 Rail 8 分区（两条分隔线） ----
         await go_rail("设置")
         await page.wait_for_timeout(400)
-        assert await page.locator(".set-rail-item").count() == 8, "设置分区 ≠ 8（参照实现 settingItems）"
+        # v0.2.42：设置 7 分区（用户裁定「为什么设置有 2 个控制」——控制占位卡并入控制管理）
+        assert await page.locator(".set-rail-item").count() == 7, "设置分区 ≠ 7（v0.2.42 合并控制入口）"
         title_txt = await page.locator(".topbar-title").first.text_content()
         assert title_txt == "设置 - 渲染设置", f"顶栏标题 ≠ 「设置 - 渲染设置」（参照实现 父-子格式）：{title_txt!r}"
         assert await page.locator(".set-rail-divider").count() == 2, "设置分区分隔线 ≠ 2（参照实现 同款）"

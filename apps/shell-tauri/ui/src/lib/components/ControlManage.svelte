@@ -13,6 +13,7 @@
     saveControlLayout,
     removeControlLayout,
     activateControlLayout,
+    toast,
   } from "../store.svelte";
   import type { ControlButton, ControlLayout } from "../types";
 
@@ -21,6 +22,7 @@
     mouse: "鼠标",
     scroll: "滚轮",
     special: "功能",
+    joystick: "摇杆",
   };
   const VIS_LABEL: Record<string, string> = { menu: "菜单", game: "游戏内", both: "常显" };
   const SPECIAL_ACTIONS = ["ime", "sensitivity", "sprint", "pick"];
@@ -62,14 +64,15 @@
   function addBtn(kind: ControlButton["kind"]) {
     if (!editing) return;
     const n = editing.buttons.length + 1;
+    const stick = kind === "joystick";
     const b: ControlButton = {
       id: `btn-${n}-${Math.random().toString(36).slice(2, 5)}`,
       kind,
-      label: kind === "mouse" ? "鼠标" : "新键",
-      x: 600,
-      y: 340,
-      w: 56,
-      h: 50,
+      label: stick ? "摇杆" : kind === "mouse" ? "鼠标" : "新键",
+      x: stick ? 40 : 600,
+      y: stick ? 500 : 340,
+      w: stick ? 160 : 56,
+      h: stick ? 160 : 50,
       visibility: "game",
       key: kind === "key" ? 69 : null,
       mouseButton: kind === "mouse" ? 0 : null,
@@ -156,6 +159,23 @@
       alert(`导入失败：${e}`);
     }
   }
+
+  /* ---- v0.2.42 预设库（用户裁定「把 Pojav/FCL/ZL2 默认控件也添加到下载的
+     控件页面」）：内置三大启动器默认布局模板，点击即建本地副本（可再编辑）；
+     摇杆版优先，WASD 十字/方向键版保留给习惯 Pojav 经典排布的用户。 ---- */
+  import { CONTROL_PRESETS } from "../control-presets";
+  async function installPreset(id: string) {
+    const p = CONTROL_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    const layout = JSON.parse(JSON.stringify(p.layout)) as ControlLayout;
+    layout.id = `preset-${id}-${Date.now().toString(36)}`;
+    layout.name = p.name;
+    controlsState.editing = layout;
+    controlsState.selIdx = -1;
+    await saveControlLayout(layout);
+    controlsState.editing = null;
+    toast(`已添加预设「${p.name}」，可点「编辑」微调后启用`, "ok");
+  }
 </script>
 
 <div class="ctl-manage">
@@ -199,10 +219,22 @@
     {/each}
 
     <div class="ops-row">
-      <button class="btn btn-sm btn-primary" onclick={() => void newLayoutFromDefaultAsync()}>从默认新建</button>
+      <button class="btn btn-sm btn-primary" onclick={() => void newLayoutFromDefaultAsync()}>从默认新建（摇杆）</button>
       <button class="btn btn-sm btn-ghost" onclick={() => (showImport = !showImport)}>导入 JSON</button>
       {#if controlsState.loading}<span class="dim">加载中…</span>{/if}
     </div>
+
+    <!-- v0.2.42 预设库：Pojav / FCL / ZL2 默认控件模板 -->
+    <div class="preset-head dim">预设库（三大启动器默认控件模板，点「添加」入布局库）</div>
+    {#each CONTROL_PRESETS as p (p.id)}
+      <div class="layout-row">
+        <div class="layout-info">
+          <b>{p.name}</b>
+          <span class="dim">{p.desc}</span>
+        </div>
+        <button class="btn btn-sm btn-primary" onclick={() => void installPreset(p.id)}>添加</button>
+      </div>
+    {/each}
 
     {#if showImport}
       <textarea
@@ -259,6 +291,7 @@
           </div>
           <div class="kv"><span class="kv-key">类型</span>
             <select class="prop-input" bind:value={sel.kind}>
+              <option value="joystick">摇杆</option>
               <option value="key">按键</option>
               <option value="mouse">鼠标</option>
               <option value="scroll">滚轮</option>
@@ -321,6 +354,7 @@
         {:else}
           <p class="dim">点选画布按钮编辑属性</p>
           <div class="ops-row">
+            <button class="btn btn-sm btn-ghost" onclick={() => addBtn("joystick")}>+摇杆</button>
             <button class="btn btn-sm btn-ghost" onclick={() => addBtn("key")}>+按键</button>
             <button class="btn btn-sm btn-ghost" onclick={() => addBtn("mouse")}>+鼠标</button>
             <button class="btn btn-sm btn-ghost" onclick={() => addBtn("scroll")}>+滚轮</button>
@@ -354,6 +388,13 @@
   .cbtn.vis-game { border-style: solid; background: rgba(38, 50, 70, 0.8); }
   .corner { position: absolute; right: 1px; top: 0; font-size: 8px; color: #f59e0b; }
   .props { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 200px; }
+  .preset-head { font-size: 12px; margin-top: 4px; }
+  /* v0.2.42：竖屏（窄窗）编辑器改纵向堆叠 —— 用户实测「控制修改为什么要用
+     竖屏」（横排画布+属性在窄屏互相挤压），竖屏下画布全宽、属性在下。 */
+  @media (max-width: 720px) {
+    .editor-body { flex-direction: column; }
+    .props { min-width: 0; width: 100%; }
+  }
   .kv { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .kv-key { flex: 0 0 56px; font-size: 12px; color: var(--dim, #8b93a3); }
   .prop-input { font-size: 12px; background: var(--bg-deep, #0d1117); color: var(--text, #e8ebf1); border: 1px solid var(--border, #2a3442); border-radius: 6px; padding: 4px 6px; max-width: 140px; }

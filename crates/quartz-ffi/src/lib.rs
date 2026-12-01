@@ -133,6 +133,7 @@ pub extern "C" fn qz_plan_summary(input: *const c_char) -> *mut c_char {
             window: None,
             lwjgl_classes_jar: None,
             quick_play_server: None,
+            skin_server_url: None,
             client_jar_path: None,
         }) {
             Ok(p) => p,

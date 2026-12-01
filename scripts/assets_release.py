@@ -206,8 +206,10 @@ def main():
     dl(_jar["browser_download_url"], os.path.join(STAGE, "authlib-injector.jar"))
     print(f"[authlib] 官方 latest = {_rel['tag_name']}（{_jar['name']}）")
     # EasyTier 联机内核：双架构 zip（multiplayer.rs MP_VERSION 同步）。
+    # v0.2.42：官方资产名带 v 前缀（easytier-linux-<arch>-v2.6.4.zip，无 v 名 404），
+    # 收编落盘名保持无 v（multiplayer.rs release_zip_url_primary 同名对账）。
     for _arch in ("aarch64", "x86_64"):
-        dl(f"https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-linux-{_arch}-2.6.4.zip",
+        dl(f"https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-linux-{_arch}-v2.6.4.zip",
            os.path.join(STAGE, f"easytier-linux-{_arch}-2.6.4.zip"))
 
     # ---- 指纹 ----

@@ -65,6 +65,9 @@ export type SettingsInfo = {
   azureClientIdSet: boolean;
   azureClientId: string | null;
   selectedInstance: string | null;
+  /* v0.2.42：下载线程数（0 = 自动）/ 版本隔离开关。 */
+  downloadThreads?: number;
+  versionIsolation?: boolean;
 };
 export type AssetsStatus = {
   indexPresent: boolean;
@@ -118,7 +121,7 @@ export type CrashSummary = {
   category: string;
   headline: string;
 };
-export type ControlButtonKind = "key" | "mouse" | "scroll" | "special";
+export type ControlButtonKind = "key" | "mouse" | "scroll" | "special" | "joystick";
 export type ControlButton = {
   id: string;
   kind: ControlButtonKind;

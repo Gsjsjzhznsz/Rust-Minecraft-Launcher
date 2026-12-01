@@ -107,6 +107,9 @@ pub struct PlanInputs<'a> {
     /// 服务器快速启动（v0.2.38）：主页服务器卡的地址（host:port），有值时
     /// 追加 --quickPlayServer（MC 1.20+ / 26.x 语法，门控在壳层 launch_game）。
     pub quick_play_server: Option<String>,
+    /// v0.2.42 本地皮肤服务 base URL（skin::ensure_server 返回
+    /// http://127.0.0.1:<port>；None = 无本地皮肤，不注入 agent）。
+    pub skin_server_url: Option<String>,
 }
 
 pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
@@ -208,6 +211,16 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
                 format!("{}={}", jar.display(), server)
             });
         }
+    }
+    // v0.2.42 本地皮肤：账号配置了本地皮肤（离线/微软）→ authlib-injector
+    // 指向本机皮肤服务（skin::ensure_server 由启动流程先行拉起，端口经
+    // skin_server_url 传入）。同一 -javaagent 插槽：皮肤服务优先级低于外置登录
+    //（外置登录自带纹理体系，ensure_server 对 Authlib 账号返回 None）。
+    if let Some(url) = &input.skin_server_url {
+        vars.insert("authlib_injector".into(), {
+            let jar = crate::auth::authlib::injector_jar();
+            format!("{}={}", jar.display(), url)
+        });
     }
 
     // ---- JVM 参数 ----
@@ -403,6 +416,7 @@ mod tests {
             window: None,
             lwjgl_classes_jar: None,
             quick_play_server: None,
+            skin_server_url: None,
         })
         .unwrap();
 
@@ -487,6 +501,7 @@ mod tests {
             window: None,
             lwjgl_classes_jar: Some(fake_jar.clone()),
             quick_play_server: None,
+            skin_server_url: None,
         })
         .unwrap();
 

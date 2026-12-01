@@ -13,6 +13,7 @@ pub mod microsoft;
 use crate::error::{Error, Result};
 use crate::paths;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +40,19 @@ pub struct Account {
     /// authlib 账号：Yggdrasil 认证服务器地址（注入 -javaagent 时使用）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authlib_server: Option<String>,
+    /// v0.2.42 本地皮肤（账号皮肤功能）：PNG 落盘路径 + 模型（classic/slim）。
+    /// 离线/微软账号经本地 Yggdrasil 皮肤服务（skin.rs）注入游戏。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<SkinSpec>,
+}
+
+/// v0.2.42 账号皮肤规格（文件路径 + 玩家模型）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinSpec {
+    pub path: PathBuf,
+    /// "classic"（Steve 4px 臂）或 "slim"（Alex 3px 臂）。
+    pub model: String,
 }
 
 /// Java `UUID.nameUUIDFromBytes` 的等价实现：MD5 -> RFC4122 v3。
@@ -77,6 +91,7 @@ pub fn offline_account(name: &str) -> Account {
         refresh_token: None,
         user_type: Some("legacy".to_string()),
         authlib_server: None,
+        skin: None,
     }
 }
 

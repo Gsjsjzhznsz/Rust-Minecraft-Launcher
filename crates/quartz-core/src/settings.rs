@@ -44,6 +44,27 @@ pub struct Settings {
     /// 光标灵敏度（v0.2.41 控件持久化，菜单模式虚拟光标移动倍率，默认 1.0）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor_sensitivity: Option<f32>,
+    /// v0.2.42 多线程下载线程数（0/None = 自动：CPU 核数对齐 FCL 同款口径）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_threads: Option<u32>,
+    /// v0.2.42 版本隔离（FCL/HMCL 同款语义）：未选实例时 gameDir 落
+    /// versions/<v>/（saves/mods/config 按版本独立），false = 共享 .minecraft。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_isolation: Option<bool>,
+}
+
+/// 生效的下载并发数：设置 > 自动（CPU 核数，夹在 4..=16）。
+/// v0.2.42 多线程下载：既有管线（8 并发窗口）升级为可配置 + 自动档。
+pub fn effective_download_concurrency() -> usize {
+    let cfg = load().download_threads.unwrap_or(0);
+    if cfg > 0 {
+        return (cfg as usize).clamp(1, 64);
+    }
+    // 自动：按可用核数对齐（FCL/主流启动器同款口径：核数即并发）。
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(8)
+        .clamp(4, 16)
 }
 
 fn settings_path() -> PathBuf {

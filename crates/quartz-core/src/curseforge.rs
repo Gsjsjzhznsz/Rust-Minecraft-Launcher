@@ -262,6 +262,10 @@ pub async fn search(client: &reqwest::Client, q: &CfSearchQuery) -> Result<Searc
         ("classId", class_id),
         ("searchFilter", q.query.trim().to_string()),
         ("sortField", sort),
+        // v0.2.42：显式 sortOrder=1（降序）——镜像/官方在缺省时按升序返回，
+        // 「最新发布/最近更新/下载量」全部变成最旧优先（用户实测「排序模式异常」，
+        // sortField=3 无 sortOrder 返回 2019 年最旧条目，本会话 MCIM 实证）。
+        ("sortOrder", "1".into()),
         ("index", index),
         ("pageSize", limit),
     ];

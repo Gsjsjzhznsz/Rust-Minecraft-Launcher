@@ -20,11 +20,12 @@
 
   /* 账号页 = 参照实现 AccountManageScreen 1:1（源码对照 b827540）：
      Row[ ActionsLayout (weight 3) | AccountsLayout (weight 7) ]
-     - ActionsLayout = 玩家皮肤模型预览（3D 模型为原生层能力，当前以当前账号
-       皮肤占位卡呈现）+「添加账号」按钮（打开登录方式菜单弹窗）；
+     - ActionsLayout = 玩家皮肤模型预览 +「添加账号」按钮；
      - AccountsLayout = 账号卡列表（单选圆点 + 头像 + 用户名 + 账号类型 +
-       操作：皮肤管理 / 刷新 / 复制 UUID / 删除——参照实现 同款四操作位）；
-     - 登录 = 弹窗内三方式（离线 / 微软设备码 / authlib 外置）。 */
+       操作：皮肤管理 / 刷新 / 复制 UUID / 删除）；
+     - 登录 = 弹窗内三方式（离线 / 微软设备码 / authlib 外置）；
+     - v0.2.42 皮肤管理 = 本地皮肤上传（PNG → 本机 Yggdrasil 皮肤服务，
+       authlib-injector 注入，离线/微软账号实装）。 */
 
   $effect(() => {
     setSubTitle("");
@@ -46,6 +47,71 @@
 
   /* 微软登录一次性配置（参照实现/FCL 内置凭据不暴露；本项目凭据由使用者自备） */
   let azureInput = $state("");
+
+  /* v0.2.42 皮肤管理弹窗状态 */
+  type SkinInfo = { model: string | null; dataUrl: string | null };
+  let skinOpen = $state(false);
+  let skinTarget = $state<{ uuid: string; username: string } | null>(null);
+  let skinInfo = $state<SkinInfo>({ model: null, dataUrl: null });
+  let skinModel = $state("classic");
+  let skinBusy = $state(false);
+  let skinInput = $state<HTMLInputElement | null>(null);
+
+  async function openSkin(uuid: string, username: string) {
+    skinTarget = { uuid, username };
+    skinOpen = true;
+    skinBusy = true;
+    skinInfo = { model: null, dataUrl: null };
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const r = await invoke<SkinInfo>("get_account_skin", { uuid });
+      skinInfo = r;
+      skinModel = r.model === "slim" ? "slim" : "classic";
+    } catch {
+      /* 无皮肤/失败按空处理 */
+    } finally {
+      skinBusy = false;
+    }
+  }
+
+  async function onSkinPicked(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file || !skinTarget) return;
+    skinBusy = true;
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) {
+        bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      }
+      const bytes = Array.from(buf);
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("set_account_skin", { uuid: skinTarget.uuid, model: skinModel, bytes });
+      skinInfo = { model: skinModel, dataUrl: `data:image/png;base64,${btoa(bin)}` };
+      toast("皮肤已保存（下次启动生效）", "ok");
+    } catch (err) {
+      toast(String(err), "err");
+    } finally {
+      skinBusy = false;
+      input.value = "";
+    }
+  }
+
+  async function clearSkin() {
+    if (!skinTarget) return;
+    skinBusy = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("clear_account_skin", { uuid: skinTarget.uuid });
+      skinInfo = { model: null, dataUrl: null };
+      toast("皮肤已清除", "ok");
+    } catch (err) {
+      toast(String(err), "err");
+    } finally {
+      skinBusy = false;
+    }
+  }
 
   const confirmArmed = $state<{ uuid: string | null }>({ uuid: null });
   let armTimer: number | undefined;
@@ -87,10 +153,6 @@
       () => toast("已复制账号 UUID", "ok"),
       () => toast(uuid),
     );
-  }
-
-  function skinManage() {
-    toast("皮肤管理为原生层能力（3D 预览 + 皮肤上传后端接入后生效）");
   }
 </script>
 
@@ -139,7 +201,7 @@
               </div>
             </div>
             <div class="acc-actions-row" role="toolbar">
-              <button class="acc-act" title="皮肤管理" onclick={() => skinManage()}>
+              <button class="acc-act" title="皮肤管理" onclick={() => openSkin(a.uuid, a.username)}>
                 <Icon name="user" />
               </button>
               <button class="acc-act" title="刷新" onclick={() => void refreshAuthlib()}>
@@ -247,6 +309,50 @@
 
       <div class="dlg-foot">
         <button class="btn btn-sm btn-ghost" onclick={() => (loginOpen = false)}>关闭</button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v0.2.42 皮肤管理弹窗（本地皮肤上传 + 模型选择 + 清除） -->
+  {#if skinOpen && skinTarget}
+    <div class="dlg-scrim" onclick={() => (skinOpen = false)}></div>
+    <div class="dlg skin-dlg card panel" transition:fade={{ duration: 160 }}>
+      <div class="card-title-row">
+        <Icon name="user" />
+        <h3>皮肤管理 · {skinTarget.username}</h3>
+      </div>
+      <p class="page-sub">
+        本地皮肤经内置 Yggdrasil 皮肤服务（authlib-injector）注入游戏，
+        离线/微软账号均生效；第三方服务器与原版多人皮肤不变。
+      </p>
+      <div class="skin-preview">
+        {#if skinInfo.dataUrl}
+          <img src={skinInfo.dataUrl} alt="皮肤预览" />
+          <span class="badge badge-ok">已配置（{skinInfo.model === "slim" ? "纤细" : "经典"}）</span>
+        {:else}
+          <span class="avatar">{avatarLetter(skinTarget.username)}</span>
+          <span class="badge badge-dim">未配置（游戏内默认形象）</span>
+        {/if}
+      </div>
+      <div class="dlg-tabs">
+        <button class="chip" class:active={skinModel === "classic"} onclick={() => (skinModel = "classic")}>经典（Steve）</button>
+        <button class="chip" class:active={skinModel === "slim"} onclick={() => (skinModel = "slim")}>纤细（Alex）</button>
+      </div>
+      <input
+        bind:this={skinInput}
+        type="file"
+        accept="image/png,.png"
+        style="display:none"
+        onchange={onSkinPicked}
+      />
+      <div class="ops-row" style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-sm btn-primary" disabled={skinBusy} onclick={() => skinInput?.click()}>
+          {skinBusy ? "处理中…" : "上传 / 更换皮肤 PNG"}
+        </button>
+        {#if skinInfo.dataUrl}
+          <button class="btn btn-sm btn-danger" disabled={skinBusy} onclick={clearSkin}>清除皮肤</button>
+        {/if}
+        <button class="btn btn-sm btn-ghost" onclick={() => (skinOpen = false)}>关闭</button>
       </div>
     </div>
   {/if}
@@ -366,4 +472,33 @@
   }
   .dlg-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
   .dlg-foot { display: flex; justify-content: flex-end; }
+
+  /* v0.2.42 皮肤弹窗 */
+  .skin-dlg {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(400px, 92vw);
+    max-height: 86vh;
+    overflow-y: auto;
+    z-index: 91;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .skin-preview {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 14px;
+    border-radius: var(--r-md, 12px);
+    background: var(--bg-inset);
+  }
+  .skin-preview img {
+    width: 160px;
+    image-rendering: pixelated;
+    border-radius: 6px;
+  }
 </style>

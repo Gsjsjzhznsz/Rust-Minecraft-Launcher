@@ -289,8 +289,14 @@ pub struct DownloadProgress {
     pub error: Option<String>,
 }
 
-/// 下载并发数（蓝图规定 8）。
+/// 下载并发数（v0.2.42 起为自动/设置档兜底值：实际并发 =
+/// settings::effective_download_concurrency()，设置未配置时按 CPU 核数自动）。
 pub const DOWNLOAD_CONCURRENCY: usize = 8;
+
+/// 生效并发（设置线程数 / 自动档），两处 execute 调用共用。
+fn effective_concurrency() -> usize {
+    crate::settings::effective_download_concurrency()
+}
 
 /// 标准布局安装的规则上下文：os 按 linux 处理（Mojang 清单没有 android 条目），
 /// arch 沿用 host（arm64 / x86_64）。
@@ -497,7 +503,7 @@ pub async fn execute_download_plan(
     let plan = crate::download::DownloadPlan::new(tasks);
     let exec_client = crate::meta::http_client();
     let exec = tokio::spawn(async move {
-        crate::download::execute(&plan, &exec_client, DOWNLOAD_CONCURRENCY, tx).await
+        crate::download::execute(&plan, &exec_client, effective_concurrency(), tx).await
     });
 
     let total: u64 = {
@@ -1051,7 +1057,7 @@ pub async fn repair_assets(
     let plan = crate::download::DownloadPlan::new(tasks);
     let exec_client = client.clone();
     let exec = tokio::spawn(async move {
-        crate::download::execute(&plan, &exec_client, DOWNLOAD_CONCURRENCY, tx).await
+        crate::download::execute(&plan, &exec_client, effective_concurrency(), tx).await
     });
     let mut done_bytes: u64 = 0;
     while let Some(ev) = rx.recv().await {

@@ -3,7 +3,8 @@
 //! 布局 JSON 三级契约（对齐 ZL2 LayerController 精神、按 Quartz 体积精简）：
 //! - 布局 `{ id, name, canvas:[w,h], buttons:[...] }`
 //! - 按钮 kind：`key`（GLFW 键）/ `mouse`（鼠标键 0/1/2，hold=按住锁定）/
-//!   `scroll`（滚轮 delta ±1）/ `special`（action: ime/sensitivity/sprint/pick）
+//!   `scroll`（滚轮 delta ±1）/ `special`（action: ime/sensitivity/sprint/pick）/
+//!   `joystick`（v0.2.42 摇杆：拖拽方向→W/A/S/D 键合成，FCL 同款；w/h 为底盘尺寸）
 //! - 坐标以 `canvas`（默认 1280x720 逻辑画布）为参照，Android 端按实际
 //!   内容区尺寸等比缩放 —— 跨机型所见即所得。
 //!
@@ -190,6 +191,12 @@ pub fn validate(layout: &ControlLayout) -> Result<(), String> {
                     ))
                 }
             },
+            // v0.2.42 摇杆：无额外参数（w/h = 底盘尺寸，≥96 保可拖拽手感）。
+            "joystick" => {
+                if b.w < 96 || b.h < 96 {
+                    return Err(format!("摇杆 {} 尺寸过小（≥96）", b.id));
+                }
+            }
             other => return Err(format!("按钮 {} kind 非法：{}", b.id, other)),
         }
         if let Some(o) = b.opacity {
@@ -296,7 +303,7 @@ pub fn default_layout_json() -> &'static str {
 
 const DEFAULT_LAYOUT: &str = r#"{
   "id": "default",
-  "name": "默认布局（经典等价）",
+  "name": "默认布局（摇杆版）",
   "canvas": [1280, 720],
   "buttons": [
     { "id": "esc",   "kind": "key", "key": 256, "label": "Esc",    "x": 1226, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
@@ -308,10 +315,7 @@ const DEFAULT_LAYOUT: &str = r#"{
     { "id": "debug", "kind": "key", "key": 290, "label": "调试",   "x": 8,    "y": 56,  "w": 46, "h": 40, "visibility": "both" },
     { "id": "persp", "kind": "key", "key": 293, "label": "视角",   "x": 8,    "y": 102, "w": 46, "h": 40, "visibility": "both" },
     { "id": "pick",  "kind": "special", "action": "pick", "label": "取方",  "x": 8,    "y": 148, "w": 46, "h": 40, "visibility": "both" },
-    { "id": "w",     "kind": "key", "key": 87,  "label": "W",      "x": 70,   "y": 560, "w": 56, "h": 50, "visibility": "game", "doubleTapSprint": true },
-    { "id": "a",     "kind": "key", "key": 65,  "label": "A",      "x": 8,    "y": 618, "w": 56, "h": 50, "visibility": "game" },
-    { "id": "s",     "kind": "key", "key": 83,  "label": "S",      "x": 70,   "y": 618, "w": 56, "h": 50, "visibility": "game" },
-    { "id": "d",     "kind": "key", "key": 68,  "label": "D",      "x": 132,  "y": 618, "w": 56, "h": 50, "visibility": "game" },
+    { "id": "stick", "kind": "joystick", "label": "摇杆", "x": 8,  "y": 520, "w": 160, "h": 160, "visibility": "game" },
     { "id": "jump",  "kind": "key", "key": 32,  "label": "跳跃",   "x": 1096, "y": 516, "w": 96, "h": 50, "visibility": "game" },
     { "id": "sneak", "kind": "key", "key": 340, "label": "潜行",   "x": 1096, "y": 572, "w": 96, "h": 50, "visibility": "game" },
     { "id": "drop",  "kind": "key", "key": 81,  "label": "丢弃",   "x": 1096, "y": 628, "w": 46, "h": 40, "visibility": "game" },
@@ -344,11 +348,12 @@ mod tests {
     fn default_layout_valid() {
         let l = parse_default();
         validate(&l).unwrap();
-        assert_eq!(l.buttons.len(), 29);
-        // 十字键：W 在 S 正上方（x 相等）
-        let w = l.buttons.iter().find(|b| b.id == "w").unwrap();
-        let s = l.buttons.iter().find(|b| b.id == "s").unwrap();
-        assert_eq!(w.x, s.x);
+        assert_eq!(l.buttons.len(), 26);
+        // v0.2.42：默认移动 = 摇杆（用户裁定「默认控件 wasd 改成摇杆」）
+        let stick = l.buttons.iter().find(|b| b.id == "stick").unwrap();
+        assert_eq!(stick.kind, "joystick");
+        assert!(stick.w >= 96 && stick.h >= 96);
+        assert!(!l.buttons.iter().any(|b| b.id == "w"));
         // 滚轮一对
         assert!(l
             .buttons
@@ -358,6 +363,26 @@ mod tests {
             .buttons
             .iter()
             .any(|b| b.kind == "scroll" && b.scroll_delta == Some(-1.0)));
+    }
+
+    #[test]
+    fn joystick_validation() {
+        let mut l = parse_default();
+        l.id = "joy".into();
+        // 摇杆尺寸不足
+        {
+            let stick = l.buttons.iter_mut().find(|b| b.id == "stick").unwrap();
+            stick.w = 56;
+            stick.h = 50;
+        }
+        assert!(validate(&l).is_err());
+        {
+            let stick = l.buttons.iter_mut().find(|b| b.id == "stick").unwrap();
+            stick.w = 160;
+            stick.h = 160;
+            stick.kind = "alien".into();
+        }
+        assert!(validate(&l).is_err());
     }
 
     #[test]
@@ -388,7 +413,9 @@ mod tests {
         let atk = back.buttons.iter().find(|b| b.id == "atk").unwrap();
         assert_eq!(atk.mouse_button, Some(0));
         assert_eq!(atk.hold, Some(true));
-        let dtw = back.buttons.iter().find(|b| b.id == "w").unwrap();
-        assert_eq!(dtw.double_tap_sprint, Some(true));
+        // v0.2.42：joystick 字段 camelCase 往返
+        let stick = back.buttons.iter().find(|b| b.id == "stick").unwrap();
+        assert_eq!(stick.kind, "joystick");
+        assert_eq!(stick.w, 160);
     }
 }

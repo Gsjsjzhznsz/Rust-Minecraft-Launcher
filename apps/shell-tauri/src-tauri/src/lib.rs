@@ -1132,6 +1132,7 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
         client_jar_path: None,
         lwjgl_classes_jar: None,
             quick_play_server: None,
+            skin_server_url: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -1685,6 +1686,150 @@ fn instances_store() -> instance::InstanceStore {
     instance::InstanceStore::new(paths::minecraft_dir().join("instances"))
 }
 
+/// v0.2.42 版本自动识别：扫描 versions/ 目录（含手拷/外部启动器遗留的版本），
+/// 把「有 <v>/<v>.json + <v>/<v>.jar 但不在实例登记表」的版本自动注册为实例
+///（FCL/ZL2/Pojav 同款「自动识别游戏目录」语义），幂等可重复调用。
+fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
+    let store = instances_store();
+    let existing: Vec<instance::Instance> = store.load().map_err(|e| e.to_string())?;
+    let have: std::collections::HashSet<String> =
+        existing.iter().map(|i| i.id.clone()).collect();
+    let vdir = paths::versions_dir();
+    let mut imported: Vec<instance::Instance> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&vdir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "instances" || name == "natives" {
+                continue;
+            }
+            let dir = entry.path();
+            let json_path = dir.join(format!("{name}.json"));
+            let jar_path = dir.join(format!("{name}.jar"));
+            if !(json_path.is_file() && jar_path.is_file()) || have.contains(&name) {
+                continue;
+            }
+            // 版本 JSON 解析失败也照样导入（jar 存在即可启动；mc_version 取目录名）。
+            let (mc_version, java_major, loader) = std::fs::read_to_string(&json_path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<model::VersionJson>(&t).ok())
+                .map(|v| {
+                    let major = v
+                        .java_version
+                        .as_ref()
+                        .map(|j| j.major_version)
+                        .unwrap_or_else(|| {
+                            // 无 javaVersion 字段的旧版本：1.17+ = Java 17，其余 = 8。
+                            let minor: u32 = v
+                                .id
+                                .split('.')
+                                .nth(1)
+                                .and_then(|s| s.split('.').next().and_then(|s| s.parse().ok()))
+                                .unwrap_or(0);
+                            if minor >= 17 && v.id.starts_with("1.") { 17 } else { 8 }
+                        });
+                    let loader = detect_loader_from_json(&v);
+                    (v.id.clone(), major, loader)
+                })
+                .unwrap_or((name.clone(), 17, None));
+            let input = instance::CreateInstance {
+                id: name.clone(),
+                name: name.clone(),
+                mc_version: mc_version.clone(),
+                loader,
+                java_major,
+                memory_mb: get_memory_mb_inner(),
+            };
+            match store.create(input) {
+                Ok(inst) => imported.push(inst),
+                Err(_) => continue,
+            }
+        }
+    }
+    if !imported.is_empty() {
+        eprintln!(
+            "[quartz] 版本自动识别：导入 {} 个已装版本（{}）",
+            imported.len(),
+            imported
+                .iter()
+                .map(|i| i.id.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    // 返回合并后的完整列表（与 list_instances 同构）。
+    let selected = settings::load().selected_instance;
+    let list = store.load().map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|i| {
+            json!({
+                "id": i.id,
+                "name": i.name,
+                "mcVersion": i.mc_version,
+                "loaderDesc": loader_desc_of(&i),
+                "javaMajor": i.java_major,
+                "memoryMb": i.memory_mb,
+                "renderer": i.renderer,
+                "createdAt": i.created_at,
+                "selected": selected.as_deref() == Some(i.id.as_str()),
+            })
+        })
+        .collect())
+}
+
+/// 从版本 JSON 推断 loader（fabric/forge/quilt/neoforge 的 library 特征）。
+fn detect_loader_from_json(v: &model::VersionJson) -> Option<instance::LoaderSpec> {
+    let hay = v
+        .libraries
+        .iter()
+        .map(|l| l.name.clone())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if hay.contains("net.fabricmc:fabric-loader") {
+        // loader 版本无法从基版本 JSON 精确还原 → 宽泛匹配 library 名。
+        let ver = v
+            .libraries
+            .iter()
+            .find(|l| l.name.contains("net.fabricmc:fabric-loader"))
+            .and_then(|l| l.name.split(':').nth(2).map(String::from));
+        return Some(instance::LoaderSpec::Fabric {
+            loader_version: ver.unwrap_or_else(|| "unknown".into()),
+        });
+    }
+    if hay.contains("org.quiltmc:quilt-loader") {
+        return Some(instance::LoaderSpec::Quilt {
+            loader_version: "unknown".into(),
+        });
+    }
+    if hay.contains("net.neoforged:forge") {
+        return Some(instance::LoaderSpec::NeoForge {
+            version: "unknown".into(),
+        });
+    }
+    if hay.contains("net.minecraftforge:forge") {
+        return Some(instance::LoaderSpec::Forge {
+            version: "unknown".into(),
+        });
+    }
+    None
+}
+
+/// loader 描述（与 list_instances 同款映射）。
+fn loader_desc_of(i: &instance::Instance) -> String {
+    i.loader
+        .as_ref()
+        .map(|l| match l {
+            instance::LoaderSpec::Fabric { loader_version } => {
+                format!("Fabric {loader_version}")
+            }
+            instance::LoaderSpec::Quilt { loader_version } => format!("Quilt {loader_version}"),
+            instance::LoaderSpec::Forge { version } => format!("Forge {version}"),
+            instance::LoaderSpec::NeoForge { version } => format!("NeoForge {version}"),
+            instance::LoaderSpec::OptiFine { version } => format!("OptiFine {version}"),
+        })
+        .unwrap_or_else(|| "原版".to_string())
+}
+
 /// 实例列表（附选中标记与 loader 描述）。
 #[tauri::command]
 fn list_instances() -> Result<Vec<serde_json::Value>, String> {
@@ -1722,6 +1867,107 @@ fn list_instances() -> Result<Vec<serde_json::Value>, String> {
             })
         })
         .collect())
+}
+
+/// v0.2.42：版本自动识别（import_existing_versions 的 Tauri 命令门面；
+/// list_instances 已内置导入，此命令给 UI 手动「重新扫描」入口）。
+#[tauri::command]
+fn import_versions_cmd() -> Result<Vec<serde_json::Value>, String> {
+    import_existing_versions()
+}
+
+// ---- v0.2.42 账号皮肤（本地 Yggdrasil 通道，见 quartz_core::skin） ----
+
+/// 上传/更新账号皮肤（bytes = PNG 原始字节；model = classic|slim）。
+#[tauri::command]
+fn set_account_skin(uuid: String, model: String, bytes: Vec<u8>) -> Result<(), String> {
+    let path = quartz_core::skin::save_skin(&uuid, &bytes).map_err(|e| e.to_string())?;
+    let model = if model == "slim" { "slim" } else { "classic" }.to_string();
+    let mut store = auth::load_store().map_err(|e| e.to_string())?;
+    let acc = store
+        .accounts
+        .iter_mut()
+        .find(|a| a.uuid == uuid)
+        .ok_or_else(|| "账号不存在".to_string())?;
+    acc.skin = Some(auth::SkinSpec { path, model });
+    auth::save_store(&store).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 清除账号皮肤（删除 PNG + 摘掉 spec）。
+#[tauri::command]
+fn clear_account_skin(uuid: String) -> Result<(), String> {
+    quartz_core::skin::remove_skin(&uuid);
+    let mut store = auth::load_store().map_err(|e| e.to_string())?;
+    if let Some(acc) = store.accounts.iter_mut().find(|a| a.uuid == uuid) {
+        acc.skin = None;
+    }
+    auth::save_store(&store).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 读取账号皮肤（预览用 data URL；无皮肤 = null）。
+#[tauri::command]
+fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
+    let store = auth::load_store().map_err(|e| e.to_string())?;
+    let Some(spec) = store.accounts.iter().find(|a| a.uuid == uuid).and_then(|a| a.skin.clone()) else {
+        return Ok(json!({ "model": null, "dataUrl": null }));
+    };
+    match std::fs::read(&spec.path) {
+        Ok(bytes) => {
+            let b64s = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            Ok(json!({
+                "model": spec.model,
+                "dataUrl": format!("data:image/png;base64,{b64s}"),
+            }))
+        }
+        Err(_) => Ok(json!({ "model": null, "dataUrl": null })),
+    }
+}
+
+// ---- v0.2.42 设置项：下载线程数 / 版本隔离 ----
+
+#[tauri::command]
+fn save_download_threads(threads: u32) -> Result<(), String> {
+    let mut s = settings::load();
+    s.download_threads = Some(threads.clamp(0, 64));
+    settings::save(&s).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_version_isolation(on: bool) -> Result<(), String> {
+    let mut s = settings::load();
+    s.version_isolation = Some(on);
+    settings::save(&s).map_err(|e| e.to_string())
+}
+
+/// v0.2.42 模组图标代理：后端拉取图片字节（跟随重定向 + 8s 超时 + UA），
+/// 返回 data URL —— WebView 直连 forgecdn/Cloudflare 不稳（用户实测「图片异常」），
+/// 后端 reqwest 走与下载一致的候选/重试策略更可靠。
+#[tauri::command]
+async fn proxy_icon(url: String) -> Result<Option<String>, String> {
+    // 只代理图片 CDN 宿主（防 SSRF：拒绝任意内网地址探测）。
+    let ok_host = url.starts_with("https://media.forgecdn.net/")
+        || url.starts_with("https://mediafilez.forgecdn.net/")
+        || url.starts_with("https://cdn.modrinth.com/")
+        || url.starts_with("https://mod.mcimirror.top/")
+        || url.starts_with("https://edge.forgecdn.net/");
+    if !ok_host {
+        return Ok(None);
+    }
+    let client = meta::http_client();
+    match client.get(&url).send().await {
+        Ok(resp) => {
+            if let Ok(bytes) = resp.bytes().await {
+                if !bytes.is_empty() && bytes.len() < 2 * 1024 * 1024 {
+                    let b64s = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    return Ok(Some(format!("data:image/png;base64,{b64s}")));
+                }
+            }
+            Ok(None)
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 /// 新建实例（不触发下载；首次启动按需安装版本与 loader）。
@@ -1873,6 +2119,7 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
                             refresh_token: msa.refresh_token,
                             user_type: Some("msa".into()),
                             authlib_server: None,
+                            skin: None,
                         })
                         .map_err(|e| e.to_string())?;
                         break Ok(account);
@@ -2861,6 +3108,9 @@ fn get_settings() -> serde_json::Value {
         "gameSource": s.game_source.clone().unwrap_or_else(|| "auto".into()),
         "addonSource": s.addon_source.clone().unwrap_or_else(|| "auto".into()),
         "curseforgeApiKeySet": s.curseforge_api_key.is_some(),
+        // v0.2.42：下载线程数（0 = 自动）/ 版本隔离开关。
+        "downloadThreads": s.download_threads.unwrap_or(0),
+        "versionIsolation": s.version_isolation.unwrap_or(false),
     })
 }
 
@@ -3109,6 +3359,12 @@ fn build_plan_for(
 
     let mc_dir = paths::minecraft_dir();
     let natives_root = mc_dir.join("natives");
+    // v0.2.42 版本隔离（FCL/HMCL 同款语义）：设置开启且未选实例 → gameDir
+    // 落 versions/<v>/（saves/mods/config 按版本独立；assets/libraries 仍全局共享）。
+    // 实例优先：选了实例沿用 instances/<id>（实例本身即隔离）。
+    let version_isolation = settings::load()
+        .version_isolation
+        .unwrap_or(false);
     let instance_dir = match instance_id {
         Some(id) => {
             let store = instance::InstanceStore::new(mc_dir.join("instances"));
@@ -3118,6 +3374,11 @@ fn build_plan_for(
                 .ok_or_else(|| format!("实例不存在：{id}"))?;
             let _ = found;
             store.instance_dir(id)
+        }
+        None if version_isolation => {
+            let iso_dir = paths::versions_dir().join(version_id);
+            let _ = std::fs::create_dir_all(&iso_dir);
+            iso_dir
         }
         None => mc_dir.clone(),
     };
@@ -3130,6 +3391,13 @@ fn build_plan_for(
     } else {
         None
     };
+    let account = auth::active_account()
+        .map_err(|e| e.to_string())?
+        .ok_or("尚未登录，请先在「账户」页添加账号")?;
+    // v0.2.42 本地皮肤：账号配置了皮肤（离线/微软）→ 拉起本机皮肤服务，
+    // 端口经 skin_server_url 传给 jvmops 注入 -javaagent（authlib-injector）。
+    let skin_server_url = quartz_core::skin::ensure_server(&account)
+        .map_err(|e| format!("皮肤服务启动失败：{e}"))?;
     let plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
         ctx: &ctx,
         version: &version,
@@ -3140,15 +3408,14 @@ fn build_plan_for(
         versions_root: &paths::versions_dir(),
         client_jar_path: Some(jar_path),
         instance_dir: &instance_dir,
-        account: &auth::active_account()
-            .map_err(|e| e.to_string())?
-            .ok_or("尚未登录，请先在「账户」页添加账号")?,
+        account: &account,
         memory_mb: get_memory_mb_inner(),
         java_major: major,
         java_path: None,
         window: None,
         lwjgl_classes_jar: lwjgl_jar,
         quick_play_server: quick_play_server.map(String::from),
+        skin_server_url,
     })
     .map_err(|e| format!("启动计划装配失败：{e}"))?;
     Ok((version, plan, major))
@@ -3946,8 +4213,10 @@ async fn launch_game(
     // 只依赖用户手动点「下载 agent」，漏点则 -javaagent 指向不存在的 jar，
     // JVM 直接起不来（用户视角 =「外置登录用不了」）。
     if let Ok(Some(acc)) = auth::active_account() {
-        if matches!(acc.kind, auth::AccountKind::Authlib)
-            && !auth::authlib::injector_jar().exists()
+        // v0.2.42：本地皮肤账号同样需要 authlib-injector（-javaagent 指向本机
+        // 皮肤服务），与外置登录共用补装逻辑。
+        let needs_agent = matches!(acc.kind, auth::AccountKind::Authlib) || acc.skin.is_some();
+        if needs_agent && !auth::authlib::injector_jar().exists()
         {
             let _ = app.emit(
                 "launch://log",
@@ -4156,6 +4425,13 @@ pub fn run() {
             list_loader_versions,
             install_loader_cmd,
             list_instances,
+            proxy_icon,
+            save_version_isolation,
+            save_download_threads,
+            get_account_skin,
+            clear_account_skin,
+            set_account_skin,
+            import_versions_cmd,
             create_instance_cmd,
             delete_instance_cmd,
             select_instance,

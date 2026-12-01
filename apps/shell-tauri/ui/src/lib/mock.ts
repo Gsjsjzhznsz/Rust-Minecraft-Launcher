@@ -654,6 +654,8 @@ const commands: Record<string, Cmd> = {
     return null;
   },
 
+  /* v0.2.42 图标代理：演示环境无后端，返回 null = 保留原 URL 直连。 */
+  proxy_icon: async () => null,
   /* --- CurseForge（MCIM 镜像语义：免 key 演示） --- */
   curseforge_search: async (a) => {
     const kind = String(a?.kind ?? "mod");

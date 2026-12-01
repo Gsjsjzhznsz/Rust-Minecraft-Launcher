@@ -28,6 +28,7 @@ import {
   type MigrateMsg,
   type CrashAnalysis,
   type CrashSummary,
+  type Diagnostics,
   type ControlLayout,
   type MsPrompt,
   type MsResult,
@@ -338,6 +339,24 @@ async function showDiagnostics() {
   } catch {
     /* 诊断失败不影响启动 */
   }
+}
+
+/* v0.2.42：静默版诊断 —— 只刷可用空间徽标，不弹横幅（用户裁定
+   「一打开 APP 上面的异常 log 关闭掉」：上次崩溃/日志尾部不再自动弹屏，
+   改为日志页「启动诊断」按钮手动查看）。 */
+async function refreshStorageOnly() {
+  try {
+    const d = await invoke<Diagnostics>("get_diagnostics");
+    if (typeof d.freeBytes === "number") {
+      envState.storageFree = fmtBytes(d.freeBytes) + " 可用";
+    }
+  } catch {
+    /* 静默 */
+  }
+}
+
+export function openDiagnostics() {
+  void showDiagnostics();
 }
 
 /* ============ Java 运行时状态 ============ */
@@ -838,6 +857,9 @@ export const settingsState = $state({
   authlibState: "-",
   msPrompt: null as string | null,
   msResult: null as { ok: boolean; text: string } | null,
+  /* v0.2.42：下载线程数（0 = 自动）/ 版本隔离开关。 */
+  downloadThreads: 0 as number,
+  versionIsolation: false as boolean,
 });
 
 async function loadSettings() {
@@ -847,6 +869,8 @@ async function loadSettings() {
     settingsState.azureId = s.azureClientId ?? "";
     settingsState.azureState = s.azureClientIdSet ? "已配置" : "未配置（微软登录不可用）";
     instancesState.selectedId = s.selectedInstance ?? null;
+    settingsState.downloadThreads = s.downloadThreads ?? 0;
+    settingsState.versionIsolation = s.versionIsolation ?? false;
   } catch (e) {
     toast(String(e), "err");
   }
@@ -867,6 +891,32 @@ export async function saveMemorySetting(mb: number) {
     await invoke("set_memory_mb", { mb });
     settingsState.memoryLabel = `${mb} MB`;
     toast(`内存分配已保存为 ${mb} MB（下次启动生效）`, "ok");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+/* ---- v0.2.42：多线程下载线程数（0 = 自动）/ 版本隔离开关 ---- */
+export async function saveDownloadThreads(threads: number) {
+  try {
+    await invoke("save_download_threads", { threads });
+    settingsState.downloadThreads = threads;
+    toast(threads > 0 ? `下载线程数已设为 ${threads}` : "下载线程数已设为自动（按设备 CPU 核数）", "ok");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function saveVersionIsolation(on: boolean) {
+  try {
+    await invoke("save_version_isolation", { on });
+    settingsState.versionIsolation = on;
+    toast(
+      on
+        ? "版本隔离已开启：每个版本的存档/模组/配置独立（下次启动生效）"
+        : "版本隔离已关闭：各版本共用 .minecraft 存档/模组",
+      "ok",
+    );
   } catch (e) {
     toast(String(e), "err");
   }
@@ -1107,7 +1157,14 @@ export const instancesState = $state({
 
 export async function refreshInstances() {
   try {
-    instancesState.list = await invoke<InstanceEntry[]>("list_instances");
+    // v0.2.42：自动识别游戏目录（FCL/ZL2 同款语义）——先扫描 versions/
+    // 把已装但未登记的版本自动注册为实例（幂等），再返回合并列表。
+    // 后端未更新时回退 list_instances（演示站/旧后端兼容）。
+    try {
+      instancesState.list = await invoke<InstanceEntry[]>("import_versions_cmd");
+    } catch {
+      instancesState.list = await invoke<InstanceEntry[]>("list_instances");
+    }
   } catch (e) {
     instancesState.list = [];
   }
@@ -1586,6 +1643,43 @@ function loadPlatforms(): Record<ModrinthKind, AddonPlatform> {
   }
 }
 
+/* v0.2.42 搜索代次（modrinthSearch 竞态守卫：串页修复的机制基础）。 */
+let modrinthSearchSeq = 0;
+
+/* v0.2.42 图标代理缓存（模组列表「图片异常」修复）：WebView 直连
+   forgecdn/Cloudflare 不稳，经后端 proxy_icon 拉字节回 data URL。
+   注意：resolveIcon 在模板表达式里被调用 —— Svelte 5 渲染期写 $state 会抛
+   state_unsafe_mutation（实机走查复现），因此渲染路径只读缓存；未命中的
+   URL 经 pending 集合 + setTimeout(0) 把代理请求挪出渲染期，结果落回
+   $state 触发重渲染（失败也记，避免整列表反复重试）。 */
+const iconCache = $state<Record<string, string>>({});
+const iconPending = new Set<string>();
+function fetchIconViaProxy(url: string) {
+  void (async () => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const data = await invoke<string | null>("proxy_icon", { url });
+      // 代理尽力而为：拿到字节 → data URL；不可用/无结果 → 保留原直连 URL
+      //（WebView 直连仍可能成功，不降级到字母头像）。
+      iconCache[url] = data ?? url;
+    } catch {
+      iconCache[url] = url;
+    }
+  })();
+}
+/* 渲染入口（渲染期零写入）：命中返回 data URL；未命中先给原 URL 直连，
+   并把代理请求排到微任务外；失败标记转 null（UI 落字母头像兜底）。 */
+export function resolveIcon(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const hit = iconCache[url];
+  if (hit !== undefined) return hit.startsWith("__fail__") ? null : hit;
+  if (!iconPending.has(url)) {
+    iconPending.add(url);
+    setTimeout(() => fetchIconViaProxy(url), 0);
+  }
+  return url;
+}
+
 export const modrinthState = $state({
   query: "",
   /* 搜索平台（参照实现 Platform 枚举同款：Modrinth / CurseForge，按分区记忆持久化） */
@@ -1681,6 +1775,10 @@ export function modrinthFiltersFor(kind: ModrinthKind): {
 }
 
 export async function modrinthSearch(kind: ModrinthKind, reset = true) {
+  // v0.2.42 竞态守卫（用户实测「退出还会与其他资源界面串页」）：切分区/连续
+  // 搜索时旧请求可能晚于新请求返回并覆盖结果 —— 每次搜索递增序号，返回后
+  // 序号不匹配即丢弃（不覆写 hits/error/loading）。
+  const seq = ++modrinthSearchSeq;
   if (reset) {
     modrinthState.shown = 20;
     modrinthState.error = "";
@@ -1703,11 +1801,13 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
         offset: 0,
         limit: 50,
       });
+      if (seq !== modrinthSearchSeq) return;
       modrinthState.hits = resp.data.map(cfHitToSearchHit);
       modrinthState.totalHits = resp.pagination?.totalCount ?? resp.data.length;
     } else {
       if (kind === "saves") {
         /* Modrinth 无存档分类（参照实现 同款：存档走 CurseForge） */
+        if (seq !== modrinthSearchSeq) return;
         modrinthState.hits = [];
         modrinthState.totalHits = 0;
         modrinthState.error = "Modrinth 没有存档分类（数据源为 CurseForge）—— 请把搜索平台切到 CurseForge";
@@ -1722,15 +1822,17 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
           offset: 0,
           limit: 50,
         });
+        if (seq !== modrinthSearchSeq) return;
         modrinthState.hits = resp.hits;
         modrinthState.totalHits = resp.total_hits;
       }
     }
   } catch (e) {
+    if (seq !== modrinthSearchSeq) return;
     modrinthState.hits = [];
     modrinthState.error = String(e);
   } finally {
-    modrinthState.loading = false;
+    if (seq === modrinthSearchSeq) modrinthState.loading = false;
   }
 }
 
@@ -1783,7 +1885,20 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
         if (modrinthState.detail) modrinthState.detail.project = proj;
       }
     } catch {
-      /* 详情失败不影响版本列表展示（原语义保留） */
+      /* v0.2.42：详情失败不再永远停在「项目信息加载中…」（用户实测
+         「里面信息还加载不了」）—— 用搜索命中摘要作降级展示。 */
+      if (modrinthState.detail && modrinthState.detail.hit.project_id === hit.project_id) {
+        modrinthState.detail.project = {
+          project_id: hit.project_id,
+          slug: hit.slug,
+          title: hit.title,
+          description: hit.description,
+          body: hit.description,
+          icon_url: hit.icon_url,
+          gallery: [],
+          downloads: hit.downloads,
+        };
+      }
     }
   })();
   await Promise.all([versionsTask, projectTask]);
@@ -2343,7 +2458,7 @@ export async function setInstanceRenderer(id: string, renderer: string | null) {
 export async function boot() {
   void refreshMirrorSources();
   await initEvents();
-  void showDiagnostics();
+  void refreshStorageOnly();
   await refreshPermission();
   try {
     const acc = await invoke<Account | null>("get_account");

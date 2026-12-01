@@ -22,32 +22,31 @@
     rtState,
     saveJvmArgs,
     saveMemorySetting,
+    saveDownloadThreads,
+    saveVersionIsolation,
     settingsState,
     switchRenderer,
   } from "../store.svelte";
   import ThemePicker from "../components/ThemePicker.svelte";
   import { feedbackState, setSfx, setHaptics } from "../feedback.svelte";
 
-  /* 设置页 = 参照实现 SettingsScreen 1:1 八分区：渲染器 / 游戏 / 控制 / 手柄 /
+  /* 设置页 = 参照实现 SettingsScreen 1:1 八分区：渲染器 / 游戏 / 手柄 /
      启动器 / Java 管理 / 控制管理 / 关于。
-     控制/手柄/控制管理为原生层能力（虚拟按键引擎 + 游戏内菜单同款可调项），
-     分区位先立，能力随原生层交付。 */
+     v0.2.42：原「控制」占位卡（纯说明文案）与「控制管理」合并 —— 用户裁定
+     「为什么设置有 2 个控制」，现在控制只有一个入口（控制管理）。 */
   type Sec =
     | "renderer"
     | "game"
-    | "control"
     | "gamepad"
     | "launcher"
     | "java"
     | "controlmanage"
     | "about";
   let sec = $state<Sec>("renderer");
-  /* 参照实现 settingItems 同款：顺序与两条分隔线（Java 管理后、关于后）。
-     顶栏子标题用 参照实现 zh 同款全称（渲染设置/游戏设置/…，截图同款「设置 - 渲染设置」） */
+  /* 参照实现 settingItems 同款：顺序与两条分隔线（Java 管理后、关于后）。 */
   const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
     { id: "renderer", label: "渲染器", icon: "cube" },
     { id: "game", label: "游戏", icon: "play" },
-    { id: "control", label: "控制", icon: "grid" },
     { id: "gamepad", label: "手柄", icon: "console" },
     { id: "launcher", label: "启动器", icon: "settings" },
     { id: "java", label: "Java 管理", icon: "layers", division: true },
@@ -57,7 +56,6 @@
   const secFullNames: Record<Sec, string> = {
     renderer: "渲染设置",
     game: "游戏设置",
-    control: "控制设置",
     gamepad: "手柄设置",
     launcher: "启动器设置",
     java: "Java 管理",
@@ -174,21 +172,25 @@
       <p class="page-sub">GL 转译层与 JRE、LWJGL 一样全部在线下载，不随 APK 内置</p>
       <div>
         {#each envState.renderers as r (r.id)}
-          <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
-            <span class="kv-key" style="min-width:110px">{r.name}</span>
-            <span class="kv-val" style="flex:1">{r.note} · {r.sizeHint}</span>
-            {#if r.active}
-              <span class="badge badge-ok">使用中</span>
-            {:else if r.installed}
-              <span class="badge badge-dim">已安装</span>
-            {:else if !r.specAvailable}
-              <span class="badge badge-dim">暂无源</span>
-            {/if}
+          <!-- v0.2.42：两行式渲染器卡（用户实测竖屏下「kw 渲染器一行只有一个字」：
+               原单行 flex 塞 名称+说明+徽标+两按钮，窄屏被挤到逐字换行） -->
+          <div class="renderer-row">
+            <div class="renderer-row-main">
+              <span class="renderer-name">{r.name}</span>
+              {#if r.active}
+                <span class="badge badge-ok">使用中</span>
+              {:else if r.installed}
+                <span class="badge badge-dim">已安装</span>
+              {:else if !r.specAvailable}
+                <span class="badge badge-dim">暂无源</span>
+              {/if}
+            </div>
+            <div class="renderer-row-note">{r.note} · {r.sizeHint}</div>
             {#if r.specAvailable && !r.installed}
-              <button class="btn btn-sm btn-primary" onclick={() => downloadRenderer(r.id)}>下载</button>
+              <button class="btn btn-sm btn-primary renderer-act" onclick={() => downloadRenderer(r.id)}>下载</button>
             {/if}
             {#if r.installed && !r.active}
-              <button class="btn btn-sm btn-ghost" onclick={() => switchRenderer(r.id, r.name)}>切换</button>
+              <button class="btn btn-sm btn-ghost renderer-act" onclick={() => switchRenderer(r.id, r.name)}>切换</button>
             {/if}
           </div>
         {/each}
@@ -236,6 +238,36 @@
 
     <div class="card panel rise" style="--i:2">
       <div class="card-title-row">
+        <Icon name="download" />
+        <h3>下载与隔离</h3>
+        <span class="badge badge-dim">v0.2.42</span>
+      </div>
+      <div class="kv"><span class="kv-key">下载线程数</span>
+        <span class="kv-val">{settingsState.downloadThreads > 0 ? `${settingsState.downloadThreads} 线程` : "自动（按 CPU 核数，4–16）"}</span>
+      </div>
+      <div class="chip-row">
+        {#each [0, 4, 8, 16, 24, 32] as t (t)}
+          <button
+            class="chip"
+            class:active={settingsState.downloadThreads === t}
+            onclick={() => saveDownloadThreads(t)}
+          >{t === 0 ? "自动" : `${t} 线程`}</button>
+        {/each}
+      </div>
+      <p class="hint">多线程并发下载（游戏/资源/渲染层管线统一生效）；线程过多在弱网下可能适得其反</p>
+      <div class="kv kv-row" style="margin-top:10px">
+        <span class="kv-key">版本隔离</span>
+        <span class="kv-val">{settingsState.versionIsolation ? "已开启（各版本独立存档/模组/配置）" : "已关闭（共用 .minecraft）"}</span>
+        <button
+          class="btn btn-sm {settingsState.versionIsolation ? 'btn-ghost' : 'btn-primary'}"
+          onclick={() => saveVersionIsolation(!settingsState.versionIsolation)}
+        >{settingsState.versionIsolation ? "关闭隔离" : "开启隔离"}</button>
+      </div>
+      <p class="hint">FCL/HMCL 同款语义：开启后 gameDir 落 versions/版本号/（资源/库仍全局共享）；「版本管理」里选中的实例优先于本开关</p>
+    </div>
+
+    <div class="card panel rise" style="--i:3">
+      <div class="card-title-row">
         <Icon name="console" />
         <h3>启动参数</h3>
       </div>
@@ -246,7 +278,7 @@
       </button>
     </div>
 
-    <div class="card panel rise" style="--i:3">
+    <div class="card panel rise" style="--i:4">
       <div class="card-title-row">
         <Icon name="refresh" />
         <h3>游戏文件维护</h3>
@@ -256,23 +288,6 @@
       <div class="kv"><span class="kv-key">资产索引</span><span class="kv-val">{settingsState.assetsIndex}</span></div>
       <div class="kv"><span class="kv-key">对象文件</span><span class="kv-val">{settingsState.assetsObjects}</span></div>
       <button class="btn btn-sm btn-primary" style="margin-top:8px" onclick={repairAssets}>修复资源文件</button>
-    </div>
-
-  <!-- 控制分区（原生层架构位） -->
-  {:else if sec === "control"}
-    <div class="card panel rise" style="--i:1">
-      <div class="card-title-row">
-        <Icon name="grid" />
-        <h3>触屏控制</h3>
-        <span class="badge badge-dim">原生层</span>
-      </div>
-      <p class="page-sub">
-        虚拟按键 / 摇杆 / 手势由原生控件层（GameControls）承载，运行时调整入口与
-        参照实现 一致：游戏内菜单 → 控制分区（灵敏度 / 光标 / 半屏屏蔽 / 振动反馈）。
-        布局编辑器（拖拽 / 图层 / 样式收藏柜）随原生层交付。
-      </p>
-      <div class="kv"><span class="kv-key">指针模式</span><span class="kv-val">点击 / 滑动（游戏内菜单可切）</span></div>
-      <div class="kv"><span class="kv-key">灵敏度</span><span class="kv-val">游戏内菜单可调（视角 / 光标双灵敏度）</span></div>
     </div>
 
   <!-- 手柄分区（原生层架构位） -->
@@ -558,4 +573,35 @@
     .set-rail-item { flex: 1 1 40%; flex-direction: row; justify-content: center; }
     .set-content { width: 100%; }
   }
+  /* v0.2.42 渲染器两行式卡：竖屏不再逐字换行（原单行 min-width:110px 名称 +
+     flex 说明 + 徽标 + 按钮在窄屏挤爆） */
+  .renderer-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border-dim);
+  }
+  .renderer-row:last-child { border-bottom: none; }
+  .renderer-row-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .renderer-name {
+    font-weight: 700;
+    font-size: 13.5px;
+    word-break: keep-all;
+  }
+  .renderer-row-note {
+    font-size: 12px;
+    color: var(--text-dim);
+    line-height: 1.5;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .renderer-act { align-self: flex-start; margin-top: 2px; }
 </style>

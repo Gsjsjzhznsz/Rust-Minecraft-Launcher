@@ -477,6 +477,17 @@ pub fn virgl_init(window: *mut ANativeWindow) -> Result<(), String> {
         },
     });
 
+    // v0.2.42：socket 父目录兜底（launch_env 已建过，这里再兜一层）+ 服务端
+    // 就绪校验 —— v0.2.41 实机「Failed to setup socket.: No such file or
+    // directory」时 init 仍返回 Ok，游戏侧 virpipe 连接即丢 → SIGABRT（无回退
+    // 直接报错策略下必须把失败拦在这里，转成明确的启动错误）。
+    let sock_path = std::env::var("VTEST_SOCKET_NAME").unwrap_or_default();
+    if !sock_path.is_empty() {
+        if let Some(parent) = std::path::Path::new(&sock_path).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+
     // vtest 服务线程：先 eglMakeCurrent（持有 ES3 上下文）再进服务主循环
     //（永不返回；进程退出时随进程回收 —— 与 参照实现 同语义）。
     std::thread::spawn(move || unsafe {
@@ -503,7 +514,38 @@ pub fn virgl_init(window: *mut ANativeWindow) -> Result<(), String> {
         log("VirGL: 进入 vtest 服务主循环");
         vtest_main(3, argv.as_ptr());
     });
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // v0.2.42：轮询 socket 文件就绪（最多 2s）；未就绪 = 服务端创建失败
+    //（目录不存在/libvirgl_test_server 内部错误），返回明确错误而不是让游戏
+    // 随后 native 崩溃。
+    let mut ready = false;
+    for _ in 0..40 {
+        let ok = if sock_path.is_empty() {
+            // 无 VTEST_SOCKET_NAME（异常路径）：默认 socket 在 /tmp —— 无法
+            // 在 Android 验证，保留 100ms 静置语义。
+            false
+        } else {
+            std::path::Path::new(&sock_path).exists()
+        };
+        if ok {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if !ready {
+        if sock_path.is_empty() {
+            // 与 v0.2.41 之前一致：无 socket 路径环境时退回 100ms 静置放行
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            log("VirGL: VTEST_SOCKET_NAME 未设置（放行，由服务端默认路径决定）");
+        } else {
+            return Err(format!(
+                "VirGL vtest 服务启动失败：socket {sock_path} 未创建（{sock_dir_hint}）",
+                sock_dir_hint = "服务端 bind 失败，通常是父目录不可写"
+            ));
+        }
+    } else {
+        log("VirGL: vtest socket 就绪");
+    }
     Ok(())
 }
 

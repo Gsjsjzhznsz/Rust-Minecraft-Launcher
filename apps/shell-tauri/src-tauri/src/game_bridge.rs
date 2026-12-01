@@ -2064,6 +2064,16 @@ unsafe fn run_game_from_spec(
         std::env::set_var("POJAV_RENDERER", pojav_renderer);
     }
     for (k, v) in crate::renderers::launch_env(&active_renderer) {
+        // v0.2.42：VTEST_SOCKET_NAME 的父目录必须存在，否则 vtest 服务端
+        // bind() 直接 ENOENT（「Failed to setup socket.: No such file or
+        // directory」→ Mesa virpipe 客户端 lost connection → SIGABRT）。
+        // socket 落 runtime_dir/virgl/（内部存储可 bind），这里兜底 mkdir -p。
+        if k == "VTEST_SOCKET_NAME" {
+            if let Some(parent) = std::path::Path::new(&v).parent() {
+                let _ = std::fs::create_dir_all(parent);
+                eprintln!("[quartz] virgl：vtest socket 目录就绪 {}（v={v}）", parent.display());
+            }
+        }
         std::env::set_var(k, v);
     }
 

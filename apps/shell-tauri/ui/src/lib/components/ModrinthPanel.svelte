@@ -21,6 +21,7 @@
     instancesState,
     toast,
     versionsState,
+    resolveIcon,
     type ModrinthKind,
     type AddonPlatform,
   } from "../store.svelte";
@@ -337,8 +338,8 @@
       {:else}
         {#each (modrinthState.hits ?? []).slice(0, modrinthState.shown) as h (h.project_id)}
           <div class="mr-card" style="align-items:flex-start">
-            {#if h.icon_url}
-              <img class="mr-icon" src={h.icon_url} alt={h.title} loading="lazy" />
+            {#if resolveIcon(h.icon_url)}
+              <img class="mr-icon" src={resolveIcon(h.icon_url)} alt={h.title} loading="lazy" />
             {:else}
               <span class="avatar avatar-sm">{h.title.slice(0, 1).toUpperCase()}</span>
             {/if}
@@ -555,8 +556,8 @@
         <div class="mr-info">
           {#if modrinthState.detail.project}
             <div class="mr-info-head">
-              {#if modrinthState.detail.project.icon_url}
-                <img class="mr-icon mr-icon-lg" src={modrinthState.detail.project.icon_url} alt={modrinthState.detail.project.title} />
+              {#if resolveIcon(modrinthState.detail.project.icon_url)}
+                <img class="mr-icon mr-icon-lg" src={resolveIcon(modrinthState.detail.project.icon_url)} alt={modrinthState.detail.project.title} />
               {:else}
                 <span class="avatar">{modrinthState.detail.hit.title.slice(0, 1).toUpperCase()}</span>
               {/if}

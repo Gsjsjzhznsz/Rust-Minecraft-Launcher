@@ -68,8 +68,8 @@ class GameControls(
     private var cursorFollowed = false
     /** 底部中央热键横排（1-9 + 滚轮 ▲▼，仅 grab 模式显示）。 */
     private val hotbarRow: LinearLayout
-    /** 移动键（W/A/S/D，仅 grab 模式显示）。 */
-    private val dpad: LinearLayout
+    /** 移动键（v0.2.42 = 摇杆 JoystickView；仅 grab 模式显示）。 */
+    private val dpad: View
     /** 右下动作键（跳跃/潜行/丢弃/副手/攻击，仅 grab 模式显示）。 */
     private val actions: LinearLayout
 
@@ -165,32 +165,18 @@ class GameControls(
         classicViews.add(sysCol)
 
         // ---- 左下方向键（W 双击 = 疾跑；仅 grab 模式显示）----
-        dpad = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.START
-            )
-            setPadding(dp(10), 0, 0, dp(12))
-        }
-        // v0.2.9：W 行宽度 MATCH_PARENT + 行内居中 —— 修复 W 左对齐在 A 正上方
-        //（十字散架，实机截图确认），现在 W 居中在 S 正上方（FCL 同款十字）
-        dpad.addView(
-            row().apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                addView(wButton())
-            },
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+        // v0.2.42：默认移动键 = 摇杆（用户裁定「默认控件 wasd 改成摇杆」，FCL
+        // 同款）。WASD 十字保留在布局库预设（设置→控制管理→预设库→Pojav 经典）。
+        // dpad 字段类型为 View：JSON 布局缺省 / classic 时指向本摇杆，
+        // setGrabbed 的显隐逻辑不变。
+        val stick = JoystickView(context)
+        stick.layoutParams = LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.START
         )
-        dpad.addView(row().apply {
-            addView(button("A", KeyEvent.KEYCODE_A))
-            addView(button("S", KeyEvent.KEYCODE_S))
-            addView(button("D", KeyEvent.KEYCODE_D))
-        })
+        stick.setPadding(dp(10), 0, 0, dp(12))
+        dpad = stick
         addView(dpad)
         classicViews.add(dpad)
 
@@ -453,6 +439,8 @@ class GameControls(
                 view.setOnClickListener { GameIpc.scroll(0.0, d) }
                 view
             }
+            // v0.2.42 摇杆（FCL/ZL2 同款）：拖拽方向 → W/A/S/D 键合成。
+            "joystick" -> JoystickView(context)
             "special" -> {
                 val view = baseButton(label)
                 when (b.optString("action")) {
@@ -569,38 +557,6 @@ class GameControls(
         return view
     }
 
-    /** W 键（带双击疾跑：300ms 内二次按下 -> Ctrl 按住）。 */
-    private fun wButton(): View {
-        val view = baseButton("W")
-        view.setOnTouchListener { v, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.alpha = 0.6f
-                    val now = System.currentTimeMillis()
-                    if (!sprinting && now - lastWDownAt < 300) {
-                        sprinting = true
-                        forwardKey(KeyEvent.KEYCODE_CTRL_LEFT, 1)
-                    }
-                    lastWDownAt = now
-                    wDown = true
-                    forwardKey(KeyEvent.KEYCODE_W, 1)
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.alpha = 1f
-                    wDown = false
-                    forwardKey(KeyEvent.KEYCODE_W, 0)
-                    if (sprinting) {
-                        sprinting = false
-                        forwardKey(KeyEvent.KEYCODE_CTRL_LEFT, 0)
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-        return view
-    }
 
     /** 疾跑开关（按住 Ctrl，配合方向键前进触发疾跑）。 */
     private fun sprintToggle(): View {
@@ -742,6 +698,113 @@ class GameControls(
         val glfw = GlfwKeys.toGlfwKey(keycode)
         if (glfw != 0) {
             GameIpc.key(glfw, 0, action, 0)
+        }
+    }
+}
+
+/**
+ * v0.2.42 虚拟摇杆（FCL/ZL2 同款，用户裁定「默认控件 wasd 改成摇杆」）：
+ * - 底盘半透明圆环 + 可拖拽拇指圆点，回中弹簧；
+ * - 拖拽方向合成 W/A/S/D（GLFW 87/65/83/68）按下/抬起，越阈触发、回阈释放，
+ *   对角线两键同按（如 W+D 前右）；
+ * - 经典模式（GameControls 内置）与 JSON 布局 kind:"joystick" 共用本视图；
+ * - 触摸事件不透传 GameView（避免拖拽时转动视角）。
+ */
+class JoystickView(context: Context) : View(context) {
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x99202A3C.toInt()
+        style = Paint.Style.FILL
+    }
+    private val ringEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x66FFFFFF
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
+    private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC9FC2D6.toInt()
+        style = Paint.Style.FILL
+    }
+    private var thumbX = 0f
+    private var thumbY = 0f
+    private val pressed = mutableSetOf<Int>() // GLFW 键码
+    /** 方向触发阈值（归一化半径比例）。 */
+    private val threshold = 0.35f
+
+    init {
+        elevation = 6f
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        thumbX = 0f
+        thumbY = 0f
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = minOf(cx, cy) * 0.86f
+        canvas.drawCircle(cx, cy, r, ring)
+        canvas.drawCircle(cx, cy, r, ringEdge)
+        // 方向标记（N/E/S/W 四个浅点，帮助手感定位）
+        canvas.drawCircle(cx, cy - r * 0.72f, dp(3), ringEdge)
+        canvas.drawCircle(cx, cy + r * 0.72f, dp(3), ringEdge)
+        canvas.drawCircle(cx - r * 0.72f, cy, dp(3), ringEdge)
+        canvas.drawCircle(cx + r * 0.72f, cy, dp(3), ringEdge)
+        val tx = cx + thumbX
+        val ty = cy + thumbY
+        canvas.drawCircle(tx, ty, r * 0.42f, thumb)
+    }
+
+    private fun dp(v: Int): Float = v * resources.displayMetrics.density
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = (minOf(cx, cy) * 0.86f).coerceAtLeast(1f)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                val parent = parent as? ViewGroup
+                parent?.requestDisallowInterceptTouchEvent(true)
+                var dx = ev.x - cx
+                var dy = ev.y - cy
+                val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                if (dist > r) {
+                    dx = dx / dist * r
+                    dy = dy / dist * r
+                }
+                thumbX = dx
+                thumbY = dy
+                val nx = dx / r
+                val ny = dy / r
+                setKey(87, ny < -threshold) // W 前
+                setKey(83, ny > threshold)  // S 后
+                setKey(65, nx < -threshold) // A 左
+                setKey(68, nx > threshold)  // D 右
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                thumbX = 0f
+                thumbY = 0f
+                for (k in pressed.toList()) GameIpc.key(k, 0, 0, 0)
+                pressed.clear()
+                invalidate()
+                return true
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+
+    private fun setKey(glfw: Int, on: Boolean) {
+        val has = glfw in pressed
+        if (on && !has) {
+            pressed.add(glfw)
+            GameIpc.key(glfw, 0, 1, 0)
+        } else if (!on && has) {
+            pressed.remove(glfw)
+            GameIpc.key(glfw, 0, 0, 0)
         }
     }
 }
