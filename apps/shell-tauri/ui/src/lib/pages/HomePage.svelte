@@ -244,7 +244,10 @@
               {curInst ? `${curInst.mcVersion} · ${curInst.loaderDesc}` : "未安装，可在下载页获取"}
             </span>
           </button>
-          <button class="btn-launch-icon action-version-launch" aria-label="启动游戏" onclick={launch}>
+          <!-- v0.2.40：不得 onclick={launch} 直传——Svelte 会把 MouseEvent 塞进
+               launch 首参 quickPlayServer，IPC 到 Rust Option<String> 报
+               「invalid type: map, expected a string」，主启动键全挂 -->
+          <button class="btn-launch-icon action-version-launch" aria-label="启动游戏" onclick={() => launch()}>
             <Icon name="play" size="lg" />
           </button>
         </div>

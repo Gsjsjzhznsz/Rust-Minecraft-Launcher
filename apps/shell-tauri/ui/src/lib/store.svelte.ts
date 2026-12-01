@@ -820,7 +820,16 @@ export async function saveAzureClientId(v: string) {
 }
 
 /* ============ 启动游戏 ============ */
+/* v0.2.40：quickPlayServer 只接受字符串。onclick 直传类事故（HomePage
+   action-version-launch 曾把 MouseEvent 当首参透传）会在 launch_game 的
+   IPC 参数校验炸出「invalid type: map, expected a string」，主启动键全挂。
+   这里按类型兜底吞掉，宁可不带快速联机参数也不能阻塞启动。 */
+function sanitizeQuickPlayServer(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
 async function doLaunch(versionId: string, quickPlayServer?: string) {
+  quickPlayServer = sanitizeQuickPlayServer(quickPlayServer);
   try {
     setLaunchBadge("启动中…", "warn");
     if (instancesState.selectedId) {
@@ -861,6 +870,7 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
 }
 
 export async function launch(quickPlayServer?: string) {
+  quickPlayServer = sanitizeQuickPlayServer(quickPlayServer);
   const versionId = versionsState.selected;
   if (!versionId) {
     toast("请先选择版本", "err");
