@@ -3487,6 +3487,57 @@ fn supports_quick_play(version_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// v0.2.44：MC 26.3+ 需要 SDL3 运行时（LWJGL 3.4.x）。
+///
+/// 实证（2026-11 下游）：MC 26.3 snapshot 4 起 GLFW→SDL3（窗口/输入/系统集成
+/// 全迁移；Mojira MC-311954、Modrinth Free Cursor 1.3.1+mc26.3 变更注记、
+/// Controlify#920 多源一致；26.2 及以前仍 GLFW 不受影响）。SDL3 依赖
+/// org.lwjgl.sdl 绑定（LWJGL 3.4.1，512 类）+ libSDL3.so + 启动器 SDL JNI
+/// 集成层 —— 当前 LWJGL pack（gladiolus 3.3.x 合并 jar）无 sdl 模块与对应
+/// natives，盲启动必 NoClassDefFoundError 神秘崩溃，故提前拦截给可执行指引。
+/// 迁移材料已收编 runtime-assets/lwjgl34-sdl-aarch64.zip（ZL2 2.9 的 3.4.1
+/// 双运行时组件 + 官方 SDL3 3.4.22 AAR，scripts/build_sdl34_groundwork.py），
+/// v0.2.45 落「按版本选择 3.3.3/3.4.1 运行时 + SDL JNI 集成 + 输入双路转发」
+/// 后解除本门控。
+fn requires_sdl_runtime(version_id: &str) -> bool {
+    let id = version_id.trim().to_ascii_lowercase();
+    // 26.3 及以上正式版/快照（"26.3"、"26.3-snapshot-4"、未来 27.x）
+    if let Some(rest) = id.strip_prefix("26.") {
+        let minor = rest.split(['.', '-']).next().unwrap_or("");
+        return minor.parse::<u32>().map(|n| n >= 3).unwrap_or(false);
+    }
+    if let Some(rest) = id.strip_prefix("27.") {
+        return rest.parse::<u32>().is_ok();
+    }
+    // 经典周更快照式（26wNNa 及以后年份；2026 下半年时点均指向 26.3+ 开发线。
+    // 年份前缀 <26 的（12w22a 等旧 1.x 时代快照）不在此列）
+    if id.len() >= 4
+        && id.as_bytes()[2] == b'w'
+        && id[..2].parse::<u32>().map(|y| y >= 26).unwrap_or(false)
+    {
+        return true;
+    }
+    // 更大主版本（30.x 等）
+    if let Some(first) = id.split(['.', '-']).next() {
+        if let Ok(m) = first.parse::<u32>() {
+            return m > 26 && !id.starts_with("1.");
+        }
+    }
+    false
+}
+
+/// v0.2.44：实例记录缺失时的启动目录回退（版本隔离开 → versions/<v>/，否则
+/// .minecraft 根）。与 build_plan_for 的 None 分支同语义。
+fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::path::PathBuf {
+    if settings::load().version_isolation.unwrap_or(false) {
+        let iso_dir = paths::versions_dir().join(version_id);
+        let _ = std::fs::create_dir_all(&iso_dir);
+        iso_dir
+    } else {
+        mc_dir.to_path_buf()
+    }
+}
+
 /// 解析版本 JSON（含 inheritsFrom 链）并装配 LaunchPlan。
 /// 实例隔离：instance_id 有值时游戏目录 = 实例目录（saves/mods/config 隔离，
 /// 资产/库仍全局共享，与 FCL 的版本隔离语义一致）。
@@ -3531,15 +3582,29 @@ fn build_plan_for(
     // v0.2.43：实例级内存优先（此前 `let _ = found;` 把实例记录丢弃，
     // 实例内存设置恒被全局值覆盖 → 实例内存无法生效，用户实测报障）。
     let mut instance_memory: Option<u32> = None;
+    // v0.2.44：实例记录缺失不再硬失败整个启动（v0.2.43 改硬失败后，选中实例
+    // 的记录被删/损坏 = 直接「启动失败」，用户视角无路可走）。回退语义：
+    // 记录在 → 实例目录 + 实例内存；记录丢失 → 按版本隔离开关回退目录，
+    // 内存回全局值，日志留痕。实例目录本身有文件，回退不影响启动成功率。
     let instance_dir = match instance_id {
         Some(id) => {
             let store = instance::InstanceStore::new(mc_dir.join("instances"));
-            let found = store
-                .get(id)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("实例不存在：{id}"))?;
-            instance_memory = Some(found.memory_mb);
-            store.instance_dir(id)
+            match store.get(id) {
+                Ok(Some(found)) => {
+                    instance_memory = Some(found.memory_mb);
+                    store.instance_dir(id)
+                }
+                Ok(None) => {
+                    eprintln!(
+                        "[quartz] 实例 {id} 记录不存在（可能已被删除/存储损坏），回退默认目录启动"
+                    );
+                    fallback_instance_dir(version_id, &mc_dir)
+                }
+                Err(e) => {
+                    eprintln!("[quartz] 实例 {id} 读取失败（{e}），回退默认目录启动");
+                    fallback_instance_dir(version_id, &mc_dir)
+                }
+            }
         }
         None if version_isolation => {
             let iso_dir = paths::versions_dir().join(version_id);
@@ -4400,6 +4465,14 @@ async fn launch_game(
                 "版本 {version_id} 不支持服务器快速启动（需 1.20+ / 26.x）：{qs}"
             ));
         }
+    }
+    // v0.2.44：MC 26.3+ SDL3 门控（提前拦截，替代神秘 ClassNotFoundError）。
+    if requires_sdl_runtime(&version_id) {
+        return Err(format!(
+            "MC {version_id} 需要 SDL3 支持（26.3 起 GLFW→SDL3），当前 LWJGL 运行时为 3.3.x 尚未包含。\
+             完整支持在 v0.2.45 路线图（LWJGL 3.4.1 运行时 + libSDL3 + SDL 输入桥，迁移材料已就绪）。\
+             在此之前请使用 26.2 及以下版本。"
+        ));
     }
     // v0.2.38：外置登录账号启动前自动补装 authlib-injector agent —— 此前
     // 只依赖用户手动点「下载 agent」，漏点则 -javaagent 指向不存在的 jar，

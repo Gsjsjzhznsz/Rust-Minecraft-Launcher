@@ -15,7 +15,10 @@
 //! - Freedreno    Gallium freedreno（Adreno 开源驱动，OSMesa 桥）
 //! - Panfrost     Gallium panfrost（Mali 开源驱动，OSMesa 桥）
 //! - VirGL        主机端渲染回传（vtest 服务 + virpipe）
-//! - 扩展：MobileGlues / ANGLE / VGPU（参照启动器之外的社区主流方案）
+//! - 扩展：MobileGlues / MobileGL / ANGLE / VGPU（参照启动器之外的社区主流方案）
+//!   - MobileGlues：GL→GLES 3.2 转译（v0.2.41 收编官方 V2.0.0 APK）
+//!   - MobileGL：桌面 GL 3.2 Core 实现（v0.2.44 收编官方 v26.11-alpha.2 plugin
+//!     APK，DirectVulkan/GLES 双后端 —— 与 MobileGlues 是两个独立项目）
 //! - NG-GL4ES 旧占位已接入真包（v0.2.37，参照实现 2.8.2 APK 提取）。
 
 use crate::error::{Error, Result};
@@ -77,6 +80,17 @@ const ASSETS_BASE: &str =
 const MOBILEGLUES_APK: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-mobileglues-aarch64.apk";
 const MOBILEGLUES_APK_FALLBACK: &str =
     "https://github.com/MobileGL-Dev/MobileGlues-release/releases/download/V2.0.0/MobileGlues_2.0.0.apk";
+
+// v0.2.44：MobileGL（用户点名「加 MobileGL，非 glues，两个渲染器不一样」）——
+// MobileGL-Dev/MobileGL，桌面 OpenGL 3.2 Core 实现（DirectVulkan 后端默认 +
+// DirectGLES 回退，MOBILEGL_BACKEND_TYPE 可显式指定），与 MobileGlues
+//（GL→GLES 转译）是两个独立项目。官方 v26.11-alpha.2 起 Android 启动器以
+// plugin APK 分发；libMobileGL.so 单库同时导出 EGL + 桌面 GL 全套
+//（readelf 实测 eglGetDisplay/eglInitialize/gl* 同库），NEEDED 仅系统库
+//（libandroid/liblog/libvulkan/libm/libdl/libc）—— 集成模式与 MobileGlues
+// 完全同构（ApkExtract 白名单提取 + POJAVEXEC_EGL 指本库），无预载依赖。
+const MOBILEGL_APK: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-mobilegl-aarch64.apk";
+const MOBILEGL_APK_FALLBACK: &str = "https://github.com/MobileGL-Dev/MobileGL/releases/download/v26.11-alpha.2/MobileGL-plugin-v26.11-alpha.2.apk";
 
 /// Zink（Mesa GL4.6→Vulkan + Kopper）：**参照启动器 官方内置制品**（v0.2.20
 /// 起，用户指令「跟 参照实现 一模一样」）。CI（scripts/build_zinkpack.sh）从
@@ -179,6 +193,28 @@ pub fn catalog() -> &'static [RendererSpec] {
             source: Some(PackSource::ApkExtract(MOBILEGLUES_APK, &[])),
             preload: &[],
             size_hint: "约 30 MB",
+            rev: 0,
+        },
+        RendererSpec {
+            id: "mobilegl",
+            name: "MobileGL",
+            // v0.2.44（用户点名）：桌面 GL 3.2 Core 实现（MobileGL-Dev/MobileGL，
+            // 非 MobileGlues）。单库导出 EGL+GL（与 MobileGlues 同构），POJAV_RENDERER
+            // 走 opengles_mobilegl 通用 GLES 桥分支，POJAVEXEC_EGL 指本库。
+            // 白名单只取 MobileGL 两件 —— trace_replay_runner（8.8MB apitrace
+            // 回放器）与启动无关，不进安装目录。
+            egl_lib: "libMobileGL.so",
+            gl_lib: "libMobileGL.so",
+            note: "桌面 GL 3.2 实现（DirectVulkan/GLES 双后端，光影档；官方插件 APK 提取）",
+            source: Some(PackSource::ApkExtract(
+                MOBILEGL_APK,
+                &[
+                    ("libMobileGL.so", "libMobileGL.so"),
+                    ("libMobileGLServer.so", "libMobileGLServer.so"),
+                ],
+            )),
+            preload: &[],
+            size_hint: "约 9 MB",
             rev: 0,
         },
         RendererSpec {
@@ -454,6 +490,10 @@ pub fn launch_env(id: &str) -> Vec<(String, String)> {
             ("MOBILEGLUES_DISABLE_DSA".into(), "1".into()),
             ("LIBGL_ES".into(), "3".into()),
         ],
+        // v0.2.44 MobileGL：自带后端选择（DirectVulkan 默认 + DirectGLES 自动
+        // 回退 + MOBILEGL_BACKEND_TYPE 显式指定），无需外部开关 —— 与
+        // MobileGlues 的 LIBGL_ES 语义不同，Desktop GL 实现不消费该变量。
+        "mobilegl" => vec![],
         "vgpu" => vec![("VGPU_NOERROR".into(), "1".into())],
         // Zink/Kopper（v0.2.20 与 参照实现 GameLauncher.kt needsZinkDriverOverride
         // 分支逐项对齐 —— KopperZinkRenderer.mesaBased=true 同源）：
@@ -658,7 +698,12 @@ pub async fn download_and_install(
             // v0.2.41：主源（本仓预发行版）全候选失败时回退官方源 —— 仅
             // mobileglues 配了 MOBILEGLUES_APK_FALLBACK（其余渲染层 zip 全在
             // 预发行版且有 GH 加速候选链，不再兜底外部链接）。
-            let fallback = (id == "mobileglues").then_some(MOBILEGLUES_APK_FALLBACK);
+            // v0.2.44：mobilegl 同模式（官方 plugin APK 兜底）。
+            let fallback = match id {
+                "mobileglues" => Some(MOBILEGLUES_APK_FALLBACK),
+                "mobilegl" => Some(MOBILEGL_APK_FALLBACK),
+                _ => None,
+            };
             let resp = match crate::mirror::get_stream(client, url).await {
                 Ok(r) => r,
                 Err(e) => match fallback {
@@ -1465,6 +1510,34 @@ mod tests {
             gb.contains("[quartz] 显示桥：内容变更，已刷新"),
             "显示桥刷新必须打日志（实机日志需能区分新旧桥）"
         );
+    }
+
+    /// v0.2.44：MobileGL（用户点名，与 MobileGlues 是两个项目）——
+    /// 单库 EGL+GL 同构契约 + ApkExtract 白名单钉死（trace_replay 不进安装目录）。
+    #[test]
+    fn mobilegl_spec_contract() {
+        let spec = spec_for("mobilegl").expect("mobilegl 应在目录");
+        assert_eq!(spec.egl_lib, "libMobileGL.so");
+        assert_eq!(spec.gl_lib, "libMobileGL.so");
+        match &spec.source {
+            Some(PackSource::ApkExtract(url, whitelist)) => {
+                assert!(url.contains("renderer-mobilegl-aarch64.apk"));
+                assert_eq!(whitelist.len(), 2);
+                assert!(whitelist
+                    .iter()
+                    .any(|(a, b)| *a == "libMobileGL.so" && *b == "libMobileGL.so"));
+                assert!(whitelist
+                    .iter()
+                    .any(|(a, b)| *a == "libMobileGLServer.so" && *b == "libMobileGLServer.so"));
+                assert!(whitelist.iter().all(|(a, _)| !a.contains("trace_replay")));
+            }
+            _ => panic!("mobilegl 应使用 ApkExtract 白名单提取"),
+        }
+        assert!(preload_libs("mobilegl").is_empty());
+        assert!(launch_env("mobilegl").is_empty());
+        // 与 MobileGlues 是两个独立 id，目录同时可见。
+        assert!(spec_for("mobileglues").is_some());
+        assert!(catalog().iter().any(|s| s.id == "mobilegl"));
     }
 
     /// v0.2.17：turnip 伪渲染层 —— 不进 catalog（UI 不可见），但 spec_for

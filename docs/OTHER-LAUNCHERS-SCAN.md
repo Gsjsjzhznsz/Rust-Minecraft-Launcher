@@ -101,3 +101,48 @@ SYSTEM_ALERT_WINDOW 权限；球 + 菜单（返回启动器/键盘/截图/灵敏
   三区锚定修复。
 - 外置登录错误静默（ZL2 登录失败直接弹 errorMessage，Quartz 前端写错字段）→
   本版修复。
+
+## v0.2.44 增补：MC 26.3 SDL3 迁移计划（ZL2 feat:SDL3 对照）
+
+**背景（多源实证）**：MC 26.3 snapshot 4 起，窗口管理/输入/系统集成从 GLFW
+整体迁移到 SDL3（Mojira MC-311954；Modrinth Free Cursor 1.3.1+mc26.3 变更
+注记「Input and windowing in 26.3 use SDL3 instead of GLFW」；Controlify#920）。
+26.2 及以前仍 GLFW，不受影响。
+
+**ZL2 实现（commit 95cdcd1「feat: SDL3」，移植自 AAMC Amethyst-Android）**：
+1. 双 LWJGL 运行时：`app_runtime/lwjgl/{3.3.3,3.4.1}` 按游戏版本选择
+   （2.9 release APK 实证；3.4.1 的 SDL 绑定已并入 liblwjgl.so 核心，
+   无独立 liblwjgl_sdl.so）。
+2. libSDL3.so（APK lib/ 内）+ org.libsdl.app Java 集成层
+   （SDLActivity/SDLSurface/SDLInputConnection/SDLControllerManager/HID*，
+   来自 SDL 官方 android-project）。
+3. 触发时机：bytehook 拦截 libSDL3.so 的 `SDL_InitSubSystem` → JNI 通知
+   launcher 侧（NOTIF_TYPE_SDL/ACTION_INIT_LAUNCHER_INTEGRATION）→
+   Java 侧 System.loadLibrary("SDL3") + SDL.setupJNI() + SDLSurface 绑定
+   既有 native surface + nativeResize；LWJGL 3.4.1 的 org.lwjgl.sdl.SDLInit
+   亦提供 Java 侧通知入口（双通道）。
+4. 输入双路转发：CallbackBridge 把鼠标/按键/滚轮在 SDL 启用后同时喂给
+   GLFW 管线与 org.libsdl.app（SDLActivity.onNativeMouse/onNativeKeyDown），
+   IME 经 SDLInputConnection。
+5. 已知坑：MobileGlues 下 SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER 需显式置 0；
+   SDL_RETURN_KEY_HIDES_IME 置 true（ZL2 sdl_hook.c 内联处理）。
+
+**Quartz 迁移步骤（v0.2.45 路线图，材料已备）**：
+- 材料收编（v0.2.44 已完成）：runtime-assets/lwjgl34-sdl-aarch64.zip
+  = ZL2 2.9 的 lwjgl/3.4.1 组件（官方 jar + bionic natives）+
+  官方 SDL3-3.4.22 AAR（org.libsdl.app classes + libSDL3.so arm64），
+  生成脚本 scripts/build_sdl34_groundwork.py。
+- lwjgl.rs：pack rev 3 = 按 MC 版本选 3.3.3（现状 gladiolus 合并 jar，
+  兼容 ABI 零险）/ 3.4.1（ZL2 组件）双 pack；3.4.1 时 natives_dir 并入
+  SDL3 路径、classpath 增挂 sdl 组件 jar。
+- 桥接：quartz-bridge 补 `nativeNotifyLauncher` JNI 导出（SDLInit→Rust→
+  GameIpc MSG_SDL_INIT→Kotlin）；GameHost/MainActivity 落 SDLSurface 绑定
+  与 surfaceChanged 同步（对照 ZL2 VMActivity 685-697 行）。
+- 输入：GameControls 在 SDL 启用后双路喂 org.libsdl.app（对照 ZL2
+  CallbackBridge sendCursorPos/sendKey 分支）；bytehook 可先不引——用
+  LWJGL 3.4.1 SDLInit Java 通知通道替代（少一个 native 依赖）。
+- 渲染：SDL 上下文仍走 POJAVEXEC_EGL 指定渲染层（MobileGlues 需
+  SRGB hint 例外）；MobileGL（本版新增）为 DirectVulkan/GLES 后端，
+  与 SDL3 组合待实机验证。
+- v0.2.44 过渡：launch_game 增 requires_sdl_runtime 门控（26.3+/26w
+  快照明确报错指引），崩溃引擎加 sdl-runtime-missing 规则兜底。

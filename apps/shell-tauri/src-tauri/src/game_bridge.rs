@@ -1531,17 +1531,33 @@ pub unsafe extern "C" fn Java_com_quartz_launcher_GameHost_grabChanged(
     let _ = grabbed;
 }
 
+/// 实时控制台单行上限（v0.2.44）：模组/崩溃打印巨型单行（数 MB 的 JSON/
+/// base64/映射表）经 launch://log 直达 WebView，Svelte 每行一个 .console-line
+/// div 无上限渲染 —— WebView 布局冻结 = 用户视角「日志页面打不开、整个 UI
+/// 点不动」（演示站数据小无法复现，实机 v0.2.43 反馈实锤场景）。日志文件
+/// 仍写全文（截断只影响 UI 转发），退出摘要另有 400 字符/行上限。
+const QLOG_LINE_MAX: usize = 2000;
+
 fn qlog_emit(
     app: &tauri::AppHandle,
     log_file: &Arc<Mutex<Option<std::fs::File>>>,
     source: &str,
     line: &str,
 ) {
+    // UI 转发截断（文件写全文）；超长行尾缀标记实际长度便于用户理解。
+    let ui_line = if line.chars().count() > QLOG_LINE_MAX {
+        let skipped = line.chars().count() - QLOG_LINE_MAX;
+        let mut s: String = line.chars().take(QLOG_LINE_MAX).collect();
+        s.push_str(&format!("…〔超长行已截断，省略 {skipped} 字符；全文见日志文件〕"));
+        s
+    } else {
+        line.to_string()
+    };
     let _ = app.emit(
         "launch://log",
         &LaunchLog {
             source: source.into(),
-            line: line.into(),
+            line: ui_line,
         },
     );
     if let Ok(mut guard) = log_file.lock() {

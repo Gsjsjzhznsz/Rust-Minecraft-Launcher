@@ -178,8 +178,13 @@ pub async fn login(
 ) -> Result<Account> {
     let server = normalize_server(server_url)?;
     let client_token = client_token();
+    // v0.2.44 根因修复（用户实机：LittleSkin 报「agent.name: name must be
+    // equal to Minecraft」）：Yggdrasil 协议严格校验 agent.name == "Minecraft"
+    //（authlib-injector yggdrasil-server 验证器同名约束），此前写的
+    // "MinecraftClient" 是 Microsoft/微软分支的习惯值，在 authlib 服务器
+    // 一律 400。两处请求体（login / available_profiles）同步修正。
     let body = serde_json::json!({
-        "agent": { "name": "MinecraftClient", "version": 1 },
+        "agent": { "name": "Minecraft", "version": 1 },
         "username": username.trim(),
         "password": password,
         "clientToken": client_token,
@@ -262,8 +267,9 @@ pub async fn available_profiles(
     password: &str,
 ) -> Result<Vec<YggProfile>> {
     let server = normalize_server(server_url)?;
+    // v0.2.44：agent.name 同步修正为 "Minecraft"（见 login 内注释）。
     let body = serde_json::json!({
-        "agent": { "name": "MinecraftClient", "version": 1 },
+        "agent": { "name": "Minecraft", "version": 1 },
         "username": username.trim(),
         "password": password,
         "clientToken": client_token(),

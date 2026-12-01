@@ -22,6 +22,7 @@ App 全部经固定直链消费：
   renderer-angle-aarch64.zip        FCL main jniLibs：libEGL_angle + libGLESv2_angle
   renderer-vgpu-aarch64.zip         FCL main jniLibs：libvgpu.so
   renderer-mobileglues-aarch64.apk  MobileGL-Dev 官方 V2.0.0 APK（原样）
+  renderer-mobilegl-aarch64.apk     MobileGL-Dev/MobileGL 官方 plugin APK（v0.2.44 收编，原样）
   pojavlauncher-gladiolus.apk       Pojav gladiolus 官方 APK（LWJGL pack 提取源）
   authlib-injector.jar              官方 latest jar 快照（v0.2.41 收编，外置登录主源）
   easytier-linux-{aarch64,x86_64}-2.6.4.zip  联机内核（v0.2.41 收编，官方源兜底）
@@ -158,6 +159,12 @@ def main():
 
     dl("https://github.com/MobileGL-Dev/MobileGlues-release/releases/download/V2.0.0/MobileGlues_2.0.0.apk",
        os.path.join(STAGE, "renderer-mobileglues-aarch64.apk"))
+
+    # v0.2.44 收编：MobileGL（MobileGL-Dev/MobileGL，桌面 GL 3.2 实现，与
+    # MobileGlues 是两个项目）—— 官方 plugin APK 原样。App 侧 renderers.rs
+    # ApkExtract 白名单提取 libMobileGL.so + libMobileGLServer.so。
+    dl("https://github.com/MobileGL-Dev/MobileGL/releases/download/v26.11-alpha.2/MobileGL-plugin-v26.11-alpha.2.apk",
+       os.path.join(STAGE, "renderer-mobilegl-aarch64.apk"))
 
     subprocess.run(["sh", os.path.join(ROOT, "scripts", "build_zinkpack.sh")], check=True)
     zink = os.path.join(ROOT, "download", "renderer-zink-aarch64.zip")

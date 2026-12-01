@@ -195,7 +195,10 @@ export const launchState = $state({
 export function appendLog(source: string, line: string) {
   const box = launchState.lines;
   if (box.length === 1 && box[0].source === "dim") box.length = 0;
-  box.push({ source, line });
+  // v0.2.44：前端兜底截断（Rust qlog_emit 已截 2000，这里防其他来源的超长行
+  // 冻结 WebView —— 巨型单行 = 「日志页面打不开」实锤根因之一）。
+  const safe = line.length > 2000 ? `${line.slice(0, 2000)}…〔超长行已截断〕` : line;
+  box.push({ source, line: safe });
   while (box.length > CONSOLE_MAX_LINES) box.shift();
 }
 
@@ -1626,9 +1629,15 @@ export async function initEvents() {
     if (code !== 0) void loadCrashHistory();
   });
   // v0.2.41 崩溃分析事件：退出即分析，报告直达日志页「崩溃分析」卡。
+  // v0.2.44：致命/崩溃级报告自动切到日志页 —— 此前只有一条 toast，用户不知道
+  // 详情在哪（「252 是什么？日志在哪看？」实机反馈），现在失败即直达。
   await listen<CrashAnalysis>("crash://report", (ev) => {
     crashState.latest = ev.payload;
     crashState.seen = true;
+    if (ev.payload.severity === "fatal" || ev.payload.severity === "error") {
+      if (session.page !== "logs") showPage("logs");
+      toast(`崩溃分析：${ev.payload.headline}（详情见崩溃分析卡）`, "err");
+    }
   });
   await listen<MigrateMsg>("quartz://migrate", (ev) => {
     const p = ev.payload;

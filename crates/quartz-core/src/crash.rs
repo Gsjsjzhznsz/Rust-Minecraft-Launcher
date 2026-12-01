@@ -281,6 +281,28 @@ const RULES: &[CrashRule] = &[
         suggestion: "关闭后台应用后重试；调低 内存 设置项；137/139 伴随出现时优先怀疑系统回收。",
         confidence: 80,
     },
+    // v0.2.44 内存专项（对标 Pojav memory/MemoryHoleFinder 的取证思路，
+    // 规则化落进既有分析引擎）：
+    CrashRule {
+        id: "oom-vm-alloc",
+        title: "JVM 堆外内存分配失败（hs_err: Failed to allocate）",
+        category: Category::Memory,
+        severity: Severity::Error,
+        needles: &["failed to allocate", "outofmemory pthread_create", "unable to create native thread"],
+        detail: "hs_err 原生分配段报错——多为 -Xmx 偏大挤占 native 或线程数过多，系统总内存吃紧。",
+        suggestion: "调低 内存 设置项（或实例内存）后再试；高端设备仍报错则关闭后台应用。",
+        confidence: 85,
+    },
+    CrashRule {
+        id: "oom-lmk-kill",
+        title: "系统低内存回收（LMK 杀死游戏进程）",
+        category: Category::Memory,
+        severity: Severity::Error,
+        needles: &["lowmemorykiller", "oom_kill", "killing 'com.quartz.launcher", "out of memory (oom killer)"],
+        detail: "logcat 低内存杀手指纹：系统为保活前台应用回收了游戏进程（退出码 137 伴随）。",
+        suggestion: "调低内存/视距/光影档位，或清理后台后重试；设备总内存 <8GB 时建议 -Xmx≤2048。",
+        confidence: 80,
+    },
     // ---- Java 环境 ----
     CrashRule {
         id: "java-class-version",
@@ -297,10 +319,55 @@ const RULES: &[CrashRule] = &[
         title: "JVM 创建失败（JNI_CreateJavaVM）",
         category: Category::Java,
         severity: Severity::Fatal,
-        needles: &["jnijavaopts", "createjavavm 失败", "jni_createjavavm", "无法创建 jvm"],
+        // v0.2.44：补 libjvm dlopen 失败族（252 盲盒实测高频来源：JRE 包损坏）
+        needles: &[
+            "jnijavaopts",
+            "createjavavm 失败",
+            "jni_createjavavm",
+            "无法创建 jvm",
+            "libjvm.so dlopen 失败",
+            "libjvm.so 未加载",
+            "jni_createjavavm 符号缺失",
+        ],
         detail: "进程内 JVM 创建失败——多为 Java 运行时包损坏/被清理。",
         suggestion: "设置→环境→Java 运行时 重新下载对应版本（Java 8/17/21/25）。",
-        confidence: 75,
+        confidence: 85,
+    },
+    // v0.2.44：252 原文提取（用户实机反馈「252 不知道是什么」——此前的规则
+    // 只覆盖特定特征串，未命中的 252 一律「未知错误：:game 启动失败」盲盒。
+    // :game 的所有启动失败都带固定前缀「[quartz] 游戏启动失败：<原因>」，
+    // 原文行直接作为 finding detail + headline，肉眼可读）。
+    CrashRule {
+        id: "launch-fail-verbatim",
+        title: "启动失败（:game 预检/装配报错，见下方原因）",
+        category: Category::Launcher,
+        severity: Severity::Fatal,
+        needles: &["游戏启动失败"],
+        detail: "游戏进程启动前检查失败（spec/EGL 预检/显示桥/Surface/JVM 装载），原文行即具体原因。",
+        suggestion: "按下方原文行处理；无法判断时到日志页上传 mclo.gs 反馈。",
+        confidence: 96,
+    },
+    // v0.2.44：Surface 超时（252 的另一高频来源：显示桥未收到稳定窗口）
+    CrashRule {
+        id: "surface-timeout",
+        title: "游戏窗口创建超时（显示桥未收到 Surface）",
+        category: Category::Renderer,
+        severity: Severity::Fatal,
+        needles: &["surface 创建超时", "显示桥未收到稳定 surface"],
+        detail: ":game 等待主进程 Surface 16s（含 2.5s 稳定期）失败——多发生在启动后立刻切走/熄屏，或游戏层创建异常。",
+        suggestion: "保持屏幕前台重试一次；若复现，反馈日志（日志页→上传 mclo.gs）。",
+        confidence: 90,
+    },
+    // v0.2.44：SDL3 运行时缺失（MC 26.3+，门控兜底防线）
+    CrashRule {
+        id: "sdl-runtime-missing",
+        title: "MC 26.3+ 需要 SDL3 运行时（LWJGL 3.4.x / libSDL3）",
+        category: Category::Launcher,
+        severity: Severity::Fatal,
+        needles: &["org/lwjgl/sdl", "org.lwjgl.sdl"],
+        detail: "MC 26.3 snapshot 4 起 GLFW→SDL3：游戏加载 org.lwjgl.sdl 绑定失败 —— 当前 LWJGL 包（3.3.x）无 SDL 模块。",
+        suggestion: "v0.2.45 将迁移 LWJGL 3.4.1 运行时 + libSDL3（材料已就绪）；在此之前请使用 26.2 及以下版本。",
+        confidence: 95,
     },
     // ---- 模组 ----
     CrashRule {
@@ -526,6 +593,24 @@ pub fn analyze(
                 )
             }
         });
+
+    // v0.2.44：launch-fail-verbatim 顶位（252 且无更具体规则命中）时，
+    // headline 直接携带「[quartz] 游戏启动失败：<原因>」的原因原文 ——
+    // toast / 退出事件带真实原因，用户不必再进日志页猜「252 是什么」。
+    let headline = if headline.contains("见下方原因") {
+        let raw = findings
+            .iter()
+            .find(|f| f.rule_id == "launch-fail-verbatim")
+            .map(|f| f.detail.as_str())
+            .unwrap_or("");
+        let reason = raw
+            .strip_prefix("[quartz] ")
+            .and_then(|r| r.strip_prefix("游戏启动失败："))
+            .unwrap_or(raw);
+        format!("启动失败：{}", clip(reason))
+    } else {
+        headline
+    };
 
     CrashAnalysis {
         schema: 1,
@@ -821,8 +906,8 @@ mod tests {
 [quartz] 调用 net.minecraft.client.main.Main main（22 个游戏参数）
 [09:51:59] [main/WARN]: Did not find udev library in operating system. Some features may not work.
 java.lang.NullPointerException: Cannot invoke "String.toUpperCase()" because "this.cpuVendor" is null
-	at oshi.hardware.CentralProcessor$ProcessorIdentifier.queryMicroarchitecture(CentralProcessor.java:825)
-	at net.minecraft.client.main.Main.main(SourceFile:167)
+        at oshi.hardware.CentralProcessor$ProcessorIdentifier.queryMicroarchitecture(CentralProcessor.java:825)
+        at net.minecraft.client.main.Main.main(SourceFile:167)
 [09:52:08] [Render thread/ERROR]: Error while loading the narrator
 java.lang.UnsatisfiedLinkError: Unable to load library 'flite':
 dlopen failed: library "libflite.so" not found
@@ -831,7 +916,7 @@ dlopen failed: library "libflite.so" not found
 [09:52:12] [Render thread/WARN]: Missing sound for event: minecraft:item.goat_horn.play
 [10:52:10] [Download-2/ERROR]: Failed to fetch user properties
 com.mojang.authlib.exceptions.InvalidCredentialsException: Status: 401
-	at com.mojang.authlib.yggdrasil.YggdrasilUserApiService.fetchProperties(YggdrasilUserApiService.java:150)
+        at com.mojang.authlib.yggdrasil.YggdrasilUserApiService.fetchProperties(YggdrasilUserApiService.java:150)
 [10:52:15] [IO-Worker-1/INFO]: Could not authorize you against Realms server: java.lang.RuntimeException: Failed to parse into SignedJWT: 0
 [09:52:35] [Server thread/INFO]: 666加入了游戏
 [quartz] 游戏进程退出，代码 255
@@ -851,6 +936,54 @@ com.mojang.authlib.exceptions.InvalidCredentialsException: Status: 401
         assert_eq!(f.confidence, 99);
         assert!(f.suggestion.contains("渲染层"));
         assert_eq!(a.last_stage, "EGL 预检");
+    }
+
+    /// v0.2.44 回归：252 盲盒 —— 无具体规则命中时，verbatim 规则把
+    /// 「[quartz] 游戏启动失败：<原因>」的原因原文顶进 headline/detail，
+    /// toast 即可读真实原因（用户实机反馈「252 不知道是什么」）。
+    #[test]
+    fn launch_fail_verbatim_surfaces_reason_in_headline() {
+        const LOG: &str = r#"
+==== Quartz launch 1.20.4 (java 17, :game process) ====
+[quartz] :game 进程 12345 启动（OpenJDK JVM 独立进程模式）
+[quartz] 渲染层预载完成：libgl4es_114.so（pass1）
+[quartz] libjvm.so dlopen 失败：/data/.../lib/server/libjvm.so
+[quartz] 游戏启动失败：libjvm.so 未加载
+"#;
+        let a = analyze(252, "1.20.4", LOG, "", &[], None);
+        assert_eq!(a.severity, Severity::Fatal);
+        // jvm-create-fail（Fatal 85）与 verbatim（Fatal 96）同中时取高置信 ——
+        // headline 走 verbatim 原文分支（title 含「见下方原因」触发改写）。
+        assert!(
+            a.headline.contains("启动失败：libjvm.so 未加载"),
+            "headline 应携带原因原文，实际：{}",
+            a.headline
+        );
+        // 具体规则（EGL 失败族）命中时优先于 verbatim，headline 不被改写。
+        let b = analyze(252, "1.20.4", VIRGL_LOG, "", &[], None);
+        assert!(!b.headline.contains("见下方原因"));
+    }
+
+    /// v0.2.44 回归：Surface 超时规则（252 的显示桥分支）。verbatim（96）
+    /// 恒为 headline（携带原文），surface-timeout 规则以 finding 形式给出建议。
+    #[test]
+    fn surface_timeout_is_fatal_renderer() {
+        const LOG: &str = r#"
+==== Quartz launch 1.20.4 (java 17, :game process) ====
+[quartz] 等待 Surface 创建…
+[quartz] 游戏启动失败：游戏 Surface 创建超时（16s 含 2.5s 稳定期）：显示桥未收到稳定 Surface
+"#;
+        let a = analyze(252, "1.20.4", LOG, "", &[], None);
+        assert_eq!(a.severity, Severity::Fatal);
+        assert!(
+            a.headline.contains("Surface 创建超时"),
+            "headline 应携带 Surface 超时原文，实际：{}",
+            a.headline
+        );
+        assert!(
+            a.findings.iter().any(|f| f.rule_id == "surface-timeout"),
+            "surface-timeout 规则应作为 finding 给出建议"
+        );
     }
 
     #[test]
