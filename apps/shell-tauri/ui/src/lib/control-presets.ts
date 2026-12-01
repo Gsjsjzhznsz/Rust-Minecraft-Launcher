@@ -81,7 +81,7 @@ const fcl = mk("fcl", [
   { id: "debug", key: 290, label: "调试", x: 8, y: 56, w: 46, h: 40, visibility: "both" },
   { id: "persp", key: 293, label: "视角", x: 8, y: 102, w: 46, h: 40, visibility: "both" },
   { id: "pick", kind: "special", action: "pick", label: "取方", x: 8, y: 148, w: 46, h: 40, visibility: "both" },
-  { id: "stick", kind: "joystick", label: "摇杆", x: 16, y: 508, w: 180, h: 180 },
+  { id: "stick", kind: "joystick", label: "摇杆", x: 16, y: 528, w: 150, h: 150 },
   { id: "jump", key: 32, label: "跳跃", x: 1050, y: 500, w: 120, h: 60 },
   { id: "sneak", key: 340, label: "潜行", x: 1050, y: 568, w: 120, h: 60 },
   { id: "atk", kind: "mouse", mouseButton: 0, label: "攻击", x: 1050, y: 636, w: 58, h: 52 },
@@ -98,7 +98,7 @@ const zl2 = mk("zl2", [
   { id: "debug", key: 290, label: "调试", x: 8, y: 56, w: 46, h: 40, visibility: "both" },
   { id: "persp", key: 293, label: "视角", x: 8, y: 102, w: 46, h: 40, visibility: "both" },
   { id: "pick", kind: "special", action: "pick", label: "取方", x: 8, y: 148, w: 46, h: 40, visibility: "both" },
-  { id: "stick", kind: "joystick", label: "摇杆", x: 16, y: 490, w: 200, h: 200 },
+  { id: "stick", kind: "joystick", label: "摇杆", x: 16, y: 510, w: 160, h: 160 },
   { id: "jump", key: 32, label: "跳跃", x: 1000, y: 470, w: 130, h: 60 },
   { id: "sneak", key: 340, label: "潜行", x: 1000, y: 538, w: 130, h: 60 },
   { id: "atk", kind: "mouse", mouseButton: 0, hold: true, label: "攻击开", x: 1000, y: 606, w: 130, h: 48 },
@@ -133,7 +133,7 @@ export const CONTROL_PRESETS: ControlPreset[] = [
   {
     id: "zl2",
     name: "ZL2 默认",
-    desc: "大摇杆 + 全动作键簇（ZalithLauncher2 默认排布）",
+    desc: "摇杆 + 全动作键簇（ZalithLauncher2 默认排布）",
     layout: zl2,
   },
 ];

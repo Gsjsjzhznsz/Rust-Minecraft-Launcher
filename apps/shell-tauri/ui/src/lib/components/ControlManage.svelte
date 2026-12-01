@@ -69,10 +69,11 @@
       id: `btn-${n}-${Math.random().toString(36).slice(2, 5)}`,
       kind,
       label: stick ? "摇杆" : kind === "mouse" ? "鼠标" : "新键",
+      // v0.2.43：新建摇杆默认 128（用户实测 160 偏大）
       x: stick ? 40 : 600,
-      y: stick ? 500 : 340,
-      w: stick ? 160 : 56,
-      h: stick ? 160 : 50,
+      y: stick ? 528 : 340,
+      w: stick ? 128 : 56,
+      h: stick ? 128 : 50,
       visibility: "game",
       key: kind === "key" ? 69 : null,
       mouseButton: kind === "mouse" ? 0 : null,
@@ -95,8 +96,9 @@
     const copy: ControlButton = {
       ...structuredClone($state.snapshot(src) as ControlButton),
       id: `${src.id}-c${Math.random().toString(36).slice(2, 5)}`,
-      x: Math.min(1280, src.x + 12),
-      y: Math.min(720, src.y + 12),
+      // v0.2.43：复制偏移按编辑画布实际尺寸夹取（此前硬编码 1280/720）
+      x: Math.min(editing.canvas[0] - src.w, src.x + 12),
+      y: Math.min(editing.canvas[1] - src.h, src.y + 12),
     };
     editing.buttons.push(copy);
     controlsState.selIdx = editing.buttons.length - 1;

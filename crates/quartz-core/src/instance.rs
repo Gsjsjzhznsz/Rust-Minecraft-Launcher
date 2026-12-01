@@ -451,7 +451,11 @@ pub async fn install_standard(
         let index_text = fetch_text_verified(client, &idx.url, idx.sha1.as_deref()).await?;
         tokio::fs::create_dir_all(crate::paths::asset_indexes_dir()).await?;
         tokio::fs::write(crate::paths::asset_index_file(&idx.id), &index_text).await?;
-        for task in crate::meta::expand_asset_index(&index_text, &crate::paths::minecraft_dir())? {
+        // v0.2.43 修复：资产对象必须落 assets_dir()（.minecraft/assets/objects）。
+        // 此前误传 minecraft_dir()，对象全下到 .minecraft/objects，与校验/运行参数
+        // 指向的 .minecraft/assets/objects 不一致 → 首次启动时 count_missing_assets
+        // 全量判缺失、把整个 assets 再下载一遍（用户实测「下载完成还要再下一遍」）。
+        for task in crate::meta::expand_asset_index(&index_text, &crate::paths::assets_dir())? {
             if seen_dest.insert(task.dest.clone()) {
                 tasks.push(task);
             }
@@ -997,9 +1001,21 @@ pub fn asset_index_for_version(version_id: &str) -> Option<(String, String)> {
     Some((id, index_text))
 }
 
+/// v0.2.43：清除 v0.2.41 资产根 bug 的历史遗留——install_standard 曾把资产对象
+/// 误下到 .minecraft/objects/<xx>/<hash>（正式根是 .minecraft/assets/objects）。
+/// 两处并存时删除误写目录；正确定位目录尚不存在时不动（可能还在首次修复下载中）。
+pub fn cleanup_stale_asset_objects() {
+    let stale = crate::paths::minecraft_dir().join("objects");
+    let ok = crate::paths::assets_dir().join("objects");
+    if ok.is_dir() && stale.is_dir() {
+        let _ = std::fs::remove_dir_all(&stale);
+    }
+}
+
 /// 资产完整性扫描（stat-only；无索引文件 = 尚未安装资产，missing=0 视为「无」，
 /// 由调用方用 indexPresent 区分）。损坏的索引 JSON 返回错误（提示重下版本）。
 pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
+    cleanup_stale_asset_objects();
     let Some((id, index_text)) = asset_index_for_version(version_id) else {
         return Ok(AssetStatus {
             index_id: String::new(),

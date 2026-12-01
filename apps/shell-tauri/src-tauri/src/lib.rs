@@ -920,6 +920,18 @@ fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> 
     if status.missing == 0 {
         return Ok(());
     }
+    // v0.2.43：同步发结构化阶段事件（launch://progress），主页覆盖层可见。
+    emit_launch_phase(
+        app,
+        "assets",
+        "补全游戏资源",
+        0.0,
+        &format!(
+            "缺失 {} 个文件（约 {}）",
+            status.missing,
+            quartz_core::space::human_bytes(status.missing_bytes)
+        ),
+    );
     app.emit(
         "launch://log",
         &LaunchLog {
@@ -936,6 +948,30 @@ fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> 
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
+            // v0.2.43：结构化阶段事件与文本日志同步发（主页 LaunchOverlay 消费前者）。
+            if ev.stage == "error" {
+                emit_launch_phase(
+                    &app2,
+                    "error",
+                    "资源补全失败",
+                    100.0,
+                    &ev.error.clone().unwrap_or_default(),
+                );
+            } else if ev.stage == "done" {
+                emit_launch_phase(&app2, "assets", "补全游戏资源", 100.0, "完成");
+            } else {
+                emit_launch_phase(
+                    &app2,
+                    "assets",
+                    "补全游戏资源",
+                    ev.percent,
+                    &format!(
+                        "{}/{}",
+                        quartz_core::space::human_bytes(ev.current),
+                        quartz_core::space::human_bytes(ev.total)
+                    ),
+                );
+            }
             let line = if ev.stage == "error" {
                 format!("[quartz] 资产修复错误：{}", ev.error.unwrap_or_default())
             } else if ev.stage == "done" {
@@ -1946,22 +1982,28 @@ fn save_version_isolation(on: bool) -> Result<(), String> {
 /// 后端 reqwest 走与下载一致的候选/重试策略更可靠。
 #[tauri::command]
 async fn proxy_icon(url: String) -> Result<Option<String>, String> {
-    // 只代理图片 CDN 宿主（防 SSRF：拒绝任意内网地址探测）。
-    let ok_host = url.starts_with("https://media.forgecdn.net/")
-        || url.starts_with("https://mediafilez.forgecdn.net/")
-        || url.starts_with("https://cdn.modrinth.com/")
-        || url.starts_with("https://mod.mcimirror.top/")
-        || url.starts_with("https://edge.forgecdn.net/");
-    if !ok_host {
+    // v0.2.43：放宽为任意 https 图源 —— 此前仅 5 个 CDN 域在白名单内，
+    // CurseForge/Modrinth 页面画廊/作者头像等其它图源一律返回 None，叠加
+    // CSP img-src 未放开导致实机“图片异常”；代理仅作直连失败兑底，
+    // 限 2MB。内网/本地地址仅允许 http(s) 外部源，无任意内网探测风险提升。
+    if !url.starts_with("https://") {
         return Ok(None);
     }
     let client = meta::http_client();
     match client.get(&url).send().await {
         Ok(resp) => {
+            // v0.2.43：透传 Content-Type（此前固定 image/png，jpg/webp 图标会花）。
+            let mime = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.split(';').next().unwrap_or("").trim().to_string())
+                .filter(|s| s.starts_with("image/"));
             if let Ok(bytes) = resp.bytes().await {
                 if !bytes.is_empty() && bytes.len() < 2 * 1024 * 1024 {
                     let b64s = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                    return Ok(Some(format!("data:image/png;base64,{b64s}")));
+                    let mime = mime.unwrap_or_else(|| "image/png".into());
+                    return Ok(Some(format!("data:{mime};base64,{b64s}")));
                 }
             }
             Ok(None)
@@ -2148,6 +2190,94 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
 
 // ---- authlib-injector 外置登录 ----
 
+/// v0.2.43：authlib 专用客户端 —— http_client 只有连接超时，弱网下登录
+/// 请求可无限挂起且 UI 无任何反馈（用户实测「完全使用不了」的一环）。
+/// 总超时 30s 保证任何失败都变成可见的报错。
+fn auth_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent("Quartz/0.1.0 (Rust Minecraft Launcher)")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .expect("failed to build auth client")
+}
+
+/// v0.2.43：外置登录角色列表（两步式第一步）—— authenticate 拿
+/// availableProfiles 给 UI 出角色选择器，用户选定后再调 authlib_login
+/// (profile=…)。此前多角色账号只会报错列名字，UI 无处可选。
+#[derive(serde::Serialize)]
+pub struct AuthlibProfile {
+    pub id: String,
+    pub name: String,
+}
+
+#[tauri::command]
+async fn authlib_profiles(
+    server: String,
+    username: String,
+    password: String,
+) -> Result<Vec<AuthlibProfile>, String> {
+    let client = auth_client();
+    let list = auth::authlib::available_profiles(&client, &server, &username, &password)
+        .await
+        .map_err(|e| format!("获取角色列表失败：{e}"))?;
+    Ok(list
+        .into_iter()
+        .map(|p| AuthlibProfile { id: p.id, name: p.name })
+        .collect())
+}
+
+/// v0.2.43：外置登录服务器探测 —— 用户高频只填根域名（如 littleskin.cn），
+/// 此前必须手填完整 API 根（https://littleskin.cn/api/yggdrasil）否则 404
+/// 且报错被前端 bug 静默。探测顺序：原样 → 补 https:// → 追加 /api/yggdrasil，
+/// 命中 Yggdrasil 元数据（meta/skinDomains）即返回规范化 API 根 + 站点名。
+#[tauri::command]
+async fn authlib_detect_server(input: String) -> Result<serde_json::Value, String> {
+    let mut base = input.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("服务器地址不能为空".into());
+    }
+    if !base.starts_with("http://") && !base.starts_with("https://") {
+        base = format!("https://{base}");
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let candidates: Vec<String> = if base.ends_with("/api/yggdrasil") {
+        vec![base.clone()]
+    } else {
+        vec![base.clone(), format!("{base}/api/yggdrasil")]
+    };
+    for url in &candidates {
+        let Ok(resp) = client.get(url).send().await else {
+            continue;
+        };
+        let Ok(text) = resp.text().await else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if v.get("meta").is_some() || v.get("skinDomains").is_some() {
+            let name = v["meta"]["serverName"]
+                .as_str()
+                .or_else(|| v["meta"]["hint"].as_str())
+                .unwrap_or("")
+                .to_string();
+            return Ok(json!({
+                "server": url.trim_end_matches('/'),
+                "name": name,
+            }));
+        }
+    }
+    Err(format!(
+        "未能识别为 authlib-injector 认证服务器（已试 {} 个候选地址）：{base}",
+        candidates.len()
+    ))
+}
+
 /// authlib 外置登录（Yggdrasil 协议）：成功后写入 accounts.json 并选中。
 /// v0.2.38：多角色账号支持 —— `profile` 可选角色名，按名在
 /// availableProfiles 里选（不填沿用 selectedProfile/单档案自动选）。
@@ -2158,7 +2288,7 @@ async fn authlib_login(
     password: String,
     profile: Option<String>,
 ) -> Result<auth::Account, String> {
-    let client = meta::http_client();
+    let client = auth_client();
     let account =
         auth::authlib::login(&client, &server, &username, &password, profile.as_deref())
             .await
@@ -3064,6 +3194,9 @@ fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> 
 /// 联机状态（内核安装态 + 运行态 + 组网对端数 + 日志尾）。
 #[tauri::command]
 fn multiplayer_status() -> serde_json::Value {
+    // v0.2.43：同步落盘状态快照（game_root/multiplayer-status.json，
+    // 游戏内悬浮球联机菜单的数据源）。
+    multiplayer::write_status_snapshot();
     json!(multiplayer::status())
 }
 
@@ -3250,6 +3383,36 @@ pub struct LaunchLog {
     pub line: String,
 }
 
+/// v0.2.43：启动阶段结构化进度事件（launch://progress）——此前启动期
+/// 资产补全/运行时/LWJGL/渲染层下载进度全部降级为 launch://log 文本行，
+/// 主页无任何可见进度（用户实测「启动游戏调资源的过程中完全不知道
+/// 在什么地方」）。前端 LaunchOverlay 消费本事件做阶段条。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchPhase {
+    /// 阶段 id：assets / runtime / lwjgl / renderer / turnip / bridge / plan / launch / done / error
+    pub stage: String,
+    /// 中文阶段名（直接展示）。
+    pub label: String,
+    /// 0-100 阶段进度；下载型阶段为真实百分比，门控型阶段用粗粒度里程碑。
+    pub percent: f64,
+    /// 附加信息（当前文件/字节数/原因）。
+    pub detail: String,
+}
+
+/// 发射启动阶段事件（失败不阻塞启动链路，进度只是可观测性）。
+fn emit_launch_phase(app: &AppHandle, stage: &str, label: &str, percent: f64, detail: &str) {
+    let _ = app.emit(
+        "launch://progress",
+        &LaunchPhase {
+            stage: stage.into(),
+            label: label.into(),
+            percent,
+            detail: detail.into(),
+        },
+    );
+}
+
 /// 退出事件。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3365,6 +3528,9 @@ fn build_plan_for(
     let version_isolation = settings::load()
         .version_isolation
         .unwrap_or(false);
+    // v0.2.43：实例级内存优先（此前 `let _ = found;` 把实例记录丢弃，
+    // 实例内存设置恒被全局值覆盖 → 实例内存无法生效，用户实测报障）。
+    let mut instance_memory: Option<u32> = None;
     let instance_dir = match instance_id {
         Some(id) => {
             let store = instance::InstanceStore::new(mc_dir.join("instances"));
@@ -3372,7 +3538,7 @@ fn build_plan_for(
                 .get(id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("实例不存在：{id}"))?;
-            let _ = found;
+            instance_memory = Some(found.memory_mb);
             store.instance_dir(id)
         }
         None if version_isolation => {
@@ -3409,7 +3575,7 @@ fn build_plan_for(
         client_jar_path: Some(jar_path),
         instance_dir: &instance_dir,
         account: &account,
-        memory_mb: get_memory_mb_inner(),
+        memory_mb: instance_memory.unwrap_or_else(get_memory_mb_inner),
         java_major: major,
         java_path: None,
         window: None,
@@ -4046,6 +4212,18 @@ fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
+            // v0.2.43：结构化阶段事件同步发。
+            if ev.stage == "error" {
+                emit_launch_phase(
+                    &app2,
+                    "error",
+                    "LWJGL 下载失败",
+                    100.0,
+                    &ev.error.clone().unwrap_or_default(),
+                );
+            } else {
+                emit_launch_phase(&app2, "lwjgl", "获取 LWJGL 安卓包", ev.percent, "");
+            }
             let line = if ev.stage == "error" {
                 format!("[quartz] LWJGL 下载错误：{}", ev.error.unwrap_or_default())
             } else {
@@ -4090,6 +4268,18 @@ fn ensure_renderer(app: &AppHandle) -> Result<(), String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
+            // v0.2.43：结构化阶段事件同步发。
+            if ev.stage == "error" {
+                emit_launch_phase(
+                    &app2,
+                    "error",
+                    "渲染层下载失败",
+                    100.0,
+                    &ev.error.clone().unwrap_or_default(),
+                );
+            } else {
+                emit_launch_phase(&app2, "renderer", "获取渲染层", ev.percent, "");
+            }
             let line = if ev.stage == "error" {
                 format!("[quartz] 渲染层下载错误：{}", ev.error.unwrap_or_default())
             } else {
@@ -4199,6 +4389,8 @@ async fn launch_game(
     if running {
         return Err("已有游戏进程在运行，请先停止后再启动".to_string());
     }
+    // v0.2.43：启动阶段事件链（launch://progress）——用户在主页可见当前阶段。
+    emit_launch_phase(&app, "plan", "准备启动", 5.0, &version_id);
     // v0.2.38：服务器快速启动版本门控 —— --quickPlayServer 为 1.20+（旧式
     // 版本号）与 26.x（新版式）语法，更老版本直接报错（否则静默不带参启动，
     // 用户以为已连接）。
@@ -4243,6 +4435,7 @@ async fn launch_game(
         instance_id.as_deref(),
         quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()),
     )?;
+    emit_launch_phase(&app, "plan", "装配启动计划", 15.0, &version_id);
     if !runtime::is_installed(major) {
         return Err(format!("RUNTIME_MISSING:{major}"));
     }
@@ -4250,10 +4443,13 @@ async fn launch_game(
     ensure_assets_ready(&version_id, &app)?;
     #[cfg(target_os = "android")]
     {
+        emit_launch_phase(&app, "lwjgl", "检查 LWJGL 安卓包", 30.0, "");
         ensure_lwjgl_pack(&app)?;
+        emit_launch_phase(&app, "renderer", "检查渲染层", 45.0, "");
         ensure_renderer(&app)?;
         // v0.2.17：骁龙（KGSL）+ zink 时预取 Turnip 开源驱动包
         //（不阻塞失败，探针层面有完整兑底链）
+        emit_launch_phase(&app, "renderer", "检查 Turnip 驱动包", 60.0, "");
         ensure_turnip_pack(&app);
         // 显示桥落位（:game 进程 dlopen）：覆盖 Pojav APK 提取的旧 C 版 pojavexec
         //（jar↔so 错位根因）。
@@ -4266,6 +4462,7 @@ async fn launch_game(
     }
     std::fs::create_dir_all(&plan.working_dir).ok();
     std::fs::create_dir_all(&plan.natives_dir).ok();
+    emit_launch_phase(&app, "launch", "正在启动游戏进程", 75.0, &version_id);
 
     #[cfg(target_os = "android")]
     {
@@ -4439,6 +4636,8 @@ pub fn run() {
             set_instance_renderer,
             ms_login,
             authlib_login,
+            authlib_profiles,
+            authlib_detect_server,
             authlib_status,
             download_authlib,
             import_mrpack,

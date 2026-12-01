@@ -70,16 +70,19 @@
   let memSlider = $state(1024);
   let jvmInit = $state(false);
 
-  /* 首次进入把后端值填进本地输入控件 */
+  /* 首次进入把后端值填进本地输入控件。
+     v0.2.43 修复：此前以 jvmArgs !== "" 为门控 —— 绝大多数用户没填过自定义
+     JVM 参数，滑杆永远停在 1024，保存过的内存值不回显（用户实测「内存设置
+     无法正常使用」的 UI 侧根因）。改为只要后端 memory 到位即回填。 */
   $effect(() => {
-    if (settingsState.jvmArgs !== "" && !jvmInit) {
+    if (!jvmInit && settingsState.memory > 0) {
       jvmInput = settingsState.jvmArgs;
       memSlider = settingsState.memory;
       jvmInit = true;
     }
   });
 
-  const memPercent = $derived(((memSlider - 512) / (4096 - 512)) * 100);
+  const memPercent = $derived(((memSlider - 512) / (8192 - 512)) * 100);
 
   function onMemInput(e: Event) {
     memSlider = Number((e.target as HTMLInputElement).value);
@@ -226,13 +229,13 @@
       <input
         type="range"
         min="512"
-        max="4096"
+        max="8192"
         step="256"
         value={memSlider}
         style="--mem-p: {memPercent}%"
         oninput={onMemInput}
       />
-      <div class="kv"><span class="kv-key">建议</span><span class="kv-val">2GB 内存设备 ≤1024MB；4GB 设备 1536–2048MB</span></div>
+      <div class="kv"><span class="kv-key">建议</span><span class="kv-val">2GB 内存设备 ≤1024MB；4GB 设备 1536–2048MB；上限与后端一致（512–8192MB）</span></div>
       <button class="btn btn-sm btn-primary" onclick={() => saveMemorySetting(memSlider)}>保存内存设置</button>
     </div>
 

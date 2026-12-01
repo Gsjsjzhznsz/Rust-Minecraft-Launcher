@@ -315,7 +315,7 @@ const DEFAULT_LAYOUT: &str = r#"{
     { "id": "debug", "kind": "key", "key": 290, "label": "调试",   "x": 8,    "y": 56,  "w": 46, "h": 40, "visibility": "both" },
     { "id": "persp", "kind": "key", "key": 293, "label": "视角",   "x": 8,    "y": 102, "w": 46, "h": 40, "visibility": "both" },
     { "id": "pick",  "kind": "special", "action": "pick", "label": "取方",  "x": 8,    "y": 148, "w": 46, "h": 40, "visibility": "both" },
-    { "id": "stick", "kind": "joystick", "label": "摇杆", "x": 8,  "y": 520, "w": 160, "h": 160, "visibility": "game" },
+    { "id": "stick", "kind": "joystick", "label": "摇杆", "x": 8,  "y": 540, "w": 128, "h": 128, "visibility": "game" },
     { "id": "jump",  "kind": "key", "key": 32,  "label": "跳跃",   "x": 1096, "y": 516, "w": 96, "h": 50, "visibility": "game" },
     { "id": "sneak", "kind": "key", "key": 340, "label": "潜行",   "x": 1096, "y": 572, "w": 96, "h": 50, "visibility": "game" },
     { "id": "drop",  "kind": "key", "key": 81,  "label": "丢弃",   "x": 1096, "y": 628, "w": 46, "h": 40, "visibility": "game" },
@@ -413,9 +413,10 @@ mod tests {
         let atk = back.buttons.iter().find(|b| b.id == "atk").unwrap();
         assert_eq!(atk.mouse_button, Some(0));
         assert_eq!(atk.hold, Some(true));
-        // v0.2.42：joystick 字段 camelCase 往返
+        // v0.2.42：joystick 字段 camelCase 往返；v0.2.43 默认底盘 160→128
+        //（用户实测「摇杆太大」，与 Kotlin 经典模式 128dp / 编辑器默认一致）
         let stick = back.buttons.iter().find(|b| b.id == "stick").unwrap();
         assert_eq!(stick.kind, "joystick");
-        assert_eq!(stick.w, 160);
+        assert_eq!(stick.w, 128);
     }
 }

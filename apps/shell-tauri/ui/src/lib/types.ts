@@ -32,7 +32,18 @@ export type Preflight = {
   runtimeDir: string;
 };
 export type LaunchLog = { source: string; line: string };
-export type LaunchExit = { code: number; version: string; logTail?: string | null };
+/* v0.2.43：启动阶段结构化进度事件（launch://progress，LaunchOverlay 消费） */
+export type LaunchPhaseMsg = { stage: string; label: string; percent: number; detail?: string | null };
+export type LaunchExit = {
+  code: number;
+  version: string;
+  logTail?: string | null;
+  /* v0.2.41 崩溃分析结论（Rust LaunchExit 同名字段，此前缺失导致 svelte-check 报错） */
+  analysisHeadline?: string | null;
+  analysisSeverity?: string | null;
+  analysisId?: string | null;
+  logFile?: string | null;
+};
 export type MigrateMsg = { percent: number; done: boolean; error: string | null };
 
 export type RuntimeStatus = { installed: boolean; version: string | null; path: string; specAvailable: boolean };

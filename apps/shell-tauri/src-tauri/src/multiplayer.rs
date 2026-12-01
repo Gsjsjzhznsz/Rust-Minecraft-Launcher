@@ -45,6 +45,8 @@ static MP_CHILD: Mutex<Option<MpChild>> = Mutex::new(None);
 static MP_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// 内核下载互斥（与 renderer/lwjgl 下载同语义）。
 static MP_BUSY: AtomicBool = AtomicBool::new(false);
+/// v0.2.43：最近一次启动的联机配置（悬浮球菜单展示直连地址 127.0.0.1:<local_port> 用）。
+static LAST_CFG: Mutex<Option<MpConfig>> = Mutex::new(None);
 
 /// 联机目录（v0.2.38：runtime_dir()/multiplayer/，可 exec 的应用私有内部
 /// 目录；原 game_root 落在 /storage/emulated/0 FUSE noexec 上无法启动）。
@@ -166,6 +168,33 @@ fn read_log_lines() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// v0.2.43：游戏内悬浮球联机菜单数据源 —— status 快照落 game_root。
+/// runtime_dir 是应用私有目录 Kotlin 壳拿不到；game_root 可经既有
+/// quartz-root.txt 机制解析（ControlLayoutStore 同款）。在 multiplayer_status
+/// 查询、start/stop 及运行期 5s 心跳时刷新，Kotlin 侧直接读 JSON。
+pub fn write_status_snapshot() {
+    let s = status();
+    let local_port = LAST_CFG
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|c| c.local_port));
+    let v = serde_json::json!({
+        "running": s.running,
+        "peers": s.peers,
+        "forwarded": s.forwarded,
+        "error": s.error,
+        "localPort": local_port,
+        "updatedAt": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    });
+    let path = paths::game_root().join("multiplayer-status.json");
+    if let Ok(text) = serde_json::to_string(&v) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
 /// 组装状态（读日志 + 进程表）。
 pub fn status() -> MpStatus {
     let lines = read_log_lines();
@@ -259,6 +288,10 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
     if !core_installed() {
         return Err("请先下载联机内核".into());
     }
+    // v0.2.43：记录配置快照（悬浮球菜单 + 状态文件直连地址用）。
+    if let Ok(mut guard) = LAST_CFG.lock() {
+        *guard = Some(cfg.clone());
+    }
     let _ = std::fs::create_dir_all(mp_dir());
     let log_file = std::fs::File::create(log_path()).map_err(|e| format!("日志文件创建失败：{e}"))?;
 
@@ -305,6 +338,24 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
         if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(log_path()) {
             let _ = writeln!(f, "[quartz] 联机内核已退出（code {code}）");
         }
+        // v0.2.43：退出后刷新状态文件（悬浮球菜单立即反映已停止）。
+        write_status_snapshot();
+    });
+
+    // v0.2.43：立即写状态快照，并起 5s 心跳线程持续刷新
+    //（游戏内悬浮球菜单无 Tauri 命令通道，只能靠文件获知组网状态）。
+    write_status_snapshot();
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let running = MP_CHILD
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|c| pid_alive(c.pid)))
+            .unwrap_or(false);
+        write_status_snapshot();
+        if !running {
+            break;
+        }
     });
 
     Ok(())
@@ -326,10 +377,12 @@ pub fn stop() -> Result<(), String> {
             {
                 let _ = c.pid;
             }
-            Ok(())
         }
-        _ => Ok(()),
+        _ => {}
     }
+    // v0.2.43：停止后刷新状态文件（悬浮球菜单立即反映已停止）。
+    write_status_snapshot();
+    Ok(())
 }
 
 /// 下载内核 zip（流式落盘 + 进度事件 `mp://progress`）→ 解出 easytier-core。

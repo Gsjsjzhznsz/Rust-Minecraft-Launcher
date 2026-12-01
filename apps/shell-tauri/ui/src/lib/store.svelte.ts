@@ -23,6 +23,7 @@ import {
   type LaunchExit,
   type LaunchFlowReport,
   type LaunchLog,
+  type LaunchPhaseMsg,
   type LoaderEntry,
   type LogEntry,
   type MigrateMsg,
@@ -196,6 +197,45 @@ export function appendLog(source: string, line: string) {
   if (box.length === 1 && box[0].source === "dim") box.length = 0;
   box.push({ source, line });
   while (box.length > CONSOLE_MAX_LINES) box.shift();
+}
+
+/* v0.2.43：启动阶段进度（launch://progress 事件）—— 此前启动期下载进度
+   全部降级为日志文本，主页无任何可见进度（用户实测「调资源的过程中完全
+   不知道在什么地方」）。LaunchOverlay.svelte 消费本状态画阶段条。 */
+export const launchPhase = $state({
+  active: false,
+  stage: "",
+  label: "",
+  percent: 0,
+  detail: "",
+  failed: false,
+});
+export function resetLaunchPhase() {
+  launchPhase.active = false;
+  launchPhase.stage = "";
+  launchPhase.label = "";
+  launchPhase.percent = 0;
+  launchPhase.detail = "";
+  launchPhase.failed = false;
+}
+/* 阶段→总体进度换算（阶段顺序：plan → assets/lwjgl/renderer → launch） */
+export function launchOverallPercent(): number {
+  const p = launchPhase.percent;
+  switch (launchPhase.stage) {
+    case "plan":
+      return Math.min(15, p * 0.15);
+    case "assets":
+    case "runtime":
+    case "lwjgl":
+    case "renderer":
+      return 15 + Math.min(60, p * 0.6);
+    case "launch":
+      return 75 + Math.min(20, p * 0.2);
+    case "error":
+      return 100;
+    default:
+      return 0;
+  }
 }
 export function clearConsole() {
   launchState.lines = [{ source: "dim", line: "[quartz] 启动日志将显示在这里" }];
@@ -1069,6 +1109,7 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
     }
     setLaunchBadge("启动失败", "err");
     launchState.stopVisible = false;
+    resetLaunchPhase();
     appendLog("quartz", `[quartz] 启动失败：${msg}`);
     toast(msg, "err");
   }
@@ -1089,7 +1130,7 @@ export async function launch(quickPlayServer?: string) {
     const pf = await invoke<Preflight>("launch_preflight", { versionId });
     if (!pf.accountOk) {
       toast("请先在「账户」页登录", "err");
-      session.page = "account";
+      session.page = "accounts";
       return;
     }
     if (!pf.versionInstalled) {
@@ -1109,6 +1150,12 @@ export async function launch(quickPlayServer?: string) {
     }
     // v0.2.38：快速启动地址透传（服务器卡 → doLaunch → launch_game）
     pendingQuickPlayServer = quickPlayServer;
+    // v0.2.43：联机组网运行中且未指定服务器 → 自动注入游戏内直连地址
+    //（房客零配置：开启联机后点启动直接进房主世界，对标 FCL/ZL2 联机菜单）
+    if (!quickPlayServer && mpState.status?.running && mpState.cfg.localPort > 0) {
+      quickPlayServer = `127.0.0.1:${mpState.cfg.localPort}`;
+      appendLog("quartz", `[quartz] 联机组网中：自动连接 127.0.0.1:${mpState.cfg.localPort}`);
+    }
     // 参照实现 GameLaunchFlow 1:1 编排（后端驱动）：账号凭据校验→模组扫描→完整性修复
     // 每步经 task://update 上报任务菜单；步骤报告打进启动控制台
     try {
@@ -1369,30 +1416,77 @@ export async function authlibLogin(
   profile?: string,
 ): Promise<boolean> {
   const err = el_authlibError;
-  err.text = "";
+  // v0.2.43 修复：此前写 err.text，而页面绑定的是 authlibForm.error ——
+  // 一切登录失败（服务器不通/密码错/多角色）在 UI 上完全静默（用户实测
+  // 「外置登录完全使用不了」的直接原因）。
+  err.error = "";
   if (!server || !user || !pass) {
-    err.text = "服务器地址、账号、密码均为必填";
+    err.error = "服务器地址、账号、密码均为必填";
     return false;
   }
   try {
+    // v0.2.43：两步式登录 —— 先 authenticate 拿 availableProfiles 出角色
+    // 选择器，不再让多角色账号报错列名字而无处可选。
+    let chosen = profile?.trim() || authlibProfiles.selected || "";
+    if (!chosen) {
+      authlibProfiles.loading = true;
+      const list = await invoke<{ id: string; name: string }[]>("authlib_profiles", {
+        server,
+        username: user,
+        password: pass,
+      });
+      authlibProfiles.list = list;
+      if (list.length === 1) {
+        chosen = list[0].name;
+      } else if (list.length > 1) {
+        err.error = "该账号有多个角色，请在下方选择后点击登录";
+        return false;
+      }
+    }
     // v0.2.38：多角色账号 —— profile 为可选角色名，服务器返回多角色时按名选。
     const acc = await invoke<Account>("authlib_login", {
       server,
       username: user,
       password: pass,
-      profile: profile?.trim() || null,
+      profile: chosen || null,
     });
     toast(`外置登录成功：${acc.username}`, "ok");
+    authlibProfiles.list = [];
+    authlibProfiles.selected = "";
     await loadAccounts();
     return true;
   } catch (e) {
-    err.text = String(e);
+    err.error = String(e);
     return false;
+  } finally {
+    authlibProfiles.loading = false;
   }
 }
 /* authlib 表单错误状态（页面可绑定） */
 export const authlibForm = $state({ error: "" });
 const el_authlibError = authlibForm;
+
+/* v0.2.43：外置登录角色选择 + 服务器探测状态（AccountsPage 绑定） */
+export const authlibProfiles = $state({
+  list: [] as { id: string; name: string }[],
+  selected: "",
+  loading: false,
+});
+
+/** v0.2.43：服务器地址探测 —— 用户只填根域名（如 littleskin.cn）也能
+ *  自动发现 API 根（GET / 元数据 + /api/yggdrasil 候选）。 */
+export async function authlibDetect(input: string): Promise<string | null> {
+  authlibForm.error = "";
+  try {
+    const r = await invoke<{ server: string; name: string }>("authlib_detect_server", {
+      input,
+    });
+    return r.server;
+  } catch (e) {
+    authlibForm.error = String(e);
+    return null;
+  }
+}
 
 /* ============ 退出详情复制 ============ */
 export async function copyExitDetail() {
@@ -1492,8 +1586,19 @@ export async function initEvents() {
   await listen<DownloadProgress>("renderer://progress", (ev) => onRendererProgress(ev.payload));
   await listen<DownloadProgress>("lwjgl://progress", (ev) => onLwjglProgress(ev.payload));
   await listen<LaunchLog>("launch://log", (ev) => appendLog(ev.payload.source, ev.payload.line));
+  /* v0.2.43：启动阶段结构化进度（主页 LaunchOverlay 可视化） */
+  await listen<LaunchPhaseMsg>("launch://progress", (ev) => {
+    const p = ev.payload;
+    launchPhase.active = true;
+    launchPhase.stage = p.stage;
+    launchPhase.label = p.label;
+    launchPhase.percent = p.percent;
+    launchPhase.detail = p.detail ?? "";
+    launchPhase.failed = p.stage === "error";
+  });
   await listen<LaunchExit>("launch://exit", (ev) => {
     launchState.stopVisible = false;
+    resetLaunchPhase();
     const code = ev.payload.code;
     if (code === 0) {
       setLaunchBadge("已退出（0）", "dim");

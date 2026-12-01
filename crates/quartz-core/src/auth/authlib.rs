@@ -130,7 +130,7 @@ async fn download_from_url(client: &reqwest::Client, url: &str) -> Result<()> {
 // Yggdrasil authenticate
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YggProfile {
     pub id: String,
     pub name: String,
@@ -250,6 +250,41 @@ pub async fn login(
         authlib_server: Some(server),
         skin: None,
     })
+}
+
+/// v0.2.43：外置登录两步式第一步 —— 取账号在认证服务器上的角色列表
+/// （availableProfiles），供 UI 出角色选择器后再调 login(prefer_profile)。
+/// 响应/错误处理与 login 同构；不落盘、不建账号。
+pub async fn available_profiles(
+    client: &reqwest::Client,
+    server_url: &str,
+    username: &str,
+    password: &str,
+) -> Result<Vec<YggProfile>> {
+    let server = normalize_server(server_url)?;
+    let body = serde_json::json!({
+        "agent": { "name": "MinecraftClient", "version": 1 },
+        "username": username.trim(),
+        "password": password,
+        "clientToken": client_token(),
+    });
+    let url = format!("{server}/authserver/authenticate");
+    let resp = client.post(&url).json(&body).send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    let parsed: YggAuthResp = serde_json::from_str(&text).map_err(|e| {
+        Error::Other(format!(
+            "认证服务器响应异常（HTTP {status}）：{e}；{:.200}",
+            text
+        ))
+    })?;
+    if !status.is_success() {
+        let msg = parsed
+            .error_message
+            .unwrap_or_else(|| parsed.error.unwrap_or_else(|| status.to_string()));
+        return Err(Error::Other(format!("登录失败：{msg}")));
+    }
+    Ok(parsed.available_profiles)
 }
 
 /// clientToken：无需强随机，一次安装稳定即可（服务器用于识别客户端）。

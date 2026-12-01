@@ -4,8 +4,10 @@
   import {
     accountsState,
     addAccount,
+    authlibDetect,
     authlibForm,
     authlibLogin,
+    authlibProfiles,
     downloadAuthlibAgent,
     refreshAuthlib,
     removeAccount,
@@ -39,6 +41,14 @@
   let authlibPass = $state("");
   /* v0.2.38：多角色账号 —— 服务器返回多个 availableProfiles 时按名选。 */
   let authlibProfile = $state("");
+  /* v0.2.43：登录 busy 态（此前点击无反馈 + 失败静默 = 「完全用不了」观感） */
+  let authlibBusy = $state(false);
+  /* v0.2.43：内置外置服务器列表（authlib-injector 生态常用站，其余任意
+   * 根域名可自动探测）；社区镜像/自建站直接填地址即可。 */
+  const AUTHLIB_SERVERS = [
+    { name: "LittleSkin", url: "https://littleskin.cn/api/yggdrasil" },
+    { name: "MUA 皮肤站", url: "https://skin.mualliance.ltd/api/yggdrasil" },
+  ];
 
   /* 登录方式弹窗（参照实现 LoginMenuOperation）：离线 / 微软 / authlib */
   type LoginMethod = "offline" | "microsoft" | "authlib";
@@ -145,7 +155,26 @@
   }
 
   async function submitAuthlib() {
-    await authlibLogin(authlibServer.trim(), authlibUser.trim(), authlibPass, authlibProfile);
+    if (authlibBusy) return;
+    authlibBusy = true;
+    try {
+      // v0.2.43：服务器自动探测 —— 填根域名（如 littleskin.cn）也能用：
+      // 补 https:// 后试 / 与 /api/yggdrasil 候选，命中 Yggdrasil 元数据即回填
+      // 规范化 API 根；探测失败原样提交（登录时报错可见）。
+      const raw = authlibServer.trim();
+      if (raw && !raw.startsWith("http")) {
+        const detected = await authlibDetect(raw);
+        if (detected) authlibServer = detected;
+      }
+      const ok = await authlibLogin(authlibServer.trim(), authlibUser.trim(), authlibPass, authlibProfile);
+      if (ok) {
+        loginOpen = false;
+        authlibPass = "";
+        authlibProfile = "";
+      }
+    } finally {
+      authlibBusy = false;
+    }
   }
 
   function copyUuid(uuid: string) {
@@ -278,22 +307,41 @@
         </div>
         <div class="add-row" style="margin-top:10px">
           <input
-            placeholder="认证服务器地址，如 https://littleskin.cn/api/yggdrasil"
+            placeholder="认证服务器地址（填根域名如 littleskin.cn 也能自动识别）"
             autocomplete="off"
             bind:value={authlibServer}
           />
+        </div>
+        <div class="dlg-tabs" style="margin-top:6px">
+          {#each AUTHLIB_SERVERS as s}
+            <button class="chip" class:active={authlibServer === s.url} onclick={() => (authlibServer = s.url)}>{s.name}</button>
+          {/each}
         </div>
         <div class="add-row" style="margin-top:10px">
           <input placeholder="邮箱或用户名" autocomplete="off" bind:value={authlibUser} />
           <input type="password" placeholder="密码" autocomplete="off" bind:value={authlibPass} />
         </div>
+        {#if authlibProfiles.list.length > 1}
+          <!-- v0.2.43：多角色账号出角色选择器（此前只会报错列名字，无处可选） -->
+          <div class="dlg-tabs" style="margin-top:8px">
+            {#each authlibProfiles.list as p}
+              <button class="chip" class:active={authlibProfiles.selected === p.name} onclick={() => (authlibProfiles.selected = p.name)}>{p.name}</button>
+            {/each}
+          </div>
+          <p class="hint" style="margin-top:4px">该账号有 {authlibProfiles.list.length} 个角色，选择后点击登录。</p>
+        {:else}
+          <div class="add-row" style="margin-top:8px">
+            <input
+              placeholder="角色名（可选；账号有多角色时填）"
+              autocomplete="off"
+              bind:value={authlibProfile}
+            />
+          </div>
+        {/if}
         <div class="add-row" style="margin-top:8px">
-          <input
-            placeholder="角色名（可选；账号有多角色时填）"
-            autocomplete="off"
-            bind:value={authlibProfile}
-          />
-          <button class="btn btn-primary" onclick={submitAuthlib}>登录</button>
+          <button class="btn btn-primary" disabled={authlibBusy || authlibProfiles.loading} onclick={submitAuthlib}>
+            {authlibBusy || authlibProfiles.loading ? "登录中…" : "登录"}
+          </button>
         </div>
         <p class="hint" style="margin-top:6px">
           登录成功后启动会自动下载 authlib-injector agent（无需手动）。

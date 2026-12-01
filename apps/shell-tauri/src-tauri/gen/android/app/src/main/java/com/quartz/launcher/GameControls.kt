@@ -73,6 +73,13 @@ class GameControls(
     /** 右下动作键（跳跃/潜行/丢弃/副手/攻击，仅 grab 模式显示）。 */
     private val actions: LinearLayout
 
+    // ---- v0.2.43 游戏内悬浮球 + 菜单（对标 FCL MenuView / ZL2 GameBall）----
+    // 同 Activity overlay 层内实现（GameControls 兄弟子视图），无需
+    // SYSTEM_ALERT_WINDOW 权限；拖拽移动，轻点展开：返回启动器/键盘/截图/
+    // 灵敏度/联机状态（读 game_root/multiplayer-status.json，Rust 心跳刷新）。
+    private lateinit var menuBall: View
+    private lateinit var menuPanel: LinearLayout
+
     init {
         // v0.2.9：光标允许画进 padding 区（状态栏/手势条上层），边缘触摸不裁剪
         clipChildren = false
@@ -170,12 +177,13 @@ class GameControls(
         // dpad 字段类型为 View：JSON 布局缺省 / classic 时指向本摇杆，
         // setGrabbed 的显隐逻辑不变。
         val stick = JoystickView(context)
-        stick.layoutParams = LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.START
-        )
-        stick.setPadding(dp(10), 0, 0, dp(12))
+        // v0.2.43：显式 128dp 底盘（此前 WRAP_CONTENT 且 JoystickView 无
+        // onMeasure → View.getDefaultSize 对 AT_MOST 返回 specSize，直接
+        // 铺满整个内容区，实机摇杆占屏 86% —— 用户实测「摇杆太大」）。
+        stick.layoutParams = LayoutParams(dp(128), dp(128), Gravity.BOTTOM or Gravity.START).apply {
+            leftMargin = dp(8)
+            bottomMargin = dp(10)
+        }
         dpad = stick
         addView(dpad)
         classicViews.add(dpad)
@@ -231,6 +239,12 @@ class GameControls(
         // 此前仅靠游戏 grab 回调切换，主菜单阶段从未回调 → 热键/滚轮列
         // 以默认 VISIBLE 状态叠在菜单上（实机截图确认）。
         setGrabbed(false)
+
+        // ---- v0.2.43：悬浮球 + 菜单（最后加入保证 Z 序在所有控件之上）----
+        menuPanel = buildMenuPanel()
+        menuBall = makeMenuBall()
+        addView(menuPanel)
+        addView(menuBall)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -358,15 +372,17 @@ class GameControls(
         layoutButtons.forEach { (v, _) -> removeView(v) }
         layoutButtons.clear()
         val scale = layoutScale()
+        val contentW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
+        val contentH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
         for (b in buttons) {
             val view = makeLayoutButton(b) ?: continue
             val vis = b.optString("visibility", "both")
-            val w = (b.optInt("w", 56).coerceAtLeast(24) * scale).toInt().coerceAtLeast(24)
-            val h = (b.optInt("h", 50).coerceAtLeast(24) * scale).toInt().coerceAtLeast(24)
-            view.layoutParams = LayoutParams(w, h).apply {
+            val w = b.optInt("w", 56)
+            val h = b.optInt("h", 50)
+            view.layoutParams = LayoutParams(scaledSize(w, scale), scaledSize(h, scale)).apply {
                 // FrameLayout 子视图位置 = padding + margin（insets 避让自动叠加）
-                leftMargin = (b.optInt("x", 0) * scale).toInt().coerceAtLeast(0)
-                topMargin = (b.optInt("y", 0) * scale).toInt().coerceAtLeast(0)
+                leftMargin = anchoredX(b.optInt("x", 0), w, scale, contentW)
+                topMargin = anchoredY(b.optInt("y", 0), h, scale, contentH)
             }
             view.alpha = b.optDouble("opacity", 1.0).toFloat().coerceIn(0.3f, 1.0f)
             view.elevation = dp(4).toFloat()
@@ -383,14 +399,53 @@ class GameControls(
             renderLayoutButtons()
             return
         }
+        val contentW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
+        val contentH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
         for ((i, b) in buttons.withIndex()) {
             val (v, _) = layoutButtons[i]
             val lp = v.layoutParams as? LayoutParams ?: continue
-            lp.width = (b.optInt("w", 56).coerceAtLeast(24) * scale).toInt().coerceAtLeast(24)
-            lp.height = (b.optInt("h", 50).coerceAtLeast(24) * scale).toInt().coerceAtLeast(24)
-            lp.leftMargin = (b.optInt("x", 0) * scale).toInt().coerceAtLeast(0)
-            lp.topMargin = (b.optInt("y", 0) * scale).toInt().coerceAtLeast(0)
+            val w = b.optInt("w", 56)
+            val h = b.optInt("h", 50)
+            lp.width = scaledSize(w, scale)
+            lp.height = scaledSize(h, scale)
+            lp.leftMargin = anchoredX(b.optInt("x", 0), w, scale, contentW)
+            lp.topMargin = anchoredY(b.optInt("y", 0), h, scale, contentH)
             v.layoutParams = lp
+        }
+    }
+
+    /** v0.2.43：画布尺寸→像素。此前最小值是裸像素 24px，高分屏上 46 画布
+     *  单位的按钮仅约 69px（≈23dp）—— 又小又难点；改为 dp 兑底保证可触。 */
+    private fun scaledSize(units: Int, scale: Float): Int =
+        (units * scale).toInt().coerceAtLeast(dp(26))
+
+    /** v0.2.43：画布 x → 屏幕左缘距（三区锚定，兼容非 16:9 屏）。
+     *  此前 scale=min 且统一左上角锚定：20:9 横屏上 1280 画布按屏高缩放后只
+     *  占屏宽 80%，预设右下动作簇/顶部右侧 Esc 整体飘离屏幕右缘（用户实测
+     *  「Pojav/FCL/ZL2 预设完全乱」）。新规则：元素中心 <25% 画布宽贴左缘，
+     *  >75% 贴右缘，中间区随画布水平居中；边缘元素永远贴边。 */
+    private fun anchoredX(x: Int, w: Int, scale: Float, contentW: Int): Int {
+        val canvasW = layoutCanvasW
+        val center = x + w / 2f
+        val offset = ((contentW - canvasW * scale) / 2f).coerceAtLeast(0f)
+        return when {
+            center < canvasW * 0.25f -> (x * scale).toInt().coerceAtLeast(0)
+            center > canvasW * 0.75f ->
+                (contentW - (canvasW - x) * scale).toInt()
+                    .coerceIn(0, (contentW - scaledSize(w, scale)).coerceAtLeast(0))
+            else -> (offset + x * scale).toInt().coerceAtLeast(0)
+        }
+    }
+
+    /** v0.2.43：画布 y → 屏幕上缘距。底部元素（y+h ≥ 85% 画布高）贴底缘，
+     *  其余贴顶缘（预设底部热栏/动作键不再悬在半空）。 */
+    private fun anchoredY(y: Int, h: Int, scale: Float, contentH: Int): Int {
+        val canvasH = layoutCanvasH
+        return if (y + h >= canvasH * 0.85f) {
+            (contentH - (canvasH - y) * scale).toInt()
+                .coerceIn(0, (contentH - scaledSize(h, scale)).coerceAtLeast(0))
+        } else {
+            (y * scale).toInt().coerceAtLeast(0)
         }
     }
 
@@ -700,6 +755,157 @@ class GameControls(
             GameIpc.key(glfw, 0, action, 0)
         }
     }
+
+    // =====================================================================
+    // v0.2.43 游戏内悬浮球 + 菜单
+    // =====================================================================
+
+    /** 悬浮球（可拖拽；轻点展开/收起菜单）。 */
+    private fun makeMenuBall(): View {
+        val ball = TextView(context).apply {
+            text = "☰"
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x99202A3C.toInt())
+                setStroke(dp(1), 0x66628895.toInt())
+            }
+            layoutParams = LayoutParams(dp(42), dp(42), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                rightMargin = dp(2)
+            }
+            elevation = dp(10).toFloat()
+        }
+        var downRawX = 0f
+        var downRawY = 0f
+        var baseTx = 0f
+        var baseTy = 0f
+        var moved = false
+        ball.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    baseTx = v.translationX
+                    baseTy = v.translationY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (moved || kotlin.math.abs(dx) > dp(6) || kotlin.math.abs(dy) > dp(6)) {
+                        moved = true
+                        v.translationX = baseTx + dx
+                        v.translationY = baseTy + dy
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!moved) toggleMenuPanel()
+                    clampBall()
+                    true
+                }
+                else -> false
+            }
+        }
+        return ball
+    }
+
+    /** 菜单面板（球左侧弹出；按钮垂直列）。 */
+    private fun buildMenuPanel(): LinearLayout {
+        val panel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(0xE6141A26.toInt())
+                setStroke(dp(1), 0x66628895.toInt())
+            }
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            layoutParams = LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL or Gravity.END
+            ).apply {
+                rightMargin = dp(46)
+            }
+            elevation = dp(12).toFloat()
+            visibility = View.GONE
+        }
+        fun addBtn(label: String, onClick: () -> Unit) {
+            val b = baseButton(label)
+            b.layoutParams = LinearLayout.LayoutParams(dp(96), dp(42)).apply {
+                setMargins(dp(3), dp(3), dp(3), dp(3))
+            }
+            b.setOnClickListener { onClick() }
+            panel.addView(b)
+        }
+        addBtn("返回启动器") { MainActivity.stopGameServiceStatic() }
+        addBtn("键盘") { toggleIme() }
+        // GLFW_KEY_F2 = 290（GlfwKeys F1..F12 同段），MC 截图键
+        addBtn("截图") { GameIpc.key(290, 0, 1, 0); GameIpc.key(290, 0, 0, 0) }
+        addBtn("灵敏度") { showSensPanel() }
+        addBtn("联机") { showMpPanel() }
+        addBtn("收起") { panel.visibility = View.GONE }
+        return panel
+    }
+
+    private fun toggleMenuPanel() {
+        menuPanel.visibility = if (menuPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+    }
+
+    /** 悬浮球夹取回屏幕范围（拖拽后防越界）。 */
+    private fun clampBall() {
+        val lp = menuBall.layoutParams as? LayoutParams ?: return
+        val bw = lp.width
+        val bh = lp.height
+        if (width <= 0 || height <= 0 || bw <= 0 || bh <= 0) return
+        // base 位置由 gravity(END|CENTER_VERTICAL)+margin 决定
+        val baseX = width - paddingRight - lp.rightMargin - bw
+        val baseY = (height - bh) / 2
+        menuBall.translationX = menuBall.translationX
+            .coerceIn(-(baseX.toFloat()), (width - bw - baseX).toFloat())
+        menuBall.translationY = menuBall.translationY
+            .coerceIn(-(baseY.toFloat()), (height - bh - baseY).toFloat())
+    }
+
+    /** 联机面板：读 game_root/multiplayer-status.json（Rust start/stop/心跳
+     *  与 multiplayer_status 查询时刷新）展示组网状态与游戏内直连地址。 */
+    private fun showMpPanel() {
+        val status = try {
+            val f = java.io.File(ControlLayoutStore.gameRoot(context), "multiplayer-status.json")
+            org.json.JSONObject(f.takeIf { it.isFile }?.readText() ?: "{}")
+        } catch (_: Exception) {
+            org.json.JSONObject("{}")
+        }
+        val running = status.optBoolean("running", false)
+        val peers = status.optInt("peers", 0)
+        val forwarded = status.optBoolean("forwarded", false)
+        val localPort = status.optInt("localPort", 0)
+        val error = status.optString("error", "")
+        val addr = if (localPort in 1..65535) "127.0.0.1:$localPort" else "未配置"
+        val msg = buildString {
+            appendLine("联机内核：" + if (running) "运行中" else "已停止")
+            appendLine("组网对端：${peers} 个")
+            appendLine("端口转发：" + if (forwarded) "已就位" else "未就位")
+            appendLine("游戏内直连地址：$addr")
+            if (running && !forwarded) appendLine("提示：转发尚未就位，稍候几秒再试")
+            if (!running) appendLine("提示：请先在启动器「联机」页开启组网")
+            if (error.isNotEmpty()) appendLine("最近错误：$error")
+        }
+        AlertDialog.Builder(context)
+            .setTitle("联机（EasyTier）")
+            .setMessage(msg)
+            .setPositiveButton("复制直连地址") { _, _ ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("quartz-mp", addr))
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
 }
 
 /**
@@ -733,6 +939,25 @@ class JoystickView(context: Context) : View(context) {
     init {
         elevation = 6f
     }
+
+    /** v0.2.43：默认底盘直径 128dp —— 经典模式 WRAP_CONTENT 时不再铺满全屏
+     *  （View.getDefaultSize 对 AT_MOST 返回 specSize 导致的 bug）；JSON 模式
+     *  EXACTLY 尺寸不受影响，编辑器拖拽缩放走外层 LayoutParams。 */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val def = dp(128).toInt()
+        setMeasuredDimension(
+            resolveStickMeasure(def, widthMeasureSpec),
+            resolveStickMeasure(def, heightMeasureSpec)
+        )
+    }
+
+    private fun resolveStickMeasure(def: Int, spec: Int): Int =
+        when (MeasureSpec.getMode(spec)) {
+            MeasureSpec.EXACTLY -> MeasureSpec.getSize(spec)
+            MeasureSpec.AT_MOST ->
+                minOf(def, MeasureSpec.getSize(spec)).coerceAtLeast(dp(64).toInt())
+            else -> def
+        }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
