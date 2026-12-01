@@ -70,7 +70,12 @@ pub struct RendererSpec {
 const ASSETS_BASE: &str =
     "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets";
 
-const MOBILEGLUES_APK: &str =
+// v0.2.41：收敛到本仓预发行版（assets_release.py 已备 renderer-mobileglues-
+// aarch64.apk = MobileGL-Dev 官方 V2.0.0 APK 原样），不再依赖外部不稳定直链；
+// 预发行版 404 时经 mirror 候选链（GH 加速）也无从谈起——故另在
+// download_and_install 侧保留官方 APK URL 兜底（MOBILEGLUES_APK_FALLBACK）。
+const MOBILEGLUES_APK: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-mobileglues-aarch64.apk";
+const MOBILEGLUES_APK_FALLBACK: &str =
     "https://github.com/MobileGL-Dev/MobileGlues-release/releases/download/V2.0.0/MobileGlues_2.0.0.apk";
 
 /// Zink（Mesa GL4.6→Vulkan + Kopper）：**参照启动器 官方内置制品**（v0.2.20
@@ -132,11 +137,14 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libEGL.so",
             gl_lib: "libng_gl4es.so",
             note: "GL4ES 增强分支，GLES3 直转；高版本支持至 26.2（新机型推荐）",
-            source: Some(PackSource::ZipExtract(URL_NGGL4ES_ZIP, &[
-                ("libng_gl4es.so", "libng_gl4es.so"),
-                ("libshaderconv.so", "libshaderconv.so"),
-                ("libc++_shared.so", "libc++_shared.so"),
-            ])),
+            source: Some(PackSource::ZipExtract(
+                URL_NGGL4ES_ZIP,
+                &[
+                    ("libng_gl4es.so", "libng_gl4es.so"),
+                    ("libshaderconv.so", "libshaderconv.so"),
+                    ("libc++_shared.so", "libc++_shared.so"),
+                ],
+            )),
             // 预载顺序 = 依赖拓扑：libc++_shared（shaderconv 的 NEEDED）->
             // shaderconv（libng_gl4es 运行期按名 dlopen，同目录预载后全局
             // 命中）。主库本体经 -Dorg.lwjgl.opengl.libname 加载，不在预载清单。
@@ -154,9 +162,10 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libEGL.so",
             gl_lib: "libgl4es_114.so",
             note: "GL2.1→GLES2，老版本/低配兜底",
-            source: Some(PackSource::ZipExtract(URL_GL4ES_ZIP, &[
-                ("libgl4es_114.so", "libgl4es_114.so"),
-            ])),
+            source: Some(PackSource::ZipExtract(
+                URL_GL4ES_ZIP,
+                &[("libgl4es_114.so", "libgl4es_114.so")],
+            )),
             preload: &[],
             size_hint: "约 2.5 MB",
             rev: 0,
@@ -178,10 +187,13 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libEGL_angle.so",
             gl_lib: "libGLESv2_angle.so",
             note: "GL→Vulkan（Google 官方转译层，1.17+ 基础档）",
-            source: Some(PackSource::ZipExtract(URL_ANGLE_ZIP, &[
-                ("libEGL_angle.so", "libEGL_angle.so"),
-                ("libGLESv2_angle.so", "libGLESv2_angle.so"),
-            ])),
+            source: Some(PackSource::ZipExtract(
+                URL_ANGLE_ZIP,
+                &[
+                    ("libEGL_angle.so", "libEGL_angle.so"),
+                    ("libGLESv2_angle.so", "libGLESv2_angle.so"),
+                ],
+            )),
             preload: &[],
             size_hint: "约 8 MB",
             rev: 0,
@@ -192,9 +204,10 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libvgpu.so",
             gl_lib: "libvgpu.so",
             note: "轻量 GL2.1→GLES 兜底",
-            source: Some(PackSource::ZipExtract(URL_VGPU_ZIP, &[
-                ("libvgpu.so", "libvgpu.so"),
-            ])),
+            source: Some(PackSource::ZipExtract(
+                URL_VGPU_ZIP,
+                &[("libvgpu.so", "libvgpu.so")],
+            )),
             preload: &[],
             size_hint: "约 1.2 MB",
             rev: 0,
@@ -204,8 +217,7 @@ pub fn catalog() -> &'static [RendererSpec] {
             name: "Zink",
             egl_lib: "libEGL_mesa.so",
             gl_lib: "libglxshim.so",
-            note:
-                "GL4.6→Vulkan 桌面 GL（Mesa 官方构建，Sodium/光影推荐档；需设备 Vulkan 1.1+）",
+            note: "GL4.6→Vulkan 桌面 GL（Mesa 官方构建，Sodium/光影推荐档；需设备 Vulkan 1.1+）",
             source: Some(PackSource::ZipExtract(ZINK_PACK_ZIP, ZINK_ZIP_LIBS)),
             // 预载顺序 = 依赖拓扑：libc++_shared（cutils 的 NEEDED）-> cutils ->
             // glapi -> glxshim（桌面 GL 符号表）-> zink DRI 驱动（参照实现 磁盘名
@@ -234,9 +246,10 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libOSMesa_8.so",
             gl_lib: "libOSMesa_8.so",
             note: "Gallium freedreno（Adreno 开源驱动），OSMesa 桥直出，支持至 26.2",
-            source: Some(PackSource::ZipExtract(URL_FREEDRENO_ZIP, &[
-                ("libOSMesa_8.so", "libOSMesa_8.so"),
-            ])),
+            source: Some(PackSource::ZipExtract(
+                URL_FREEDRENO_ZIP,
+                &[("libOSMesa_8.so", "libOSMesa_8.so")],
+            )),
             preload: &["libOSMesa_8.so"],
             size_hint: "约 15 MB",
             rev: 0,
@@ -247,9 +260,10 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libOSMesa_2300d.so",
             gl_lib: "libOSMesa_2300d.so",
             note: "Gallium panfrost（Mali 开源驱动），OSMesa 桥直出，1.21.4 内",
-            source: Some(PackSource::ZipExtract(URL_PANFROST_ZIP, &[
-                ("libOSMesa_2300d.so", "libOSMesa_2300d.so"),
-            ])),
+            source: Some(PackSource::ZipExtract(
+                URL_PANFROST_ZIP,
+                &[("libOSMesa_2300d.so", "libOSMesa_2300d.so")],
+            )),
             preload: &["libOSMesa_2300d.so"],
             size_hint: "约 15 MB",
             rev: 0,
@@ -260,10 +274,13 @@ pub fn catalog() -> &'static [RendererSpec] {
             egl_lib: "libOSMesa_2121.so",
             gl_lib: "libOSMesa_2121.so",
             note: "VirGL 主机端渲染回传（vtest 服务直出，GLES3 主机），支持至 26.2",
-            source: Some(PackSource::ZipExtract(URL_VIRGL_ZIP, &[
-                ("libOSMesa_2121.so", "libOSMesa_2121.so"),
-                ("libvirgl_test_server.so", "libvirgl_test_server.so"),
-            ])),
+            source: Some(PackSource::ZipExtract(
+                URL_VIRGL_ZIP,
+                &[
+                    ("libOSMesa_2121.so", "libOSMesa_2121.so"),
+                    ("libvirgl_test_server.so", "libvirgl_test_server.so"),
+                ],
+            )),
             preload: &["libOSMesa_2121.so", "libvirgl_test_server.so"],
             size_hint: "约 20 MB",
             rev: 0,
@@ -323,6 +340,15 @@ pub fn install_dir(id: &str) -> PathBuf {
     paths::runtime_dir().join("renderers").join(id)
 }
 
+/// OSM/VirGL 族判据（v0.2.41）：panfrost / freedreno / virgl 三个渲染层的
+/// egl_lib 字段语义是「仅为复用 is_installed 完整性检查」而指向 OSMesa 本体，
+/// 库本身不导出 EGL —— EGL 由桥内部经系统 libEGL 初始化（quartz-bridge
+/// osm_bridge 的 gallium / virgl 分支，参照实现 egl_bridge.c 同语义）。
+/// EGL 预检与 POJAVEXEC_EGL 跳过判据（启动路径）共用本函数，防双源漂移。
+pub fn is_osm_family(id: &str) -> bool {
+    matches!(id, "panfrost" | "freedreno" | "virgl")
+}
+
 /// v0.2.38 起部分渲染器 egl_lib = 系统 EGL 特殊值：gl4es / nggl4es 的包装器
 /// 库不带 EGL 实现（readelf 实证无 EGL 导出），参照实现 NGGL4ESRenderer /
 /// GL4ESRenderer 同款走系统 libEGL —— 按裸名 dlopen，不落渲染层目录。
@@ -355,9 +381,7 @@ pub fn is_installed(id: &str) -> bool {
     let egl_ok = egl_lib_on_disk(spec)
         .map(|e| dir.join(e).exists())
         .unwrap_or(true);
-    if egl_ok
-        && dir.join(spec.gl_lib).exists()
-        && spec.preload.iter().all(|p| dir.join(p).exists())
+    if egl_ok && dir.join(spec.gl_lib).exists() && spec.preload.iter().all(|p| dir.join(p).exists())
     {
         // v0.2.20：包代数标记 —— rev > 0 的包要求 .pack-rev 存在且匹配
         //（制品/来源变更后旧装包自动失效，ensure_renderer 启动前自动重装）
@@ -626,7 +650,20 @@ pub async fn download_and_install(
             let _ = std::fs::remove_file(&part);
         }
         PackSource::ApkExtract(url, whitelist) => {
-            let resp = crate::mirror::get_stream(client, url).await?;
+            // v0.2.41：主源（本仓预发行版）全候选失败时回退官方源 —— 仅
+            // mobileglues 配了 MOBILEGLUES_APK_FALLBACK（其余渲染层 zip 全在
+            // 预发行版且有 GH 加速候选链，不再兜底外部链接）。
+            let fallback = (id == "mobileglues").then_some(MOBILEGLUES_APK_FALLBACK);
+            let resp = match crate::mirror::get_stream(client, url).await {
+                Ok(r) => r,
+                Err(e) => match fallback {
+                    Some(fb) => {
+                        eprintln!("[quartz] 渲染层主源下载失败（{e}），回退官方源：{fb}");
+                        crate::mirror::get_stream(client, fb).await?
+                    }
+                    None => return Err(e),
+                },
+            };
             let total = resp.content_length().unwrap_or(0);
             let part = staging.parent().unwrap().join(format!(".{id}.apk.part"));
             let mut cur: u64 = 0;
@@ -833,28 +870,47 @@ mod tests {
     fn catalog_has_named_renderers() {
         // v0.2.37：参照实现六大后端全家族 + 扩展三件，全部在列且有真下载源
         for id in [
-            "gl4es", "nggl4es", "zink", "freedreno", "panfrost", "virgl",
-            "mobileglues", "angle", "vgpu",
+            "gl4es",
+            "nggl4es",
+            "zink",
+            "freedreno",
+            "panfrost",
+            "virgl",
+            "mobileglues",
+            "angle",
+            "vgpu",
         ] {
             let spec = spec_for(id).unwrap_or_else(|| panic!("缺 {id}"));
             assert!(spec.source.is_some(), "{id} 无下载源（占位残留）");
         }
         // 命名要求：MobileGlues / Zink / Krypton Wrapper / Panfrost / VirGL 在列
         assert_eq!(spec_for("mobileglues").unwrap().name, "MobileGlues");
-        assert_eq!(spec_for("nggl4es").unwrap().name, "Krypton Wrapper (NG-GL4ES)");
+        assert_eq!(
+            spec_for("nggl4es").unwrap().name,
+            "Krypton Wrapper (NG-GL4ES)"
+        );
         assert_eq!(spec_for("panfrost").unwrap().name, "Panfrost (Mali)");
         assert_eq!(spec_for("virgl").unwrap().name, "VirGLRenderer");
         assert_eq!(spec_for("freedreno").unwrap().name, "Freedreno (Adreno)");
         // 新增渲染层 env 与 POJAV_RENDERER 契约：mesa 系须带 GALLIUM_DRIVER
-        for (id, driver) in [("panfrost", "panfrost"), ("freedreno", "freedreno"), ("virgl", "virpipe")] {
+        for (id, driver) in [
+            ("panfrost", "panfrost"),
+            ("freedreno", "freedreno"),
+            ("virgl", "virpipe"),
+        ] {
             let env = launch_env(id);
             assert!(
-                env.iter().any(|(k, v)| k == "GALLIUM_DRIVER" && v == driver),
+                env.iter()
+                    .any(|(k, v)| k == "GALLIUM_DRIVER" && v == driver),
                 "{id} 缺 GALLIUM_DRIVER={driver}"
             );
         }
-        assert!(launch_env("virgl").iter().any(|(k, v)| k == "VTEST_SOCKET_NAME"));
-        assert!(launch_env("nggl4es").iter().any(|(k, v)| k == "LIBGL_GL" && v == "31"));
+        assert!(launch_env("virgl")
+            .iter()
+            .any(|(k, v)| k == "VTEST_SOCKET_NAME"));
+        assert!(launch_env("nggl4es")
+            .iter()
+            .any(|(k, v)| k == "LIBGL_GL" && v == "31"));
     }
 
     /// v0.2.39：系统 libEGL 特殊值不落盘 —— is_installed/安装校验必须跳过

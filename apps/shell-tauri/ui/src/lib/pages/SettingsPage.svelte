@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
+  import ControlManage from "../components/ControlManage.svelte";
   import ProgressCard from "../components/ProgressCard.svelte";
   import {
     setSubTitle,
@@ -445,19 +446,15 @@
       />
     </div>
 
-  <!-- 控制管理分区（原生层架构位） -->
+  <!-- 控制管理分区：v0.2.41 布局库 + 可视化编辑器（FCL/ZL2 对标） -->
   {:else if sec === "controlmanage"}
     <div class="card panel rise" style="--i:1">
       <div class="card-title-row">
         <Icon name="grid" />
         <h3>控制布局管理</h3>
-        <span class="badge badge-dim">原生层</span>
+        <span class="badge badge-dim">v0.2.41</span>
       </div>
-      <p class="page-sub">
-        多布局并存 / 新建 / 复制 / 导入导出（json/zip）/ 设为默认 —— 参照实现
-        ControlManageScreen 同款能力矩阵；布局文件引擎与编辑器属原生层，
-        按版本选择布局已在版本设置分区预留（参照实现 VersionConfig 同字段位）。
-      </p>
+      <ControlManage />
     </div>
 
   <!-- 关于分区 -->

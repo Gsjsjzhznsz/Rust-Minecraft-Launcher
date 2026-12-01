@@ -1,0 +1,361 @@
+<script lang="ts">
+  /* v0.2.41 控件布局管理 + 可视化编辑器（用户裁定「参考 FCL 和 ZL2 升级控件系统」）。
+     布局库 = Rust quartz_core::controls（game_root/controls/*.json，唯一权威），
+     Android GameControls 读 active.json 渲染；classic = 内置流式布局（不可编辑）。
+     编辑器画布 = 1280x720 逻辑画布等比缩放，拖拽定位 + 属性面板（键码/鼠标键/
+     滚轮/special 动作/可见性/尺寸/透明度），保存经 write_control_layout 落盘。 */
+  import Icon from "./Icon.svelte";
+  import {
+    controlsState,
+    loadControlLayouts,
+    beginEditLayout,
+    newLayoutFromDefaultAsync,
+    saveControlLayout,
+    removeControlLayout,
+    activateControlLayout,
+  } from "../store.svelte";
+  import type { ControlButton, ControlLayout } from "../types";
+
+  const KIND_LABEL: Record<string, string> = {
+    key: "按键",
+    mouse: "鼠标",
+    scroll: "滚轮",
+    special: "功能",
+  };
+  const VIS_LABEL: Record<string, string> = { menu: "菜单", game: "游戏内", both: "常显" };
+  const SPECIAL_ACTIONS = ["ime", "sensitivity", "sprint", "pick"];
+  const SPECIAL_LABEL: Record<string, string> = {
+    ime: "键盘",
+    sensitivity: "灵敏度",
+    sprint: "疾跑",
+    pick: "取方",
+  };
+  /** 常用 GLFW 键码预设（编辑下拉；手输任意 32-348 也允许）。 */
+  const KEY_PRESETS: Array<[number, string]> = [
+    [256, "Esc"], [69, "E 背包"], [84, "T 聊天"], [81, "Q 丢弃"], [70, "F 副手"],
+    [32, "Space 跳跃"], [340, "左Shift 潜行"], [341, "左Ctrl 疾跑"], [87, "W"], [65, "A"],
+    [83, "S"], [68, "D"], [290, "F3 调试"], [293, "F5 视角"], [49, "1"], [50, "2"],
+    [51, "3"], [52, "4"], [53, "5"], [54, "6"], [55, "7"], [56, "8"], [57, "9"],
+    [257, "Enter"], [258, "Tab"], [45, "-"], [47, "/"],
+  ];
+
+  let importText = $state("");
+  let showImport = $state(false);
+  let dragId = $state<string | null>(null);
+  let canvasEl: HTMLDivElement | null = null;
+
+  $effect(() => {
+    void loadControlLayouts();
+  });
+
+  const editing = $derived(controlsState.editing);
+  const sel = $derived(
+    editing && controlsState.selIdx >= 0 && controlsState.selIdx < editing.buttons.length
+      ? editing.buttons[controlsState.selIdx]
+      : null,
+  );
+
+  function clampSel() {
+    if (editing && controlsState.selIdx >= editing.buttons.length) controlsState.selIdx = -1;
+  }
+
+  function addBtn(kind: ControlButton["kind"]) {
+    if (!editing) return;
+    const n = editing.buttons.length + 1;
+    const b: ControlButton = {
+      id: `btn-${n}-${Math.random().toString(36).slice(2, 5)}`,
+      kind,
+      label: kind === "mouse" ? "鼠标" : "新键",
+      x: 600,
+      y: 340,
+      w: 56,
+      h: 50,
+      visibility: "game",
+      key: kind === "key" ? 69 : null,
+      mouseButton: kind === "mouse" ? 0 : null,
+      scrollDelta: kind === "scroll" ? 1 : null,
+      action: kind === "special" ? "ime" : null,
+    };
+    editing.buttons.push(b);
+    controlsState.selIdx = editing.buttons.length - 1;
+  }
+
+  function delBtn() {
+    if (!editing || controlsState.selIdx < 0) return;
+    editing.buttons.splice(controlsState.selIdx, 1);
+    clampSel();
+  }
+
+  function dupBtn() {
+    if (!editing || controlsState.selIdx < 0) return;
+    const src = editing.buttons[controlsState.selIdx];
+    const copy: ControlButton = {
+      ...structuredClone($state.snapshot(src) as ControlButton),
+      id: `${src.id}-c${Math.random().toString(36).slice(2, 5)}`,
+      x: Math.min(1280, src.x + 12),
+      y: Math.min(720, src.y + 12),
+    };
+    editing.buttons.push(copy);
+    controlsState.selIdx = editing.buttons.length - 1;
+  }
+
+  /* ---- 画布拖拽 ---- */
+  function pointerDown(e: PointerEvent, idx: number) {
+    controlsState.selIdx = idx;
+    dragId = editing?.buttons[idx]?.id ?? null;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function pointerMove(e: PointerEvent) {
+    if (!dragId || !editing || !canvasEl) return;
+    const b = editing.buttons.find((x) => x.id === dragId);
+    if (!b) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const sx = rect.width / editing.canvas[0];
+    const sy = rect.height / editing.canvas[1];
+    const nx = Math.round((e.clientX - rect.left - (b.w * sx) / 2) / sx);
+    const ny = Math.round((e.clientY - rect.top - (b.h * sy) / 2) / sy);
+    b.x = Math.max(0, Math.min(editing.canvas[0], nx));
+    b.y = Math.max(0, Math.min(editing.canvas[1], ny));
+  }
+  function pointerUp() {
+    dragId = null;
+  }
+
+  async function doSave() {
+    if (!editing) return;
+    await saveControlLayout($state.snapshot(editing) as ControlLayout);
+  }
+
+  async function doSaveAs() {
+    if (!editing) return;
+    const copy = JSON.parse(JSON.stringify(editing)) as ControlLayout;
+    copy.id = `layout-${Date.now().toString(36)}`;
+    copy.name = `${editing.name}·副本`;
+    await saveControlLayout(copy);
+    controlsState.editing = copy;
+  }
+
+  function doExport() {
+    if (!editing) return;
+    const text = JSON.stringify($state.snapshot(editing) as ControlLayout, null, 2);
+    navigator.clipboard?.writeText(text).then(() => {
+      importText = text;
+      showImport = true;
+    });
+  }
+
+  async function doImport() {
+    try {
+      const l = JSON.parse(importText) as ControlLayout;
+      if (!l.id || !Array.isArray(l.buttons)) throw new Error("结构不符");
+      controlsState.editing = l;
+      controlsState.selIdx = -1;
+      showImport = false;
+      await doSave();
+    } catch (e) {
+      alert(`导入失败：${e}`);
+    }
+  }
+</script>
+
+<div class="ctl-manage">
+  {#if !editing}
+    <p class="page-sub">
+      多布局并存 / 可视化编辑 / 导入导出 JSON / 设为启用 —— 布局经 game_root/controls/
+      交给原生 GameControls 渲染；「经典布局」为内置流式排布（无需配置，始终可用）。
+      修改在下次启动游戏时生效。
+    </p>
+
+    <div class="layout-row classic">
+      <div class="layout-info">
+        <b>经典布局</b>
+        <span class="dim">内置流式排布（v0.2.3 起的默认）</span>
+      </div>
+      <button
+        class="btn btn-sm {controlsState.activeId === null ? 'btn-primary' : 'btn-ghost'}"
+        onclick={() => void activateControlLayout("classic")}
+      >
+        {controlsState.activeId === null ? "使用中" : "启用"}
+      </button>
+    </div>
+
+    {#each controlsState.layouts as l (l.id)}
+      <div class="layout-row" class:active={controlsState.activeId === l.id}>
+        <div class="layout-info">
+          <b>{l.name}</b>
+          <span class="dim">{l.id} · {l.buttons.length} 键</span>
+        </div>
+        <div class="layout-ops">
+          <button class="btn btn-sm btn-ghost" onclick={() => beginEditLayout(l)}>编辑</button>
+          <button
+            class="btn btn-sm {controlsState.activeId === l.id ? 'btn-primary' : 'btn-ghost'}"
+            onclick={() => void activateControlLayout(l.id)}
+          >
+            {controlsState.activeId === l.id ? "使用中" : "启用"}
+          </button>
+          <button class="btn btn-sm btn-danger" aria-label="删除布局" onclick={() => void removeControlLayout(l.id)}>删</button>
+        </div>
+      </div>
+    {/each}
+
+    <div class="ops-row">
+      <button class="btn btn-sm btn-primary" onclick={() => void newLayoutFromDefaultAsync()}>从默认新建</button>
+      <button class="btn btn-sm btn-ghost" onclick={() => (showImport = !showImport)}>导入 JSON</button>
+      {#if controlsState.loading}<span class="dim">加载中…</span>{/if}
+    </div>
+
+    {#if showImport}
+      <textarea
+        class="io-area"
+        bind:value={importText}
+        rows="6"
+        placeholder="粘贴布局 JSON（导出内容已自动复制到剪贴板）"
+      ></textarea>
+      <div class="ops-row">
+        <button class="btn btn-sm btn-primary" onclick={() => void doImport()}>导入并保存</button>
+      </div>
+    {/if}
+  {:else if editing}
+    <div class="editor-head">
+      <button class="btn btn-sm btn-ghost" onclick={() => (controlsState.editing = null)}>← 返回列表</button>
+      <input class="name-input" bind:value={editing.name} placeholder="布局名称" />
+      <button class="btn btn-sm btn-primary" onclick={() => void doSave()}>保存</button>
+      <button class="btn btn-sm btn-ghost" onclick={() => void doSaveAs()}>另存</button>
+    </div>
+    <div class="editor-sub dim">画布 {editing.canvas[0]}×{editing.canvas[1]} · {editing.buttons.length} 键 · 拖拽定位 · 选中后右侧改属性</div>
+
+    <div class="editor-body">
+      <div
+        class="canvas"
+        bind:this={canvasEl}
+        onpointermove={pointerMove}
+        onpointerup={pointerUp}
+        onpointercancel={pointerUp}
+      >
+        {#each editing.buttons as b, i (b.id)}
+          <button
+            class="cbtn kind-{b.kind}"
+            class:sel={controlsState.selIdx === i}
+            class:vis-menu={b.visibility === "menu"}
+            class:vis-game={b.visibility === "game"}
+            style:left="{(b.x / editing.canvas[0]) * 100}%"
+            style:top="{(b.y / editing.canvas[1]) * 100}%"
+            style:width="{(b.w / editing.canvas[0]) * 100}%"
+            style:height="{(b.h / editing.canvas[1]) * 100}%"
+            style:opacity={b.opacity ?? 1}
+            onpointerdown={(e) => pointerDown(e, i)}
+          >
+            {#if b.visibility === "menu"}<span class="corner">菜</span>{/if}
+            {b.label}
+          </button>
+        {/each}
+        <span class="canvas-note dim">1280×720 画布（灰区=游戏内专用；标「菜」=菜单专用）</span>
+      </div>
+
+      <div class="props">
+        {#if sel}
+          <div class="kv"><span class="kv-key">标签</span>
+            <input class="prop-input" bind:value={sel.label} />
+          </div>
+          <div class="kv"><span class="kv-key">类型</span>
+            <select class="prop-input" bind:value={sel.kind}>
+              <option value="key">按键</option>
+              <option value="mouse">鼠标</option>
+              <option value="scroll">滚轮</option>
+              <option value="special">功能</option>
+            </select>
+          </div>
+          {#if sel.kind === "key"}
+            <div class="kv"><span class="kv-key">键码</span>
+              <select class="prop-input" value={String(sel.key ?? 0)} onchange={(e) => (sel.key = Number((e.currentTarget as HTMLSelectElement).value))}>
+                {#each KEY_PRESETS as [code, name]}
+                  <option value={String(code)} selected={sel.key === code}>{code} · {name}</option>
+                {/each}
+              </select>
+              <input class="prop-input" type="number" min="32" max="348" bind:value={sel.key} />
+            </div>
+            <label class="chk"><input type="checkbox" bind:checked={sel.doubleTapSprint} /> 双击疾跑（W 键）</label>
+          {:else if sel.kind === "mouse"}
+            <div class="kv"><span class="kv-key">鼠标键</span>
+              <select class="prop-input" bind:value={sel.mouseButton}>
+                <option value={0}>左键</option>
+                <option value={1}>右键</option>
+                <option value={2}>中键</option>
+              </select>
+            </div>
+            <label class="chk"><input type="checkbox" bind:checked={sel.hold} /> 按住锁定（点击开/关）</label>
+          {:else if sel.kind === "scroll"}
+            <div class="kv"><span class="kv-key">方向</span>
+              <select class="prop-input" value={String(sel.scrollDelta ?? 1)} onchange={(e) => (sel.scrollDelta = Number((e.currentTarget as HTMLSelectElement).value))}>
+                <option value="1">▲ 上滚</option>
+                <option value="-1">▼ 下滚</option>
+              </select>
+            </div>
+          {:else if sel.kind === "special"}
+            <div class="kv"><span class="kv-key">动作</span>
+              <select class="prop-input" bind:value={sel.action}>
+                {#each SPECIAL_ACTIONS as a}
+                  <option value={a}>{SPECIAL_LABEL[a]}（{a}）</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+          <div class="kv"><span class="kv-key">可见</span>
+            <select class="prop-input" bind:value={sel.visibility}>
+              <option value="both">常显</option>
+              <option value="game">游戏内</option>
+              <option value="menu">菜单</option>
+            </select>
+          </div>
+          <div class="kv"><span class="kv-key">宽×高</span>
+            <input class="prop-input" type="number" min="24" max="400" bind:value={sel.w} />
+            <input class="prop-input" type="number" min="24" max="400" bind:value={sel.h} />
+          </div>
+          <div class="kv"><span class="kv-key">透明度</span>
+            <input class="prop-input" type="number" min="0.3" max="1" step="0.05" bind:value={sel.opacity} />
+          </div>
+          <div class="ops-row">
+            <button class="btn btn-sm btn-ghost" onclick={dupBtn}>复制按钮</button>
+            <button class="btn btn-sm btn-danger" onclick={delBtn}>删除按钮</button>
+          </div>
+        {:else}
+          <p class="dim">点选画布按钮编辑属性</p>
+          <div class="ops-row">
+            <button class="btn btn-sm btn-ghost" onclick={() => addBtn("key")}>+按键</button>
+            <button class="btn btn-sm btn-ghost" onclick={() => addBtn("mouse")}>+鼠标</button>
+            <button class="btn btn-sm btn-ghost" onclick={() => addBtn("scroll")}>+滚轮</button>
+            <button class="btn btn-sm btn-ghost" onclick={() => addBtn("special")}>+功能</button>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .ctl-manage { display: flex; flex-direction: column; gap: 10px; }
+  .layout-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--border, #2a3442); border-radius: 10px; padding: 8px 10px; }
+  .layout-row.active { border-color: var(--accent, #628895); }
+  .layout-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .layout-info b { font-size: 13px; }
+  .dim { color: var(--dim, #8b93a3); font-size: 11px; }
+  .layout-ops { display: flex; gap: 6px; flex-shrink: 0; }
+  .ops-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .io-area { width: 100%; font-size: 11px; background: var(--bg-deep, #0d1117); color: var(--text, #e8ebf1); border: 1px solid var(--border, #2a3442); border-radius: 8px; padding: 8px; }
+  .editor-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .name-input { flex: 1; min-width: 120px; font-size: 13px; background: var(--bg-deep, #0d1117); color: var(--text, #e8ebf1); border: 1px solid var(--border, #2a3442); border-radius: 8px; padding: 6px 10px; }
+  .editor-sub { font-size: 11px; }
+  .editor-body { display: flex; gap: 10px; align-items: stretch; }
+  .canvas { position: relative; flex: 1.4; aspect-ratio: 1280 / 720; background: var(--bg-deep, #0d1117); border: 1px solid var(--border, #2a3442); border-radius: 12px; overflow: hidden; touch-action: none; }
+  .canvas-note { position: absolute; right: 6px; bottom: 4px; font-size: 9px; pointer-events: none; }
+  .cbtn { position: absolute; background: rgba(20, 26, 38, 0.7); color: #e8ebf1; border: 1px solid #62889566; border-radius: 10px; font-size: 10px; font-weight: 700; cursor: grab; padding: 0; overflow: hidden; white-space: nowrap; }
+  .cbtn.sel { outline: 2px solid #f59e0b; z-index: 2; }
+  .cbtn.vis-menu { border-style: dashed; }
+  .cbtn.vis-game { border-style: solid; background: rgba(38, 50, 70, 0.8); }
+  .corner { position: absolute; right: 1px; top: 0; font-size: 8px; color: #f59e0b; }
+  .props { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 200px; }
+  .kv { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .kv-key { flex: 0 0 56px; font-size: 12px; color: var(--dim, #8b93a3); }
+  .prop-input { font-size: 12px; background: var(--bg-deep, #0d1117); color: var(--text, #e8ebf1); border: 1px solid var(--border, #2a3442); border-radius: 6px; padding: 4px 6px; max-width: 140px; }
+  .chk { font-size: 12px; color: var(--text, #e8ebf1); display: flex; gap: 6px; align-items: center; }
+</style>

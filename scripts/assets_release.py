@@ -23,6 +23,8 @@ App 全部经固定直链消费：
   renderer-vgpu-aarch64.zip         FCL main jniLibs：libvgpu.so
   renderer-mobileglues-aarch64.apk  MobileGL-Dev 官方 V2.0.0 APK（原样）
   pojavlauncher-gladiolus.apk       Pojav gladiolus 官方 APK（LWJGL pack 提取源）
+  authlib-injector.jar              官方 latest jar 快照（v0.2.41 收编，外置登录主源）
+  easytier-linux-{aarch64,x86_64}-2.6.4.zip  联机内核（v0.2.41 收编，官方源兜底）
   jre17-arm64/arm/x86_64.tar.xz     PojavLauncherTeam jre17-ec28559 官方 tar.xz
   jre8/21/25-arm64.tar.xz           参照实现 APK assets/runtimes 内置双包合并
                                     （universal + bin-arm64 → 顶层 bin/java 单包）
@@ -191,6 +193,22 @@ def main():
     # APK 只带 arm64 本体，故这三档仅 arm64 收录（本 APK 也只出 aarch64）。
     for major in (8, 21, 25):
         merge_jre(major)
+
+    # ---- v0.2.41 收编（用户裁定「下载链接指引到仓库预发行版」）----
+    # authlib-injector：官方 latest jar 快照（authlib.rs 主源 runtime-assets/
+    # authlib-injector.jar，重跑即刷新快照；客户端 404 时回退官方 latest）。
+    _req = urllib.request.Request(
+        "https://api.github.com/repos/yggdrasil/authlib-injector/releases/latest",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "quartz-assets-release"})
+    _rel = json.load(urllib.request.urlopen(_req))
+    _jar = next(a for a in _rel["assets"]
+                if a["name"].startswith("authlib-injector-") and a["name"].endswith(".jar"))
+    dl(_jar["browser_download_url"], os.path.join(STAGE, "authlib-injector.jar"))
+    print(f"[authlib] 官方 latest = {_rel['tag_name']}（{_jar['name']}）")
+    # EasyTier 联机内核：双架构 zip（multiplayer.rs MP_VERSION 同步）。
+    for _arch in ("aarch64", "x86_64"):
+        dl(f"https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-linux-{_arch}-2.6.4.zip",
+           os.path.join(STAGE, f"easytier-linux-{_arch}-2.6.4.zip"))
 
     # ---- 指纹 ----
     # 散装中间件不入发行版（已打进各自 zip）

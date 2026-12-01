@@ -3,6 +3,7 @@
 //! 模块地图（对应 docs/ARCHITECTURE.md 分层）：
 //! - [`model`]   Mojang 元数据模型（manifest / 版本 JSON / 资产索引）
 //! - [`rules`]   规则引擎（os/arch/features）
+//! - [`crash`]  崩溃分析引擎（规则库/栈解析/时间线/持久化，v0.2.41）
 //! - [`meta`]    版本清单获取与下载计划推导
 //! - [`download`] 下载编排（SHA-1/256/512 校验 / 断点跳过 / 并发 / 进度事件）
 //! - [`paths`]   标准目录布局唯一权威（与官方 .minecraft / 参照实现 互通）
@@ -19,6 +20,8 @@
 
 pub mod auth;
 pub mod content;
+pub mod controls;
+pub mod crash;
 pub mod curseforge;
 pub mod download;
 pub mod error;

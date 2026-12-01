@@ -76,6 +76,73 @@ export type AssetsStatus = {
 export type LogEntry = { name: string; size: number; modifiedMs: number };
 export type Diagnostics = { lastCrash: string | null; lastLaunchTail: string | null; freeBytes: number | null };
 export type LwjglStatus = { installed: boolean; path: string };
+/* ============ v0.2.41 崩溃分析 / 控件布局（与 Rust serde camelCase 契约） ============ */
+export type CrashSeverity = "ok" | "info" | "warn" | "error" | "fatal";
+export type CrashFinding = {
+  ruleId: string;
+  title: string;
+  category: string;
+  severity: CrashSeverity;
+  detail: string;
+  suggestion: string;
+  confidence: number;
+};
+export type StackSummary = {
+  exception: string;
+  causedBy: string[];
+  frames: string[];
+  mcCrashReport: boolean;
+};
+export type TimelineEntry = { stage: string; line: string };
+export type CrashAnalysis = {
+  schema: number;
+  createdAt: number;
+  exitCode: number;
+  exitKind: string;
+  severity: CrashSeverity;
+  category: string;
+  headline: string;
+  versionId: string;
+  findings: CrashFinding[];
+  stack: StackSummary | null;
+  timeline: TimelineEntry[];
+  lastStage: string;
+  evidenceFiles: string[];
+  gameLogFile: string | null;
+};
+export type CrashSummary = {
+  id: string;
+  createdAt: number;
+  exitCode: number;
+  severity: CrashSeverity;
+  category: string;
+  headline: string;
+};
+export type ControlButtonKind = "key" | "mouse" | "scroll" | "special";
+export type ControlButton = {
+  id: string;
+  kind: ControlButtonKind;
+  key?: number | null;
+  mouseButton?: number | null;
+  hold?: boolean | null;
+  scrollDelta?: number | null;
+  action?: string | null;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  visibility: "menu" | "game" | "both";
+  opacity?: number | null;
+  doubleTapSprint?: boolean | null;
+};
+export type ControlLayout = {
+  id: string;
+  name: string;
+  canvas: [number, number];
+  buttons: ControlButton[];
+};
+
 export type MsPrompt = { userCode: string; verificationUri: string; message?: string | null };
 export type MsResult = { ok: boolean; error?: string | null; account?: Account | null };
 

@@ -69,6 +69,17 @@ fn release_zip_name() -> &'static str {
     }
 }
 
+/// v0.2.41：主源收敛到本仓预发行版 runtime-assets（用户裁定「启动器各种资源的
+/// 下载链接能不能就指引到仓库的预发行版，不依赖外部不稳定的链接」）——
+/// easytier zip 由 scripts/assets_release.py 收进预发行版（digest 一致跳过）。
+fn release_zip_url_primary() -> String {
+    format!(
+        "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/{}-{MP_VERSION}.zip",
+        release_zip_name()
+    )
+}
+
+/// 官方 GitHub 直链（兜底；同样经 mirror 候选链 = GH 加速代理 + 直连）。
 fn release_zip_url() -> String {
     format!(
         "https://github.com/EasyTier/EasyTier/releases/download/{RELEASE_TAG}/{}-{MP_VERSION}.zip",
@@ -331,16 +342,28 @@ pub async fn download_core(
         let dir = mp_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("目录创建失败：{e}"))?;
         let zip_path = dir.join(format!("easytier-{MP_VERSION}.zip"));
+        let url_primary = release_zip_url_primary();
         let url = release_zip_url();
 
         let client = quartz_core::meta::http_client();
-        // v0.2.39：接入镜像候选链（原裸直连 GitHub —— 国内网络极易握手超时
-        // /传输中途重置，联机内核因此「下载不了」；渲染器/JRE 下载早已走
-        // 同款通道）。候选 = 3 个 GitHub 加速代理 + 官方直连兜底，读流带
-        // 30s 停滞检测。
-        let mut resp = quartz_core::mirror::get_stream(&client, &url)
-            .await
-            .map_err(|e| e.to_string())?;
+        // v0.2.41：主源=本仓预发行版（easytier zip 已收进 runtime-assets），
+        // 全候选失败回退官方 GitHub 直链。v0.2.39 起每段各自走镜像候选链
+        //（GH 加速代理 + 直连 + 30s 流停滞检测）。
+        let mut resp = None;
+        let mut last_err = String::new();
+        for u in [&url_primary, &url] {
+            match quartz_core::mirror::get_stream(&client, u).await {
+                Ok(r) => {
+                    resp = Some(r);
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("[quartz] 联机内核源不可用：{u}（{e}），尝试下一候选");
+                    last_err = e.to_string();
+                }
+            }
+        }
+        let mut resp = resp.ok_or_else(|| format!("联机内核下载失败（已尝试预发行版与官方源）：{last_err}"))?;
         let total = resp.content_length().unwrap_or(0);
         let mut file = std::fs::File::create(&zip_path)
             .map_err(|e| format!("临时文件创建失败：{e}"))?;

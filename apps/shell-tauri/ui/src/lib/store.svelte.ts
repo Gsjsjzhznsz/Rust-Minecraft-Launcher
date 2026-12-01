@@ -26,6 +26,9 @@ import {
   type LoaderEntry,
   type LogEntry,
   type MigrateMsg,
+  type CrashAnalysis,
+  type CrashSummary,
+  type ControlLayout,
   type MsPrompt,
   type MsResult,
   type Page,
@@ -669,6 +672,158 @@ export async function doLogin(name: string): Promise<boolean> {
 }
 
 /* ============ 设置 / 内存 / 资产 / 日志 ============ */
+/* ============ v0.2.41 崩溃分析 ============ */
+export const crashState = $state({
+  /** 本次会话最近一份分析（crash://report 推送）。 */
+  latest: null as CrashAnalysis | null,
+  /** 收到过分析报告（控制空态文案）。 */
+  seen: false,
+  /** 历史（list_crash_reports，倒序）。 */
+  history: [] as CrashSummary[],
+  /** 展开中的历史报告 id（点列表查看详情）。 */
+  openId: null as string | null,
+});
+
+export async function loadCrashHistory() {
+  try {
+    crashState.history = await invoke<CrashSummary[]>("list_crash_reports");
+  } catch {
+    /* 崩溃历史读取失败不阻塞页面 */
+  }
+}
+
+export async function openCrashReport(id: string) {
+  crashState.openId = id;
+  try {
+    const a = await invoke<CrashAnalysis | null>("read_crash_report", { id });
+    if (a) crashState.latest = a;
+  } catch {
+    toast("崩溃报告读取失败", "err");
+  }
+}
+
+export async function deleteCrashReport(id: string) {
+  try {
+    await invoke("delete_crash_report", { id });
+    if (crashState.openId === id) crashState.openId = null;
+    await loadCrashHistory();
+    toast("已删除报告", "ok");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function setCrashAnalysisEnabled(enabled: boolean) {
+  try {
+    await invoke("set_crash_analysis_enabled", { enabled });
+    toast(enabled ? "崩溃分析已开启" : "崩溃分析已关闭", "ok");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+/** 崩溃分析纯文本（复制分享用，与 Rust render_text 同结构）。 */
+export function renderCrashText(a: CrashAnalysis): string {
+  const sevLabel: Record<string, string> = { fatal: "致命", error: "崩溃", warn: "警告", info: "提示", ok: "正常" };
+  const catLabel: Record<string, string> = {
+    renderer: "渲染", memory: "内存", java: "Java", mod: "模组",
+    network: "网络", storage: "存储", launcher: "启动器", noise: "噪声", unknown: "未知",
+  };
+  let s = `Quartz 崩溃分析 · ${a.createdAt} · 退出码 ${a.exitCode}（${a.exitKind}）\n结论：[${sevLabel[a.severity] ?? a.severity}] ${a.headline}\n版本：${a.versionId}\n阶段：${a.lastStage}\n`;
+  for (const f of a.findings) {
+    s += `\n- [${sevLabel[f.severity] ?? f.severity}|${catLabel[f.category] ?? f.category}] ${f.title}（置信 ${f.confidence}）\n  依据：${f.detail}\n  建议：${f.suggestion}`;
+  }
+  if (a.stack) {
+    s += `\n\n主异常：${a.stack.exception}`;
+    for (const c of a.stack.causedBy) s += `\nCaused by: ${c}`;
+    if (a.stack.frames.length) {
+      s += "\n关键帧：";
+      for (const f of a.stack.frames) s += `\n  ${f}`;
+    }
+    if (a.stack.mcCrashReport) s += "\n（检测到 Minecraft 官方崩溃报告段）";
+  }
+  if (a.timeline.length) {
+    s += "\n\n启动时间线：";
+    for (const tl of a.timeline) s += `\n  [${tl.stage}] ${tl.line}`;
+  }
+  return s;
+}
+
+/* ============ v0.2.41 控件布局库（quartz_core::controls 命令封装） ============ */
+export const controlsState = $state({
+  layouts: [] as ControlLayout[],
+  activeId: null as string | null,
+  /** 编辑器当前布局（null=未进入编辑）。 */
+  editing: null as ControlLayout | null,
+  /** 编辑器选中按钮下标。 */
+  selIdx: -1,
+  loading: false,
+});
+
+export async function loadControlLayouts() {
+  controlsState.loading = true;
+  try {
+    controlsState.layouts = await invoke<ControlLayout[]>("list_control_layouts");
+    controlsState.activeId = await invoke<string | null>("active_control_layout");
+  } catch (e) {
+    toast(String(e), "err");
+  } finally {
+    controlsState.loading = false;
+  }
+}
+
+export function beginEditLayout(l: ControlLayout) {
+  controlsState.editing = JSON.parse(JSON.stringify(l)) as ControlLayout;
+  controlsState.selIdx = -1;
+}
+
+export async function newLayoutFromDefaultAsync() {
+  try {
+    const def = await invoke<ControlLayout>("default_control_layout");
+    def.id = `layout-${Date.now().toString(36)}`;
+    def.name = "新建布局";
+    controlsState.editing = def;
+    controlsState.selIdx = -1;
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function saveControlLayout(l: ControlLayout) {
+  try {
+    await invoke("write_control_layout", { layout: l });
+    toast("布局已保存", "ok");
+    await loadControlLayouts();
+    if (controlsState.editing && controlsState.editing.id === l.id) {
+      controlsState.editing = JSON.parse(JSON.stringify(l)) as ControlLayout;
+    }
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function removeControlLayout(id: string) {
+  try {
+    await invoke("delete_control_layout", { id });
+    if (controlsState.editing?.id === id) controlsState.editing = null;
+    await loadControlLayouts();
+    toast("布局已删除", "ok");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function activateControlLayout(id: string) {
+  try {
+    await invoke("set_active_control_layout", { id });
+    controlsState.activeId = id === "classic" ? null : id;
+    toast(id === "classic" ? "已切回经典布局（下次启动游戏生效）" : `已启用「${id}」（下次启动游戏生效）`, "ok");
+    await loadControlLayouts();
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
 export const settingsState = $state({
   jvmArgs: "",
   azureId: "",
@@ -1289,7 +1444,14 @@ export async function initEvents() {
       launchState.exitText = null;
     } else {
       setLaunchBadge(`已退出（${code}）`, "err");
-      toast(`游戏已退出（代码 ${code}），详情见控制台`, "err");
+      // v0.2.41：渲染层失败不再自动回退（用户裁定直接报错）—— headline 来自
+      // 崩溃分析引擎，直接给结论与操作指引；普通退出沿用原提示。
+      const hl = ev.payload.analysisHeadline;
+      if (hl && /渲染层/.test(hl)) {
+        toast(`启动失败：${hl}（请在 设置→环境→渲染层 更换渲染层）`, "err");
+      } else {
+        toast(`游戏已退出（代码 ${code}）${hl ? `：${hl}` : ""}，详情见控制台`, "err");
+      }
       launchState.exitText = ev.payload.logTail || "（无日志输出 —— 进程未产出任何内容）";
     }
     appendLog("quartz", `[quartz] 进程退出，代码 ${code}`);
@@ -1298,6 +1460,13 @@ export async function initEvents() {
         appendLog("stderr", line);
       }
     }
+    // v0.2.41 崩溃分析：非 0 退出拉历史（latest 经 crash://report 已推）
+    if (code !== 0) void loadCrashHistory();
+  });
+  // v0.2.41 崩溃分析事件：退出即分析，报告直达日志页「崩溃分析」卡。
+  await listen<CrashAnalysis>("crash://report", (ev) => {
+    crashState.latest = ev.payload;
+    crashState.seen = true;
   });
   await listen<MigrateMsg>("quartz://migrate", (ev) => {
     const p = ev.payload;

@@ -324,7 +324,7 @@ struct VkInstanceCreateInfoProbe {
 
 /// 对一个 Vulkan loader 或厂商 ICD 句柄做 vkCreateInstance + 设备枚举探针。
 /// Ok("devices=N:gpu0=…(vid=…)") / Err("stage=…:rc=…")。所有调用都有守卫，
-/// 失败只返回错误串，绝不 panic（探针失败属于正常诊断路径，交回退链处理）。
+/// 失败只返回错误串，绝不 panic（探针失败属于正常诊断路径，直接报错处理）。
 unsafe fn probe_vulkan_devices(handle: *mut c_void) -> Result<String, String> {
     if handle.is_null() {
         return Err("stage=null-handle".into());
@@ -601,13 +601,13 @@ where
 /// 失败），此前预检只看文件存在性 → 一路 CreateJavaVM + MC 启动到
 /// pojavCreateContext 返回 NULL → LWJGL IllegalStateException → 退出码 255，
 /// 用户只见「直接崩溃」。这里失败即提前干净退出（252 通道），错误行带
-/// QUARTZ_RENDERER_EGL_FAIL 标记 —— 主进程 finish_game_exit 捕获后自动回退
+/// QUARTZ_RENDERER_EGL_FAIL 标记 —— 主进程 finish_game_exit 捕获后直接报错
 /// 渲染层（见 fallback_renderer_after_exit）。预检与后续 load_api 的二次
 /// dlopen/eglInitialize 幂等（句柄复用，EGL 对已初始化 display 返回 TRUE）。
 fn probe_renderer_egl(id: &str) -> Result<(), String> {
     // v0.2.20：探针 fail-fast 已删除（参照实现 无此机制）—— VULKAN_PTR 无条件
     // 落位后，zink 的成败由本次 EGL 预检实战判定（fork 隔离，崩在子进程
-    // 只损失子进程，QUARTZ_RENDERER_EGL_FAIL 交回退链）。
+    // 只损失子进程，QUARTZ_RENDERER_EGL_FAIL 直接报错，无自动回退）。
 
     // v0.2.9 诊断环境：Mesa 的失败原因行（驱动加载/设备创建）输出到 stderr，
     // 经游戏日志直读根因。仅 zink 注入（其他渲染层无 Mesa 诊断路径）。
@@ -642,6 +642,41 @@ fn probe_renderer_egl(id: &str) -> Result<(), String> {
             "[quartz] EGL 预检诊断：render node -> {}",
             node_report.join(", ")
         );
+    }
+
+    // v0.2.41：OSM/VirGL 族（panfrost/freedreno/virgl）的 egl_lib 字段语义是
+    // 「仅为复用 is_installed 完整性检查」而指向 OSMesa 本体（renderers.rs
+    // catalog 注释），OSMesa 只导 OSMesa*/gl*、不带 EGL 实现 —— EGL 由桥内部
+    // 经系统 libEGL 初始化（osm_bridge::virgl_init / gallium 桥，参照实现
+    // egl_bridge.c gallium_virgl 分支 virglInit 后直接 return 0）。v0.2.38 的
+    // SYSTEM_EGL_LIB 只豁免了 egl_lib=="libEGL.so" 字面值，virgl
+    //（egl_lib=libOSMesa_2121.so）落在缝隙里：dlsym(eglGetDisplay) 必败 →
+    // QUARTZ_RENDERER_EGL_FAIL（实机 launch-1796118711 复现）。对齐启动路径
+    // renderer_is_osm 判据：本族只验证库可装载，跳过 EGL 符号预检。
+    if crate::renderers::is_osm_family(id) {
+        let gl = crate::renderers::spec_for(id)
+            .map(|s| s.gl_lib)
+            .unwrap_or("libOSMesa.so");
+        let osm_path = crate::renderers::install_dir(id).join(gl);
+        let osm_fail = |detail: String| -> Result<(), String> {
+            let msg = format!("QUARTZ_RENDERER_EGL_FAIL:renderer={id}:{detail}");
+            eprintln!("[quartz] 渲染层预检失败：{msg}");
+            Err(msg)
+        };
+        if !osm_path.exists() {
+            return osm_fail(format!("渲染层库缺失 {}", osm_path.display()));
+        }
+        unsafe {
+            let c = CString::new(osm_path.to_string_lossy().into_owned()).unwrap();
+            if dlopen(c.as_ptr(), RTLD_NOW | RTLD_GLOBAL).is_null() {
+                return osm_fail(format!("dlopen 失败 {}", last_dlerror()));
+            }
+        }
+        eprintln!(
+            "[quartz] 渲染层预检（OSM/VirGL 族）：库装载通过，跳过 EGL 符号检查\
+             （EGL 由桥内部系统 libEGL 提供，参照实现 egl_bridge gallium 分支同语义）"
+        );
+        return Ok(());
     }
 
     let dir = crate::renderers::install_dir(id);
@@ -1078,18 +1113,11 @@ static STATE_MAIN_LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// 几乎同时写入，tail 线程来不及读）。
 static GAME_LOG_POS: Mutex<u64> = Mutex::new(0);
 
-/// 最近一次用户发起的启动参数（v0.2.9 渲染层失败即时重试用：
-/// 回退渲染层后直接用同一 LaunchPlan 重跑本次启动，用户无需再点一次）。
-#[derive(Clone)]
-struct LastLaunch {
-    version_id: String,
-    plan: crate::jvmops::LaunchPlan,
-    major: u32,
-    log_path: PathBuf,
-}
-static LAST_LAUNCH: Mutex<Option<LastLaunch>> = Mutex::new(None);
-/// 渲染层失败重试已用（每次用户启动重置；防重试循环）。
-static RENDER_RETRY_USED: AtomicBool = AtomicBool::new(false);
+// v0.2.41：LastLaunch / RENDER_RETRY_USED / ensure_renderer_installed_for_retry
+// / maybe_fallback_renderer_after_exit 全链路删除 —— 渲染层失败不再自动回退
+// MobileGlues、不再自动重跑（用户裁定「能不能删除回退机制，直接报错」）：
+// 选什么渲染层是用户的决定，启动器只负责把失败讲清楚（
+// report_renderer_failure_if_any + 设置页渲染层卡片）。
 
 pub fn game_running() -> bool {
     GAME_RUNNING.load(Ordering::SeqCst)
@@ -1166,45 +1194,6 @@ fn drain_game_log_to_console() {
     }
 }
 
-/// v0.2.16：回退重试前确保目标渲染层已安装。
-/// v0.2.15 实机教训（launch-1795703377）：zink 失败自动回退 mobileglues 后
-/// 直接重试 —— 但 ensure_renderer 只在 launch_game 主流程对「启动时选中的
-/// 渲染层」生效，回退切换后的目标从没人管：该设备从未下载过 mobileglues
-/// 包 → 重试进程预检「渲染层库缺失」再次 252，用户面对「无可回退目标」
-/// 死胡同，游戏完全无法启动。这里阻塞在线安装（复用 ensure_renderer 的
-/// 下载链路），失败则放弃重试并明确上报（联网后可手动启动让主流程补装）。
-fn ensure_renderer_installed_for_retry(id: &str) -> Result<(), String> {
-    if crate::renderers::is_installed(id) {
-        return Ok(());
-    }
-    let has_source = crate::renderers::spec_for(id)
-        .map(|s| s.source.is_some())
-        .unwrap_or(false);
-    if !has_source {
-        return Err(format!("渲染层 {id} 无下载源"));
-    }
-    append_state_log(&format!("[quartz] 回退渲染层 {id} 未安装：在线获取…"));
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::instance::DownloadProgress>(64);
-    let id2 = id.to_string();
-    tauri::async_runtime::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            let line = if ev.stage == "error" {
-                format!("[quartz] 渲染层下载错误：{}", ev.error.unwrap_or_default())
-            } else {
-                format!("[quartz] 渲染层下载 {}%", ev.percent as u32)
-            };
-            append_state_log(&line);
-        }
-    });
-    let client = crate::meta::http_client();
-    tauri::async_runtime::block_on(async move {
-        crate::renderers::download_and_install(&client, &id2, tx).await
-    })
-    .map_err(|e| format!("渲染层 {id} 下载失败：{e}"))?;
-    append_state_log(&format!("[quartz] 回退渲染层 {id} 安装完成"));
-    Ok(())
-}
-
 /// 统一退出上报：隐藏游戏层 + 恢复竖屏 + emit launch://exit（附日志尾部）。幂等。
 /// 调用方：GameHost.gameExited（:game 正常结束）/ gameProcessGone（崩溃/停止）/ 看门狗。
 pub fn finish_game_exit(code: i32) {
@@ -1214,70 +1203,10 @@ pub fn finish_game_exit(code: i32) {
     // 同步排干游戏日志剩余行：nativeRunGame 的错误详情（如 JNI_CreateJavaVM
     // 失败原因）与 MSG_EXIT 同窗期落盘，tail 线程轮询赶不上 —— 不排干就是盲盒。
     drain_game_log_to_console();
-    // v0.2.7 渲染层自动回退（扫描 EGL 失败标记，见函数注释）—— 在 emit 退出
-    // 事件前执行，让 UI 日志带上回退说明。
-    let fell_back = maybe_fallback_renderer_after_exit();
-    // v0.2.9 渲染层失败即时重试：预检失败（EGL_FAIL）触发回退时，直接用
-    // 回退后的渲染层重跑本次启动 —— 用户不必退出后再点一次「开始」。
-    // 限制：每次用户启动至多重试一次（RENDER_RETRY_USED），主动停止不重试。
-    if fell_back
-        && !STOP_REQUESTED.load(Ordering::SeqCst)
-        && !RENDER_RETRY_USED.swap(true, Ordering::SeqCst)
-    {
-        let retry = LAST_LAUNCH.lock().ok().and_then(|g| g.clone());
-        if let (Some(app), Some(launch)) = (APP_HANDLE.get().cloned(), retry) {
-            append_state_log(
-                "[quartz] 正在用 MobileGlues 重试本次启动（约 1 秒后自动开始，无需手动操作）……",
-            );
-            // 先摘除旧 :game 绑定（进程已死，不发 MSG_STOP）：屏蔽迟到的
-            // onServiceDisconnected / binder death 回调打断重试新会话。
-            let _ = call_activity_static("unbindGameServiceStatic", "()V", &[]);
-            std::thread::spawn(move || {
-                // 800ms 延迟：窗口内 EXIT_EMITTED 保持 true，旧进程迟到的
-                // MSG_EXIT / 断连回调全部被幂等守卫吞掉，之后重置状态开新会话。
-                std::thread::sleep(std::time::Duration::from_millis(800));
-                if STOP_REQUESTED.load(Ordering::SeqCst) {
-                    // 窗口期内用户主动停止：本线程是退出上报的唯一 owner，
-                    // 放行守卫后走正常退出流程。
-                    EXIT_EMITTED.store(false, Ordering::SeqCst);
-                    finish_game_exit(137);
-                    return;
-                }
-                // v0.2.16：重试前确保回退目标渲染层已安装（缺失→在线获取；
-                // 失败→放弃重试，明确上报，别让用户撞「库缺失 252」死胡同）。
-                if let Err(e) = ensure_renderer_installed_for_retry("mobileglues") {
-                    append_state_log(&format!(
-                        "[quartz] 回退渲染层 mobileglues 不可用：{e}（放弃重试；联网后可直接再点「开始」自动补装）"
-                    ));
-                    EXIT_EMITTED.store(false, Ordering::SeqCst);
-                    finish_game_exit(252);
-                    return;
-                }
-                let log_file = STATE_LOG_FILE
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.clone())
-                    .unwrap_or_else(|| Arc::new(Mutex::new(None)));
-                if let Err(e) = launch_via_game_process(
-                    launch.version_id,
-                    launch.plan,
-                    launch.major,
-                    app,
-                    log_file,
-                    &launch.log_path,
-                ) {
-                    append_state_log(&format!(
-                        "[quartz] 重试启动失败：{e}（已回退 MobileGlues，下次启动生效）"
-                    ));
-                    EXIT_EMITTED.store(false, Ordering::SeqCst);
-                    finish_game_exit(252);
-                }
-            });
-            // 重试线程接管本次启动的收尾：不 hide / 不 emit，游戏画面保持。
-            return;
-        }
-        append_state_log("[quartz] 已回退到 MobileGlues，下次启动生效");
-    }
+    // v0.2.41：渲染层失败直接报错（v0.2.7 自动回退 + v0.2.9 即时重试已删，
+    // 用户裁定「能不能删除回退机制，直接报错」）—— 只写明失败与操作指引，
+    // 不切渲染层、不自动重跑，随后照常 emit launch://exit。
+    report_renderer_failure_if_any();
     GAME_RUNNING.store(false, Ordering::SeqCst);
     TAIL_ACTIVE.store(false, Ordering::SeqCst);
     hide_game_surface();
@@ -1304,6 +1233,55 @@ pub fn finish_game_exit(code: i32) {
                 .as_deref(),
             16,
         );
+        // v0.2.41 崩溃分析（用户裁定「能不能添加崩溃分析系统，要复杂高级的」）：
+        // 退出即分析 —— 游戏全文（截 2MB）+ 启动器尾部 + logcat crash / hs_err
+        // 证据 → 规则库 + 栈摘要 + 启动时间线 → 落盘 game_root/crash-reports/
+        // + crash://report 事件；headline/severity/id 随 launch://exit 直达退出卡。
+        // 开关：设置→诊断（默认开）。
+        let mut analysis_headline: Option<String> = None;
+        let mut analysis_severity: Option<String> = None;
+        let mut analysis_id: Option<String> = None;
+        if quartz_core::settings::load().crash_analysis.unwrap_or(true) {
+            let game_log = quartz_core::crash::read_log_head(
+                STATE_GAME_LOG_PATH
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .as_deref(),
+            )
+            .unwrap_or_default();
+            let game_log_file = STATE_GAME_LOG_PATH
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let evidence = collect_crash_evidence();
+            let extra: Vec<(&str, &str)> = evidence
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            let analysis = quartz_core::crash::analyze(
+                code,
+                &version,
+                &game_log,
+                main_tail.as_deref().unwrap_or(""),
+                &extra,
+                game_log_file.as_deref(),
+            );
+            analysis_headline = Some(analysis.headline.clone());
+            analysis_severity = Some(quartz_core::crash::severity_tag(&analysis.severity));
+            match quartz_core::crash::write_report(&analysis) {
+                Ok(id) => analysis_id = Some(id),
+                Err(e) => append_state_log(&format!("[quartz] 崩溃报告落盘失败：{e}")),
+            }
+            let _ = app.emit("crash://report", &analysis);
+            if code != 0 {
+                append_state_log(&format!(
+                    "[quartz] 崩溃分析完成：{}（详情见日志页「崩溃分析」卡）",
+                    analysis.headline
+                ));
+            }
+        }
         let mut tail = String::new();
         match game_tail {
             Some(t) => tail.push_str(&format!("--- 游戏进程日志尾部 ---\n{t}")),
@@ -1319,9 +1297,63 @@ pub fn finish_game_exit(code: i32) {
                 version,
                 log_file: None,
                 log_tail: if tail.is_empty() { None } else { Some(tail) },
+                analysis_headline,
+                analysis_severity,
+                analysis_id,
             },
         );
     }
+}
+
+/// v0.2.41 崩溃证据采集（同步轻量，仅退出时一次）：
+/// logcat crash 缓冲尾 40 行 + 最近一份 JVM hs_err 头 40 行。
+/// 失败静默（证据缺失只影响分析置信度，不影响退出流程）。
+fn collect_crash_evidence() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Ok(o) = std::process::Command::new("logcat")
+        .args(["-d", "-b", "crash", "-t", "40"])
+        .output()
+    {
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        if !text.trim().is_empty() {
+            out.push(("logcat-crash".into(), text));
+        }
+    }
+    if let Some(hs) = latest_hs_err(40) {
+        out.push(("hs_err".into(), hs));
+    }
+    out
+}
+
+/// game_root/logs/ 下最近修改的 hs_err_*.log 头部（JVM 致命错误现场）。
+fn latest_hs_err(head_lines: usize) -> Option<String> {
+    let dir = quartz_core::paths::game_root().join("logs");
+    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    for e in std::fs::read_dir(&dir).ok()?.flatten() {
+        let p = e.path();
+        let is_hs_err = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map_or(false, |n| n.starts_with("hs_err_"));
+        if !is_hs_err {
+            continue;
+        }
+        // 单条 metadata 失败跳过该条目（不能 ? —— 会丢整份证据）
+        let Ok(mt) = e.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        if best.as_ref().map_or(true, |(t, _)| mt > *t) {
+            best = Some((mt, p));
+        }
+    }
+    let (_, path) = best?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some(
+        text.lines()
+            .take(head_lines)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 fn append_state_log(line: &str) {
@@ -1334,19 +1366,17 @@ fn append_state_log(line: &str) {
     }
 }
 
-// v0.2.7 渲染层自动回退：检测 :game 退出日志中的渲染层 EGL 失败标记
-// （QUARTZ_RENDERER_EGL_FAIL 来自 :game 内预检 probe_renderer_egl；兼容桥接层
-// 迟败路径的「EGL 初始化失败」行），自动把选中渲染层回退到 MobileGlues
-//（1.17+ 唯一完整 GLES3 转译层）并在 UI 日志写明原因。
-// zink/Mesa 在部分设备 eglInitialize 0x3001（2026-11-24/25 实机）——没有这一步
-// 用户就陷入「选 Zink → 直接崩溃」的闪退循环。幂等：已是 MobileGlues 则不动作。
-// 返回：是否真的切换了渲染层（v0.2.9 即时重试依据）。
-fn maybe_fallback_renderer_after_exit() -> bool {
+// v0.2.41 渲染层失败直接报错（替代 v0.2.7 自动回退 + v0.2.9 即时重试，用户
+// 裁定「能不能删除回退机制，直接报错」）：检测 :game 退出日志中的渲染层 EGL
+// 失败标记（QUARTZ_RENDERER_EGL_FAIL 来自 :game 内预检 probe_renderer_egl；
+// 兼容桥接层迟败路径的「EGL 初始化失败」行），只写明报错与操作指引，
+// 不再切换渲染层、不再自动重跑。
+fn report_renderer_failure_if_any() {
     let Some(path) = STATE_GAME_LOG_PATH.lock().ok().and_then(|g| g.clone()) else {
-        return false;
+        return;
     };
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return false;
+        return;
     };
     // 只扫退出前的尾部（预检标记在末尾；桥接层迟败标记距尾部 ≤100 行）。
     let tail: String = text
@@ -1358,31 +1388,15 @@ fn maybe_fallback_renderer_after_exit() -> bool {
         .rev()
         .collect::<Vec<_>>()
         .join("\n");
-    let hit = tail.contains("QUARTZ_RENDERER_EGL_FAIL") || tail.contains("EGL 初始化失败");
-    if !hit {
-        return false;
+    if !(tail.contains("QUARTZ_RENDERER_EGL_FAIL") || tail.contains("EGL 初始化失败")) {
+        return;
     }
     let active = crate::renderers::active();
-    if active == "mobileglues" {
-        append_state_log(
-            "[quartz] 渲染层 EGL 初始化失败且当前已是 MobileGlues：无可回退目标，保持不变",
-        );
-        return false;
-    }
-    match crate::renderers::set_active("mobileglues") {
-        Ok(()) => {
-            let line = format!(
-                "[quartz] 渲染层「{active}」在该设备 EGL 初始化失败（详见上方错误），已自动回退到 MobileGlues"
-            );
-            eprintln!("{line}");
-            append_state_log(&line);
-            true
-        }
-        Err(e) => {
-            append_state_log(&format!("[quartz] 渲染层自动回退失败：{e}"));
-            false
-        }
-    }
+    append_state_log(&format!(
+        "[quartz] 渲染层「{active}」在该设备 EGL 初始化失败（详见上方错误）。\
+         v0.2.41 起不再自动回退：请到 设置→环境→渲染层 更换其它渲染层\
+         （如 gl4es / MobileGlues），或重装当前渲染层后重试"
+    ));
 }
 
 /// 停止游戏：向 :game 进程服务发 MSG_STOP（服务自杀进程），
@@ -1579,16 +1593,6 @@ pub fn launch_via_game_process(
     STOP_REQUESTED.store(false, Ordering::SeqCst);
     TAIL_ACTIVE.store(true, Ordering::SeqCst);
     GAME_RUNNING.store(true, Ordering::SeqCst);
-    // v0.2.9：记录本次启动参数（渲染层失败即时重试用）+ 重置重试标记
-    RENDER_RETRY_USED.store(false, Ordering::SeqCst);
-    if let Ok(mut g) = LAST_LAUNCH.lock() {
-        *g = Some(LastLaunch {
-            version_id: version_id.clone(),
-            plan: plan.clone(),
-            major,
-            log_path: log_path.to_path_buf(),
-        });
-    }
     if let Ok(mut g) = STATE_VERSION.lock() {
         *g = version_id.clone();
     }
@@ -2008,7 +2012,7 @@ unsafe fn run_game_from_spec(
     // 的 Mesa 在数据目录（renderers/zink/），clns 搜索路径里没有它，裸名
     // dlopen 必败（v0.2.23 修 jniLibs 只补 libcutils 一件，EGL 库仍走数据
     // 目录绝对路径）。SDL_EGL_LIBRARY = 参照实现 同款绝对路径（eglName 拼库目录）。
-    let renderer_is_osm = matches!(active_renderer.as_str(), "panfrost" | "freedreno" | "virgl");
+    let renderer_is_osm = crate::renderers::is_osm_family(&active_renderer);
     let egl_lib = crate::renderers::spec_for(&active_renderer)
         .map(|s| s.egl_lib)
         .unwrap_or("libEGL.so");
@@ -2083,7 +2087,7 @@ unsafe fn run_game_from_spec(
     // 全部删除；探针编队（厂商 ICD 直连/厂商自动发现/验证制 loader）
     // 与 ZINK_SKIP_PRECHECK fail-fast 维持已删。参照实现 的哲学：把 loader
     // 交给 Mesa，成败由 EGL 初始化实战说话。fork 隔离的 EGL 预检保留为
-    // 安全网（真失败 → QUARTZ_RENDERER_EGL_FAIL → 回退链），成功路径
+    // 安全网（真失败 → QUARTZ_RENDERER_EGL_FAIL → 启动失败直接报错），成功路径
     // 与 参照实现 完全一致。
     if active_renderer == "zink" {
         // 参照实现 GameLauncher.kt:189 同款：选了驱动插件（turnip 包 = 我们的
@@ -2210,7 +2214,7 @@ unsafe fn run_game_from_spec(
     }
     // 1.6) 渲染层 EGL 预检（v0.2.7）：zink/Mesa EGL 初始化失败（实机 0x3001）
     //      在此处立即干净退出（QUARTZ_RENDERER_EGL_FAIL 标记 → 主进程检测后
-    //      自动回退渲染层），不再带病 CreateJavaVM 撞 LWJGL 空上下文 255。
+    //      报错退出），不再带病 CreateJavaVM 撞 LWJGL 空上下文 255。
     //      v0.2.12：Mesa 着色器缓存目录提前到预检前（FCL 同款时序，zink
     //      初始化期即可能写缓存）；driconf 三项随 launch_env 注入。
     if active_renderer == "zink" {
@@ -2226,7 +2230,7 @@ unsafe fn run_game_from_spec(
         // v0.2.15：zink 预检 fork 隔离（事故纵深防御）—— 即便 VULKAN_PTR
         // 手持子进程验证过的句柄，Mesa EGL 初始化仍可能走进未知崩溃路径
         // （驱动里没跑过的分支）。崩在子进程，父进程合成同款
-        // QUARTZ_RENDERER_EGL_FAIL 交回退链；子进程 stderr 与其
+        // QUARTZ_RENDERER_EGL_FAIL 直接报错（v0.2.41 起无自动回退）；子进程 stderr 与其
         // mesa-logcat 采集照常落游戏日志（fd 继承）。
         match fork_isolated_probe(8000, || match probe_renderer_egl("zink") {
             Ok(()) => "OK|".to_string(),
@@ -2238,7 +2242,7 @@ unsafe fn run_game_from_spec(
             }
             Err(e) => {
                 return Err(format!(
-                    "QUARTZ_RENDERER_EGL_FAIL:renderer=zink:预检子进程异常终止（{e}）—— 已隔离，交回退链"
+                    "QUARTZ_RENDERER_EGL_FAIL:renderer=zink:预检子进程异常终止（{e}）—— 已隔离，直接报错"
                 ));
             }
         }

@@ -254,7 +254,12 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
         game_args.extend(legacy.split_whitespace().map(|s| expand_str(s, &vars)));
     }
     // 服务器快速启动（v0.2.38）：主页服务器卡 → --quickPlayServer host:port。
-    if let Some(server) = input.quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(server) = input
+        .quick_play_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         game_args.push("--quickPlayServer".into());
         game_args.push(server.to_string());
     }

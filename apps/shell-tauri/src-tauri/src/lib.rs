@@ -387,6 +387,12 @@ fn init_storage() -> StorageDiag {
 
     let _ = paths::set_runtime_root(root.clone());
     let mut layout = paths::ensure_layout();
+    // v0.2.41：game_root 落一份到内部 filesDir（quartz-root.txt）—— Kotlin 侧
+    //（GameControls 控件布局 / GameView 灵敏度）与 Rust 侧必须读同一目录，
+    // 授权路径/内部回退两种模式都从这份记录解析，防双源漂移。
+    if let Some(internal) = resolve_android_internal() {
+        let _ = std::fs::write(internal.join("quartz-root.txt"), root.to_string_lossy().as_bytes());
+    }
 
     // 外部目录不可写（EACCES / os error 13）时回退内部私有目录，
     // 保证离线登录与下载在任何设备上永远可用。
@@ -2895,8 +2901,87 @@ fn set_jvm_args_cmd(args: Vec<String>) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+// ==================== v0.2.41 崩溃分析 / 控件布局 / 灵敏度 ====================
+
+/// 崩溃报告历史（crash-reports/*.json，created_at 倒序，最多 50 条）。
+#[tauri::command]
+fn list_crash_reports() -> Vec<quartz_core::crash::CrashSummary> {
+    quartz_core::crash::list_reports()
+}
+
+/// 读取单份崩溃分析报告。
+#[tauri::command]
+fn read_crash_report(id: String) -> Option<quartz_core::crash::CrashAnalysis> {
+    quartz_core::crash::read_report(&id)
+}
+
+/// 删除崩溃报告。
+#[tauri::command]
+fn delete_crash_report(id: String) -> Result<bool, String> {
+    let p = quartz_core::crash::reports_dir().join(format!("{id}.json"));
+    if !p.exists() {
+        return Err("报告不存在".into());
+    }
+    std::fs::remove_file(&p).map(|_| true).map_err(|e| e.to_string())
+}
+
+/// 崩溃分析开关（设置→诊断；默认开）。
+#[tauri::command]
+fn set_crash_analysis_enabled(enabled: bool) -> Result<(), String> {
+    quartz_core::settings::set_crash_analysis(enabled).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// 控件布局列表（不含 classic；编辑器主列表）。
+#[tauri::command]
+fn list_control_layouts() -> Vec<quartz_core::controls::ControlLayout> {
+    quartz_core::controls::list_layouts()
+}
+
+/// 读控件布局（classic 报错：内置无文件）。
+#[tauri::command]
+fn read_control_layout(id: String) -> Result<quartz_core::controls::ControlLayout, String> {
+    quartz_core::controls::read_layout(&id)
+}
+
+/// 写控件布局（校验先行；同时覆盖同名）。
+#[tauri::command]
+fn write_control_layout(layout: quartz_core::controls::ControlLayout) -> Result<(), String> {
+    quartz_core::controls::write_layout(&layout)
+}
+
+/// 删除控件布局（classic 保护；active 指针联动清理）。
+#[tauri::command]
+fn delete_control_layout(id: String) -> Result<(), String> {
+    quartz_core::controls::delete_layout(&id)
+}
+
+/// 设置 active 控件布局（classic = 内置经典布局，清指针）。
+#[tauri::command]
+fn set_active_control_layout(id: String) -> Result<(), String> {
+    quartz_core::controls::set_active_layout(&id)
+}
+
+/// 当前 active 控件布局 id（None = classic）。
+#[tauri::command]
+fn active_control_layout() -> Option<String> {
+    quartz_core::controls::active_id()
+}
+
+/// 内置默认布局 JSON（编辑器「从默认新建」种子）。
+#[tauri::command]
+fn default_control_layout() -> serde_json::Value {
+    serde_json::from_str(quartz_core::controls::default_layout_json()).unwrap_or(serde_json::Value::Null)
+}
+
+/// 灵敏度（视角/滚动）写回 quartz-settings.json（Kotlin GameView 启动读）。
+#[tauri::command]
+fn set_sensitivity_cmd(look: Option<f32>, cursor: Option<f32>) -> Result<(), String> {
+    quartz_core::settings::set_sensitivity(look, cursor).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// 设置 Azure Public Client ID（None 清除）。
 #[tauri::command]
+
 fn set_azure_client_id(id: Option<String>) -> Result<(), String> {
     settings::set_azure_client_id(id)
         .map(|_| ())
@@ -2925,6 +3010,15 @@ pub struct LaunchExit {
     pub log_file: Option<String>,
     /// 退出时日志尾部（游戏进程 + 启动器）：崩溃证据直达 UI，用户反馈可直接粘贴。
     pub log_tail: Option<String>,
+    /// v0.2.41 崩溃分析一句话结论（crash-reports 对应报告 headline，非 0 退出必有）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis_headline: Option<String>,
+    /// 崩溃分析严重度（fatal/error/warn/info/ok）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis_severity: Option<String>,
+    /// 崩溃报告 id（crash-reports/analysis-*.json 文件名）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis_id: Option<String>,
 }
 
 /// 启动前自检：版本文件（含继承链）/ Java 主版本 / 账号 / 运行时状态。
@@ -3543,6 +3637,9 @@ fn spawn_game(
                 version: version_id,
                 log_file: Some(log_path.to_string_lossy().into_owned()),
                 log_tail: None,
+                analysis_headline: None,
+                analysis_severity: None,
+                analysis_id: None,
             },
         );
     });
@@ -4098,6 +4195,18 @@ pub fn run() {
             get_settings,
             set_jvm_args_cmd,
             set_azure_client_id,
+            list_crash_reports,
+            read_crash_report,
+            delete_crash_report,
+            set_crash_analysis_enabled,
+            list_control_layouts,
+            read_control_layout,
+            write_control_layout,
+            delete_control_layout,
+            set_active_control_layout,
+            active_control_layout,
+            default_control_layout,
+            set_sensitivity_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

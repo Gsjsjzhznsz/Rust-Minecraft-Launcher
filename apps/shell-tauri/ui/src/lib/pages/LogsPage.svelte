@@ -16,6 +16,7 @@
     copyExitDetail,
   } from "../store.svelte";
   import { bytes } from "../format";
+  import CrashPanel from "../components/CrashPanel.svelte";
 
   /* 日志查看页（参照实现 LogViewScreen 1:1 操作架构）：
      日志列表 → 查看 / 复制 / 上传 mclo.gs 生成分享链接 / 刷新；
@@ -74,7 +75,12 @@
     />
   </div>
 
+  <!-- v0.2.41 崩溃分析（退出即分析：规则库/栈摘要/时间线，crash://report 直达） -->
   <div class="card panel rise" style="--i:2">
+    <CrashPanel />
+  </div>
+
+  <div class="card panel rise" style="--i:3">
     <div class="card-title-row">
       <Icon name="file" />
       <h3>启动日志</h3>
@@ -113,7 +119,7 @@
     {/if}
   </div>
 
-  <div class="card panel rise" style="--i:3">
+  <div class="card panel rise" style="--i:4">
     <div class="card-title-row">
       <Icon name="console" />
       <h3>排障指引</h3>

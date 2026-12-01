@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import org.json.JSONObject
 
 /**
  * 游戏内虚拟控制层（v0.1.5，v0.2.3 布局重排）：<br>
@@ -47,6 +48,19 @@ class GameControls(
     private var sprinting = false
     private var lastWDownAt = 0L
     private var wDown = false
+
+    // ---- v0.2.41 JSON 布局（用户裁定「参考 FCL 和 ZL2 升级控件系统」）----
+    // 经典流式布局（本文件 init 直绘）保留为内置兜底；active.json 指向的
+    // 布局库 JSON（Rust quartz_core::controls 唯一权威）成功加载后整体切换
+    // 为绝对定位渲染，坐标按 1280x720 逻辑画布等比缩放。
+    private val classicViews = mutableListOf<View>()
+    /** JSON 布局按钮（view to visibility）——非空即 JSON 模式。 */
+    private val layoutButtons = mutableListOf<Pair<View, String>>()
+    private var activeLayout: JSONObject? = null
+    private var layoutCanvasW = 1280
+    private var layoutCanvasH = 720
+    /** mouse hold 锁定状态（button -> on）。 */
+    private val holdStates = mutableMapOf<Int, Boolean>()
 
     /** 虚拟光标视图（未 grab 菜单模式显示）。 */
     private val cursorView: View
@@ -131,6 +145,7 @@ class GameControls(
         topRow.addView(imeButton(small = true))
         topRow.addView(sensButton())
         addView(topRow)
+        classicViews.add(topRow)
 
         // ---- 左上系统键（疾跑/调试/视角/中键）----
         val sysCol = LinearLayout(context).apply {
@@ -147,6 +162,7 @@ class GameControls(
         sysCol.addView(button("视角", KeyEvent.KEYCODE_F5, small = true))
         sysCol.addView(pickButton())
         addView(sysCol)
+        classicViews.add(sysCol)
 
         // ---- 左下方向键（W 双击 = 疾跑；仅 grab 模式显示）----
         dpad = LinearLayout(context).apply {
@@ -176,6 +192,7 @@ class GameControls(
             addView(button("D", KeyEvent.KEYCODE_D))
         })
         addView(dpad)
+        classicViews.add(dpad)
 
         // ---- 右下动作键（仅 grab 模式显示）----
         actions = LinearLayout(context).apply {
@@ -196,6 +213,7 @@ class GameControls(
         })
         actions.addView(holdButton())
         addView(actions)
+        classicViews.add(actions)
 
         // ---- 底部中央热键横排（1-9 + 滚轮 ▲▼，仅 grab 模式显示）----
         // 旧版为右缘竖排热键列 + 左缘竖排滚轮列，与右下动作键/左上系统键重叠
@@ -218,6 +236,10 @@ class GameControls(
         }
         hotbarRow.addView(wheelButton("▼", -1.0))
         addView(hotbarRow)
+        classicViews.add(hotbarRow)
+
+        // ---- v0.2.41：尝试切换到控件库 JSON 布局（失败静默走经典布局）----
+        tryApplyJsonLayout()
 
         // ---- 初始为菜单模式：光标可见，grab 专用控件全部隐藏 ----
         // 此前仅靠游戏 grab 回调切换，主菜单阶段从未回调 → 热键/滚轮列
@@ -227,6 +249,10 @@ class GameControls(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        // v0.2.41：JSON 布局按钮坐标按新内容区重算（画布等比缩放）
+        if (activeLayout != null && w > 0 && h > 0) {
+            repositionLayoutButtons()
+        }
         if (cursorView.visibility != View.VISIBLE) return
         if (!cursorFollowed) {
             // 光标初始居中（横屏旋转后也随新尺寸重算）
@@ -278,12 +304,24 @@ class GameControls(
         cursorView.translationY = (height - cursorView.layoutParams.height) / 2f - paddingTop
     }
 
-    /** grab 状态切换：菜单模式显示光标（隐藏移动/动作/热键），游戏内反之。 */
+    /** grab 状态切换：菜单模式显示光标，游戏内反之。
+     *  v0.2.41：JSON 布局模式下按每个按钮的 visibility（menu/game/both）显隐；
+     *  经典模式维持原三组容器开关。 */
     fun setGrabbed(grabbed: Boolean) {
         cursorView.visibility = if (grabbed) View.GONE else View.VISIBLE
-        hotbarRow.visibility = if (grabbed) View.VISIBLE else View.GONE
-        dpad.visibility = if (grabbed) View.VISIBLE else View.GONE
-        actions.visibility = if (grabbed) View.VISIBLE else View.GONE
+        if (layoutButtons.isNotEmpty()) {
+            for ((v, vis) in layoutButtons) {
+                v.visibility = when (vis) {
+                    "menu" -> if (grabbed) View.GONE else View.VISIBLE
+                    "game" -> if (grabbed) View.VISIBLE else View.GONE
+                    else -> View.VISIBLE
+                }
+            }
+        } else {
+            hotbarRow.visibility = if (grabbed) View.VISIBLE else View.GONE
+            dpad.visibility = if (grabbed) View.VISIBLE else View.GONE
+            actions.visibility = if (grabbed) View.VISIBLE else View.GONE
+        }
         alpha = if (grabbed) 1f else 0.85f
     }
 
@@ -301,6 +339,174 @@ class GameControls(
         cursorFollowed = true
         cursorView.translationX = x - dp(28) / 2f - paddingLeft
         cursorView.translationY = y - dp(2) - paddingTop
+    }
+
+    // =====================================================================
+    // v0.2.41 控件库 JSON 布局渲染（quartz_core::controls 契约；坐标按
+    // canvas（默认 1280x720）→ 内容区等比缩放，跨机型所见即所得）
+    // =====================================================================
+
+    private fun tryApplyJsonLayout() {
+        val layout = ControlLayoutStore.loadActiveLayout(context) ?: return
+        val buttons = ControlLayoutStore.parseButtons(layout)
+        if (buttons.isEmpty()) return
+        val canvas = layout.optJSONArray("canvas")
+        layoutCanvasW = canvas?.optInt(0, 1280)?.coerceAtLeast(320) ?: 1280
+        layoutCanvasH = canvas?.optInt(1, 720)?.coerceAtLeast(200) ?: 720
+        activeLayout = layout
+        // 经典视图整体退场（JSON 解析失败不会走到这里；active 指针指向
+        // classic 时 loadActiveLayout 直接返回 null，经典布局原地服务）
+        classicViews.forEach { removeView(it) }
+        post { renderLayoutButtons() }
+    }
+
+    private fun layoutScale(): Float {
+        val contentW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
+        val contentH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
+        return minOf(contentW / layoutCanvasW.toFloat(), contentH / layoutCanvasH.toFloat())
+    }
+
+    private fun renderLayoutButtons() {
+        val layout = activeLayout ?: return
+        val buttons = ControlLayoutStore.parseButtons(layout)
+        layoutButtons.forEach { (v, _) -> removeView(v) }
+        layoutButtons.clear()
+        val scale = layoutScale()
+        for (b in buttons) {
+            val view = makeLayoutButton(b) ?: continue
+            val vis = b.optString("visibility", "both")
+            val w = (b.optInt("w", 56).coerceAtLeast(24) * scale).toInt().coerceAtLeast(24)
+            val h = (b.optInt("h", 50).coerceAtLeast(24) * scale).toInt().coerceAtLeast(24)
+            view.layoutParams = LayoutParams(w, h).apply {
+                // FrameLayout 子视图位置 = padding + margin（insets 避让自动叠加）
+                leftMargin = (b.optInt("x", 0) * scale).toInt().coerceAtLeast(0)
+                topMargin = (b.optInt("y", 0) * scale).toInt().coerceAtLeast(0)
+            }
+            view.alpha = b.optDouble("opacity", 1.0).toFloat().coerceIn(0.3f, 1.0f)
+            view.elevation = dp(4).toFloat()
+            addView(view)
+            layoutButtons.add(view to vis)
+        }
+        setGrabbed(GameHost.grabbed)
+    }
+
+    private fun repositionLayoutButtons() {
+        val scale = layoutScale()
+        val buttons = ControlLayoutStore.parseButtons(activeLayout ?: return)
+        if (buttons.size != layoutButtons.size) {
+            renderLayoutButtons()
+            return
+        }
+        for ((i, b) in buttons.withIndex()) {
+            val (v, _) = layoutButtons[i]
+            val lp = v.layoutParams as? LayoutParams ?: continue
+            lp.width = (b.optInt("w", 56).coerceAtLeast(24) * scale).toInt().coerceAtLeast(24)
+            lp.height = (b.optInt("h", 50).coerceAtLeast(24) * scale).toInt().coerceAtLeast(24)
+            lp.leftMargin = (b.optInt("x", 0) * scale).toInt().coerceAtLeast(0)
+            lp.topMargin = (b.optInt("y", 0) * scale).toInt().coerceAtLeast(0)
+            v.layoutParams = lp
+        }
+    }
+
+    /** JSON 按钮 → View（kind 分流；未知 kind 返回 null 跳过）。 */
+    private fun makeLayoutButton(b: JSONObject): View? {
+        val label = b.optString("label", "?")
+        return when (b.optString("kind")) {
+            "key" -> {
+                val glfw = b.optInt("key", 0)
+                val view = baseButton(label)
+                view.setOnTouchListener(
+                    if (b.optBoolean("doubleTapSprint", false)) {
+                        sprintKeyTouchListener(glfw)
+                    } else {
+                        keyTouchListener(glfw)
+                    }
+                )
+                view
+            }
+            "mouse" -> {
+                val mb = b.optInt("mouseButton", 0)
+                val view = baseButton(label)
+                if (b.optBoolean("hold", false)) {
+                    // 按住锁定（攻击开关语义：点击 toggle，持续按住）
+                    view.setOnClickListener {
+                        val on = !(holdStates[mb] ?: false)
+                        holdStates[mb] = on
+                        (view as TextView).text = if (on) "$label·开" else label
+                        view.alpha = if (on) 0.6f else 1f
+                        GameIpc.mouse(mb, if (on) 1 else 0, 0)
+                    }
+                } else {
+                    view.setOnTouchListener { v, ev ->
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> { v.alpha = 0.6f; GameIpc.mouse(mb, 1, 0); true }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.alpha = 1f; GameIpc.mouse(mb, 0, 0); true }
+                            else -> false
+                        }
+                    }
+                }
+                view
+            }
+            "scroll" -> {
+                val d = b.optDouble("scrollDelta", 1.0)
+                val view = baseButton(label)
+                view.setOnClickListener { GameIpc.scroll(0.0, d) }
+                view
+            }
+            "special" -> {
+                val view = baseButton(label)
+                when (b.optString("action")) {
+                    "ime" -> view.setOnClickListener { toggleIme() }
+                    "sensitivity" -> view.setOnClickListener { showSensPanel() }
+                    "sprint" -> view.setOnClickListener { toggleSprint(view as TextView) }
+                    "pick" -> view.setOnClickListener { GameIpc.mouse(2, 1, 0); GameIpc.mouse(2, 0, 0) }
+                }
+                view
+            }
+            else -> null
+        }
+    }
+
+    /** 键键触感（按下/抬起即键事件；与经典 button() 同语义）。 */
+    private fun keyTouchListener(glfw: Int): View.OnTouchListener {
+        return View.OnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { v.alpha = 0.6f; GameIpc.key(glfw, 0, 1, 0); true }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.alpha = 1f; GameIpc.key(glfw, 0, 0, 0); true }
+                else -> false
+            }
+        }
+    }
+
+    /** 双击疾跑键（W 键 300ms 内二次按下 → Ctrl 按住）。 */
+    private fun sprintKeyTouchListener(glfw: Int): View.OnTouchListener {
+        return View.OnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.alpha = 0.6f
+                    val now = System.currentTimeMillis()
+                    if (!sprinting && now - lastWDownAt < 300) {
+                        sprinting = true
+                        GameIpc.key(341, 0, 1, 0) // GLFW_KEY_LEFT_CONTROL
+                    }
+                    lastWDownAt = now
+                    wDown = true
+                    GameIpc.key(glfw, 0, 1, 0)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = 1f
+                    wDown = false
+                    GameIpc.key(glfw, 0, 0, 0)
+                    if (sprinting) {
+                        sprinting = false
+                        GameIpc.key(341, 0, 0, 0)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun row(): LinearLayout = LinearLayout(context).apply {
@@ -399,13 +605,16 @@ class GameControls(
     /** 疾跑开关（按住 Ctrl，配合方向键前进触发疾跑）。 */
     private fun sprintToggle(): View {
         val view = baseButton("疾跑", small = true)
-        view.setOnClickListener {
-            sprinting = !sprinting
-            (view as TextView).text = if (sprinting) "疾跑中" else "疾跑"
-            view.alpha = if (sprinting) 0.6f else 1f
-            forwardKey(KeyEvent.KEYCODE_CTRL_LEFT, if (sprinting) 1 else 0)
-        }
+        view.setOnClickListener { toggleSprint(view as TextView) }
         return view
+    }
+
+    /** v0.2.41：疾跑 toggle 动作（经典按钮与 JSON special:sprint 共用）。 */
+    private fun toggleSprint(tv: TextView) {
+        sprinting = !sprinting
+        tv.text = if (sprinting) "疾跑中" else "疾跑"
+        tv.alpha = if (sprinting) 0.6f else 1f
+        forwardKey(KeyEvent.KEYCODE_CTRL_LEFT, if (sprinting) 1 else 0)
     }
 
     /** 中键（选取方块）。 */
@@ -452,53 +661,81 @@ class GameControls(
     /** 键盘开关：唤起/收起软键盘（聊天/合成台文本输入）。 */
     private fun imeButton(small: Boolean = false): View {
         val view = baseButton("键盘", small = small)
-        view.setOnClickListener {
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            if (hiddenInput.visibility == View.VISIBLE) {
-                hiddenInput.visibility = View.GONE
-                imm?.hideSoftInputFromWindow(hiddenInput.windowToken, 0)
-            } else {
-                hiddenInput.visibility = View.VISIBLE
-                hiddenInput.requestFocus()
-                imm?.showSoftInput(hiddenInput, InputMethodManager.SHOW_IMPLICIT)
-            }
-        }
+        view.setOnClickListener { toggleIme() }
         return view
     }
 
-    /** 灵敏度面板：SeekBar 调视角灵敏度（0.2-3.0）。 */
+    /** v0.2.41：软键盘 toggle 动作（经典按钮与 JSON special:ime 共用）。 */
+    private fun toggleIme() {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        if (hiddenInput.visibility == View.VISIBLE) {
+            hiddenInput.visibility = View.GONE
+            imm?.hideSoftInputFromWindow(hiddenInput.windowToken, 0)
+        } else {
+            hiddenInput.visibility = View.VISIBLE
+            hiddenInput.requestFocus()
+            imm?.showSoftInput(hiddenInput, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    /** 灵敏度按钮（经典按钮与 JSON special:sensitivity 共用面板）。 */
     private fun sensButton(): View {
         val view = baseButton("灵敏度", small = true)
-        view.setOnClickListener {
-            val gv = gameView ?: return@setOnClickListener
-            val seek = SeekBar(context).apply {
-                max = 280
-                progress = ((gv.lookSensitivity - 0.2f) / 2.8f * 280).toInt()
-                setPadding(dp(24), dp(16), dp(24), 0)
-            }
-            val label = TextView(context).apply {
-                text = "视角灵敏度：%.2f".format(gv.lookSensitivity)
-                setPadding(dp(24), dp(12), dp(24), 0)
-            }
-            seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    gv.lookSensitivity = 0.2f + p / 280f * 2.8f
-                    label.text = "视角灵敏度：%.2f".format(gv.lookSensitivity)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-            AlertDialog.Builder(context)
-                .setTitle("触控设置")
-                .setView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(label)
-                    addView(seek)
-                })
-                .setPositiveButton("完成", null)
-                .show()
-        }
+        view.setOnClickListener { showSensPanel() }
         return view
+    }
+
+    /** v0.2.41 灵敏度面板：视角 + 滚动双滑条（0.2-3.0），「完成」写回
+     *  quartz-settings.json（GameView 启动时读同一文件——灵敏度不再重启丢）。 */
+    private fun showSensPanel() {
+        val gv = gameView ?: return
+        val lookLabel = TextView(context).apply {
+            text = "视角灵敏度：%.2f".format(gv.lookSensitivity)
+            setPadding(dp(24), dp(12), dp(24), 0)
+        }
+        val look = SeekBar(context).apply {
+            max = 280
+            progress = ((gv.lookSensitivity - 0.2f) / 2.8f * 280).toInt()
+            setPadding(dp(24), dp(8), dp(24), 0)
+        }
+        look.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                gv.lookSensitivity = 0.2f + p / 280f * 2.8f
+                lookLabel.text = "视角灵敏度：%.2f".format(gv.lookSensitivity)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        val scrollLabel = TextView(context).apply {
+            text = "滚动灵敏度：%.2f".format(gv.cursorSensitivity)
+            setPadding(dp(24), dp(16), dp(24), 0)
+        }
+        val scroll = SeekBar(context).apply {
+            max = 280
+            progress = ((gv.cursorSensitivity - 0.2f) / 2.8f * 280).toInt()
+            setPadding(dp(24), dp(8), dp(24), 0)
+        }
+        scroll.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                gv.cursorSensitivity = 0.2f + p / 280f * 2.8f
+                scrollLabel.text = "滚动灵敏度：%.2f".format(gv.cursorSensitivity)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        AlertDialog.Builder(context)
+            .setTitle("触控设置")
+            .setView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(lookLabel)
+                addView(look)
+                addView(scrollLabel)
+                addView(scroll)
+            })
+            .setPositiveButton("完成") { _, _ ->
+                ControlLayoutStore.writeSensitivity(context, gv.lookSensitivity, gv.cursorSensitivity)
+            }
+            .show()
     }
 
     private fun forwardKey(keycode: Int, action: Int) {

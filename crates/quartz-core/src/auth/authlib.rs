@@ -16,6 +16,11 @@ use std::path::PathBuf;
 pub const AUTHLIB_INJECTOR_LATEST: &str =
     "https://api.github.com/repos/yggdrasil/authlib-injector/releases/latest";
 
+/// v0.2.41：主源=本仓预发行版 runtime-assets 的版本快照（assets_release.py
+/// 从官方 latest 抓取后随包上传；用户裁定「不依赖外部不稳定的链接」）。
+/// 快照失效（404）时自动回退 GitHub latest 实时链。
+const AUTHLIB_INJECTOR_PRERELEASE: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/authlib-injector.jar";
+
 #[derive(Debug, Deserialize)]
 pub struct InjectorRelease {
     #[serde(rename = "tagName", alias = "tag_name")]
@@ -77,6 +82,13 @@ pub async fn latest_release(client: &reqwest::Client) -> Result<InjectorRelease>
 /// 下载并落位 agent jar（带 .qz-part 原子改名与镜像回退）。
 /// 返回安装的版本号。
 pub async fn download_injector(client: &reqwest::Client) -> Result<String> {
+    // v0.2.41：先试预发行版快照（GH 加速候选链加持），失败回退官方 latest。
+    match download_from_url(client, AUTHLIB_INJECTOR_PRERELEASE).await {
+        Ok(()) => return Ok("runtime-assets".to_string()),
+        Err(e) => {
+            eprintln!("[quartz] authlib-injector 预发行版快照不可用（{e}），回退 GitHub latest");
+        }
+    }
     let rel = latest_release(client).await?;
     let asset = rel
         .assets
@@ -85,20 +97,7 @@ pub async fn download_injector(client: &reqwest::Client) -> Result<String> {
         .ok_or_else(|| Error::Other("release 资产中未找到 authlib-injector jar".into()))?;
 
     let url = asset.browser_download_url.clone();
-    let mut resp = crate::mirror::get_stream(client, &url).await?;
-    let mut data: Vec<u8> = Vec::new();
-    while let Some(chunk) = crate::mirror::next_chunk(&mut resp).await? {
-        data.extend_from_slice(&chunk);
-    }
-    if data.is_empty() {
-        return Err(Error::Other(format!("下载内容为空：{url}")));
-    }
-
-    let dir = injector_jar().parent().unwrap().to_path_buf();
-    std::fs::create_dir_all(&dir)?;
-    let part = dir.join("authlib-injector.jar.qz-part");
-    std::fs::write(&part, &data)?;
-    std::fs::rename(&part, injector_jar())?;
+    download_from_url(client, &url).await?;
     serde_json::to_writer_pretty(
         std::fs::File::create(injector_meta())?,
         &InjectorMeta {
@@ -107,6 +106,24 @@ pub async fn download_injector(client: &reqwest::Client) -> Result<String> {
         },
     )?;
     Ok(rel.tag_name)
+}
+
+/// 按 URL 下载 jar 并原子落位（镜像候选链 + .qz-part 改名）。
+async fn download_from_url(client: &reqwest::Client, url: &str) -> Result<()> {
+    let mut resp = crate::mirror::get_stream(client, url).await?;
+    let mut data: Vec<u8> = Vec::new();
+    while let Some(chunk) = crate::mirror::next_chunk(&mut resp).await? {
+        data.extend_from_slice(&chunk);
+    }
+    if data.is_empty() {
+        return Err(Error::Other(format!("下载内容为空：{url}")));
+    }
+    let dir = injector_jar().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir)?;
+    let part = dir.join("authlib-injector.jar.qz-part");
+    std::fs::write(&part, &data)?;
+    std::fs::rename(&part, injector_jar())?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

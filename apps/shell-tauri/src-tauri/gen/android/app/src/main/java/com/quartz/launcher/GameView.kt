@@ -68,6 +68,8 @@ class GameView(context: Context) : TextureView(context), TextureView.SurfaceText
     private var leftClickArmed = false
     /** 触摸 -> 视角灵敏度（px 增量放大系数）。 */
     var lookSensitivity = 1.0f
+    /** v0.2.41：滚动灵敏度（菜单模式双指滚轮速度倍率，与视角灵敏度分离）。 */
+    var cursorSensitivity = 1.0f
 
     init {
         // ZL2 2.8.2 TextureView 同款参数（isOpaque/alpha）+ 表面回调自持
@@ -76,7 +78,14 @@ class GameView(context: Context) : TextureView(context), TextureView.SurfaceText
         surfaceTextureListener = this
         setFocusable(true)
         setFocusableInTouchMode(true)
+        // v0.2.41 灵敏度持久化（此前重启回 1.0）：quartz-settings.json 的
+        // lookSensitivity/cursorSensitivity（设置页/游戏内面板写回同一文件）。
+        val (look, cursor) = ControlLayoutStore.readSensitivity(context)
+        lookSensitivity = look
+        cursorSensitivity = cursor
     }
+
+
 
     /** ZL2 2.8.2 onSurfaceTextureAvailable 同款：Surface(SurfaceTexture) 交接。 */
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
@@ -196,7 +205,8 @@ class GameView(context: Context) : TextureView(context), TextureView.SurfaceText
                         val dy = event.getY(idx) - secondAnchorY
                         secondAnchorY = event.getY(idx)
                         if (abs(dy) >= 1f) {
-                            GameIpc.scroll(0.0, (dy * 0.12).toDouble())
+                            // v0.2.41：滚动速度可调（quartz-settings.json cursorSensitivity）
+                            GameIpc.scroll(0.0, (dy * 0.12 * cursorSensitivity).toDouble())
                         }
                     }
                     lastX = event.x

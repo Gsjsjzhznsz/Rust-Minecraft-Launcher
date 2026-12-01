@@ -20,6 +20,9 @@ use crate::error::{Error, Result};
 /// 2026-11 实测可用性：ghfast.top / gh-proxy.com / ghproxy.net 均 206；
 /// mirror.ghproxy.com、github.moeyy.xyz 已失效故不收录。
 const GH_PROXIES: &[&str] = &[
+    // v0.2.41：github.akams.cn（用户点名「涉及 github 的链接添加类似于
+    // https://github.akams.cn/ 的系统」）置于队首，后接既有存活代理。
+    "https://github.akams.cn",
     "https://ghfast.top",
     "https://gh-proxy.com",
     "https://ghproxy.net",
@@ -172,20 +175,22 @@ mod tests {
     fn github_release_mirror_first_direct_last() {
         let url = "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz";
         let c = candidates(url);
-        assert_eq!(c.len(), 4, "3 镜像 + 1 直连");
-        assert!(c[0].starts_with("https://ghfast.top/https://github.com/"));
-        assert!(c[1].starts_with("https://gh-proxy.com/"));
-        assert!(c[2].starts_with("https://ghproxy.net/"));
-        assert_eq!(c[3], url);
+        // v0.2.41：akams 置队首（用户点名），后接 3 个既有代理。
+        assert_eq!(c.len(), 5, "4 镜像 + 1 直连");
+        assert!(c[0].starts_with("https://github.akams.cn/https://github.com/"));
+        assert!(c[1].starts_with("https://ghfast.top/https://github.com/"));
+        assert!(c[2].starts_with("https://gh-proxy.com/"));
+        assert!(c[3].starts_with("https://ghproxy.net/"));
+        assert_eq!(c[4], url);
     }
 
     #[test]
     fn github_raw_mirror_first() {
         let url = "https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libvgpu.so";
         let c = candidates(url);
-        assert_eq!(c.len(), 4);
-        assert!(c[0].contains("ghfast.top/https://raw.githubusercontent.com/"));
-        assert_eq!(c[3], url);
+        assert_eq!(c.len(), 5);
+        assert!(c[0].contains("github.akams.cn/https://raw.githubusercontent.com/"));
+        assert_eq!(c[4], url);
     }
 
     /// v0.2.39：Modrinth CDN 接入 MCIM 镜像（镜像优先、直连兜底）。

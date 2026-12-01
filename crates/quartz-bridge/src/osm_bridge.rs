@@ -20,7 +20,7 @@
 //!   非 参照实现 的 nativeLibraryDir；语义等价，dlsym_OSMesa 同源）。
 //! - bundle（RenderWindow）复用 egl::RenderWindow 结构，新增 osm_* 字段。
 use crate::bridge::egl::{RenderWindow, STATE_ALIVE, STATE_NEW_WINDOW};
-use crate::bridge::{log, WINDOW_FORMAT_RGBX_8888, ANativeWindow};
+use crate::bridge::{log, ANativeWindow, WINDOW_FORMAT_RGBX_8888};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
@@ -66,8 +66,7 @@ pub fn current_mode() -> u8 {
 // ---------------------------------------------------------------------------
 
 type OsmesaCreateCtxFn = unsafe extern "C" fn(u32, *mut c_void) -> *mut c_void;
-type OsmesaMakeCurrentFn =
-    unsafe extern "C" fn(*mut c_void, *mut c_void, u32, c_int, c_int) -> u8;
+type OsmesaMakeCurrentFn = unsafe extern "C" fn(*mut c_void, *mut c_void, u32, c_int, c_int) -> u8;
 type OsmesaPixelStoreFn = unsafe extern "C" fn(c_int, c_int) -> u8;
 type OsmesaDestroyCtxFn = unsafe extern "C" fn(*mut c_void);
 type GlFinishFn = unsafe extern "C" fn();
@@ -178,11 +177,20 @@ pub struct ANativeWindow_Buffer {
 unsafe impl Send for ANativeWindow_Buffer {}
 
 extern "C" {
-    fn ANativeWindow_lock(window: *mut ANativeWindow, out: *mut ANativeWindow_Buffer, in_out: *mut c_void) -> c_int;
+    fn ANativeWindow_lock(
+        window: *mut ANativeWindow,
+        out: *mut ANativeWindow_Buffer,
+        in_out: *mut c_void,
+    ) -> c_int;
     fn ANativeWindow_unlockAndPost(window: *mut ANativeWindow) -> c_int;
     fn ANativeWindow_acquire(window: *mut ANativeWindow);
     fn ANativeWindow_release(window: *mut ANativeWindow);
-    fn ANativeWindow_setBuffersGeometry(window: *mut ANativeWindow, width: c_int, height: c_int, format: c_int) -> c_int;
+    fn ANativeWindow_setBuffersGeometry(
+        window: *mut ANativeWindow,
+        width: c_int,
+        height: c_int,
+        format: c_int,
+    ) -> c_int;
 }
 
 // ---------------------------------------------------------------------------
@@ -334,7 +342,8 @@ pub fn osm_destroy_context(ctx: *mut c_void) {
 // VirGL（vtest 服务端直出）
 // ---------------------------------------------------------------------------
 
-type EglMakeCurrentSimpleFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32;
+type EglMakeCurrentSimpleFn =
+    unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32;
 type EglSwapIntervalSimpleFn = unsafe extern "system" fn(*mut c_void, c_int) -> u32;
 type VtestMainFn = unsafe extern "C" fn(c_int, *const *const c_char) -> c_int;
 type VtestSwapFn = unsafe extern "C" fn();
@@ -361,7 +370,9 @@ pub fn virgl_init(window: *mut ANativeWindow) -> Result<(), String> {
         if display == crate::bridge::egl::EGL_NO_DISPLAY {
             return Err("VirGL: eglGetDisplay 失败".into());
         }
-        if (api.initialize.unwrap())(display, ptr::null_mut(), ptr::null_mut()) != crate::bridge::egl::EGL_TRUE {
+        if (api.initialize.unwrap())(display, ptr::null_mut(), ptr::null_mut())
+            != crate::bridge::egl::EGL_TRUE
+        {
             return Err("VirGL: eglInitialize 失败".into());
         }
         let attribs = [
@@ -406,8 +417,13 @@ pub fn virgl_init(window: *mut ANativeWindow) -> Result<(), String> {
         if surface == crate::bridge::egl::EGL_NO_SURFACE {
             return Err("VirGL: eglCreateWindowSurface 失败".into());
         }
-        let ctx_attribs = [crate::bridge::egl::EGL_CONTEXT_CLIENT_VERSION, 3, crate::bridge::egl::EGL_NONE];
-        let ctx = (api.create_context.unwrap())(display, config, ptr::null_mut(), ctx_attribs.as_ptr());
+        let ctx_attribs = [
+            crate::bridge::egl::EGL_CONTEXT_CLIENT_VERSION,
+            3,
+            crate::bridge::egl::EGL_NONE,
+        ];
+        let ctx =
+            (api.create_context.unwrap())(display, config, ptr::null_mut(), ctx_attribs.as_ptr());
         if ctx == crate::bridge::egl::EGL_NO_CONTEXT {
             return Err("VirGL: eglCreateContext 失败".into());
         }
@@ -456,7 +472,7 @@ pub fn virgl_init(window: *mut ANativeWindow) -> Result<(), String> {
         context: ctx_us,
         swap_interval: unsafe {
             std::mem::transmute::<*mut c_void, EglSwapIntervalSimpleFn>(
-                api.swap_interval.unwrap() as *mut c_void,
+                api.swap_interval.unwrap() as *mut c_void
             )
         },
     });
@@ -501,13 +517,23 @@ pub unsafe fn virgl_make_current(bundle: &RenderWindow, width: i32, height: i32)
         None => true,
     };
     if need_new && width > 0 && height > 0 {
-        *fb_guard = Some((width, height, vec![0u8; (width as usize) * (height as usize) * 4]));
+        *fb_guard = Some((
+            width,
+            height,
+            vec![0u8; (width as usize) * (height as usize) * 4],
+        ));
     }
     let Some((_, _, buf)) = fb_guard.as_mut() else {
         return;
     };
     let ctx = bundle.context.get();
-    (api.make_current)(ctx, buf.as_mut_ptr().cast(), GL_UNSIGNED_BYTE, width, height);
+    (api.make_current)(
+        ctx,
+        buf.as_mut_ptr().cast(),
+        GL_UNSIGNED_BYTE,
+        width,
+        height,
+    );
     (api.gl_clear)(GL_COLOR_BUFFER_BIT);
     (api.gl_clear_color)(0.4, 0.4, 0.4, 1.0);
     let mut px: [i32; 4] = [0; 4];
@@ -563,8 +589,14 @@ pub fn virgl_terminate() {
                     crate::bridge::egl::EGL_NO_SURFACE,
                     crate::bridge::egl::EGL_NO_CONTEXT,
                 );
-                (api.destroy_surface.unwrap())(st.display as *mut c_void, st.surface as *mut c_void);
-                (api.destroy_context.unwrap())(st.display as *mut c_void, st.context as *mut c_void);
+                (api.destroy_surface.unwrap())(
+                    st.display as *mut c_void,
+                    st.surface as *mut c_void,
+                );
+                (api.destroy_context.unwrap())(
+                    st.display as *mut c_void,
+                    st.context as *mut c_void,
+                );
                 (api.terminate.unwrap())(st.display as *mut c_void);
             }
         }

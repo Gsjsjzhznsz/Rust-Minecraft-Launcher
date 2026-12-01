@@ -194,7 +194,7 @@ fn run(cmd: Cmd) -> quartz_core::Result<()> {
                 java_path: None,
                 window: None,
                 lwjgl_classes_jar: None,
-            quick_play_server: None,
+                quick_play_server: None,
                 client_jar_path: None,
             })?;
 

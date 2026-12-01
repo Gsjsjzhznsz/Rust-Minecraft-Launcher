@@ -35,6 +35,15 @@ pub struct Settings {
     /// CurseForge 官方 API 密钥（可选；MCIM 镜像免 key，官方源无 key 时自动回退镜像）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub curseforge_api_key: Option<String>,
+    /// 崩溃分析开关（v0.2.41，默认开）：退出即分析并落盘 crash-reports + crash://report。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crash_analysis: Option<bool>,
+    /// 视角灵敏度（v0.2.41 控件持久化，GameView.lookSensitivity 启动时读，默认 1.0）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look_sensitivity: Option<f32>,
+    /// 光标灵敏度（v0.2.41 控件持久化，菜单模式虚拟光标移动倍率，默认 1.0）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_sensitivity: Option<f32>,
 }
 
 fn settings_path() -> PathBuf {
@@ -89,6 +98,25 @@ pub fn set_jvm_args(args: Vec<String>) -> Result<Settings> {
 pub fn set_azure_client_id(id: Option<String>) -> Result<Settings> {
     let mut s = load();
     s.azure_client_id = id.map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+    save(&s)?;
+    Ok(s)
+}
+
+pub fn set_crash_analysis(enabled: bool) -> Result<Settings> {
+    let mut s = load();
+    s.crash_analysis = Some(enabled);
+    save(&s)?;
+    Ok(s)
+}
+
+pub fn set_sensitivity(look: Option<f32>, cursor: Option<f32>) -> Result<Settings> {
+    let mut s = load();
+    if let Some(v) = look {
+        s.look_sensitivity = Some(v.clamp(0.2, 3.0));
+    }
+    if let Some(v) = cursor {
+        s.cursor_sensitivity = Some(v.clamp(0.2, 3.0));
+    }
     save(&s)?;
     Ok(s)
 }

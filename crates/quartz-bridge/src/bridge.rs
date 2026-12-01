@@ -1036,7 +1036,13 @@ pub extern "C" fn pojav_create_context(share: *mut c_void) -> *mut c_void {
                 return;
             }
             let mut got: i32 = 0;
-            (api.choose_config.unwrap())(display, desktopgl_attrs.as_ptr(), &mut config, 1, &mut got);
+            (api.choose_config.unwrap())(
+                display,
+                desktopgl_attrs.as_ptr(),
+                &mut config,
+                1,
+                &mut got,
+            );
             (api.get_config_attrib.unwrap())(
                 display,
                 config,
