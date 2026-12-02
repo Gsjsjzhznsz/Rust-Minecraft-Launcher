@@ -126,9 +126,10 @@ object GameIpc {
 
     fun char(codepoint: Int, mods: Int) {
         if (sdlDirect) {
-            // 官方 IME 通道同款：逐字符合成 scancode + text（SDLInputConnection.updateText 内联调用）
+            // 官方 IME 通道同款：逐字符合成 scancode + text（SDLInputConnection
+            // 是 package-private，经同包公开门面 SDLQuartzHooks 转发）
             if (codepoint in 1..0x10FFFF) {
-                org.libsdl.app.SDLInputConnection.nativeGenerateScancodeForUnichar(codepoint.toChar())
+                org.libsdl.app.SDLQuartzHooks.sendChar(codepoint.toChar())
             }
             return
         }

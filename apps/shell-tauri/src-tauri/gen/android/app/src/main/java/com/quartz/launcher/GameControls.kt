@@ -751,7 +751,12 @@ class GameControls(
                 addView(scroll)
             })
             .setPositiveButton("完成") { _, _ ->
-                ControlLayoutStore.writeSensitivity(context, gv.lookSensitivity, gv.cursorSensitivity)
+                if (gv != null) {
+                    ControlLayoutStore.writeSensitivity(context, gv.lookSensitivity, gv.cursorSensitivity)
+                } else {
+                    // v0.2.45 SDL 模式（gameView=null）：写回滑条值
+                    ControlLayoutStore.writeSensitivity(context, lookVal, cursorVal)
+                }
             }
             .show()
     }
