@@ -48,6 +48,15 @@ class GameService : Service() {
         @JvmStatic
         var serviceMessenger: Messenger? = null
 
+        /**
+         * v0.2.45：SDL3 模式（MSG_INIT 读 spec.sdl 置位）：Surface/尺寸消息忽略
+         * （窗口由 GameSdlActivity/SDLSurface 承载），输入事件丢弃（GameControls
+         * 已在 GameSdlActivity 内直调 SDL native，主进程 overlay 被盖住无事件）。
+         * 进程隔离：仅 :game 进程内非空。
+         */
+        @JvmStatic
+        var sdlMode: Boolean = false
+
         /** 主进程回信 Messenger（仅 :game 进程内非空）。 */
         @JvmStatic
         var client: Messenger? = null
@@ -70,9 +79,21 @@ class GameService : Service() {
             when (msg.what) {
                 MSG_INIT -> {
                     client = msg.replyTo
+                    // v0.2.45：SDL 模式置位（spec.sdl 字段，向后兼容旧 spec 缺省 false）
+                    try {
+                        sdlMode = org.json.JSONObject(msg.data?.getString("spec") ?: "")
+                            .optBoolean("sdl", false)
+                    } catch (_: Throwable) {
+                        sdlMode = false
+                    }
+                    println("[quartz-game] MSG_INIT: sdlMode=$sdlMode")
                     startGame(msg.data?.getString("spec") ?: "")
                 }
                 MSG_SURFACE -> {
+                    if (sdlMode) {
+                        println("[quartz-game] MSG_SURFACE: SDL 模式忽略（窗口由 SDLSurface 承载）")
+                        return
+                    }
                     @Suppress("DEPRECATION")
                     val s = msg.data?.getParcelable<Surface>("surface")
                     // 无论显示桥是否就绪都先存入兜底缓存（v0.1.10）——
@@ -100,6 +121,9 @@ class GameService : Service() {
                     }
                 }
                 MSG_SIZE -> {
+                    if (sdlMode) {
+                        return
+                    }
                     val b = msg.data
                     try {
                         val w = b?.getInt("w") ?: 0
@@ -142,9 +166,10 @@ class GameService : Service() {
         super.onDestroy()
     }
 
-    /** 输入事件 -> 桥（:game 进程内直调）。 */
+    /** 输入事件 -> 桥（:game 进程内直调）。SDL 模式丢弃（输入已由
+     *  GameSdlActivity 内 GameControls 经 GameIpc.sdlDirect 直调 SDL native）。 */
     private fun forwardInput(b: Bundle?) {
-        if (b == null) return
+        if (b == null || sdlMode) return
         val bridge = QuartzBridge.instance
         try {
             when (b.getInt("t", -1)) {

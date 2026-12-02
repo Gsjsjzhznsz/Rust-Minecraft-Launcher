@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
+  import SkinModel3D from "../components/SkinModel3D.svelte";
   import {
     accountsState,
     addAccount,
@@ -128,6 +129,63 @@
 
   const current = $derived(accountsState.list.find((a) => a.selected) ?? null);
 
+  // ---- v0.2.45 账号 3D 皮肤模型预览（参照皮肤站 skinview3d）----
+  // 当前账号皮肤（get_account_skin：本地上传皮肤 / 皮肤站 textures）。
+  let curSkin = $state<SkinInfo>({ model: null, dataUrl: null });
+  let curSkinLoading = $state(false);
+  $effect(() => {
+    const uuid = current?.uuid;
+    if (!uuid) {
+      curSkin = { model: null, dataUrl: null };
+      return;
+    }
+    curSkinLoading = true;
+    (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        curSkin = await invoke<SkinInfo>("get_account_skin", { uuid });
+      } catch {
+        curSkin = { model: null, dataUrl: null };
+      } finally {
+        curSkinLoading = false;
+      }
+    })();
+  });
+
+  /** 默认 Steve 皮肤（64x64 程序化生成）：未配置皮肤时预览模型不空白 ——
+   *  头(发/脸/眼/嘴) + 青色上衣 + 蓝裤 + 肤色手臂，与游戏内默认形象一致。 */
+  function defaultSkinDataUrl(): string {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const g = c.getContext("2d");
+    if (!g) return "";
+    const skin = "#b58b67";
+    const hair = "#3b2a1e";
+    const shirt = "#00a8a8";
+    const pants = "#4a3fa3";
+    const shoe = "#555555";
+    // 头 6 面（uv 0,0）：top/bottom=发色，right/left/back=发+肤，front=脸
+    g.fillStyle = hair; g.fillRect(8, 0, 8, 8); g.fillRect(16, 0, 8, 8);
+    g.fillRect(0, 8, 8, 8); g.fillRect(16, 8, 8, 8); g.fillRect(24, 8, 8, 8);
+    g.fillStyle = skin; g.fillRect(8, 8, 8, 8);
+    g.fillStyle = hair; g.fillRect(8, 8, 8, 2);
+    g.fillStyle = "#ffffff"; g.fillRect(9, 11, 2, 1); g.fillRect(13, 11, 2, 1);
+    g.fillStyle = "#3a3ecf"; g.fillRect(10, 11, 1, 1); g.fillRect(13, 11, 1, 1);
+    g.fillStyle = "#8a5c3f"; g.fillRect(11, 12, 2, 1); g.fillRect(10, 13, 4, 1);
+    // 身体（16,16）：前=青衫
+    g.fillStyle = shirt;
+    g.fillRect(16, 16, 24, 16); g.fillRect(20, 20, 8, 12); g.fillRect(28, 20, 4, 12);
+    g.fillStyle = skin; g.fillRect(20, 20, 8, 1);
+    // 右臂（40,16）/左臂（32,48）：肤色
+    g.fillStyle = skin; g.fillRect(40, 16, 16, 16); g.fillRect(32, 48, 16, 16);
+    // 右腿（0,16）/左腿（16,48）：裤 + 鞋
+    g.fillStyle = pants; g.fillRect(0, 16, 16, 16); g.fillRect(16, 48, 16, 16);
+    g.fillStyle = shoe; g.fillRect(0, 28, 16, 4); g.fillRect(16, 60, 16, 4);
+    return c.toDataURL("image/png");
+  }
+  const defaultSkin = $derived(defaultSkinDataUrl());
+
   async function submitAdd() {
     if (!newName.trim()) {
       accountsState.error = "请输入用户名";
@@ -191,15 +249,14 @@
     <div class="card panel acc-actions">
       <div class="acc-preview" class:empty={!current}>
         {#if current}
-          <span class="avatar acc-avatar" style={avatarStyle(current.uuid)}>
-            {avatarLetter(current.username)}
-          </span>
+          <SkinModel3D dataUrl={curSkin.dataUrl ?? defaultSkin} model={curSkin.model === "slim" ? "slim" : "classic"} height={240} />
           <div class="acc-preview-name">{current.username}</div>
           <div class="acc-preview-note">
-            {current.kind === "offline" ? "离线账号" : current.kind === "microsoft" ? "微软账号" : "外置登录账号"} · 皮肤 3D 模型预览为原生层能力
+            {current.kind === "offline" ? "离线账号" : current.kind === "microsoft" ? "微软账号" : "外置登录账号"}
+            · 拖拽旋转 / 双指缩放 · {curSkinLoading ? "皮肤加载中…" : curSkin.dataUrl ? "已配置皮肤" : "默认形象"}
           </div>
         {:else}
-          <span class="avatar acc-avatar">{accountsState.list.length ? avatarLetter(accountsState.list[0].username) : "?"}</span>
+          <SkinModel3D dataUrl={defaultSkin} model="classic" height={240} />
           <div class="acc-preview-name">未选择账号</div>
           <div class="acc-preview-note">添加账号后此处显示当前账号皮肤预览</div>
         {/if}
@@ -374,11 +431,10 @@
         离线/微软账号均生效；第三方服务器与原版多人皮肤不变。
       </p>
       <div class="skin-preview">
+        <SkinModel3D dataUrl={skinInfo.dataUrl ?? defaultSkin} model={skinModel} height={210} />
         {#if skinInfo.dataUrl}
-          <img src={skinInfo.dataUrl} alt="皮肤预览" />
           <span class="badge badge-ok">已配置（{skinInfo.model === "slim" ? "纤细" : "经典"}）</span>
         {:else}
-          <span class="avatar">{avatarLetter(skinTarget.username)}</span>
           <span class="badge badge-dim">未配置（游戏内默认形象）</span>
         {/if}
       </div>

@@ -130,6 +130,25 @@ class MainActivity : TauriActivity() {
       val act = instance ?: return
       act.runOnUiThread {
         GameHost.pendingSpec = specPath
+        // v0.2.45：SDL3 模式（MC 26.3+，spec.sdl）先拉起 GameSdlActivity
+        //（:game 进程，透明不可交互）：官方 SDLActivity 生命周期（SDL.setupJNI
+        // + SDLSurface）与 libSDL3.so 加载先行，Rust 侧等 ready 标记放行。
+        try {
+          val spec = org.json.JSONObject(java.io.File(specPath).readText())
+          if (spec.optBoolean("sdl", false)) {
+            val runtimeDir = spec.optString("runtime_dir")
+            val intent = android.content.Intent(act, GameSdlActivity::class.java)
+                .putExtra(GameSdlActivity.EXTRA_SDL3_PATH,
+                    "$runtimeDir/lwjgl34-sdl/sdl3/libSDL3.so")
+                .putExtra(GameSdlActivity.EXTRA_READY_FLAG,
+                    "$runtimeDir/tmp/sdl-surface-ready")
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            act.startActivity(intent)
+            println("[quartz] SDL 模式：GameSdlActivity 已启动（runtime=$runtimeDir）")
+          }
+        } catch (t: Throwable) {
+          println("[quartz] SDL 模式启动分支异常（降级尝试）：${t.message}")
+        }
         act.startGameService()
       }
     }

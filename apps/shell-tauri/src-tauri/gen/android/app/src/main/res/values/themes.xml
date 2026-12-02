@@ -3,4 +3,16 @@
     <style name="Theme.quartz_shell_tauri" parent="Theme.Material3.DayNight.NoActionBar">
         <!-- Customize your theme here. -->
     </style>
+
+    <!-- v0.2.45：SDL3 窗口宿主主题（GameSdlActivity）。透明背景 —— SDLSurface
+         的 surface 层透出游戏画面，窗口其余区域透出下层（主进程 UI）。全屏
+         无头无栏，与 GameSdlActivity 窗口 flag（正常可交互，控件/触摸都在本
+         窗口内）配合。 -->
+    <style name="QuartzSdlTheme" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

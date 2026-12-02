@@ -3493,39 +3493,6 @@ fn supports_quick_play(version_id: &str) -> bool {
 /// 全迁移；Mojira MC-311954、Modrinth Free Cursor 1.3.1+mc26.3 变更注记、
 /// Controlify#920 多源一致；26.2 及以前仍 GLFW 不受影响）。SDL3 依赖
 /// org.lwjgl.sdl 绑定（LWJGL 3.4.1，512 类）+ libSDL3.so + 启动器 SDL JNI
-/// 集成层 —— 当前 LWJGL pack（gladiolus 3.3.x 合并 jar）无 sdl 模块与对应
-/// natives，盲启动必 NoClassDefFoundError 神秘崩溃，故提前拦截给可执行指引。
-/// 迁移材料已收编 runtime-assets/lwjgl34-sdl-aarch64.zip（ZL2 2.9 的 3.4.1
-/// 双运行时组件 + 官方 SDL3 3.4.22 AAR，scripts/build_sdl34_groundwork.py），
-/// v0.2.45 落「按版本选择 3.3.3/3.4.1 运行时 + SDL JNI 集成 + 输入双路转发」
-/// 后解除本门控。
-fn requires_sdl_runtime(version_id: &str) -> bool {
-    let id = version_id.trim().to_ascii_lowercase();
-    // 26.3 及以上正式版/快照（"26.3"、"26.3-snapshot-4"、未来 27.x）
-    if let Some(rest) = id.strip_prefix("26.") {
-        let minor = rest.split(['.', '-']).next().unwrap_or("");
-        return minor.parse::<u32>().map(|n| n >= 3).unwrap_or(false);
-    }
-    if let Some(rest) = id.strip_prefix("27.") {
-        return rest.parse::<u32>().is_ok();
-    }
-    // 经典周更快照式（26wNNa 及以后年份；2026 下半年时点均指向 26.3+ 开发线。
-    // 年份前缀 <26 的（12w22a 等旧 1.x 时代快照）不在此列）
-    if id.len() >= 4
-        && id.as_bytes()[2] == b'w'
-        && id[..2].parse::<u32>().map(|y| y >= 26).unwrap_or(false)
-    {
-        return true;
-    }
-    // 更大主版本（30.x 等）
-    if let Some(first) = id.split(['.', '-']).next() {
-        if let Ok(m) = first.parse::<u32>() {
-            return m > 26 && !id.starts_with("1.");
-        }
-    }
-    false
-}
-
 /// v0.2.44：实例记录缺失时的启动目录回退（版本隔离开 → versions/<v>/，否则
 /// .minecraft 根）。与 build_plan_for 的 None 分支同语义。
 fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::path::PathBuf {
@@ -3545,6 +3512,8 @@ fn build_plan_for(
     version_id: &str,
     instance_id: Option<&str>,
     quick_play_server: Option<&str>,
+    // v0.2.45：SDL3 运行时就绪（launch_game 已 ensure；false = 下载失败未拦截成功）
+    sdl_runtime_ok: bool,
 ) -> Result<(model::VersionJson, jvmops::LaunchPlan, u32), String> {
     let resolved =
         meta::resolve_version_chain(version_id).map_err(|e| format!("版本解析失败：{e}"))?;
@@ -3616,7 +3585,12 @@ fn build_plan_for(
     // Android：移植版 LWJGL 合并 jar 替换 Mojang org.lwjgl:*（glibc natives 不可用）
     // 启动前就地升级老版本 pack（修订版 1 → 2：jar 去 .sha1，消 LWJGL
     // 「Incompatible Java and native library versions」ERROR，免 154MB 重下）
-    let lwjgl_jar = if cfg!(target_os = "android") && lwjgl::is_installed() {
+    // v0.2.45：SDL 模式（26.3+ 且 SDL3 运行时就绪）→ LWJGL 3.4.1 官方合并 jar
+    //（org.lwjgl.sdl ≥500 类在内）替代 3.3.x glfw-classes —— classpath 最前插
+    // + 剔除 Mojang org.lwjgl:* 同语义（jvmops lwjgl_classes_jar 机制复用）。
+    let lwjgl_jar = if quartz_core::sdl::needs_sdl(version_id) && sdl_runtime_ok {
+        Some(quartz_core::sdl::merged_jar())
+    } else if cfg!(target_os = "android") && lwjgl::is_installed() {
         let _ = lwjgl::upgrade_in_place();
         Some(lwjgl::classes_jar())
     } else {
@@ -4466,13 +4440,31 @@ async fn launch_game(
             ));
         }
     }
-    // v0.2.44：MC 26.3+ SDL3 门控（提前拦截，替代神秘 ClassNotFoundError）。
-    if requires_sdl_runtime(&version_id) {
-        return Err(format!(
-            "MC {version_id} 需要 SDL3 支持（26.3 起 GLFW→SDL3），当前 LWJGL 运行时为 3.3.x 尚未包含。\
-             完整支持在 v0.2.45 路线图（LWJGL 3.4.1 运行时 + libSDL3 + SDL 输入桥，迁移材料已就绪）。\
-             在此之前请使用 26.2 及以下版本。"
-        ));
+    // v0.2.45：MC 26.3+ SDL3 全量适配（LWJGL 3.4.1 运行时 + libSDL3 + 官方
+    // org.libsdl.app Java 层 + GameSdlActivity 透明窗口）—— v0.2.44 的拦截
+    // 改为运行时保障：ensure 幂等下载校验（runtime-assets/lwjgl34-sdl-aarch64.zip），
+    // 成功则 build_plan_for 自动切 merged jar（classpath 携带 org.lwjgl.sdl），
+    // spec.sdl=true 驱动 :game 侧 SDL 窗口管线；失败保留可执行指引。
+    let mut sdl_available = false;
+    if quartz_core::sdl::needs_sdl(&version_id) {
+        emit_launch_phase(&app, "sdl", "检查 SDL3 运行时（MC 26.3+）", 20.0, "");
+        match quartz_core::sdl::ensure_installed().await {
+            Ok(()) => {
+                sdl_available = true;
+                let _ = app.emit(
+                    "launch://log",
+                    &LaunchLog {
+                        source: "quartz".into(),
+                        line: "[quartz] SDL3 运行时就绪（LWJGL 3.4.1 + libSDL3，26.3 起 GLFW→SDL3）".into(),
+                    },
+                );
+            }
+            Err(e) => {
+                return Err(format!(
+                    "MC {version_id} 需要 SDL3 运行时，但获取失败：{e}\n可稍后重试，或改用 26.2 及以下版本。"
+                ));
+            }
+        }
     }
     // v0.2.38：外置登录账号启动前自动补装 authlib-injector agent —— 此前
     // 只依赖用户手动点「下载 agent」，漏点则 -javaagent 指向不存在的 jar，
@@ -4507,6 +4499,7 @@ async fn launch_game(
         &version_id,
         instance_id.as_deref(),
         quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        sdl_available,
     )?;
     emit_launch_phase(&app, "plan", "装配启动计划", 15.0, &version_id);
     if !runtime::is_installed(major) {

@@ -41,6 +41,7 @@ pub mod renderbus;
 pub mod renderers;
 pub mod rules;
 pub mod runtime;
+pub mod sdl;
 pub mod settings;
 pub mod skin;
 pub mod space;

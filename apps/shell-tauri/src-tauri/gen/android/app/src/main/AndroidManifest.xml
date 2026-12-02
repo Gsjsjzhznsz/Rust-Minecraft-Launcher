@@ -91,6 +91,21 @@
             android:exported="false"
             android:process=":game" />
 
+        <!-- v0.2.45：SDL3 窗口宿主（MC 26.3+，同 :game 进程）。透明主题 —— 窗口
+             其余部分透出下层；SDLSurface 的 surface 层（SurfaceView z-order
+             under）显示游戏画面，GameControls overlay 画在其上。configChanges
+             全套防重建（SDLActivity 重建会走 nativeCheckSDLThreadCounter 分支，
+             重建成功但空 main() 阻塞线程翻倍 —— 直接免重建更稳，Pojav 同款）。 -->
+        <activity
+            android:name=".GameSdlActivity"
+            android:exported="false"
+            android:process=":game"
+            android:theme="@style/QuartzSdlTheme"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale|mcc|mnc|touchscreen" />
+
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

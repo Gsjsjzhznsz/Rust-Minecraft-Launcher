@@ -75,20 +75,85 @@ object GameIpc {
         trySend(Message.obtain(null, GameService.MSG_RELEASE_SURFACE))
     }
 
-    fun cursor(x: Float, y: Float) =
+    // ------------------------------------------------------------------
+    // v0.2.45 SDL 直连模式（仅 :game 进程，GameSdlActivity.onCreate 置位）：
+    // GameControls 挂在 GameSdlActivity 窗口内，输入绕过 Messenger（本进程
+    // self-loop 无意义）直调 SDL native —— onNativeKeyDown/onNativeMouse 等
+    // 是 libSDL3.so 注册的 JNI 静态方法，经官方 SDL Android 后端转 SDL 事件。
+    // GLFW 键码语义保留（GameControls 侧零改动），SDL 模式反查 Android 键码。
+    // ------------------------------------------------------------------
+
+    /** SDL 直连开关（进程隔离：主进程恒 false，走原 IPC 通道）。 */
+    @JvmStatic
+    var sdlDirect: Boolean = false
+
+    /** 最近虚拟光标位置（SDL onNativeMouse 需要坐标）。 */
+    private var lastCursorX: Float = 0f
+    private var lastCursorY: Float = 0f
+
+    fun cursor(x: Float, y: Float) {
+        if (sdlDirect) {
+            lastCursorX = x
+            lastCursorY = y
+            // ACTION_MOVE = 2；button 0 = 无键移动
+            org.libsdl.app.SDLActivity.onNativeMouse(0, 2, x, y, false)
+            return
+        }
         input(GameService.IN_CURSOR) { putFloat("x", x); putFloat("y", y) }
+    }
 
-    fun mouse(button: Int, action: Int, mods: Int) =
+    fun mouse(button: Int, action: Int, mods: Int) {
+        if (sdlDirect) {
+            // GLFW PRESS=1/RELEASE=0 → Android ACTION_DOWN=0/ACTION_UP=1（反转）
+            val sdlAction = if (action == 1) 0 else 1
+            org.libsdl.app.SDLActivity.onNativeMouse(button, sdlAction, lastCursorX, lastCursorY, false)
+            return
+        }
         input(GameService.IN_MOUSE) { putInt("b", button); putInt("a", action); putInt("m", mods) }
+    }
 
-    fun key(k: Int, scancode: Int, action: Int, mods: Int) =
+    fun key(k: Int, scancode: Int, action: Int, mods: Int) {
+        if (sdlDirect) {
+            val ak = GlfwKeys.androidFromGlfw(k)
+            if (ak != 0) {
+                if (action == 1) org.libsdl.app.SDLActivity.onNativeKeyDown(ak)
+                else if (action == 0) org.libsdl.app.SDLActivity.onNativeKeyUp(ak)
+            }
+            return
+        }
         input(GameService.IN_KEY) { putInt("k", k); putInt("s", scancode); putInt("a", action); putInt("m", mods) }
+    }
 
-    fun char(codepoint: Int, mods: Int) =
+    fun char(codepoint: Int, mods: Int) {
+        if (sdlDirect) {
+            // 官方 IME 通道同款：逐字符合成 scancode + text（SDLInputConnection.updateText 内联调用）
+            if (codepoint in 1..0x10FFFF) {
+                org.libsdl.app.SDLInputConnection.nativeGenerateScancodeForUnichar(codepoint.toChar())
+            }
+            return
+        }
         input(GameService.IN_CHAR) { putInt("cp", codepoint); putInt("m", mods) }
+    }
 
-    fun scroll(dx: Double, dy: Double) =
+    fun scroll(dx: Double, dy: Double) {
+        if (sdlDirect) {
+            // SDLControllerManager.onGenericMotion ACTION_SCROLL 同款：
+            // onNativeMouse(buttonState, ACTION_SCROLL(8), hscroll, vscroll, false)
+            org.libsdl.app.SDLActivity.onNativeMouse(0, 8, dx.toFloat(), dy.toFloat(), false)
+            return
+        }
         input(GameService.IN_SCROLL) { putDouble("dx", dx); putDouble("dy", dy) }
+    }
+
+    /** 停止游戏：SDL 直连（:game 进程）= 进程自杀（binder death 回主进程恢复
+     *  UI，GameService MSG_STOP 同语义）；主进程 = 原 stopGameService。 */
+    fun stopGame() {
+        if (sdlDirect) {
+            android.os.Process.killProcess(android.os.Process.myPid())
+            return
+        }
+        MainActivity.stopGameServiceStatic()
+    }
 
     fun size(w: Int, h: Int) {
         latestSize = intArrayOf(w, h)

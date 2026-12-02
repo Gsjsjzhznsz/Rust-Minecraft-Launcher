@@ -333,6 +333,25 @@ const RULES: &[CrashRule] = &[
         suggestion: "设置→环境→Java 运行时 重新下载对应版本（Java 8/17/21/25）。",
         confidence: 85,
     },
+    // v0.2.45：JRE 包异常细分（252 根治配套 —— v0.2.45 起 :game 对 libjvm
+    // dlopen 失败做 ELF/大小自检并自动清理，报错文本带分类结论；此规则把
+    // 结论顶进 headline，避免被 jvm-create-fail 泛化文案盖住）。
+    CrashRule {
+        id: "jvm-lib-corrupt",
+        title: "Java 运行时包异常（已自动清理，重启自动重下）",
+        category: Category::Java,
+        severity: Severity::Fatal,
+        needles: &[
+            "jre 解包不完整",
+            "jre 包与设备不符",
+            "jre 包与设备 abi 不符",
+            "非 64 位 elf",
+            "elf machine=",
+        ],
+        detail: "libjvm.so 大小/ELF 头自检失败：半截解包、下载截断或 Java 运行时包与设备架构不符（aarch64）。启动器已自动删除损坏包。",
+        suggestion: "直接重新启动该版本 —— 启动器将自动重新下载对应 Java 运行时（约 25-38MB）；若反复出现请检查网络或换镜像源。",
+        confidence: 97,
+    },
     // v0.2.44：252 原文提取（用户实机反馈「252 不知道是什么」——此前的规则
     // 只覆盖特定特征串，未命中的 252 一律「未知错误：:game 启动失败」盲盒。
     // :game 的所有启动失败都带固定前缀「[quartz] 游戏启动失败：<原因>」，

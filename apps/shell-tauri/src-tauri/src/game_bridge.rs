@@ -178,6 +178,21 @@ unsafe fn last_dlerror() -> String {
     CStr::from_ptr(p).to_string_lossy().into_owned()
 }
 
+/// ELF 头摘要（class, machine）—— v0.2.45 退出码 252 诊断：dlopen 失败时
+/// 区分「包损坏」与「ABI 不符」（非 aarch64 / glibc 构建误装）。读前 20 字节：
+/// e_ident[4]=class（1=32bit/2=64bit），e_machine@18（LE u16，0xB7=AArch64）。
+/// 文件过短/非 ELF 返回 None（调用方按「读不了=更深的损坏」处理）。
+fn elf_summary(p: &std::path::Path) -> Option<(u8, u16)> {
+    let mut hdr = [0u8; 20];
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).ok()?;
+    f.read_exact(&mut hdr).ok()?;
+    if &hdr[0..4] != b"\x7fELF" {
+        return None;
+    }
+    Some((hdr[4], u16::from_le_bytes([hdr[18], hdr[19]])))
+}
+
 /// dlerror 串压缩：linker namespace 拒载的原文极长（完整报库路径 + 命名
 /// 空间链），v0.2.15 实机日志一行超 600 字符把游戏日志行填满。保留定位
 /// 要素，160 字符截断。
@@ -1590,6 +1605,11 @@ pub struct GameSpec {
     pub game_root: String,
     /// 主进程解析的可 exec 运行时目录（JVM pack / 渲染层 / LWJGL / 桥 / hook jar）
     pub runtime_dir: String,
+    /// v0.2.45：MC 26.3+ SDL3 模式（LWJGL 3.4.1 运行时 + libSDL3 + 官方
+    /// org.libsdl.app Java 层 + GameSdlActivity 透明窗口）。默认 false =
+    /// 经典 GLFW 管线（pojavexec 显示桥），向后兼容旧 spec 文件。
+    #[serde(default)]
+    pub sdl: bool,
 }
 
 /// :game 独立进程启动主流程（v0.1.7 崩溃隔离重构）。
@@ -1648,6 +1668,9 @@ pub fn launch_via_game_process(
         log_path: game_log_path.to_string_lossy().into_owned(),
         game_root: crate::paths::game_root().to_string_lossy().into_owned(),
         runtime_dir: crate::paths::runtime_dir().to_string_lossy().into_owned(),
+        // v0.2.45：SDL3 模式（MC 26.3+ 且运行时就绪，主进程已 ensure）——
+        // :game 侧据此切 SDL 窗口管线（GameSdlActivity + LWJGL 3.4.1 + libSDL3）
+        sdl: quartz_core::sdl::needs_sdl(&version_id) && quartz_core::sdl::is_installed(),
     };
 
     // spec 落盘（内部目录，:game 进程同 uid 可读）
@@ -2007,8 +2030,20 @@ unsafe fn run_game_from_spec(
     // 按名依赖（libcutils.so，libEGL_mesa/libzink_dri 的 DT_NEEDED）必须
     // 由 APK jniLibs 携带（= 参照实现 的做法：其 APK lib/arm64-v8a 原样带着
     // libcutils.so，finalize_apk.py 注入 lib/arm64-v8a/，sha256 锁定）。
+    // v0.2.45：SDL 模式把 LWJGL 3.4.1 natives + SDL3 目录前插 —— 与 3.3.x
+    // 同名的 liblwjgl.so 必须命中 3.4.1（org.lwjgl.sdl 绑定在 core），
+    // java.library.path 顺序决定 System.loadLibrary("lwjgl") 的解析结果。
+    let sdl_natives = if spec.sdl {
+        format!(
+            "{}:{}:",
+            quartz_core::sdl::lwjgl34_natives_dir().display(),
+            quartz_core::sdl::sdl3_so().parent().unwrap().display()
+        )
+    } else {
+        String::new()
+    };
     let ld = [
-        crate::lwjgl::natives_dir().display().to_string(),
+        format!("{sdl_natives}{}", crate::lwjgl::natives_dir().display()),
         "/system/lib64".to_string(),
         "/vendor/lib64".to_string(),
         "/vendor/lib64/hw".to_string(),
@@ -2048,6 +2083,39 @@ unsafe fn run_game_from_spec(
     let sdl_egl = crate::renderers::install_dir(&active_renderer).join(egl_lib);
     if sdl_egl.is_file() {
         std::env::set_var("SDL_EGL_LIBRARY", &sdl_egl);
+    }
+    // v0.2.45：SDL3 hint 环境变量兜底（SDL_GetHint 未设置时读同名环境变量）。
+    // SDL 模式下窗口/上下文全部由 SDL 自己创建，必须用渲染层库替代系统
+    // libEGL/libGLESv2 —— 否则 SDL_EGL_LoadLibrary dlopen("libEGL.so") 命中
+    // 系统 GLES，MC 拿到的 GL 函数表与渲染层脱钩（黑屏/蓝屏）。系统 EGL
+    // 特殊值（gl4es 包装器）按名 dlopen（clns 有系统库）。
+    // 有效的 SetHintWithPriority（OVERRIDE）在步骤 5.5 dlopen 后落位，
+    // 环境变量作双保险。
+    if spec.sdl {
+        let rdir = crate::renderers::install_dir(&active_renderer);
+        let gl = crate::renderers::spec_for(&active_renderer)
+            .map(|s| s.gl_lib)
+            .unwrap_or("libgl4es_114.so");
+        if renderer_is_osm {
+            // OSM 离屏渲染无窗口语义，SDL 模式不支持 —— 门控已拦，此处仅日志
+            eprintln!("[quartz] SDL3 模式与 OSM 渲染层组合未支持（门控兜底）");
+        } else {
+            let egl_path = if renderer_is_system_egl {
+                "libEGL.so".to_string()
+            } else {
+                rdir.join(egl_lib).to_string_lossy().into_owned()
+            };
+            let gl_path = if renderer_is_system_egl {
+                "libGLESv2.so".to_string()
+            } else {
+                rdir.join(gl).to_string_lossy().into_owned()
+            };
+            std::env::set_var("SDL_VIDEO_EGL_DRIVER", &egl_path);
+            std::env::set_var("SDL_VIDEO_GL_DRIVER", &gl_path);
+            std::env::set_var("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "0");
+            std::env::set_var("SDL_RETURN_KEY_HIDES_IME", "1");
+            eprintln!("[quartz] SDL3 hint env：EGL={egl_path} GL={gl_path}（ZL2 实机坑位：SRGB=0 / 回车收 IME）");
+        }
     }
     // Zink（Mesa GL4.6→Vulkan）走真桌面 GL 上下文（参照实现 gl_bridge.c 1:1，
     // v0.2.25：桥按 POJAV_RENDERER 19 字符前缀 "opengles3_desktopgl" 分流，
@@ -2277,20 +2345,26 @@ unsafe fn run_game_from_spec(
     }
 
     // 2) 显示桥注入 ART（grab/剪贴板回调注册；ctx = GameService 实例）
-    bridge_init_with(env, ctx)?;
+    //    v0.2.45：SDL 模式跳过 —— GLFW 管线（pojavexec 显示桥）不参与。
+    if !spec.sdl {
+        bridge_init_with(env, ctx)?;
+    }
 
     // 2.5) Surface 重挂载兜底：MSG_SURFACE 可能先于本线程的路径重注入到达
     //      （主线程 handler 那时显示桥尚未就绪/路径回退，挂载失败被静默吞掉）。
     //      QuartzBridge.latestSurface() 保存了最近一条有效 Surface —— 这里在
     //      显示桥就绪后重试一次，再进入稳定窗口等待。
-    if let Some(api) = BridgeApi::load() {
-        if (api.window_ready)() != 1 {
-            match quartz_bridge_latest_surface(env, ctx) {
-                Some(surface) => {
-                    let rc = (api.setup_surface)(env, surface);
-                    eprintln!("[quartz] Surface 重挂载兜底完成（rc={rc}）");
+    //      v0.2.45：SDL 模式窗口由 GameSdlActivity 承载，此段不参与。
+    if !spec.sdl {
+        if let Some(api) = BridgeApi::load() {
+            if (api.window_ready)() != 1 {
+                match quartz_bridge_latest_surface(env, ctx) {
+                    Some(surface) => {
+                        let rc = (api.setup_surface)(env, surface);
+                        eprintln!("[quartz] Surface 重挂载兜底完成（rc={rc}）");
+                    }
+                    None => eprintln!("[quartz] 无待挂载 Surface（主进程尚未发送）"),
                 }
-                None => eprintln!("[quartz] 无待挂载 Surface（主进程尚未发送）"),
             }
         }
     }
@@ -2307,8 +2381,31 @@ unsafe fn run_game_from_spec(
     }
 
     // 4) 等 Surface（主进程 MSG_SURFACE 先于/伴随 MSG_INIT 到达；横屏旋转需时间）
-    if let Some(api) = BridgeApi::load() {
-        // v0.1.9-c 稳定窗口检测：主进程切横屏会销毁重建 Surface（surfaceDestroyed
+    //    v0.2.45：SDL 模式等 GameSdlActivity 的 SDLSurface 标记文件
+    //    （surfaceCreated 后 :game ART 侧写入 tmp/sdl-surface-ready）。
+    if spec.sdl {
+        let flag = crate::paths::runtime_dir().join("tmp").join("sdl-surface-ready");
+        let _ = std::fs::remove_file(&flag);
+        let mut waited_ms = 0u32;
+        while waited_ms < 20_000 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            waited_ms += 50;
+            if flag.exists() {
+                break;
+            }
+            if waited_ms % 4000 == 0 {
+                eprintln!("[quartz] 等待 SDL SDLSurface 就绪…（GameSdlActivity/libSDL3 加载中）");
+            }
+        }
+        if !flag.exists() {
+            return Err(
+                "SDL 窗口创建超时（20s）：GameSdlActivity 未报告 SDLSurface 就绪（libSDL3.so 加载或 SDL.setupJNI 失败，见 logcat SDL tag）".into(),
+            );
+        }
+        eprintln!("[quartz] SDL Surface 就绪（SDLSurface 稳定窗口通过）");
+    } else {
+        if let Some(api) = BridgeApi::load() {
+            // v0.1.9-c 稳定窗口检测：主进程切横屏会销毁重建 Surface（surfaceDestroyed
         // -> surfaceCreated），首条 Surface 常在方向切换完成前送达 —— 实机日志
         // 显示「Surface 就绪」后窗口被释放、MC 的 pojavInit 又等了 8s 全程 NULL，
         // 最终无窗口跑崩。改为：窗口就绪后保持 2.5s 未被释放才算就绪；中途被
@@ -2349,6 +2446,7 @@ unsafe fn run_game_from_spec(
             );
         }
         eprintln!("[quartz] Surface 就绪（稳定窗口检测通过）");
+        }
     }
 
     // 5) JVM 参数装配：-cp 对转 -Djava.class.path + 追加退出捕获 hook jar；
@@ -2385,8 +2483,19 @@ unsafe fn run_game_from_spec(
     let gl_lib = crate::renderers::spec_for(&active_renderer)
         .map(|s| s.gl_lib)
         .unwrap_or("libgl4es_114.so");
+    // v0.2.45：SDL 模式 java.library.path 前插 LWJGL 3.4.1 natives + SDL3 目录
+    //（与 LD_LIBRARY_PATH 同序 —— System.loadLibrary("lwjgl") 必须命中 3.4.1）。
+    let sdl_jlp_prefix = if spec.sdl {
+        format!(
+            "{}:{}:",
+            quartz_core::sdl::lwjgl34_natives_dir().display(),
+            quartz_core::sdl::sdl3_so().parent().unwrap().display()
+        )
+    } else {
+        String::new()
+    };
     let jlp = format!(
-        "{}:{}:{}",
+        "{sdl_jlp_prefix}{}:{}:{}",
         crate::lwjgl::natives_dir().display(),
         crate::renderers::install_dir(&active_renderer).display(),
         spec.natives_dir
@@ -2458,17 +2567,80 @@ unsafe fn run_game_from_spec(
         }
     }
 
+    // 5.5) SDL3 装载 + hint 落位（v0.2.45 MC 26.3 SDL 全量，spec.sdl=true 时）：
+    //      libSDL3.so 已由 GameSdlActivity（:game ART 侧）System.load —— 此处
+    //      dlopen 同路径命中同一 soinfo（bionic 按路径缓存句柄），SDL 全局状态
+    //      一份；LWJGL org.lwjgl.sdl（JVM 侧）直调 C ABI 与 SDL Java 层
+    //      （SDL.setupJNI 已注册）互通。随后 SDL_SetHintWithPriority(OVERRIDE)
+    //      落位渲染层接管 + ZL2 实机坑位（SDL_Init 前必败 hint 均在此设置）。
+    if spec.sdl {
+        let sdl3_path = quartz_core::sdl::sdl3_so();
+        let c3 = CString::new(sdl3_path.to_string_lossy().into_owned())
+            .map_err(|_| "SDL3 路径含 NUL")?;
+        let sdl3_handle = dlopen(c3.as_ptr(), RTLD_NOW | RTLD_GLOBAL);
+        if sdl3_handle.is_null() {
+            let err = unsafe { last_dlerror() };
+            return Err(format!(
+                "libSDL3.so dlopen 失败：{}（{err}）—— SDL3 运行时损坏，请删除运行时目录重试",
+                sdl3_path.display()
+            ));
+        }
+        eprintln!("[quartz] libSDL3.so 已装载（与 GameSdlActivity 同 soinfo）");
+        let set_hint: unsafe extern "C" fn(*const c_char, *const c_char, c_int) -> u8 = {
+            let cname = CString::new("SDL_SetHintWithPriority").unwrap();
+            let p = dlsym(sdl3_handle, cname.as_ptr());
+            if p.is_null() {
+                return Err("SDL_SetHintWithPriority 符号缺失（libSDL3.so 完整性异常）".into());
+            }
+            std::mem::transmute(p)
+        };
+        let set = |name: &str, value: &str| {
+            let n = CString::new(name).unwrap();
+            let v = CString::new(value).unwrap();
+            // SDL_HintPriority: DEFAULT=0 / NORMAL=1 / OVERRIDE=2 —— OVERRIDE
+            // 防游戏内部 SetHint(NORMAL) 覆盖渲染层接管（ZL2 sdl_hook 内联语义）
+            let rc = unsafe { set_hint(n.as_ptr(), v.as_ptr(), 2) };
+            eprintln!("[quartz] SDL hint {name}={value}（rc={rc}）");
+        };
+        let rdir = crate::renderers::install_dir(&active_renderer);
+        let gl = crate::renderers::spec_for(&active_renderer)
+            .map(|s| s.gl_lib)
+            .unwrap_or("libgl4es_114.so");
+        if renderer_is_osm {
+            return Err("SDL3 模式不支持 OSM 离屏渲染层（无窗口语义），请切换 MobileGL/MobileGlues/zink".into());
+        }
+        if renderer_is_system_egl {
+            set("SDL_VIDEO_EGL_DRIVER", "libEGL.so");
+            set("SDL_VIDEO_GL_DRIVER", "libGLESv2.so");
+        } else {
+            set("SDL_VIDEO_EGL_DRIVER", &rdir.join(egl_lib).to_string_lossy());
+            set("SDL_VIDEO_GL_DRIVER", &rdir.join(gl).to_string_lossy());
+        }
+        set("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "0");
+        set("SDL_RETURN_KEY_HIDES_IME", "1");
+    }
+
     // 6) dlopen JRE 依赖（绝对路径，绕开 bionic 启动期缓存的 LD_LIBRARY_PATH）
+    //    v0.2.45 退出码 252 根治：实机「libjvm.so dlopen 失败：…/jre25/lib/server/
+    //    libjvm.so」无 dlerror 只给路径 —— 三类根因分别给出可执行诊断：
+    //    a) 符号未解析（RTLD_NOW 对 libjvm 提前拒绝）：依赖先行 —— libjava/
+    //       libverify/libzip 提到 libjvm 之前 + RTLD_LAZY 重试；
+    //    b) 包损坏/半截解包（文件过小）：点名 + 自动清理 jre 目录（下次启动
+    //       自动重下，JRE 可再生）；
+    //    c) ABI 不符（非 aarch64/glibc 构建）：读 ELF 头点名 machine 类型 +
+    //       自动清理。所有失败消息带 dlerror 文本。
     let mut jvm_handle: *mut c_void = ptr::null_mut();
     let libs = [
         "lib/jli/libjli.so",
         "lib/libjli.so",
-        "lib/server/libjvm.so",
+        // 依赖先行（v0.2.45）：bionic dlopen RTLD_NOW 会即时解析全部符号 ——
+        // libjvm 若引用 libjava/libverify 的符号而后者尚未加载则必败。
         "lib/libverify.so",
         "lib/libjava.so",
+        "lib/libzip.so",
+        "lib/server/libjvm.so",
         "lib/libnet.so",
         "lib/libnio.so",
-        "lib/libzip.so",
         "lib/libjimage.so",
         "lib/libawt.so",
         "lib/libawt_headless.so",
@@ -2483,16 +2655,57 @@ unsafe fn run_game_from_spec(
         let c = CString::new(p.to_string_lossy().into_owned()).unwrap();
         let h = dlopen(c.as_ptr(), RTLD_NOW | RTLD_GLOBAL);
         if h.is_null() {
+            let err = unsafe { last_dlerror() };
             if rel.ends_with("libjvm.so") {
-                return Err(format!("libjvm.so dlopen 失败：{}", p.display()));
+                // b) 大小自检：正常 libjvm.so 十余 MB，半截解包常见 KB 级
+                let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                if size < 1_000_000 {
+                    let _ = std::fs::remove_dir_all(&jre_home);
+                    return Err(format!(
+                        "JRE 解包不完整（libjvm.so 仅 {size} 字节）：{} 已自动清理，重新启动将自动重下（dlerror={err}）",
+                        jre_home.display()
+                    ));
+                }
+                // c) ELF 自检：magic/class/machine 点名
+                if let Some((class, machine)) = elf_summary(&p) {
+                    if class != 2 {
+                        let _ = std::fs::remove_dir_all(&jre_home);
+                        return Err(format!(
+                            "JRE 包与设备不符（libjvm.so 非 64 位 ELF，class={class}）：{} 已自动清理，重新启动将自动重下（dlerror={err}）",
+                            jre_home.display()
+                        ));
+                    }
+                    if machine != 0xB7 {
+                        let _ = std::fs::remove_dir_all(&jre_home);
+                        return Err(format!(
+                            "JRE 包与设备 ABI 不符（libjvm.so ELF machine=0x{machine:X}，需 0xB7/aarch64）：{} 已自动清理，重新启动将自动重下（dlerror={err}）",
+                            jre_home.display()
+                        ));
+                    }
+                }
+                // a) RTLD_LAZY 重试（未引用符号延迟解析，覆盖「符号未就绪」族）
+                let h2 = dlopen(c.as_ptr(), RTLD_LAZY | RTLD_GLOBAL);
+                if h2.is_null() {
+                    let err2 = unsafe { last_dlerror() };
+                    return Err(format!(
+                        "libjvm.so dlopen 失败：{}（dlerror={err}；LAZY 重试：{err2}）—— JRE 已重新校验完整性，若反复出现请在 设置→环境 删除 Java 25 重下",
+                        p.display()
+                    ));
+                }
+                jvm_handle = h2;
+                eprintln!("[quartz] libjvm.so RTLD_LAZY 重试成功（NOW 模式符号未就绪族已覆盖）");
+            } else {
+                eprintln!("[quartz] {} dlopen 失败（跳过）：{err}", p.display());
             }
-            eprintln!("[quartz] {} dlopen 失败（跳过）", p.display());
         } else if rel.ends_with("libjvm.so") {
             jvm_handle = h;
         }
     }
     if jvm_handle.is_null() {
-        return Err("libjvm.so 未加载".into());
+        return Err(format!(
+            "libjvm.so 未加载（{}）：JRE pack 缺 lib/server/libjvm.so —— 请在 设置→环境 重新下载 Java 运行时",
+            jre_home.display()
+        ));
     }
     eprintln!("[quartz] JVM 动态库装载完成");
 

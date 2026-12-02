@@ -699,37 +699,44 @@ class GameControls(
     /** v0.2.41 灵敏度面板：视角 + 滚动双滑条（0.2-3.0），「完成」写回
      *  quartz-settings.json（GameView 启动时读同一文件——灵敏度不再重启丢）。 */
     private fun showSensPanel() {
-        val gv = gameView ?: return
+        val gv = gameView
+        // v0.2.45：SDL 模式（gameView=null）走 ControlLayoutStore 直读直写
+        //（GameSdlActivity 里没有 GameView 实例）—— 面板可用，写回同文件，
+        // 下次启动 GameView 读到新值。
+        var lookVal = gv?.lookSensitivity ?: ControlLayoutStore.readSensitivity(context).first
+        var cursorVal = gv?.cursorSensitivity ?: ControlLayoutStore.readSensitivity(context).second
         val lookLabel = TextView(context).apply {
-            text = "视角灵敏度：%.2f".format(gv.lookSensitivity)
+            text = "视角灵敏度：%.2f".format(lookVal)
             setPadding(dp(24), dp(12), dp(24), 0)
         }
         val look = SeekBar(context).apply {
             max = 280
-            progress = ((gv.lookSensitivity - 0.2f) / 2.8f * 280).toInt()
+            progress = ((lookVal - 0.2f) / 2.8f * 280).toInt()
             setPadding(dp(24), dp(8), dp(24), 0)
         }
         look.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                gv.lookSensitivity = 0.2f + p / 280f * 2.8f
-                lookLabel.text = "视角灵敏度：%.2f".format(gv.lookSensitivity)
+                lookVal = 0.2f + p / 280f * 2.8f
+                gv?.lookSensitivity = lookVal
+                lookLabel.text = "视角灵敏度：%.2f".format(lookVal)
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
         val scrollLabel = TextView(context).apply {
-            text = "滚动灵敏度：%.2f".format(gv.cursorSensitivity)
+            text = "滚动灵敏度：%.2f".format(cursorVal)
             setPadding(dp(24), dp(16), dp(24), 0)
         }
         val scroll = SeekBar(context).apply {
             max = 280
-            progress = ((gv.cursorSensitivity - 0.2f) / 2.8f * 280).toInt()
+            progress = ((cursorVal - 0.2f) / 2.8f * 280).toInt()
             setPadding(dp(24), dp(8), dp(24), 0)
         }
         scroll.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                gv.cursorSensitivity = 0.2f + p / 280f * 2.8f
-                scrollLabel.text = "滚动灵敏度：%.2f".format(gv.cursorSensitivity)
+                cursorVal = 0.2f + p / 280f * 2.8f
+                gv?.cursorSensitivity = cursorVal
+                scrollLabel.text = "滚动灵敏度：%.2f".format(cursorVal)
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -843,7 +850,7 @@ class GameControls(
             b.setOnClickListener { onClick() }
             panel.addView(b)
         }
-        addBtn("返回启动器") { MainActivity.stopGameServiceStatic() }
+        addBtn("返回启动器") { GameIpc.stopGame() }
         addBtn("键盘") { toggleIme() }
         // GLFW_KEY_F2 = 290（GlfwKeys F1..F12 同段），MC 截图键
         addBtn("截图") { GameIpc.key(290, 0, 1, 0); GameIpc.key(290, 0, 0, 0) }
@@ -1104,5 +1111,45 @@ object GlfwKeys {
         if (meta and KeyEvent.META_CTRL_ON != 0) m = m or 0x2
         if (meta and KeyEvent.META_ALT_ON != 0) m = m or 0x4
         return m
+    }
+
+    /**
+     * v0.2.45 SDL 直连反查：GLFW 键码 → Android KeyCode（toGlfwKey 的逆）。
+     * GameControls 出口全是 GLFW 键码语义（toGlfwKey 后转发），SDL 模式
+     * SDLActivity.onNativeKeyDown/Up 需要的是 Android KeyCode（SDL Android
+     * 后端内部再转 SDL scancode）。无映射返回 0（GameIpc 侧丢弃）。
+     */
+    fun androidFromGlfw(glfw: Int): Int = when (glfw) {
+        in 65..90 -> glfw - 36                       // A..Z
+        in 48..57 -> glfw - 41                       // 0..9
+        32 -> KeyEvent.KEYCODE_SPACE
+        257 -> KeyEvent.KEYCODE_ENTER
+        256 -> KeyEvent.KEYCODE_ESCAPE
+        259 -> KeyEvent.KEYCODE_DEL
+        261 -> KeyEvent.KEYCODE_FORWARD_DEL
+        258 -> KeyEvent.KEYCODE_TAB
+        340 -> KeyEvent.KEYCODE_SHIFT_LEFT
+        344 -> KeyEvent.KEYCODE_SHIFT_RIGHT
+        341 -> KeyEvent.KEYCODE_CTRL_LEFT
+        345 -> KeyEvent.KEYCODE_CTRL_RIGHT
+        342 -> KeyEvent.KEYCODE_ALT_LEFT
+        346 -> KeyEvent.KEYCODE_ALT_RIGHT
+        265 -> KeyEvent.KEYCODE_DPAD_UP
+        264 -> KeyEvent.KEYCODE_DPAD_DOWN
+        263 -> KeyEvent.KEYCODE_DPAD_LEFT
+        262 -> KeyEvent.KEYCODE_DPAD_RIGHT
+        in 290..301 -> glfw - 290 + KeyEvent.KEYCODE_F1   // F1..F12
+        45 -> KeyEvent.KEYCODE_MINUS
+        61 -> KeyEvent.KEYCODE_EQUALS
+        44 -> KeyEvent.KEYCODE_COMMA
+        46 -> KeyEvent.KEYCODE_PERIOD
+        47 -> KeyEvent.KEYCODE_SLASH
+        59 -> KeyEvent.KEYCODE_SEMICOLON
+        39 -> KeyEvent.KEYCODE_APOSTROPHE
+        92 -> KeyEvent.KEYCODE_BACKSLASH
+        96 -> KeyEvent.KEYCODE_GRAVE
+        91 -> KeyEvent.KEYCODE_LEFT_BRACKET
+        93 -> KeyEvent.KEYCODE_RIGHT_BRACKET
+        else -> 0
     }
 }
