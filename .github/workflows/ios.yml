@@ -152,13 +152,20 @@ jobs:
 
       - name: 发布 Release（手动指定 release_tag 时）
         if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.release_tag }}
-          name: ${{ inputs.release_tag }} · iOS 构建产物
-          body: ${{ inputs.release_notes }}
-          files: |
-            ${{ env.IPA }}
-            ${{ env.TIPA }}
-          draft: false
-          prerelease: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          NOTES: ${{ inputs.release_notes }}
+          # IPA/TIPA 由打包步骤写入 GITHUB_ENV（workspace 相对路径）
+        run: |
+          # 与 android.yml 同款 gh CLI upsert（2026-12-02 实证切换）：
+          # softprops/action-gh-release 对 Android 侧 gh release create 先建的
+          # Release 做 update-a-release 时 403「Resource not accessible by
+          # integration」——v0.2.46 双端同 tag 发布路径实测踩坑；gh CLI 的
+          # view/upload --clobber/create 流程在 android.yml 已两轮验证可用。
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" "$TIPA" --clobber
+          else
+            gh release create "$TAG" "$IPA" "$TIPA" \
+              --title "$TAG · iOS 构建产物" --notes "$NOTES"
+          fi
