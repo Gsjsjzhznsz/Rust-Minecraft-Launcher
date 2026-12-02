@@ -1,7 +1,7 @@
 name: iOS IPA CI
 
 # Quartz iOS 未签名 IPA 云端构建（v0.2.46 M-i0 地基，docs/IOS-ADAPTATION-PLAN.md）：
-# - macos-14（Apple Silicon）+ aarch64-apple-ios；
+# - macos-15-arm64（Apple Silicon）+ aarch64-apple-ios；
 # - 产物：未签名 .ipa（AltStore/SideStore 导入后重签）+ .tipa（TrollStore 直装，
 #   ldid 伪签 + TrollStore entitlements 完整注入见发布说明）；
 # - 构建链与 gen/apple/project.yml 的 pre-build script 同构（CI 预构建模式：
@@ -33,7 +33,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-14
+    # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26）；
+    # macos-15-arm64 = Apple Silicon 稳定线（Xcode 16/26 系列），aarch64-apple-ios 原生加速。
+    runs-on: macos-15-arm64
     timeout-minutes: 120
     steps:
       - name: Checkout

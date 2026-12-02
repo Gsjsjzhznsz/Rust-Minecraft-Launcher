@@ -75,7 +75,7 @@ Rust 平台分支、CI 产包。完整方案见 **docs/IOS-ADAPTATION-PLAN.md**�
 
 ## 五、CI（.github/workflows/ios.yml）
 
-- `macos-14`（Apple Silicon）：rustup aarch64-apple-ios → UI 构建 →
+- `macos-15-arm64`（Apple Silicon）：rustup aarch64-apple-ios → UI 构建 →
   cargo build staticlib → libapp.a 落位 Externals → xcodegen → xcodebuild
   （CODE_SIGNING_ALLOWED=NO）→ 未签名 `.ipa` + `.tipa`；
 - 手动触发可指定 release_tag 直接发 Release（与 android.yml 同款输入）；

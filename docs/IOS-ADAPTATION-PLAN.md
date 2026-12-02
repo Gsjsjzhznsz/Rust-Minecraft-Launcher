@@ -142,7 +142,7 @@ Prisma 谱系：`PojavLauncherTeam/PojavLauncher_iOS → herbrine8403/Amethyst-i
 | WebView | Android System WebView | WKWebView（Tauri 2 wry iOS） |
 | 壳工程 | gen/android（Gradle，已提交） | gen/apple（XcodeGen，本版提交） |
 | 分发 | APK | 未签名 ipa / TrollStore tipa |
-| CI | ubuntu-latest | macos-14（Apple Silicon） |
+| CI | ubuntu-latest | macos-15-arm64（Apple Silicon） |
 | JIT | 无限制 | 工具矩阵（§2.2） |
 
 ## 4. Quartz iOS 架构设计
@@ -198,7 +198,7 @@ xcodebuild -scheme quartz-shell-tauri_iOS -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 | 2 | gen/apple 工程地基（project.yml/main.mm/bindings/Assets/LaunchScreen/entitlements 三件套/Info.plist） | ✔ |
 | 3 | ObjC 启动桥契约（QuartzIosBridge：JIT 探测 + JRE 预检 + JLI 装载骨架 + 错误码对齐 Prisma） | ✔ |
 | 4 | Rust 侧 iOS 分支：paths.rs 沙盒根 + shell 存储权限/启动分流 + tauri.conf.json iOS 配置 | ✔ |
-| 5 | CI ios.yml：macos-14 未签名 ipa + tipa 产出（manual/tag 触发） | ✔ |
+| 5 | CI ios.yml：macos-15-arm64 未签名 ipa + tipa 产出（manual/tag 触发） | ✔ |
 | 6 | app-icon.png → iOS AppIcon 单尺寸 1024 | ✔ |
 
 ### M-i1 可启动（下一版本）
@@ -261,4 +261,4 @@ xcodebuild -scheme quartz-shell-tauri_iOS -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 - `crates/quartz-core/src/paths.rs`：iOS 沙盒根分支
 - `apps/shell-tauri/src-tauri/src/lib.rs`：iOS 存储权限/启动分流
 - `apps/shell-tauri/src-tauri/tauri.conf.json`：bundle.ios.minimumSystemVersion=14.0
-- `.github/workflows/ios.yml`：macos-14 构建（未签名 ipa + tipa）
+- `.github/workflows/ios.yml`：macos-15-arm64 构建（未签名 ipa + tipa）
