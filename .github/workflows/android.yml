@@ -9,6 +9,8 @@ name: Android APK CI
 #   （rustup+SDK+NDK 安装 ~10min、cargo 全量重编 ~15min 均跳过）。
 # - 手动触发可指定 release_tag 直接发 GitHub Release（APK 持久化）
 # - 推送 v* tag 自动构建并发布
+# - 主分支统一：push main 与 iOS IPA CI 同步触发（2026-12-02 用户裁定
+#   「一个主分支的修改可以让 iOS 和 Android 的修改同步生效」），tag 触发保留。
 
 on:
   workflow_dispatch:
@@ -22,6 +24,7 @@ on:
         required: false
         default: ""
   push:
+    branches: ["main"]
     tags: ["v*"]
 
 permissions:

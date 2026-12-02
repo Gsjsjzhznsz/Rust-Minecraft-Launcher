@@ -1,7 +1,8 @@
 name: iOS IPA CI
 
 # Quartz iOS 未签名 IPA 云端构建（v0.2.46 M-i0 地基，docs/IOS-ADAPTATION-PLAN.md）：
-# - macos-15-arm64（Apple Silicon）+ aarch64-apple-ios；
+# - macos-15-intel（x86_64）+ aarch64-apple-ios 交叉编译（2026-12-02 用户裁定：
+#   Intel runner 排队显著短于 arm64，产物仍为 iOS 真机 arm64，Rust 全程无感）；
 # - 产物：未签名 .ipa（AltStore/SideStore 导入后重签）+ .tipa（TrollStore 直装，
 #   ldid 伪签 + TrollStore entitlements 完整注入见发布说明）；
 # - 构建链与 gen/apple/project.yml 的 pre-build script 同构（CI 预构建模式：
@@ -9,6 +10,8 @@ name: iOS IPA CI
 # - UI（ui/dist）必须先于 cargo build 产出：tauri-build 的 codegen 在编译期
 #   把 frontendDist 嵌入 staticlib（Tauri 2 移动端统一机制，Android 同理）。
 # - 手动触发可指定 release_tag 直接发 GitHub Release（IPA 持久化）。
+# - 主分支统一：push main 与 Android APK CI 同步触发（2026-12-02 用户裁定
+#   「一个主分支的修改可以让 iOS 和 Android 的修改同步生效」），tag 触发保留。
 
 on:
   workflow_dispatch:
@@ -22,6 +25,7 @@ on:
         required: false
         default: ""
   push:
+    branches: ["main"]
     tags: ["v*"]
 
 permissions:
@@ -33,9 +37,10 @@ concurrency:
 
 jobs:
   build:
-    # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26）；
-    # macos-15-arm64 = Apple Silicon 稳定线（Xcode 16/26 系列），aarch64-apple-ios 原生加速。
-    runs-on: macos-15-arm64
+    # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26 系列）；
+    # macos-15-intel = x86_64 标准线：排队短（用户裁定），交叉编译到
+    # aarch64-apple-ios 由 rustup/LLVM 原生支持，产物仍为 iOS 真机 arm64。
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - name: Checkout
@@ -65,7 +70,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            /home/runner/work/Rust-Minecraft-Launcher/Rust-Minecraft-Launcher/target
+            ${{ github.workspace }}/target
           key: ios-cargo-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: ios-cargo-
 
