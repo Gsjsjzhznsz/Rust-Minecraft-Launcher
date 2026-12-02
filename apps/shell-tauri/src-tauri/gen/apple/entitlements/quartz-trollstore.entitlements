@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Quartz TrollStore 渠道 entitlements（结构照抄 Prisma
+         entitlements.trollstore.xml，bundle id 换 com.quartz.launcher）。
+         TrollStore 下这些 private entitlements 才会被内核兑现；
+         产物 .tipa 由 CI ios.yml 用本文件重签。 -->
+    <key>application-identifier</key>
+    <string>com.quartz.launcher</string>
+    <key>get-task-allow</key>
+    <true/>
+
+    <key>com.apple.developer.kernel.extended-virtual-addressing</key>
+    <true/>
+    <key>com.apple.developer.kernel.increased-memory-limit</key>
+    <true/>
+
+    <!-- 系统应用口径（此前以 Debian 包类途径装过时内核按系统应用对待） -->
+    <key>com.apple.private.mobileinstall.upgrade-enabled</key>
+    <true/>
+
+    <!-- 自改 Jetsam 任务内存限值 -->
+    <key>com.apple.private.memorystatus</key>
+    <true/>
+
+    <!-- 免沙盒：启动器自行申请/保持 JIT（TrollStore 专属能力） -->
+    <key>com.apple.private.security.no-sandbox</key>
+    <true/>
+
+    <!-- 免沙盒后需要的文件访问 -->
+    <key>com.apple.private.security.storage.AppDataContainers</key>
+    <true/>
+    <key>com.apple.private.security.storage.MobileDocuments</key>
+    <true/>
+
+    <!-- GPU：IOSurface / Apple GPU (AGX) 访问（渲染链 M-i2 起需要） -->
+    <key>com.apple.security.iokit-user-client-class</key>
+    <array>
+        <string>IOSurfaceRootUserClient</string>
+        <string>AGXDeviceUserClient</string>
+        <string>AGXSharedUserClient</string>
+        <string>AGXCommandQueue</string>
+        <string>AGXDevice</string>
+    </array>
+
+    <!-- 网络下载（版本清单/资源/镜像源）所需的系统服务查找 -->
+    <key>com.apple.security.exception.mach-lookup.global-name</key>
+    <array>
+        <string>com.apple.nsurlsessiond</string>
+        <string>com.apple.nsurlsessiond.NSURLSessionProxyService</string>
+        <string>com.apple.nsurlstorage-cache</string>
+    </array>
+
+    <key>platform-application</key>
+    <true/>
+</dict>
+</plist>

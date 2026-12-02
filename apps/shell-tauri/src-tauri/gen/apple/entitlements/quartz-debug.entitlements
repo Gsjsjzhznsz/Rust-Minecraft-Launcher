@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Quartz 开发签名（Xcode 直跑 / 真机调试）最小 entitlements：
+         get-task-allow 是 JIT 前提（调试器可挂入），其余不申请——
+         开发证书对 private entitlements 一律拒绝。 -->
+    <key>application-identifier</key>
+    <string>com.quartz.launcher</string>
+    <key>get-task-allow</key>
+    <true/>
+</dict>
+</plist>

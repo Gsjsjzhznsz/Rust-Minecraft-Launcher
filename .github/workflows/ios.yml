@@ -1,0 +1,148 @@
+name: iOS IPA CI
+
+# Quartz iOS 未签名 IPA 云端构建（v0.2.46 M-i0 地基，docs/IOS-ADAPTATION-PLAN.md）：
+# - macos-14（Apple Silicon）+ aarch64-apple-ios；
+# - 产物：未签名 .ipa（AltStore/SideStore 导入后重签）+ .tipa（TrollStore 直装，
+#   ldid 伪签 + TrollStore entitlements 完整注入见发布说明）；
+# - 构建链与 gen/apple/project.yml 的 pre-build script 同构（CI 预构建模式：
+#   先 cargo build + 复制 libapp.a，xcodebuild 的 pre-script 检测到即在位跳过）；
+# - UI（ui/dist）必须先于 cargo build 产出：tauri-build 的 codegen 在编译期
+#   把 frontendDist 嵌入 staticlib（Tauri 2 移动端统一机制，Android 同理）。
+# - 手动触发可指定 release_tag 直接发 GitHub Release（IPA 持久化）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "发布 Release 的 tag（如 v0.2.46）；留空则只构建不发布"
+        required: false
+        default: ""
+      release_notes:
+        description: "Release 说明（支持 Markdown）"
+        required: false
+        default: ""
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ---- 工具链 ----
+      - name: Rust stable + iOS target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-ios
+          rustc --version && cargo --version
+
+      - name: 安装 xcodegen / ldid
+        run: |
+          brew install xcodegen ldid
+          xcodegen --version && ldid -V 2>/dev/null || true
+
+      - name: Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # ---- 缓存 ----
+      - name: 缓存·cargo（iOS target 编译产物）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            /home/runner/work/Rust-Minecraft-Launcher/Rust-Minecraft-Launcher/target
+          key: ios-cargo-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: ios-cargo-
+
+      # ---- UI 构建（frontendDist，必须先于 cargo build）----
+      - name: 构建 UI（ui/dist）
+        run: |
+          cd apps/shell-tauri/ui
+          npm ci
+          npm run build
+          ls -la dist | head
+
+      # ---- Rust staticlib（libquartz_shell_lib.a → libapp.a）----
+      - name: 构建 Rust（aarch64-apple-ios）
+        run: |
+          cd apps/shell-tauri/src-tauri
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          cargo build --target aarch64-apple-ios --lib --release
+          LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
+          test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
+          mkdir -p gen/apple/Externals/arm64/release
+          cp "$LIB" gen/apple/Externals/arm64/release/libapp.a
+          ls -la gen/apple/Externals/arm64/release/
+
+      # ---- Xcode 工程 + 构建 ----
+      - name: xcodegen 生成工程
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          xcodegen generate
+
+      - name: xcodebuild（未签名，iphoneos）
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          set -o pipefail
+          xcodebuild -project quartz-shell-tauri.xcodeproj \
+            -scheme quartz-shell-tauri_iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS="" ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            build | tail -40
+
+      # ---- 打包 ipa / tipa ----
+      - name: 打包未签名 IPA + TrollStore TIPA
+        run: |
+          APP=$(find apps/shell-tauri/src-tauri/gen/apple/build/Build/Products -type d -name "*.app" | head -1)
+          test -n "$APP" || { echo "未找到 .app 产物"; exit 1; }
+          echo "APP=$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
+          OUT="Quartz-${VERSION}-ios-arm64.ipa"
+          zip -r "$OUT" Payload
+          cp "$OUT" "Quartz-${VERSION}-ios-arm64.tipa"
+          ls -la *.ipa *.tipa
+          echo "IPA=$OUT" >> "$GITHUB_ENV"
+          echo "TIPA=Quartz-${VERSION}-ios-arm64.tipa" >> "$GITHUB_ENV"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: |
+            ${{ env.IPA }}
+            ${{ env.TIPA }}
+          retention-days: 30
+
+      - name: 发布 Release（手动指定 release_tag 时）
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: ${{ inputs.release_tag }} · iOS 构建产物
+          body: ${{ inputs.release_notes }}
+          files: |
+            ${{ env.IPA }}
+            ${{ env.TIPA }}
+          draft: false
+          prerelease: false

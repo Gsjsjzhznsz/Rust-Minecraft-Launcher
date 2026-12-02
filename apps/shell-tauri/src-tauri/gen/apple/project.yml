@@ -1,0 +1,178 @@
+# Quartz iOS 工程（XcodeGen 格式）—— gen/apple
+#
+# 本文件按 tauri-cli 2.x `cargo tauri ios init` 的模板渲染口径手工落库（gen 目录
+# 与 gen/android 一样是提交进仓库的），渲染值取自实际工程配置：
+#   - app.name          = quartz-shell-tauri   （Cargo.toml [package].name，tauri-cli
+#                          interface/rust.rs app_name() 直取包名）
+#   - lib_name          = quartz_shell_lib     （Cargo.toml [lib].name）
+#   - identifier        = com.quartz.launcher  （tauri.conf.json）
+#   - PRODUCT_NAME      = Quartz Launcher      （tauri.conf.json productName）
+#   - LIB_OUTPUT        = libapp.a             （tauri-cli mobile/ios/mod.rs
+#                          LIB_OUTPUT_FILE_NAME 常量，Xcode 链接依赖同名）
+#   - 资源落位          = gen/apple/Externals/{arch}/{config}/libapp.a
+#                         （tauri-cli xcode_script.rs 同款约定）
+#   - frontendDist      = ui/dist 由 build.rs 的 tauri-build 在 cargo build 时
+#                         嵌入 staticlib（Tauri 2 移动端统一机制，Android 同理），
+#                         不走 bundle resources。
+#
+# 与官方模板的一处偏离（有注释认证）：preBuildScripts 的 "Build Rust Code" 不调
+# `cargo-tauri ios xcode-script`（官方模板会把 cargo-tauri 的本机绝对路径渲染进
+# project.yml，换机器/CI 即失效），改为直接 cargo build + 复制（参照社区实践）。
+# script 内先检测 libapp.a 已在位则跳过（CI 预构建模式），本地 `tauri ios dev`
+# 场景无 libapp.a 时自行构建，两条路径均可用。
+#
+# tauri-cli 检测 gen/apple 已存在时不会重新生成本目录（与 gen/android 一致）；
+# 若 tauri-cli 升级带来模板变化，对照
+# tauri/crates/tauri-cli/templates/mobile/ios 逐项 diff。
+name: quartz-shell-tauri
+options:
+  bundleIdPrefix: com.quartz.launcher
+  deploymentTarget:
+    iOS: "14.0"
+fileGroups: [../../src]
+configs:
+  debug: debug
+  release: release
+settingGroups:
+  app:
+    base:
+      PRODUCT_NAME: Quartz Launcher
+      PRODUCT_BUNDLE_IDENTIFIER: com.quartz.launcher
+      ENABLE_USER_SCRIPT_SANDBOXING: NO
+targetTemplates:
+  app:
+    type: application
+    sources:
+      - path: Sources
+    scheme:
+      environmentVariables:
+        RUST_BACKTRACE: full
+        RUST_LOG: info
+    settings:
+      groups: [app]
+targets:
+  quartz-shell-tauri_iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes:
+          # cargo 产物 staticlib 经 dependencies 链接，不能进资源/源编译清单
+          # （否则 xcodegen 重生成时撞 "Multiple commands produce libapp.a"）。
+          - "**/*.a"
+      - path: Assets.xcassets
+      - path: quartz-shell-tauri
+      - path: LaunchScreen.storyboard
+    info:
+      path: quartz-shell-tauri/Info.plist
+      properties:
+        LSRequiresIPhoneOS: true
+        UILaunchStoryboardName: LaunchScreen
+        UIRequiredDeviceCapabilities: [arm64, metal]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleShortVersionString: "0.2.46"
+        CFBundleVersion: "1"
+        ITSAppUsesNonExemptEncryption: false
+        # 沙盒 Documents 对文件 App 暴露：整合包/JRE tar.xz/模组可从任意位置导入
+        # （Prisma「本地整合包从文件 App 直接安装」同款前提）。
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # 游戏/WebView 全屏；不设 UIRequiresFullScreen（iPadOS 26 多任务窗口可用，
+        # Prisma 已验证画面分裂真因是 EGL 常量与 px/pt 语义，与窗口模式无关）。
+        UIStatusBarHidden: true
+        # 联机（局域网自动直连/TouchController UDP 回落）在 iOS 上需要本地网络授权
+        # 描述；不声明则系统静默拒绝所有组播/本机流量。
+        NSLocalNetworkUsageDescription: "Quartz 需要访问本地网络以支持局域网联机与游戏输入回落通道。"
+    entitlements:
+      path: quartz-shell-tauri/quartz-shell-tauri_iOS.entitlements
+    scheme:
+      environmentVariables:
+        RUST_BACKTRACE: full
+        RUST_LOG: info
+    settings:
+      base:
+        ENABLE_BITCODE: false
+        ARCHS: [arm64]
+        VALID_ARCHS: arm64
+        LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
+        ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
+        EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.46"
+      groups: [app]
+    dependencies:
+      - framework: libapp.a
+        embed: false
+      - sdk: CoreGraphics.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: Security.framework
+      - sdk: UIKit.framework
+      - sdk: WebKit.framework
+      # 联机/UDP（TouchController 回落通道 ::1:12450）与局域网端口探测
+      - sdk: Network.framework
+      - sdk: SystemConfiguration.framework
+      # MFi 手柄（ControllerInput 对标 Prisma GameController）
+      - sdk: GameController.framework
+      - sdk: AVFoundation.framework
+    preBuildScripts:
+      - script: |
+          set -e
+          PATH=${PATH}:${HOME}/.cargo/bin
+
+          # CI 预构建模式：libapp.a 已由流水线 cargo build + 复制落位
+          # （gen/apple/Externals/arm64/$(CONFIGURATION)/），跳过重复构建。
+          # 置信依据：该文件只在两条路径产生——本 script 的 else 分支，或
+          # CI ios.yml 的同名步骤；两处产物等价。
+          DEST="$SRCROOT/Externals/arm64/${CONFIGURATION}/libapp.a"
+          if [ -f "$DEST" ]; then
+            echo "quartz: libapp.a already present ($(ls -la "$DEST" | awk '{print $5}') bytes), skip cargo build"
+            exit 0
+          fi
+
+          # 本地开发模式（cargo tauri ios dev / Xcode 直跑）：直接 cargo 构建。
+          # unset Xcode 注入的工具链变量，避免 cc-rs 把 DerivedData UUID 路径
+          # 记进 build-script 指纹导致每次 Clean 后全量重编（社区实践同款）。
+          unset CC CXX CPP CFLAGS CXXFLAGS CPPFLAGS LDFLAGS \
+                AR AS LD NM RANLIB STRIP OBJCOPY OBJDUMP
+
+          export CARGO_TARGET_DIR="$SRCROOT/../../target-xcode"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          export CFLAGS_aarch64_apple_ios_sim="-isysroot ${SDKROOT}"
+          export CXXFLAGS_aarch64_apple_ios_sim="-isysroot ${SDKROOT}"
+
+          if [ "${PLATFORM_NAME}" = "iphonesimulator" ]; then
+            RUST_TARGET="aarch64-apple-ios-sim"
+          else
+            RUST_TARGET="aarch64-apple-ios"
+          fi
+          CARGO_PROFILE_FLAG=""
+          PROFILE_DIR="debug"
+          if [ "${CONFIGURATION}" = "Release" ]; then
+            CARGO_PROFILE_FLAG="--release"
+            PROFILE_DIR="release"
+          fi
+
+          # SRCROOT = gen/apple；Cargo 工程根 = apps/shell-tauri/src-tauri（两级上）
+          cd "$SRCROOT/../.."
+          cargo build --target "$RUST_TARGET" --lib $CARGO_PROFILE_FLAG
+
+          SRC="$CARGO_TARGET_DIR/${RUST_TARGET}/${PROFILE_DIR}/libquartz_shell_lib.a"
+          mkdir -p "$(dirname "$DEST")"
+          cp "$SRC" "$DEST"
+          echo "quartz: libquartz_shell_lib.a -> $DEST"
+        name: Build Rust Code
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a

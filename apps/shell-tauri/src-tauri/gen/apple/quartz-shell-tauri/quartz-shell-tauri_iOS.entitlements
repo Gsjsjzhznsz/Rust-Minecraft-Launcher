@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Xcode 工程默认引用的 entitlements = 侧载渠道（AltStore/SideStore 安全）。
+         TrollStore 渠道由 CI ios.yml 用 gen/apple/entitlements/quartz-trollstore.entitlements
+         重签 .tipa；开发调试可临时换成 quartz-debug.entitlements。 -->
+    <key>application-identifier</key>
+    <string>com.quartz.launcher</string>
+    <key>com.apple.private.security.container-required</key>
+    <string>com.quartz.launcher</string>
+    <key>get-task-allow</key>
+    <true/>
+    <key>com.apple.private.memorystatus</key>
+    <true/>
+    <key>jb.pmap_cs.custom_trust</key>
+    <string>PMAP_CS_APP_STORE</string>
+</dict>
+</plist>

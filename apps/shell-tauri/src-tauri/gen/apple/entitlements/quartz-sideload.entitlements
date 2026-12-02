@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Quartz 侧载渠道（AltStore/SideStore/开发证书）entitlements。
+         结构照抄 Prisma entitlements.sideload.xml（Task91 教训保留）：
+         不预写 increased-memory-limit / extended-virtual-addressing —— 普通侧载
+         这两个内核 entitlement 无 provisioning-profile 授权永不生效，但其存在
+         会让按签名读取内存状态的 UI 对所有人误报「已启用」。TrollStore 渠道
+         由 quartz-trollstore.entitlements 提供（TROLLSTORE_JIT_ENT=1 重签）。 -->
+    <key>application-identifier</key>
+    <string>com.quartz.launcher</string>
+    <key>com.apple.private.security.container-required</key>
+    <string>com.quartz.launcher</string>
+    <key>get-task-allow</key>
+    <true/>
+
+    <!-- 自改 Jetsam 任务内存限值 -->
+    <key>com.apple.private.memorystatus</key>
+    <true/>
+
+    <!-- TrollStore 安装但仍沙盒的自识别标记 -->
+    <key>jb.pmap_cs.custom_trust</key>
+    <string>PMAP_CS_APP_STORE</string>
+</dict>
+</plist>

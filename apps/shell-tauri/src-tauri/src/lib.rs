@@ -43,6 +43,11 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(target_os = "android")]
 mod game_bridge;
 
+// iOS 同进程启动桥（gen/apple/Sources/QuartzIosBridge/QuartzIosBridge.m 的
+// Rust 对端；无独立进程，fork 禁止，JLI_Launch 同进程分线程）。
+#[cfg(target_os = "ios")]
+mod ios_bridge;
+
 mod multiplayer;
 
 /// 下载并发互斥：同一时刻只允许一个下载任务。
@@ -382,7 +387,12 @@ fn resolve_android_internal() -> Option<PathBuf> {
 fn init_storage() -> StorageDiag {
     #[cfg(target_os = "android")]
     let (root, mode) = resolve_android_root();
-    #[cfg(not(target_os = "android"))]
+    // iOS：沙盒内标准根（paths::game_root 的 iOS 回退分支 = HOME/Documents/quartz-game；
+    // UIFileSharingEnabled 已对文件 App 暴露 Documents，整合包/JRE 可从任意位置导入）。
+    // 沙盒天然可写且无 Android 的权限分级，无需回退链。
+    #[cfg(target_os = "ios")]
+    let (root, mode) = (paths::game_root(), "ios-sandbox");
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let (root, mode) = (paths::game_root(), "desktop");
 
     let _ = paths::set_runtime_root(root.clone());
@@ -390,6 +400,9 @@ fn init_storage() -> StorageDiag {
     // v0.2.41：game_root 落一份到内部 filesDir（quartz-root.txt）—— Kotlin 侧
     //（GameControls 控件布局 / GameView 灵敏度）与 Rust 侧必须读同一目录，
     // 授权路径/内部回退两种模式都从这份记录解析，防双源漂移。
+    // （resolve_android_internal 仅 Android 存在；iOS/桌面由 cfg 排除，
+    //  iOS 侧的对等锚点是 QUARTZ_JRES_ROOT env——见下方 iOS 块。）
+    #[cfg(target_os = "android")]
     if let Some(internal) = resolve_android_internal() {
         let _ = std::fs::write(internal.join("quartz-root.txt"), root.to_string_lossy().as_bytes());
     }
@@ -415,6 +428,16 @@ fn init_storage() -> StorageDiag {
     #[cfg(target_os = "android")]
     if let Some(internal) = resolve_android_internal() {
         paths::set_runtime_jres_root(internal.join("jres"));
+    }
+
+    // iOS：JRE pack 随沙盒容器（dlopen 允许，无 FUSE noexec 问题）；
+    // 统一 jres 根同步注入 QUARTZ_JRES_ROOT（ios_bridge::jre_root_for 与
+    // ObjC 桥共用同一解析，防双源漂移——对齐 Android quartz-root.txt 惯例）。
+    #[cfg(target_os = "ios")]
+    {
+        let jres = root.join("jres");
+        paths::set_runtime_jres_root(jres.clone());
+        std::env::set_var("QUARTZ_JRES_ROOT", &jres);
     }
 
     let diag = StorageDiag {
@@ -3652,8 +3675,10 @@ fn ensure_tagfix_lib() -> Option<PathBuf> {
 }
 
 /// 拉起 JVM 子进程并托管日志/退出（`launch://log` / `launch://exit` 事件）。
-/// v0.1.7 起 Android 走 game_bridge::launch_via_game_process（:game 独立进程）。
-#[cfg_attr(target_os = "android", allow(dead_code))]
+/// v0.1.7 起 Android 走 game_bridge::launch_via_game_process（:game 独立进程）；
+/// v0.2.46 起 iOS 走 ios_bridge::launch_in_process（同进程 JLI_Launch），
+/// 本函数仅供桌面 target（macOS ARM / Windows ARM / Linux）。
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 fn spawn_game(
     version_id: String,
     plan: jvmops::LaunchPlan,
@@ -4445,7 +4470,18 @@ async fn launch_game(
     // 改为运行时保障：ensure 幂等下载校验（runtime-assets/lwjgl34-sdl-aarch64.zip），
     // 成功则 build_plan_for 自动切 merged jar（classpath 携带 org.lwjgl.sdl），
     // spec.sdl=true 驱动 :game 侧 SDL 窗口管线；失败保留可执行指引。
+    // iOS（M-i0）：SDL pack（lwjgl34-sdl-aarch64.zip）是 Android bionic 产物，
+    // 下载到 iOS 也无法 dlopen —— 26.3+ 在 iOS 上先给明确门控说明（M-i2 接
+    // Prisma sdl3_hook.m 同款通路后再解除，见 docs/IOS-ADAPTATION-PLAN.md §5）。
     let mut sdl_available = false;
+    #[cfg(target_os = "ios")]
+    if quartz_core::sdl::needs_sdl(&version_id) {
+        return Err(format!(
+            "MC {version_id} 需要 SDL3 通路（26.3+），iOS 端将在 M-i2 里程碑接入\
+             （Prisma sdl3_hook 同款）。请先使用 26.2 及以下版本验证启动链路。"
+        ));
+    }
+    #[cfg(not(target_os = "ios"))]
     if quartz_core::sdl::needs_sdl(&version_id) {
         emit_launch_phase(&app, "sdl", "检查 SDL3 运行时（MC 26.3+）", 20.0, "");
         match quartz_core::sdl::ensure_installed().await {
@@ -4587,7 +4623,35 @@ async fn launch_game(
         return Ok(());
     }
 
-    #[cfg(not(target_os = "android"))]
+    // iOS：同进程 JLI_Launch（无独立进程，fork 禁止；QuartzIosBridge.m 装载）。
+    // M-i0 契约层：JRE pack 就位即可验证 JVM/签名/运行时根因；渲染链 M-i2。
+    // 日志文件独立创建（Android 的 log_path/log_file 在其 cfg 块内，iOS 不可见）。
+    #[cfg(target_os = "ios")]
+    {
+        use std::io::Write;
+        let logs_dir = paths::game_root().join("logs");
+        let _ = std::fs::create_dir_all(&logs_dir);
+        let log_path = logs_dir.join(format!(
+            "launch-{}.log",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        ));
+        let log_file: Arc<Mutex<Option<std::fs::File>>> =
+            Arc::new(Mutex::new(std::fs::File::create(&log_path).ok()));
+        ios_bridge::launch_in_process(
+            version_id.clone(),
+            plan,
+            major,
+            app.clone(),
+            log_file,
+            &log_path,
+        )?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         spawn_game(
             version_id.clone(),
@@ -4602,7 +4666,8 @@ async fn launch_game(
 
 /// 终止运行中的游戏。
 /// Android（:game 独立进程）：向服务发 MSG_STOP，进程自杀，UI 由 binder
-/// death 回调恢复；桌面：SIGKILL 游戏子进程。
+/// death 回调恢复；桌面：SIGKILL 游戏子进程；iOS：同进程 JVM 无法 SIGKILL
+/// （会带走启动器自身），M-i0 返回未终止 + 提示（M-i1 接优雅退出通道）。
 #[tauri::command]
 fn stop_game(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "android")]
@@ -4615,7 +4680,13 @@ fn stop_game(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String>
         }
         return Ok(false);
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = &state;
+        let _ = &app;
+        ios_bridge::stop_game()
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = &app;
         let pid = state.game_pid.lock().map_err(|_| "内部状态锁异常")?.take();

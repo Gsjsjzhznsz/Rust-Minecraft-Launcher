@@ -40,8 +40,15 @@
 ## M1 双移动端（3–6 月）
 
 - [ ] Android 端到端：JRE pack 分发（复用 Amethyst 运行时资产）+ 进程内 JVM 启动 vanilla
-- [ ] iOS 侧载版：静态 JVM + JIT 方案矩阵（TrollStore/AltStore/SideStore）+ MetalANGLE
+      （v0.2.45 已全量：:game 独立进程 JVM + quartz-bridge + SDL3 + 触屏/手柄/悬浮球）
+- [x] iOS 侧载版地基（v0.2.46 M-i0）：gen/apple XcodeGen 壳工程 + entitlements 三件套
+      （TrollStore/Sideload/Debug）+ QuartzIosBridge 启动桥契约（同进程 JLI_Launch，
+      错误码对齐 Prisma）+ Rust 平台分支（paths/存储/启动分流）+ macos-14 CI 产包；
+      参考调研与技术路线全量落库 docs/IOS-ADAPTATION-PLAN.md（参考
+      Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher）。剩余：M-i1 iOS JRE pack 收编 +
+      JLI 实装 + JIT 轨 → M-i2 EGL 桥/渲染器/输入/SDL3 → M-i3 全功能
 - [ ] SwiftUI/Tauri iOS 壳 + macOS ARM 桌面端全功能（Zulu 子进程）
+      （iOS 壳已在 v0.2.46 以 gen/apple + tauri mobile_entry 落地）
 
 ## M2 桌面 + 内容（6–9 月）
 

@@ -1,0 +1,192 @@
+//! iOS 游戏启动桥（Rust 侧）—— M-i0 契约层（v0.2.46）。
+//!
+//! 与 Android game_bridge.rs 的对照：
+//! - Android：:game 独立进程，dlopen libjvm.so → JNI_CreateJavaVM，崩溃隔离；
+//! - iOS：无独立进程（fork 禁止），同进程 dlopen libjli.dylib → JLI_Launch，
+//!   由 gen/apple/Sources/QuartzIosBridge/QuartzIosBridge.m 实现（ObjC），
+//!   错误码对齐 Prisma JavaLauncher.h（-2 JLI 符号缺失 / -3 无 JRE / -4 dlopen
+//!   失败 / -5 JVM 已创建过 / -100 plan 解析失败 / -101 参数为空）。
+//!
+//! 渲染链（EGL 桥/IOSurface）与 JIT 引导在 M-i1/M-i2 落地（见
+//! docs/IOS-ADAPTATION-PLAN.md §5）；本模块先打通「启动调用 → 诊断回传」，
+//! JRE pack 落位后即可验证 JVM/签名/运行时三条根因。
+#![cfg(target_os = "ios")]
+
+use crate::LaunchExit;
+use crate::LaunchLog;
+use std::ffi::{c_char, c_int, CString};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tauri::Emitter;
+
+// ObjC 桥 C ABI（libapp.a 同链接单元，链接期符号解析）。
+extern "C" {
+    fn quartz_ios_probe_environment(out_buf: *mut c_char, out_len: c_int) -> c_int;
+    fn quartz_ios_launch_game(plan_json: *const c_char, jre_root: *const c_char) -> c_int;
+    fn quartz_ios_last_error(out_buf: *mut c_char, out_len: c_int) -> c_int;
+}
+
+/// ObjC 桥探测结果（quartz_ios_probe_environment 的 JSON）。
+pub fn probe_environment() -> serde_json::Value {
+    let mut buf = vec![0i8; 4096];
+    let rc = unsafe { quartz_ios_probe_environment(buf.as_mut_ptr() as *mut c_char, 4096) };
+    if rc != 0 {
+        return serde_json::json!({ "probe_rc": rc });
+    }
+    let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr() as *const c_char) }
+        .to_string_lossy()
+        .to_string();
+    serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "raw": text }))
+}
+
+fn last_error_text() -> String {
+    let mut buf = vec![0i8; 2048];
+    unsafe { quartz_ios_last_error(buf.as_mut_ptr() as *mut c_char, 2048) };
+    unsafe { std::ffi::CStr::from_ptr(buf.as_ptr() as *const c_char) }
+        .to_string_lossy()
+        .to_string()
+}
+
+/// iOS 启动环境预检（launch_preflight 的 iOS 分支数据源）。
+pub fn preflight_info() -> serde_json::Value {
+    let p = probe_environment();
+    serde_json::json!({
+        "os": "ios",
+        "jit_state": p.get("jit_state").cloned().unwrap_or(serde_json::json!(0)),
+        "jre_ready": p.get("jre_ready").cloned().unwrap_or(serde_json::json!(false)),
+        "jre_root": p.get("jre_root").cloned().unwrap_or(serde_json::json!("")),
+        "jvm_used": p.get("jvm_used").cloned().unwrap_or(serde_json::json!(false)),
+        "device_model": p.get("device_model").cloned().unwrap_or(serde_json::json!("")),
+        "os_version": p.get("os_version").cloned().unwrap_or(serde_json::json!("")),
+    })
+}
+
+/// 同进程启动（launch_game 的 iOS 分支）。
+///
+/// 参数与 game_bridge::launch_via_game_process 对齐（同一调用点分流）；
+/// 事件契约相同：launch://log 逐行 / launch://exit 终态。
+#[allow(clippy::too_many_arguments)]
+pub fn launch_in_process(
+    version_id: String,
+    plan: crate::jvmops::LaunchPlan,
+    _major: u32,
+    app: tauri::AppHandle,
+    log_file: Arc<Mutex<Option<std::fs::File>>>,
+    log_path: &Path,
+) -> Result<(), String> {
+    use std::io::Write;
+
+    let jre_root = jre_root_for(plan.java_major);
+    if !jre_root.exists() {
+        return Err(format!(
+            "iOS JRE 运行时未就位：{} 不存在。\nM-i1 里程碑将接入 runtime-assets 的 ios/aarch64 JRE pack 自动下载；\
+             当前可在「设置 → 环境」导入 tar.xz 包。",
+            jre_root.display()
+        ));
+    }
+
+    // plan_json（ObjC 桥 NSJSONSerialization 解析口径）
+    let plan_json = serde_json::json!({
+        "jvm_args": plan.jvm_args,
+        "classpath": plan.classpath.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
+        "main_class": plan.main_class,
+        "game_args": plan.game_args,
+        "working_dir": plan.working_dir.to_string_lossy(),
+        "natives_dir": plan.natives_dir.to_string_lossy(),
+        "memory_mb": plan.memory_mb,
+    })
+    .to_string();
+    let plan_c = CString::new(plan_json).map_err(|e| format!("plan_json 含 NUL：{e}"))?;
+    let root_c = CString::new(jre_root.to_string_lossy().as_ref())
+        .map_err(|e| format!("jre_root 含 NUL：{e}"))?;
+
+    // 日志文件头（与 Android :game 模式同格式）
+    if let Ok(mut guard) = log_file.lock() {
+        if let Some(f) = guard.as_mut() {
+            let _ = writeln!(f, "==== Quartz launch {version_id} (java {}, in-process JLI) ====", plan.java_major);
+            let _ = writeln!(f, "mode: in-process JLI_Launch (iOS, QuartzIosBridge.m)");
+            let _ = writeln!(f, "main_class: {}", plan.main_class);
+            let _ = writeln!(f, "jre_root: {}", jre_root.display());
+            let _ = f.flush();
+        }
+    }
+    let _ = app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: format!(
+                "[quartz] 启动模式：iOS 同进程 JLI_Launch（{version_id}，java {}）",
+                plan.java_major
+            ),
+        },
+    );
+
+    let rc = unsafe { quartz_ios_launch_game(plan_c.as_ptr(), root_c.as_ptr()) };
+    // 诊断信息先读回（launch 失败时 last_error 有原文）
+    let diag = last_error_text();
+    let _ = app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: format!("[quartz] quartz_ios_launch_game rc={rc} diag={diag}"),
+        },
+    );
+
+    if rc < 0 {
+        // 负数 = 启动器侧错误（Prisma 错误码族）；JLI_Launch 阶段失败即终态
+        let reason = if diag.is_empty() {
+            format!("iOS 启动失败（rc={rc}）")
+        } else {
+            format!("iOS 启动失败：{diag}")
+        };
+        let _ = app.emit(
+            "launch://exit",
+            &LaunchExit {
+                code: rc,
+                version: version_id.clone(),
+                log_file: Some(log_path.to_string_lossy().into_owned()),
+                log_tail: Some(reason.clone()),
+                analysis_headline: None,
+                analysis_severity: None,
+                analysis_id: None,
+            },
+        );
+        return Err(reason);
+    }
+    // rc >= 0：JVM 已在独立线程运行（JLI_Launch 返回即启动完成）。
+    // M-i0 无渲染链，JVM 进程内生命周期由游戏自驱；M-i1 接 exit 抑制与
+    // stdout/stderr 重定向后此处转为等待语义。
+    let _ = app.emit(
+        "launch://exit",
+        &LaunchExit {
+            code: 0,
+            version: version_id.clone(),
+            log_file: Some(log_path.to_string_lossy().into_owned()),
+            log_tail: Some(format!("JVM 已启动（M-i0 无渲染链，游戏画面待 M-i2）rc={rc}")),
+            analysis_headline: None,
+            analysis_severity: None,
+            analysis_id: None,
+        },
+    );
+    Ok(())
+}
+
+/// iOS JRE pack 根（runtime-assets ios/aarch64 布局预声明；M-i1 收编二进制）。
+///
+/// 布局与 Android 对齐：jres/jre{major}/（lib/libjli.dylib + lib/libjvm.dylib），
+/// 区别仅在 iOS 的 jres 根随沙盒容器（无 FUSE noexec 约束，dlopen 即可）。
+pub fn jre_root_for(java_major: u32) -> std::path::PathBuf {
+    // 优先 QUARTZ_JRE_ROOT（init_storage 注入的统一 jres 根）
+    if let Ok(root) = std::env::var("QUARTZ_JRES_ROOT") {
+        if !root.trim().is_empty() {
+            return Path::new(&root).join(format!("jre{java_major}"));
+        }
+    }
+    crate::paths::game_root().join("jres").join(format!("jre{java_major}"))
+}
+
+/// iOS 端停止游戏：同进程 JVM 无法 SIGKILL（会带走启动器），M-i0 返回未支持；
+/// M-i1 接 exit 抑制 + MC 优雅退出通道后实现真停止。
+pub fn stop_game() -> Result<bool, String> {
+    Ok(false)
+}

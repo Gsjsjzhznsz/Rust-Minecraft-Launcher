@@ -107,7 +107,18 @@ pub fn game_root() -> PathBuf {
             "/storage/emulated/0/Android/data/{ANDROID_PACKAGE_ID}/files"
         ))
     }
-    #[cfg(not(target_os = "android"))]
+    // iOS：无 runtime_root 注入时的回退。壳层（init_storage）会经
+    // set_runtime_root 注入真实可写根（NSHomeDirectory/Documents 解析自 ObjC 层，
+    // 见 shell lib.rs init_storage）；此处回退只兜「早于注入的调用」。
+    // iOS 沙盒里 HOME = app 容器根（/var/mobile/Containers/Data/Application/<UUID>），
+    // Documents 在其下且经 Info.plist UIFileSharingEnabled 对文件 App 暴露
+    // —— 用户可从任意位置导入整合包/JRE tar.xz/模组。
+    #[cfg(target_os = "ios")]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(home).join("Documents").join("quartz-game")
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
         PathBuf::from(home).join(".quartz-game")
