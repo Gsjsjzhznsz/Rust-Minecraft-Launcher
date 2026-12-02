@@ -11,8 +11,8 @@ import urllib.request
 
 REPO = "Gsjsjzhznsz/Rust-Minecraft-Launcher"
 RUNS = {
-    "Android 发布 run": 46861923439,
-    "iOS 发布 run": 46862038782,
+    "Android 发布 run": 46863802868,
+    "iOS 发布 run": 46863808320,
 }
 
 
