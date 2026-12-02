@@ -89,7 +89,16 @@ jobs:
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
           export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
           export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
-          cargo build --target aarch64-apple-ios --lib --release
+          # tauri/custom-protocol 必须显式启用（2026-12-02 实机 12F2E 修复）：
+          # tauri-build 以 DEP_TAURI_DEV 判 dev（tauri crate 未启用
+          # custom-protocol 时为 true → cfg(dev)）——裸 cargo build 缺该
+          # feature，libapp.a 运行时回落 tauri.conf.json 的 devUrl
+          # （localhost:5173），真机加载必败（「Failed to request
+          # http://localhost:5173/」）。tauri ios build 由 CLI 自动带上，
+          # 本流水线直调 cargo 必须手动补齐；启用后 frontendDist（../ui/
+          # dist，上文已先构建）编入包内，运行时走 tauri://localhost 协议。
+          cargo build --target aarch64-apple-ios --lib --release \
+            --features tauri/custom-protocol
           LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
           test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
           mkdir -p gen/apple/Externals/arm64/release

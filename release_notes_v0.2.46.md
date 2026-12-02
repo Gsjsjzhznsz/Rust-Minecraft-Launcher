@@ -110,6 +110,19 @@ Quartz APK 是纯 Rust/Tauri 链路，历史构建不带该件，历史 JRE 包�
   点名 + 自动清理 jre 目录，重启自动重下新包（runtime.rs 安装判定无哈希
   钉扎，旧包不自愈，此路径闭环）。
 
+## 七、iOS M-i0 首包装两连修（2026-12-02 实机验证）
+
+- **cdylib 未定义符号**（run 46841656781）：cargo build 的 cdylib 副产物链接
+  时 `quartz_ios_*` 未定义（实现在 ObjC 桥，仅 xcodebuild 最终链接解析）→
+  build.rs iOS 门控 `-Wl,-undefined,dynamic_lookup`（staticlib 链接不受影响）。
+- **真机 frontend 回落 devUrl**（12F2E 实机，装 CI tipa 报
+  `Failed to request http://localhost:5173/`）：tauri-build 以
+  `DEP_TAURI_DEV` 判 dev —— tauri crate 未启用 `custom-protocol` feature 时
+  为 true（tauri-build 源码 L539-559 语义），libapp.a 运行时回落 devUrl。
+  ios.yml 是裸 `cargo build`（非 CLI 驱动），漏了 CLI 在 build 命令自动带的
+  `tauri/custom-protocol` → 显式 `--features tauri/custom-protocol` 补齐，
+  frontendDist（ui/dist）编入包内，真机走 `tauri://localhost` 内嵌协议。
+
 ## 验证
 
 quartz-core 123 测试全绿 + fmt 全绿 + clippy 与基线持平（无新增）+
