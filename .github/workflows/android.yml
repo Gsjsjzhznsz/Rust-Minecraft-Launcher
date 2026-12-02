@@ -31,8 +31,11 @@ permissions:
   contents: write
 
 concurrency:
-  # 按 ref 分组：v* tag 推送与手动发布互不影响；同一 ref 重跑自动取消旧的
-  group: android-ci-${{ github.ref }}
+  # v0.2.47：发布（dispatch）与常规 push 分组 —— v0.2.46 期间两度踩中
+  # 「push 挤掉发布 run」（同 ref 同组 + 无条件 cancel-in-progress）。
+  # dispatch 按 release_tag 细分：不同 tag 互不影响，同 tag 重发取消旧 run；
+  # push 仍保留同 ref 互斥取消。
+  group: android-${{ github.event_name == 'workflow_dispatch' && format('rel-{0}', inputs.release_tag) || format('ci-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:
@@ -86,6 +89,16 @@ jobs:
       - name: 构建工具链
         run: sh scripts/ensure-toolchain.sh
 
+      # ④ UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入 + tauri.conf.json。
+      # 命中时构建步骤导出 QUARTZ_UI_SKIP=1，beforeBuildCommand 检测后跳过
+      # vite build —— Rust-only 改动省掉 npm ci + vite build（~1-2 分钟）。
+      - name: 缓存·UI 产物（ui/dist）
+        id: ui-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/ui/dist
+          key: android-ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
       - name: npm 缓存定位
         uses: actions/setup-node@v4
         with:
@@ -94,12 +107,16 @@ jobs:
           cache-dependency-path: apps/shell-tauri/ui/package-lock.json
 
       - name: UI 依赖
+        if: steps.ui-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix apps/shell-tauri/ui
 
       # ① Rust 显示桥（release）→ libpojavexec.so
       # ② 退出捕获 hook jar（javac --release 17）
       # ③ tauri android build --apk --debug --target aarch64
       - name: 构建（桥 + hook + 壳层 APK）
+        env:
+          # UI dist 缓存命中 → beforeBuildCommand 跳过 vite build（tauri.conf.json）
+          QUARTZ_UI_SKIP: ${{ steps.ui-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: sh scripts/build-android.sh
 
       # strip 壳层 so → repack → zipalign -P 16 → apksigner（repo 内 debug keystore）→ 验证

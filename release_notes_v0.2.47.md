@@ -42,7 +42,31 @@ libawt/libawt_headless/libfontmanager 全线「library "libjvm.so"/"libjava.so"/
 - RTLD_LAZY 重试、大小/ELF ABI 自检、C++ 运行时缺失自动清理重下等失败
   分类诊断保留，注释同步修正。
 
-## 四、iOS 真机 dev 支持（ui/vite.config.ts）
+## 四、JEP 486：Security Manager 选项裁剪（Java 25 VM init 拒启）
+
+预载链打通后的下一层实机失败（launch-1796217074.log，26.2 + JRE25）:
+libc++_shared/libinstrument 预载成功、JVM 动态库装载完成，VM 初始化仍
+SIGABRT：
+
+    Error occurred during initialization of VM
+    java.lang.Error: A command line option has attempted to allow or enable the Security Manager. Enabling a Security Manager is not supported.
+        at java.lang.System.initPhase3(java.base@25.0.5-internal/System.java:1970)
+
+- 根因：game_bridge.rs 无条件追加 -Djava.security.manager=allow（为自研
+  退出捕获 hook：QuartzExitManager checkExit 否决 System.exit 拿崩溃码）。
+  JDK 24+（JEP 486）SecurityManager 整体移除，该选项在 VM 初始化
+  （System.initPhase3）直接 java.lang.Error 拒启。该选项不在 lib.rs 打印
+  的 plan.jvm_args 里（:game 侧 CreateJavaVM 前追加），launch 日志不可见。
+- 修复：GameSpec 新增 major 字段随 spec 下发；SM 选项仅 Java<24 传入
+  （17/21 默认 disallow，退出捕获 hook 仍需 allow），Java≥24 跳过选项并
+  跳过 hook 安装（JEP 486 下 setSecurityManager 抛 UnsupportedOperationException，
+  无 SM 可装；退出码经 :game 进程退出码 + binder death 路径上报主进程，
+  功能不回退）。
+- 崩溃分析：crash.rs 新增 jvm-init-security-manager 规则（Category::Java /
+  Fatal），实机日志原文做回归用例（10 项 crash 测试全绿）——不再归为
+  「未知错误 SIGABRT」。
+
+## 五、iOS 真机 dev 支持（ui/vite.config.ts）
 
 真机 `tauri ios dev --host` 报 `Failed to request http://localhost:5173/`
 （localhost 在设备上解析为设备自身）。tauri-cli（mobile/mod.rs
@@ -62,7 +86,9 @@ use_network_address_for_dev_url）在 --host 时把 devUrl 的 localhost 换成
   先全路径后裸名，报错文案出处 vm_exit + missing_module_error_msg；
 - game_bridge.rs rustfmt 解析通过（Android cfg 隔离，编译验证由
   android.yml 承担）；版本 0.2.46→0.2.47 四处同步（tauri.conf.json /
-  src-tauri Cargo.toml / src-tauri Cargo.lock / gen/apple project.yml）。
+  src-tauri Cargo.toml / src-tauri Cargo.lock / gen/apple project.yml）；
+- quartz-core crash 单元测试 10/10（含 JEP 486 实机日志回归用例）；
+- 双 workflow YAML / tauri.conf.json JSON 语法校验通过。
 
 ## 下一步
 

@@ -20,6 +20,9 @@
 //! 回调感知，恢复竖屏启动器 UI 并上报退出码（finish_game_exit）——崩溃
 //! 不再陪葬整个 app。退出码走 MSG_EXIT（干净退出）或 binder death（崩溃）。
 //! 退出捕获 SecurityManager（quartz-game-hook.jar）保留：拿到 MC 崩溃码。
+//! v0.2.47 JEP 486：JDK 24+ SecurityManager 整体移除 —— :game 侧按 spec.major
+//! 裁剪 -Djava.security.manager 选项（传 allow 会 VM 初始化直接拒启）并跳过
+//! hook 安装，退出码改经进程退出路径上报。
 
 #![cfg(target_os = "android")]
 
@@ -288,6 +291,8 @@ pub fn ensure_bridge_lib() -> Result<(), String> {
 /// System.exit/halt 并抛 ExitSignal，让崩溃/退出回到启动器而非杀死进程）。
 /// jar 由 scripts/build-android.sh 在构建期用 javac --release 17 编译。
 /// v0.2.27：同款内容级刷新（size 判定对 jar 内容等长改动同样漏刷）。
+/// v0.2.47 JEP 486：仅 Java<24 安装（JDK 24+ 无 SecurityManager 可装，
+/// 见 run_game_from_spec 步骤 8）。
 pub fn ensure_hook_jar() -> Result<(), String> {
     const HOOK_JAR: &[u8] = include_bytes!("../bridge/quartz-game-hook.jar");
     let dst = super::paths::runtime_dir().join("quartz-game-hook.jar");
@@ -1363,12 +1368,7 @@ fn latest_hs_err(head_lines: usize) -> Option<String> {
     }
     let (_, path) = best?;
     let text = std::fs::read_to_string(&path).ok()?;
-    Some(
-        text.lines()
-            .take(head_lines)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    Some(text.lines().take(head_lines).collect::<Vec<_>>().join("\n"))
 }
 
 fn append_state_log(line: &str) {
@@ -1563,7 +1563,9 @@ fn qlog_emit(
     let ui_line = if line.chars().count() > QLOG_LINE_MAX {
         let skipped = line.chars().count() - QLOG_LINE_MAX;
         let mut s: String = line.chars().take(QLOG_LINE_MAX).collect();
-        s.push_str(&format!("…〔超长行已截断，省略 {skipped} 字符；全文见日志文件〕"));
+        s.push_str(&format!(
+            "…〔超长行已截断，省略 {skipped} 字符；全文见日志文件〕"
+        ));
         s
     } else {
         line.to_string()
@@ -1610,6 +1612,11 @@ pub struct GameSpec {
     /// 经典 GLFW 管线（pojavexec 显示桥），向后兼容旧 spec 文件。
     #[serde(default)]
     pub sdl: bool,
+    /// v0.2.47 JEP 486：JRE 大版本随 spec 下发 —— JDK 24+ 彻底移除
+    /// SecurityManager，:game 侧据此裁剪 -Djava.security.manager 选项并
+    /// 跳过退出捕获 hook 安装。serde default 0 兼容旧 spec（0 < 24 → 旧路径）。
+    #[serde(default)]
+    pub major: u32,
 }
 
 /// :game 独立进程启动主流程（v0.1.7 崩溃隔离重构）。
@@ -1671,6 +1678,8 @@ pub fn launch_via_game_process(
         // v0.2.45：SDL3 模式（MC 26.3+ 且运行时就绪，主进程已 ensure）——
         // :game 侧据此切 SDL 窗口管线（GameSdlActivity + LWJGL 3.4.1 + libSDL3）
         sdl: quartz_core::sdl::needs_sdl(&version_id) && quartz_core::sdl::is_installed(),
+        // v0.2.47 JEP 486：JRE 大版本随 spec 下发（:game 侧裁剪 SM 选项用）
+        major,
     };
 
     // spec 落盘（内部目录，:game 进程同 uid 可读）
@@ -2048,7 +2057,9 @@ unsafe fn run_game_from_spec(
         "/vendor/lib64".to_string(),
         "/vendor/lib64/hw".to_string(),
         "/system_ext/lib64".to_string(),
-        crate::renderers::install_dir(&active_renderer).display().to_string(),
+        crate::renderers::install_dir(&active_renderer)
+            .display()
+            .to_string(),
         crate::paths::runtime_dir().display().to_string(),
     ]
     .join(":");
@@ -2155,7 +2166,10 @@ unsafe fn run_game_from_spec(
         if k == "VTEST_SOCKET_NAME" {
             if let Some(parent) = std::path::Path::new(&v).parent() {
                 let _ = std::fs::create_dir_all(parent);
-                eprintln!("[quartz] virgl：vtest socket 目录就绪 {}（v={v}）", parent.display());
+                eprintln!(
+                    "[quartz] virgl：vtest socket 目录就绪 {}（v={v}）",
+                    parent.display()
+                );
             }
         }
         std::env::set_var(k, v);
@@ -2384,7 +2398,9 @@ unsafe fn run_game_from_spec(
     //    v0.2.45：SDL 模式等 GameSdlActivity 的 SDLSurface 标记文件
     //    （surfaceCreated 后 :game ART 侧写入 tmp/sdl-surface-ready）。
     if spec.sdl {
-        let flag = crate::paths::runtime_dir().join("tmp").join("sdl-surface-ready");
+        let flag = crate::paths::runtime_dir()
+            .join("tmp")
+            .join("sdl-surface-ready");
         let _ = std::fs::remove_file(&flag);
         let mut waited_ms = 0u32;
         while waited_ms < 20_000 {
@@ -2406,46 +2422,46 @@ unsafe fn run_game_from_spec(
     } else {
         if let Some(api) = BridgeApi::load() {
             // v0.1.9-c 稳定窗口检测：主进程切横屏会销毁重建 Surface（surfaceDestroyed
-        // -> surfaceCreated），首条 Surface 常在方向切换完成前送达 —— 实机日志
-        // 显示「Surface 就绪」后窗口被释放、MC 的 pojavInit 又等了 8s 全程 NULL，
-        // 最终无窗口跑崩。改为：窗口就绪后保持 2.5s 未被释放才算就绪；中途被
-        // 释放（方向切换空档）则重新计时等待。
-        let step = std::time::Duration::from_millis(50);
-        let stable_need = 50; // 2.5s 稳定期（50ms × 50）
-        let mut stable: u32 = 0;
-        let mut waited: u32 = 0;
-        let mut ever_ready = false;
-        let mut ready = false;
-        while waited < 16_000 / 50 {
-            std::thread::sleep(step);
-            waited += 1;
-            if (api.window_ready)() == 1 {
-                ever_ready = true;
-                stable += 1;
-                if stable >= stable_need {
-                    ready = true;
-                    break;
-                }
-            } else {
-                if ever_ready && stable > 0 {
-                    eprintln!(
+            // -> surfaceCreated），首条 Surface 常在方向切换完成前送达 —— 实机日志
+            // 显示「Surface 就绪」后窗口被释放、MC 的 pojavInit 又等了 8s 全程 NULL，
+            // 最终无窗口跑崩。改为：窗口就绪后保持 2.5s 未被释放才算就绪；中途被
+            // 释放（方向切换空档）则重新计时等待。
+            let step = std::time::Duration::from_millis(50);
+            let stable_need = 50; // 2.5s 稳定期（50ms × 50）
+            let mut stable: u32 = 0;
+            let mut waited: u32 = 0;
+            let mut ever_ready = false;
+            let mut ready = false;
+            while waited < 16_000 / 50 {
+                std::thread::sleep(step);
+                waited += 1;
+                if (api.window_ready)() == 1 {
+                    ever_ready = true;
+                    stable += 1;
+                    if stable >= stable_need {
+                        ready = true;
+                        break;
+                    }
+                } else {
+                    if ever_ready && stable > 0 {
+                        eprintln!(
                         "[quartz] Surface 被主进程释放（方向切换销毁重建），重新等待…（已稳定 {}/2.5s）",
                         stable as f32 * 0.05
                     );
+                    }
+                    ever_ready = false;
+                    stable = 0;
                 }
-                ever_ready = false;
-                stable = 0;
+                if waited % 80 == 0 && !ever_ready {
+                    eprintln!("[quartz] 等待 Surface 创建…");
+                }
             }
-            if waited % 80 == 0 && !ever_ready {
-                eprintln!("[quartz] 等待 Surface 创建…");
+            if !ready {
+                return Err(
+                    "游戏 Surface 创建超时（16s 含 2.5s 稳定期）：显示桥未收到稳定 Surface".into(),
+                );
             }
-        }
-        if !ready {
-            return Err(
-                "游戏 Surface 创建超时（16s 含 2.5s 稳定期）：显示桥未收到稳定 Surface".into(),
-            );
-        }
-        eprintln!("[quartz] Surface 就绪（稳定窗口检测通过）");
+            eprintln!("[quartz] Surface 就绪（稳定窗口检测通过）");
         }
     }
 
@@ -2535,7 +2551,14 @@ unsafe fn run_game_from_spec(
             .display()
     ));
     options.push("-Xlog:init=info:stderr".into());
-    options.push("-Djava.security.manager=allow".into());
+    // JEP 486（JDK 24+）：SecurityManager 彻底移除 —— 任何
+    // -Djava.security.manager=allow/default 都会在 VM 初始化
+    // （System.initPhase3）直接 java.lang.Error 拒启（26.2 + JRE25 实机
+    // SIGABRT 根因，v0.2.47 修复）。Java 17/21 默认 disallow，退出捕获
+    // hook 仍需 allow 才能安装，故仅 Java<24 保留本选项。
+    if spec.major < 24 {
+        options.push("-Djava.security.manager=allow".into());
+    }
 
     // classpath 预检（v0.2.0-e）：逐 jar 存在性/非空 —— 下载管线漏项、
     // client jar 缺失（「主类未找到」头号嫌疑）在 CreateJavaVM 前直报。
@@ -2607,13 +2630,19 @@ unsafe fn run_game_from_spec(
             .map(|s| s.gl_lib)
             .unwrap_or("libgl4es_114.so");
         if renderer_is_osm {
-            return Err("SDL3 模式不支持 OSM 离屏渲染层（无窗口语义），请切换 MobileGL/MobileGlues/zink".into());
+            return Err(
+                "SDL3 模式不支持 OSM 离屏渲染层（无窗口语义），请切换 MobileGL/MobileGlues/zink"
+                    .into(),
+            );
         }
         if renderer_is_system_egl {
             set("SDL_VIDEO_EGL_DRIVER", "libEGL.so");
             set("SDL_VIDEO_GL_DRIVER", "libGLESv2.so");
         } else {
-            set("SDL_VIDEO_EGL_DRIVER", &rdir.join(egl_lib).to_string_lossy());
+            set(
+                "SDL_VIDEO_EGL_DRIVER",
+                &rdir.join(egl_lib).to_string_lossy(),
+            );
             set("SDL_VIDEO_GL_DRIVER", &rdir.join(gl).to_string_lossy());
         }
         set("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "0");
@@ -2936,33 +2965,50 @@ unsafe fn run_game_from_spec(
 
     // 8) 安装退出捕获 SecurityManager（自研 hook jar）：System.exit/halt 被
     //    否决并转为 ExitSignal，崩溃码沿调用栈返回本函数而非 os::exit。
-    let tbl = &**env;
-    {
-        let sm_name = CString::new("com/quartz/game/QuartzExitManager").unwrap();
-        let sm_cls = (tbl.FindClass.unwrap())(env, sm_name.as_ptr());
-        if sm_cls.is_null() {
-            // v0.2.0-e：先打印真实异常堆栈再清除（诊断「找不到」的真实原因）
-            (tbl.ExceptionDescribe.unwrap())(env);
-            (tbl.ExceptionClear.unwrap())(env);
-            eprintln!("[quartz] 退出捕获类未找到（hook jar 未进 classpath？）");
-        } else {
-            let mid =
-                (tbl.GetStaticMethodID.unwrap())(env, sm_cls, c"install".as_ptr(), c"()V".as_ptr());
-            if mid.is_null() {
+    //    v0.2.47 JEP 486：JDK 24+ 已移除 SecurityManager（setSecurityManager
+    //    抛 UnsupportedOperationException），hook 无法安装 —— 跳过（非致命，
+    //    且不传 allow 选项；退出码由 :game 进程退出码 + binder death 路径
+    //    上报主进程，功能不回退）。
+    if spec.major >= 24 {
+        eprintln!(
+            "[quartz] JDK {} ≥ 24（JEP 486）：SecurityManager 已移除，退出捕获 hook 跳过（退出码经进程退出路径上报）",
+            spec.major
+        );
+    } else {
+        let tbl = &**env;
+        {
+            let sm_name = CString::new("com/quartz/game/QuartzExitManager").unwrap();
+            let sm_cls = (tbl.FindClass.unwrap())(env, sm_name.as_ptr());
+            if sm_cls.is_null() {
+                // v0.2.0-e：先打印真实异常堆栈再清除（诊断「找不到」的真实原因）
+                (tbl.ExceptionDescribe.unwrap())(env);
                 (tbl.ExceptionClear.unwrap())(env);
-                eprintln!("[quartz] 退出捕获 install 未找到");
+                eprintln!("[quartz] 退出捕获类未找到（hook jar 未进 classpath？）");
             } else {
-                (tbl.CallStaticVoidMethodA.unwrap())(env, sm_cls, mid, ptr::null());
-                if (tbl.ExceptionCheck.unwrap())(env) != 0 {
+                let mid = (tbl.GetStaticMethodID.unwrap())(
+                    env,
+                    sm_cls,
+                    c"install".as_ptr(),
+                    c"()V".as_ptr(),
+                );
+                if mid.is_null() {
                     (tbl.ExceptionClear.unwrap())(env);
-                    eprintln!("[quartz] 退出捕获安装失败（需 -Djava.security.manager=allow）");
+                    eprintln!("[quartz] 退出捕获 install 未找到");
                 } else {
-                    eprintln!("[quartz] 退出捕获已安装（崩溃/退出将回报启动器）");
+                    (tbl.CallStaticVoidMethodA.unwrap())(env, sm_cls, mid, ptr::null());
+                    if (tbl.ExceptionCheck.unwrap())(env) != 0 {
+                        (tbl.ExceptionClear.unwrap())(env);
+                        eprintln!(
+                            "[quartz] 退出捕获安装失败（Java<24 需 -Djava.security.manager=allow）"
+                        );
+                    } else {
+                        eprintln!("[quartz] 退出捕获已安装（崩溃/退出将回报启动器）");
+                    }
                 }
             }
-        }
-        if (tbl.ExceptionCheck.unwrap())(env) != 0 {
-            (tbl.ExceptionClear.unwrap())(env);
+            if (tbl.ExceptionCheck.unwrap())(env) != 0 {
+                (tbl.ExceptionClear.unwrap())(env);
+            }
         }
     }
 

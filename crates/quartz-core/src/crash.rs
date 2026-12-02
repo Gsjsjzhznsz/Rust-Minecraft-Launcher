@@ -222,6 +222,20 @@ struct CrashRule {
 }
 
 const RULES: &[CrashRule] = &[
+    // ---- JVM 初始化（v0.2.47 JEP 486 实机）----
+    CrashRule {
+        id: "jvm-init-security-manager",
+        title: "JVM 初始化失败：Security Manager 选项不被 JDK 24+ 支持（JEP 486）",
+        category: Category::Java,
+        severity: Severity::Fatal,
+        needles: &[
+            "A command line option has attempted to allow or enable the Security Manager",
+            "Enabling a Security Manager is not supported",
+        ],
+        detail: "-Djava.security.manager=allow 在 JDK 24+（JEP 486）会让 VM 初始化在 System.initPhase3 直接 java.lang.Error 拒启（26.2 + JRE25 实机 SIGABRT 根因）。旧版 Quartz 无条件传该选项以安装退出捕获 hook；v0.2.47 起按 JRE 大版本条件化（Java<24 才传），hook 在 JDK 24+ 跳过、退出码经进程退出路径上报。",
+        suggestion: "升级启动器到 v0.2.47+（:game 侧已按 Java 版本裁剪该选项）。若仍复现，检查外部注入的 JVM 参数里是否带 -Djava.security.manager。",
+        confidence: 99,
+    },
     // ---- 渲染层 ----
     CrashRule {
         id: "renderer-egl-fail",
@@ -1032,6 +1046,34 @@ com.mojang.authlib.exceptions.InvalidCredentialsException: Status: 401
             .iter()
             .any(|f| f.contains("net.minecraft.client.main.Main")));
         assert!(st.frames.iter().all(|f| !f.contains("at java.base/")));
+    }
+
+    /// v0.2.47 回归：JEP 486（JDK 24+ Security Manager 移除）——26.2 + JRE25
+    /// 实机 VM 初始化 SIGABRT（System.initPhase3），旧版归为「未知错误 SIGABRT」。
+    #[test]
+    fn jvm_init_security_manager_is_fatal_java() {
+        const LOG: &str = r#"
+==== Quartz launch 26.2 (java 25, :game process) ====
+[stdout] [quartz] libc++_shared.so 预载成功（nativeLibraryDir（APK quartz-jni 内置，命名空间 soname））—— JRE 库 DT_NEEDED 命名空间内可解析
+[stdout] [quartz] libinstrument.so 预载成功 —— -javaagent（authlib-injector）代理装载命名空间内可解析
+[stdout] [quartz] JVM 动态库装载完成
+[quartz] [quartz] 游戏进程异常终止（原生崩溃），已自动恢复启动器界面
+[stdout] Error occurred during initialization of VM
+[stdout] java.lang.Error: A command line option has attempted to allow or enable the Security Manager. Enabling a Security Manager is not supported.
+[stdout]        at java.lang.System.initPhase3(java.base@25.0.5-internal/System.java:1970)
+"#;
+        let a = analyze(134, "26.2", LOG, "", &[], None);
+        assert_eq!(a.severity, Severity::Fatal);
+        assert!(
+            a.findings
+                .iter()
+                .any(|f| f.rule_id == "jvm-init-security-manager"),
+            "JEP 486 规则应命中，实际 findings：{:?}",
+            a.findings
+                .iter()
+                .map(|f| f.rule_id.clone())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

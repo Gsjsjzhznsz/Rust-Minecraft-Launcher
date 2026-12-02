@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev --prefix ./ui",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "npm run build --prefix ./ui",
+    "beforeBuildCommand": "sh -c '[ \"$QUARTZ_UI_SKIP\" = \"1\" ] && [ -f ui/dist/index.html ] && echo \"[tauri] UI dist 缓存命中，跳过 vite build\" || npm run build --prefix ./ui'",
     "frontendDist": "../ui/dist"
   },
   "app": {
