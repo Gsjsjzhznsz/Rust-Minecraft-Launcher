@@ -169,7 +169,7 @@ pub fn validate(layout: &ControlLayout) -> Result<(), String> {
                 _ => return Err(format!("按钮 {} 缺少合法 GLFW 键码（32-348）", b.id)),
             },
             "mouse" => match b.mouse_button {
-                Some(0 | 1 | 2) => {}
+                Some(0..=2) => {}
                 _ => return Err(format!("按钮 {} 鼠标键只能是 0/1/2", b.id)),
             },
             "scroll" => match b.scroll_delta {

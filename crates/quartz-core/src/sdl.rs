@@ -32,7 +32,7 @@
 
 use crate::error::{Error, Result};
 use crate::paths;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 材料包下载地址（本仓 runtime-assets 预发行版，build_sdl34_groundwork.py 上传）。
 const SDL_PACK_URL: &str =
@@ -208,7 +208,7 @@ fn unpack_zip(zip_path: &PathBuf, root: &PathBuf) -> Result<()> {
 
 /// 解压后校验：关键件存在 + merged jar 内 org.lwjgl.sdl 类数 ≥500
 /// （3.3.x 无 sdl 模块 —— 错包/截包当场点名）+ libSDL3.so ELF aarch64。
-fn verify_layout(root: &PathBuf) -> Result<()> {
+fn verify_layout(root: &Path) -> Result<()> {
     for m in REQUIRED_MEMBERS {
         let p = root.join(m);
         match p.metadata() {

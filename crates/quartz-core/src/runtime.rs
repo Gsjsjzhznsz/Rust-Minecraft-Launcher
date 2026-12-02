@@ -22,6 +22,7 @@
 //! - Java 21 —— MC 1.20.5+（1.20.5–1.21.x）
 //! - Java 17 —— MC 1.13–1.20.4
 //! - Java 8  —— MC <= 1.12（JDK8 老布局：libjvm 在 lib/<arch>/server/）
+//!
 //! 来源：17 = Pojav 官方 jre17-ec28559；8/21/25 = 参照实现 APK 内置包合并
 //! （universal + bin-arm64 → 顶层 bin/java 单包，见 scripts/assets_release.py）。
 

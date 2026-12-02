@@ -213,6 +213,9 @@ struct CrashRule {
     severity: Severity,
     /// 任一短语命中即命中。
     needles: &'static [&'static str],
+    // 规则详述当前未接线（findings.detail 由 verbatim 原因/摘要填充，
+    // 见 summarize），仅为规则库存档 —— 后续日志页展示时移除本 allow。
+    #[allow(dead_code)]
     detail: &'static str,
     suggestion: &'static str,
     confidence: u8,
@@ -818,7 +821,7 @@ pub fn list_reports() -> Vec<CrashSummary> {
             out.push((a.created_at, summarize(&a, id)));
         }
     }
-    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.sort_by_key(|e| std::cmp::Reverse(e.0));
     out.truncate(50);
     out.into_iter().map(|(_, s)| s).collect()
 }

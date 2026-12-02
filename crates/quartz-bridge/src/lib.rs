@@ -24,6 +24,15 @@
 #[cfg(not(target_os = "android"))]
 pub fn placeholder() {}
 
+// linux 宿主 + bridge 特性（默认开启）：bridge 模块整体被 cfg 掉，jni-sys
+// 成为「已激活未使用」——cargo::unused_dependencies 会在 CI 的 -D warnings
+// 下误报。匿名引用显式声明依赖（android / host-sim 构建仍走真实 use jni_sys）。
+#[cfg(all(
+    feature = "bridge",
+    not(any(target_os = "android", feature = "host-sim"))
+))]
+use jni_sys as _;
+
 #[cfg(any(target_os = "android", feature = "host-sim"))]
 mod bridge;
 

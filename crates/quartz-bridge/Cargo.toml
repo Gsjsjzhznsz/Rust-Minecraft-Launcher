@@ -10,13 +10,18 @@ name = "quartz_bridge"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# 仅类型/ABI 定义（raw JNI 表），无运行时逻辑依赖
+# 仅类型/ABI 定义（raw JNI 表），无运行时逻辑依赖（libc 全库无引用，已移除）
 jni-sys = { version = "0.3", optional = true }
-libc = { version = "0.2", optional = true }
 
 [features]
 default = ["bridge"]
-bridge = ["jni-sys", "libc"]
+bridge = ["jni-sys"]
 # 主机仿真（x86_64 Linux）：桥在非 Android 目标编译，ANativeWindow 用环境变量桩。
 # 仅用于 scripts/sim 的沙箱复现，不参与 Android APK 构建。
 host-sim = ["bridge"]
+
+[lints.cargo]
+# bridge.rs 仅编译于 android / host-sim（cfg 门控）：linux 宿主默认 clippy 下
+# jni-sys 属预期的「已激活未使用」，放行避免 -D warnings 误伤
+#（lib.rs 另有 use jni_sys as _ 双保险，二机制任一生效即通过）。
+unused_dependencies = "allow"

@@ -66,13 +66,6 @@ pub struct RendererSpec {
     pub rev: u32,
 }
 
-/// 线上运行时资源统一入口：本仓预发行版 runtime-assets（fixed tag，
-/// 独立于版本发布；替换维护 = scripts/assets_release.py --upload）。
-/// 下载直链形如 releases/download/runtime-assets/<file>，不再随版本
-/// Release 漂移（旧 releases/latest 链路已废弃）。
-const ASSETS_BASE: &str =
-    "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets";
-
 // v0.2.41：收敛到本仓预发行版（assets_release.py 已备 renderer-mobileglues-
 // aarch64.apk = MobileGL-Dev 官方 V2.0.0 APK 原样），不再依赖外部不稳定直链；
 // 预发行版 404 时经 mirror 候选链（GH 加速）也无从谈起——故另在

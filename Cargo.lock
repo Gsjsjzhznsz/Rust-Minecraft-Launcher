@@ -805,7 +805,6 @@ name = "quartz-bridge"
 version = "0.1.0"
 dependencies = [
  "jni-sys 0.3.1",
- "libc",
 ]
 
 [[package]]
