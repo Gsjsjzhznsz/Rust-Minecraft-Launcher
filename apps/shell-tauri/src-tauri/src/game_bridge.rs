@@ -2620,6 +2620,62 @@ unsafe fn run_game_from_spec(
         set("SDL_RETURN_KEY_HIDES_IME", "1");
     }
 
+    // 5.6) libc++_shared.so 先行装载（v0.2.46 退出码 252 第三根治）：
+    //      JRE 8/21/25（参照实现内置包谱系）全部 JNI 库 DT_NEEDED
+    //      libc++_shared.so（NDK C++ 运行时）。参照实现把它放进 APK jniLibs
+    //      → 落位 nativeLibraryDir（classloader 命名空间搜索路径），JRE 库的
+    //      依赖解析自动命中；本工程 APK 是纯 Rust/Tauri 链路，历史构建不带
+    //      该件，历史 JRE 包也没有 → clns-7 命名空间报
+    //      「library "libc++_shared.so" not found」→ libjli/libjava/…/libjvm
+    //      全线 dlopen 失败（252）。
+    //      三层修复（2026-12-02）：
+    //      ① APK：gen/android/app/quartz-jni/ 入库 libc++_shared.so +
+    //        sourceSets 并入打包 → soname 装载即命中（兑底旧 JRE 包，免重下）；
+    //      ② JRE 包：assets_release.py merge_jre 注入该件（新包自含，绝对
+    //        路径装载兑底）；
+    //      ③ libjvm 失败分支（下方 d 段）：预载未命中 + 包内无此件 → 自动
+    //        清理旧包重下（runtime.rs 安装判定无哈希钉扎，旧包不会自愈）。
+    //      bionic 语义：同命名空间内已装载 soinfo 按 soname 满足后续
+    //      DT_NEEDED（LD_PRELOAD 同款机制），故先行装载一次即全链生效。
+    let mut cxx_preloaded: Option<String> = None;
+    let mut cxx_probe_err = String::new();
+    {
+        let soname = CString::new("libc++_shared.so").unwrap();
+        if !dlopen(soname.as_ptr(), RTLD_NOW | RTLD_GLOBAL).is_null() {
+            cxx_preloaded = Some("nativeLibraryDir（APK quartz-jni 内置，命名空间 soname）".into());
+        } else {
+            cxx_probe_err = unsafe { last_dlerror() };
+        }
+    }
+    if cxx_preloaded.is_none() {
+        // 包内绝对路径候选（jre8 老布局 lib/<arch>/，JDK9+ lib/）：
+        for rel in [
+            "lib/libc++_shared.so",
+            "lib/server/libc++_shared.so",
+            "lib/aarch64/libc++_shared.so",
+            "lib/aarch64/server/libc++_shared.so",
+        ] {
+            let p = jre_home.join(rel);
+            if !p.exists() {
+                continue;
+            }
+            let c = CString::new(p.to_string_lossy().into_owned()).unwrap();
+            if !dlopen(c.as_ptr(), RTLD_NOW | RTLD_GLOBAL).is_null() {
+                cxx_preloaded = Some(p.display().to_string());
+                break;
+            }
+            cxx_probe_err = unsafe { last_dlerror() };
+        }
+    }
+    match &cxx_preloaded {
+        Some(where_) => eprintln!(
+            "[quartz] libc++_shared.so 预载成功（{where_}）—— JRE 库 DT_NEEDED 命名空间内可解析"
+        ),
+        None => eprintln!(
+            "[quartz] libc++_shared.so 预载未命中（{cxx_probe_err}）—— JRE 库若因 C++ 运行时失败将自动清理重下"
+        ),
+    }
+
     // 6) dlopen JRE 依赖（绝对路径，绕开 bionic 启动期缓存的 LD_LIBRARY_PATH）
     //    v0.2.45 退出码 252 根治：实机「libjvm.so dlopen 失败：…/jre25/lib/server/
     //    libjvm.so」无 dlerror 只给路径 —— 三类根因分别给出可执行诊断：
@@ -2629,6 +2685,8 @@ unsafe fn run_game_from_spec(
     //       自动重下，JRE 可再生）；
     //    c) ABI 不符（非 aarch64/glibc 构建）：读 ELF 头点名 machine 类型 +
     //       自动清理。所有失败消息带 dlerror 文本。
+    //    d) C++ 运行时缺失（libc++_shared.so，8/21/25 包谱系共性，见 5.6）：
+    //       预载未命中 + 包内无件 → 点名 + 自动清理重下。
     let mut jvm_handle: *mut c_void = ptr::null_mut();
     let libs = [
         "lib/jli/libjli.so",
@@ -2682,6 +2740,29 @@ unsafe fn run_game_from_spec(
                             jre_home.display()
                         ));
                     }
+                }
+                // d) C++ 运行时缺失族（v0.2.46 第三根治）：JRE 8/21/25 全部 JNI
+                //    库 DT_NEEDED libc++_shared.so —— 旧包无此件 + 预载（5.6）
+                //    未命中 + 包内四候选均无 → 252 死局。runtime.rs 安装判定
+                //    只看文件存在（无哈希钉扎），旧包不会自愈：点名 + 自动清理，
+                //    下次启动重下已内置该件的 v0.2.46 包（assets_release.py
+                //    merge_jre 注入）。
+                let cxx_missing = err.contains("libc++_shared")
+                    && cxx_preloaded.is_none()
+                    && ![
+                        "lib/libc++_shared.so",
+                        "lib/server/libc++_shared.so",
+                        "lib/aarch64/libc++_shared.so",
+                        "lib/aarch64/server/libc++_shared.so",
+                    ]
+                    .iter()
+                    .any(|rel| jre_home.join(rel).exists());
+                if cxx_missing {
+                    let _ = std::fs::remove_dir_all(&jre_home);
+                    return Err(format!(
+                        "JRE 包过旧（缺 NDK C++ 运行时 libc++_shared.so）：{} 已自动清理，重新启动将自动重下内置该件的新包（dlerror={err}）",
+                        jre_home.display()
+                    ));
                 }
                 // a) RTLD_LAZY 重试（未引用符号延迟解析，覆盖「符号未就绪」族）
                 let h2 = dlopen(c.as_ptr(), RTLD_LAZY | RTLD_GLOBAL);

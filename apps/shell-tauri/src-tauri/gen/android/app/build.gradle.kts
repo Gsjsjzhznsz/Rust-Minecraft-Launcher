@@ -68,6 +68,19 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // libc++_shared.so 供养（v0.2.46 252 第三根治）：JRE 8/21/25 包（参照
+    // 实现内置谱系）的 libjvm.so 等全部 DT_NEEDED libc++_shared.so（NDK C++
+    // 运行时）——参照实现由 APK jniLibs 提供并落位 nativeLibraryDir（classloader
+    // 命名空间搜索路径），依赖解析自动命中；本工程 Rust/Tauri 链路不引 C++
+    // 运行时，历史构建不带该件。文件放 app/quartz-jni/（app/.gitignore 排除
+    // src/main/jniLibs/**/*.so，专用目录不受 ignore 影响、可入库），经
+    // sourceSets 并入打包；:game 侧 game_bridge.rs 5.6 节 soname 预载即命中，
+    // 旧 JRE 包无需重下。
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir("quartz-jni")
+        }
+    }
 }
 
 kotlin {

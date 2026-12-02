@@ -111,6 +111,21 @@ def merge_jre(java_major):
                       f"assets/runtimes/jre-{java_major}/bin-arm64.tar.xz"):
             with tarfile.open(fileobj=io.BytesIO(apk.read(entry)), mode="r:xz") as t:
                 t.extractall(work, filter="data")  # noqa: S202 — 上游字节，sha256 锁定
+    # v0.2.46 252 第三根治：JRE 全部 JNI 库 DT_NEEDED libc++_shared.so（NDK
+    # C++ 运行时；参照实现由其 APK jniLibs 落位 nativeLibraryDir 提供到
+    # classloader 命名空间搜索路径）—— Quartz APK 是纯 Rust 链路本不带，
+    # 现已由 gen/android/app/quartz-jni/ 内置兑底（game_bridge.rs 5.6 节
+    # soname 预载），JRE 包内再注入一份（JDK9+ 泛布局 lib/；JDK8 老布局
+    # lib/<arch>/）供包内绝对路径预载兑底 + 自动清理重下路径闭环。
+    # 注意：改注入逻辑后须删 download/assets-staging/ 内 jre* 缓存重跑。
+    cxx_dir = "lib/aarch64" if java_major == 8 else "lib"
+    with zipfile.ZipFile(REF_APK) as apk:
+        cxx_bytes = apk.read("lib/arm64-v8a/libc++_shared.so")
+    cxx_dst = os.path.join(work, cxx_dir, "libc++_shared.so")
+    os.makedirs(os.path.dirname(cxx_dst), exist_ok=True)
+    with open(cxx_dst, "wb") as fh:
+        fh.write(cxx_bytes)
+    print(f"[inject] jre{java_major}: {cxx_dir}/libc++_shared.so ({len(cxx_bytes)//1024} KB)")
     merged = []
     for root, dirs, names in os.walk(work):
         for n in dirs + names:

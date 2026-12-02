@@ -81,6 +81,35 @@ Rust 平台分支、CI 产包。完整方案见 **docs/IOS-ADAPTATION-PLAN.md**�
 - 手动触发可指定 release_tag 直接发 Release（与 android.yml 同款输入）；
 - iOS target 编译验证由本流水线承担（沙盒无 Apple SDK，macOS runner 天然具备）。
 
+## 六、Android 252 第三根治：libc++_shared.so 供养链（2026-12-02 follow-up）
+
+实机日志：:game 进程 classpath 48/48 就绪后，libjli/libverify/libjava/libzip/
+libjvm 全线 `dlopen failed: library "libc++_shared.so" not found`（clns-7
+命名空间），退出码 252。根因：JRE25 包（参照实现 Zalith APK 内置包谱系）的
+全部 JNI 库 DT_NEEDED libc++_shared.so（NDK C++ 运行时）——参照实现由其
+APK jniLibs 落位 nativeLibraryDir（classloader 命名空间搜索路径）自动解析；
+Quartz APK 是纯 Rust/Tauri 链路，历史构建不带该件，历史 JRE 包也没有。
+
+实测全谱系（patch_jre_cxx.py 逐一 readelf）：**只有 jre25 动态依赖**
+（NEEDED=libc++_shared/libm/libdl/libc）；jre8/17/21 均为静态链接 C++ 构建，
+天然免疫。三层修复：
+
+- **① APK 供养**：`gen/android/app/quartz-jni/arm64-v8a/libc++_shared.so`
+  入库（取自 nggl4es 包同源字节）+ build.gradle.kts sourceSets 并入打包
+  （app/.gitignore 排除 src/main/jniLibs 的 .so，专用目录绕开）→
+  :game 侧 soname 预载即命中，**旧 JRE 包免重下**；
+- **② JRE 包自含**：assets_release.py merge_jre 注入逻辑 + 一次性
+  patch_jre_cxx.py 落地线上 —— jre25-arm64.tar.xz 注入
+  lib/libc++_shared.so（38,032,856 → 38,476,076 字节，tarfile 流式重打包
+  保元数据），runtime-assets 已重传 + SHA256SUMS 同步，
+  runtime.rs spec_for 体积同步；
+- **③ 自动清理重下**：game_bridge.rs 新增 5.6 节 libc++_shared.so 先行
+  装载（soname → 包内四候选绝对路径，bionic 同命名空间已装载 soinfo 按
+  soname 满足后续 DT_NEEDED，LD_PRELOAD 同款机制一次装载全链生效）；
+  libjvm 失败分支新增 d) C++ 运行时缺失族——预载未命中 + 包内无件 →
+  点名 + 自动清理 jre 目录，重启自动重下新包（runtime.rs 安装判定无哈希
+  钉扎，旧包不自愈，此路径闭环）。
+
 ## 验证
 
 quartz-core 123 测试全绿 + fmt 全绿 + clippy 与基线持平（无新增）+

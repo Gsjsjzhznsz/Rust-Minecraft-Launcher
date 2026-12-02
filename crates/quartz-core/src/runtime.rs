@@ -59,7 +59,7 @@ pub fn spec_for(java_major: u32, arch: &str) -> Option<RuntimeSpec> {
         (17, "arm") => ("arm", "jre17-arm-20210914-release.tar.xz", 37_378_360),
         (17, "x86_64") => ("x86_64", "jre17-x86_64-20210825-release.tar.xz", 39_230_848),
         (21, "arm64") => ("arm64", "jre21-arm64.tar.xz", 25_647_852),
-        (25, "arm64") => ("arm64", "jre25-arm64.tar.xz", 38_032_856),
+        (25, "arm64") => ("arm64", "jre25-arm64.tar.xz", 38_476_076),
         (8, "arm64") => ("arm64", "jre8-arm64.tar.xz", 13_850_488),
         _ => return None,
     };
