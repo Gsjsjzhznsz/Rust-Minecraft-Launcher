@@ -23,9 +23,6 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
-    "ios": {
-      "minimumSystemVersion": "14.0"
-    }
+    "targets": "all"
   }
 }
