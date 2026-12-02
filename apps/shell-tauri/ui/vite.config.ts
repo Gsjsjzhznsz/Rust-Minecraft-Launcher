@@ -15,6 +15,18 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // 真机 dev（tauri ios dev --host）：CLI 会把 devUrl 的 localhost 换成
+    // 网络地址并向子进程注入 TAURI_DEV_HOST（tauri-cli mobile/mod.rs
+    // use_network_address_for_dev_url）。dev server 必须绑同一地址，否则
+    // 真机报「Failed to request http://localhost:5173/」（localhost 在
+    // 设备上解析为设备自身）。桌面 dev 不受影响（env 未设时仍为 localhost）。
+    host: process.env.TAURI_DEV_HOST || false,
+    hmr: process.env.TAURI_DEV_HOST
+      ? { protocol: "ws", host: process.env.TAURI_DEV_HOST, port: 5174 }
+      : undefined,
+    watch: {
+      ignored: ["**/src-tauri/**"],
+    },
   },
   // Pages 演示构建用：VITE_BASE=/Rust-Minecraft-Launcher/demo/ VITE_DEMO=1 npm run build:demo
   base: process.env.VITE_BASE || "/",

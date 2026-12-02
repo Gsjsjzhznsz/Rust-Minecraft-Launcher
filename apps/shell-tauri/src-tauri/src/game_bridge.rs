@@ -2678,25 +2678,47 @@ unsafe fn run_game_from_spec(
 
     // 6) dlopen JRE 依赖（绝对路径，绕开 bionic 启动期缓存的 LD_LIBRARY_PATH）
     //    v0.2.45 退出码 252 根治：实机「libjvm.so dlopen 失败：…/jre25/lib/server/
-    //    libjvm.so」无 dlerror 只给路径 —— 三类根因分别给出可执行诊断：
-    //    a) 符号未解析（RTLD_NOW 对 libjvm 提前拒绝）：依赖先行 —— libjava/
-    //       libverify/libzip 提到 libjvm 之前 + RTLD_LAZY 重试；
+    //    libjvm.so」无 dlerror 只给路径 —— 失败模式分类诊断：
+    //    a) 符号未解析（RTLD_NOW 即时拒绝）：RTLD_LAZY 重试兜底（下方 d 段
+    //       之后的 h2 分支）；
     //    b) 包损坏/半截解包（文件过小）：点名 + 自动清理 jre 目录（下次启动
     //       自动重下，JRE 可再生）；
     //    c) ABI 不符（非 aarch64/glibc 构建）：读 ELF 头点名 machine 类型 +
     //       自动清理。所有失败消息带 dlerror 文本。
     //    d) C++ 运行时缺失（libc++_shared.so，8/21/25 包谱系共性，见 5.6）：
     //       预载未命中 + 包内无件 → 点名 + 自动清理重下。
+    //    v0.2.47 装载顺序根治（26.2 实机 SIGABRT）：「被依赖者先行」——
+    //    bionic 对 dlopen 的 DT_NEEDED 是强制即时解析（RTLD_LAZY 只延迟
+    //    PLT 符号，不延迟依赖库），同命名空间内按 soname 命中已装载
+    //    soinfo。v0.2.45 曾按「libjvm 引用 libjava/libverify 符号」假设
+    //    依赖先行（verify/java/zip 排在 jvm 之前），实机证伪：jre25 的
+    //    libjvm.so 零 JRE 侧未解析符号（NOW 模式在仅 libc++_shared 在场时
+    //    直接成功），反向排序反而令 libverify/libjava/libzip/libnet/
+    //    libnio/libawt/libawt_headless/libfontmanager 全线断链（「library
+    //    "libjvm.so" not found: needed by … in namespace clns-7」），
+    //    libjava 缺席进一步连累 VM 初始化期的 agent 装载（见下
+    //    libinstrument 注）。
+    //    libinstrument（java.instrument 代理库，-javaagent=authlib-injector
+    //    小皮肤验证硬依赖）：JVM 在 VM 初始化期按 jvmtiAgent.cpp
+    //    load_agent_from_relative_path 先试 $JAVA_HOME/lib 全路径 dlopen，
+    //    其 DT_NEEDED [libc++_shared,libjava,libjli,libjvm,libz] 缺
+    //    libjava → 失败后回落裸名（clns-7 搜索路径仅 nativeLibraryDir）
+    //    也失败 → 「Could not find agent library instrument」vm_exit
+    //    SIGABRT（26.2 实机日志）。随链预载后两路均命中（全路径=同路径
+    //    句柄复用，裸名=soname 命中）；包内已确认 lib/libinstrument.so 与
+    //    java.instrument 模块齐备（tar + modules 扫描，runtime-assets 包
+    //    无需重打包）。
     let mut jvm_handle: *mut c_void = ptr::null_mut();
     let libs = [
         "lib/jli/libjli.so",
         "lib/libjli.so",
-        // 依赖先行（v0.2.45）：bionic dlopen RTLD_NOW 会即时解析全部符号 ——
-        // libjvm 若引用 libjava/libverify 的符号而后者尚未加载则必败。
-        "lib/libverify.so",
-        "lib/libjava.so",
-        "lib/libzip.so",
+        // 被依赖者先行：jvm → java →（verify/instrument/zip/net/nio/jimage
+        // → awt → awt_headless/freetype/fontmanager，逐级满足 DT_NEEDED）
         "lib/server/libjvm.so",
+        "lib/libjava.so",
+        "lib/libverify.so",
+        "lib/libinstrument.so",
+        "lib/libzip.so",
         "lib/libnet.so",
         "lib/libnio.so",
         "lib/libjimage.so",
@@ -2778,8 +2800,14 @@ unsafe fn run_game_from_spec(
             } else {
                 eprintln!("[quartz] {} dlopen 失败（跳过）：{err}", p.display());
             }
-        } else if rel.ends_with("libjvm.so") {
-            jvm_handle = h;
+        } else {
+            if rel.ends_with("libjvm.so") {
+                jvm_handle = h;
+            } else if rel.ends_with("libinstrument.so") {
+                eprintln!(
+                    "[quartz] libinstrument.so 预载成功 —— -javaagent（authlib-injector）代理装载命名空间内可解析"
+                );
+            }
         }
     }
     if jvm_handle.is_null() {
