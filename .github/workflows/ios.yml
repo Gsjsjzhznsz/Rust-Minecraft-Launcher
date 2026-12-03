@@ -114,21 +114,27 @@ jobs:
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
           export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
           export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
-          # tauri/custom-protocol 必须显式启用（2026-12-02 实机 12F2E 修复）：
-          # tauri-build 以 DEP_TAURI_DEV 判 dev（tauri crate 未启用
-          # custom-protocol 时为 true → cfg(dev)）——裸 cargo build 缺该
-          # feature，libapp.a 运行时回落 tauri.conf.json 的 devUrl
-          # （localhost:5173），真机加载必败（「Failed to request
-          # http://localhost:5173/」）。tauri ios build 由 CLI 自动带上，
-          # 本流水线直调 cargo 必须手动补齐；启用后 frontendDist（../ui/
-          # dist，上文已先构建）编入包内，运行时走 tauri://localhost 协议。
+          # custom-protocol（官方模板 feature，v0.2.48 落进 Cargo.toml [features]）
+          # 生产构建必须显式启用，dev 判定与资产嵌入双锚点（2026-12-02 实机根治）：
+          # 1) tauri-macros generate_context! 对本 crate 求
+          #    cfg!(feature = "custom-protocol") —— 缺省则 dev=true，资产表嵌空
+          #    且运行时回落 devUrl；启用后 frontendDist（../ui/dist，上文已先
+          #    构建）在编译期编入 staticlib；
+          # 2) tauri crate build.rs cargo:dev=.. -> DEP_TAURI_DEV -> 应用侧
+          #    cfg_alias("dev", ...) —— 运行时据此选 devUrl 或 tauri://localhost。
+          # tauri ios build 由 CLI 自动带上，本流水线直调 cargo 必须手动补齐；
+          # 裸 cargo build 的包真机加载必败（「Failed to request
+          # http://localhost:5173/」）。
           cargo build --target aarch64-apple-ios --lib --release \
-            --features tauri/custom-protocol
+            --features custom-protocol
           LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
           test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
-          mkdir -p gen/apple/Externals/arm64/release
-          cp "$LIB" gen/apple/Externals/arm64/release/libapp.a
-          ls -la gen/apple/Externals/arm64/release/
+          # v0.2.48：路径大小写与 Xcode CONFIGURATION 对齐（Release）——
+          # pre-build script 以 ${CONFIGURATION}=Release 检测预构建产物，
+          # APFS 虽大小写不敏感，显式一致避免依赖文件系统语义。
+          mkdir -p gen/apple/Externals/arm64/Release
+          cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
+          ls -la gen/apple/Externals/arm64/Release/
 
       # ---- Xcode 工程 + 构建 ----
       - name: xcodegen 生成工程
@@ -153,7 +159,13 @@ jobs:
       # ---- 打包 ipa / tipa ----
       - name: 打包未签名 IPA + TrollStore TIPA
         run: |
-          APP=$(find apps/shell-tauri/src-tauri/gen/apple/build/Build/Products -type d -name "*.app" | head -1)
+          # v0.2.48：只认 Release-iphoneos 产品目录 —— project.yml configs 已
+          # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
+          # 配置名不匹配），此处立即报错而非把 debug 包（devUrl + 空资产）
+          # 悄悄打包上架（v0.2.47 真机事故根因）。
+          PROD=apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/Release-iphoneos
+          test -d "$PROD" || { echo "未找到 Release-iphoneos 产品目录（配置回落 debug？）"; ls apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/; exit 1; }
+          APP=$(find "$PROD" -type d -name "*.app" | head -1)
           test -n "$APP" || { echo "未找到 .app 产物"; exit 1; }
           echo "APP=$APP"
           mkdir -p Payload

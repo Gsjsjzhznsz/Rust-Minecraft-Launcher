@@ -2963,6 +2963,11 @@ unsafe fn run_game_from_spec(
     // CreateJavaVM 先失败了；不修则修好 JVM 后必然报「主类未找到」）。
     let env = jenv;
 
+    // v0.2.48 修复：tbl 必须回到函数作用域 —— 854f7a0 重排第 8 节（JEP 486
+    // 分支化）时误将绑定挪进 else 分支，第 9 节（主类定位 / main 调用）的
+    // tbl 全部失联（E0425 ×16，Android CI 三连败根因）。恢复 5f024d4 之前
+    // 的函数级绑定，第 8/9 两节共用。
+    let tbl = &**env;
     // 8) 安装退出捕获 SecurityManager（自研 hook jar）：System.exit/halt 被
     //    否决并转为 ExitSignal，崩溃码沿调用栈返回本函数而非 os::exit。
     //    v0.2.47 JEP 486：JDK 24+ 已移除 SecurityManager（setSecurityManager
@@ -2975,7 +2980,6 @@ unsafe fn run_game_from_spec(
             spec.major
         );
     } else {
-        let tbl = &**env;
         {
             let sm_name = CString::new("com/quartz/game/QuartzExitManager").unwrap();
             let sm_cls = (tbl.FindClass.unwrap())(env, sm_name.as_ptr());

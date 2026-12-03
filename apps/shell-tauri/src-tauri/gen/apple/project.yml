@@ -30,9 +30,16 @@ options:
   deploymentTarget:
     iOS: "14.0"
 fileGroups: [../../src]
+# v0.2.48 根治：配置名必须是标准大小写 Debug/Release（key = 配置名，value =
+# 构建类型）。此前写成全小写 `debug:`/`release:` → xcodeproj 里的配置就叫
+# debug/release，ios.yml 的 `-configuration Release` 匹配失败静默回落 debug
+# 配置：产品目录 debug-iphoneos、pre-build script 拿到 CONFIGURATION=Debug、
+# 找不到 Externals/arm64/Debug/libapp.a → 本地分支无 feature 重编 debug 库
+# → 真机包 dev 模式回落 devUrl（localhost:5173），CI 的 Release libapp.a
+# 被完全无视。回归标准命名后 -configuration Release 正常命中。
 configs:
-  debug: debug
-  release: release
+  Debug: debug
+  Release: release
 settingGroups:
   app:
     base:
@@ -78,7 +85,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: "0.2.47"
+        CFBundleShortVersionString: "0.2.48"
         CFBundleVersion: "1"
         ITSAppUsesNonExemptEncryption: false
         # 沙盒 Documents 对文件 App 暴露：整合包/JRE tar.xz/模组可从任意位置导入
@@ -107,7 +114,7 @@ targets:
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"
-        MARKETING_VERSION: "0.2.47"
+        MARKETING_VERSION: "0.2.48"
       groups: [app]
     dependencies:
       - framework: libapp.a
@@ -159,14 +166,20 @@ targets:
           fi
           CARGO_PROFILE_FLAG=""
           PROFILE_DIR="debug"
+          CARGO_FEATURE_FLAG=""
           if [ "${CONFIGURATION}" = "Release" ]; then
             CARGO_PROFILE_FLAG="--release"
             PROFILE_DIR="release"
+            # Release（生产）构建必须启用 custom-protocol（官方模板同款 feature，
+            # 见 src-tauri/Cargo.toml [features]）：tauri-macros generate_context!
+            # 的 dev 判定与运行时 URL 决策均锚定它，缺省则资产嵌空 + 真机回落
+            # devUrl（v0.2.48 iOS 真机根治）。Debug（tauri ios dev）保持缺省。
+            CARGO_FEATURE_FLAG="--features custom-protocol"
           fi
 
           # SRCROOT = gen/apple；Cargo 工程根 = apps/shell-tauri/src-tauri（两级上）
           cd "$SRCROOT/../.."
-          cargo build --target "$RUST_TARGET" --lib $CARGO_PROFILE_FLAG
+          cargo build --target "$RUST_TARGET" --lib $CARGO_PROFILE_FLAG $CARGO_FEATURE_FLAG
 
           SRC="$CARGO_TARGET_DIR/${RUST_TARGET}/${PROFILE_DIR}/libquartz_shell_lib.a"
           mkdir -p "$(dirname "$DEST")"

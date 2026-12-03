@@ -1,9 +1,18 @@
 [package]
 name = "quartz-shell-tauri"
 description = "Quartz 桌面/移动 Tauri 2 壳层（方案 A：系统 WebView UI + Rust 核心直调）"
-version = "0.2.47"
+version = "0.2.48"
 edition = "2021"
 license = "GPL-3.0-or-later"
+
+# 官方模板同款生产构建 feature（v0.2.48 新增，此前模板渲染时被丢失）：
+# generate_context! 的 dev 判定（tauri-macros 对本 crate 调用
+# cfg!(feature = "custom-protocol")）与运行时 URL 决策（tauri crate 内
+# cfg(dev) → devUrl / cfg(not(dev)) → tauri://localhost + 内嵌资产）均锚定
+# 该 feature。生产构建必须显式启用（ios.yml / 本地 Xcode Release 分支），
+# Debug（tauri ios dev）保持缺省走 devUrl。
+[features]
+custom-protocol = ["tauri/custom-protocol"]
 
 # 独立于根 workspace：Tauri 构建依赖系统级库（Linux webkit2gtk、macOS Xcode、
 # Android NDK 等），在无图形环境/移动 CI 上由专门流水线编译（见 docs/ROADMAP.md）。
