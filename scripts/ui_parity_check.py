@@ -199,7 +199,11 @@ async def main() -> None:
         sk_pixels = await page.evaluate(
             """() => {
               const c = document.querySelector('.skin3d-wrap canvas');
-              const gl = c.getContext('webgl');
+              // v0.2.51 起预览引擎为 skinview3d（three r170+ WebGL2）——
+              // canvas 持有 webgl2 上下文后 getContext('webgl') 返回 null，
+              // 必须按实际类型取回同一上下文。
+              const gl = c.getContext('webgl2') || c.getContext('webgl');
+              if (!gl) throw new Error('无法取回 WebGL 上下文');
               const row = new Uint8Array(4 * c.width);
               gl.readPixels(0, Math.floor(c.height / 2), c.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
               let hit = 0;
@@ -208,8 +212,8 @@ async def main() -> None:
             }"""
         )
         assert sk_pixels > 0, (
-            f"3D 预览中心行 {sk_pixels} 个不透明像素 —— 网格在画但投影出视锥"
-            "（rotateAxis 对角元 / uvv 累加回归）"
+            f"3D 预览中心行 {sk_pixels} 个不透明像素 —— skinview3d 未渲染出模型"
+            "（皮肤加载失败 / WebGL2 不可用 / 渲染循环停摆）"
         )
         await page.screenshot(path=str(OUT / "01b-accounts-skin3d.png"))
         await go_home()

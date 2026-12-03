@@ -55,6 +55,19 @@ def post(path, payload=None):
         return r.status, (r.read().decode() if r.length else "")
 
 
+def raw_request(url, data=b"", headers=None, method="GET"):
+    """任意 URL 的带认证请求（uploads.github.com 资产上传 / 原始下载用）。"""
+    req = urllib.request.Request(url, data=data, headers=headers or _hdr(), method=method)
+    with urllib.request.urlopen(req, timeout=600) as r:
+        return json.loads(r.read().decode())
+
+
+def raw_delete(path):
+    req = urllib.request.Request(f"{API}{path}", headers=_hdr(), method="DELETE")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.status
+
+
 def runs(per_page=25, head_sha=None):
     q = f"/actions/runs?per_page={per_page}"
     if head_sha:

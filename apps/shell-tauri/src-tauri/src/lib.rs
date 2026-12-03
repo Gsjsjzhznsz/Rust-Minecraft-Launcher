@@ -3619,16 +3619,21 @@ fn build_plan_for(
         None => mc_dir.clone(),
     };
     // Android：移植版 LWJGL 合并 jar 替换 Mojang org.lwjgl:*（glibc natives 不可用）
-    // 启动前就地升级老版本 pack（修订版 1 → 2：jar 去 .sha1，消 LWJGL
-    // 「Incompatible Java and native library versions」ERROR，免 154MB 重下）
+    // v0.2.51：旧版 pack（修订版<3，缺 GLFW 3.4 API）先清后判 —— 清理后
+    // is_installed()==false 返回 None，启动链在装配前阻塞重下（见
+    // launch_game 的 ensure_lwjgl_pack 前置），杜绝「计划里引用已删 jar」竞态。
     // v0.2.45：SDL 模式（26.3+ 且 SDL3 运行时就绪）→ LWJGL 3.4.1 官方合并 jar
     //（org.lwjgl.sdl ≥500 类在内）替代 3.3.x glfw-classes —— classpath 最前插
     // + 剔除 Mojang org.lwjgl:* 同语义（jvmops lwjgl_classes_jar 机制复用）。
     let lwjgl_jar = if quartz_core::sdl::needs_sdl(version_id) && sdl_runtime_ok {
         Some(quartz_core::sdl::merged_jar())
-    } else if cfg!(target_os = "android") && lwjgl::is_installed() {
+    } else if cfg!(target_os = "android") {
         let _ = lwjgl::upgrade_in_place();
-        Some(lwjgl::classes_jar())
+        if lwjgl::is_installed() {
+            Some(lwjgl::classes_jar())
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -4543,6 +4548,15 @@ async fn launch_game(
                 },
             );
         }
+    }
+    #[cfg(target_os = "android")]
+    {
+        // v0.2.51：旧版 LWJGL pack（修订版<3，缺 GLFW 3.4 API → MC 26.2
+        // glfwPlatformSupported 闪退）在装配启动计划**之前**清理并阻塞重下
+        //（4.3MB，进度照常上报）—— build_plan_for 读 classes_jar() 必须看到
+        // 新包，先删后装再装配，杜绝「计划里的 jar 已被删」竞态。
+        let _ = lwjgl::upgrade_in_place();
+        ensure_lwjgl_pack(&app)?;
     }
     let (version, plan, major) = build_plan_for(
         &version_id,

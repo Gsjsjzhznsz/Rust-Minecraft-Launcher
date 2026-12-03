@@ -2422,6 +2422,21 @@ pub unsafe extern "system" fn Java_org_lwjgl_opengl_PojavRendererInit_nativeInit
 ) {
 }
 
+/// GLFW.nativeInitializeGLFWNativeBridge —— v0.2.51 换 FCL 3.3.3 合并 jar
+/// （GLFW 3.4 API 补全，MC 26.2 glfwPlatformSupported 闪退根治）后新增的
+/// 类初始化钩子：FCL 的 C 桥借此在 GLFW 类加载后缓存 FindClass/方法 ID。
+/// 本桥的等价缓存已在 JNI_OnLoad / quartz_bridge_notify_rt_vm（OpenJDK 侧
+/// rt_glfw_class + 回调直调 obj/mid 在 nglfwSet*Callback 注册时反查）完成，
+/// 且若缺失本符号，GLFW.<clinit> 的调用会 UnsatisfiedLinkError 致类加载
+/// 失败 —— 导出 no-op + 日志即可。
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_lwjgl_glfw_GLFW_nativeInitializeGLFWNativeBridge(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) {
+    log("GLFW 桥初始化钩子：FCL 3.3.3 jar（缓存已由 JNI_OnLoad 完成，no-op）");
+}
+
 /// VK_getVulkanDriverHandle —— Vulkan/Zink 路径待 M2，当前返回 0。
 #[no_mangle]
 pub unsafe extern "system" fn Java_org_lwjgl_vulkan_VK_getVulkanDriverHandle(

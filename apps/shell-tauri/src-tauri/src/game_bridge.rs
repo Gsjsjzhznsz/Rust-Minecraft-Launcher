@@ -2600,11 +2600,38 @@ unsafe fn run_game_from_spec(
     // JNA 引导库修复（v9）：jna.jar 自带的 linux-aarch64 libjnidispatch 是
     // glibc 构建，bionic 拒载 → com.sun.jna.Native 类初始化失败 →
     // oshi/text2speech 全线 NoClassDefFoundError。jna.boot.library.path
-    // 优先级高于 jar 解包，指向 LWJGL natives 的 bionic 构建即命中。
-    options.push(format!(
-        "-Djna.boot.library.path={}",
-        crate::lwjgl::natives_dir().display()
-    ));
+    // 优先级高于 jar 解包。
+    // v0.2.51：按 MC classpath 的 jna 版本选配套构建 —— 包内 jna/<ver>/ 目录
+    // 携带 5.13.0–5.19.1 逐版本 bionic libjnidispatch.so（26.x 的 5.17.0 期望
+    // JNI 7.0.4，旧包只带 6.1.6 →「Incompatible JNA native library」脏日志 +
+    // oshi 硬件信息缺失）。从 java.class.path 解析 jna-<ver>.jar 得出版本。
+    let jna_boot = {
+        let mut ver: Option<String> = None;
+        for o in &options {
+            if let Some(cp) = o.strip_prefix("-Djava.class.path=") {
+                for entry in cp.split(':') {
+                    // .../net/sf/jna/jna/5.17.0/jna-5.17.0.jar —— 按文件名精确
+                    // 解析（"/jna-" 前缀会误命中 jna-platform/jna-win32 等）。
+                    let file = entry.rsplit('/').next().unwrap_or("");
+                    let Some(stem) = file.strip_suffix(".jar") else {
+                        continue;
+                    };
+                    let Some(rest) = stem.strip_prefix("jna-") else {
+                        continue;
+                    };
+                    // jna-<ver>.jar 且 <ver> 全数字点分（jna-platform/jna-test 等被排除）
+                    let digits_ok =
+                        !rest.is_empty() && rest.split('.').all(|p| p.parse::<u32>().is_ok());
+                    if digits_ok {
+                        ver = Some(rest.to_string());
+                    }
+                }
+            }
+        }
+        ver.and_then(|v| crate::lwjgl::jna_dir_for(&v))
+            .unwrap_or_else(|| crate::lwjgl::natives_dir())
+    };
+    options.push(format!("-Djna.boot.library.path={}", jna_boot.display()));
     options.push("-Djna.nounpack=true".into());
     options.push(format!(
         "-Dorg.lwjgl.system.SharedLibraryExtractPath={}",

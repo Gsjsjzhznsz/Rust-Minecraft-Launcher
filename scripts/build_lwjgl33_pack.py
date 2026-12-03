@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""构建 Quartz 安卓 LWJGL3 运行时包（v3，FCL 1.3.5.0 来源）。
+
+背景（v0.2.51 闪退根治）：
+  gladiolus(2025-01-17) 的 lwjgl-glfw-classes.jar 缺 GLFW 3.4 API —— MC 26.2
+  的 GLX._initGlfw 调 GLFW.glfwPlatformSupported(int) 直接 NoSuchMethodError
+  崩溃（launch-1796310489 实机）。FCL 1.3.5.0（2026-12-02，支持最新 MC 的活跃
+  移植）的 LWJGL 3.3.3 组件集经字节码比对：
+  - GLFW.class 150 方法（含 glfwPlatformSupported/glfwGetPlatform/glfwInitHint
+    全套 GLFW 3.4 API，Java 实现，无需桥新增 native —— 仅多一个
+    nativeInitializeGLFWNativeBridge()V，桥侧 no-op 导出即可）；
+  - 12 个 native 方法中 11 个与 quartz-bridge 现有导出逐一对应
+    （CallbackBridge 4 个也一致）；Functions 表 dlsym 的 pojav* C 符号与
+    桥 #[export_name] 导出完全同名；
+  - keyDownBuffer/mouseDownBuffer/internalChangeMonitorSize/
+    internalWindowSizeChanged 等桥依赖成员全部在位。
+  另收编 FCL 的按 JNA 版本构建的 bionic libjnidispatch.so（5.13.0–5.19.1），
+  根治 MC 26.2（jna 5.17.0 期望 JNI 7.0.4）与旧包 6.1.6 的版本错位噪音。
+
+产物布局（quartz-lwjgl3-android-arm64.zip）：
+  lwjgl-glfw-classes.jar        合并类 jar（core+glfw/opengl+openal+stb+tinyfd+freetype）
+  natives/liblwjgl*.so ...      FCL 3.3.3 bionic natives + libopenal + 默认 jnidispatch(5.17.0)
+  jna/<ver>/libjnidispatch.so   按 JNA 版本专用（启动时按 classpath 的 jna 版本注入 boot path）
+  pack-version                  文本标记
+
+用法：python3 scripts/build_lwjgl33_pack.py [--apk /path/to/fcl.apk] [--out out.zip]
+"""
+import argparse
+import io
+import pathlib
+import struct
+import sys
+import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+# FCL 1.3.5.0 APK 内的 LWJGL 组件 jar（合并入 classes.jar）。
+FCL_JARS = [
+    "assets/app_runtime/lwjgl/3.3.3/lwjgl.jar",
+    "assets/app_runtime/lwjgl/3.3.3/lwjgl-3.3.3-merged-modules.jar",
+    "assets/app_runtime/lwjgl/3.3.3/lwjgl-openal.jar",
+    "assets/app_runtime/lwjgl/3.3.3/lwjgl-stb.jar",
+    "assets/app_runtime/lwjgl/3.3.3/lwjgl-tinyfd.jar",
+    "assets/app_runtime/lwjgl/3.3.3/lwjgl-freetype.jar",
+]
+# 排除：lwjgl-lwjglx（LWJGL2 兼容，1.20+ 不需要）、vulkan（无配套 bionic
+# natives，MC tryLoadingVulkan 本就是 catch-WARN，维持现状）、nanovg/vma/
+# shaderc/spvc（MC 不用）。
+FCL_NATIVES = [
+    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl.so",
+    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl_opengl.so",
+    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl_stb.so",
+    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl_tinyfd.so",
+    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/libfreetype.so",
+    "lib/arm64-v8a/libopenal.so",
+]
+JNA_VERSIONS = ["5.13.0", "5.14.0", "5.15.0", "5.16.0", "5.17.0", "5.18.0", "5.19.1"]
+DEFAULT_JNA = "5.17.0"  # MC 26.x 的 jna 版本
+
+PACK_VERSION = "fcl-1.3.5.0-lwjgl3.3.3-r1"
+
+
+def elf_machine_aarch64(data: bytes) -> bool:
+    return data[:4] == b"\x7fELF" and data[4] == 2 and data[18] == 0xB7 and data[19] == 0
+
+
+def merge_jars(apk: zipfile.ZipFile) -> bytes:
+    """按 FCL_JARS 顺序合并为单一 jar；同名类字节不同即硬失败。"""
+    merged: dict[str, bytes] = {}
+    meta: list[tuple[str, bytes]] = []
+    dirs: set[str] = set()
+    for jar_path in FCL_JARS:
+        data = apk.read(jar_path)
+        with zipfile.ZipFile(io.BytesIO(data)) as j:
+            for info in j.infolist():
+                if info.filename.endswith("/"):
+                    dirs.add(info.filename)
+                    continue
+                payload = j.read(info.filename)
+                if info.filename.startswith("META-INF/"):
+                    # 各 jar 的签名/MANIFEST 互相冲突，全部丢弃；合并产物统一
+                    # 用第一个 jar 的 MANIFEST（LWJGL 类未签名，去签名不影响加载）。
+                    continue
+                if info.filename in merged:
+                    if merged[info.filename] != payload:
+                        raise SystemExit(
+                            f"合并冲突：{info.filename} 在多来源 jar 中字节不同"
+                        )
+                    continue
+                merged[info.filename] = payload
+    # MANIFEST 从第一个 jar 保留
+    first = zipfile.ZipFile(io.BytesIO(apk.read(FCL_JARS[0])))
+    manifest = first.read("META-INF/MANIFEST.MF")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("META-INF/MANIFEST.MF", manifest)
+        for d in sorted(dirs):
+            out.writestr(zipfile.ZipInfo(d), b"")
+        for name in sorted(merged):
+            out.writestr(name, merged[name])
+    return buf.getvalue()
+
+
+def class_contains(jar_bytes: bytes, cls: str, needle: bytes) -> bool:
+    with zipfile.ZipFile(io.BytesIO(jar_bytes)) as z:
+        return needle in z.read(cls)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--apk", default="/tmp/qzdiag/fcl.apk")
+    ap.add_argument("--out", default="/tmp/qzdiag/quartz-lwjgl3-android-arm64.zip")
+    args = ap.parse_args()
+
+    apk_path = pathlib.Path(args.apk)
+    if not apk_path.exists():
+        raise SystemExit(f"APK 不存在：{apk_path}（先下载 FCL release arm64 APK）")
+    apk = zipfile.ZipFile(apk_path)
+
+    jar = merge_jars(apk)
+
+    # ---- 契约自检（构建期钉死，错包当场红） ----
+    glfw = "org/lwjgl/glfw/GLFW.class"
+    for needle in (b"glfwPlatformSupported", b"glfwGetPlatform", b"internalChangeMonitorSize",
+                   b"internalWindowSizeChanged", b"keyDownBuffer", b"mouseDownBuffer",
+                   b"nativeInitializeGLFWNativeBridge", b"pojavexec"):
+        assert needle in bytes(jar) or class_contains(jar, glfw, needle), (
+            f"合并 jar 缺关键符号 {needle.decode()}"
+        )
+    # GLFW.class 与核心类必须在位（freetype 在 3.3.x 位于 org/lwjgl/util/freetype）
+    with zipfile.ZipFile(io.BytesIO(jar)) as z:
+        names = set(z.namelist())
+        for req in (glfw, "org/lwjgl/Version.class", "org/lwjgl/system/JNI.class",
+                    "org/lwjgl/opengl/GL11C.class", "org/lwjgl/openal/AL10.class",
+                    "org/lwjgl/stb/STBImage.class"):
+            assert req in names, f"合并 jar 缺 {req}"
+        ft_count = sum(1 for n in names if n.startswith("org/lwjgl/util/freetype/")
+                       and n.endswith(".class"))
+        assert ft_count >= 200, f"freetype 类仅 {ft_count}（<200，模块漏并）"
+        manifest = z.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
+        assert "Multi-Release: true" in manifest, (
+            "合并 jar MANIFEST 缺 Multi-Release: true（META-INF/versions 覆盖类将不生效）"
+        )
+        # 逐类抽验 GLFW 3.4 API 方法真存在（防只看到常量字符串）
+        from cfparse_lite import parse_methods  # 内联小解析器（scripts/cfparse_lite.py）
+        ms = parse_methods(z.read(glfw))
+        natives = [n for n, d, f in ms if f == "N"]
+        assert "nativeInitializeGLFWNativeBridge" in natives, "GLFW 桥初始化钩子缺失"
+        assert len(natives) == 12, f"GLFW native 方法数 {len(natives)} != 12"
+        jnames = [n for n, d, f in ms]
+        for m in ("glfwPlatformSupported", "glfwGetPlatform", "glfwInitHint"):
+            assert m in jnames, f"GLFW 3.4 API 缺 {m}"
+
+    out = pathlib.Path(args.out)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("pack-version", PACK_VERSION + "\n")
+        z.writestr("lwjgl-glfw-classes.jar", jar)
+        for src in FCL_NATIVES:
+            data = apk.read(src)
+            assert elf_machine_aarch64(data), f"{src} 非 aarch64 ELF"
+            z.writestr("natives/" + src.rsplit("/", 1)[1], data)
+        # 默认 jnidispatch（= 26.x 时代 5.17.0；老 MC 由 jna/<ver> 专用目录接管）
+        for ver in JNA_VERSIONS:
+            data = apk.read(f"assets/app_runtime/jna/{ver}/natives/arm64-v8a/libjnidispatch.so")
+            assert elf_machine_aarch64(data), f"jna/{ver} 非 aarch64 ELF"
+            z.writestr(f"jna/{ver}/libjnidispatch.so", data)
+
+    size = out.stat().st_size
+    print(f"OK {out} {size} 字节（pack={PACK_VERSION}，jar={len(jar)}）")
+
+
+if __name__ == "__main__":
+    main()
