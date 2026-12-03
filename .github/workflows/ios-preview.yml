@@ -1,0 +1,156 @@
+name: iOS UI Preview（模拟器渲染冒烟）
+
+# Quartz iOS 模拟器 UI 预览 —— 参考 Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2
+# 的 ui-smoke.yml（7.0 测试线「frontend preview + shell」）同款模式：
+# 编译 → iPhone 模拟器安装启动 → 真实渲染启动器 UI → 截图 artifact 上传，
+# 无任何 release 步骤（Prisma 同款红线：本工作流仅出测试验证）。
+#
+# 为什么单独工作流（不并进 ios.yml）：
+# - 模拟器腿必须用 aarch64-apple-ios-sim 重编一份 libapp.a（ios.yml 的
+#   device 包是 aarch64-apple-ios，模拟器无法运行 device 切片）；
+# - 与 Prisma development.yml / ui-smoke.yml 同款分组隔离：预览取消组独立，
+#   不取消完整构建，反之亦然。
+#
+# 关键锚点：gen/apple/project.yml pre-build script 已内置 iphonesimulator
+# 分支（RUST_TARGET=aarch64-apple-ios-sim + CFLAGS_aarch64_apple_ios_sim），
+# CI 预构建模式（libapp.a 在位即跳过 cargo）对 sim 腿同样生效 —— 本流水线
+# 先 cargo build 落位 Externals/arm64/Release/libapp.a，xcodebuild sim 直接复用。
+#
+# 渲染判定硬门禁：libapp.a 内 assets/index-* 嵌入键为空即失败 ——
+# v0.2.48 真机 devUrl 回落根因链（custom-protocol 缺失 → 资产表嵌空）的
+# CI 级回归探针（verify_0248.py 同款口径）。
+#
+# 触发 = workflow_dispatch + 窄路径 push（本工作流 / 预览脚本 / UI 源码 /
+# gen/apple 工程面），日常 Rust-only 推送不烧 macOS 预览时长
+# （Prisma「窄路径 = 日常推送不烧 macOS」同款哲学）。
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/ios-preview.yml"
+      - "scripts/ios_ui_preview.sh"
+      - "apps/shell-tauri/ui/src/**"
+      - "apps/shell-tauri/ui/index.html"
+      - "apps/shell-tauri/src-tauri/tauri.conf.json"
+      - "apps/shell-tauri/src-tauri/gen/apple/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: iPhone 模拟器渲染预览
+    # 必须 Apple Silicon（macos-15 = arm64）：sim 腿是 arm64 模拟器切片，
+    # 与 project.yml sim 分支硬编码的 aarch64-apple-ios-sim 一致；
+    # 与 ios.yml 的 macos-15-intel（device 腿排队短，用户裁定）各自独立。
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust stable + iOS sim target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-ios-sim
+          rustc --version && cargo --version
+
+      - name: 安装 xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+
+      # 独立缓存键（ios-sim-*）：与 ios.yml 的 device 缓存（ios-cargo-v2-*）
+      # 互不覆盖 —— 两者 target 目录同路径但 target triple 不同，
+      # 实际落 target/aarch64-apple-ios-sim/ 与 target/aarch64-apple-ios/ 并存。
+      - name: 缓存·cargo（sim target 编译产物）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/shell-tauri/src-tauri/target
+          key: ios-sim-cargo-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: ios-sim-cargo-v1-
+
+      # ---- UI 构建（frontendDist，必须先于 cargo build：编译期内嵌）----
+      - name: 构建 UI（ui/dist）
+        run: |
+          cd apps/shell-tauri/ui
+          npm ci
+          npm run build
+          ls -la dist | head
+
+      # ---- Rust staticlib（aarch64-apple-ios-sim，custom-protocol 内嵌资产）----
+      - name: 构建 Rust（aarch64-apple-ios-sim）
+        run: |
+          cd apps/shell-tauri/src-tauri
+          export SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          export CFLAGS_aarch64_apple_ios_sim="-isysroot ${SDKROOT}"
+          export CXXFLAGS_aarch64_apple_ios_sim="-isysroot ${SDKROOT}"
+          cargo build --target aarch64-apple-ios-sim --lib --release \
+            --features custom-protocol
+          LIB=target/aarch64-apple-ios-sim/release/libquartz_shell_lib.a
+          test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
+          # 渲染判定硬门禁：资产嵌入键（v0.2.48 根因链回归探针）
+          KEYS="$(grep -aoE 'assets/index-[A-Za-z0-9_-]{8}\.(js|css)' "$LIB" | sort -u || true)"
+          echo "嵌入资产键："
+          echo "${KEYS:-（无！）}"
+          test -n "$KEYS" || { echo "✗ libapp.a 内无 assets/index-* 键 —— custom-protocol 资产嵌空，拒绝进入模拟器（devUrl 回落探针）"; exit 1; }
+          mkdir -p gen/apple/Externals/arm64/Release
+          cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
+          ls -la gen/apple/Externals/arm64/Release/
+
+      - name: xcodegen 生成工程
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          xcodegen generate
+
+      - name: xcodebuild（iphonesimulator，未签名）
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          set -o pipefail
+          xcodebuild -project quartz-shell-tauri.xcodeproj \
+            -scheme quartz-shell-tauri_iOS \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS="" ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            build | tail -40
+          # 配置回落探针（v0.2.48 教训）：只认 Release-iphonesimulator
+          PROD=build/Build/Products/Release-iphonesimulator
+          test -d "$PROD" || { echo "✗ 未找到 Release-iphonesimulator（配置回落 debug？）"; ls build/Build/Products/ 2>/dev/null; exit 1; }
+          find "$PROD" -maxdepth 1 -name "*.app"
+
+      # ---- 模拟器安装启动 + 渲染截图（Prisma smoke 同款交付面）----
+      - name: 模拟器安装启动 + 渲染截图
+        run: sh scripts/ios_ui_preview.sh
+
+      - name: 上传预览产物（截图 + 日志）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quartz-ios-ui-preview
+          path: |
+            build/ios-preview/*.png
+            build/ios-preview/*.log
+          if-no-files-found: ignore
+          retention-days: 30
