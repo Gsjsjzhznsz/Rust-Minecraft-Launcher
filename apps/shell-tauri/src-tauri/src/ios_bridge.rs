@@ -135,12 +135,58 @@ pub fn launch_in_process(
     );
 
     if rc < 0 {
-        // 负数 = 启动器侧错误（Prisma 错误码族）；JLI_Launch 阶段失败即终态
+        // 负数 = 启动器侧错误（Prisma 错误码族）；JLI_Launch 阶段失败即终态。
+        // M-i1 崩溃基线：复用 crash 引擎分析（日志全文含 dup2 后的 JVM
+        // stdout/stderr + dyld 报错；桥诊断作 launch 尾部）—— 规则库随此引用
+        // 进入 iOS 链接（此前 analyze 无调用点被链接器整表剥离）。
         let reason = if diag.is_empty() {
             format!("iOS 启动失败（rc={rc}）")
         } else {
             format!("iOS 启动失败：{diag}")
         };
+        let mut analysis_headline: Option<String> = None;
+        let mut analysis_severity: Option<String> = None;
+        let mut analysis_id: Option<String> = None;
+        if quartz_core::settings::load().crash_analysis.unwrap_or(true) {
+            let game_log = std::fs::read_to_string(log_path).unwrap_or_default();
+            let jit_state = probe_environment()
+                .get("jit_state")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(-1)
+                .to_string();
+            let log_file_name = log_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            let extra = [
+                ("jre_root", jre_root.to_string_lossy().into_owned()),
+                ("jit_state", jit_state),
+            ];
+            let extra_refs: Vec<(&str, &str)> =
+                extra.iter().map(|(a, b)| (*a, b.as_str())).collect();
+            let analysis = quartz_core::crash::analyze(
+                rc,
+                &version_id,
+                &game_log,
+                &format!("[quartz] quartz_ios_launch_game rc={rc} diag={diag}"),
+                &extra_refs,
+                log_file_name.as_deref(),
+            );
+            analysis_headline = Some(analysis.headline.clone());
+            analysis_severity = Some(quartz_core::crash::severity_tag(&analysis.severity));
+            match quartz_core::crash::write_report(&analysis) {
+                Ok(id) => analysis_id = Some(id),
+                Err(e) => {
+                    let _ = app.emit(
+                        "launch://log",
+                        &LaunchLog {
+                            source: "quartz".into(),
+                            line: format!("[quartz] 崩溃报告落盘失败：{e}"),
+                        },
+                    );
+                }
+            }
+            let _ = app.emit("crash://report", &analysis);
+        }
         let _ = app.emit(
             "launch://exit",
             &LaunchExit {
@@ -148,9 +194,9 @@ pub fn launch_in_process(
                 version: version_id.clone(),
                 log_file: Some(log_path.to_string_lossy().into_owned()),
                 log_tail: Some(reason.clone()),
-                analysis_headline: None,
-                analysis_severity: None,
-                analysis_id: None,
+                analysis_headline,
+                analysis_severity,
+                analysis_id,
             },
         );
         return Err(reason);
