@@ -236,6 +236,36 @@ const RULES: &[CrashRule] = &[
         suggestion: "升级启动器到 v0.2.47+（:game 侧已按 Java 版本裁剪该选项）。若仍复现，检查外部注入的 JVM 参数里是否带 -Djava.security.manager。",
         confidence: 99,
     },
+    // ---- iOS 同进程 JVM（M-i1 实机链路，v0.2.49）----
+    CrashRule {
+        id: "ios-dyld-load-fail",
+        title: "iOS dyld 装载失败（JVM/依赖 dylib 缺失或架构不符）",
+        category: Category::Java,
+        severity: Severity::Fatal,
+        needles: &[
+            "Library not loaded:",
+            "dyld[",
+            "Symbol not found:",
+            "no suitable image found",
+        ],
+        detail: "iOS 无独立进程（fork 禁止），JVM 经 dlopen libjli.dylib 同进程装载；dyld 报 Library not loaded / Symbol not found 即 JRE pack 的 dylib 依赖链断裂（LD_LIBRARY_PATH 缺 lib/server 或 pack 不完整）。",
+        suggestion: "到 设置→环境 重装对应 Java 运行时（v0.2.49 起自动下载 iOS pack）；若复现请导出 logs/launch-*.log 反馈（含 dyld 完整报错）。",
+        confidence: 90,
+    },
+    CrashRule {
+        id: "ios-jetsam-kill",
+        title: "iOS 内存上限终止（Jetsam，同进程 JVM 陪葬）",
+        category: Category::Memory,
+        severity: Severity::Fatal,
+        needles: &[
+            "EXC_RESOURCE RESOURCE_TYPE_MEMORY",
+            "JetsamEvent",
+            "terminating due to JIT memory limit",
+        ],
+        detail: "iOS 按 Jetsam 策略强杀超限进程：普通侧载无 increased-memory-limit entitlement，JVM 堆 + 元空间超限即整个 app 被杀（无 hs_err）。TrollStore 安装自动提升内存上限（方案 §2.2 JIT 矩阵）。",
+        suggestion: "用 TrollStore 渠道（tipa）安装以获得内存上限提升；降低启动配置的内存（如 2048MB → 1024MB）后重试。",
+        confidence: 85,
+    },
     // ---- 渲染层 ----
     CrashRule {
         id: "renderer-egl-fail",

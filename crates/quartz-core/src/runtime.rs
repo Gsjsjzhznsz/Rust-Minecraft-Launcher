@@ -71,6 +71,41 @@ pub fn spec_for(java_major: u32, arch: &str) -> Option<RuntimeSpec> {
     })
 }
 
+/// iOS pack（M-i1 可启动）：PojavLauncherTeam/android-openjdk-build-multiarch
+/// 同源 iOS aarch64 构建（与 Amethyst/Prisma 的 assets.angelauramc.dev 分发
+/// 完全一致，本仓 runtime-assets 收编字节同源副本）。
+///
+/// 布局与 Android 同约定（tar 顶层 `./` 无包装目录），关键差异：
+/// - JVM 装载不 exec bin/java（iOS 沙盒 W^X 禁 exec），走 dlopen
+///   lib/libjli.dylib → JLI_Launch（QuartzIosBridge.m），因此校验目标是
+///   dylib 而非可执行文件；
+/// - JDK9+ 布局 lib/libjli.dylib + lib/server/libjvm.dylib；JDK8 老布局
+///   lib/jli/libjli.dylib + lib/server/libjvm.dylib（与 Android JDK8 同理）。
+pub fn spec_for_ios(java_major: u32) -> Option<RuntimeSpec> {
+    let (file, size): (&'static str, u64) = match java_major {
+        8 => ("jre8-ios-arm64-20260712-release.tar.xz", 27_531_764),
+        17 => ("jre17-ios-arm64-20260708-release.tar.xz", 21_921_500),
+        21 => ("jre21-ios-arm64-20260708-release.tar.xz", 24_063_052),
+        25 => ("jre25-ios-arm64-20260710-release.tar.xz", 24_420_952),
+        _ => return None,
+    };
+    Some(RuntimeSpec {
+        java_major,
+        arch: "ios-aarch64",
+        file,
+        size,
+    })
+}
+
+/// 按当前平台路由 pack 收录（UI specAvailable / 下载入口统一走这里）。
+pub fn spec_available(java_major: u32) -> bool {
+    if crate::platform::host_os() == crate::platform::HostOs::Ios {
+        spec_for_ios(java_major).is_some()
+    } else {
+        spec_for(java_major, crate::platform::host_arch()).is_some()
+    }
+}
+
 /// JVM pack 安装目录：runtime_dir()/jre<主版本>。
 pub fn install_dir(java_major: u32) -> PathBuf {
     paths::runtime_dir().join(format!("jre{java_major}"))
@@ -92,12 +127,37 @@ fn jvm_lib_paths(java_major: u32) -> [&'static str; 2] {
     }
 }
 
-/// 是否已安装（bin/java + libjvm.so 双重判定，防半截解包）。
+/// iOS libjli.dylib 相对路径：JDK9+ 为 lib/，JDK8 老布局为 lib/jli/。
+fn ios_jli_paths(java_major: u32) -> [&'static str; 2] {
+    if java_major == 8 {
+        ["lib/jli/libjli.dylib", "lib/libjli.dylib"]
+    } else {
+        ["lib/libjli.dylib", "lib/jli/libjli.dylib"]
+    }
+}
+
+/// iOS libjvm.dylib 相对路径：iOS 构建统一 lib/server/（个别裁剪包平铺
+/// lib/ 也接受）。QuartzIosBridge.m 的探测/装载路径与此逐位对齐。
+fn ios_jvm_paths() -> [&'static str; 2] {
+    ["lib/server/libjvm.dylib", "lib/libjvm.dylib"]
+}
+
+/// 是否已安装（平台感知）：
+/// - Android/桌面：bin/java + libjvm.so 双重判定，防半截解包；
+/// - iOS：libjli.dylib + libjvm.dylib（dlopen 装载目标，与 ObjC 桥同口径）。
 pub fn is_installed(java_major: u32) -> bool {
-    java_bin(java_major).exists()
-        && jvm_lib_paths(java_major)
+    if crate::platform::host_os() == crate::platform::HostOs::Ios {
+        let dir = install_dir(java_major);
+        ios_jli_paths(java_major)
             .iter()
-            .any(|p| install_dir(java_major).join(p).exists())
+            .any(|p| dir.join(p).exists())
+            && ios_jvm_paths().iter().any(|p| dir.join(p).exists())
+    } else {
+        java_bin(java_major).exists()
+            && jvm_lib_paths(java_major)
+                .iter()
+                .any(|p| install_dir(java_major).join(p).exists())
+    }
 }
 
 /// 从 release 元文件读 JAVA_VERSION（不 spawn 进程，纯文件读取）。
@@ -111,22 +171,43 @@ pub fn installed_version(java_major: u32) -> Option<String> {
     None
 }
 
-/// 安装完整性校验：bin/java / libjvm.so / release 三要素。
+/// 安装完整性校验（平台感知）：
+/// - Android/桌面：bin/java / libjvm.so / release 三要素；
+/// - iOS：libjli.dylib / libjvm.dylib / release 三要素（bin/java 不可 exec，
+///   不作为校验目标）。
 pub fn verify_install(java_major: u32) -> Result<String> {
+    let ios = crate::platform::host_os() == crate::platform::HostOs::Ios;
     let dir = install_dir(java_major);
-    if !java_bin(java_major).exists() {
-        return Err(Error::Other(format!(
-            "JRE pack 不完整（缺少 {}）",
-            dir.join("bin/java").display()
-        )));
-    }
-    if !jvm_lib_paths(java_major)
-        .iter()
-        .any(|p| dir.join(p).exists())
-    {
-        return Err(Error::Other(
-            "JRE pack 不完整（缺少 lib*/server/libjvm.so）".to_string(),
-        ));
+    if ios {
+        let jli_ok = ios_jli_paths(java_major)
+            .iter()
+            .any(|p| dir.join(p).exists());
+        let jvm_ok = ios_jvm_paths().iter().any(|p| dir.join(p).exists());
+        if !jli_ok || !jvm_ok {
+            return Err(Error::Other(format!(
+                "JRE pack 不完整（缺少 {}）",
+                if jli_ok {
+                    dir.join(ios_jvm_paths()[0]).display().to_string()
+                } else {
+                    dir.join(ios_jli_paths(java_major)[0]).display().to_string()
+                }
+            )));
+        }
+    } else {
+        if !java_bin(java_major).exists() {
+            return Err(Error::Other(format!(
+                "JRE pack 不完整（缺少 {}）",
+                dir.join("bin/java").display()
+            )));
+        }
+        if !jvm_lib_paths(java_major)
+            .iter()
+            .any(|p| dir.join(p).exists())
+        {
+            return Err(Error::Other(
+                "JRE pack 不完整（缺少 lib*/server/libjvm.so）".to_string(),
+            ));
+        }
     }
     Ok(installed_version(java_major).unwrap_or_else(|| format!("{java_major}")))
 }
@@ -143,11 +224,22 @@ pub async fn download_and_install(
     arch: &str,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<PathBuf> {
-    let spec = spec_for(java_major, arch).ok_or_else(|| {
-        Error::Other(format!(
-            "暂无 Java {java_major}（{arch}）的运行时 pack 下载源（收录：8/21/25 arm64、17 三架构）"
-        ))
-    })?;
+    // 平台路由：iOS 走 iOS pack（arch 参数在 iOS 上无意义 —— pack 收录按
+    // os 细分而非 arch；桌面/Android 维持原 arm64/arm/x86_64 口径）。
+    let ios = crate::platform::host_os() == crate::platform::HostOs::Ios;
+    let spec = if ios {
+        spec_for_ios(java_major).ok_or_else(|| {
+            Error::Other(format!(
+                "暂无 Java {java_major}（iOS）的运行时 pack 下载源（收录：8/17/21/25）"
+            ))
+        })?
+    } else {
+        spec_for(java_major, arch).ok_or_else(|| {
+            Error::Other(format!(
+                "暂无 Java {java_major}（{arch}）的运行时 pack 下载源（收录：8/21/25 arm64、17 三架构）"
+            ))
+        })?
+    };
 
     let jres = paths::runtime_dir();
     std::fs::create_dir_all(&jres)?;
@@ -323,6 +415,57 @@ pub(crate) mod tests {
         assert!(spec_for(21, "arm").is_none());
         assert!(spec_for(8, "x86_64").is_none());
         assert!(spec_for(17, "riscv").is_none());
+
+        // M-i1：iOS pack 四版本收录（与 runtime-assets 上传件字节级对齐）
+        for (major, file, min, max) in [
+            (
+                8u32,
+                "jre8-ios-arm64-20260712-release.tar.xz",
+                20_000_000u64,
+                30_000_000u64,
+            ),
+            (
+                17,
+                "jre17-ios-arm64-20260708-release.tar.xz",
+                20_000_000,
+                26_000_000,
+            ),
+            (
+                21,
+                "jre21-ios-arm64-20260708-release.tar.xz",
+                22_000_000,
+                28_000_000,
+            ),
+            (
+                25,
+                "jre25-ios-arm64-20260710-release.tar.xz",
+                22_000_000,
+                28_000_000,
+            ),
+        ] {
+            let s = spec_for_ios(major).expect("iOS JRE 必须有源");
+            assert_eq!(s.file, file);
+            assert_eq!(s.arch, "ios-aarch64");
+            assert!(s.size > min && s.size < max, "jre{major} size {}", s.size);
+            assert_eq!(
+                s.url(),
+                format!(
+                    "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/{file}"
+                )
+            );
+        }
+        assert!(spec_for_ios(11).is_none());
+    }
+
+    #[test]
+    fn ios_dylib_layout_candidates() {
+        // iOS 校验路径候选：JDK9+ lib/libjli.dylib，JDK8 老布局 lib/jli/
+        assert_eq!(ios_jli_paths(17)[0], "lib/libjli.dylib");
+        assert_eq!(ios_jli_paths(21)[0], "lib/libjli.dylib");
+        assert_eq!(ios_jli_paths(8)[0], "lib/jli/libjli.dylib");
+        // libjvm 统一 lib/server/（平铺 lib/ 兜底接受）
+        assert_eq!(ios_jvm_paths()[0], "lib/server/libjvm.dylib");
+        assert_eq!(ios_jvm_paths()[1], "lib/libjvm.dylib");
     }
 
     #[test]

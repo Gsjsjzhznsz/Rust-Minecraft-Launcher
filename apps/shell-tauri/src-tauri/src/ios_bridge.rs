@@ -18,6 +18,7 @@ use std::ffi::{c_char, c_int, CString};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
+use quartz_core::runtime;
 
 // ObjC 桥 C ABI（libapp.a 同链接单元，链接期符号解析）。
 extern "C" {
@@ -69,7 +70,7 @@ pub fn preflight_info() -> serde_json::Value {
 pub fn launch_in_process(
     version_id: String,
     plan: crate::jvmops::LaunchPlan,
-    _major: u32,
+    major: u32,
     app: tauri::AppHandle,
     log_file: Arc<Mutex<Option<std::fs::File>>>,
     log_path: &Path,
@@ -77,15 +78,15 @@ pub fn launch_in_process(
     use std::io::Write;
 
     let jre_root = jre_root_for(plan.java_major);
-    if !jre_root.exists() {
-        return Err(format!(
-            "iOS JRE 运行时未就位：{} 不存在。\nM-i1 里程碑将接入 runtime-assets 的 ios/aarch64 JRE pack 自动下载；\
-             当前可在「设置 → 环境」导入 tar.xz 包。",
-            jre_root.display()
-        ));
+    // M-i1：就位判定与 quartz-core runtime 同口径（libjli/libjvm dylib），
+    // 未就位时返回 RUNTIME_MISSING 让 UI 自动下载（runtime::download_and_install
+    // 已平台路由 iOS pack），不再提示手动导入。
+    if !jre_root.exists() || !runtime::is_installed(major) {
+        return Err(format!("RUNTIME_MISSING:{major}"));
     }
 
-    // plan_json（ObjC 桥 NSJSONSerialization 解析口径）
+    // plan_json（ObjC 桥 NSJSONSerialization 解析口径）；log_file 供桥 dup2
+    // 重定向 JVM stdout/stderr —— 与本文件下方写头的日志同一文件（追加模式）。
     let plan_json = serde_json::json!({
         "jvm_args": plan.jvm_args,
         "classpath": plan.classpath.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
@@ -94,6 +95,7 @@ pub fn launch_in_process(
         "working_dir": plan.working_dir.to_string_lossy(),
         "natives_dir": plan.natives_dir.to_string_lossy(),
         "memory_mb": plan.memory_mb,
+        "log_file": log_path.to_string_lossy(),
     })
     .to_string();
     let plan_c = CString::new(plan_json).map_err(|e| format!("plan_json 含 NUL：{e}"))?;
@@ -171,18 +173,19 @@ pub fn launch_in_process(
     Ok(())
 }
 
-/// iOS JRE pack 根（runtime-assets ios/aarch64 布局预声明；M-i1 收编二进制）。
+/// iOS JRE pack 根（M-i1 已实装：runtime::download_and_install 平台路由到
+/// ios pack，落位路径与 Android 同约定 runtime_dir()/jre{major}）。
 ///
-/// 布局与 Android 对齐：jres/jre{major}/（lib/libjli.dylib + lib/libjvm.dylib），
-/// 区别仅在 iOS 的 jres 根随沙盒容器（无 FUSE noexec 约束，dlopen 即可）。
+/// jres 根 = init_storage 注入的统一根（QUARTZ_JRES_ROOT env 与
+/// paths::runtime_dir() 双写同步，见 lib.rs init_storage）；iOS 沙盒无 FUSE
+/// noexec 约束，dlopen 即可（bin/java 本就不可 exec，装载全走 dylib）。
 pub fn jre_root_for(java_major: u32) -> std::path::PathBuf {
-    // 优先 QUARTZ_JRE_ROOT（init_storage 注入的统一 jres 根）
     if let Ok(root) = std::env::var("QUARTZ_JRES_ROOT") {
         if !root.trim().is_empty() {
             return Path::new(&root).join(format!("jre{java_major}"));
         }
     }
-    crate::paths::game_root().join("jres").join(format!("jre{java_major}"))
+    quartz_core::paths::runtime_dir().join(format!("jre{java_major}"))
 }
 
 /// iOS 端停止游戏：同进程 JVM 无法 SIGKILL（会带走启动器），M-i0 返回未支持；

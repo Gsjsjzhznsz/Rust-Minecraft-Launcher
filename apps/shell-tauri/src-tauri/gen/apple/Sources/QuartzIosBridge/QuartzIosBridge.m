@@ -13,9 +13,11 @@
 
 #import "QuartzIosBridge.h"
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <objc/runtime.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 
 #import <UIKit/UIKit.h>
 
@@ -96,10 +98,18 @@ int quartz_ios_probe_environment(char *out_buf, int out_len) {
         NSString *jreRootStr = @"";
         if (jre_root && strlen(jre_root) > 0) {
             jreRootStr = [NSString stringWithUTF8String:jre_root];
+            // dylib 候选路径（与 quartz-core runtime.rs ios_jli_paths/ios_jvm_paths
+            // 逐位对齐）：JDK9+ lib/libjli.dylib，JDK8 老布局 lib/jli/；
+            // libjvm 统一 lib/server/（平铺 lib/ 兑底接受）。
             NSString *jli = [jreRootStr stringByAppendingPathComponent:@"lib/libjli.dylib"];
-            NSString *jvm = [jreRootStr stringByAppendingPathComponent:@"lib/libjvm.dylib"];
-            if (access(jli.fileSystemRepresentation, R_OK) == 0 &&
-                access(jvm.fileSystemRepresentation, R_OK) == 0) {
+            NSString *jli8 = [jreRootStr stringByAppendingPathComponent:@"lib/jli/libjli.dylib"];
+            NSString *jvm = [jreRootStr stringByAppendingPathComponent:@"lib/server/libjvm.dylib"];
+            NSString *jvmFlat = [jreRootStr stringByAppendingPathComponent:@"lib/libjvm.dylib"];
+            BOOL jliOk = access(jli.fileSystemRepresentation, R_OK) == 0
+                || access(jli8.fileSystemRepresentation, R_OK) == 0;
+            BOOL jvmOk = access(jvm.fileSystemRepresentation, R_OK) == 0
+                || access(jvmFlat.fileSystemRepresentation, R_OK) == 0;
+            if (jliOk && jvmOk) {
                 jre_ready = YES;
             }
         }
@@ -147,10 +157,14 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     // --- 环境变量（JVM 启动前必须就位）---
     setenv("JAVA_HOME", jreRoot.UTF8String, 1);
     NSString *jreLib = [jreRoot stringByAppendingPathComponent:@"lib"];
+    NSString *jreLibJli = [jreLib stringByAppendingPathComponent:@"jli"];
+    NSString *jreLibServer = [jreLib stringByAppendingPathComponent:@"server"];
     NSString *jreBin = [jreRoot stringByAppendingPathComponent:@"bin"];
     // LD_LIBRARY_PATH 先行：libjvm 依赖 libjava/libverify/libzip 族
-    // （Android v0.2.45 依赖先行教训同款），bionic 不参与，dyld 自行解析。
-    setenv("LD_LIBRARY_PATH", [NSString stringWithFormat:@"%@:%@:%@", jreLib, jreBin, jreLib].UTF8String, 1);
+    // （Android v0.2.45 依赖先行教训同款），dyld 自行解析；iOS pack 的
+    // libjvm 在 lib/server/，JDK8 libjli 在 lib/jli/ —— 三级全部入库。
+    setenv("LD_LIBRARY_PATH", [NSString stringWithFormat:@"%@:%@:%@:%@:%@",
+        jreLib, jreLibJli, jreLibServer, jreBin, jreLib].UTF8String, 1);
     setenv("PATH", [NSString stringWithFormat:@"%@:/usr/bin:/bin:%@", jreBin, NSHomeDirectory()].UTF8String, 1);
     setenv("HACK_IGNORE_START_ON_FIRST_THREAD", "1", 1);
     // JVM 不吃 CWD 参数（jvmops 已把 -XX:ErrorFile 等写成绝对路径）；
@@ -158,10 +172,28 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     chdir(workingDir.fileSystemRepresentation);
     setenv("QUARTZ_GAME_CWD", workingDir.UTF8String, 1);
 
-    // --- dlopen libjli.dylib ---
-    NSString *jliPath = [jreLib stringByAppendingPathComponent:@"libjli.dylib"];
-    if (access(jliPath.fileSystemRepresentation, R_OK) != 0) {
-        quartz_set_last_error([NSString stringWithFormat:@"无可用 JRE 运行时：%@ 不存在（QUARTZ_JRE_ROOT=%@）", jliPath, jreRoot]);
+    // stdout/stderr → 启动日志文件（Rust 侧已建且 UI 可读的 logs/launch-*.log）。
+    // JVM/游戏全部输出（含 hs_err 落盘前的 panic 打印）进同一文件，app 崩溃后
+    // 重进可读 —— 同进程无崩溃隔离（fork 禁止）时的取证通道。
+    NSString *logFile = plan[@"log_file"];
+    if (logFile.length > 0) {
+        int lfd = open(logFile.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (lfd >= 0) {
+            dup2(lfd, STDOUT_FILENO);
+            dup2(lfd, STDERR_FILENO);
+            if (lfd > STDERR_FILENO) close(lfd);
+            NSLog(@"[QuartzIosBridge] stdout/stderr -> %@", logFile);
+        }
+    }
+
+    // --- dlopen libjli.dylib（候选路径：JDK9+ lib/，JDK8 lib/jli/）---
+    NSString *jliPath = nil;
+    for (NSString *cand in @[ [jreLib stringByAppendingPathComponent:@"libjli.dylib"],
+                             [jreLib stringByAppendingPathComponent:@"jli/libjli.dylib"] ]) {
+        if (access(cand.fileSystemRepresentation, R_OK) == 0) { jliPath = cand; break; }
+    }
+    if (jliPath == nil) {
+        quartz_set_last_error([NSString stringWithFormat:@"无可用 JRE 运行时：%@/lib[/jli]/libjli.dylib 均不存在（QUARTZ_JRE_ROOT=%@）", jreRoot, jreRoot]);
         return -3;
     }
     if (!gQuartzJliHandle) {

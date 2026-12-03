@@ -1,6 +1,6 @@
 # Quartz iOS 适配方案（v0.2.46 立项）
 
-> 状态：**M-i0 地基已落地**（本文件随 v0.2.46 提交）。
+> 状态：**M-i0 地基已落地（v0.2.46）→ M-i1 可启动已落库（v0.2.49）**。
 > 参考项目：**Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher**（Amethyst-iOS-MyRemastered fork，
 > Objective-C，同属 Pojav iOS 谱系）+ Prisma-Minecraft-iOS-Launcher2（Fluent UI 测试线）。
 > 目标：Quartz（Tauri 2 + Svelte + Rust）跑通 iOS 侧载链路，iPad 优先，iPhone 可用。
@@ -201,19 +201,24 @@ xcodebuild -scheme quartz-shell-tauri_iOS -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 | 5 | CI ios.yml：macos-15-arm64 未签名 ipa + tipa 产出（manual/tag 触发） | ✔ |
 | 6 | app-icon.png → iOS AppIcon 单尺寸 1024 | ✔ |
 
-### M-i1 可启动（下一版本）
+### M-i1 可启动（v0.2.49 落地）
 
-1. **iOS JRE pack**：对标 Pojav iOS 的 OpenJDK iOS port 二进制，收编进
-   runtime-assets 预发行版（ios/aarch64/jre{17,21,25}.tar.xz），quartz-core
-   runtime 模块按 os=ios 路由下载/解压/校验（复用 Android 的完整性自检经验：
-   libjvm 大小阈值 + ELF 头 ABI 抽检，v0.2.45 同款）；
-2. **QuartzIosBridge 启动实装**：dlopen libjli.dylib → JLI_Launch 全参数装配
-   （classpath 来自 quartz-core LaunchPlan，argv 转换 + 内存上限 env）；
-   exit 抑制（headless 装 Forge 用）+ stdout/stderr 重定向 → `launch://log`；
-3. **JIT 轨**：TrollStore 自动（csops 探测）→ 未启用时 UI 引导（StikDebug/
-   SideStore 深链，120s 有界等待），iOS 26+ UniversalJIT26 脚本轨道预埋；
-4. **崩溃基线**：panic hook 落盘已有；补 hs_err 解析（crash 引擎规则复用，
-   iOS 语境关键词：dyld 符号缺失/内存 jetsam/签名 entitlement）。
+1. **iOS JRE pack**：✔ v0.2.49 —— runtime-assets 收编 Pojav 同源
+   ios-aarch64 构建（jre8/17/21/25 四包，SHA256SUMS 增量 6 行）；
+   quartz-core runtime.rs 平台路由 `spec_for_ios`（校验目标 = dylib：
+   JDK9+ lib/libjli.dylib、JDK8 lib/jli/、libjvm lib/server/），
+   `download_and_install` iOS 自动下载与 Android 同体验；
+2. **QuartzIosBridge 启动实装**：✔ 基座在 v0.2.46（dlopen libjli →
+   JLI_Launch 全参数装配 + Prisma 错误码族），v0.2.49 补 dylib 候选路径
+   （jre8 老布局 lib/jli/）+ LD_LIBRARY_PATH 三级 + stdout/stderr dup2
+   重定向（logs/launch-*.log，app 陪葬后取证）；exit 抑制（headless 装
+   Forge 用）仍留 M-i3；
+3. **JIT 轨**：✔ 探测实装（TrollStore 特征 + csops get-task-allow），v0.2.49
+   起 preflight 暴露 jit_state/jre_ready 供 UI 引导；深链引导（StikDebug/
+   SideStore）与 iOS 26+ UniversalJIT26 轨道仍待接；
+4. **崩溃基线**：✔ v0.2.49 —— crash 引擎新增 iOS 规则（dyld 装载失败 /
+   Jetsam 内存终止）；hs_err iOS 关键词细分（dyld 符号缺失/jetsam/签名
+   entitlement）随实机日志继续补。
 
 ### M-i2 可玩（再下一版本）
 

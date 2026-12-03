@@ -1411,7 +1411,8 @@ fn get_runtime_status(java_major: u32) -> serde_json::Value {
         "installed": runtime::is_installed(java_major),
         "version": runtime::installed_version(java_major),
         "path": runtime::install_dir(java_major).to_string_lossy(),
-        "specAvailable": runtime::spec_for(java_major, host_arch()).is_some(),
+        // M-i1：平台路由收录（iOS 走 ios pack 口径，与下载入口同源）
+        "specAvailable": runtime::spec_available(java_major),
     })
 }
 
@@ -3481,16 +3482,28 @@ fn launch_preflight(version_id: String) -> serde_json::Value {
         })
         .unwrap_or(false);
     let account_ok = auth::active_account().unwrap_or(None).is_some();
-    json!({
+    let mut pf = json!({
         "versionInstalled": chain_ok.is_some() && jar_installed,
         "versionJsonOk": chain_ok.is_some(),
         "javaMajor": java_major,
         "accountOk": account_ok,
         "runtimeInstalled": runtime::is_installed(java_major),
-        "runtimeSpecAvailable": runtime::spec_for(java_major, host_arch()).is_some(),
+        "runtimeSpecAvailable": runtime::spec_available(java_major),
         "runtimeVersion": runtime::installed_version(java_major),
         "runtimeDir": runtime::install_dir(java_major).to_string_lossy(),
-    })
+    });
+    // M-i1：iOS 追加桥探测（JIT 状态 / JRE 就位 / 设备信息）—— UI 启动页
+    // 可直接展示「TrollStore JIT 就绪 / 需侧载工具」与运行时下载引导。
+    #[cfg(target_os = "ios")]
+    {
+        let probe = ios_bridge::preflight_info();
+        if let Some(obj) = pf.as_object_mut() {
+            for (k, v) in probe.as_object().unwrap_or(&serde_json::Map::new()) {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    pf
 }
 
 /// --quickPlayServer 版本门控：1.20+（旧式版本号 1.x.y）与 26.x（新版式）。
