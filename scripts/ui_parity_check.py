@@ -180,6 +180,39 @@ async def main() -> None:
             f" / grid_w={grid_box and round(grid_box['width'])}"
         )
         await page.screenshot(path=str(OUT / "01-home-action-menu.png"))
+
+        # ---- 账号页 3D 皮肤预览（v0.2.50 回归锚点：三重缺陷曾致"永远空白"）----
+        # ①rotateAxis X/Y 旋转漏设对角元 1（矩阵列全零 → 全顶点投影视锥外）；
+        # ②pushBox uvv 重复累加 b.v（身体/四肢采错纹理区 + 透明区 discard 消失）；
+        # ③≤540px 断点 row 布局把预览挤成 48px 窄条（fov 固定 → 横向裁剪）。
+        # 三缺陷在"无 JS 错误"口径下全部漏网 —— 必须像素级断言。
+        await page.locator(".action-account").click()
+        await page.wait_for_timeout(1400)
+        sk = page.locator(".skin3d-wrap canvas")
+        assert await sk.count() == 1, "账号页缺 3D 皮肤预览画布（SkinModel3D 未挂载）"
+        sk_box = await sk.bounding_box()
+        # 703 横屏 3|7 分栏下画布 ~134px（自适应拉远后可完整渲染）；
+        # 回归特征值是 row 布局的 ~48px（min-content 挤压），阈值 110 留足裕度。
+        assert sk_box and sk_box["width"] >= 110, (
+            f"3D 预览画布被挤压（≤540px row 布局回归）：w={sk_box and round(sk_box['width'])}"
+        )
+        sk_pixels = await page.evaluate(
+            """() => {
+              const c = document.querySelector('.skin3d-wrap canvas');
+              const gl = c.getContext('webgl');
+              const row = new Uint8Array(4 * c.width);
+              gl.readPixels(0, Math.floor(c.height / 2), c.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+              let hit = 0;
+              for (let i = 3; i < row.length; i += 4) if (row[i] > 0) hit++;
+              return hit;
+            }"""
+        )
+        assert sk_pixels > 0, (
+            f"3D 预览中心行 {sk_pixels} 个不透明像素 —— 网格在画但投影出视锥"
+            "（rotateAxis 对角元 / uvv 累加回归）"
+        )
+        await page.screenshot(path=str(OUT / "01b-accounts-skin3d.png"))
+        await go_home()
         # ---- 竖屏兜底（orientation:landscape 收窄后竖屏仍为底部导航形态：
         #      309x703 兜底视口；v0.2.42 = 悬浮胶囊：底部留 10px 悬浮边距、
         #      两侧各 12px 边距（宽 = 309-24=285），「贴底全宽」改为「近底居中胶囊」）----

@@ -550,7 +550,11 @@
 
   @media (max-width: 540px) {
     .acc-layout { flex-direction: column; }
-    .acc-actions { flex-direction: row; align-items: stretch; }
+    /* v0.2.50：竖屏恢复（fullSensor，v0.2.38）后手机竖屏必命中本断点。
+       此前 `.acc-actions { flex-direction: row }` 把 3D 预览与「添加账号」
+       按钮横排抢宽 —— flex:1 的预览被挤到 min-content（实测 48px），叠加
+       SkinModel3D 固定 fov 的横向裁剪 = 整块空白（实机「皮肤 3D 预览无法
+       正常使用」根因）。恢复上下堆叠：预览全宽 + 按钮底部全宽。 */
     .acc-preview { min-height: 0; }
   }
 

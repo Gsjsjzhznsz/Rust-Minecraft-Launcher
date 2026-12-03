@@ -46,6 +46,19 @@ use tauri::Emitter;
 type EnvPtr = *mut jni_sys::JNIEnv;
 type VmPtr = *mut jni_sys::JavaVM;
 
+/// 显示桥最近一次装载失败的逐候选诊断（v0.2.50）：
+/// 「显示桥装载失败」此前不区分「文件缺失 / dlopen 拒载 / 符号缺失」，
+/// 且两候选都缺失时**零日志**（find_map 静默 None），实机 252 只能盲猜。
+/// 现在每个候选的 exists()/dlerror/符号状态都记录在此，错误消息直接引用。
+/// Mutex<Option>：装载成功即清空、失败可覆写（OnceLock 一次性语义不适配
+/// 自愈重试的多次装载尝试）。
+static LOAD_DIAG: Mutex<Option<String>> = Mutex::new(None);
+
+/// 读取最近一次 BridgeApi::load 失败的逐候选诊断（成功后为 None）。
+pub fn load_diag() -> Option<String> {
+    LOAD_DIAG.lock().ok().and_then(|g| g.clone())
+}
+
 /// 桥 C ABI（dlopen + dlsym 后的函数指针表）。
 pub struct BridgeApi {
     pub init: unsafe extern "C" fn(
@@ -69,9 +82,12 @@ pub struct BridgeApi {
 
 impl BridgeApi {
     fn load() -> Option<&'static BridgeApi> {
-        static API: std::sync::OnceLock<Option<BridgeApi>> = std::sync::OnceLock::new();
+        // v0.2.50：只缓存**成功**装载（OnceLock<Option> 会把首次失败永久
+        // 缓存 —— 自愈重落位后的重试永远拿旧 None）。失败不缓存，调用方
+        // （bridge_api_with_heal）落位重试即可再次尝试；成功后命中缓存零开销。
+        static API: std::sync::OnceLock<BridgeApi> = std::sync::OnceLock::new();
         if let Some(cached) = API.get() {
-            return cached.as_ref();
+            return Some(cached);
         }
         let loaded = (|| -> Option<BridgeApi> {
             // v0.1.10 双副本分裂脑修复：本函数与游戏 JVM 的
@@ -81,23 +97,39 @@ impl BridgeApi {
             // 荒地老 —— 设备日志实证：稳定窗口检测通过 + pojavInit 8s
             // 超时并存）。故优先 dlopen natives_dir 副本（java.library.path
             // 首目录，JVM 必命中），runtime_dir 副本仅作兼容兜底。
+            // v0.2.50：逐候选诊断采集（缺失/拒载/符号缺失分开记录，
+            // LOAD_DIAG 供调用方拼进错误消息——此前双缺失时零日志 252）。
             let candidates = [
                 super::lwjgl::natives_dir().join("libpojavexec.so"),
                 super::paths::runtime_dir().join("libpojavexec.so"),
             ];
-            let (path, handle) = candidates.iter().find_map(|path| {
+            let mut why: Vec<String> = Vec::new();
+            let mut result: Option<(PathBuf, *mut c_void)> = None;
+            for path in &candidates {
                 if !path.exists() {
-                    return None;
+                    why.push(format!("{} 不存在", path.display()));
+                    continue;
                 }
-                let cpath = CString::new(path.to_string_lossy().into_owned()).ok()?;
+                let cpath = CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| why.push(format!("{} 路径含 NUL", path.display())))
+                    .ok()?;
                 let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
                 if handle.is_null() {
-                    eprintln!("[quartz] 显示桥 dlopen 失败：{}", path.display());
-                    return None;
+                    let err = unsafe { last_dlerror() };
+                    why.push(format!("{} dlopen 失败：{}", path.display(), short_dl(&err)));
+                    eprintln!("[quartz] 显示桥 dlopen 失败：{}（{err}）", path.display());
+                    continue;
                 }
-                Some((path.clone(), handle))
-            })?;
-            eprintln!("[quartz] 显示桥已加载：{}", path.display());
+                eprintln!("[quartz] 显示桥已加载：{}", path.display());
+                result = Some((path.clone(), handle));
+                break;
+            }
+            let Some((path, handle)) = result else {
+                if let Ok(mut g) = LOAD_DIAG.lock() {
+                    *g = Some(why.join("；"));
+                }
+                return None;
+            };
             let handle = handle;
             macro_rules! sym {
                 ($name:literal, $ty:ty) => {{
@@ -105,6 +137,9 @@ impl BridgeApi {
                     let p = unsafe { dlsym(handle, cname.as_ptr()) };
                     if p.is_null() {
                         eprintln!("[quartz] 显示桥符号缺失：{}", $name);
+                        if let Ok(mut g) = LOAD_DIAG.lock() {
+                            *g = Some(format!("{} 已装载但符号缺失：{}", path.display(), $name));
+                        }
                         return None;
                     }
                     unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
@@ -157,8 +192,17 @@ impl BridgeApi {
                 ),
             })
         })();
-        let _ = API.set(loaded);
-        API.get()?.as_ref()
+        match loaded {
+            Some(api) => {
+                // 装载成功：清空诊断（先 set 后清，诊断只反映「最近一次失败」）
+                let _ = API.set(api);
+                if let Ok(mut g) = LOAD_DIAG.lock() {
+                    *g = None;
+                }
+                API.get()
+            }
+            None => None,
+        }
     }
 }
 
@@ -850,10 +894,41 @@ unsafe fn art_vm_raw() -> Option<VmPtr> {
     }
 }
 
+/// 装载显示桥 API；首次失败就地在**当前进程**重落位后重试一次（v0.2.50 自愈）。
+///
+/// 背景（v0.2.48 实机 252「显示桥装载失败」且零 dlopen 日志）：主进程
+/// launch_game 里的 ensure_bridge_lib 已确认两候选路径写入成功，但 :game
+/// 进程 dlopen 时文件已不在 —— 装载间隙丢失（ROM 清理工具扫数据目录、
+/// 覆盖安装时序、存储抖动等）。桥 .so 以 include_bytes 内嵌于壳层
+/// libquartz_shell_lib.so，:game 进程本就持有同一份 —— 就地重写即可恢复，
+/// 不再把可恢复状态打成 252 死局。
+fn bridge_api_with_heal() -> Option<&'static BridgeApi> {
+    if let Some(api) = BridgeApi::load() {
+        return Some(api);
+    }
+    eprintln!(
+        "[quartz] 显示桥装载失败（{}），当前进程内重落位后重试…",
+        load_diag().unwrap_or_else(|| "无候选诊断".into())
+    );
+    if let Err(e) = ensure_bridge_lib() {
+        eprintln!("[quartz] 显示桥自愈落位失败：{e}");
+    }
+    BridgeApi::load()
+}
+
+/// 装载失败的用户可见错误串：带上 LOAD_DIAG 逐候选详情（252 不再盲猜）。
+fn bridge_load_err(prefix: &str) -> String {
+    match load_diag() {
+        Some(d) if d.is_empty() => prefix.to_string(),
+        Some(d) => format!("{prefix}（{d}）"),
+        None => prefix.to_string(),
+    }
+}
+
 /// dlopen 显示桥并注入 ART JavaVM + QuartzBridge 全局引用与回调方法 ID。
 pub fn ensure_bridge_loaded() -> Result<(), String> {
-    let Some(api) = (unsafe { BridgeApi::load() }) else {
-        return Err("显示桥装载失败".into());
+    let Some(api) = bridge_api_with_heal() else {
+        return Err(bridge_load_err("显示桥装载失败"));
     };
     static INITED: AtomicBool = AtomicBool::new(false);
     if INITED.swap(true, Ordering::SeqCst) {
@@ -1790,8 +1865,10 @@ pub fn launch_via_game_process(
 /// 显示桥注入（:game 进程版）：以给定 env/ctx（GameService 实例）注册
 /// grab/剪贴板回调。与 ensure_bridge_loaded 逻辑一致，但不依赖 ndk-context
 ///（:game 进程没有 Tauri 胶水，ndk_context 为空）。
+/// v0.2.50：装载失败先自愈（:game 进程内重落位内嵌桥 .so）再重试一次，
+/// 最终失败带逐候选诊断 —— 见 bridge_api_with_heal。
 unsafe fn bridge_init_with(env: EnvPtr, ctx: jni_sys::jobject) -> Result<(), String> {
-    let api = BridgeApi::load().ok_or("显示桥装载失败")?;
+    let api = bridge_api_with_heal().ok_or_else(|| bridge_load_err("显示桥装载失败"))?;
     static INITED: AtomicBool = AtomicBool::new(false);
     if INITED.swap(true, Ordering::SeqCst) {
         return Ok(());

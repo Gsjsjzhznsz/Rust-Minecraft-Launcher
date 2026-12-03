@@ -102,7 +102,6 @@
     const hw = w / 2 + inflate;
     const hh = h / 2 + inflate;
     const hd = d / 2 + inflate;
-    const v0 = b.v / texH;
 
     // 面: [8 顶点角(xyz), 4 uv 角, shade]
     interface Face {
@@ -146,7 +145,11 @@
     for (const f of faces) {
       const base = verts.length / 6;
       const [fu, fv, fw, fh] = f.uvr;
-      const uvv = v0 + fv / texH;
+      // v0.2.50 根因修复：uvr 是**纹理绝对像素矩形**（b.u/b.v 已含在
+      // fu/fv 里），此前 uvv = v0 + fv/texH 把 b.v 重复累加 —— v>0 的盒子
+      // （身体/双臂/双腿）整体向下错位采样：躯干拿到手臂皮肤色、腿只剩
+      // 鞋色灰柱、袖/裤覆盖层采到透明区被 discard 整件消失。
+      const uvv = fv / texH;
       const uvh = fh / texH;
       // UV 角顺序：左上、右上、右下、左下（flipU 镜像老皮肤 left 面）
       const corners = [
@@ -179,7 +182,9 @@
   `;
 
   function compile(canvasEl: HTMLCanvasElement): boolean {
-    gl = canvasEl.getContext("webgl", { alpha: true, antialias: true, premultipliedAlpha: false }) as WebGLRenderingContext | null;
+    // preserveDrawingBuffer：240px 预览画布开销可忽略；无它则合成后
+    // readPixels/toDataURL 恒空白（ui_parity_check 的非空白断言依赖此）。
+    gl = canvasEl.getContext("webgl", { alpha: true, antialias: true, premultipliedAlpha: false, preserveDrawingBuffer: true }) as WebGLRenderingContext | null;
     if (!gl) return false;
     const mk = (type: number, src: string) => {
       const s = gl!.createShader(type)!;
@@ -246,8 +251,13 @@
   function rotateAxis(axis: "x" | "y" | "z", rad: number): Float32Array {
     const c = Math.cos(rad), s = Math.sin(rad);
     const m = new Float32Array(16); m[15] = 1;
-    if (axis === "x") { m[5]=c; m[6]=s; m[9]=-s; m[10]=c; }
-    if (axis === "y") { m[0]=c; m[2]=-s; m[8]=s; m[10]=c; }
+    // v0.2.50 根因修复：X/Y 旋转此前漏设「旋转轴上的对角元 1」（Float32Array
+    // 默认 0）—— X 旋转缺 m[0]=1、Y 旋转缺 m[5]=1，模型/视图矩阵对应行/列
+    // 整列归零，全部顶点投影到视锥外一条线上 → 每帧照常 drawElements（432
+    // 顶点）但屏幕永远空白（v0.2.45 上线以来 3D 预览从未渲染出来过；
+    // parity/ui_parity_check 只断言无 JS 错误，测不出这类视觉缺陷）。
+    if (axis === "x") { m[0]=1; m[5]=c; m[6]=s; m[9]=-s; m[10]=c; }
+    if (axis === "y") { m[0]=c; m[5]=1; m[2]=-s; m[8]=s; m[10]=c; }
     if (axis === "z") { m[0]=c; m[1]=s; m[4]=-s; m[5]=c; }
     return m;
   }
@@ -279,8 +289,14 @@
 
     const aspect = canvas.width / Math.max(canvas.height, 1);
     const proj = perspective(22, aspect, 8, 400);
+    // v0.2.50：窄画布自适应拉远 —— 固定 dist=78 时，可见水平半宽
+    // = dist·tan(fov/2)·aspect，aspect<0.8（窄条/竖屏挤压布局）就横向
+    // 裁剪出视锥，模型整块不可见。按模型半宽 ~13.5（含手臂+覆盖层）
+    // 反解最小距离，窄到哪都能看全。
+    const fitDist = 13.5 / (Math.tan((22 * Math.PI) / 360) * Math.max(aspect, 0.05));
+    const distNow = Math.max(dist, fitDist);
     // 相机：绕 Y 轴 yaw（yaw 直接是模型旋转 —— 皮肤站同款模型自转语义）
-    const view = matMul(translate(0, -16, -dist), rotateAxis("x", pitch));
+    const view = matMul(translate(0, -16, -distNow), rotateAxis("x", pitch));
     const model = matMul(rotateAxis("y", yaw), translate(0, 0, 0));
     const mvp = matMul(proj, matMul(view, model));
     gl.uniformMatrix4fv(uniLoc.mvp, false, mvp);
