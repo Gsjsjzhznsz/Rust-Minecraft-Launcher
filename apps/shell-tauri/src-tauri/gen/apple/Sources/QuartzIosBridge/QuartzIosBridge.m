@@ -248,8 +248,16 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     return (int)rc;
 }
 
+// 壳层锚点（apps/shell-tauri/src-tauri/src/ios_bridge.rs）：libapp.a 同链接
+// 单元普通 C 符号直连。调用它不是空转冗余 —— rustc staticlib 不捆绑零引用
+// rlib 成员（v0.2.52 首跑 CI 实锤 Undefined symbols），锚点内的函数地址
+// 重定位是 pojav* / 输入注入全表落地 final binary 的唯一确定性引用链
+//（MC patched natives 运行时 dlopen 绑定面同样依赖本锚点）。
+extern void quartz_shell_ios_bridge_anchor(void);
+
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
     @autoreleasepool {
+        quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转，见上注）
         if (gQuartzJvmUsed) {
             quartz_set_last_error(@"进程内 JVM 已创建过（同进程二次 JLI_Launch 必崩）——请重启 app");
             return -5;
@@ -511,6 +519,7 @@ static UIView *quartz_key_root_view(void) {
 
 int quartz_ios_surface_create(int width, int height) {
     @autoreleasepool {
+        quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转）
         if (![NSThread isMainThread]) {
             __block int rc = 0;
             dispatch_sync(dispatch_get_main_queue(), ^{

@@ -1365,6 +1365,18 @@ mod ios_impl {
     }
 }
 
+/// C ABI 全表再导出：壳层（quartz-shell-tauri staticlib）的锚点函数经此路径
+/// 逐符号取地址 —— 见壳层 ios_bridge.rs 的 `quartz_shell_ios_bridge_anchor`。
+/// 为什么必须锚点：rustc 产 staticlib 时**不捆绑零引用 rlib 成员**（v0.2.52
+/// 首跑 CI 实锤：ObjC 引用的 send_cursor_pos/send_mouse_button 缺席
+/// libapp.a → xcodebuild 链接失败；/tmp 最小复现同样成立）。ObjC 直连的
+/// 6/8 符号能解析纯属 CGU 排布运气，`pojav*` 全表无任何 Rust 引用者，
+/// 运行时 dlopen 绑定（MC patched natives）必然全灭 —— 锚点把「引用权」
+/// 收口到壳层一处，需求链确定化：ObjC 调锚点 → 锚点成员拉入 → 重定位
+/// 逐符号拉本 crate 成员 → 全表落地 final binary。
+#[cfg(target_os = "ios")]
+pub use ios_impl::*;
+
 // ---------------------------------------------------------------------------
 // 单测（纯逻辑区，host 可跑）：事件编码 / 候选表 / 诊断串 / EGL 真值 /
 // pack 映射契约。iOS-only 区（#[cfg(target_os = "ios")]）不经 host 测试，

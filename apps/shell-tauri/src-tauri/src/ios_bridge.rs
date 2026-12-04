@@ -245,3 +245,53 @@ pub fn jre_root_for(java_major: u32) -> std::path::PathBuf {
 pub fn stop_game() -> Result<bool, String> {
     Ok(false)
 }
+
+// ---------------------------------------------------------------------------
+// 桥符号锚点（M-i2，链接期需求链收口）
+//
+// 为什么需要：rustc 产 staticlib 时**不捆绑零引用 rlib 成员**（v0.2.52 首跑
+// CI 实锤：ObjC 直连的 quartz_bridge_send_cursor_pos / send_mouse_button
+// 缺席 libapp.a → xcodebuild「Undefined symbols for architecture arm64」，
+// 最小复现同样成立）。因此 QuartzIosBridge.m 与 MC patched natives（运行时
+// dlopen 绑定）消费的全部桥符号必须经本锚点制造确定性引用：
+//   ObjC 调锚点（编译期符号需求）→ 锚点成员拉入 final link → 锚点内的
+//   函数地址重定位逐符号拉 quartz-bridge 成员 → pojav* / 输入注入全表落地。
+// 取地址即引用（`fn as usize`），black_box 防止数组被常量折叠掉重定位；
+// 锚点本体在壳层 crate（staticlib 顶层 crate，全部成员必然随包），
+// QuartzIosBridge.m 于 launch_game / surface_create 各调一次（幂等，空转）。
+// ---------------------------------------------------------------------------
+#[no_mangle]
+pub extern "C" fn quartz_shell_ios_bridge_anchor() {
+    use quartz_bridge::ios_bridge as b;
+    std::hint::black_box([
+        // pojav* 函数表（MC patched LWJGL/GLFW natives 运行时绑定面）
+        b::pojav_init as usize,
+        b::pojav_create_context as usize,
+        b::pojav_get_current_context as usize,
+        b::pojav_make_current as usize,
+        b::pojav_swap_buffers as usize,
+        b::pojav_swap_interval as usize,
+        b::pojav_set_window_hint as usize,
+        b::pojav_terminate as usize,
+        b::pojav_start_pumping as usize,
+        b::pojav_pump_events as usize,
+        b::pojav_stop_pumping as usize,
+        // iOS Surface 控制面（QuartzIosBridge.m 编译期直连面）
+        b::quartz_bridge_ios_set_surface as usize,
+        b::quartz_bridge_ios_clear_surface as usize,
+        b::quartz_bridge_ios_surface_ready as usize,
+        b::quartz_bridge_ios_load_renderer as usize,
+        b::quartz_bridge_ios_load_diag as usize,
+        b::quartz_bridge_ios_attach_runtime_vm as usize,
+        // 输入注入（签名与 Android 完全一致，ObjC touches 直连面）
+        b::quartz_bridge_send_cursor_pos as usize,
+        b::quartz_bridge_send_mouse_button as usize,
+        b::quartz_bridge_send_key as usize,
+        b::quartz_bridge_send_char as usize,
+        b::quartz_bridge_send_scroll as usize,
+        b::quartz_bridge_send_screen_size as usize,
+        b::quartz_bridge_is_grabbed as usize,
+        b::quartz_bridge_api_version as usize,
+        b::quartz_bridge_window_ready as usize,
+    ]);
+}
