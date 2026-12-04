@@ -1966,12 +1966,24 @@ fn clear_account_skin(uuid: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 读取账号皮肤（预览用 data URL；无皮肤 = null）。
+/// 读取账号皮肤（预览用 data URL；无皮肤 = null；v0.2.52 起附 capeUrl）。
 #[tauri::command]
 fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
     let store = auth::load_store().map_err(|e| e.to_string())?;
-    let Some(spec) = store.accounts.iter().find(|a| a.uuid == uuid).and_then(|a| a.skin.clone()) else {
-        return Ok(json!({ "model": null, "dataUrl": null }));
+    let Some(acc) = store.accounts.iter().find(|a| a.uuid == uuid) else {
+        return Ok(json!({ "model": null, "dataUrl": null, "capeUrl": null }));
+    };
+    // 披风：与皮肤互不依赖（可只有披风），读 cape_path 落盘文件转 data URL。
+    let cape_url = acc
+        .cape_path
+        .as_ref()
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|bytes| {
+            let b64s = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            format!("data:image/png;base64,{b64s}")
+        });
+    let Some(spec) = acc.skin.clone() else {
+        return Ok(json!({ "model": null, "dataUrl": null, "capeUrl": cape_url }));
     };
     match std::fs::read(&spec.path) {
         Ok(bytes) => {
@@ -1979,10 +1991,41 @@ fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
             Ok(json!({
                 "model": spec.model,
                 "dataUrl": format!("data:image/png;base64,{b64s}"),
+                "capeUrl": cape_url,
             }))
         }
-        Err(_) => Ok(json!({ "model": null, "dataUrl": null })),
+        // 皮肤文件丢失时不整体失败：模型回 null，披风仍可预览。
+        Err(_) => Ok(json!({ "model": null, "dataUrl": null, "capeUrl": cape_url })),
     }
+}
+
+// ---- v0.2.52 账号披风（与皮肤同走本机 Yggdrasil CAPE 通道，见 quartz_core::skin） ----
+
+/// 上传/更新账号披风（bytes = PNG 原始字节；落 <game_root>/skins/<uuid>-cape.png）。
+#[tauri::command]
+fn set_account_cape(uuid: String, bytes: Vec<u8>) -> Result<(), String> {
+    let path = quartz_core::skin::save_cape(&uuid, &bytes).map_err(|e| e.to_string())?;
+    let mut store = auth::load_store().map_err(|e| e.to_string())?;
+    let acc = store
+        .accounts
+        .iter_mut()
+        .find(|a| a.uuid == uuid)
+        .ok_or_else(|| "账号不存在".to_string())?;
+    acc.cape_path = Some(path.to_string_lossy().into_owned());
+    auth::save_store(&store).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 清除账号披风（删除 PNG + 摘掉 cape_path；与 clear_account_skin 同构）。
+#[tauri::command]
+fn clear_account_cape(uuid: String) -> Result<(), String> {
+    quartz_core::skin::remove_cape(&uuid);
+    let mut store = auth::load_store().map_err(|e| e.to_string())?;
+    if let Some(acc) = store.accounts.iter_mut().find(|a| a.uuid == uuid) {
+        acc.cape_path = None;
+    }
+    auth::save_store(&store).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 // ---- v0.2.42 设置项：下载线程数 / 版本隔离 ----
@@ -2186,6 +2229,7 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
                             user_type: Some("msa".into()),
                             authlib_server: None,
                             skin: None,
+                            cape_path: None,
                         })
                         .map_err(|e| e.to_string())?;
                         break Ok(account);
@@ -4792,6 +4836,8 @@ pub fn run() {
             get_account_skin,
             clear_account_skin,
             set_account_skin,
+            set_account_cape,
+            clear_account_cape,
             import_versions_cmd,
             create_instance_cmd,
             delete_instance_cmd,

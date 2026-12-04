@@ -220,20 +220,25 @@ xcodebuild -scheme quartz-shell-tauri_iOS -sdk iphoneos CODE_SIGNING_ALLOWED=NO
    Jetsam 内存终止）；hs_err iOS 关键词细分（dyld 符号缺失/jetsam/签名
    entitlement）随实机日志继续补。
 
-### M-i2 可玩（再下一版本）
+### M-i2 可玩（v0.2.52 能力层落地，实机对齐收尾中）
 
-1. **显示桥 iOS 版**：quartz-bridge 的 pojavexec 契约（pojavInit/CreateContext/
-   MakeCurrent/SwapBuffers/PumpEvents…）以 ObjC+Rust 混编在 iOS 实现，EGL 挂
-   渲染器 dylib，Surface=IOSurface（经 CAMetalLayer 呈现）；MC 26.2 GLFW 通路
-   先行；
-2. **渲染器**：MobileGL-MoltenVK（Vulkan 直连，主推）+ zink + gl4es 三 dylib 收编
-   runtime-assets（ios/aarch64），renderer-mobilegl-aarch64 APK 收编模式复用；
-3. **输入**：UIKit 触摸（点→像素语义一次到位，避免 Prisma 踩过的错位坑）→
-   quartz-bridge C ABI（send_cursor_pos/send_mouse_button/send_key/send_char
-   签名与 Android 完全一致）；虚拟控件 GameControls Svelte 布局复用；
-4. **SDL3 通路**（26.3+）：Prisma sdl3_hook.m 模式 + 打补丁 libSDL3.dylib
-   （uikit 触摸穿透/文本框重挂/宿主视图嵌入三补丁），移植自 v0.2.45 Android
-   SDL 适配的同源参考（ZL2）。
+1. **显示桥 iOS 版**：✔ v0.2.52 能力层 —— `crates/quartz-bridge/src/ios_bridge.rs`
+   （pojav 契约 iOS 版：pojavInit/CreateContext/MakeCurrent/SwapBuffers/
+   PumpEvents/输入注入 C ABI 与 Android 同签名；渲染器 dylib dlopen 候选表
+   + LOAD_DIAG 逐候选诊断，v0.2.50 同款）+ `QuartzIosBridge.m` 渲染段
+   （GameSurfaceView = CAMetalLayer + asynchronous、CADisplayLink 呈现循环
+   随前后台 pause/resume）。`Java_*` JNI 导出族待 iOS jar natives 实机对齐
+   （gladiolus 直调 / Prisma javastub 蹦床两候选已注释判别法）；Surface
+   创建/注销/换绑已闭环（quartz_ios_surface_create/dispose/resize）；
+2. **渲染器**：✔ 规格先行 —— renderers.rs `catalog_ios()` 三条
+   （ios-mobilegl-moltenvk / ios-zink / ios-gl4es，与 Android 同构
+   RendererSpec）；**二进制待收编**（source=None = 待收编语义，绝不伪造
+   SHA/URL；收编后翻转 `ios_renderer_available` 即自动接入下载校验链）；
+3. **输入**：✔ v0.2.52 —— UIKit touches 四回调 → 点×scale=像素（Prisma
+   错位坑一次到位）→ send_cursor_pos/send_mouse_button（主指 identity 区分
+   按下/抬起，Cancelled 同语义防悬挂）；send_key/send_char/send_scroll C ABI
+   已实装待虚拟控件接线（GameControls Svelte 布局复用，后续版本）；
+4. **SDL3 通路**（26.3+）：✘ 显式门控维持（M-i3 前置），本版不实现。
 
 ### M-i3 全功能（后续）
 

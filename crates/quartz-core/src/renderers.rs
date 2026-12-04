@@ -345,6 +345,78 @@ static TURNIP_SPEC: RendererSpec = RendererSpec {
     rev: 0,
 };
 
+// ---------------------------------------------------------------------------
+// iOS aarch64 渲染器 pack 规格（M-i2，规格先行 —— 二进制待收编）
+//
+// 数据结构与 Android [`catalog`] 完全同构（同一 RendererSpec），三条按计划
+// 文档 §5 M-i2 第 2 条口径：MobileGL-MoltenVK（Vulkan 直连，主推）+ zink +
+// gl4es。目录约定一致：runtime_dir()/renderers/<id>/（iOS 沙盒，dlopen 可用）。
+//
+// 诚实原则：runtime-assets 尚无 iOS 渲染器二进制（renderer-mobilegl-aarch64
+// APK 收编模式需要 macOS/iOS 工具链制品，属 M-i2 实机阶段），故三条目的
+// `source` 全部为 None —— 这正是现有「已收录/待收编」表达（UI specAvailable
+// = source.is_some()；download_and_install 对 None 报「下载源待接入」）。
+// 绝不伪造 SHA256/字节大小/下载源；真实收编（有制品 + SHA）时把 source 换成
+// 对应 PackSource 即自动接入下载/校验链，无需改其它代码。
+//
+// pack id 用 `ios-` 前缀与 Android 目录隔离：spec_for/set_active 只查 Android
+// 目录，iOS 条目不会被非 iOS 平台误选；iOS 侧查询统一走 [`spec_for_ios_renderer`]。
+// egl_lib 是 dylib 命名（与 quartz-bridge ios_bridge.rs egl_lib_for_pack 映射
+// 同源，两侧测试双向钉死）。
+// ---------------------------------------------------------------------------
+
+/// iOS 渲染器目录（M-i2 规格；与 [`catalog`] 同构，条目语义见上方注释）。
+pub fn catalog_ios() -> &'static [RendererSpec] {
+    &[
+        RendererSpec {
+            id: "ios-mobilegl-moltenvk",
+            name: "MobileGL (MoltenVK)",
+            egl_lib: "libMobileGL.dylib",
+            gl_lib: "libMobileGL.dylib",
+            note: "桌面 GL→MoltenVK Vulkan 直连（iOS 主推档）；二进制待收编，规格先行",
+            source: None,
+            preload: &[],
+            size_hint: "待收编（体积未定）",
+            rev: 0,
+        },
+        RendererSpec {
+            id: "ios-zink",
+            name: "Zink (iOS)",
+            egl_lib: "libEGL_mesa.dylib",
+            gl_lib: "libglxshim.dylib",
+            note: "GL4.6→Vulkan→Metal（Mesa iOS 构建，Sodium/光影档）；二进制待收编，规格先行",
+            source: None,
+            preload: &[],
+            size_hint: "待收编（体积未定）",
+            rev: 0,
+        },
+        RendererSpec {
+            id: "ios-gl4es",
+            name: "GL4ES (iOS)",
+            egl_lib: "libgl4es.dylib",
+            gl_lib: "libgl4es.dylib",
+            note: "GL2.1→GLES 转译兜底（iOS 构建自带 EGL 垫片，库名以收编制品实测为准）；二进制待收编，规格先行",
+            source: None,
+            preload: &[],
+            size_hint: "待收编（体积未定）",
+            rev: 0,
+        },
+    ]
+}
+
+/// 按 id 查找 iOS 渲染器规格（iOS 壳层/显示桥接线入口；Android 目录不参与）。
+pub fn spec_for_ios_renderer(id: &str) -> Option<&'static RendererSpec> {
+    catalog_ios().iter().find(|s| s.id == id)
+}
+
+/// iOS 渲染器 pack 收编状态（供 UI/启动预检查询）：全部 false 直到
+/// runtime-assets 收编对应 dylib（source 换成真实 PackSource 后翻转）。
+pub fn ios_renderer_available(id: &str) -> bool {
+    spec_for_ios_renderer(id)
+        .map(|s| s.source.is_some())
+        .unwrap_or(false)
+}
+
 /// turnip 驱动库落盘路径。
 pub fn turnip_driver_lib() -> PathBuf {
     install_dir(TURNIP_PACK_ID).join("libvulkan_freedreno.so")
@@ -1629,5 +1701,89 @@ mod tests {
         // 空白名单（turnip 全提取模式）不受严格校验影响
         assert!(extract_zip_libs(&zip_path, &dest, &[]).is_ok());
         std::fs::remove_dir_all(&work).ok();
+    }
+
+    /// M-i2：iOS aarch64 渲染器规格条目存在性 —— 计划文档 §5 M-i2 第 2 条
+    /// 口径（mobilegl-moltenvk 主推 + zink + gl4es），目录结构与 Android
+    /// [`catalog`] 同构（同一 RendererSpec 数据结构）。
+    #[test]
+    fn ios_catalog_entries_exist() {
+        for (id, egl, gl) in [
+            (
+                "ios-mobilegl-moltenvk",
+                "libMobileGL.dylib",
+                "libMobileGL.dylib",
+            ),
+            ("ios-zink", "libEGL_mesa.dylib", "libglxshim.dylib"),
+            ("ios-gl4es", "libgl4es.dylib", "libgl4es.dylib"),
+        ] {
+            let spec = spec_for_ios_renderer(id).unwrap_or_else(|| panic!("缺 {id}"));
+            assert_eq!(spec.egl_lib, egl, "{id} egl_lib 漂移");
+            assert_eq!(spec.gl_lib, gl, "{id} gl_lib 漂移");
+            assert!(!spec.name.is_empty() && !spec.note.is_empty());
+            // iOS 条目不进 Android 目录（spec_for/set_active 不受影响）
+            assert!(spec_for(id).is_none(), "{id} 不得混入 Android catalog");
+            assert!(spec_for("nope").is_none());
+        }
+    }
+
+    /// M-i2 诚实原则：iOS 条目全部 `source: None`（= 待收编语义，与现有
+    /// 「specAvailable = source.is_some()」UI 表达一致）→
+    /// ios_renderer_available 恒 false、download_and_install 走
+    /// 「下载源待接入」分支 —— 绝不伪造下载源/SHA256/字节大小；收编后把
+    /// source 换成真实 PackSource 本测试先红提示翻转断言。
+    #[test]
+    fn ios_entries_pending_binary() {
+        for id in ["ios-mobilegl-moltenvk", "ios-zink", "ios-gl4es"] {
+            let spec = spec_for_ios_renderer(id).unwrap();
+            assert!(spec.source.is_none(), "{id} 尚未收编，source 必须为 None");
+            assert!(!ios_renderer_available(id), "{id} available 必须为 false");
+            assert!(spec.rev == 0, "{id} 待收编包不得预设包代数");
+        }
+        // 未收录 id 一样返回 false（查询面安全）
+        assert!(!ios_renderer_available("ios-nope"));
+    }
+
+    /// iOS 条目与 Android 条目结构同构断言：字段集一致（同一数据结构）、
+    /// 后缀契约分离（Android .so / iOS .dylib）、iOS 条目 preload 空
+    ///（依赖拓扑待收编制品确定后再填）。
+    #[test]
+    fn ios_entries_structurally_aligned_with_android() {
+        let android = catalog();
+        assert!(!android.is_empty());
+        for s in android {
+            assert!(s.egl_lib.ends_with(".so"), "Android 条目 {}", s.id);
+            assert!(s.gl_lib.ends_with(".so"), "Android 条目 {}", s.id);
+        }
+        for s in catalog_ios() {
+            assert!(s.egl_lib.ends_with(".dylib"), "iOS 条目 {}", s.id);
+            assert!(s.gl_lib.ends_with(".dylib"), "iOS 条目 {}", s.id);
+            assert!(
+                s.preload.is_empty(),
+                "iOS 条目 {} 待收编不得预设 preload",
+                s.id
+            );
+            assert!(s.size_hint.contains("待收编"));
+        }
+        // Android 条目全部 source 就绪（对照：iOS 全 None）
+        assert!(android.iter().all(|s| s.source.is_some()));
+    }
+
+    /// quartz-bridge ios_bridge.rs egl_lib_for_pack 映射与本目录 egl_lib
+    /// 字段同源钉死（文本级互指：quartz-bridge 不依赖 quartz-core，两侧
+    /// 各自测试双向防漂移 —— 对齐 renderers.rs↔bridge.rs 的既有测试手法）。
+    #[test]
+    fn ios_egl_lib_matches_bridge_mapping() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/quartz-bridge/src/ios_bridge.rs");
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("ios_bridge.rs 缺失 {}：{e}", path.display()));
+        for s in catalog_ios() {
+            let needle = format!("\"{}\" => Some(\"{}\")", s.id, s.egl_lib);
+            assert!(
+                raw.contains(&needle),
+                "quartz-bridge egl_lib_for_pack 缺映射 {needle}（pack_id→dylib 双源漂移）"
+            );
+        }
     }
 }

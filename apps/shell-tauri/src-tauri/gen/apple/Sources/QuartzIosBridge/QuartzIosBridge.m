@@ -272,3 +272,353 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
         return quartz_launch_with_jli([NSString stringWithUTF8String:jre_root], obj);
     }
 }
+
+// ===========================================================================
+// M-i2 渲染链（v0.2.52+）：GameSurfaceView + EGL 垫片 + UIKit 输入链
+//
+// 架构（docs/IOS-ADAPTATION-PLAN.md §4 / §5 M-i2）：
+//   本文件只做呈现层与输入采集；EGL/渲染器装载在 Rust 侧
+//   （crates/quartz-bridge/src/ios_bridge.rs）：
+//   - 渲染器 dylib（MobileGL-MoltenVK / zink / gl4es）由 Rust dlopen（候选表
+//     + LOAD_DIAG 逐候选诊断，照抄 v0.2.50 game_bridge.rs 模式），ObjC 经
+//     quartz_ios_renderer_load 转发触发，不自行 dlopen；
+//   - CAMetalLayer 指针经 C ABI 注册给 Rust（AtomicPtr），EGLSurface 由
+//     渲染器 EGL 实现挂该层（EGL on IOSurface，Prisma egl_bridge.m 同模式）；
+//   - MC 26.2 GLFW 通路先行（计划口径）；26.3+ SDL3 通路保持显式门控不实现
+//     （shell launch_game 的 iOS SDL 拦截分支维持原状，M-i2 只做 GLFW）。
+//
+// ObjC ↔ Rust 符号方向（契约二选一已定）：**ObjC 调 Rust 导出符号**。
+//   Rust 侧 ios_bridge.rs #[no_mangle] 导出 C ABI；本 crate 与 quartz-bridge
+//   rlib 同链入 libapp.a（shell Cargo.toml iOS target 依赖），普通 C 符号
+//   静态解析 —— 无 dlopen/dlsym、无双份状态（Android 双副本分裂脑教训的
+//   相反方向：iOS 上桥与壳层物理同体）。Rust 不回调 ObjC，呈现循环由本文件
+//   CADisplayLink 驱动，Rust 只被 MC 渲染线程驱动。
+// ===========================================================================
+
+#import <QuartzCore/QuartzCore.h>
+#import <Metal/Metal.h>
+
+// ---------------------------------------------------------------------------
+// Rust 侧导出符号（crates/quartz-bridge/src/ios_bridge.rs，#[no_mangle]）。
+// 签名与 Android bridge.rs 控制面/输入注入完全一致（计划 §5 M-i2 第 3 条
+// 硬要求）；set_surface 族为 iOS 专属（ANativeWindow_fromSurface 的对位物）。
+// ---------------------------------------------------------------------------
+extern int quartz_bridge_ios_set_surface(void *layer, void *iosurface, int width, int height);
+extern void quartz_bridge_ios_clear_surface(void);
+extern int quartz_bridge_ios_surface_ready(void);
+extern int quartz_bridge_ios_load_renderer(const char *base_dir, const char *pack_id);
+extern int quartz_bridge_ios_load_diag(char *out_buf, int out_len);
+extern void quartz_bridge_send_cursor_pos(float x, float y);
+extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
+extern void quartz_bridge_send_screen_size(int w, int h);
+
+// GLFW 输入动作码（Rust ios_bridge.rs 真值，桥内测试钉死；UIKit 主指映射左键）
+static const int kQuartzGlfwPress = 1;
+static const int kQuartzGlfwRelease = 0;
+static const int kQuartzGlfwMouseButtonLeft = 0;
+
+// 主指 identity（UITouch 指针值，仅比较不持有；见 QuartzGameSurfaceView
+// touches 注释）。先于类定义声明：touches* 在 @implementation 内引用。
+static void *gQuartzPrimaryTouchId = NULL;
+// 前向声明：static 变量先于 @interface 引用该类型（create/dispose 持引用）
+@class QuartzGameSurfaceView;
+// 当前 GameSurfaceView（create/dispose 串行路径访问；呈现循环主线程）
+static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
+
+// ---------------------------------------------------------------------------
+// GameSurfaceView：CALayer 承载 CAMetalLayer 的全屏视图
+//（Prisma GameSurfaceView 同构：CALayer + IOSurface / CAMetalLayer，§2.3）
+// ---------------------------------------------------------------------------
+
+@interface QuartzGameSurfaceView : UIView
+@property (nonatomic, strong) CADisplayLink *displayLink;
+- (void)quartzStartDisplayLink;
+- (void)quartzStopDisplayLink;
+- (void)quartzOnFrameTick:(CADisplayLink *)link;
+- (CGPoint)quartzPixelPointForTouch:(UITouch *)touch;
+- (void)quartzAppWillResignActive:(NSNotification *)note;
+- (void)quartzAppDidBecomeActive:(NSNotification *)note;
+@end
+
+@implementation QuartzGameSurfaceView
+
+// 层类指定 CAMetalLayer（UIView layerClass 约定，替代手动换层）
++ (Class)layerClass {
+    return [CAMetalLayer class];
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.opaque = YES;
+        self.backgroundColor = [UIColor blackColor];
+        self.multipleTouchEnabled = YES;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+        CAMetalLayer *ml = (CAMetalLayer *)self.layer;
+        // device 由 Metal 系统默认注入；模拟器/异常时为 nil —— 渲染器 dylib
+        //（MoltenVK/zink）自建实例不受影响，仅默认层无 device。
+        ml.device = MTLCreateSystemDefaultDevice();
+        ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        ml.framebufferOnly = YES;
+        ml.asynchronous = YES; // 计划 §2.3：呈现层异步提交
+        // drawableSize 由 quartz_ios_surface_create/resize 按（像素）显式设置，
+        // 此处随 frame 的点尺寸 × scale 先垫一个保守值。
+        CGFloat scale = [UIScreen mainScreen].scale ?: 1.0;
+        ml.drawableSize = CGSizeMake(frame.size.width * scale, frame.size.height * scale);
+
+        // 前后台 pause/resume（呈现循环随 app 生命周期，§2.7 后台稳定口径）
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(quartzAppWillResignActive:)
+                                                     name:UIApplicationWillResignActiveNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(quartzAppDidBecomeActive:)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
+        [self quartzStartDisplayLink];
+    }
+    return self;
+}
+
+- (void)quartzStartDisplayLink {
+    if (self.displayLink) return;
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(quartzOnFrameTick:)];
+    // 帧率维持设备默认（preferredFramesPerSecond 缺省 = maximumPreferred；
+    // 帧率解锁三层为 M-i3 —— Java 选项 / eglSwapInterval(0) /
+    // glfwSwapInterval 拦截，此处不干预）。
+    [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    self.displayLink = link;
+}
+
+- (void)quartzStopDisplayLink {
+    [self.displayLink invalidate];
+    self.displayLink = nil;
+}
+
+// 呈现循环挂点：CADisplayLink 每帧 → quartz_ios_surface_present（.h 声明、
+// 本文件尾部实现）。MC 渲染线程自驱 pojavSwapBuffers（Rust 侧
+// eglSwapBuffers），present 本体不触发任何 GL/Metal 呈现调用 —— 预留
+// FSR 1.0 Metal 拦截层与帧率解锁挂点（M-i3）；当前职责 = 维持 Metal
+// 呈现层活性与前后台节拍（pause/resume 见下方通知回调）。
+- (void)quartzOnFrameTick:(CADisplayLink *)link {
+    if (link.paused) return;
+    quartz_ios_surface_present();
+}
+
+- (void)quartzAppWillResignActive:(NSNotification *)note {
+    (void)note;
+    self.displayLink.paused = YES;
+}
+
+- (void)quartzAppDidBecomeActive:(NSNotification *)note {
+    (void)note;
+    self.displayLink.paused = NO;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [_displayLink invalidate];
+    _displayLink = nil;
+}
+
+// ---------------------------------------------------------------------------
+// 触摸 → 桥 C ABI（像素语义一次到位）
+//
+// 坐标换算（计划 §2.3 Prisma 错位坑）：
+//   locationInView 返回 **点**（UIKit 原点左上、y 向下）；桥 GLFW 语义消费
+//   **像素**（Android 桥同口径：view 像素坐标直传）—— scale = window.screen.scale
+//   乘算后直传。GLFW 光标坐标系同为左上原点，无需 y 翻转。
+// 多点触控：首个按下的指为主指（identity = UITouch 指针值，仅作比较不持有
+// 对象），主指驱动光标移动 + 左键按下/抬起；其余指忽略（虚拟控件/双指右键
+// 由 GameControls 布局复用接入，本版不实现 —— 计划 M-i2 第 3 条输入范围）。
+// ---------------------------------------------------------------------------
+
+- (CGPoint)quartzPixelPointForTouch:(UITouch *)touch {
+    CGPoint loc = [touch locationInView:self]; // 点坐标（左上原点）
+    CGFloat scale = 1.0;
+    if (self.window && self.window.screen) {
+        scale = self.window.screen.scale ?: 1.0;
+    } else {
+        scale = [UIScreen mainScreen].scale ?: 1.0;
+    }
+    return CGPointMake(loc.x * scale, loc.y * scale); // 像素（左上原点，无需翻转）
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    for (UITouch *t in touches) {
+        if (gQuartzPrimaryTouchId == NULL) {
+            gQuartzPrimaryTouchId = (__bridge void *)t; // identity（不持有）
+            CGPoint p = [self quartzPixelPointForTouch:t];
+            quartz_bridge_send_cursor_pos((float)p.x, (float)p.y);
+            quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
+        }
+    }
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == gQuartzPrimaryTouchId) {
+            CGPoint p = [self quartzPixelPointForTouch:t];
+            quartz_bridge_send_cursor_pos((float)p.x, (float)p.y);
+        }
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == gQuartzPrimaryTouchId) {
+            quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+            gQuartzPrimaryTouchId = NULL;
+        }
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    // 取消与结束同语义（来电/手势系统抢占）：抬起 + 清主指，防按下悬挂
+    [self touchesEnded:touches withEvent:event];
+}
+
+@end
+
+// key window root view：iOS 15+ keyWindow 正统；iOS 14 走 foregroundActive
+// scene 首窗；legacy keyWindow 兜底（iPadOS 26 多窗口场景取活跃 scene）。
+static UIView *quartz_key_root_view(void) {
+    UIWindow *win = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]
+            && scene.activationState == UISceneActivationStateForegroundActive) {
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (@available(iOS 15.0, *)) {
+                win = ws.keyWindow ?: ws.windows.firstObject;
+            } else {
+                win = ws.windows.firstObject;
+            }
+            if (win) break;
+        }
+    }
+    if (!win) {
+        win = [UIApplication sharedApplication].keyWindow; // legacy 兜底
+    }
+    return win.rootViewController.view;
+}
+
+int quartz_ios_surface_create(int width, int height) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) {
+            __block int rc = 0;
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                rc = quartz_ios_surface_create(width, height);
+            });
+            return rc;
+        }
+        if (gQuartzSurfaceView) {
+            quartz_ios_surface_dispose(); // 重入：先注销旧 surface
+        }
+        UIView *host = quartz_key_root_view();
+        if (!host) {
+            quartz_set_last_error(@"quartz_ios_surface_create：无可用 key window（app 未活跃？）");
+            return 0;
+        }
+        // width/height = 像素（桥语义）；视图 frame 用点（UIKit 布局语义）
+        CGFloat scale = host.window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
+        CGRect frame = CGRectMake(0, 0, width / scale, height / scale);
+        QuartzGameSurfaceView *v = [[QuartzGameSurfaceView alloc] initWithFrame:frame];
+        v.frame = host.bounds; // 全屏铺开（autoresizing 已设，随宿主自适应）
+        [host addSubview:v];
+        [host bringSubviewToFront:v]; // 盖过 WebView（游戏运行期 UI 切游戏页）
+
+        CAMetalLayer *ml = (CAMetalLayer *)v.layer;
+        ml.drawableSize = CGSizeMake(width, height); // 像素 1:1（原生 retina 渲染）
+        gQuartzSurfaceView = v;
+
+        // 层注册给 Rust 显示桥（IOSurface 常规 EGL-on-CAMetalLayer 路径为
+        // NULL —— MobileGL 系 IOSurface 直连模式预留，见 ios_bridge.rs 注释）
+        int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
+        if (rc != 1) {
+            quartz_set_last_error(@"quartz_ios_surface_create：层注册失败（Rust 桥拒绝）");
+            [v removeFromSuperview];
+            [v quartzStopDisplayLink];
+            gQuartzSurfaceView = nil;
+            return 0;
+        }
+        quartz_bridge_send_screen_size(width, height);
+        NSLog(@"[QuartzIosBridge] surface created %@x%@ px (scale %.1f)",
+              @(width), @(height), scale);
+        return 1;
+    }
+}
+
+void quartz_ios_surface_dispose(void) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) {
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                quartz_ios_surface_dispose();
+            });
+            return;
+        }
+        if (!gQuartzSurfaceView) return;
+        quartz_bridge_ios_clear_surface();
+        [gQuartzSurfaceView removeFromSuperview];
+        [gQuartzSurfaceView quartzStopDisplayLink];
+        gQuartzSurfaceView = nil;
+        gQuartzPrimaryTouchId = NULL;
+        NSLog(@"[QuartzIosBridge] surface disposed");
+    }
+}
+
+int quartz_ios_surface_resize(int width, int height) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) {
+            __block int rc = 0;
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                rc = quartz_ios_surface_resize(width, height);
+            });
+            return rc;
+        }
+        if (!gQuartzSurfaceView) {
+            quartz_set_last_error(@"quartz_ios_surface_resize：surface 未创建");
+            return 0;
+        }
+        CGFloat scale = gQuartzSurfaceView.window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
+        gQuartzSurfaceView.frame = CGRectMake(0, 0, width / scale, height / scale);
+        CAMetalLayer *ml = (CAMetalLayer *)gQuartzSurfaceView.layer;
+        ml.drawableSize = CGSizeMake(width, height);
+        // 同层尺寸更新（指针不变）重新注册：Rust 标 NEW_WINDOW，渲染线程下帧
+        // 换绑 EGLSurface（安全换绑在渲染线程 EGL 锁内，同 Android surfaceChanged）
+        int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
+        quartz_bridge_send_screen_size(width, height);
+        NSLog(@"[QuartzIosBridge] surface resized %@x%@ px (rc=%d)", @(width), @(height), rc);
+        return rc;
+    }
+}
+
+void quartz_ios_surface_present(void) {
+    // 呈现循环挂点（CADisplayLink → 本函数）：MC 渲染线程自驱 swap，本函数
+    // 不触发 GL/Metal 呈现调用（见 QuartzGameSurfaceView quartzOnFrameTick
+    // 注释；FSR/帧率解锁拦截为 M-i3）。surface 缺席时静默返回。
+}
+
+int quartz_ios_surface_ready(void) {
+    return quartz_bridge_ios_surface_ready();
+}
+
+int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
+    @autoreleasepool {
+        int rc = quartz_bridge_ios_load_renderer(base_dir, pack_id);
+        NSLog(@"[QuartzIosBridge] renderer load %@ rc=%d",
+              pack_id ? [NSString stringWithUTF8String:pack_id] : @"(nil)", rc);
+        if (rc != 1) {
+            // 失败诊断 = Rust LOAD_DIAG 逐候选串（缺失/拒载/符号缺失可区分，
+            // v0.2.50 同款语义），写入 M-i1 last_error 通道回传 UI。
+            char diag[2048] = {0};
+            quartz_bridge_ios_load_diag(diag, (int)sizeof(diag));
+            NSString *d = strlen(diag) > 0 ? [NSString stringWithUTF8String:diag] : @"";
+            quartz_set_last_error([NSString stringWithFormat:@"渲染器 dylib 装载失败：%@", d]);
+        }
+        return rc;
+    }
+}

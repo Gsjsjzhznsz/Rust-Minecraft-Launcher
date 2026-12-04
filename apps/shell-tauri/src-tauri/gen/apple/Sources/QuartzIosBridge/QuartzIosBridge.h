@@ -54,4 +54,39 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root);
 // 最近一次失败的 dlerror / 诊断原文（UTF-8，空串安全）。
 int quartz_ios_last_error(char *out_buf, int out_len);
 
+// ---------------------------------------------------------------------------
+// M-i2 渲染链 C ABI（QuartzIosBridge.m 实现；内部调 quartz-bridge
+// ios_bridge.rs 的 Rust 导出符号 —— libapp.a 同链接单元普通 C 符号直连，
+// 方向 = ObjC 调 Rust，无 dlopen，见 .m 内符号声明块注释）。
+// 尺寸参数统一为像素（点→像素换算一次到位，Prisma 错位坑；见 .m）。
+// ---------------------------------------------------------------------------
+
+// 创建游戏 Surface：全屏 GameSurfaceView（CAMetalLayer，asynchronous）铺在
+// key window root view 之上，层注册给 Rust 显示桥并开启输入注入。
+// 主线程执行（非主线程调用时同步派发）。返回 1 = 成功，0 = 失败（key window
+// 缺失 / 层注册失败；诊断走 quartz_ios_last_error）。
+int quartz_ios_surface_create(int width, int height);
+
+// 注销并销毁 Surface（层注销 + 视图移除 + 呈现循环停止）。可重入安全。
+void quartz_ios_surface_dispose(void);
+
+// 尺寸变更（旋转 / Stage Manager）：更新层 drawableSize + 帧布局，Rust 侧
+// 标记 NEW_WINDOW 由渲染线程下帧换绑；同时向桥注入 send_screen_size。
+int quartz_ios_surface_resize(int width, int height);
+
+// CADisplayLink 呈现循环挂点（surface_create 时随视图启动）：
+// MC 渲染线程自驱 eglSwapBuffers（pojavSwapBuffers），本挂点不触发任何 GL
+// 调用，仅维持 Metal 呈现层活性 + 预留 FSR/帧率解锁拦截（M-i3）；
+// 随 app 前后台自动 pause/resume（WillResignActive / DidBecomeActive）。
+void quartz_ios_surface_present(void);
+
+// Surface 就绪（层已注册且尺寸有效）：1 = 就绪，0 = 否。
+int quartz_ios_surface_ready(void);
+
+// 渲染器 dylib 装载转发（Rust 侧 dlopen 候选表 + LOAD_DIAG 逐候选诊断）。
+// base_dir = 运行时根（<root>/renderers/<pack_id>/ 布局，与 quartz-core
+// paths::install_dir 同约定）；pack_id = ios-mobilegl-moltenvk / ios-zink /
+// ios-gl4es。返回 1 = 成功；0 = 失败（错误串走 quartz_ios_last_error）。
+int quartz_ios_renderer_load(const char *base_dir, const char *pack_id);
+
 NS_ASSUME_NONNULL_END

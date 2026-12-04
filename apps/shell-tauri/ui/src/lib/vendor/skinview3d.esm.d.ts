@@ -13,6 +13,17 @@ declare class OrbitControlsLike {
   dispose(): void;
 }
 
+/** three.js Object3D 最小子集：披风/正背面视角需要直接拨 playerWrapper 旋转
+ *  （viewer.autoRotate 内部就是累加 playerWrapper.rotation.y，同一坐标系）。 */
+export declare class Object3DLike {
+  rotation: { x: number; y: number; z: number };
+}
+
+export declare class PlayerObject {
+  /** 背部装备显隐："cape" 披风 / "elytra" 鞘翅 / null 无（loadCape 成功后自动置 "cape"） */
+  backEquipment: "cape" | "elytra" | null;
+}
+
 export declare class SkinViewer {
   constructor(options?: {
     canvas?: HTMLCanvasElement;
@@ -29,9 +40,13 @@ export declare class SkinViewer {
     preserveDrawingBuffer?: boolean;
     pixelRatio?: number | "match-device";
     enableControls?: boolean;
+    cape?: string | null;
   });
   readonly canvas: HTMLCanvasElement;
   readonly controls: OrbitControlsLike;
+  /** 玩家模型根节点（披风/正背面视角切换直接拨它的 rotation.y） */
+  readonly playerWrapper: Object3DLike;
+  readonly playerObject: PlayerObject;
   /** 皮肤 URL / data URL（setter 触发重载；64x32 老皮肤自动镜像补左手） */
   skin: string | null;
   model: "default" | "slim";
@@ -39,8 +54,18 @@ export declare class SkinViewer {
   zoom: number;
   autoRotate: boolean;
   autoRotateSpeed: number;
-  /** 当前动画（Idle/Walking 等 PlayerAnimation 子类实例） */
-  animation: unknown;
+  /** 当前动画（Idle/Walking 等 PlayerAnimation 子类实例；setter 自动 resetJoints） */
+  animation: { paused: boolean } | null;
+  /** 装载披风：null = 摘掉（同步 resetCape，不返回 Promise）；
+   *  字符串（http/data URL）→ 内部建 <img> 异步解码后重绘披风纹理，
+   *  解码失败 promise reject（调用方必须 catch，避免 unhandled rejection）。 */
+  loadCape(
+    source: string | null,
+    options?: { makeVisible?: boolean; backEquipment?: "cape" | "elytra" },
+  ): Promise<void> | void;
+  /** 相机归位（position=(0,0,1) + rotation 清零 + 按当前 zoom 重算距离）——
+   *  「重置视角」按钮直接用，不必手动摆 OrbitControls。 */
+  resetCameraPose(): void;
   setSize(width: number, height: number): void;
   dispose(): void;
 }

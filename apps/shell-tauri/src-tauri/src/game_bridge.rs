@@ -116,7 +116,11 @@ impl BridgeApi {
                 let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
                 if handle.is_null() {
                     let err = unsafe { last_dlerror() };
-                    why.push(format!("{} dlopen 失败：{}", path.display(), short_dl(&err)));
+                    why.push(format!(
+                        "{} dlopen 失败：{}",
+                        path.display(),
+                        short_dl(&err)
+                    ));
                     eprintln!("[quartz] 显示桥 dlopen 失败：{}（{err}）", path.display());
                     continue;
                 }

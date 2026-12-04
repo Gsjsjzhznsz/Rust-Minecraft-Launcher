@@ -265,6 +265,7 @@ pub async fn device_code_login(
         user_type: Some("msa".to_string()),
         authlib_server: None,
         skin: None,
+        cape_path: None,
     })
 }
 

@@ -14,11 +14,11 @@
 
 use crate::LaunchExit;
 use crate::LaunchLog;
+use quartz_core::runtime;
 use std::ffi::{c_char, c_int, CString};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
-use quartz_core::runtime;
 
 // ObjC 桥 C ABI（libapp.a 同链接单元，链接期符号解析）。
 extern "C" {
@@ -105,7 +105,11 @@ pub fn launch_in_process(
     // 日志文件头（与 Android :game 模式同格式）
     if let Ok(mut guard) = log_file.lock() {
         if let Some(f) = guard.as_mut() {
-            let _ = writeln!(f, "==== Quartz launch {version_id} (java {}, in-process JLI) ====", plan.java_major);
+            let _ = writeln!(
+                f,
+                "==== Quartz launch {version_id} (java {}, in-process JLI) ====",
+                plan.java_major
+            );
             let _ = writeln!(f, "mode: in-process JLI_Launch (iOS, QuartzIosBridge.m)");
             let _ = writeln!(f, "main_class: {}", plan.main_class);
             let _ = writeln!(f, "jre_root: {}", jre_root.display());
@@ -210,7 +214,9 @@ pub fn launch_in_process(
             code: 0,
             version: version_id.clone(),
             log_file: Some(log_path.to_string_lossy().into_owned()),
-            log_tail: Some(format!("JVM 已启动（M-i0 无渲染链，游戏画面待 M-i2）rc={rc}")),
+            log_tail: Some(format!(
+                "JVM 已启动（M-i0 无渲染链，游戏画面待 M-i2）rc={rc}"
+            )),
             analysis_headline: None,
             analysis_severity: None,
             analysis_id: None,

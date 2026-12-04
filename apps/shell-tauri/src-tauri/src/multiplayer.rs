@@ -198,7 +198,10 @@ pub fn write_status_snapshot() {
 /// 组装状态（读日志 + 进程表）。
 pub fn status() -> MpStatus {
     let lines = read_log_lines();
-    let peers = lines.iter().filter(|l| l.contains("new peer added")).count();
+    let peers = lines
+        .iter()
+        .filter(|l| l.contains("new peer added"))
+        .count();
     let forwarded = lines
         .iter()
         .any(|l| l.contains("port forward added") && l.contains("proto=TCP"));
@@ -216,13 +219,7 @@ pub fn status() -> MpStatus {
         peers,
         forwarded,
         error,
-        log_tail: lines
-            .iter()
-            .rev()
-            .take(TAIL_LINES)
-            .rev()
-            .cloned()
-            .collect(),
+        log_tail: lines.iter().rev().take(TAIL_LINES).rev().cloned().collect(),
     }
 }
 
@@ -293,7 +290,8 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
         *guard = Some(cfg.clone());
     }
     let _ = std::fs::create_dir_all(mp_dir());
-    let log_file = std::fs::File::create(log_path()).map_err(|e| format!("日志文件创建失败：{e}"))?;
+    let log_file =
+        std::fs::File::create(log_path()).map_err(|e| format!("日志文件创建失败：{e}"))?;
 
     let mut cmd = std::process::Command::new(core_path());
     cmd.args(build_args(cfg))
@@ -312,16 +310,24 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
     let generation = MP_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    *MP_CHILD
-        .lock()
-        .map_err(|_| "联机状态锁中毒")? = Some(MpChild { pid, generation });
+    *MP_CHILD.lock().map_err(|_| "联机状态锁中毒")? = Some(MpChild { pid, generation });
 
     // stdout/stderr → 日志（两线程各读一行写一行；进程生命周期内运行）
     if let Some(s) = stdout {
-        pipe_to_log(s, log_file.try_clone().map_err(|e| format!("日志复用失败：{e}"))?);
+        pipe_to_log(
+            s,
+            log_file
+                .try_clone()
+                .map_err(|e| format!("日志复用失败：{e}"))?,
+        );
     }
     if let Some(s) = stderr {
-        pipe_to_log(s, log_file.try_clone().map_err(|e| format!("日志复用失败：{e}"))?);
+        pipe_to_log(
+            s,
+            log_file
+                .try_clone()
+                .map_err(|e| format!("日志复用失败：{e}"))?,
+        );
     }
 
     // 退出观察：记录退出码；仅当代次未变时清句柄（防误清新进程）
@@ -363,10 +369,7 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
 
 /// 停止内核（SIGKILL，与 stop_game 同语义）。
 pub fn stop() -> Result<(), String> {
-    let taken = MP_CHILD
-        .lock()
-        .map_err(|_| "联机状态锁中毒")?
-        .take();
+    let taken = MP_CHILD.lock().map_err(|_| "联机状态锁中毒")?.take();
     match taken {
         Some(c) if pid_alive(c.pid) => {
             #[cfg(unix)]
@@ -387,9 +390,7 @@ pub fn stop() -> Result<(), String> {
 
 /// 下载内核 zip（流式落盘 + 进度事件 `mp://progress`）→ 解出 easytier-core。
 /// 官方发布包内路径 `easytier-linux-<arch>/easytier-core`（实测目录名按包名）。
-pub async fn download_core(
-    app: tauri::AppHandle,
-) -> Result<(), String> {
+pub async fn download_core(app: tauri::AppHandle) -> Result<(), String> {
     if MP_BUSY.swap(true, Ordering::SeqCst) {
         return Err("已有联机内核下载任务正在进行".to_string());
     }
@@ -418,10 +419,11 @@ pub async fn download_core(
                 }
             }
         }
-        let mut resp = resp.ok_or_else(|| format!("联机内核下载失败（已尝试预发行版与官方源）：{last_err}"))?;
+        let mut resp =
+            resp.ok_or_else(|| format!("联机内核下载失败（已尝试预发行版与官方源）：{last_err}"))?;
         let total = resp.content_length().unwrap_or(0);
-        let mut file = std::fs::File::create(&zip_path)
-            .map_err(|e| format!("临时文件创建失败：{e}"))?;
+        let mut file =
+            std::fs::File::create(&zip_path).map_err(|e| format!("临时文件创建失败：{e}"))?;
         let mut got: u64 = 0;
         while let Some(chunk) = quartz_core::mirror::next_chunk(&mut resp)
             .await
@@ -447,14 +449,14 @@ pub async fn download_core(
         let _ = file.flush();
 
         // 解出 easytier-core（zip 内带一级目录）
-        let f = std::fs::File::open(&zip_path)
-            .map_err(|e| format!("包打开失败：{e}"))?;
-        let mut archive =
-            zip::ZipArchive::new(std::io::BufReader::new(f))
-                .map_err(|e| format!("包解析失败：{e}"))?;
+        let f = std::fs::File::open(&zip_path).map_err(|e| format!("包打开失败：{e}"))?;
+        let mut archive = zip::ZipArchive::new(std::io::BufReader::new(f))
+            .map_err(|e| format!("包解析失败：{e}"))?;
         let mut found: Option<(usize, u64)> = None;
         for i in 0..archive.len() {
-            let entry = archive.by_index(i).map_err(|e| format!("包读取失败：{e}"))?;
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| format!("包读取失败：{e}"))?;
             if !entry.is_dir()
                 && entry.name().ends_with(CORE_FILE)
                 && entry.name().rsplit('/').next() == Some(CORE_FILE)
@@ -467,12 +469,13 @@ pub async fn download_core(
             return Err("发布包内未找到 easytier-core".to_string());
         };
         {
-            let mut entry = archive.by_index(idx).map_err(|e| format!("包读取失败：{e}"))?;
+            let mut entry = archive
+                .by_index(idx)
+                .map_err(|e| format!("包读取失败：{e}"))?;
             let out_path = core_path();
-            let mut out = std::fs::File::create(&out_path)
-                .map_err(|e| format!("内核写入失败：{e}"))?;
-            std::io::copy(&mut entry, &mut out)
-                .map_err(|e| format!("内核解压失败：{e}"))?;
+            let mut out =
+                std::fs::File::create(&out_path).map_err(|e| format!("内核写入失败：{e}"))?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| format!("内核解压失败：{e}"))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;

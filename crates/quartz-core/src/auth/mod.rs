@@ -44,6 +44,11 @@ pub struct Account {
     /// 离线/微软账号经本地 Yggdrasil 皮肤服务（skin.rs）注入游戏。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<SkinSpec>,
+    /// v0.2.52 本地披风：PNG 落盘路径（`<uuid>-cape.png`，无模型概念）。
+    /// 与皮肤同通道（skin.rs 的 CAPE textures 条目）注入游戏；serde default
+    /// 兼容旧 accounts.json（无该字段的旧文件读入为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cape_path: Option<String>,
 }
 
 /// v0.2.42 账号皮肤规格（文件路径 + 玩家模型）。
@@ -92,6 +97,7 @@ pub fn offline_account(name: &str) -> Account {
         user_type: Some("legacy".to_string()),
         authlib_server: None,
         skin: None,
+        cape_path: None,
     }
 }
 

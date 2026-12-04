@@ -59,24 +59,26 @@
   /* 微软登录一次性配置（参照实现/FCL 内置凭据不暴露；本项目凭据由使用者自备） */
   let azureInput = $state("");
 
-  /* v0.2.42 皮肤管理弹窗状态 */
-  type SkinInfo = { model: string | null; dataUrl: string | null };
+  /* v0.2.42 皮肤管理弹窗状态（v0.2.52 增披风：capeUrl 预览/上传/清除） */
+  type SkinInfo = { model: string | null; dataUrl: string | null; capeUrl: string | null };
   let skinOpen = $state(false);
   let skinTarget = $state<{ uuid: string; username: string } | null>(null);
-  let skinInfo = $state<SkinInfo>({ model: null, dataUrl: null });
+  let skinInfo = $state<SkinInfo>({ model: null, dataUrl: null, capeUrl: null });
   let skinModel = $state("classic");
   let skinBusy = $state(false);
   let skinInput = $state<HTMLInputElement | null>(null);
+  let capeInput = $state<HTMLInputElement | null>(null);
 
   async function openSkin(uuid: string, username: string) {
     skinTarget = { uuid, username };
     skinOpen = true;
     skinBusy = true;
-    skinInfo = { model: null, dataUrl: null };
+    skinInfo = { model: null, dataUrl: null, capeUrl: null };
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const r = await invoke<SkinInfo>("get_account_skin", { uuid });
-      skinInfo = r;
+      // v0.2.52：get_account_skin 返回附 capeUrl（可能无皮肤但有披风），直接透传。
+      skinInfo = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
       skinModel = r.model === "slim" ? "slim" : "classic";
     } catch {
       /* 无皮肤/失败按空处理 */
@@ -99,7 +101,7 @@
       const bytes = Array.from(buf);
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("set_account_skin", { uuid: skinTarget.uuid, model: skinModel, bytes });
-      skinInfo = { model: skinModel, dataUrl: `data:image/png;base64,${btoa(bin)}` };
+      skinInfo = { ...skinInfo, model: skinModel, dataUrl: `data:image/png;base64,${btoa(bin)}` };
       toast("皮肤已保存（下次启动生效）", "ok");
     } catch (err) {
       toast(String(err), "err");
@@ -109,13 +111,56 @@
     }
   }
 
+  /* v0.2.52 披风上传/清除：与皮肤同构（分块 btoa 造 data URL 即时预览，
+   * 字节数组走 invoke；落盘在 quartz-core::skin::save_cape）。*/
+  async function onCapePicked(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file || !skinTarget) return;
+    skinBusy = true;
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) {
+        bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      }
+      const bytes = Array.from(buf);
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("set_account_cape", { uuid: skinTarget.uuid, bytes });
+      // 保留皮肤字段只更新披风（皮肤与披风互不依赖）。
+      skinInfo = { ...skinInfo, capeUrl: `data:image/png;base64,${btoa(bin)}` };
+      toast("披风已保存（下次启动生效）", "ok");
+    } catch (err) {
+      toast(String(err), "err");
+    } finally {
+      skinBusy = false;
+      input.value = "";
+    }
+  }
+
+  async function clearCape() {
+    if (!skinTarget) return;
+    skinBusy = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("clear_account_cape", { uuid: skinTarget.uuid });
+      skinInfo = { ...skinInfo, capeUrl: null };
+      toast("披风已清除", "ok");
+    } catch (err) {
+      toast(String(err), "err");
+    } finally {
+      skinBusy = false;
+    }
+  }
+
   async function clearSkin() {
     if (!skinTarget) return;
     skinBusy = true;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("clear_account_skin", { uuid: skinTarget.uuid });
-      skinInfo = { model: null, dataUrl: null };
+      // 披风与皮肤互不依赖：清皮肤不动披风字段。
+      skinInfo = { ...skinInfo, model: null, dataUrl: null };
       toast("皮肤已清除", "ok");
     } catch (err) {
       toast(String(err), "err");
@@ -131,21 +176,22 @@
 
   // ---- v0.2.45 账号 3D 皮肤模型预览（参照皮肤站 skinview3d）----
   // 当前账号皮肤（get_account_skin：本地上传皮肤 / 皮肤站 textures）。
-  let curSkin = $state<SkinInfo>({ model: null, dataUrl: null });
+  let curSkin = $state<SkinInfo>({ model: null, dataUrl: null, capeUrl: null });
   let curSkinLoading = $state(false);
   $effect(() => {
     const uuid = current?.uuid;
     if (!uuid) {
-      curSkin = { model: null, dataUrl: null };
+      curSkin = { model: null, dataUrl: null, capeUrl: null };
       return;
     }
     curSkinLoading = true;
     (async () => {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        curSkin = await invoke<SkinInfo>("get_account_skin", { uuid });
+        const r = await invoke<SkinInfo>("get_account_skin", { uuid });
+        curSkin = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
       } catch {
-        curSkin = { model: null, dataUrl: null };
+        curSkin = { model: null, dataUrl: null, capeUrl: null };
       } finally {
         curSkinLoading = false;
       }
@@ -249,11 +295,11 @@
     <div class="card panel acc-actions">
       <div class="acc-preview" class:empty={!current}>
         {#if current}
-          <SkinModel3D dataUrl={curSkin.dataUrl ?? defaultSkin} model={curSkin.model === "slim" ? "slim" : "classic"} height={240} />
+          <SkinModel3D dataUrl={curSkin.dataUrl ?? defaultSkin} model={curSkin.model === "slim" ? "slim" : "classic"} capeUrl={curSkin.capeUrl} height={240} />
           <div class="acc-preview-name">{current.username}</div>
           <div class="acc-preview-note">
             {current.kind === "offline" ? "离线账号" : current.kind === "microsoft" ? "微软账号" : "外置登录账号"}
-            · 拖拽旋转 / 双指缩放 · {curSkinLoading ? "皮肤加载中…" : curSkin.dataUrl ? "已配置皮肤" : "默认形象"}
+            · 拖拽旋转 / 双指缩放 · {curSkinLoading ? "皮肤加载中…" : curSkin.dataUrl ? "已配置皮肤" : "默认形象"}{curSkin.capeUrl ? " · 已配置披风" : ""}
           </div>
         {:else}
           <SkinModel3D dataUrl={defaultSkin} model="classic" height={240} />
@@ -431,12 +477,19 @@
         离线/微软账号均生效；第三方服务器与原版多人皮肤不变。
       </p>
       <div class="skin-preview">
-        <SkinModel3D dataUrl={skinInfo.dataUrl ?? defaultSkin} model={skinModel} height={210} />
-        {#if skinInfo.dataUrl}
-          <span class="badge badge-ok">已配置（{skinInfo.model === "slim" ? "纤细" : "经典"}）</span>
-        {:else}
-          <span class="badge badge-dim">未配置（游戏内默认形象）</span>
-        {/if}
+        <SkinModel3D dataUrl={skinInfo.dataUrl ?? defaultSkin} model={skinModel} capeUrl={skinInfo.capeUrl} height={210} />
+        <div class="skin-badges">
+          {#if skinInfo.dataUrl}
+            <span class="badge badge-ok">已配置（{skinInfo.model === "slim" ? "纤细" : "经典"}）</span>
+          {:else}
+            <span class="badge badge-dim">未配置（游戏内默认形象）</span>
+          {/if}
+          {#if skinInfo.capeUrl}
+            <span class="badge badge-ok">披风已配置</span>
+          {:else}
+            <span class="badge badge-dim">披风未配置</span>
+          {/if}
+        </div>
       </div>
       <div class="dlg-tabs">
         <button class="chip" class:active={skinModel === "classic"} onclick={() => (skinModel = "classic")}>经典（Steve）</button>
@@ -449,12 +502,25 @@
         style="display:none"
         onchange={onSkinPicked}
       />
+      <input
+        bind:this={capeInput}
+        type="file"
+        accept="image/png,.png"
+        style="display:none"
+        onchange={onCapePicked}
+      />
       <div class="ops-row" style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" disabled={skinBusy} onclick={() => skinInput?.click()}>
           {skinBusy ? "处理中…" : "上传 / 更换皮肤 PNG"}
         </button>
+        <button class="btn btn-sm btn-primary" disabled={skinBusy} onclick={() => capeInput?.click()}>
+          上传披风 PNG
+        </button>
         {#if skinInfo.dataUrl}
           <button class="btn btn-sm btn-danger" disabled={skinBusy} onclick={clearSkin}>清除皮肤</button>
+        {/if}
+        {#if skinInfo.capeUrl}
+          <button class="btn btn-sm btn-danger" disabled={skinBusy} onclick={clearCape}>清除披风</button>
         {/if}
         <button class="btn btn-sm btn-ghost" onclick={() => (skinOpen = false)}>关闭</button>
       </div>
@@ -608,5 +674,12 @@
     width: 160px;
     image-rendering: pixelated;
     border-radius: 6px;
+  }
+  /* v0.2.52：皮肤/披风状态徽章并排（弹窗窄屏不挤断） */
+  .skin-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: center;
   }
 </style>

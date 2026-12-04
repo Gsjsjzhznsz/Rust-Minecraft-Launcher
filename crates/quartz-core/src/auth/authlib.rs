@@ -254,6 +254,7 @@ pub async fn login(
         user_type: Some("msa".into()),
         authlib_server: Some(server),
         skin: None,
+        cape_path: None,
     })
 }
 

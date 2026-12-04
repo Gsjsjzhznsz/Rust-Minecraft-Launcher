@@ -5,11 +5,15 @@
 //! - `GET /`                → Yggdrasil API 元数据（skinDomains 圈定本机）
 //! - `GET /sessionserver/session/minecraft/profile/<uuid>`
 //!   （兼容 `/session/minecraft/profile/<uuid>`）
-//!   → 带 textures 属性的 profile JSON（SKIN url = 本机 /skin.png）
+//!   → 带 textures 属性的 profile JSON（SKIN url = 本机 /skin.png，
+//!   CAPE url = 本机 /cape.png，仅当披风文件存在时才含 CAPE 条目）
 //! - `GET /skin.png`        → 皮肤 PNG 原始字节
+//! - `GET /cape.png`        → 披风 PNG 原始字节（v0.2.52）
 //!
 //! 皮肤文件落 `<game_root>/skins/<uuid>.png`（经 set_account_skin 写入，
 //! 64x64/64x32 PNG 均可；模型 classic/slim 写在 textures 元数据里）。
+//! 披风文件落 `<game_root>/skins/<uuid>-cape.png`（经 set_account_cape
+//! 写入；textures 里 CAPE 条目无 metadata，与正版 profile 结构一致）。
 //! 服务线程随进程常驻（单连接阻塞处理，游戏客户端请求量级极小）；
 //! 每次启动重新 bind 随机端口，旧实例经 SkinServerHandle 关闭。
 
@@ -19,7 +23,7 @@ use crate::paths;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -31,6 +35,19 @@ pub fn skins_dir() -> PathBuf {
 /// 账号皮肤 PNG 落盘路径。
 pub fn skin_file(uuid: &str) -> PathBuf {
     skins_dir().join(format!("{uuid}.png"))
+}
+
+/// 账号披风 PNG 落盘路径（`-cape.png` 后缀区分皮肤文件）。
+pub fn cape_file(uuid: &str) -> PathBuf {
+    skins_dir().join(format!("{uuid}-cape.png"))
+}
+
+/// 披风文件是否已落盘（ensure_server 启动判定 / profile textures 用；
+/// 请求时实时检查，服务运行期间披风增删无需重启服务）。
+pub fn has_cape(uuid: &str) -> bool {
+    std::fs::metadata(cape_file(uuid))
+        .map(|m| m.is_file())
+        .unwrap_or(false)
 }
 
 /// PNG 魔数校验（8 字节签名）。
@@ -53,6 +70,23 @@ pub fn save_skin(uuid: &str, bytes: &[u8]) -> Result<PathBuf> {
 /// 删除账号皮肤文件。
 pub fn remove_skin(uuid: &str) {
     let _ = std::fs::remove_file(skin_file(uuid));
+}
+
+/// 写入账号披风（bytes 必须是 PNG；返回落盘路径）。
+pub fn save_cape(uuid: &str, bytes: &[u8]) -> Result<PathBuf> {
+    if !is_png(bytes) {
+        return Err(Error::Other("披风文件必须是 PNG 格式".into()));
+    }
+    let dir = skins_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = cape_file(uuid);
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+/// 删除账号披风文件（不存在时静默成功，与 remove_skin 同语义）。
+pub fn remove_cape(uuid: &str) {
+    let _ = std::fs::remove_file(cape_file(uuid));
 }
 
 /// 极小 base64 编码器（标准字母表 + padding；quartz-core 不引 base64 依赖，
@@ -111,16 +145,17 @@ static ACTIVE: Mutex<Option<Arc<SkinServerHandle>>> = Mutex::new(None);
 /// 服务代次（日志证据）。
 static GEN: AtomicU64 = AtomicU64::new(0);
 
-/// 若账号配置了本地皮肤则启动（或复用已启动的）服务，返回 base URL。
-/// 无皮肤 / 已是 authlib 外置登录（自带纹理体系）→ None。
+/// 若账号配置了本地皮肤/披风则启动（或复用已启动的）服务，返回 base URL。
+/// 皮肤与披风均未配置 / 已是 authlib 外置登录（自带纹理体系）→ None。
 pub fn ensure_server(account: &Account) -> Result<Option<String>> {
+    // v0.2.52 披风可单独配置（不传皮肤也走同一注入通道拿 CAPE）。
     let skin_path = match &account.skin {
         Some(s)
             if std::fs::metadata(&s.path)
                 .map(|m| m.is_file())
                 .unwrap_or(false) =>
         {
-            s.path.clone()
+            Some(s.path.clone())
         }
         Some(s) => {
             return Err(Error::Other(format!(
@@ -128,8 +163,11 @@ pub fn ensure_server(account: &Account) -> Result<Option<String>> {
                 s.path.display()
             )));
         }
-        None => return Ok(None),
+        None => None,
     };
+    if skin_path.is_none() && !has_cape(&account.uuid) {
+        return Ok(None);
+    }
     // authlib 外置登录已由服务器下发纹理，不再叠加本地皮肤服务。
     if matches!(account.kind, AccountKind::Authlib) {
         return Ok(None);
@@ -180,7 +218,8 @@ fn serve_loop(
     uuid: String,
     name: String,
     model: String,
-    skin_path: PathBuf,
+    // v0.2.52 披风可单独配置 → 皮肤路径可能为 None（此时 textures 只带 CAPE）。
+    skin_path: Option<PathBuf>,
 ) {
     for stream in listener.incoming() {
         if *shutdown.lock().unwrap() {
@@ -207,7 +246,14 @@ fn serve_loop(
             }
         }
         let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
-        respond(&mut stream, &path, &uuid, &name, &model, &skin_path);
+        respond(
+            &mut stream,
+            &path,
+            &uuid,
+            &name,
+            &model,
+            skin_path.as_deref(),
+        );
     }
 }
 
@@ -217,7 +263,7 @@ fn respond(
     uuid: &str,
     name: &str,
     model: &str,
-    skin_path: &PathBuf,
+    skin_path: Option<&Path>,
 ) {
     let path_q = path.split('?').next().unwrap_or("/");
     let uuid_nd = uuid.replace('-', "");
@@ -244,21 +290,33 @@ fn respond(
             body.as_bytes(),
         );
     } else if matches_profile {
-        // textures 属性：base64(JSON) —— SKIN url 指回本机 /skin.png。
-        let host = "127.0.0.1"; // url 不带端口也能被 skinDomains 放行（域匹配前缀）
-        let _ = host;
+        // textures 属性：base64(JSON) —— SKIN/CAPE url 都指回本机。
         let port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
+        // v0.2.52：按需拼 textures（MC 客户端按 textures 的键逐条拉纹理，
+        // 缺哪个键就用哪个的默认值 —— 只传实际存在的条目即与正版解析兼容）。
+        let mut textures = serde_json::Map::new();
+        if skin_path.is_some() {
+            textures.insert(
+                "SKIN".to_string(),
+                json!({
+                    "url": format!("http://127.0.0.1:{port}/skin.png"),
+                    "metadata": { "model": model },
+                }),
+            );
+        }
+        // CAPE 仅在披风文件存在时加入（请求时检查：服务运行期间披风可增删）。
+        if has_cape(uuid) {
+            textures.insert(
+                "CAPE".to_string(),
+                json!({ "url": format!("http://127.0.0.1:{port}/cape.png") }),
+            );
+        }
         let tex = json!({
             "timestamp": 0,
             "profileId": uuid_nd,
             "profileName": name,
             "isPublic": true,
-            "textures": {
-                "SKIN": {
-                    "url": format!("http://127.0.0.1:{port}/skin.png"),
-                    "metadata": { "model": model },
-                },
-            },
+            "textures": textures,
         })
         .to_string();
         let body = json!({
@@ -276,9 +334,15 @@ fn respond(
             body.as_bytes(),
         );
     } else if path_q == "/skin.png" {
-        match std::fs::read(skin_path) {
+        match skin_path.and_then(|p| std::fs::read(p).ok()) {
+            Some(bytes) => write_http(stream, "200 OK", "image/png", &bytes),
+            None => write_http(stream, "404 Not Found", "text/plain", b"skin missing"),
+        }
+    } else if path_q == "/cape.png" {
+        // v0.2.52 披风路由：与 /skin.png 同款直读落盘文件。
+        match std::fs::read(cape_file(uuid)) {
             Ok(bytes) => write_http(stream, "200 OK", "image/png", &bytes),
-            Err(_) => write_http(stream, "404 Not Found", "text/plain", b"skin missing"),
+            Err(_) => write_http(stream, "404 Not Found", "text/plain", b"cape missing"),
         }
     } else {
         write_http(stream, "404 Not Found", "text/plain", b"not found");
@@ -298,6 +362,54 @@ fn write_http(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+
+    /// 测试专用：把全局游戏根指到独立临时目录（save_cape/cape_file 都经
+    /// paths::game_root() 派生，必须隔离，避免污染 ~/.quartz-game）。
+    /// 调用方须先持有 TEST_STATE_LOCK（全局路径状态跨模块共享，须串行）。
+    /// paths::set_runtime_root 只进不出，None 时无法回写 —— 但 paths 布局
+    /// 测试的断言全部根相对，全局态残留不影响其通过。
+    fn with_temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("qz-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(paths::set_runtime_root(root.clone()));
+        root
+    }
+
+    fn restore_root(prev: Option<PathBuf>) {
+        if let Some(p) = prev {
+            paths::set_runtime_root(p);
+        }
+    }
+
+    fn fake_png(tail: &[u8]) -> Vec<u8> {
+        let mut v = vec![0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        v.extend_from_slice(tail);
+        v
+    }
+
+    /// 极小 base64 解码器（仅测试用，与模块内 b64 编码器互为镜像）。
+    fn b64_decode(s: &str) -> Vec<u8> {
+        const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = Vec::new();
+        let (mut acc, mut bits) = (0u32, 0u32);
+        for c in s.bytes() {
+            if c == b'=' {
+                break;
+            }
+            let v = TBL
+                .iter()
+                .position(|&t| t == c)
+                .unwrap_or_else(|| panic!("非法 base64 字符 {c}")) as u32;
+            acc = (acc << 6) | v;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+            }
+        }
+        out
+    }
 
     #[test]
     fn b64_matches_known_vectors() {
@@ -315,6 +427,134 @@ mod tests {
         ]));
         assert!(!is_png(&[0x00, 0x01, 0x02, 0x03, 0, 0, 0, 0, 0, 1]));
         assert!(!is_png(&[0x89, b'P']));
+    }
+
+    #[test]
+    fn cape_roundtrip_and_removal() {
+        let _guard = crate::runtime::tests::TEST_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = with_temp_root("cape-rt");
+        let prev = paths::runtime_root();
+        assert!(paths::set_runtime_root(root.clone()));
+        let uuid = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        // 路径契约：<game_root>/skins/<uuid>-cape.png（-cape 后缀与皮肤并存不冲突）。
+        assert_eq!(
+            cape_file(uuid),
+            root.join("skins").join(format!("{uuid}-cape.png"))
+        );
+        assert!(!has_cape(uuid));
+        // 非 PNG 拒绝（复用 is_png 魔数校验）。
+        assert!(save_cape(uuid, b"GIF89a-not-a-png").is_err());
+        assert!(!has_cape(uuid), "校验失败不得落盘");
+        // 合法 PNG 落盘 → has_cape 翻转 → 读回字节一致。
+        let png = fake_png(b"cape-bytes-v1");
+        let path = save_cape(uuid, &png).expect("合法 PNG 应落盘");
+        assert_eq!(path, cape_file(uuid));
+        assert!(has_cape(uuid));
+        assert_eq!(std::fs::read(&path).unwrap(), png);
+        // 覆盖写入（换披风场景）。
+        let png2 = fake_png(b"cape-bytes-v2");
+        save_cape(uuid, &png2).unwrap();
+        assert_eq!(std::fs::read(cape_file(uuid)).unwrap(), png2);
+        // 摘除：文件消失，且重复摘除幂等（不存在时静默成功）。
+        remove_cape(uuid);
+        assert!(!has_cape(uuid));
+        remove_cape(uuid);
+        assert!(!has_cape(uuid));
+        restore_root(prev);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn profile_textures_and_cape_route() {
+        let _guard = crate::runtime::tests::TEST_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = with_temp_root("cape-srv");
+        let prev = paths::runtime_root();
+        assert!(paths::set_runtime_root(root.clone()));
+        let uuid = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        let nd = uuid.replace('-', "");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let png = fake_png(b"route-bytes");
+        save_cape(uuid, &png).unwrap();
+
+        // —— profile：披风落盘后 textures 必须含 CAPE，url 指回本机 /cape.png；
+        //    无皮肤（skin_path=None）时不得出现 SKIN 条目（客户端按键取纹理，
+        //    缺键走默认值，与正版 profile 解析兼容）。—— //
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut srv, _) = listener.accept().unwrap();
+        respond(
+            &mut srv,
+            &format!("/session/minecraft/profile/{nd}"),
+            uuid,
+            "Steve",
+            "classic",
+            None,
+        );
+        drop(srv); // 关闭服务端让客户端读到 EOF
+        let mut resp = Vec::new();
+        BufReader::new(client).read_to_end(&mut resp).unwrap();
+        let text = String::from_utf8(resp).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK"));
+        let body = text.split("\r\n\r\n").nth(1).unwrap();
+        let outer: serde_json::Value = serde_json::from_str(body).unwrap();
+        let prop_val = outer["properties"][0]["value"].as_str().unwrap();
+        let tex: serde_json::Value = serde_json::from_slice(&b64_decode(prop_val)).unwrap();
+        assert_eq!(tex["profileName"], "Steve");
+        assert_eq!(
+            tex["textures"]["CAPE"]["url"],
+            json!(format!("http://127.0.0.1:{port}/cape.png"))
+        );
+        assert!(tex["textures"].get("SKIN").is_none());
+
+        // —— /cape.png 路由：返回披风原始字节 —— //
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut srv, _) = listener.accept().unwrap();
+        respond(&mut srv, "/cape.png", uuid, "Steve", "classic", None);
+        drop(srv);
+        let mut resp = Vec::new();
+        BufReader::new(client).read_to_end(&mut resp).unwrap();
+        let sep = resp
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP 响应应含头体分隔");
+        assert_eq!(&resp[sep + 4..], &png[..], "披风字节应原样返回");
+
+        // —— 摘披风后：profile 无 CAPE 条目，/cape.png 变 404 —— //
+        remove_cape(uuid);
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut srv, _) = listener.accept().unwrap();
+        respond(
+            &mut srv,
+            &format!("/session/minecraft/profile/{nd}"),
+            uuid,
+            "Steve",
+            "classic",
+            None,
+        );
+        drop(srv);
+        let mut resp = Vec::new();
+        BufReader::new(client).read_to_end(&mut resp).unwrap();
+        let text = String::from_utf8(resp).unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap();
+        let outer: serde_json::Value = serde_json::from_str(body).unwrap();
+        let prop_val = outer["properties"][0]["value"].as_str().unwrap();
+        let tex: serde_json::Value = serde_json::from_slice(&b64_decode(prop_val)).unwrap();
+        assert!(tex["textures"].get("CAPE").is_none());
+
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut srv, _) = listener.accept().unwrap();
+        respond(&mut srv, "/cape.png", uuid, "Steve", "classic", None);
+        drop(srv);
+        let mut resp = Vec::new();
+        BufReader::new(client).read_to_end(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 404"));
+
+        restore_root(prev);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

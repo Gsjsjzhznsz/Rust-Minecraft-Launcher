@@ -2655,6 +2655,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "quartz-bridge"
+version = "0.1.0"
+dependencies = [
+ "jni-sys 0.3.1",
+]
+
+[[package]]
 name = "quartz-core"
 version = "0.1.0"
 dependencies = [
@@ -2682,6 +2689,7 @@ dependencies = [
  "jni-sys 0.3.1",
  "libc",
  "ndk-context",
+ "quartz-bridge",
  "quartz-core",
  "reqwest 0.12.28",
  "serde",

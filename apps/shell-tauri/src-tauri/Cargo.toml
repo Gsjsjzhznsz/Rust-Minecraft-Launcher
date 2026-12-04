@@ -41,6 +41,13 @@ ndk-context = "0.1"
 # 游戏显示桥 raw JNI（进程内 JVM CreateVM / QuartzBridge 转发层）
 jni-sys = "0.3"
 
+# iOS（M-i2）：显示桥 Rust 侧（quartz-bridge ios_bridge.rs，pojavexec 契约
+# iOS 版）以 rlib 链入本 staticlib —— libapp.a 同链接单元，QuartzIosBridge.m
+# 经普通 C 符号直连（无 dlopen/dlsym 双份状态，与 Android 双副本分裂脑教训
+# 相反方向：iOS 上桥与壳层物理同体）。仅在 iOS target 参与，其余平台零影响。
+[target.'cfg(target_os = "ios")'.dependencies]
+quartz-bridge = { path = "../../../crates/quartz-bridge" }
+
 # Unix：stop_game 需要 libc::kill 终止游戏子进程
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

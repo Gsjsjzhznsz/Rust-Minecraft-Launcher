@@ -39,6 +39,13 @@ mod bridge;
 #[cfg(any(target_os = "android", feature = "host-sim"))]
 pub use bridge::*;
 
+// iOS 显示桥（M-i2）：pojavexec 契约 iOS 版（pojav* 函数表 + Surface 注册 +
+// UIKit 输入注入 C ABI + 渲染器 dylib 装载 LOAD_DIAG）。`test` 分支让纯逻辑
+// 区（事件编码/候选表/诊断串）在 host 上参与 cargo test（C ABI 导出仍仅 iOS
+// 编译，见 ios_bridge.rs 各区 cfg 注释）。
+#[cfg(any(target_os = "ios", test))]
+pub mod ios_bridge;
+
 // OSM/VirGL 桥（Panfrost/Freedreno/VirGL 渲染层；bridge::egl::RenderWindow 复用）
 #[cfg(any(target_os = "android", feature = "host-sim"))]
 pub mod osm_bridge;
