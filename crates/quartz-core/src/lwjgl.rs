@@ -51,10 +51,16 @@ pub const JNA_VERSIONS: &[&str] = &[
     "5.13.0", "5.14.0", "5.15.0", "5.16.0", "5.17.0", "5.18.0", "5.19.1",
 ];
 
+/// 默认 jnidispatch 对应的 JNA 版本（包内 `natives/libjnidispatch.so` 那份，
+/// 与构建脚本 DEFAULT_JNA 同步；r1 包漏带该条目时提取经此版本条目回落）。
+pub const DEFAULT_JNA_VERSION: &str = "5.17.0";
+
 /// 包内成员清单：(包内路径, 落盘相对路径)。
 ///
 /// 注意：`libpojavexec.so` **不在包内** —— 由 quartz-bridge 落位覆盖
-/// （见壳层 game_bridge::ensure_bridge_lib）。
+/// （见壳层 game_bridge::ensure_bridge_lib）。r1 包漏带默认份
+/// `natives/libjnidispatch.so`（构建脚本漏写，实机全量提取失败），r2 起由
+/// 构建脚本写入；提取侧保留 `jna/{DEFAULT_JNA_VERSION}` 条目回落兑底。
 const PACK_MEMBERS: &[(&str, &str)] = &[
     ("lwjgl-glfw-classes.jar", "lwjgl-glfw-classes.jar"),
     ("natives/liblwjgl.so", "natives/liblwjgl.so"),
@@ -271,16 +277,39 @@ pub async fn download_and_install(
     Ok(dir)
 }
 
+/// 提取失败的用户可见错误：附包内实际条目清单（不再盲猜 —— 远端一眼判定
+/// 包版本错配/损坏）。
+fn missing_entry_err(names: &[String], what: &str) -> Error {
+    Error::Other(format!(
+        "LWJGL 包内缺少条目：{what}（包损坏或与清单版本错配？包内实际条目：{}）",
+        names.join("、")
+    ))
+}
+
 /// 从运行时包提取指定条目到 dest（保持清单相对路径）。
 fn extract_from_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Result<usize> {
     let file = std::fs::File::open(zip_path)?;
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))?;
+    let names: Vec<String> = archive.file_names().map(String::from).collect();
     let mut count = 0usize;
     for (entry_path, rel) in PACK_MEMBERS {
-        let Ok(mut entry) = archive.by_name(entry_path) else {
-            return Err(Error::Other(format!(
-                "LWJGL 包内缺少条目：{entry_path}（包损坏？重新下载）"
-            )));
+        // r1 线上包漏带默认份 libjnidispatch（实机全量「缺少条目」）：按包内
+        // 实际条目清单先解析落点 —— 缺失时回落默认 JNA 版本条目（同源同字节，
+        // 装机不受影响），其余成员缺失仍硬失败。
+        let resolved: String = if *entry_path == "natives/libjnidispatch.so"
+            && !names.iter().any(|n| n == entry_path)
+        {
+            format!("jna/{DEFAULT_JNA_VERSION}/libjnidispatch.so")
+        } else {
+            (*entry_path).to_string()
+        };
+        let Ok(mut entry) = archive.by_name(&resolved) else {
+            let what = if resolved != *entry_path {
+                format!("{entry_path}（回落 {resolved} 亦缺）")
+            } else {
+                (*entry_path).to_string()
+            };
+            return Err(missing_entry_err(&names, &what));
         };
         let out_path = dest.join(rel);
         if let Some(parent) = out_path.parent() {
@@ -293,7 +322,7 @@ fn extract_from_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Resul
     for ver in JNA_VERSIONS {
         let name = format!("jna/{ver}/libjnidispatch.so");
         let Ok(mut entry) = archive.by_name(&name) else {
-            return Err(Error::Other(format!("LWJGL 包内缺少条目：{name}")));
+            return Err(missing_entry_err(&names, &name));
         };
         let out_path = dest.join("jna").join(ver).join("libjnidispatch.so");
         std::fs::create_dir_all(out_path.parent().unwrap())?;
@@ -360,6 +389,67 @@ mod tests {
         assert!(JNA_VERSIONS.contains(&"5.13.0"));
         assert!(JNA_VERSIONS.contains(&"5.17.0"));
         assert!(JNA_VERSIONS.len() >= 7);
+        // 默认份回落版本必须收录（r1 包漏带 natives/libjnidispatch.so 的提取兑底）
+        assert!(JNA_VERSIONS.contains(&DEFAULT_JNA_VERSION));
+    }
+
+    #[test]
+    fn extract_falls_back_to_default_jna_entry() {
+        // r1 线上包漏带 natives/libjnidispatch.so（实机全量「缺少条目」）：
+        // 提取经 jna/<默认版> 条目回落补齐；其余成员缺失仍硬失败。
+        let _guard = guard();
+        let root = std::env::temp_dir().join(format!("qz-lw-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        paths::set_runtime_jres_root(root.clone());
+        let zip_path = root.join("pack.zip");
+        {
+            use std::io::Write as _;
+            let opts = zip::write::SimpleFileOptions::default();
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            let mut add = |name: &str, data: &[u8]| {
+                z.start_file(name, opts).unwrap();
+                z.write_all(data).unwrap();
+            };
+            add("lwjgl-glfw-classes.jar", b"jar");
+            for (p, _) in PACK_MEMBERS {
+                if p.starts_with("natives/") && *p != "natives/libjnidispatch.so" {
+                    add(p, b"so");
+                }
+            }
+            add(
+                &format!("jna/{DEFAULT_JNA_VERSION}/libjnidispatch.so"),
+                b"jna-default",
+            );
+            for ver in JNA_VERSIONS {
+                if *ver == DEFAULT_JNA_VERSION {
+                    continue; // 默认版条目已加入（回落来源）
+                }
+                add(&format!("jna/{ver}/libjnidispatch.so"), b"so");
+            }
+            z.finish().unwrap();
+        }
+        let dest = root.join("staging");
+        std::fs::create_dir_all(&dest).unwrap();
+        extract_from_zip(&zip_path, &dest).unwrap();
+        assert_eq!(
+            std::fs::read(dest.join("natives/libjnidispatch.so")).unwrap(),
+            b"jna-default"
+        );
+        // 普通成员缺失仍硬失败（错误串带包内实际条目清单）
+        std::fs::remove_file(&zip_path).unwrap();
+        {
+            use std::io::Write as _;
+            let opts = zip::write::SimpleFileOptions::default();
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            z.start_file("pack-version", opts).unwrap();
+            z.write_all(b"r2\n").unwrap();
+            z.finish().unwrap();
+        }
+        let err = extract_from_zip(&zip_path, &dest).unwrap_err().to_string();
+        assert!(err.contains("缺少条目") && err.contains("lwjgl-glfw-classes.jar"));
+        let _ = std::fs::remove_dir_all(&root);
+        paths::set_runtime_jres_root(std::env::temp_dir().join("quartz-test-jres"));
     }
 
     #[test]

@@ -57,7 +57,7 @@ FCL_NATIVES = [
 JNA_VERSIONS = ["5.13.0", "5.14.0", "5.15.0", "5.16.0", "5.17.0", "5.18.0", "5.19.1"]
 DEFAULT_JNA = "5.17.0"  # MC 26.x 的 jna 版本
 
-PACK_VERSION = "fcl-1.3.5.0-lwjgl3.3.3-r1"
+PACK_VERSION = "fcl-1.3.5.0-lwjgl3.3.3-r2"
 
 
 def elf_machine_aarch64(data: bytes) -> bool:
@@ -160,14 +160,40 @@ def main() -> None:
             data = apk.read(src)
             assert elf_machine_aarch64(data), f"{src} 非 aarch64 ELF"
             z.writestr("natives/" + src.rsplit("/", 1)[1], data)
-        # 默认 jnidispatch（= 26.x 时代 5.17.0；老 MC 由 jna/<ver> 专用目录接管）
+        # 逐 JNA 版本专用 bionic libjnidispatch（jna.boot.library.path 注入点）
+        jna_blobs: dict[str, bytes] = {}
         for ver in JNA_VERSIONS:
             data = apk.read(f"assets/app_runtime/jna/{ver}/natives/arm64-v8a/libjnidispatch.so")
             assert elf_machine_aarch64(data), f"jna/{ver} 非 aarch64 ELF"
+            jna_blobs[ver] = data
             z.writestr(f"jna/{ver}/libjnidispatch.so", data)
+        # 默认份 jnidispatch（natives/ 内，未收录 jna 版本的回落 —— r1 首发漏写
+        # 致设备端「包内缺少条目：natives/libjnidispatch.so」全量复现，r2 补齐）
+        z.writestr("natives/libjnidispatch.so", jna_blobs[DEFAULT_JNA])
+
+    # ---- 终检：与 quartz-core 消费端契约逐条对账（错包当场红） ----
+    # 契约来源：crates/quartz-core/src/lwjgl.rs 的 PACK_MEMBERS + JNA_VERSIONS。
+    REQUIRED = {
+        "pack-version",
+        "lwjgl-glfw-classes.jar",
+        "natives/liblwjgl.so",
+        "natives/liblwjgl_opengl.so",
+        "natives/liblwjgl_stb.so",
+        "natives/liblwjgl_tinyfd.so",
+        "natives/libfreetype.so",
+        "natives/libopenal.so",
+        "natives/libjnidispatch.so",
+    } | {f"jna/{v}/libjnidispatch.so" for v in JNA_VERSIONS}
+    with zipfile.ZipFile(out) as zz:
+        names = set(zz.namelist())
+    missing = REQUIRED - names
+    extra = names - REQUIRED
+    assert not missing, f"pack 缺消费端必需条目：{sorted(missing)}"
+    if extra:
+        print(f"WARN pack 含未约定条目（消费端按清单忽略）：{sorted(extra)}")
 
     size = out.stat().st_size
-    print(f"OK {out} {size} 字节（pack={PACK_VERSION}，jar={len(jar)}）")
+    print(f"OK {out} {size} 字节（pack={PACK_VERSION}，jar={len(jar)}，契约 {len(REQUIRED)} 条目对账通过）")
 
 
 if __name__ == "__main__":

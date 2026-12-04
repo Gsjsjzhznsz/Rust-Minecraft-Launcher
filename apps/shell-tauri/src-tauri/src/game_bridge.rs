@@ -325,12 +325,22 @@ pub fn ensure_bridge_lib() -> Result<(), String> {
     const BRIDGE_SO: &[u8] = include_bytes!("../bridge/libpojavexec.so");
     let dst1 = super::paths::runtime_dir().join("libpojavexec.so");
     let dst2 = super::lwjgl::natives_dir().join("libpojavexec.so");
+    // v0.2.54：双候选彼此独立尽力而为 —— 单候选写失败（FUSE 抖动/并发清理/
+    // lwjgl3 目录重装竞态）不再连坐另一候选；只要一处落位成功，装载链按
+    // 候选顺序即可恢复。双双失败才报错（自愈链据此触发）。
+    let mut errs: Vec<String> = Vec::new();
     for dst in [dst1, dst2] {
-        if write_if_changed(&dst, BRIDGE_SO)? {
-            eprintln!("[quartz] 显示桥：内容变更，已刷新 {}", dst.display());
-        } else {
-            eprintln!("[quartz] 显示桥：内容一致 {}", dst.display());
+        match write_if_changed(&dst, BRIDGE_SO) {
+            Ok(true) => eprintln!("[quartz] 显示桥：内容变更，已刷新 {}", dst.display()),
+            Ok(false) => eprintln!("[quartz] 显示桥：内容一致 {}", dst.display()),
+            Err(e) => {
+                eprintln!("[quartz] 显示桥落位失败 {}：{e}", dst.display());
+                errs.push(format!("{}：{e}", dst.display()));
+            }
         }
+    }
+    if errs.len() >= 2 {
+        return Err(format!("双候选均落位失败：{}", errs.join("；")));
     }
     Ok(())
 }
@@ -2090,6 +2100,15 @@ unsafe fn run_game_from_spec(
         "[quartz] 路径重注入完成：game_root={} | runtime_dir={}",
         spec.game_root, spec.runtime_dir
     );
+    // 0.5) 显示桥 .so 前置补位（v0.2.54 TOCTOU 保险）：主进程 launch_game 的
+    //    ensure_bridge_lib 与本进程 BridgeApi::load 之间存在装载间隙（v0.2.48
+    //    实机 252：两候选在本进程 dlopen 时已消失 —— ROM 清理/覆盖安装时序/
+    //    存储抖动）。本进程持有同一份内嵌字节，无条件补位一次（内容一致时
+    //    零写入），可恢复状态不再交给 252；失败也不断链 —— 后续
+    //    bridge_api_with_heal 自愈仍在。
+    if let Err(e) = ensure_bridge_lib() {
+        eprintln!("[quartz] 显示桥前置补位失败（自愈链兜底）：{e}");
+    }
     // 【v0.2.7】不装任何致命信号拦截：SIGABRT/SIGBUS/SIGFPE/SIGILL 全部交还
     // 原生链 → debuggerd tombstone（HyperOS 实测不影响启动器 UI，2026-11-24
     // 19:10 SIGSEGV 验证）。SIGSEGV 本就不插桩（v0.2.6 结论：HotSpot 隐式空
