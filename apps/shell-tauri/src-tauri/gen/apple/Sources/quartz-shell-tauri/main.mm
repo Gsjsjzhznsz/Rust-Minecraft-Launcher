@@ -20,8 +20,18 @@
 
 #include <signal.h>
 #include <spawn.h>
-#include <sys/ptrace.h>
 #include <sys/wait.h>
+
+// iOS SDK（iphoneos）不暴露 sys/ptrace.h（macOS 专属头）—— Prisma/Amethyst
+// 谱系同款手写声明：PT_TRACE_ME=0 / PT_DETACH=11（BSD ptrace 请求码）。
+// 符号在 libsystem_kernel，C 链接直接可解析。
+#ifndef PT_TRACE_ME
+#define PT_TRACE_ME 0
+#endif
+#ifndef PT_DETACH
+#define PT_DETACH 11
+#endif
+extern "C" int ptrace(int request, int pid, void *addr, int data);
 
 extern "C" {
     // QuartzIosBridge.m（libapp.a 同链接单元，链接期符号解析）
@@ -32,26 +42,26 @@ extern "C" {
 extern char **environ;
 
 int main(int argc, char * argv[]) {
-	// ---- 子进程分支（父进程 spawn 自身时传入 ""，argc==2）。必须最先判定：
-	//      内核已把本进程标 CS_DEBUGGED 并停在 SIGSTOP，父进程 waitpid 收住
-	//      后 DETACH+SIGTERM；本进程只做 ptrace 后返回，绝不进入 Tauri 装配。----
-	if (argc == 2 && !quartz_ios_cs_debugged()) {
-		int ret = ptrace(PT_TRACE_ME, 0, 0, 0);
-		return ret;
-	}
-	// ---- 主进程：无 JIT + 持 no-sandbox entitlement → 自重拉起开 JIT。
-	//      spawn 失败（权限/沙盒拒）静默走原路径 —— 深链门禁兜底。----
-	if (!quartz_ios_cs_debugged() && quartz_ios_has_no_sandbox_ent()) {
-		pid_t pid = -1;
-		char *child_argv[] = { argv[0], (char *)"", nullptr };
-		int rc = posix_spawnp(&pid, argv[0], nullptr, nullptr, child_argv, environ);
-		if (rc == 0) {
-			waitpid(pid, nullptr, WUNTRACED);
-			ptrace(PT_DETACH, pid, nullptr, 0);
-			kill(pid, SIGTERM);
-			wait(nullptr);
-		}
-	}
-	ffi::start_app();
-	return 0;
+        // ---- 子进程分支（父进程 spawn 自身时传入 ""，argc==2）。必须最先判定：
+        //      内核已把本进程标 CS_DEBUGGED 并停在 SIGSTOP，父进程 waitpid 收住
+        //      后 DETACH+SIGTERM；本进程只做 ptrace 后返回，绝不进入 Tauri 装配。----
+        if (argc == 2 && !quartz_ios_cs_debugged()) {
+                int ret = ptrace(PT_TRACE_ME, 0, 0, 0);
+                return ret;
+        }
+        // ---- 主进程：无 JIT + 持 no-sandbox entitlement → 自重拉起开 JIT。
+        //      spawn 失败（权限/沙盒拒）静默走原路径 —— 深链门禁兜底。----
+        if (!quartz_ios_cs_debugged() && quartz_ios_has_no_sandbox_ent()) {
+                pid_t pid = -1;
+                char *child_argv[] = { argv[0], (char *)"", nullptr };
+                int rc = posix_spawnp(&pid, argv[0], nullptr, nullptr, child_argv, environ);
+                if (rc == 0) {
+                        waitpid(pid, nullptr, WUNTRACED);
+                        ptrace(PT_DETACH, pid, nullptr, 0);
+                        kill(pid, SIGTERM);
+                        wait(nullptr);
+                }
+        }
+        ffi::start_app();
+        return 0;
 }
