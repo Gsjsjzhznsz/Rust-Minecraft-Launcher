@@ -78,25 +78,34 @@ jobs:
       # src-tauri 是独立 package（自带空 [workspace]），cargo build 实际产出在
       # apps/shell-tauri/src-tauri/target，旧路径缓存的是空目录 → iOS cargo
       # 全量重编从未命中过缓存。修正后 Rust 无改动时仅做依赖校验（分钟级）。
-      - name: 缓存·cargo（iOS target 编译产物）
+      # v0.2.54：registry/git 与 target 拆分 —— registry 键与 sim 腿
+      # （ios-preview.yml）共享（同 lock，跨 workflow 可读），target 键按
+      # triple 独立（v3 语义，与旧 ios-cargo-v2 键隔离避免布局混淆）。
+      - name: 缓存·cargo registry/git（与 sim 腿共享）
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            apps/shell-tauri/src-tauri/target
-          key: ios-cargo-v2-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
-          restore-keys: ios-cargo-v2-
+          key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-registry-v1-
+      - name: 缓存·cargo target（aarch64-apple-ios）
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/target
+          key: ios-cargo-v3-aarch64-apple-ios-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: ios-cargo-v3-aarch64-apple-ios-
 
       # UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入（源码/入口/lock/
       # 配置 + tauri.conf.json —— __APP_VERSION__ 从 conf 注入）。Rust-only
       # 改动时命中，整段跳过 npm ci + vite build（mac runner 省 1-2 分钟）。
+      # v0.2.54：键名统一 ui-dist-*（与 android.yml / ios-preview.yml 同键共享）。
       - name: 缓存·UI 产物（ui/dist）
         id: ui-cache
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/ui/dist
-          key: ios-ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
 
       # ---- UI 构建（frontendDist，必须先于 cargo build）----
       - name: 构建 UI（ui/dist）

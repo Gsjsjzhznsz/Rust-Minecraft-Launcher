@@ -64,6 +64,9 @@ jobs:
         with:
           path: /home/z/my-project/.toolchain
           key: toolchain-v2-${{ hashFiles('scripts/ensure-toolchain.sh') }}
+          # v0.2.54：脚本变更时回落最近一次缓存 —— 脚本幂等补齐差异，依赖
+          # 下载（rustup crates / SDK 组件）不再整体重拉（省 1-3 分钟）。
+          restore-keys: toolchain-v2-
       # ② cargo 编译产物（桥 + 壳层，aarch64-android 全量重编 ~15min → 增量秒级）
       #    注意：hashFiles 的 pattern 必须真实存在——字面路径不存在（如
       #    src-tauri/tauri/Cargo.lock，src-tauri/tauri 是一个普通文件不是目录）
@@ -92,12 +95,14 @@ jobs:
       # ④ UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入 + tauri.conf.json。
       # 命中时构建步骤导出 QUARTZ_UI_SKIP=1，beforeBuildCommand 检测后跳过
       # vite build —— Rust-only 改动省掉 npm ci + vite build（~1-2 分钟）。
+      # v0.2.54：键名统一为 ui-dist-*（与 ios.yml / ios-preview.yml 同键 ——
+      # vite dist 平台无关，同仓缓存跨 workflow 可读，安卓/iOS 双腿共享一份）。
       - name: 缓存·UI 产物（ui/dist）
         id: ui-cache
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/ui/dist
-          key: android-ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
 
       - name: npm 缓存定位
         uses: actions/setup-node@v4

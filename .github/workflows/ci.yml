@@ -40,5 +40,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install
+          # v0.2.54：npm 缓存 + 确定性安装（npm install 会改写 lock 与
+          # android/ios 腿的 npm ci 语义不一致）
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+      - run: npm ci
       - run: npm run build

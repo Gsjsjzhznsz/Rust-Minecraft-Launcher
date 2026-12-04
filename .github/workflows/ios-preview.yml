@@ -76,21 +76,37 @@ jobs:
           cache: npm
           cache-dependency-path: apps/shell-tauri/ui/package-lock.json
 
-      # 独立缓存键（ios-sim-*）：与 ios.yml 的 device 缓存（ios-cargo-v2-*）
-      # 互不覆盖 —— 两者 target 目录同路径但 target triple 不同，
-      # 实际落 target/aarch64-apple-ios-sim/ 与 target/aarch64-apple-ios/ 并存。
-      - name: 缓存·cargo（sim target 编译产物）
+      # v0.2.54：registry/git 与 target 拆分 —— registry 键与 device 腿
+      # （ios.yml）共享（同 lock，跨 workflow 可读）；target 目录同路径但
+      # triple 不同，键按 aarch64-apple-ios-sim 独立（v3 语义）。
+      - name: 缓存·cargo registry/git（与 device 腿共享）
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            apps/shell-tauri/src-tauri/target
-          key: ios-sim-cargo-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
-          restore-keys: ios-sim-cargo-v1-
+          key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-registry-v1-
+      - name: 缓存·cargo target（aarch64-apple-ios-sim）
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/target
+          key: ios-cargo-v3-aarch64-apple-ios-sim-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: ios-cargo-v3-aarch64-apple-ios-sim-
 
       # ---- UI 构建（frontendDist，必须先于 cargo build：编译期内嵌）----
+      # v0.2.54：UI 产物缓存与 android/ios device 腿同键（ui-dist-*，hashFiles
+      # 输入完全一致，dist 平台无关跨腿共享）—— 纯 workflow/脚本触发或
+      # Rust-only 改动时命中，跳过 npm ci + vite build（mac runner 省 2-4 分钟）。
+      - name: 缓存·UI 产物（ui/dist）
+        id: ui-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/ui/dist
+          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
       - name: 构建 UI（ui/dist）
+        if: steps.ui-cache.outputs.cache-hit != 'true'
         run: |
           cd apps/shell-tauri/ui
           npm ci
