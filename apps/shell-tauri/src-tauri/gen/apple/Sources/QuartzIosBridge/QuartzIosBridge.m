@@ -94,8 +94,10 @@ extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, v
 #define MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK 1
 #endif
 // os_proc_available_memory（iOS 13+，libSystem）：「距 Jetsam 击杀还剩多少字节」
-// 的权威读数；SDK 公共头无声明（<libproc.h> 缺），Prisma 同款裸 extern。
-extern uint64_t os_proc_available_memory(void);
+// 的权威读数。SDK 已自带声明（size_t 返回）—— 不再裸 extern（Xcode 16.4
+// iPhoneOS18.5 实锤 conflicting types），只确认头可见性（Foundation/UIKit
+// 模块已引入 os/proc.h）。
+#include <os/proc.h>
 
 // ---- v0.2.53：CS_OPS_STATUS + CS_DEBUGGED（JIT 实际就绪判定）----
 #ifndef CS_OPS_STATUS
@@ -171,18 +173,23 @@ static BOOL quartz_open_url_wait(NSURL *url) {
 
 // 后台任务断言（stikjit:// 深链必然切后台；无断言 iOS 立即挂起本进程，等待环
 // 被冻结 —— Prisma Task172 装机实锤）。
-static UIBackgroundTaskIdentifier gQuartzJitBgTask = UIBackgroundTaskInvalid;
+// 注意：UIBackgroundTaskInvalid 在现代 SDK 是 extern const（非编译期常量），
+// 不能作静态初始化器（Xcode 16.4 实锤 "initializer element is not a
+// compile-time constant"）—— 静态零初始化 + 布尔有效位，运行时才写入真值。
+static UIBackgroundTaskIdentifier gQuartzJitBgTask;
+static BOOL gQuartzJitBgValid = NO;
 static void quartz_jit_bg_task_begin(void) {
     dispatch_sync(dispatch_get_main_queue(), ^{
         gQuartzJitBgTask = [[UIApplication sharedApplication]
             beginBackgroundTaskWithName:@"quartz-jit-wait" expirationHandler:^{}];
+        gQuartzJitBgValid = YES;
     });
 }
 static void quartz_jit_bg_task_end(void) {
     dispatch_sync(dispatch_get_main_queue(), ^{
-        if (gQuartzJitBgTask != UIBackgroundTaskInvalid) {
+        if (gQuartzJitBgValid) {
             [[UIApplication sharedApplication] endBackgroundTask:gQuartzJitBgTask];
-            gQuartzJitBgTask = UIBackgroundTaskInvalid;
+            gQuartzJitBgValid = NO;
         }
     });
 }
@@ -289,7 +296,7 @@ int quartz_ios_safe_heap_ceiling_mb(void) {
     static int cached = -1;
     if (cached > 0) return cached;
     int ceiling = 0;
-    uint64_t avail = os_proc_available_memory();
+    size_t avail = os_proc_available_memory();
     if (avail > 0) {
         int availMB = (int)(avail >> 20);
         task_vm_info_data_t vmInfo;
