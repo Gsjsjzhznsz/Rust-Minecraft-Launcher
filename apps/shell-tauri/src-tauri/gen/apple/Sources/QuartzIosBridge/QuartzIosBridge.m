@@ -361,7 +361,10 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
         ml.device = MTLCreateSystemDefaultDevice();
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
         ml.framebufferOnly = YES;
-        ml.asynchronous = YES; // 计划 §2.3：呈现层异步提交
+        // 注：CAOpenGLLayer 的 asynchronous 属性在 CAMetalLayer 上不存在
+        //（首跑 CI 实锤 364:12 编译错）；CAMetalLayer 的 drawable 呈现本就
+        // 由 Core Animation 合成器异步消费，无需开关（计划 §2.3 呈现层
+        // 异步提交的语义由 framebufferOnly + drawableSize 显式设置达成）。
         // drawableSize 由 quartz_ios_surface_create/resize 按（像素）显式设置，
         // 此处随 frame 的点尺寸 × scale 先垫一个保守值。
         CGFloat scale = [UIScreen mainScreen].scale ?: 1.0;
