@@ -168,15 +168,27 @@ jobs:
           APP=$(find "$PROD" -type d -name "*.app" | head -1)
           test -n "$APP" || { echo "未找到 .app 产物"; exit 1; }
           echo "APP=$APP"
-          mkdir -p Payload
+          rm -rf Payload && mkdir -p Payload
           cp -R "$APP" Payload/
+          APPDIR=$(ls -d Payload/*.app | head -1)
+          EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
+          test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
           OUT="Quartz-${VERSION}-ios-arm64.ipa"
-          zip -r "$OUT" Payload
-          cp "$OUT" "Quartz-${VERSION}-ios-arm64.tipa"
+          # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
+          # get-task-allow → CS_DEBUGGED 通道可开 JIT）
+          zip -qr "$OUT" Payload
+          # v0.2.53 tipa 根修：此前 tipa 是 ipa 原样拷贝 —— TrollStore 安装后
+          # 无任何内核权限（无 increased-memory-limit / memorystatus /
+          # no-sandbox），JIT 自动开启与内存上限解除全部落空。现 ldid 伪签 +
+          # quartz-trollstore.entitlements 完整注入（entitlements 文件注释里
+          # 「.tipa 由 CI ios.yml 用本文件重签」自此兑现）。
+          TIPA="Quartz-${VERSION}-ios-arm64.tipa"
+          ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
+          zip -qr "$TIPA" Payload
           ls -la *.ipa *.tipa
           echo "IPA=$OUT" >> "$GITHUB_ENV"
-          echo "TIPA=Quartz-${VERSION}-ios-arm64.tipa" >> "$GITHUB_ENV"
+          echo "TIPA=$TIPA" >> "$GITHUB_ENV"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4

@@ -25,6 +25,9 @@ extern "C" {
     fn quartz_ios_probe_environment(out_buf: *mut c_char, out_len: c_int) -> c_int;
     fn quartz_ios_launch_game(plan_json: *const c_char, jre_root: *const c_char) -> c_int;
     fn quartz_ios_last_error(out_buf: *mut c_char, out_len: c_int) -> c_int;
+    // v0.2.53 JIT 门禁 + 内存解除（参考 Prisma PLJITGate/ame141/ame173）
+    fn quartz_ios_ensure_jit_ready(timeout_seconds: c_int, out_buf: *mut c_char, out_len: c_int) -> c_int;
+    fn quartz_ios_raise_jetsam_limit(limit_mb: c_int) -> c_int;
 }
 
 /// ObjC 桥探测结果（quartz_ios_probe_environment 的 JSON）。
@@ -59,7 +62,130 @@ pub fn preflight_info() -> serde_json::Value {
         "jvm_used": p.get("jvm_used").cloned().unwrap_or(serde_json::json!(false)),
         "device_model": p.get("device_model").cloned().unwrap_or(serde_json::json!("")),
         "os_version": p.get("os_version").cloned().unwrap_or(serde_json::json!("")),
+        // v0.2.53：JIT 真就绪态 + 权限/内存面透传（UI 状态牌数据源）
+        "jit_enabled": p.get("jit_enabled").cloned().unwrap_or(serde_json::json!(false)),
+        "is_trollstore": p.get("is_trollstore").cloned().unwrap_or(serde_json::json!(false)),
+        "has_memorystatus_ent": p.get("has_memorystatus_ent").cloned().unwrap_or(serde_json::json!(false)),
+        "has_increased_mem_ent": p.get("has_increased_mem_ent").cloned().unwrap_or(serde_json::json!(false)),
+        "phys_mem_mb": p.get("phys_mem_mb").cloned().unwrap_or(serde_json::json!(0)),
+        "safe_heap_ceiling_mb": p.get("safe_heap_ceiling_mb").cloned().unwrap_or(serde_json::json!(0)),
     })
+}
+
+// ---------------------------------------------------------------------------
+// v0.2.53 JIT 门禁 + 内存解除（参考 Prisma-Minecraft-iOS-Launcher2
+// PLJITGate.m / utils.m ame141+ame173+ame223，同口径移植到 Rust 壳层）
+// ---------------------------------------------------------------------------
+
+/// -Xmx 参数归一：jvmops 已保证唯一出现，以解析后的安全值原位替换。
+fn set_xmx_arg(args: &mut Vec<String>, mb: u32) {
+    let new = format!("-Xmx{mb}M");
+    match args.iter().position(|a| a.starts_with("-Xmx")) {
+        Some(i) => args[i] = new,
+        None => args.insert(0, new),
+    }
+}
+
+/// iOS 内存解析（Prisma ame141 + ame173 + ame223 三合同一口径）：
+/// 实例配置优先 → 无配置回退自动比例（有 memorystatus / increased-memory-limit
+/// 权限 0.5，否则 0.25）→ 256MB 下限 → 有 memorystatus 权限走「jetsam 限额自抬
+/// 到 mem+1024MB + 堆不钳」；无权限钳到安全堆顶（os_proc_available_memory +
+/// phys_footprint 权威口径，ObjC 侧 quartz_ios_safe_heap_ceiling_mb）。
+/// 返回解析后的 -Xmx 值；决策全程 launch://log 留痕。
+fn resolve_memory_ios(configured_mb: u32, app: &tauri::AppHandle) -> u32 {
+    let p = probe_environment();
+    let geti = |k: &str| p.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+    let getb = |k: &str| p.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let phys = geti("phys_mem_mb").max(1024) as u32;
+    let ceiling = geti("safe_heap_ceiling_mb");
+    let has_ms = getb("has_memorystatus_ent");
+    let has_iml = getb("has_increased_mem_ent");
+
+    let mut mem: i64 = if configured_mb > 0 {
+        configured_mb as i64
+    } else {
+        let ratio = if has_ms || has_iml { 0.5 } else { 0.25 };
+        ((phys as f64) * ratio).round() as i64
+    };
+    if mem < 256 {
+        mem = 256;
+    }
+
+    if has_ms {
+        // TrollStore/越狱渠道：jetsam 限额可自改 —— 提到 mem + 1024MB（ame223
+        // 口径），堆不做钳制（钳制会把用户手动调大的实例内存压回未抬升口径）。
+        let rc = unsafe { quartz_ios_raise_jetsam_limit((mem + 1024) as c_int) };
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: format!(
+                    "[quartz] 内存解除：jetsam 限额 -> {}MB（mem {}MB + 原生预留 1024MB，memorystatus rc={rc}）；-Xmx={mem}MB（不钳制）",
+                    mem + 1024,
+                    mem
+                ),
+            },
+        );
+        return mem as u32;
+    }
+    if ceiling > 0 && mem > ceiling {
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: format!(
+                    "[quartz] 内存 {mem}MB 超过 Jetsam 安全堆顶 {ceiling}MB（os_proc_available_memory+footprint 口径），启动前钳制（实例设置保留）"
+                ),
+            },
+        );
+        mem = ceiling;
+    }
+    mem.max(256) as u32
+}
+
+/// JIT 门禁（Prisma PLJITGate invokeAfterJITEnabled 的壳层对位）：就绪快路径
+/// 直通；未开启时 ObjC 侧分发开启工具深链（auto：TrollStore → apple-magnifier://，
+/// iOS>=17.4 → stikjit://，旧版 → sidestore://）+ 后台断言 + 120s 有界等待环
+///（挂起间隙不计预算）。超时返回 Err（UI 走既有错误通道；逐阶段经 launch://log
+/// 可见）。JVM 与启动器同进程 —— 无 JIT 时 HotSpot 无法分配可执行页，启动必败，
+/// 故这是 iOS 启动链的硬前提而非可选项。
+fn ensure_jit_ios(app: &tauri::AppHandle) -> Result<(), String> {
+    let p = probe_environment();
+    if p.get("jit_enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: "[quartz] JIT 已就绪（entitlement 快路径 / CS_DEBUGGED 已置位）".into(),
+            },
+        );
+        return Ok(());
+    }
+    let _ = app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: "[quartz] JIT 未开启：分发开启工具深链（stikjit/apple-magnifier/sidestore auto 口径）并等待，最长 120s（切回启动器即续链）…".into(),
+        },
+    );
+    let mut buf = vec![0i8; 2048];
+    let rc = unsafe { quartz_ios_ensure_jit_ready(120, buf.as_mut_ptr() as *mut c_char, 2048) };
+    let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr() as *const c_char) }
+        .to_string_lossy()
+        .to_string();
+    let _ = app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: format!("[quartz] JIT 门禁结果 rc={rc} {text}"),
+        },
+    );
+    if rc != 1 {
+        return Err(format!(
+            "JIT_TIMEOUT: JIT 未能开启（开启工具未安装/未接管？）。请安装 StikJIT 或 SideStore 后重试；TrollStore 渠道请更新 TrollStore 后重试。门禁详情：{text}"
+        ));
+    }
+    Ok(())
 }
 
 /// 同进程启动（launch_game 的 iOS 分支）。
@@ -69,7 +195,7 @@ pub fn preflight_info() -> serde_json::Value {
 #[allow(clippy::too_many_arguments)]
 pub fn launch_in_process(
     version_id: String,
-    plan: crate::jvmops::LaunchPlan,
+    mut plan: crate::jvmops::LaunchPlan,
     major: u32,
     app: tauri::AppHandle,
     log_file: Arc<Mutex<Option<std::fs::File>>>,
@@ -84,6 +210,13 @@ pub fn launch_in_process(
     if !jre_root.exists() || !runtime::is_installed(major) {
         return Err(format!("RUNTIME_MISSING:{major}"));
     }
+
+    // ---- v0.2.53 内存解除（-Xmx 与 jetsam 限额同源，错配 = 启动即 SIGKILL）----
+    let resolved_mem = resolve_memory_ios(plan.memory_mb, &app);
+    set_xmx_arg(&mut plan.jvm_args, resolved_mem);
+
+    // ---- v0.2.53 JIT 门禁（同进程 JVM 无 JIT 必败，硬前提）----
+    ensure_jit_ios(&app)?;
 
     // plan_json（ObjC 桥 NSJSONSerialization 解析口径）；log_file 供桥 dup2
     // 重定向 JVM stdout/stderr —— 与本文件下方写头的日志同一文件（追加模式）。

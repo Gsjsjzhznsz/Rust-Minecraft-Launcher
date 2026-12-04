@@ -15,6 +15,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <math.h>
 #include <objc/runtime.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -65,9 +66,71 @@ extern int csops(pid_t pid, unsigned int ops, void *userau, size_t usersize);
 #define CS_GET_TASK_ALLOW_ENTITLEMENT 0x00000001
 #endif
 
+// ---- v0.2.53：SecTask 签名 entitlement 读取（Prisma getEntitlementValue 同款；
+//      Security.framework 已链接，iOS 侧无需额外依赖）----
+extern void *SecTaskCreateFromSelf(void *allocator);
+extern CFTypeRef SecTaskCopyValueForEntitlement(void *task, CFStringRef entitlement, CFErrorRef *error);
+
+static BOOL quartz_entitlement_bool(NSString *key) {
+    void *task = SecTaskCreateFromSelf(NULL);
+    if (!task) return NO;
+    CFTypeRef value = SecTaskCopyValueForEntitlement(task, (__bridge CFStringRef)key, NULL);
+    CFRelease(task);
+    if (!value) return NO;
+    BOOL result = YES;
+    if ([(__bridge id)value isKindOfClass:[NSNumber class]]) {
+        result = [(__bridge id)value boolValue];
+    }
+    CFRelease(value);
+    return result;
+}
+
+// ---- v0.2.53：Jetsam 任务限额自改 + 进程内存权威读数 ----
+// memorystatus_control（libsystem_kernel 私有导出）：需
+// com.apple.private.memorystatus entitlement 才被内核兑现（TrollStore 渠道），
+// 限额单位 MB（MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK）。
+extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
+#ifndef MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK
+#define MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK 1
+#endif
+// os_proc_available_memory（iOS 13+，libSystem）：「距 Jetsam 击杀还剩多少字节」
+// 的权威读数；SDK 公共头无声明（<libproc.h> 缺），Prisma 同款裸 extern。
+extern uint64_t os_proc_available_memory(void);
+
+// ---- v0.2.53：CS_OPS_STATUS + CS_DEBUGGED（JIT 实际就绪判定）----
+#ifndef CS_OPS_STATUS
+#define CS_OPS_STATUS 0
+#endif
+#define QUARTZ_CS_DEBUGGED 0x10000000
+
+static BOOL quartz_is_trollstore_real(void) {
+    // Prisma Task91 真伪判定：签名标记 AND bundle 旁 _TrollStore 目录。
+    // 单靠 entitlement 会把普通侧载包（签名如实含预写标记）误判进
+    // apple-magnifier:// 死路 —— JIT 永远无法自动开启（Prisma 装机实锤）。
+    if (!quartz_entitlement_bool(@"jb.pmap_cs.custom_trust")) return NO;
+    NSString *tsPath = [NSString stringWithFormat:@"%@/../_TrollStore",
+                        NSBundle.mainBundle.bundlePath];
+    return access(tsPath.fileSystemRepresentation, F_OK) == 0;
+}
+
+// JIT 可用判定（Prisma isJITEnabled(false) 同口径）：
+// dynamic-codesigning（特权 entitlement）/ TrollStore pmap 信任链 / 越狱
+// → 无需调试器直接 YES；否则 CS_DEBUGGED 单独决定（StikJIT/SideStore 等
+// 外部工具附加后的持久态；csops 失败按未启用，不用栈垃圾）。
+static BOOL quartz_jit_enabled(void) {
+    if (quartz_entitlement_bool(@"dynamic-codesigning")) return YES;
+    if (quartz_is_trollstore_real()) return YES;
+    if (access("/var/jb/usr/bin/trollstore", F_OK) == 0) return YES; // rootless 越狱兜底
+    int flags = 0;
+    if (csops(getpid(), CS_OPS_STATUS, &flags, sizeof(flags)) == 0) {
+        return (flags & QUARTZ_CS_DEBUGGED) != 0;
+    }
+    return NO;
+}
+
 static BOOL quartz_is_trollstore(void) {
-    // TrollStore 安装特征：/var/mobile/Library/Preferences 下 TrollStore 声明
-    // 与 jb.pmap_cs.custom_trust entitlement。两种探测互证，命中其一即可。
+    // 兼容旧探测（quartz_detect_jit_state 消费）：真实判定优先，历史路径互证兜底。
+    if (quartz_is_trollstore_real()) return YES;
     if (access("/var/jb/usr/bin/trollstore", F_OK) == 0) return YES;
     if (access("/var/containers/Shared/AppGroup/TrollStore", F_OK) == 0) return YES;
     return NO;
@@ -85,6 +148,184 @@ static int quartz_detect_jit_state(void) {
         if (ent[0] & CS_GET_TASK_ALLOW_ENTITLEMENT) return 1;
     }
     return 0;
+}
+
+// ---------------------------------------------------------------------------
+// JIT 门禁执行链（v0.2.53，Prisma PLJITGate / ame169 同口径移植）
+// ---------------------------------------------------------------------------
+
+// 深链拉起（主线程 openURL + 3s 回执等待；Prisma Task185 口径：无人接管时
+// 返回 NO，调用方即时降级提示而非盲等 120s）。
+static BOOL quartz_open_url_wait(NSURL *url) {
+    __block BOOL handled = NO;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL ok) {
+            handled = ok;
+            dispatch_semaphore_signal(sem);
+        }];
+    });
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
+    return handled;
+}
+
+// 后台任务断言（stikjit:// 深链必然切后台；无断言 iOS 立即挂起本进程，等待环
+// 被冻结 —— Prisma Task172 装机实锤）。
+static UIBackgroundTaskIdentifier gQuartzJitBgTask = UIBackgroundTaskInvalid;
+static void quartz_jit_bg_task_begin(void) {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        gQuartzJitBgTask = [[UIApplication sharedApplication]
+            beginBackgroundTaskWithName:@"quartz-jit-wait" expirationHandler:^{}];
+    });
+}
+static void quartz_jit_bg_task_end(void) {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        if (gQuartzJitBgTask != UIBackgroundTaskInvalid) {
+            [[UIApplication sharedApplication] endBackgroundTask:gQuartzJitBgTask];
+            gQuartzJitBgTask = UIBackgroundTaskInvalid;
+        }
+    });
+}
+
+// JIT 等待环（Prisma ame169 有界版同口径）：200ms 轮询，10s 心跳日志；两次迭代
+// 间隔 >2s 视为挂起间隙（深链切后台进程被冻结），起点前推 —— 挂起多久都不消耗
+// 等待预算（Prisma Task179 病历：墙钟走满 120s 即超时闪退的根修）。
+static BOOL quartz_jit_wait_bounded(double timeout_seconds) {
+    NSDate *start = [NSDate date];
+    NSDate *lastIter = [NSDate date];
+    int cs0 = 0;
+    csops(getpid(), CS_OPS_STATUS, &cs0, sizeof(cs0));
+    NSLog(@"[QuartzJIT] wait begin: csdbg=%d troll=%d",
+          (cs0 & QUARTZ_CS_DEBUGGED) != 0, quartz_is_trollstore_real());
+    for (;;) {
+        if (quartz_jit_enabled()) {
+            NSLog(@"[QuartzJIT] condition satisfied after %.1fs", -[start timeIntervalSinceNow]);
+            return YES;
+        }
+        NSTimeInterval gap = -[lastIter timeIntervalSinceNow];
+        if (gap > 2.0) {
+            NSLog(@"[QuartzJIT] suspension gap of %.0fs excluded from timeout budget", gap);
+            start = [start dateByAddingTimeInterval:gap];
+        }
+        lastIter = [NSDate date];
+        double waited = -[start timeIntervalSinceNow];
+        if (waited >= timeout_seconds) {
+            NSLog(@"[QuartzJIT] wait TIMED OUT after %.0fs", waited);
+            return NO;
+        }
+        if (fmod(waited, 10.0) < 0.2) {
+            NSLog(@"[QuartzJIT] still waiting after %.0fs", waited);
+        }
+        usleep(1000 * 200);
+    }
+}
+
+static void quartz_write_json_out(NSDictionary *info, char *out_buf, int out_len) {
+    NSData *json = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
+    NSString *text = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    if (out_buf && out_len > 0) {
+        strlcpy(out_buf, text.UTF8String, (size_t)out_len);
+    }
+}
+
+/// JIT 门禁总入口（Rust 壳层 launch 前调用）：已开启 → 立即就绪；未开启时按
+/// auto 口径分发开启工具深链（Prisma Task134）：TrollStore → apple-magnifier://
+///（TrollStore 代开）；iOS >= 17.4 → stikjit://（带 pid，外部工具按 pid 附加
+/// 进程）；16.7-17.3.1 → sidestore://sidejit-enable。随后后台断言 + 有界等待。
+/// 返回 1 = 就绪；0 = 超时/失败。结果 JSON：ready/waited_ms/enabler/deep_link_ok。
+int quartz_ios_ensure_jit_ready(int timeout_seconds, char *out_buf, int out_len) {
+    @autoreleasepool {
+        NSDate *t0 = [NSDate date];
+        if (quartz_jit_enabled()) {
+            quartz_write_json_out(@{ @"ready": @YES, @"waited_ms": @0,
+                                     @"enabler": @"", @"deep_link_ok": @YES },
+                                  out_buf, out_len);
+            return 1;
+        }
+        NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"com.quartz.launcher";
+        NSURL *url = nil;
+        NSString *enabler = @"";
+        if (quartz_is_trollstore_real()) {
+            enabler = @"apple-magnifier";
+            url = [NSURL URLWithString:[NSString stringWithFormat:
+                @"apple-magnifier://enable-jit?bundle-id=%@", bid]];
+        } else if (@available(iOS 17.4, *)) {
+            enabler = @"stikjit";
+            url = [NSURL URLWithString:[NSString stringWithFormat:
+                @"stikjit://enable-jit?bundle-id=%@&pid=%d", bid, getpid()]];
+        } else {
+            enabler = @"sidestore";
+            url = [NSURL URLWithString:[NSString stringWithFormat:
+                @"sidestore://sidejit-enable?pid=%d", getpid()]];
+        }
+        BOOL linkOk = url ? quartz_open_url_wait(url) : NO;
+        NSLog(@"[QuartzJIT] enabler=%@ deep link -> %d", enabler, linkOk);
+        quartz_jit_bg_task_begin();
+        BOOL ready = quartz_jit_wait_bounded((double)timeout_seconds);
+        quartz_jit_bg_task_end();
+        quartz_write_json_out(@{ @"ready": @(ready),
+                                 @"waited_ms": @((int)(-[t0 timeIntervalSinceNow] * 1000.0)),
+                                 @"enabler": enabler,
+                                 @"deep_link_ok": @(linkOk) },
+                              out_buf, out_len);
+        return ready ? 1 : 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 内存解除（v0.2.53，Prisma ame141 / ame173 / ame355 同口径移植）
+// ---------------------------------------------------------------------------
+
+int quartz_ios_physical_memory_mb(void) {
+    return (int)(NSProcessInfo.processInfo.physicalMemory >> 20);
+}
+
+/// Jetsam 安全堆顶（-Xmx 钳制基准）：
+/// 权威路径 = os_proc_available_memory + phys_footprint（= jetsam 上限的稳定
+/// 口径，与调用时机无关 —— Prisma ame355 根修）- 1200MB 原生预留（JVM 非堆 +
+/// 渲染器表面，ame173）；权威路径不加下限（3GB 设备宁可小堆 GC，超顶即 jetsam
+/// 击杀）。回退路径 = 物理内存 60%（下限 1024MB）。
+int quartz_ios_safe_heap_ceiling_mb(void) {
+    static int cached = -1;
+    if (cached > 0) return cached;
+    int ceiling = 0;
+    uint64_t avail = os_proc_available_memory();
+    if (avail > 0) {
+        int availMB = (int)(avail >> 20);
+        task_vm_info_data_t vmInfo;
+        mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+        int64_t footMB = -1;
+        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &cnt) == KERN_SUCCESS) {
+            footMB = (int64_t)(vmInfo.phys_footprint >> 20);
+        }
+        if (footMB >= 0) {
+            int limitMB = availMB + (int)footMB;
+            ceiling = limitMB - 1200;
+            NSLog(@"[QuartzMem] safe heap ceiling: jetsam limit=%dMB (avail=%dMB + footprint=%lldMB) -> %dMB",
+                  limitMB, availMB, footMB, ceiling);
+        } else {
+            ceiling = availMB - 1200;
+            NSLog(@"[QuartzMem] safe heap ceiling: available=%dMB -> %dMB (task_info unavailable)",
+                  availMB, ceiling);
+        }
+    }
+    if (ceiling <= 0) {
+        ceiling = (int)(quartz_ios_physical_memory_mb() * 0.6);
+        if (ceiling < 1024) ceiling = 1024;
+        NSLog(@"[QuartzMem] safe heap ceiling fallback: 60%% of physical = %dMB", ceiling);
+    }
+    cached = ceiling;
+    return ceiling;
+}
+
+/// Jetsam 任务限额自抬（memorystatus_control，MB 口径）。返回 0 = 成功；
+/// 非 0 = 内核拒绝（无 com.apple.private.memorystatus 权限）。
+int quartz_ios_raise_jetsam_limit(int limit_mb) {
+    int rc = memorystatus_control(MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK,
+                                  getpid(), (uint32_t)limit_mb, NULL, 0);
+    NSLog(@"[QuartzMem] jetsam limit -> %dMB rc=%d (memorystatus entitlement required)",
+          limit_mb, rc);
+    return rc;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +361,14 @@ int quartz_ios_probe_environment(char *out_buf, int out_len) {
             @"jvm_used": @(gQuartzJvmUsed),
             @"device_model": [UIDevice currentDevice].model ?: @"",
             @"os_version": [UIDevice currentDevice].systemVersion ?: @"",
+            // v0.2.53：JIT 真就绪态 + 权限/内存面（Prisma getEntitlementValue
+            // 口径 —— 按签名如实读取，杜绝普通侧载包预写标记假「已启用」）
+            @"jit_enabled": @(quartz_jit_enabled()),
+            @"is_trollstore": @(quartz_is_trollstore_real()),
+            @"has_memorystatus_ent": @(quartz_entitlement_bool(@"com.apple.private.memorystatus")),
+            @"has_increased_mem_ent": @(quartz_entitlement_bool(@"com.apple.developer.kernel.increased-memory-limit")),
+            @"phys_mem_mb": @(quartz_ios_physical_memory_mb()),
+            @"safe_heap_ceiling_mb": @(quartz_ios_safe_heap_ceiling_mb()),
         };
         NSData *json = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
         NSString *text = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
