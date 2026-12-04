@@ -17,6 +17,7 @@
 #include <mach/mach.h>
 #include <math.h>
 #include <objc/runtime.h>
+#include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
@@ -128,6 +129,21 @@ static BOOL quartz_jit_enabled(void) {
         return (flags & QUARTZ_CS_DEBUGGED) != 0;
     }
     return NO;
+}
+
+// ---- v0.2.55：PT_TRACE_ME 自开 JIT 轨判定面（Prisma main.m isJITEnabled(true)
+//      同口径直译 —— 仅 csops，不含 entitlement 快路径：entitlement 已授 JIT
+//      的设备无需自开。main.mm 在一切初始化之前消费）----
+int quartz_ios_cs_debugged(void) {
+    int flags = 0;
+    if (csops(getpid(), CS_OPS_STATUS, &flags, sizeof(flags)) == 0) {
+        return (flags & QUARTZ_CS_DEBUGGED) != 0;
+    }
+    return 0;
+}
+
+BOOL quartz_ios_has_no_sandbox_ent(void) {
+    return quartz_entitlement_bool(@"com.apple.private.security.no-sandbox");
 }
 
 static BOOL quartz_is_trollstore(void) {
@@ -335,6 +351,21 @@ int quartz_ios_raise_jetsam_limit(int limit_mb) {
     return rc;
 }
 
+/// 连续 VA 预检（Prisma JavaLauncher validateVirtualMemorySpace 同款直译）：
+/// mmap PROT_READ|PROT_WRITE MAP_PRIVATE|MAP_ANONYMOUS 试探 mb MB 连续预留，
+/// 成功即 munmap 返回 1。M 系设备 VA 总额有限（extended-virtual-addressing
+/// 未授权约 27GB），8GB 滑条下 JVM 预留失败会「永远停在主页」—— 启动前把
+/// -Xmx 压到实际可预留档位（512MB 步进，Rust 侧 ios_bridge.rs 消费）。
+int quartz_ios_validate_va_space(int mb) {
+    if (mb <= 0) return 0;
+    size_t len = (size_t)mb * 1024ULL * 1024ULL;
+    void *p = mmap(NULL, len, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    munmap(p, len);
+    return 1;
+}
+
 // ---------------------------------------------------------------------------
 // 环境探测（C ABI）
 // ---------------------------------------------------------------------------
@@ -374,6 +405,11 @@ int quartz_ios_probe_environment(char *out_buf, int out_len) {
             @"is_trollstore": @(quartz_is_trollstore_real()),
             @"has_memorystatus_ent": @(quartz_entitlement_bool(@"com.apple.private.memorystatus")),
             @"has_increased_mem_ent": @(quartz_entitlement_bool(@"com.apple.developer.kernel.increased-memory-limit")),
+            // v0.2.55：Pre-Init 权限快照补全（Prisma printEntitlementAvailability
+            // 口径 —— 装机日志可判「权限根本没签上」）
+            @"has_no_sandbox_ent": @(quartz_entitlement_bool(@"com.apple.private.security.no-sandbox")),
+            @"has_dynamic_codesigning_ent": @(quartz_entitlement_bool(@"dynamic-codesigning")),
+            @"has_extended_va_ent": @(quartz_entitlement_bool(@"com.apple.developer.kernel.extended-virtual-addressing")),
             @"phys_mem_mb": @(quartz_ios_physical_memory_mb()),
             @"safe_heap_ceiling_mb": @(quartz_ios_safe_heap_ceiling_mb()),
         };

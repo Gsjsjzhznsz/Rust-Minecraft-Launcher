@@ -27,6 +27,12 @@
     /* 参照实现 顶栏 Rail 图标（ic_group_filled / ic_assignment_filled 同款语义） */
     group: '<circle cx="9" cy="9" r="3.5"/><path d="M9 13c-2.8 0-5 1.3-5 3v4h10v-4c0-1.7-2.2-3-5-3z"/><circle cx="16.5" cy="10" r="2.7"/><path d="M16.5 14.5c-.6 0-1.2.1-1.7.3.9.7 1.7 1.6 1.7 2.7v3h5v-2.5c0-1.9-2.5-3.5-5-3.5z"/>',
     assignment: '<path d="M9 3h6v2H9z"/><path d="M7 5h2v-2h6v2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M9 12h6M9 16h6M9 8h3"/>',
+    /* v0.2.55 皮肤 3D 预览工具条（动作按钮 图标+文案） */
+    pause: '<path d="M8 5v14M16 5v14"/>',
+    "zoom-in": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8.5 11h5M11 8.5v5"/>',
+    "zoom-out": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8.5 11h5"/>',
+    rotate: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4.4h-4.4"/>',
+    camera: '<path d="M4 8.5h3.2L9 5.5h6l1.8 3H20a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.4"/>',
   };
 </script>
 

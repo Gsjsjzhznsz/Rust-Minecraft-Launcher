@@ -29,6 +29,7 @@
    * 工具条是 canvas 的兄弟节点（absolute 覆盖层），不改画布几何。
    */
   import { onMount, onDestroy } from "svelte";
+  import Icon from "./Icon.svelte";
   import {
     SkinViewer,
     IdleAnimation,
@@ -241,34 +242,51 @@
     <canvas bind:this={canvas} style="touch-action:none"></canvas>
     <!-- 工具条：absolute 覆盖层 + pointer-events:none 容器（空隙不拦截画布
          拖拽，仅按钮可点），不改变 .skin3d-wrap > canvas 几何 —— parity
-         断言的画布宽度/像素检查不受影响；窄屏按钮小 + 换行。 -->
+         断言的画布宽度/像素检查不受影响。
+         v0.2.55 按钮正经化（用户裁定「3d皮肤预览的按钮能不能写好点」）：
+         动画组 / 操作组两行分组；动作按钮 = Icon 图标 + 文案；全部 token
+         配色（随 21 套主题走）、hover/active/disabled/aria-pressed 全态；
+         视觉紧凑但点击热区经 ::after 外扩至 ≥44px（移动端最小热区）。 -->
     <div class="skin3d-bar">
-      {#each ANIMS as a (a.key)}
+      <div class="skin3d-bar-row" role="group" aria-label="动作动画">
+        {#each ANIMS as a (a.key)}
+          <button
+            class="skin3d-chip"
+            class:on={animKey === a.key}
+            aria-pressed={animKey === a.key}
+            onclick={() => setAnim(a.key)}>{a.label}</button
+          >
+        {/each}
+      </div>
+      <div class="skin3d-bar-row" role="toolbar" aria-label="视角与导出">
         <button
-          class="skin3d-chip"
-          class:on={animKey === a.key}
-          aria-pressed={animKey === a.key}
-          onclick={() => setAnim(a.key)}>{a.label}</button
-        >
-      {/each}
-      <button
-        class="skin3d-chip"
-        class:on={paused}
-        aria-pressed={paused}
-        onclick={togglePause}>{paused ? "继续" : "暂停"}</button
-      >
-      <button class="skin3d-chip" onclick={() => zoomBy(0.1)}>放大</button>
-      <button class="skin3d-chip" onclick={() => zoomBy(-0.1)}>缩小</button>
-      <button class="skin3d-chip" onclick={() => faceView(false)}>正面</button>
-      <button class="skin3d-chip" onclick={() => faceView(true)}>背面</button>
-      <button class="skin3d-chip" onclick={resetView}>重置</button>
-      <button
-        class="skin3d-chip"
-        class:on={autoRotate}
-        aria-pressed={autoRotate}
-        onclick={toggleRotate}>自转</button
-      >
-      <button class="skin3d-chip" onclick={screenshot}>截图</button>
+          class="skin3d-chip skin3d-op"
+          aria-pressed={paused}
+          onclick={togglePause}>
+          <Icon name={paused ? "play" : "pause"} />
+          {paused ? "继续" : "暂停"}
+        </button>
+        <button class="skin3d-chip skin3d-op" onclick={() => zoomBy(0.1)}>
+          <Icon name="zoom-in" />放大
+        </button>
+        <button class="skin3d-chip skin3d-op" onclick={() => zoomBy(-0.1)}>
+          <Icon name="zoom-out" />缩小
+        </button>
+        <button class="skin3d-chip skin3d-op" onclick={() => faceView(false)}>正面</button>
+        <button class="skin3d-chip skin3d-op" onclick={() => faceView(true)}>背面</button>
+        <button class="skin3d-chip skin3d-op" onclick={resetView}>
+          <Icon name="refresh" />重置
+        </button>
+        <button
+          class="skin3d-chip skin3d-op"
+          aria-pressed={autoRotate}
+          onclick={toggleRotate}>
+          <Icon name="rotate" />自转
+        </button>
+        <button class="skin3d-chip skin3d-op" onclick={screenshot}>
+          <Icon name="camera" />截图
+        </button>
+      </div>
     </div>
   {/if}
 </div>
@@ -300,40 +318,83 @@
     font-size: 12px;
     opacity: 0.55;
   }
-  /* 工具条：底部半透明胶囊组（容器 pointer-events:none → 空隙透给画布拖拽） */
+  /* 工具条：底部半透明覆盖（容器 pointer-events:none → 空隙透给画布拖拽）。
+     v0.2.55：两行分组（动画 / 视角与导出），全部消费主题 token ——
+     原 rgba 硬编码暗色胶囊在浅色主题（glass 等 21 套）下对比度脏。 */
   .skin3d-bar {
     position: absolute;
-    left: 4px;
-    right: 4px;
-    bottom: 4px;
+    left: 6px;
+    right: 6px;
+    bottom: 6px;
     z-index: 2;
     display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: center;
+    pointer-events: none;
+  }
+  .skin3d-bar-row {
+    display: flex;
     flex-wrap: wrap; /* 手机窄屏自动换行 */
-    gap: 4px;
+    gap: 6px;
     justify-content: center;
     align-items: center;
     pointer-events: none;
   }
+  /* 统一按钮基形：token 配色 + 全态 + ≥44px 点击热区（视觉保持紧凑，
+     热区经 ::after 向外扩 7px —— 30px 视觉 + 7×2 ≈ 44px，移动端最小
+     热区规范；伪元素不接收视觉，只吃点击，且不参与 flex 布局）。 */
   .skin3d-chip {
     pointer-events: auto;
-    font-size: 10.5px;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 30px;
+    padding: 5px 12px;
+    border-radius: var(--r-pill, 999px);
+    border: var(--border-w, 1px) solid var(--border-dim, rgba(255, 255, 255, 0.5));
+    background: var(--bg-panel-2, rgba(10, 12, 16, 0.55));
+    color: var(--text, #e8ebf1);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
     line-height: 1.2;
-    padding: 4px 9px;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(10, 12, 16, 0.55);
-    color: rgba(255, 255, 255, 0.88);
-    cursor: pointer;
     white-space: nowrap;
-    -webkit-backdrop-filter: blur(4px);
-    backdrop-filter: blur(4px);
+    cursor: pointer;
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    transition:
+      transform var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      background-color var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      border-color var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      color var(--motion-fast, 140ms) var(--ease-out, ease-out);
   }
-  .skin3d-chip:active {
-    transform: scale(0.94);
+  /* ≥44px 命中热区外扩（伪元素不可见） */
+  .skin3d-chip::after {
+    content: "";
+    position: absolute;
+    inset: -7px;
+    border-radius: inherit;
   }
+  .skin3d-chip:hover {
+    background: var(--bg-hover, rgba(36, 33, 67, 0.06));
+    border-color: var(--border, rgba(255, 255, 255, 0.72));
+    color: var(--text, #e8ebf1);
+  }
+  .skin3d-chip:active { transform: var(--btn-active-t, scale(0.94)); }
+  .skin3d-chip:disabled { opacity: 0.42; cursor: not-allowed; transform: none; }
+  .skin3d-chip :global(.icon) { width: 14px; height: 14px; flex: none; }
+  /* 动作动画 chip：选中 = 强调色描边（皮肤站同款语义） */
   .skin3d-chip.on {
-    background: color-mix(in srgb, var(--primary, var(--accent, #4aa3ff)) 78%, transparent);
-    border-color: transparent;
-    color: #fff;
+    background: var(--accent-dim, transparent);
+    border-color: var(--accent, #4aa3ff);
+    color: var(--accent, #4aa3ff);
   }
+  .skin3d-chip.on :global(.icon) { color: var(--accent, #4aa3ff); }
+  /* 视角/导出操作组：强调色图标与动画组拉开层级 */
+  .skin3d-op :global(.icon) { color: var(--accent, #4aa3ff); }
+  .skin3d-op.on { background: var(--accent-dim, transparent); }
+
 </style>

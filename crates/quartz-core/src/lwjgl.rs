@@ -17,14 +17,21 @@
 //! `nativeInitializeGLFWNativeBridge()V` 由桥 no-op 导出（见 quartz-bridge）。
 //!
 //! 包内容（构建脚本契约自检后落盘）：
-//! - `lwjgl-glfw-classes.jar`：官方 LWJGL 3.3.3 六 jar 合并（core +
-//!   glfw/opengl（Android GLFW 实现）+ openal + stb + tinyfd + freetype），
-//!   Multi-Release（META-INF/versions 保留）。其 `org.lwjgl.glfw.GLFW`
+//! - `lwjgl-glfw-classes.jar`：官方 LWJGL 3.3.3 七 jar 合并（core +
+//!   glfw/opengl（Android GLFW 实现）+ openal + stb + tinyfd + freetype +
+//!   **vulkan（r4 起，类 only）**），Multi-Release（META-INF/versions 保留）。
+//!   其 `org.lwjgl.glfw.GLFW`
 //!   静态初始化会 `System.loadLibrary("pojavexec")` 并经
 //!   `Library.loadNative` 以 `libpojavexec.so` 作为 Functions 表载体
 //!   （pojavInit/pojavCreateContext/... 均由 quartz-bridge 导出），
 //!   启动时整体替换版本 JSON 里的 org.lwjgl:* 类路径（Mojang 分发的
-//!   natives-linux 为 glibc 构建，bionic 无法加载）。
+//!   natives-linux 为 glibc 构建，bionic 无法加载）。vulkan 类 only 的
+//!   原因：MC 26.2 的 PreferredGraphicsApi.getBackendsToTry 无条件类加载
+//!   com.mojang.blaze3d.vulkan.VulkanBackend，缺 org.lwjgl.vulkan.* 即
+//!   NoClassDefFoundError 实机崩（launch-1796398912）；类补齐后真初始化
+//!   无 bionic liblwjgl_vulkan.so 时 UnsatisfiedLinkError 由 MC 的
+//!   tryLoadingVulkan / backend try 循环兜住回落 OpenGL —— 与桌面
+//!   「无 Vulkan 运行时」同语义（桌面 MC 每份安装必带 lwjgl-vulkan.jar）。
 //! - `natives/`（bionic 构建，装入 java.library.path 与 LD_LIBRARY_PATH）：
 //!   `liblwjgl.so` / `liblwjgl_opengl.so` / `liblwjgl_stb.so` /
 //!   `liblwjgl_tinyfd.so` / `libfreetype.so` / `libopenal.so` +
@@ -43,7 +50,7 @@ use crate::instance::DownloadProgress;
 use crate::paths;
 use std::path::PathBuf;
 
-/// 运行时包（4.3MB；jar 与 natives 由构建脚本保证单一来源配对）。
+/// 运行时包（约 10MB；jar 与 natives 由构建脚本保证单一来源配对）。
 const PACK_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/quartz-lwjgl3-android-arm64.zip";
 
 /// JNA 版本专用目录清单（与包内容同步；build_lwjgl33_pack.py 构建）。
@@ -83,12 +90,19 @@ pub fn install_dir() -> PathBuf {
 ///   library versions」ERROR）。
 /// - 3：**整包更换** —— gladiolus 合并 jar 缺 GLFW 3.4 API（MC 26.2
 ///   NoSuchMethodError 崩溃），换 FCL 1.3.5.0 组件集（jar + natives +
-///   逐 JNA 版本 libjnidispatch），154MB APK 下载降为 4.3MB ZIP。
+///   逐 JNA 版本 libjnidispatch），154MB APK 下载降为包体积 ZIP。
+/// - 4：合并 jar 补入 vulkan 模块类（FCL `lwjgl-vulkan.jar`，2754 类
+///   only）：MC 26.2 `PreferredGraphicsApi.getBackendsToTry` 无条件类加载
+///   `VulkanBackend`，其 <clinit> 引用 `org.lwjgl.vulkan.
+///   VkPhysicalDeviceProperties2`，缺失即 NoClassDefFoundError 实机崩
+///   （launch-1796398912）—— 旧假设「tryLoadingVulkan 是 catch-WARN、
+///   缺类无害」被证伪（类加载先于 try 循环）。桌面 MC 每份安装必带
+///   lwjgl-vulkan.jar，补类即对齐桌面语义。
 ///
-/// 老设备上已安装的 1/2 版 pack 无法就地升级（jar 与 natives 必须成对
+/// 老设备上已安装的 1–3 版 pack 无法就地升级（jar 内容变更必须成对
 /// 更换），[`upgrade_in_place`] 直接清空旧包，启动链 ensure_lwjgl_pack
-/// 随即在线重下新包（4.3MB，带进度）。
-pub const PACK_REVISION: u32 = 3;
+/// 随即在线重下新包（约 10MB，带进度）。
+pub const PACK_REVISION: u32 = 4;
 
 /// pack 修订版标记文件路径。
 fn revision_file() -> PathBuf {
@@ -105,10 +119,10 @@ fn installed_revision() -> u32 {
 
 /// 就地升级老版本 pack。
 ///
-/// 修订版 < 3 的旧包（gladiolus 系）缺 GLFW 3.4 API（MC 26.2 闪退）且
-/// jar↔natives 必须成对更换，无法原地打补丁 —— 直接清空旧安装目录，
-/// 返回 true 表示「已清理，待重下」。启动链 ensure_lwjgl_pack 见
-/// is_installed()==false 会阻塞在线下载新包（4.3MB，进度照常上报）。
+/// 修订版 < 4 的旧包缺 vulkan 模块类（MC 26.2 VulkanBackend 类加载实机
+/// 崩溃）且 jar 内容变更无法原地打补丁 —— 直接清空旧安装目录，返回
+/// true 表示「已清理，待重下」。启动链 ensure_lwjgl_pack 见
+/// is_installed()==false 会阻塞在线下载新包（约 10MB，进度照常上报）。
 /// 幂等：修订版 >= 当前值或本就未安装时直接返回 false。
 pub fn upgrade_in_place() -> bool {
     if !classes_jar().exists() {
@@ -121,7 +135,7 @@ pub fn upgrade_in_place() -> bool {
     match std::fs::remove_dir_all(&dir) {
         Ok(_) => {
             log_debug(&format!(
-                "旧版 LWJGL pack（修订版 {old} < {PACK_REVISION}，缺 GLFW 3.4 API）已清理，启动时重下 v{PACK_REVISION}",
+                "旧版 LWJGL pack（修订版 {old} < {PACK_REVISION}，缺 vulkan 类/MC 26.2 崩溃）已清理，启动时重下 v{PACK_REVISION}",
                 old = installed_revision(),
             ));
             // remove 后 installed_revision 读不到标记，上面日志里的 old 已捕获
@@ -192,11 +206,11 @@ pub async fn download_and_install(
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(staging.join("natives"))?;
 
-    // 存储空间前置检查：4.3MB ZIP + 提取副本（v8 加固）。
+    // 存储空间前置检查：约 10MB ZIP + 提取副本（v8 加固）。
     crate::space::ensure_free(&dir, 64 * 1024 * 1024, "下载 LWJGL 安卓包")
         .map_err(crate::error::Error::Other)?;
 
-    // ---- ① 下载运行时包（4.3MB；jar 与 natives 单一来源成对，镜像回退） ----
+    // ---- ① 下载运行时包（约 10MB；jar 与 natives 单一来源成对，镜像回退） ----
     let part = paths::runtime_dir().join(".lwjgl3.part");
     let resp = crate::mirror::get_stream(client, PACK_URL).await?;
     let total = resp.content_length().unwrap_or(0);
@@ -491,7 +505,8 @@ mod tests {
     fn upgrade_in_place_removes_stale_pack() {
         // v0.2.51：修订版 < 3 的旧包（gladiolus 系，缺 GLFW 3.4 API）必须
         // 整体清理触发重下 —— jar↔natives 成对更换无法原地打补丁；
-        // 修订版 >= 3（或未安装）时幂等返回 false。
+        // v0.2.55：修订版 < 4 再度升级（补 vulkan 类，MC 26.2 崩溃根治）；
+        // 修订版 >= 当前值（或未安装）时幂等返回 false。
         let _guard = guard();
         let root = std::env::temp_dir().join(format!("qz-lw-upg-{}", std::process::id()));
         paths::set_runtime_jres_root(root.clone());
@@ -503,7 +518,7 @@ mod tests {
         std::fs::write(revision_file(), "2").unwrap();
         assert!(upgrade_in_place());
         assert!(!classes_jar().exists(), "旧包必须被清理");
-        // 当前修订版包：写标记 3 → 幂等 false（但注意 jar 已被清，先重建）
+        // 当前修订版包：写标记 PACK_REVISION → 幂等 false（jar 已被清，先重建）
         std::fs::create_dir_all(install_dir()).unwrap();
         std::fs::write(classes_jar(), b"new-jar").unwrap();
         std::fs::write(revision_file(), PACK_REVISION.to_string()).unwrap();

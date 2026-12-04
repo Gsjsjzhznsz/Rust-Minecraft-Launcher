@@ -20,6 +20,8 @@
     toast,
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
+  import type { AccountEntry } from "../types";
+  import { authlibSkinCached, type SkinInfo } from "../authlib-skin";
 
   /* 账号页 = 参照实现 AccountManageScreen 1:1（源码对照 b827540）：
      Row[ ActionsLayout (weight 3) | AccountsLayout (weight 7) ]
@@ -59,8 +61,8 @@
   /* 微软登录一次性配置（参照实现/FCL 内置凭据不暴露；本项目凭据由使用者自备） */
   let azureInput = $state("");
 
-  /* v0.2.42 皮肤管理弹窗状态（v0.2.52 增披风：capeUrl 预览/上传/清除） */
-  type SkinInfo = { model: string | null; dataUrl: string | null; capeUrl: string | null };
+  /* v0.2.42 皮肤管理弹窗状态（v0.2.52 增披风：capeUrl 预览/上传/清除）。
+     SkinInfo 类型自 lib/authlib-skin.ts 引入（v0.2.55 authlib 远程拉取共用）。 */
   let skinOpen = $state(false);
   let skinTarget = $state<{ uuid: string; username: string } | null>(null);
   let skinInfo = $state<SkinInfo>({ model: null, dataUrl: null, capeUrl: null });
@@ -68,6 +70,21 @@
   let skinBusy = $state(false);
   let skinInput = $state<HTMLInputElement | null>(null);
   let capeInput = $state<HTMLInputElement | null>(null);
+
+  /** v0.2.55 authlib 外置登录账号皮肤补全：get_account_skin 只读本地落盘皮肤
+   *  （离线/微软上传通道），authlib 账号从未上传 → dataUrl 恒空 = 预览无模型。
+   *  本地未配置时从其 Yggdrasil 服务器拉 profile 纹理（littleskin 即
+   *  /api/yggdrasil/sessionserver/session/minecraft/profile/<uuid>?unsigned=false），
+   *  会话内缓存只拉一次；失败静默保留原 info = 默认形象，不阻塞 UI。
+   *  优先级：本地已上传皮肤 > 服务器纹理（与 get_account_skin 语义一致）。 */
+  async function resolveAuthlibSkin(
+    acc: AccountEntry | undefined,
+    info: SkinInfo,
+  ): Promise<SkinInfo> {
+    if (info.dataUrl || acc?.kind !== "authlib" || !acc.authlibServer) return info;
+    const remote = await authlibSkinCached(acc.uuid, acc.authlibServer);
+    return remote ?? info;
+  }
 
   async function openSkin(uuid: string, username: string) {
     skinTarget = { uuid, username };
@@ -78,8 +95,11 @@
       const { invoke } = await import("@tauri-apps/api/core");
       const r = await invoke<SkinInfo>("get_account_skin", { uuid });
       // v0.2.52：get_account_skin 返回附 capeUrl（可能无皮肤但有披风），直接透传。
-      skinInfo = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
-      skinModel = r.model === "slim" ? "slim" : "classic";
+      let info: SkinInfo = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
+      // v0.2.55：authlib 账号本地未上传 → 从外置服务器拉 profile 纹理补全。
+      info = await resolveAuthlibSkin(accountsState.list.find((a) => a.uuid === uuid), info);
+      skinInfo = info;
+      skinModel = info.model === "slim" ? "slim" : "classic";
     } catch {
       /* 无皮肤/失败按空处理 */
     } finally {
@@ -179,8 +199,8 @@
   let curSkin = $state<SkinInfo>({ model: null, dataUrl: null, capeUrl: null });
   let curSkinLoading = $state(false);
   $effect(() => {
-    const uuid = current?.uuid;
-    if (!uuid) {
+    const acc = current;
+    if (!acc) {
       curSkin = { model: null, dataUrl: null, capeUrl: null };
       return;
     }
@@ -188,8 +208,11 @@
     (async () => {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        const r = await invoke<SkinInfo>("get_account_skin", { uuid });
-        curSkin = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
+        const r = await invoke<SkinInfo>("get_account_skin", { uuid: acc.uuid });
+        let info: SkinInfo = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
+        // v0.2.55：authlib 账号本地未上传 → 外置服务器 profile 纹理补全（缓存/静默）。
+        if (!info.dataUrl) info = await resolveAuthlibSkin(acc, info);
+        curSkin = info;
       } catch {
         curSkin = { model: null, dataUrl: null, capeUrl: null };
       } finally {
@@ -333,13 +356,20 @@
               </div>
             </div>
             <div class="acc-actions-row" role="toolbar">
-              <button class="acc-act" title="皮肤管理" onclick={() => openSkin(a.uuid, a.username)}>
+              <!-- v0.2.55：3D 皮肤预览入口正经化（原 30px 裸图标 < 44px 移动端
+                   最小热区，用户裁定「按钮能不能写好点」）→ 图标+文案按钮。 -->
+              <button
+                class="acc-skin-btn"
+                title="皮肤管理与 3D 预览"
+                onclick={() => openSkin(a.uuid, a.username)}
+              >
                 <Icon name="user" />
+                <span class="acc-skin-btn-text">皮肤管理</span>
               </button>
-              <button class="acc-act" title="刷新" onclick={() => void refreshAuthlib()}>
+              <button class="acc-act" title="刷新" aria-label="刷新账号" onclick={() => void refreshAuthlib()}>
                 <Icon name="refresh" />
               </button>
-              <button class="acc-act" title="复制 UUID" onclick={() => copyUuid(a.uuid)}>
+              <button class="acc-act" title="复制 UUID" aria-label="复制 UUID" onclick={() => copyUuid(a.uuid)}>
                 <Icon name="note" />
               </button>
               <button
@@ -596,22 +626,73 @@
   .acc-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .acc-name { font-weight: 700; font-size: 14px; }
   .acc-type { font-size: 11.5px; color: var(--text-faint); }
-  .acc-actions-row { display: flex; align-items: center; gap: 4px; flex: none; }
+  .acc-actions-row { display: flex; align-items: center; gap: 6px; flex: none; }
+  /* v0.2.55：3D 皮肤预览入口 = 图标 + 文案正经按钮（原 30px 裸图标过小），
+     设计语言对齐 .btn/.btn-ghost：token 配色 + hover/active/disabled 全态，
+     视觉 40px 高、热区经 ::after 外扩至 ≥44px（移动端最小热区）。 */
+  .acc-skin-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 0 12px;
+    border-radius: var(--r-sm, 12px);
+    border: var(--border-w, 1px) solid var(--border-dim);
+    background: var(--bg-panel);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      border-color var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      transform var(--motion-fast, 140ms) var(--ease-out, ease-out);
+  }
+  .acc-skin-btn::after {
+    /* ≥44px 命中热区外扩（伪元素不可见，只吃点击） */
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: inherit;
+  }
+  .acc-skin-btn:hover { background: var(--bg-hover); border-color: var(--border); }
+  .acc-skin-btn:active { transform: var(--btn-active-t, scale(0.97)); }
+  .acc-skin-btn:disabled { opacity: 0.42; cursor: not-allowed; transform: none; }
+  .acc-skin-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .acc-skin-btn :global(.icon) { width: 16px; height: 16px; color: var(--accent); flex: none; }
   .acc-act {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 30px;
-    height: 30px;
-    border-radius: var(--r-sm, 8px);
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-sm, 12px);
     border: none;
     background: transparent;
     color: var(--text-dim);
     cursor: pointer;
     font-size: 11px;
+    transition:
+      background-color var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      color var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      transform var(--motion-fast, 140ms) var(--ease-out, ease-out);
+  }
+  .acc-act::after {
+    /* 原命中区仅 30px < 移动端 44px 下限：热区外扩补齐 */
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: inherit;
   }
   .acc-act:hover { background: var(--bg-hover); color: var(--text); }
-  .acc-act.danger { color: var(--err); width: auto; padding: 0 8px; font-weight: 700; }
+  .acc-act:active { transform: var(--btn-active-t, scale(0.94)); }
+  .acc-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .acc-act.danger { color: var(--err); width: auto; padding: 0 10px; font-weight: 700; }
   .acc-act :global(.icon) { width: 18px; height: 18px; }
 
   @media (max-width: 540px) {
@@ -622,6 +703,10 @@
        SkinModel3D 固定 fov 的横向裁剪 = 整块空白（实机「皮肤 3D 预览无法
        正常使用」根因）。恢复上下堆叠：预览全宽 + 按钮底部全宽。 */
     .acc-preview { min-height: 0; }
+    /* v0.2.55：窄屏账号卡横排宽度吃紧 —— 皮肤管理按钮收成 40px 图标态
+       （title/aria 保留语义，热区仍 ≥44px）；宽屏（横屏/平板）显示全文案。 */
+    .acc-skin-btn { padding: 0 10px; }
+    .acc-skin-btn-text { display: none; }
   }
 
   /* 登录方式弹窗（参照实现 LoginMenuOperation 位置语义） */

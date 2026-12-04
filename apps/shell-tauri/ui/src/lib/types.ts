@@ -1,6 +1,13 @@
 /* Quartz UI —— 与 Rust 后端契约一致的类型定义 */
 
-export type Account = { kind: string; username: string; uuid: string };
+export type Account = {
+  kind: string;
+  username: string;
+  uuid: string;
+  /* authlib 外置登录账号：Yggdrasil 认证服务器 API 根（Rust Account
+     serde(flatten) + camelCase 透传；前端拉 profile 纹理用）。 */
+  authlibServer?: string | null;
+};
 export type AccountEntry = Account & { selected: boolean };
 export type VersionInfo = { id: string; type: string; url: string };
 export type DownloadProgress = {

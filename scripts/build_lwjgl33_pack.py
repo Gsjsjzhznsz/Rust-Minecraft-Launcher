@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""构建 Quartz 安卓 LWJGL3 运行时包（v3，FCL 1.3.5.0 来源）。
+"""构建 Quartz 安卓 LWJGL3 运行时包（v3+，FCL 1.3.5.0 来源）。
 
 背景（v0.2.51 闪退根治）：
   gladiolus(2025-01-17) 的 lwjgl-glfw-classes.jar 缺 GLFW 3.4 API —— MC 26.2
@@ -16,6 +16,19 @@
     internalWindowSizeChanged 等桥依赖成员全部在位。
   另收编 FCL 的按 JNA 版本构建的 bionic libjnidispatch.so（5.13.0–5.19.1），
   根治 MC 26.2（jna 5.17.0 期望 JNI 7.0.4）与旧包 6.1.6 的版本错位噪音。
+
+r3（v0.2.55，MC 26.2 VulkanBackend 实机崩溃根治）：合并集补入
+  lwjgl-vulkan.jar（2754 类，纯 Java 绑定，与 core 3.3.3 同源配对）。
+  旧假设「MC tryLoadingVulkan 是 catch-WARN，缺 vulkan 类无害」被
+  launch-1796398912 实机证伪 —— MC 26.2 的
+  PreferredGraphicsApi.getBackendsToTry（Minecraft.<init>）会无条件
+  类加载 com.mojang.blaze3d.vulkan.VulkanBackend，其 <clinit> 引用
+  org.lwjgl.vulkan.VkPhysicalDeviceProperties2，NoClassDefFoundError
+  不被捕获直接崩（桌面版 MC 每份安装都带 lwjgl-vulkan.jar，MC 从不
+  处理其缺失）。补类后 <clinit> 可过；真到 Vulkan 初始化阶段
+  （FCL 无 bionic liblwjgl_vulkan.so）UnsatisfiedLinkError 走
+  tryLoadingVulkan / backend try 循环的 catch-WARN 路径回落 OpenGL
+  （mobilegl/EGL 桥），与桌面「无 Vulkan 运行时」同语义。
 
 产物布局（quartz-lwjgl3-android-arm64.zip）：
   lwjgl-glfw-classes.jar        合并类 jar（core+glfw/opengl+openal+stb+tinyfd+freetype）
@@ -35,6 +48,8 @@ import zipfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 # FCL 1.3.5.0 APK 内的 LWJGL 组件 jar（合并入 classes.jar）。
+# r3 起补入 lwjgl-vulkan.jar：MC 26.2 VulkanBackend.<clinit> 无条件类加载
+# org.lwjgl.vulkan.*，缺失即 NoClassDefFoundError 崩溃（桌面 MC 必带此 jar）。
 FCL_JARS = [
     "assets/app_runtime/lwjgl/3.3.3/lwjgl.jar",
     "assets/app_runtime/lwjgl/3.3.3/lwjgl-3.3.3-merged-modules.jar",
@@ -42,10 +57,12 @@ FCL_JARS = [
     "assets/app_runtime/lwjgl/3.3.3/lwjgl-stb.jar",
     "assets/app_runtime/lwjgl/3.3.3/lwjgl-tinyfd.jar",
     "assets/app_runtime/lwjgl/3.3.3/lwjgl-freetype.jar",
+    "assets/app_runtime/lwjgl/3.3.3/lwjgl-vulkan.jar",
 ]
-# 排除：lwjgl-lwjglx（LWJGL2 兼容，1.20+ 不需要）、vulkan（无配套 bionic
-# natives，MC tryLoadingVulkan 本就是 catch-WARN，维持现状）、nanovg/vma/
-# shaderc/spvc（MC 不用）。
+# 排除：lwjgl-lwjglx（LWJGL2 兼容，1.20+ 不需要）、nanovg/vma/shaderc/spvc
+# （MC 不用）。vulkan 无 bionic natives（FCL 同样不带），类加载后真初始化
+# UnsatisfiedLinkError 由 MC 的 tryLoadingVulkan / backend try 循环兜住回落
+# OpenGL —— 与桌面无 Vulkan 运行时同语义。
 FCL_NATIVES = [
     "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl.so",
     "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl_opengl.so",
@@ -57,7 +74,7 @@ FCL_NATIVES = [
 JNA_VERSIONS = ["5.13.0", "5.14.0", "5.15.0", "5.16.0", "5.17.0", "5.18.0", "5.19.1"]
 DEFAULT_JNA = "5.17.0"  # MC 26.x 的 jna 版本
 
-PACK_VERSION = "fcl-1.3.5.0-lwjgl3.3.3-r2"
+PACK_VERSION = "fcl-1.3.5.0-lwjgl3.3.3-r3"
 
 
 def elf_machine_aarch64(data: bytes) -> bool:
@@ -133,8 +150,15 @@ def main() -> None:
         names = set(z.namelist())
         for req in (glfw, "org/lwjgl/Version.class", "org/lwjgl/system/JNI.class",
                     "org/lwjgl/opengl/GL11C.class", "org/lwjgl/openal/AL10.class",
-                    "org/lwjgl/stb/STBImage.class"):
+                    "org/lwjgl/stb/STBImage.class",
+                    # r3：MC 26.2 VulkanBackend.<clinit> 必需（缺则 NoClassDefFoundError 崩）
+                    "org/lwjgl/vulkan/VK.class",
+                    "org/lwjgl/vulkan/VkPhysicalDeviceProperties2.class",
+                    "org/lwjgl/vulkan/VkInstance.class"):
             assert req in names, f"合并 jar 缺 {req}"
+        vk_count = sum(1 for n in names if n.startswith("org/lwjgl/vulkan/")
+                       and n.endswith(".class"))
+        assert vk_count >= 2500, f"vulkan 类仅 {vk_count}（<2500，vulkan 模块漏并）"
         ft_count = sum(1 for n in names if n.startswith("org/lwjgl/util/freetype/")
                        and n.endswith(".class"))
         assert ft_count >= 200, f"freetype 类仅 {ft_count}（<200，模块漏并）"

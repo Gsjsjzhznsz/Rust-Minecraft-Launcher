@@ -55,6 +55,26 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root);
 int quartz_ios_last_error(char *out_buf, int out_len);
 
 // ---------------------------------------------------------------------------
+// v0.2.55：JIT 自开轨判定面 + 连续 VA 预检（Prisma main.m/utils 直译）。
+// ---------------------------------------------------------------------------
+
+// 进程 CS_DEBUGGED 位实况（仅 csops，不含 entitlement 快路径）。
+// main.mm PT_TRACE_ME 自开流程在一切初始化之前消费：子进程分支（argc==2）
+// 与主进程 spawn 判定都用它。
+int quartz_ios_cs_debugged(void);
+
+// no-sandbox entitlement 签名真值（SecTask，Prisma getEntitlementValue 口径）。
+// TrollStore 渠道为 YES —— main.mm 据此决定是否 posix_spawnp 自重拉起开 JIT。
+// 普通侧载包内核不兑现该权限，spawn 会被沙盒拒（EPERM）—— 未签即跳过自开轨，
+// 走既有深链门禁（ensure_jit_ready）。
+BOOL quartz_ios_has_no_sandbox_ent(void);
+
+// 连续 VA 预检（Prisma validateVirtualMemorySpace 同款）：试探 mb MB 连续
+// 地址空间可否 mmap 预留（MAP_ANONYMOUS，成功即释放）。返回 1 = 可行。
+// ios_bridge.rs 在 -Xmx 定值前消费（512MB 步进降档，下限 1024MB）。
+int quartz_ios_validate_va_space(int mb);
+
+// ---------------------------------------------------------------------------
 // M-i2 渲染链 C ABI（QuartzIosBridge.m 实现；内部调 quartz-bridge
 // ios_bridge.rs 的 Rust 导出符号 —— libapp.a 同链接单元普通 C 符号直连，
 // 方向 = ObjC 调 Rust，无 dlopen，见 .m 内符号声明块注释）。

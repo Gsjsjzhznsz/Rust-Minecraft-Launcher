@@ -1012,7 +1012,17 @@ export async function repairAssets() {
 
 export async function refreshLogList() {
   try {
-    settingsState.logs = await invoke<LogEntry[]>("list_logs");
+    const all = await invoke<LogEntry[]>("list_logs");
+    // 「日志页打不开」根因：Rust list_logs 会推两条同名 "quartz-crash.log" ——
+    // 一条来自 Android 内部私有目录 crash/，一条来自公共 game_root/logs/
+    //（panic hook 授权后同步公共副本），而 LogsPage 的 keyed each 以 name 作
+    // key，Svelte 5 遇重复 key 直接抛 "Keyed each block has duplicate key"
+    //（生产版同样 throw）→ 整页渲染失败 = 用户看到的「日志又打不开了」。
+    // 前端按 name 去重保序（list_logs 已按修改时间倒序，保首条 = 最新；
+    // read_log_tail 本就按名读内部崩溃日志，语义不受影响）。
+    settingsState.logs = all.filter(
+      (l, i) => all.findIndex((x) => x.name === l.name) === i,
+    );
   } catch {
     settingsState.logs = [];
   }

@@ -28,6 +28,8 @@ extern "C" {
     // v0.2.53 JIT 门禁 + 内存解除（参考 Prisma PLJITGate/ame141/ame173）
     fn quartz_ios_ensure_jit_ready(timeout_seconds: c_int, out_buf: *mut c_char, out_len: c_int) -> c_int;
     fn quartz_ios_raise_jetsam_limit(limit_mb: c_int) -> c_int;
+    // v0.2.55：连续 VA 预检（Prisma validateVirtualMemorySpace 同款，ObjC 侧实现）
+    fn quartz_ios_validate_va_space(mb: c_int) -> c_int;
 }
 
 /// ObjC 桥探测结果（quartz_ios_probe_environment 的 JSON）。
@@ -67,6 +69,10 @@ pub fn preflight_info() -> serde_json::Value {
         "is_trollstore": p.get("is_trollstore").cloned().unwrap_or(serde_json::json!(false)),
         "has_memorystatus_ent": p.get("has_memorystatus_ent").cloned().unwrap_or(serde_json::json!(false)),
         "has_increased_mem_ent": p.get("has_increased_mem_ent").cloned().unwrap_or(serde_json::json!(false)),
+        // v0.2.55：Pre-Init 权限快照透传（装机日志可判「权限根本没签上」）
+        "has_no_sandbox_ent": p.get("has_no_sandbox_ent").cloned().unwrap_or(serde_json::json!(false)),
+        "has_dynamic_codesigning_ent": p.get("has_dynamic_codesigning_ent").cloned().unwrap_or(serde_json::json!(false)),
+        "has_extended_va_ent": p.get("has_extended_va_ent").cloned().unwrap_or(serde_json::json!(false)),
         "phys_mem_mb": p.get("phys_mem_mb").cloned().unwrap_or(serde_json::json!(0)),
         "safe_heap_ceiling_mb": p.get("safe_heap_ceiling_mb").cloned().unwrap_or(serde_json::json!(0)),
     })
@@ -109,6 +115,39 @@ fn resolve_memory_ios(configured_mb: u32, app: &tauri::AppHandle) -> u32 {
     };
     if mem < 256 {
         mem = 256;
+    }
+
+    // ---- v0.2.55：连续 VA 预检 + 512MB 步进降档（Prisma
+    //      validateVirtualMemorySpace 同款；两渠道统一 —— jetsam 限额与
+    //      -Xmx 必须同源，降档后的 mem 再喂限额）：M 系设备 VA 总额有限
+    //      （extended-virtual-addressing 未授权约 27GB），大滑条下 JVM
+    //      地址空间预留失败会「永远停在主页」，启动前压到实际可预留档位
+    //      （下限 1024MB；1024 也不可行仍尝试启动 —— 崩溃分析可取回诊断）。----
+    if mem > 1024 {
+        let orig = mem;
+        while mem > 1024 && unsafe { quartz_ios_validate_va_space(mem as c_int) } != 1 {
+            mem -= 512;
+        }
+        if mem != orig {
+            let _ = app.emit(
+                "launch://log",
+                &LaunchLog {
+                    source: "quartz".into(),
+                    line: format!(
+                        "[quartz] VA 预检：{orig}MB 连续地址空间不可预留，-Xmx 降档 -> {mem}MB（512MB 步进，Prisma validateVirtualMemorySpace 口径）"
+                    ),
+                },
+            );
+        }
+    }
+    if unsafe { quartz_ios_validate_va_space(1024) } != 1 {
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: "[quartz] VA 预检：1024MB 亦不可预留（缺 increased-memory-limit / extended-virtual-addressing 授权？仍尝试启动）".into(),
+            },
+        );
     }
 
     if has_ms {
