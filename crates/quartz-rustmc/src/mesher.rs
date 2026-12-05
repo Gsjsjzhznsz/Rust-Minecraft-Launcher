@@ -97,6 +97,8 @@ struct FaceQuad {
 }
 
 /// 组装一个面的四角（先算几何与绕序，再映射 UV —— 侧面 v 与世界 -y 对齐）。
+// 八个正交位置/朝向参数是网格发射的最小完备集；凑结构体反而增加分配层。
+#[allow(clippy::too_many_arguments)]
 fn face_quad(
     block: Block,
     face: Face,

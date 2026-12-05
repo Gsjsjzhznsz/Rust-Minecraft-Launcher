@@ -115,8 +115,8 @@ jobs:
         if: steps.ui-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix apps/shell-tauri/ui
 
-      # ---- Rust MC 原生引擎 cdylib（v0.2.59 重做：NativeActivity 宿主）----
-      # 为什么必须排在「构建（桥 + hook + 壳层 APK）」之前：gradle 把
+      # ---- Rust MC 引擎 cdylib（NativeActivity 装载入口，v0.2.60 重整）----
+      # 为什么要排在「构建（桥 + hook + 壳层 APK）」之前：gradle 把
       # app/src/main/jniLibs/<abi>/*.so 自动打包进 APK（AGP 默认 sourceSet，
       # 无需额外配置），而 gradle 打包发生在该 step 内部的
       # `tauri android build` 里 —— 引擎 so 必须先落位
@@ -124,6 +124,10 @@ jobs:
       # NativeActivity 经 Manifest meta-data android.app.lib_name=rustmc
       # 自动 System.loadLibrary("rustmc") 装载（壳层 Rust 不经命令调用引擎，
       # 只负责写 launch.json + Intent 拉起，见 rustmc_bridge.rs）。
+      # v0.2.60：引擎 crate 拆分 —— 装载入口（android_main）独立为
+      # rustmc-native（cdylib，[lib].name="rustmc" → 产物直接叫
+      # librustmc.so）；引擎本体 quartz-rustmc 回归纯 rlib（iOS 红根治，
+      # 见其 Cargo.toml 注释）。本 step 改编 rustmc-native。
       # 缓存策略沿用上方 cargo-target 缓存（engine crate 进根 workspace 后
       # Cargo.lock 变更自动失效重建，无需单独缓存项）。
       # 产物路径与现有 libapp.so 规则一致：CARGO_TARGET_DIR 下
@@ -141,24 +145,18 @@ jobs:
           export CXX_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang++
           export AR_aarch64_linux_android=$NDKBIN/llvm-ar
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDKBIN/aarch64-linux-android24-clang
-          # 引擎 crate 需在根 workspace members（-p 解析前提）；缺失时回退
-          # 按 crate manifest 直编（引擎 crate 自带 [workspace] 声明的场景）。
-          cargo build -p quartz-rustmc --target aarch64-linux-android --release \
-            --manifest-path /home/z/my-project/Cargo.toml || \
-          cargo build --target aarch64-linux-android --release \
-            --manifest-path /home/z/my-project/crates/quartz-rustmc/Cargo.toml || exit 1
+          # rustmc-native 在根 workspace members（-p 解析前提）。
+          cargo build -p rustmc-native --target aarch64-linux-android --release \
+            --manifest-path /home/z/my-project/Cargo.toml || exit 1
           JNI=apps/shell-tauri/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
           mkdir -p "$JNI"
-          # NativeActivity 装载名固定 librustmc.so；引擎 crate 的 cdylib 产物
-          # 名随其 [lib].name（librustmc.so 或 libquartz_rustmc.so）—— 拷贝时
-          # 统一改名落位。
+          # NativeActivity 装载名固定 librustmc.so；rustmc-native 的
+          # [lib].name="rustmc" 让 cdylib 产物名直接匹配，拷贝即落位。
           OUT=$CARGO_TARGET_DIR/aarch64-linux-android/release
           if [ -f "$OUT/librustmc.so" ]; then
             SRC="$OUT/librustmc.so"
-          elif [ -f "$OUT/libquartz_rustmc.so" ]; then
-            SRC="$OUT/libquartz_rustmc.so"
           else
-            echo "[ci] 未找到 Rust MC 引擎 cdylib 产物（$OUT）"; exit 1
+            echo "[ci] 未找到 Rust MC 引擎 cdylib 产物 librustmc.so（$OUT）"; exit 1
           fi
           cp "$SRC" "$JNI/librustmc.so" || exit 1
           $NDKBIN/llvm-strip "$JNI/librustmc.so"

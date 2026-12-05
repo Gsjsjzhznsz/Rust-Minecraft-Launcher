@@ -229,7 +229,7 @@ fn tree_gate(seed: u64, x: i32, z: i32) -> bool {
             ^ ((x as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
             ^ ((z as u64).rotate_left(31)),
     );
-    h % 48 == 0
+    h.is_multiple_of(48)
 }
 
 /// 生成区块（柱填充 + 区块内树）。
@@ -347,7 +347,7 @@ mod tests {
         a.ensure_chunk(3, -2);
         b.ensure_chunk(3, -2);
         for x in (3 * 16)..((3 + 1) * 16) {
-            for z in ((-2) * 16)..((-1) * 16) {
+            for z in -32..-16 {
                 for y in 0..CHUNK_Y as i32 {
                     assert_eq!(a.get_block(x, y, z), b.get_block(x, y, z));
                 }

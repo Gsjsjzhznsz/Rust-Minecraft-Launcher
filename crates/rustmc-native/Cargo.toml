@@ -1,0 +1,31 @@
+[package]
+name = "rustmc-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RustMC Android NativeActivity 装载入口 cdylib（librustmc.so；android_main 唯一出处）"
+publish = false
+
+# 产出形态：仅 cdylib —— Android NativeActivity 经 Manifest meta-data
+# android.app.lib_name=rustmc System.loadLibrary("rustmc") 装载。
+# v0.2.60 从 quartz-rustmc 拆出的原因：
+# ① CI 三连红中的 iOS 红：quartz-rustmc 原本 crate-type 含 cdylib，而它是
+#    shell-tauri 的 target 依赖，iOS 构建（cargo build --lib）连带把其 cdylib
+#    产物也链接（libquartz_rustmc.dylib），引擎引用的 ObjC 侧符号
+#    quartz_rustmc_ui_layer/ui_size（QuartzRustMcUi.m 提供）在独立 dylib
+#    链接期无法解析 → Undefined symbols。纯 rlib 后 shell 链接只编 rlib。
+# ② android_main 双定义红：lib.rs 与 android.rs 各有一份 #[no_mangle]
+#    android_main，rustc 报 symbol already defined。现全仓唯一出处在本 crate。
+# [lib].name = "rustmc" 让 cdylib 产物名直接等于 NativeActivity 装载名
+# librustmc.so（android.yml 拷贝逻辑零改名）。
+
+[lib]
+name = "rustmc"
+crate-type = ["cdylib"]
+
+[dependencies]
+# 路径依赖仅 Android 需要（入口体 cfg 到 android；桌面为空 cdylib），
+# 用 target 表声明避免桌面 CI 多拉无用图。
+[target.'cfg(target_os = "android")'.dependencies]
+quartz-rustmc = { path = "../quartz-rustmc" }
+android-activity = { version = "0.6", features = ["native-activity"] }

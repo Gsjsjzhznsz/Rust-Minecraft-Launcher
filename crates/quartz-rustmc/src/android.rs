@@ -1,7 +1,11 @@
-//! Android NativeActivity 引擎入口（cdylib `librustmc.so`）。
+//! Android NativeActivity 引擎主循环（cdylib librustmc.so 的入口体）。
 //!
-//! NativeActivity 经 Manifest meta-data `android.app.lib_name=rustmc`
-//! System.loadLibrary 装载后调用 [`android_main`]。启动配置由壳层
+//! `#[no_mangle] fn android_main` 不在本 crate —— 全仓唯一出处是
+//! rustmc-native 装载 crate（cdylib，[lib].name="rustmc"），经
+//! [`crate::android_entry`] 转交到 [`run`]。v0.2.60 修复双定义
+//! （lib.rs 与本文件各一份 → symbol already defined 编译红）。
+//!
+//! 启动配置由壳层
 //! rustmc_bridge 写 internal_data_path/rustmc-launch.json（filesDir 镜像），
 //! 缺失时以内部目录兜底（引擎仍可裸启动，状态写内部目录）。
 //!
@@ -19,12 +23,7 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::time::Duration;
 
-/// NativeActivity 入口（#[no_mangle] 由 android-activity 契约要求）。
-#[no_mangle]
-fn android_main(app: AndroidApp) {
-    run(app);
-}
-
+/// NativeActivity 控制流交接点（rustmc-native crate 的 android_main 调入）。
 pub(crate) fn run(app: AndroidApp) {
     let cfg = load_cfg(&app);
     let mut eng = Engine::new(cfg.clone(), "auto");

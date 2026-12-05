@@ -63,7 +63,9 @@ impl FontAtlas {
         let rgba = match info.color_type {
             png::ColorType::Rgba => buf[..(w * h * 4) as usize].to_vec(),
             png::ColorType::Rgb => buf[..(w * h * 3) as usize]
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .flat_map(|c| [c[0], c[1], c[2], 255])
                 .collect(),
             _ => panic!("font.png 色型不支持：{:?}", info.color_type),

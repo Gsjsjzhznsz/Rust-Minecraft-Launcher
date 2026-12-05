@@ -46,9 +46,7 @@ const PAINTERS: [Painter; 11] = [
     |x, y, s| noisy([110, 180, 70], 16.0)(x, y, s),
     // GrassSide：泥土主体 + 顶部 3 行草皮 + 第 4 行锯齿过渡
     |x, y, s| {
-        if y < 3 {
-            noisy([110, 180, 70], 14.0)(x, y, s)
-        } else if y == 3 && px_hash(s, x, y, 0x51) % 2 == 0 {
+        if y < 3 || (y == 3 && px_hash(s, x, y, 0x51).is_multiple_of(2)) {
             noisy([110, 180, 70], 14.0)(x, y, s)
         } else {
             noisy([134, 96, 67], 14.0)(x, y, s)
@@ -78,7 +76,7 @@ const PAINTERS: [Painter; 11] = [
     // LogTop：年轮（切比雪夫距离交替）
     |x, y, s| {
         let d = (x as i32 - 7).abs().max((y as i32 - 7).abs()) as u32;
-        let base = if d % 2 == 0 {
+        let base = if d.is_multiple_of(2) {
             [168, 133, 84]
         } else {
             [128, 100, 60]
@@ -87,7 +85,7 @@ const PAINTERS: [Painter; 11] = [
     },
     // Leaves：深绿噪声 + 随机深色叶隙
     |x, y, s| {
-        if px_hash(s, x, y, 0x81) % 10 == 0 {
+        if px_hash(s, x, y, 0x81).is_multiple_of(10) {
             [52, 104, 28, 255]
         } else {
             noisy([72, 142, 42], 22.0)(x, y, s)

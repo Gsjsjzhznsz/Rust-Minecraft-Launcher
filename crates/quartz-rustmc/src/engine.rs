@@ -331,8 +331,7 @@ impl Engine {
             })
             .collect();
         jobs.sort_by_key(|j| j.0);
-        let mut meshed = 0;
-        for (_, cx, cz) in jobs {
+        for (meshed, (_, cx, cz)) in jobs.into_iter().enumerate() {
             if meshed >= 2 {
                 break;
             }
@@ -354,13 +353,12 @@ impl Engine {
                     }
                 }
             }
-            meshed += 1;
         }
         self.loaded = self.bufs.len() as u32;
         self.pending = self.dirty.len() as u32;
 
         // 驱逐（每 120 帧）：视距外 2 区块连顶点缓冲与体素数据一起回收。
-        if self.frames % 120 == 0 {
+        if self.frames.is_multiple_of(120) {
             let keep = rd + 2;
             let stale: Vec<(i32, i32)> = self
                 .bufs
@@ -444,8 +442,8 @@ fn push_text(out: &mut Vec<HudVtx>, font: &FontAtlas, text: &str, x: f32, y: f32
 fn find_spawn(seed: u64) -> (i32, i32) {
     for r in 0..=64 {
         let step = 8.max(r); // 近处细扫，远处粗扫
-        for z in (-r as i32..=r as i32).step_by(step as usize) {
-            for x in (-r as i32..=r as i32).step_by(step as usize) {
+        for z in (-r..=r).step_by(step as usize) {
+            for x in (-r..=r).step_by(step as usize) {
                 let h = terrain_height(seed, x, z);
                 if h > WATER_LEVEL + 1 && h < 80 {
                     return (x, z);
@@ -645,7 +643,7 @@ mod tests {
         // 玩家身体不得嵌入实体方块
         let p = eng.player.pos;
         let solid = |x: i32, y: i32, z: i32| {
-            if y < 0 || y >= 128 {
+            if !(0..128).contains(&y) {
                 return false;
             }
             let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));

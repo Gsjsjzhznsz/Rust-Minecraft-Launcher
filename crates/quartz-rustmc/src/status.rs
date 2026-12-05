@@ -87,11 +87,9 @@ impl StatusWriter {
             .last
             .map(|t| t.elapsed() >= self.cadence)
             .unwrap_or(true);
-        if due || state_changed {
-            if self.write_now(f).is_ok() {
-                self.last = Some(Instant::now());
-                self.last_state = f.state.clone();
-            }
+        if (due || state_changed) && self.write_now(f).is_ok() {
+            self.last = Some(Instant::now());
+            self.last_state = f.state.clone();
         }
     }
 

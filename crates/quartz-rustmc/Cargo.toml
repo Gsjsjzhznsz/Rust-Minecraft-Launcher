@@ -6,12 +6,16 @@ license.workspace = true
 description = "Quartz RustMC：AOT 编译的 Rust 原生 Minecraft 体素引擎（无 JIT / 无 JVM / 无 WebView，wgpu 渲染）"
 publish = false
 
-# 产出形态：
-# - cdylib   → Android NativeActivity（android_main 由 android-activity 胶水接出）
-# - staticlib→ iOS 宿主 App 直接链入（宿主喂 CAMetalLayer，见 lib.rs rustmc_ios_start）
-# - rlib     → host 单测 / 其他 crate 复用平台无关模块
+# 产出形态（v0.2.60 重整）：
+# - rlib     → 唯一产物形态：iOS shell-tauri（target 依赖，rlib 链入 libapp.a）、
+#              Android 经 rustmc-native（装载 cdylib）引用、host 单测/交叉检查。
+#              v0.2.59 的 cdylib/staticlib 形态已移除 —— cdylib 曾被 iOS 构建
+#              连带链接（ObjC 侧符号不可解析 → Undefined symbols 红），
+#              staticlib 无消费者。
+# - 装载入口：Android NativeActivity 的 librustmc.so 由 crates/rustmc-native
+#   （cdylib，[lib].name="rustmc"）产出，android_main 全仓唯一出处在该 crate。
 [lib]
-crate-type = ["cdylib", "staticlib", "rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 # wgpu 24 默认 features 已含 wgsl/vulkan/gl/metal —— 覆盖 Vulkan/GLES(安卓)/Metal(iOS) 三条后端路径，

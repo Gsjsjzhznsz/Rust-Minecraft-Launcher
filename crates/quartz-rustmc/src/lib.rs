@@ -9,13 +9,25 @@
 //! - [`rustmc_ios_start`] / [`rustmc_ios_stop`] —— iOS 壳层直调（rlib 链入）；
 //! - [`rustmc_slp_ping`] —— 全平台导出，壳层 spawn_blocking 调用；
 //! - [`rustmc_ios_touch`] —— iOS ObjC 触摸事件入口（QuartzRustMcUi.m 调用）；
-//! - `android_main` —— Android NativeActivity 入口（Manifest meta-data
-//!   `android.app.lib_name=rustmc` 自动装载 cdylib）。
+//! - `android_main` —— Android NativeActivity 入口。v0.2.60 起住在独立
+//!   装载 crate rustmc-native（cdylib librustmc.so，[lib].name="rustmc"），
+//!   本 crate 经 [`android_entry`] 交出控制流。拆出的根因：本 crate 是
+//!   shell-tauri 的 target 依赖，crate-type 含 cdylib 时 iOS 构建连带
+//!   链接 libquartz_rustmc.dylib（ObjC 侧符号不可解析 → Undefined
+//!   symbols），android_main 又与 android.rs 双定义
+//!   （symbol already defined）——两红同为 crate-type/cdylib 形态错位，
+//!   纯 rlib + 装载 crate 分离后一并根治。
 //!
 //! 运行态唯一事实来源：`<data_dir>/engine-status.json`（每秒原子覆写，
 //! 键：state/backend/fps/chunks_loaded/chunks_pending/error/uptime_s）。
 //! 启动配置：壳层写入的 launch.json（[`cfg::LaunchCfg`] 解析，字段缺省
 //! 钳制与壳层 rustmc_bridge 同规则）。
+
+// 桌面（host CI：clippy/test）无 iOS/Android 入口，引擎内部件全是
+// 「只被 cfg 掉的入口引用」的 dead_code —— CI clippy -D warnings 全数判红。
+// 桌面下放行 dead_code（单测仍真实执行这些模块）；移动端两入口在场，
+// dead_code 检查保持严格。
+#![cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 
 #[cfg(target_os = "android")]
 mod android;
@@ -81,6 +93,9 @@ unsafe fn cstr_to_str(p: *const c_char) -> Option<&'static str> {
 /// `view` 为 QuartzRustMcUi.m 递入的全屏画布视图句柄（backing layer =
 /// CAMetalLayer）；`cfg_json` 为壳层组装的启动配置 JSON；失败时 rc 非 0
 /// 并向 `out_err` 写中文错误。
+// FFI 边界约定：入/出参指针在 cstr_to_str/write_out_err 内均已空判，
+// 粗指针解引用不会悬空；lint 无法跨函数做流分析，此处显式放行。
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
 pub extern "C" fn rustmc_ios_start(
     view: *mut std::ffi::c_void,
@@ -175,6 +190,8 @@ pub extern "C" fn rustmc_ios_touch(x: f32, y: f32, phase: c_int, pointer_id: i64
 /// 入参 `host_json` = {"host":"...","port":25565}；出参 `out_json` 写
 /// PingResult JSON（键与 UI types.ts 的 RustMcPingResult 一致）。rc=0
 /// 成功；rc!=0 时 out_json 写中文错误文本。
+// FFI 边界约定同 rustmc_ios_start：指针空判在 cstr_to_str/写出段内完成。
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
 pub extern "C" fn rustmc_slp_ping(
     host_json: *const c_char,
@@ -196,14 +213,15 @@ pub extern "C" fn rustmc_slp_ping(
 }
 
 // ---------------------------------------------------------------------------
-// Android NativeActivity 入口
+// Android NativeActivity 控制流交接
 // ---------------------------------------------------------------------------
 
-/// Android 引擎入口：NativeActivity onCreate 经 meta-data lib_name=rustmc
-/// System.loadLibrary("rustmc") 后调用。阻塞至 Activity 销毁/退后台退出。
+/// Android 引擎控制流交接：rustmc-native crate 的 `#[no_mangle] fn
+/// android_main`（NativeActivity 经 meta-data lib_name=rustmc
+/// System.loadLibrary("rustmc") 后调用）转交到本入口，阻塞至 Activity
+/// 销毁/退后台退出。（android_main 本体不在本 crate —— 双定义根治，见库文档。）
 #[cfg(target_os = "android")]
-#[no_mangle]
-fn android_main(app: AndroidApp) {
+pub fn android_entry(app: AndroidApp) {
     android::run(app);
 }
 
