@@ -167,7 +167,7 @@ export type ControlLayout = {
 export type MsPrompt = { userCode: string; verificationUri: string; message?: string | null };
 export type MsResult = { ok: boolean; error?: string | null; account?: Account | null };
 
-/* v0.2.58 新增 "rustmc"：Horizon 26.3 Rust 原生 Minecraft 页（无 JVM 引擎）导航位 */
+/* v0.2.59 新增 "rustmc"：Rust 原生 Minecraft 页（本地原生引擎，无 JVM / 无 JIT / 无网页） */
 export type Page = "home" | "versions" | "download" | "accounts" | "settings" | "logs" | "multiplayer" | "rustmc";
 
 export const KIND_LABELS: Record<string, string> = {
@@ -355,16 +355,10 @@ export type RustMcEngineStatus = {
   uptime_s?: number | null;
   [key: string]: unknown;
 };
-export type RustMcHorizonStatus = {
-  installed: boolean;
-  version: string | null;
-  bootReady: boolean;
-};
 export type RustMcStatus = {
   engine: RustMcEngineStatus;
   /* mods/ 目录普通文件名清单（已安装 .hmod/.smod） */
   mods: string[];
-  horizon: RustMcHorizonStatus;
 };
 /* rustmc_scan_mods 返回：installed = 移入 mods/ 的文件名；skipped = 非模组
    扩展名（原位保留）与移动失败条目（附原因）。 */

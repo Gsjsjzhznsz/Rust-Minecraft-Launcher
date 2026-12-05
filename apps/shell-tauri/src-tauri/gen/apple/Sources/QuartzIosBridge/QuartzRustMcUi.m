@@ -4,9 +4,9 @@
  * 给 quartz-rustmc 原生引擎递一块可渲染的原生画布 ——
  *   - quartz_rustmc_ui_start：主线程同步建全屏 UIView（backing layer 定制为
  *     CAMetalLayer），盖在 keyWindow 之上（z 高于启动器 WebView），返回
- *     CAMetalLayer 指针。层句柄由壳层 Rust（rustmc_bridge.rs ios_launch）
- *     交给引擎线程建 wgpu Surface：引擎 AOT 静态链接进 libapp.a，无 JIT、
- *     不经过任何 WebView / WebAssembly。
+ *     视图句柄。引擎（rustmc_bridge.rs ios_launch → quartz-rustmc）经
+ *     raw-window-handle UiKit 口径用该视图建 wgpu Surface：引擎 AOT 静态
+ *     链接进 libapp.a，无 JIT、不经过任何 WebView / WebAssembly。
  *   - quartz_rustmc_ui_stop：主线程移除画布视图并清引用。
  *
  * 失败语义（Rust 侧据此报错并中止启动）：
@@ -70,14 +70,17 @@ static void quartz_rustmc_on_main(void (^block)(void)) {
     }
 }
 
-// 主线程同步：建全屏 CAMetalLayer 视图，返回层句柄；失败返回 NULL。
+// 主线程同步：建全屏 CAMetalLayer 画布视图，返回视图句柄（引擎侧经
+// UiKitWindowHandle 口径建 Surface，backing layer 即本视图的 CAMetalLayer）；
+// 失败返回 NULL。返回视图而非层 —— raw-window-handle 的 UiKit 口径以
+// UIView/NSView 为窗口句柄，层由引擎侧从视图自取（view.layer 已是 CAMetalLayer）。
 void *quartz_rustmc_ui_start(void) {
-    __block void *layer_ptr = NULL;
+    __block void *view_ptr = NULL;
     quartz_rustmc_on_main(^{
-        // 幂等重入：画布已挂窗 → 返回现有层（正常流程 start/stop 配对，
+        // 幂等重入：画布已挂窗 → 返回现有视图（正常流程 start/stop 配对，
         // 此分支仅防御 Rust 侧重试逻辑）。
         if (g_rustmc_view && g_rustmc_view.window) {
-            layer_ptr = (__bridge void *)(CAMetalLayer *)g_rustmc_view.layer;
+            view_ptr = (__bridge void *)g_rustmc_view;
             return;
         }
 
@@ -108,9 +111,9 @@ void *quartz_rustmc_ui_start(void) {
         [window addSubview:view];
         g_rustmc_view = view;
 
-        layer_ptr = (__bridge void *)layer;
+        view_ptr = (__bridge void *)view;
     });
-    return layer_ptr;
+    return view_ptr;
 }
 
 // 主线程移除画布视图并清引用；无可移除视图返回 -1。

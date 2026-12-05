@@ -21,7 +21,8 @@ use crate::error::{Error, Result};
 use serde::Serialize;
 use std::path::PathBuf;
 
-/// 资产包直链：用户仓库 horizon-26-3-web main 分支 tarball（codeload）。
+/// 资产包镜像直链（可替换的分发通道常量；本模块不做任何上游归属声明 ——
+/// 镜像内容与原生引擎无关，原生链路不消费本模块，见模块头注释）。
 pub const BUNDLE_URL: &str =
     "https://codeload.github.com/Gsjsjzhznsz/horizon-26-3-web/tar.gz/refs/heads/main";
 

@@ -8,8 +8,7 @@
 //! `android.app.lib_name` 自动装载，不经 Rust 命令调用。
 //!
 //! 本模块是引擎与 UI 之间的命令面（薄封装，业务逻辑在引擎 crate）：
-//! - `rustmc_status()`        引擎状态（engine-status.json）+ 模组清单 +
-//!                            Horizon 资产包状态（quartz_core::horizon::status）
+//! - `rustmc_status()`        引擎状态（engine-status.json）+ 本地模组清单
 //! - `rustmc_launch(cfg)`     组装冻结契约的启动配置写 launch.json 并拉起引擎
 //!                            （Android：JNI Intent 拉起 NativeActivity；
 //!                             iOS：ObjC 胶水建 Metal 层后 rustmc_ios_start；
@@ -31,7 +30,7 @@
 //!
 //! 引擎冻结 C ABI 契约（crates/quartz-rustmc，lib 名 quartz_rustmc）：
 //! ```text
-//! rustmc_ios_start(layer: *mut c_void, cfg_json: *const c_char,
+//! rustmc_ios_start(view: *mut c_void, cfg_json: *const c_char,
 //!                  out_err: *mut c_char, out_err_len: c_int) -> c_int   （iOS）
 //! rustmc_ios_stop() -> c_int                                          （iOS）
 //! rustmc_slp_ping(host_json: *const c_char, out_json: *mut c_char,
@@ -39,9 +38,10 @@
 //! ```
 //! 启动配置 JSON（壳层生成，键序无关）：
 //! ```text
-//! {"assets_dir":"<game_root>/horizon","data_dir":"<game_root>/rustmc",
-//!  "seed":<u64>,"render_distance":<u32>,"backend":"auto|vulkan|gles|metal",
+//! {"data_dir":"<game_root>/rustmc","seed":<u64>,
+//!  "render_distance":<u32>,"backend":"auto|vulkan|gles|metal",
 //!  "nickname":"<str>","sensitivity":<f64>,"server":null}
+//! （v1 引擎资源内置：程序化材质 + 内嵌中文字形图集，无需外部资产包。）
 //! ```
 //! 引擎每秒原子覆写 <data_dir>/engine-status.json：
 //! ```text
@@ -70,8 +70,9 @@ extern "C" {
 // libapp.a 同链接单元，链接期符号解析 —— 与 ios_bridge.rs 的 ObjC 声明同款）。
 #[cfg(target_os = "ios")]
 extern "C" {
-    /// 主线程同步：建全屏 CAMetalLayer 视图盖在 keyWindow 之上，返回层句柄；
-    /// 失败（无 keyWindow / 无 Metal 设备 / 已在运行）返回 NULL。
+    /// 主线程同步：建全屏 CAMetalLayer 画布视图盖在 keyWindow 之上，返回
+    /// 视图句柄（引擎经 raw-window-handle UiKit 口径建 Surface，其 backing
+    /// layer 即 CAMetalLayer）；失败（无 keyWindow / 无 Metal 设备 / 已在运行）返回 NULL。
     fn quartz_rustmc_ui_start() -> *mut c_void;
     /// 主线程移除引擎画布视图并清引用；无可移除视图返回非 0。
     fn quartz_rustmc_ui_stop() -> c_int;
@@ -90,11 +91,6 @@ use std::ffi::{c_char, c_int, CStr, CString};
 /// mods/ / mods-inbox/）。
 fn data_dir() -> PathBuf {
     quartz_core::paths::game_root().join("rustmc")
-}
-
-/// Horizon 资产目录：<game_root>/horizon（原生引擎与 WebView 版共用同一资产包）。
-fn assets_dir() -> PathBuf {
-    quartz_core::paths::game_root().join("horizon")
 }
 
 /// 读引擎状态文件（引擎每秒原子覆写）。不存在 / 损坏 → state:"stopped"
@@ -172,7 +168,6 @@ fn build_launch_cfg(cfg: &serde_json::Value) -> serde_json::Value {
         .map(String::from);
 
     json!({
-        "assets_dir": assets_dir(),
         "data_dir": data_dir(),
         "seed": seed.unwrap_or_else(random_seed),
         "render_distance": render_distance,
@@ -188,21 +183,14 @@ fn build_launch_cfg(cfg: &serde_json::Value) -> serde_json::Value {
 // ---------------------------------------------------------------------------
 
 /// Rust MC 页状态卡数据源：引擎状态（engine-status.json 原样字段）+ 本地
-/// 模组清单 + Horizon 资产包状态（installed/bootReady，assets_dir 与原生
-/// 引擎共用）。engine-status.json 不存在时 engine.state = "stopped"。
+/// 模组清单。engine-status.json 不存在时 engine.state = "stopped"。
 #[tauri::command]
 pub fn rustmc_status() -> serde_json::Value {
     let engine = read_engine_status();
     let mods = list_dir_file_names(&data_dir().join("mods"));
-    let hz = quartz_core::horizon::status();
     json!({
         "engine": engine,
         "mods": mods,
-        "horizon": {
-            "installed": hz.installed,
-            "version": hz.version,
-            "bootReady": hz.boot_ready,
-        },
     })
 }
 

@@ -6,17 +6,14 @@
      UI 胶水（QuartzRustMcUi.m）递 CAMetalLayer 后 rustmc_ios_start 直跑。
      本页职责：
      - 引擎状态轮询（engine-status.json 每秒落盘，rustmc_status 读取）；
-     - Horizon 26.3 资产包下载（命令 horizon_download，事件 "horizon://progress"
-       与旧页同构）；原生引擎与 WebView 版共用同一资产包；
      - 启动 / 停止（rustmc_launch / rustmc_stop；error 态自动重启最多 2 次，
-       间隔 3s —— Horizon 崩溃自救同款，页内计数）；
+       间隔 3s —— 崩溃自救，页内计数）；
      - 设置（视距 / 后端 / 昵称 / 灵敏度 / 种子，localStorage 持久化）；
      - SLP 直连测速（rustmc_ping，v1 仅测速，完整进服协议下版）；
      - 模组：本地清单 + mods-inbox 扫描安装（rustmc_scan_mods）+
        模组市场浏览（rustmc_mod_registry，v1 仅列表）。 */
 
   import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
   import Icon from "../components/Icon.svelte";
   import { setSubTitle, toast } from "../store.svelte";
   import type {
@@ -25,16 +22,6 @@
     RustMcScanResult,
     RustMcMarketEntry,
   } from "../types";
-
-  /* horizon://progress 事件 payload（与旧页同构：下载/解包进度，done 收尾） */
-  type HorizonProgress = {
-    stage: string;
-    current: number;
-    total: number;
-    file: string;
-    done: boolean;
-    error: string | null;
-  };
 
   /* 设置持久化：quartz.* 前缀对齐代码库惯例，单 JSON 键对齐 quartz.mp.v1 风格 */
   const CFG_KEY = "quartz.rustmc.v1";
@@ -133,50 +120,6 @@
     typeof engine?.error === "string" && engine.error ? engine.error : null,
   );
 
-  /* ---- Horizon 资产包（与引擎 assets_dir 共用，未装则无法启动） ---- */
-  const horizon = $derived(status?.horizon ?? null);
-  const horizonInstalled = $derived(horizon?.installed ?? false);
-
-  /* 资产包下载：命令立即返回，进度经 horizon://progress 推送（旧页同款） */
-  let downloading = $state(false);
-  let progress = $state<HorizonProgress | null>(null);
-  const percent = $derived(
-    progress && progress.total > 0
-      ? Math.min(100, Math.round((progress.current / progress.total) * 100))
-      : null,
-  );
-  /* 字节转 MB（保留 1 位小数）；total=0 时上层显示「不定大小」 */
-  const mb = (n: number) => (n / 1048576).toFixed(1);
-
-  async function downloadAssets() {
-    if (downloading) return;
-    downloading = true;
-    progress = null;
-    try {
-      await invoke("horizon_download");
-    } catch (e) {
-      downloading = false;
-      toast(String(e), "err");
-    }
-  }
-
-  function onProgress(p: HorizonProgress) {
-    if (p.error) {
-      downloading = false;
-      progress = null;
-      void refreshStatus();
-      toast(`Horizon 资产包下载失败：${p.error}`, "err");
-      return;
-    }
-    progress = p;
-    if (p.done) {
-      downloading = false;
-      progress = null;
-      toast("Horizon 26.3 资产包已就绪", "ok");
-      void refreshStatus();
-    }
-  }
-
   /* ---- 启动 / 停止 / 错误自动重启 ---- */
   const MAX_AUTO_RESTART = 2;
   let autoRestarts = $state(0);
@@ -235,7 +178,7 @@
     }
   }
 
-  /* 错误自动重启（Horizon 崩溃自救同款）：error 态页内计数最多 2 次、
+  /* 错误自动重启（崩溃自救）：error 态页内计数最多 2 次、
      间隔 3s；进入 running 即清零计数；手动启动同样重置额度。 */
   $effect(() => {
     const st = engineState;
@@ -396,15 +339,8 @@
     void refreshStatus();
     /* 轮询 engine-status.json（引擎每秒落盘，2.5s 静默刷新足够实时） */
     const poll = setInterval(() => void refreshStatus(true), 2500);
-    /* 组件卸载时 unlisten + 清定时器，防止切页后残留监听重复 toast
-       （与旧页 horizon://progress 同款写法） */
-    let un: (() => void) | undefined;
-    void listen<HorizonProgress>("horizon://progress", (ev) => onProgress(ev.payload)).then(
-      (fn) => (un = fn),
-    );
     return () => {
       clearInterval(poll);
-      un?.();
       if (restartTimer) {
         clearTimeout(restartTimer);
         restartTimer = null;
@@ -415,7 +351,7 @@
 
 <section class="page">
   <div class="rustmc-layout rise" style="--i:0">
-    <!-- 卡1：引擎状态 + Horizon 资产包状态（engine-status.json 轮询 + rustmc_status） -->
+    <!-- 卡1：引擎状态（engine-status.json 轮询 + rustmc_status） -->
     <div class="card panel rustmc-main">
       <div class="card-title-row">
         <Icon name="console" />
@@ -449,77 +385,8 @@
               </span>
             {/if}
           {/if}
-          <!-- Horizon 资产包状态（installed / bootReady，assets_dir 与引擎共用） -->
-          {#if horizon}
-            <span class="badge {horizon.installed ? 'badge-ok' : 'badge-dim'}">
-              资产包{horizon.installed ? (horizon.version ? ` · v${horizon.version}` : " 已安装") : " 未安装"}
-            </span>
-            <span class="badge {horizon.bootReady ? 'badge-ok' : 'badge-dim'}">
-              boot 资源 {horizon.bootReady ? "就绪" : "未就绪"}
-            </span>
-          {/if}
         {/if}
       </div>
-    </div>
-
-    <!-- 卡2：资产包区（未装 → 下载按钮 + 进度；已装 → 版本 + 重装） -->
-    <div class="card panel rustmc-card">
-      <div class="card-title-row">
-        <Icon name="download" />
-        <h3>Horizon 26.3 资产包</h3>
-      </div>
-      <p class="rustmc-desc">
-        原生引擎与 WebView 版共用同一资产包（游戏资源 boot.tar.gz 等），落位
-        游戏根目录 horizon/ 下。
-      </p>
-
-      <!-- 下载进度条：监听 horizon://progress，stage + current/total（MB，1 位小数） -->
-      {#if downloading && progress}
-        <div class="rustmc-progress-wrap">
-          <div class="rustmc-progress-line">
-            <span class="rustmc-stage">{progress.stage || "下载中"}</span>
-            <span class="rustmc-size">
-              {mb(progress.current)} MB{progress.total > 0
-                ? ` / ${mb(progress.total)} MB`
-                : " · 不定大小"}
-            </span>
-          </div>
-          <div
-            class="rustmc-progress"
-            class:indeterminate={percent === null}
-            role="progressbar"
-            aria-label="Horizon 资产包下载进度"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent ?? undefined}
-          >
-            <div
-              class="rustmc-progress-fill"
-              style={percent !== null ? `width:${percent}%` : ""}
-            ></div>
-          </div>
-          {#if progress.file}
-            <p class="rustmc-file">{progress.file}</p>
-          {/if}
-        </div>
-      {/if}
-
-      <div class="rustmc-actions">
-        <button
-          class="btn {horizonInstalled ? 'btn-ghost' : 'btn-primary'}"
-          disabled={downloading}
-          onclick={downloadAssets}
-        >{downloading ? "下载中…" : horizonInstalled ? "重新下载资产包" : "下载 Horizon 26.3 资产包"}</button>
-      </div>
-      {#if horizonInstalled}
-        <p class="hint">
-          已安装{horizon?.version ? ` · v${horizon.version}` : ""}{horizon?.bootReady
-            ? " · boot 资源就绪，可以启动"
-            : " · boot 资源未就绪"}
-        </p>
-      {:else}
-        <p class="hint">未安装资产包时无法启动 Rust MC（引擎需要 boot 游戏资源）。</p>
-      {/if}
     </div>
 
     <!-- 卡3：启动区（运行中 → 停止；error → 展示错误 + 自动重启计数） -->
@@ -552,12 +419,10 @@
         {:else}
           <button
             class="btn btn-primary rustmc-open"
-            disabled={launching || !horizonInstalled}
+            disabled={launching}
             onclick={launch}
           >{launching ? "启动中…" : "启动 Rust MC（原生）"}</button>
-          {#if !horizonInstalled}
-            <p class="hint">启动前置：先在「资产包」区完成下载安装。</p>
-          {/if}
+          <p class="hint">引擎资源内置（程序化材质 + 中文字形），开箱即玩，无需下载。</p>
         {/if}
       </div>
     </div>
@@ -800,58 +665,7 @@
     line-height: 1.5;
   }
 
-  /* 下载进度条（与旧页同构：total=0 走不定大小动画） */
-  .rustmc-progress-wrap { margin-bottom: 12px; }
-  .rustmc-progress-line {
-    display: flex;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 6px;
-  }
-  .rustmc-stage {
-    color: var(--text-dim);
-    font-size: 12px;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .rustmc-size {
-    color: var(--text-faint);
-    font-size: 12px;
-    flex: none;
-    font-variant-numeric: tabular-nums;
-  }
-  .rustmc-progress {
-    height: 6px;
-    border-radius: 999px;
-    background: var(--bg-inset, var(--bg-hover));
-    overflow: hidden;
-  }
-  .rustmc-progress-fill {
-    height: 100%;
-    border-radius: 999px;
-    background: var(--accent);
-    transition: width 0.25s ease;
-  }
-  .rustmc-progress.indeterminate .rustmc-progress-fill {
-    width: 40%;
-    animation: rustmc-indet 1.6s ease-in-out infinite;
-  }
-  @keyframes rustmc-indet {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(260%); }
-  }
-  .rustmc-file {
-    color: var(--text-faint);
-    font-size: 11px;
-    margin: 6px 0 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* 操作区（启动/停止/下载/扫描按钮行） */
+  /* 操作区（启动/停止/扫描按钮行） */
   .rustmc-actions {
     display: flex;
     flex-wrap: wrap;
