@@ -85,7 +85,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: "0.2.62"
+        CFBundleShortVersionString: "0.2.63"
         CFBundleVersion: "1"
         ITSAppUsesNonExemptEncryption: false
         # 沙盒 Documents 对文件 App 暴露：整合包/JRE tar.xz/模组可从任意位置导入
@@ -114,7 +114,7 @@ targets:
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"
-        MARKETING_VERSION: "0.2.62"
+        MARKETING_VERSION: "0.2.63"
       groups: [app]
     dependencies:
       - framework: libapp.a

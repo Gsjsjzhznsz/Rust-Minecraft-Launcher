@@ -334,7 +334,21 @@ impl Gpu {
                 })],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            // v0.2.63 黑屏根修：hud-pipeline 与 world-pipeline 同在 main pass 里
+            // 绘制（draw_frame 先世界后 HUD），而该 pass 挂了 Depth24Plus 深度
+            // 附件 —— 管线 depth_stencil 为 None 时 wgpu 校验直接报
+            // "Incompatible depth-stencil attachment format ... Some(Depth24Plus)
+            // ... format None"（真机 quartz-crash.log 两案实锤），panic 钩子杀
+            // 引擎线程 → 首帧未出即黑屏。修复：声明与 pass 一致的 Depth24Plus
+            // 深度状态；HUD 是顶层覆盖层，比较恒过 + 不写深度（不遮挡世界，
+            // alpha 混合语义不变）。
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
             cache: None,

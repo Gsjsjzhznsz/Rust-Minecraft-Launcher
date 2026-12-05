@@ -45,6 +45,10 @@ typedef quartz_jint (*JLI_Launch_t)(int argc, const char **argv,
 static volatile BOOL gQuartzJvmUsed = NO;          // 进程内 JVM 只能创建一次
 static char gQuartzLastError[2048] = {0};          // 诊断原文（dlerror 族）
 static void *gQuartzJliHandle = NULL;              // libjli.dylib dlopen 句柄
+// v0.2.63：JLI_Launch 函数指针提升为文件级 —— libjli（macOS/iOS 移植版
+// java_md_macosx.m）的 apple_main 线程需要经 quartz_jvm_reentry_main 二次调用
+// 同一指针（重入契约详见下方函数头注释与 main.mm 顶端分支）。
+static JLI_Launch_t gQuartzJliFn = NULL;
 
 static void quartz_set_last_error(NSString *msg) {
     if (!msg) return;
@@ -553,8 +557,14 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
 
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
     gQuartzJvmUsed = YES;
+    // v0.2.63：指针先于首次调用就位（apple_main 在 jli() 内部 spawn，
+    // 重入 main 时 quartz_jvm_reentry_active() 必须已可读真）。
+    gQuartzJliFn = jli;
     // JLI_Launch 在当前线程返回后 JVM 于独立线程继续（START_ON_FIRST_THREAD 已禁）；
     // 返回值 0=启动成功。JVM 终结语义由 exit 抑制（M-i1）管理。
+    // v0.2.63 实测语义修正：出厂 libjli 的 MacOSXStartup 在 spawn apple_main 后
+    // ParkEventLoop（CFRunLoop* 导入已验）—— 成功路径本调用永不返回（驻留至
+    // 进程终结），仅前置失败（jvm.cfg/libjvm 缺失等）以非零返回。
     quartz_jint rc = jli(argc, argv,
                   0, NULL, 0, NULL,
                   "", "", "java", "java",
@@ -562,6 +572,53 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     free(argv);
     if (rc != 0) {
         quartz_set_last_error([NSString stringWithFormat:@"JLI_Launch 返回 %d", rc]);
+    }
+    return (int)rc;
+}
+
+// ---------------------------------------------------------------------------
+// v0.2.63 Java 版启动闪退根修：libjli（macOS/iOS 移植版 java_md_macosx.m）
+// 的 apple_main 线程经 dlsym(RTLD_DEFAULT, "main") 找宿主入口并以 java 参数
+// 重入（exit(main_fptr(args->argc, args->argv))），找不到即
+// "error locating main entrypoint" exit(1) —— iOS app 二进制默认 main 不参与
+// dlsym 解析即 launch-1796489375.log 闪退根因。
+// 启动器全流（出厂 libjli 二进制验证 + openjdk/mobile java_md_macosx.m 对读）：
+//   首遍 JLI_Launch（本文件 UI 线程）→ CreateExecutionEnvironment →
+//   MacOSXStartup spawn apple_main → ParkEventLoop 永久驻留（CFRunLoop*
+//   导入在位，成功路径 jli() 不返回）→ apple_main 重入宿主 main（带 java
+//   命令行）→ 二遍 JLI_Launch（MacOSXStartup 见 started 标志直接返回）→
+//   LoadJavaVM → JVMInit → JavaMain 跑主类。重入的 main 是唯一跑 JavaMain
+//   的路径 —— 这就是 Prisma/Amethyst 谱系 main() 顶部
+//   `if (pJLI_Launch) return pJLI_Launch(...)` 契约的由来。
+// 本文件导出重入查询/入口；main.mm 最顶端判定（必须先于一切初始化 ——
+//   重入时 argv 是 java 命令行，任何 UIKit/Rust 装配都不得执行，
+//   Prisma main.m:1117 硬约束同款）。
+// ---------------------------------------------------------------------------
+
+/// main.mm 最顶端调用：JLI_Launch 已发起（gQuartzJliFn 就位）→ 本次 main 是
+/// apple_main 重入，返回 1 并转交 quartz_jvm_reentry_main；正常 app 启动返回 0。
+/// 指针只在 launch 串行路径写一次、重入线程只读 —— 无锁安全。
+int quartz_jvm_reentry_active(void) {
+    return gQuartzJliFn != NULL ? 1 : 0;
+}
+
+/// apple_main 重入的二次 JLI_Launch 入口。argc/argv 为 MacOSXStartup 原样
+/// 回传的 java 命令行（首遍参数可能被 CheckJvmType 剥离 -client/-server，
+/// 我们不传此类参数 → 原样）。固定参数与首遍完全一致。
+/// 成功路径本函数不返回（JVM 终结即进程 exit）；前置失败返回非零。
+int quartz_jvm_reentry_main(int argc, char *argv[]) {
+    if (!gQuartzJliFn) {
+        quartz_set_last_error(@"quartz_jvm_reentry_main：启动器指针未就绪");
+        return -6;
+    }
+    NSLog(@"[QuartzIosBridge] apple_main re-entry: JLI_Launch argc=%d", argc);
+    quartz_jint rc = gQuartzJliFn(argc, (const char **)argv,
+                                  0, NULL, 0, NULL,
+                                  "", "", "java", "java",
+                                  QUARTZ_JNI_FALSE, QUARTZ_JNI_FALSE,
+                                  QUARTZ_JNI_FALSE, 0);
+    if (rc != 0) {
+        quartz_set_last_error([NSString stringWithFormat:@"JLI_Launch(re-entry) 返回 %d", rc]);
     }
     return (int)rc;
 }

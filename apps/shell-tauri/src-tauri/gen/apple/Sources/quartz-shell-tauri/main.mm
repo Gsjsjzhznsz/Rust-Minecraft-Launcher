@@ -41,7 +41,23 @@ extern "C" {
 
 extern char **environ;
 
+extern "C" {
+    // QuartzIosBridge.m（v0.2.63）：libjli（macOS/iOS 移植版）apple_main 线程
+    // dlsym(RTLD_DEFAULT, "main") 重入契约 —— 机制详见 QuartzIosBridge.m
+    // 重入块注释。Prisma/Amethyst 谱系 main() 顶端契约同款直译。
+    int quartz_jvm_reentry_active(void);
+    int quartz_jvm_reentry_main(int argc, char *argv[]);
+}
+
 int main(int argc, char * argv[]) {
+        // ---- 0) libjli apple_main 重入分支（必须最先于一切初始化判定：
+        //      重入时 argv 是 java 命令行（argc=31 等），任何 JIT 子进程判定 /
+        //      ptrace / posix_spawn / Tauri 装配都不得执行 —— Prisma
+        //      main.m:1117 硬约束同款。成功路径本分支永不返回（JVM 终结即
+        //      进程 exit）。----
+        if (quartz_jvm_reentry_active()) {
+                return quartz_jvm_reentry_main(argc, argv);
+        }
         // ---- 子进程分支（父进程 spawn 自身时传入 ""，argc==2）。必须最先判定：
         //      内核已把本进程标 CS_DEBUGGED 并停在 SIGSTOP，父进程 waitpid 收住
         //      后 DETACH+SIGTERM；本进程只做 ptrace 后返回，绝不进入 Tauri 装配。----
