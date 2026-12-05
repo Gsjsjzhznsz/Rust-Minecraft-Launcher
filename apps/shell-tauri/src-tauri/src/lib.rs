@@ -2015,34 +2015,36 @@ async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
     let mut source = if acc.skin.is_some() { "local" } else { "none" };
     let mut note: Option<String> = None;
     if is_authlib && acc.skin.is_none() {
-        let Some(server) = acc.authlib_server.as_deref().filter(|s| !s.is_empty()) else {
-            note = Some("账号缺少认证服务器地址，无法从皮肤站获取".into());
-        };
-        if note.is_none() {
-            let client = meta::http_client();
-            // 先诊断（区分「站点不可达」与「账号未上传」），再同步落盘。
-            match auth::authlib::fetch_profile_textures(&client, server, &acc.uuid).await {
-                Err(e) => {
-                    note = Some(format!("皮肤站访问失败：{e:.160}"));
-                }
-                Ok(None) => {
-                    note = Some("皮肤站上该账号未上传皮肤（公开 profile 无纹理）".into());
-                }
-                Ok(Some(_)) => match auth::authlib::sync_account_skin(&client, &acc).await {
-                    Some(updated) => {
-                        acc = updated;
-                        source = "server";
-                        // 落盘回写（与启动链 sync 同通道）：下次进页秒开。
-                        let mut st2 = auth::load_store().map_err(|e| e.to_string())?;
-                        if let Some(slot) = st2.accounts.iter_mut().find(|a| a.uuid == uuid) {
-                            *slot = acc.clone();
+        match acc.authlib_server.as_deref().filter(|s| !s.is_empty()) {
+            None => {
+                note = Some("账号缺少认证服务器地址，无法从皮肤站获取".into());
+            }
+            Some(server) => {
+                let client = meta::http_client();
+                // 先诊断（区分「站点不可达」与「账号未上传」），再同步落盘。
+                match auth::authlib::fetch_profile_textures(&client, server, &acc.uuid).await {
+                    Err(e) => {
+                        note = Some(format!("皮肤站访问失败：{e:.160}"));
+                    }
+                    Ok(None) => {
+                        note = Some("皮肤站上该账号未上传皮肤（公开 profile 无纹理）".into());
+                    }
+                    Ok(Some(_)) => match auth::authlib::sync_account_skin(&client, &acc).await {
+                        Some(updated) => {
+                            acc = updated;
+                            source = "server";
+                            // 落盘回写（与启动链 sync 同通道）：下次进页秒开。
+                            let mut st2 = auth::load_store().map_err(|e| e.to_string())?;
+                            if let Some(slot) = st2.accounts.iter_mut().find(|a| a.uuid == uuid) {
+                                *slot = acc.clone();
+                            }
+                            let _ = auth::save_store(&st2);
                         }
-                        let _ = auth::save_store(&st2);
-                    }
-                    None => {
-                        note = Some("皮肤纹理已取到，但皮肤/披风下载或落盘失败".into());
-                    }
-                },
+                        None => {
+                            note = Some("皮肤纹理已取到，但皮肤/披风下载或落盘失败".into());
+                        }
+                    },
+                }
             }
         }
     }
@@ -2541,11 +2543,14 @@ fn horizon_open(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let url = tauri::Url::parse("horizon://localhost/index.html").map_err(|e| e.to_string())?;
-    tauri::WebviewWindowBuilder::new(&app, "horizon-player", tauri::WebviewUrl::External(url))
-        .title("Horizon 26.3 · Rust Minecraft")
-        .fullscreen(true)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let builder =
+        tauri::WebviewWindowBuilder::new(&app, "horizon-player", tauri::WebviewUrl::External(url))
+            .title("Horizon 26.3 · Rust Minecraft");
+    // fullscreen/maximized 仅 desktop 提供（tauri 2 mobile 无窗口装饰概念，
+    // WebView 默认全屏铺满 —— iOS CI 实测 E0599）。
+    #[cfg(desktop)]
+    let builder = builder.fullscreen(true);
+    builder.build().map_err(|e| e.to_string())?;
     Ok(())
 }
 
