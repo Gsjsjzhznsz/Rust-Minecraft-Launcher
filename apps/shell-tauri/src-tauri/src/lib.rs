@@ -50,6 +50,9 @@ mod ios_bridge;
 
 mod multiplayer;
 
+// v0.2.59：Rust 原生 MC（非 Java、无 JIT、非网页）命令桥（页面 RustMcPage）
+mod rustmc_bridge;
+
 /// 下载并发互斥：同一时刻只允许一个下载任务。
 #[derive(Default)]
 pub struct AppState {
@@ -387,13 +390,31 @@ fn resolve_android_internal() -> Option<PathBuf> {
 fn init_storage() -> StorageDiag {
     #[cfg(target_os = "android")]
     let (root, mode) = resolve_android_root();
-    // iOS：沙盒内标准根（paths::game_root 的 iOS 回退分支 = HOME/Documents/quartz-game；
+    // iOS：沙盒内标准根（paths::game_root 的 iOS 回退分支 = Documents/quartz-game；
     // UIFileSharingEnabled 已对文件 App 暴露 Documents，整合包/JRE 可从任意位置导入）。
     // 沙盒天然可写且无 Android 的权限分级，无需回退链。
     #[cfg(target_os = "ios")]
     let (root, mode) = (paths::game_root(), "ios-sandbox");
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let (root, mode) = (paths::game_root(), "desktop");
+
+    // ---- v0.2.59 iOS：root 权威化 + 嵌套污染自愈（必须先于 set_runtime_root）----
+    // root 规范化：NSSearchPathForDirectoriesInDomains 直解 Documents（ObjC
+    // 权威接口，paths::ios_documents_dir），game_root 的 HOME 拼接结果仅作
+    // ObjC 桥缺席时兜底 —— 旧版本正是 HOME 拼接 + 剖前缀再 join 落出了
+    // 嵌套树（Documents/Data/Application/<旧容器>/Documents/quartz-game）。
+    #[cfg(target_os = "ios")]
+    let root = paths::ios_documents_dir()
+        .map(|d| d.join("quartz-game"))
+        .unwrap_or(root);
+    // 嵌套垃圾自愈迁移（Documents/Data 垃圾树 -> 规范根 .minecraft）；
+    // 迁移发生时 mode 换 ios-sandbox-migrated，UI/装机日志可判。
+    #[cfg(target_os = "ios")]
+    let mode = if ios_migrate_nested_junk(&root) {
+        "ios-sandbox-migrated"
+    } else {
+        mode
+    };
 
     let _ = paths::set_runtime_root(root.clone());
     let mut layout = paths::ensure_layout();
@@ -434,13 +455,152 @@ fn init_storage() -> StorageDiag {
     }
 
     // iOS：JRE pack 随沙盒容器（dlopen 允许，无 FUSE noexec 问题）；
-    // 统一 jres 根同步注入 QUARTZ_JRES_ROOT（ios_bridge::jre_root_for 与
-    // ObjC 桥共用同一解析，防双源漂移——对齐 Android quartz-root.txt 惯例）。
+    // 统一 jres 根同步注入 QUARTZ_JRES_ROOT（对齐 Android quartz-root.txt 惯例）。
+    // v0.2.59：新增 QUARTZ_JRE_ROOT（无 S）同步注入 —— ObjC probe
+    // （QuartzIosBridge.m quartz_ios_probe_environment）读的是历史接口名
+    // QUARTZ_JRE_ROOT，此前从未注入，probe 的 jre_ready 永远为假（两名
+    // 漂移事故面，注释在此防再漂移）。值与 runtime::install_dir(17) 单源：
+    // bundle 内置 JRE（随包签名）命中即 bundle 路径；该目录 lib/libjli.dylib
+    // 缺失时回退 jres/jre17（运行期下载落点，TrollStore 渠道语义）。
     #[cfg(target_os = "ios")]
     {
         let jres = root.join("jres");
         paths::set_runtime_jres_root(jres.clone());
         std::env::set_var("QUARTZ_JRES_ROOT", &jres);
+        let jre17 = runtime::install_dir(17);
+        let jre17 = if jre17.join("lib/libjli.dylib").exists() {
+            jre17
+        } else {
+            jres.join("jre17")
+        };
+        std::env::set_var("QUARTZ_JRE_ROOT", &jre17);
+    }
+
+    // ---- v0.2.59 iOS：嵌套垃圾自愈迁移（嵌套在本函数内的 cfg 专属 fn）----
+    // 旧版本 bug 把持久化过的绝对路径剥掉 /private/var/mobile/Containers
+    // 前缀后又 join 到 Documents 下，落盘成
+    //   <Documents>/Data/Application/<旧容器>/Documents/quartz-game/.minecraft
+    // 嵌套树 —— JRE 全链错位的另一半根因。此处按固定两层模式（Application/
+    // <uuid>/Documents/quartz-game/.minecraft，不递归全盘）把垃圾树里规范根
+    // 缺失的顶层内容逐项搬回 <root>/.minecraft（已存在不覆盖），全部搬净后
+    // 清掉整个垃圾树。返回是否发生了迁移（发现垃圾树即 true，供 mode 标记）。
+    // 边界：任何 IO 失败只 eprintln! 不 panic；搬移失败的项会保留垃圾树
+    // （下次启动重试），绝不在有丢失风险时删除用户数据。
+    #[cfg(target_os = "ios")]
+    fn ios_migrate_nested_junk(root: &Path) -> bool {
+        let Some(docs) = paths::ios_documents_dir() else {
+            return false; // ObjC 桥缺席，无从定位垃圾树
+        };
+        let junk = docs.join("Data");
+        match std::fs::symlink_metadata(&junk) {
+            Ok(m) if m.is_dir() => {}
+            _ => return false, // 无垃圾树（正常路径），静默跳过
+        }
+        eprintln!(
+            "[quartz] iOS 嵌套污染迁移：发现垃圾树 {}，开始逐项搬移（固定两层模式，不递归全盘）",
+            junk.display()
+        );
+        // 规范 .minecraft 先建好（rename/copy 的落点父目录必须存在）。
+        if let Err(e) = std::fs::create_dir_all(root.join(".minecraft")) {
+            eprintln!(
+                "[quartz] iOS 嵌套污染迁移：创建规范 .minecraft 失败（下次启动重试）：{e}"
+            );
+            return true;
+        }
+        let mut failures = 0usize;
+        let apps = match std::fs::read_dir(junk.join("Application")) {
+            Ok(rd) => rd,
+            Err(e) => {
+                eprintln!("[quartz] iOS 嵌套污染迁移：读 Application 层失败（下次启动重试）：{e}");
+                return true;
+            }
+        };
+        for app in apps.flatten() {
+            let nested_mc = app.path().join("Documents/quartz-game/.minecraft");
+            if !nested_mc.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&nested_mc) else {
+                eprintln!(
+                    "[quartz] iOS 嵌套污染迁移：读 {} 失败（跳过该容器）",
+                    nested_mc.display()
+                );
+                continue;
+            };
+            for entry in entries.flatten() {
+                let dst = root.join(".minecraft").join(entry.file_name());
+                if dst.exists() {
+                    continue; // 已存在不覆盖（规范根数据优先）
+                }
+                let moved = match std::fs::rename(entry.path(), &dst) {
+                    Ok(()) => true,
+                    // rename 优先（同容器同分区 O(1)）；跨设备（EXDEV）rename
+                    // 失败则 copy + remove 兜底。
+                    Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                        match ios_copy_recursive(&entry.path(), &dst) {
+                            Ok(()) => {
+                                let _ = std::fs::remove_dir_all(entry.path());
+                                true
+                            }
+                            Err(e2) => {
+                                failures += 1;
+                                eprintln!(
+                                    "[quartz] iOS 嵌套污染迁移：跨设备拷贝 {} 失败（磁盘满？下次启动重试）：{e2}",
+                                    entry.path().display()
+                                );
+                                false
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        failures += 1;
+                        eprintln!(
+                            "[quartz] iOS 嵌套污染迁移：搬移 {} 失败（下次启动重试）：{e}",
+                            entry.path().display()
+                        );
+                        false
+                    }
+                };
+                if moved {
+                    eprintln!(
+                        "[quartz] iOS 嵌套污染迁移：{} -> {}",
+                        entry.path().display(),
+                        dst.display()
+                    );
+                }
+            }
+        }
+        if failures > 0 {
+            eprintln!(
+                "[quartz] iOS 嵌套污染迁移：{failures} 项搬移失败，垃圾树保留待下次启动重试"
+            );
+            return true;
+        }
+        match std::fs::remove_dir_all(&junk) {
+            Ok(()) => eprintln!("[quartz] iOS 嵌套污染迁移：垃圾树 {} 已清除", junk.display()),
+            Err(e) => eprintln!(
+                "[quartz] iOS 嵌套污染迁移：垃圾树 {} 清除失败（下次启动重试）：{e}",
+                junk.display()
+            ),
+        }
+        true
+    }
+
+    /// 递归拷贝（跨设备 rename 失败的兜底路径）；IO 错误上抛由调用方记录。
+    /// 注意 std::fs::copy 追随符号链接拷贝目标内容 —— 沙盒内 .minecraft 顶层
+    /// 出现符号链接的概率可忽略，语义损失可接受。
+    #[cfg(target_os = "ios")]
+    fn ios_copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+        if src.is_dir() {
+            std::fs::create_dir_all(dst)?;
+            for entry in std::fs::read_dir(src)? {
+                let entry = entry?;
+                ios_copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+            }
+            Ok(())
+        } else {
+            std::fs::copy(src, dst).map(|_| ())
+        }
     }
 
     let diag = StorageDiag {
@@ -2529,30 +2689,8 @@ async fn horizon_download(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 启动 Horizon（Rust 原生 MC）：打开独立全屏 WebView 窗口，加载
-/// horizon:// 协议页（Android 上 Tauri 自动映射为 https://horizon.localhost/…，
-/// secure context = SharedArrayBuffer/OPFS 前提）。未安装报可操作错误。
-#[tauri::command]
-fn horizon_open(app: AppHandle) -> Result<(), String> {
-    if !quartz_core::horizon::status().installed {
-        return Err("Horizon 尚未安装 —— 请先在 Rust MC 页下载资产包".into());
-    }
-    // 已开窗口则聚焦复用（label 重复 build 会报错）
-    if let Some(win) = app.get_webview_window("horizon-player") {
-        let _ = win.set_focus();
-        return Ok(());
-    }
-    let url = tauri::Url::parse("horizon://localhost/index.html").map_err(|e| e.to_string())?;
-    let builder =
-        tauri::WebviewWindowBuilder::new(&app, "horizon-player", tauri::WebviewUrl::External(url))
-            .title("Horizon 26.3 · Rust Minecraft");
-    // fullscreen/maximized 仅 desktop 提供（tauri 2 mobile 无窗口装饰概念，
-    // WebView 默认全屏铺满 —— iOS CI 实测 E0599）。
-    #[cfg(desktop)]
-    let builder = builder.fullscreen(true);
-    builder.build().map_err(|e| e.to_string())?;
-    Ok(())
-}
+// v0.2.59：horizon_open（WebView 全屏窗口方案）已拆除 —— 原生引擎经
+// rustmc_bridge::rustmc_launch 启动（Android NativeActivity / iOS CAMetalLayer）。
 
 // ---- Modrinth 整合包导入 ----
 
@@ -5030,54 +5168,10 @@ pub fn run() {
     install_panic_hook();
     tauri::Builder::default()
         .manage(AppState::default())
-        // v0.2.58：horizon:// 自定义协议 —— 伺服 <game_root>/horizon/ 下的
-        // Horizon 26.3 Rust MC 资产包，并强制 COOP/COEP 响应头
-        // （SharedArrayBuffer 多线程 + OPFS 持久化的硬性前提；Android 上
-        // Tauri 映射为 https://horizon.localhost/，secure context 自动成立）。
-        .register_asynchronous_uri_scheme_protocol("horizon", |_ctx, request, responder| {
-            let raw = request.uri().path().trim_start_matches('/').to_string();
-            // 防路径穿越：逐段过滤，仅保留普通相对段；空路径 = index.html
-            let clean: std::path::PathBuf = if raw.is_empty() {
-                std::path::PathBuf::from("index.html")
-            } else {
-                raw.split('/')
-                    .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-                    .collect()
-            };
-            let full = quartz_core::horizon::dir().join(&clean);
-            let mime = match full.extension().and_then(|e| e.to_str()) {
-                Some("html") => "text/html; charset=utf-8",
-                Some("js") | Some("mjs") => "text/javascript",
-                Some("css") => "text/css",
-                Some("json") | Some("map") => "application/json",
-                Some("wasm") => "application/wasm",
-                Some("png") => "image/png",
-                Some("jpg") | Some("jpeg") => "image/jpeg",
-                Some("txt") => "text/plain; charset=utf-8",
-                Some("gz") => "application/gzip",
-                _ => "application/octet-stream",
-            };
-            // 文件 IO 放独立线程（协议回调内禁阻塞 async 运行时）
-            std::thread::spawn(move || {
-                let resp = match std::fs::read(&full) {
-                    Ok(bytes) if !bytes.is_empty() => tauri::http::Response::builder()
-                        .status(200)
-                        .header("Content-Type", mime)
-                        .header("Cross-Origin-Opener-Policy", "same-origin")
-                        .header("Cross-Origin-Embedder-Policy", "require-corp")
-                        .header("Cross-Origin-Resource-Policy", "cross-origin")
-                        .header("Cache-Control", "no-cache")
-                        .body(bytes)
-                        .expect("horizon 响应构建失败"),
-                    _ => tauri::http::Response::builder()
-                        .status(404)
-                        .header("Content-Type", "text/plain; charset=utf-8")
-                        .body(Vec::new())
-                        .expect("horizon 404 响应构建失败"),
-                };
-                responder.respond(resp);
-            });
-        })
+        // v0.2.59：horizon:// WebView 方案（COOP/COEP 协议伺服 + 全屏窗口）已整体
+        // 拆除 —— 用户裁定「不要网页，要本地无 JIT 运行 Rust」。原生链路：
+        // quartz-rustmc 引擎 crate（AOT 原生码）+ rustmc_bridge 命令组 +
+        // Android NativeActivity / iOS CAMetalLayer 直渲染（见 QuartzRustMcUi.m）。
         .setup(|_app| {
             // 启动即清理失败下载的残留缓存（回收空间，断「塞满分区 → 闪退」循环），
             // 再解析真实可写存储并创建标准目录布局（诊断信息供 UI 展示）。
@@ -5150,7 +5244,6 @@ pub fn run() {
             download_authlib,
             horizon_status,
             horizon_download,
-            horizon_open,
             import_mrpack,
             import_modpack_bytes,
             take_pending_import,
@@ -5193,6 +5286,13 @@ pub fn run() {
             active_control_layout,
             default_control_layout,
             set_sensitivity_cmd,
+            // v0.2.59：Rust 原生 MC（quartz-rustmc 引擎，rustmc_bridge.rs）
+            rustmc_bridge::rustmc_status,
+            rustmc_bridge::rustmc_launch,
+            rustmc_bridge::rustmc_stop,
+            rustmc_bridge::rustmc_ping,
+            rustmc_bridge::rustmc_scan_mods,
+            rustmc_bridge::rustmc_mod_registry,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

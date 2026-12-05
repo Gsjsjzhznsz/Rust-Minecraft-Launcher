@@ -1,4 +1,219 @@
-//! 占位（skeleton），随后替换为完整实现。
-pub fn hello() -> u32 {
+//! Quartz RustMC 原生引擎 crate（v0.2.59 v1 实装）。
+//!
+//! 定位：本地原生、AOT 编译、无 JIT / 无 JVM / 无 WebView 的 Rust 体素
+//! Minecraft 风格引擎 —— 对齐上游 Horizon（horizon-rust/horizon，MIT）的
+//! 「纯 Rust + wgpu、运行期零 Java」路线；v1 世界与渲染为本仓自研
+//! （程序化地形 + 程序化材质 + 内嵌中文字图集，无需任何外部资产包）。
+//!
+//! 冻结 C ABI（三方契约：rustmc_bridge.rs / QuartzRustMcUi.m / 本 crate）：
+//! - [`rustmc_ios_start`] / [`rustmc_ios_stop`] —— iOS 壳层直调（rlib 链入）；
+//! - [`rustmc_slp_ping`] —— 全平台导出，壳层 spawn_blocking 调用；
+//! - [`rustmc_ios_touch`] —— iOS ObjC 触摸事件入口（QuartzRustMcUi.m 调用）；
+//! - `android_main` —— Android NativeActivity 入口（Manifest meta-data
+//!   `android.app.lib_name=rustmc` 自动装载 cdylib）。
+//!
+//! 运行态唯一事实来源：`<data_dir>/engine-status.json`（每秒原子覆写，
+//! 键：state/backend/fps/chunks_loaded/chunks_pending/error/uptime_s）。
+//! 启动配置：壳层写入的 launch.json（[`cfg::LaunchCfg`] 解析，字段缺省
+//! 钳制与壳层 rustmc_bridge 同规则）。
+
+#[cfg(target_os = "android")]
+mod android;
+mod atlas;
+mod cfg;
+mod engine;
+mod fontmap;
+mod input;
+mod math;
+mod mesher;
+mod ping;
+mod render;
+mod status;
+mod world;
+
+#[cfg(target_os = "android")]
+use android_activity::AndroidApp;
+
+use std::ffi::{c_char, c_int, CStr};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// 引擎线程句柄：stop 标记 + alive 标记（幂等重入判定）。
+struct EngineHandle {
+    stop: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+static ENGINE: OnceLock<Mutex<Option<EngineHandle>>> = OnceLock::new();
+
+fn engine_slot() -> &'static Mutex<Option<EngineHandle>> {
+    ENGINE.get_or_init(|| Mutex::new(None))
+}
+
+/// 把错误文本写入壳层出参缓冲（截断 + NUL 结尾；指针/长度非法则静默放弃）。
+fn write_out_err(out_err: *mut c_char, out_err_len: c_int, msg: &str) {
+    if out_err.is_null() || out_err_len <= 0 {
+        return;
+    }
+    let buf = unsafe { std::slice::from_raw_parts_mut(out_err as *mut u8, out_err_len as usize) };
+    let bytes = msg.as_bytes();
+    let n = bytes.len().min(buf.len().saturating_sub(1));
+    buf[..n].copy_from_slice(&bytes[..n]);
+    buf[n] = 0;
+}
+
+/// 从 C 字符串解析 UTF-8（非法 UTF-8/空指针 → None）。
+unsafe fn cstr_to_str(p: *const c_char) -> Option<&'static str> {
+    if p.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(p) }.to_str().ok()
+}
+
+// ---------------------------------------------------------------------------
+// iOS C ABI
+// ---------------------------------------------------------------------------
+
+/// iOS 启动引擎（rustmc_bridge.rs ios_launch 直调，safe extern）。
+///
+/// `view` 为 QuartzRustMcUi.m 递入的全屏画布视图句柄（backing layer =
+/// CAMetalLayer）；`cfg_json` 为壳层组装的启动配置 JSON；失败时 rc 非 0
+/// 并向 `out_err` 写中文错误。
+#[no_mangle]
+pub extern "C" fn rustmc_ios_start(
+    view: *mut std::ffi::c_void,
+    cfg_json: *const c_char,
+    out_err: *mut c_char,
+    out_err_len: c_int,
+) -> c_int {
+    // 幂等重入：引擎存活则拒绝二次启动。
+    {
+        let slot = engine_slot().lock().unwrap();
+        if let Some(h) = slot.as_ref() {
+            if h.alive.load(std::sync::atomic::Ordering::SeqCst) {
+                write_out_err(out_err, out_err_len, "引擎已在运行");
+                return 1;
+            }
+        }
+    }
+    let cfg_text = match unsafe { cstr_to_str(cfg_json) } {
+        Some(s) => s.to_string(),
+        None => {
+            write_out_err(out_err, out_err_len, "启动配置指针非法");
+            return 2;
+        }
+    };
+    let cfg = match cfg::LaunchCfg::from_json(&cfg_text) {
+        Ok(c) => c,
+        Err(e) => {
+            write_out_err(out_err, out_err_len, &format!("启动配置非法：{e}"));
+            return 3;
+        }
+    };
+    if view.is_null() {
+        write_out_err(out_err, out_err_len, "渲染层句柄为空");
+        return 4;
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let alive = Arc::new(AtomicBool::new(true));
+    let thread_stop = Arc::clone(&stop);
+    let thread_alive = Arc::clone(&alive);
+    // *mut c_void 非 Send：以 usize 跨线程传递，引擎线程内还原。
+    let view_addr = view as usize;
+    let spawned = std::thread::Builder::new()
+        .name("quartz-rustmc".into())
+        .spawn(move || {
+            engine::run_ios(view_addr as *mut std::ffi::c_void, cfg, thread_stop);
+            thread_alive.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    match spawned {
+        Ok(thread) => {
+            *engine_slot().lock().unwrap() = Some(EngineHandle {
+                stop,
+                alive,
+                thread: Some(thread),
+            });
+            0
+        }
+        Err(e) => {
+            write_out_err(out_err, out_err_len, &format!("引擎线程启动失败：{e}"));
+            5
+        }
+    }
+}
+
+/// iOS 停止引擎（壳层先停引擎再摘渲染层）。未运行亦返回 0（幂等无害）。
+#[no_mangle]
+pub extern "C" fn rustmc_ios_stop() -> c_int {
+    let handle = engine_slot().lock().unwrap().take();
+    if let Some(h) = handle {
+        h.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(t) = h.thread {
+            let _ = t.join();
+        }
+    }
     0
 }
+
+/// iOS ObjC 触摸事件入口（QuartzRustMcUi.m touches* 调用）。
+/// `phase`：0=Began 1=Moved 2=Ended 3=Cancelled；坐标为画布像素坐标。
+#[no_mangle]
+pub extern "C" fn rustmc_ios_touch(x: f32, y: f32, phase: c_int, pointer_id: i64) {
+    input::push_global(input::TouchEv {
+        x,
+        y,
+        phase: input::Phase::from_c(phase),
+        id: pointer_id as u64,
+    });
+}
+
+/// SLP 直连测速（全平台导出；壳层 spawn_blocking 调用）。
+///
+/// 入参 `host_json` = {"host":"...","port":25565}；出参 `out_json` 写
+/// PingResult JSON（键与 UI types.ts 的 RustMcPingResult 一致）。rc=0
+/// 成功；rc!=0 时 out_json 写中文错误文本。
+#[no_mangle]
+pub extern "C" fn rustmc_slp_ping(
+    host_json: *const c_char,
+    out_json: *mut c_char,
+    out_len: c_int,
+) -> c_int {
+    let (rc, text) = match unsafe { cstr_to_str(host_json) } {
+        Some(s) => ping::ping_to_json(s),
+        None => (1, "入参指针非法".to_string()),
+    };
+    if !out_json.is_null() && out_len > 0 {
+        let buf = unsafe { std::slice::from_raw_parts_mut(out_json as *mut u8, out_len as usize) };
+        let bytes = text.as_bytes();
+        let n = bytes.len().min(buf.len().saturating_sub(1));
+        buf[..n].copy_from_slice(&bytes[..n]);
+        buf[n] = 0;
+    }
+    rc
+}
+
+// ---------------------------------------------------------------------------
+// Android NativeActivity 入口
+// ---------------------------------------------------------------------------
+
+/// Android 引擎入口：NativeActivity onCreate 经 meta-data lib_name=rustmc
+/// System.loadLibrary("rustmc") 后调用。阻塞至 Activity 销毁/退后台退出。
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: AndroidApp) {
+    android::run(app);
+}
+
+/// 供 engine/android 模块读取的公共小工具：引擎数据目录守卫（不存在则建）。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn ensure_dir(p: &PathBuf) -> Result<(), String> {
+    std::fs::create_dir_all(p).map_err(|e| format!("创建目录 {} 失败：{e}", p.display()))
+}
+
+// 编译期护栏：extern 契约标量宽度（防误改签名后静默漂移）。
+const _: () = {
+    assert!(std::mem::size_of::<c_int>() == 4);
+};

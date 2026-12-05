@@ -171,6 +171,18 @@ pub fn required_profile(mc_version: &str) -> GlProfile {
             GlProfile::Profile20
         };
     }
+    // 年份版本号（26.x 起，无 "1." 前缀）：GL3.2 档与 1.17+ 同级。
+    // v0.2.59 显式化 —— 旧逻辑靠底部「快照等现代命名」兑底分支偶然兜住，
+    // 26.x 语义不可测；现在显式分支 + 单测锁定（未来 27.x/28.x 由兑底
+    // 分支同语义接住，不单独枚举）。
+    if v.split(['.', 'w', ' ', '-', '_'])
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|major| major >= 26)
+        .unwrap_or(false)
+    {
+        return GlProfile::Profile32;
+    }
     // 快照（如 24w03a）等现代命名默认按 1.17+ 处理。
     GlProfile::Profile32
 }
@@ -303,5 +315,10 @@ mod tests {
         assert_eq!(required_profile("1.20.4"), GlProfile::Profile32);
         assert_eq!(required_profile("b1.7.3"), GlProfile::Profile20);
         assert_eq!(required_profile("24w03a"), GlProfile::Profile32);
+        // 年份版本号（26.x 起，无 "1." 前缀）：显式分支锁定 Profile32
+        assert_eq!(required_profile("26.1"), GlProfile::Profile32);
+        assert_eq!(required_profile("26.3"), GlProfile::Profile32);
+        // 未来 27.x 走兜底分支同语义
+        assert_eq!(required_profile("27.1"), GlProfile::Profile32);
     }
 }

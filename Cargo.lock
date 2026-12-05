@@ -1444,14 +1444,10 @@ version = "0.1.0"
 dependencies = [
  "android-activity",
  "bytemuck",
- "flate2",
  "png",
  "raw-window-handle",
- "serde",
  "serde_json",
- "tar",
  "wgpu",
- "zip",
 ]
 
 [[package]]

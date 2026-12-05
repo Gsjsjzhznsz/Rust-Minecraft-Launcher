@@ -19,11 +19,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 wgpu = "24"
 bytemuck = { version = "1", features = ["derive"] }
 png = "0.17"
-zip = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-flate2 = { workspace = true }
-tar = { workspace = true }
 # iOS/Android 手搓 surface 句柄都需要 rwh 0.6（wgpu 24 内部同版本，wgpu::rwh 可复用）
 raw-window-handle = "0.6"
 

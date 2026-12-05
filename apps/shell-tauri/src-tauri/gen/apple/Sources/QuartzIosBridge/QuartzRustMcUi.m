@@ -1,17 +1,20 @@
 /* Quartz Rust MC iOS UI 胶水（v0.2.59 重做：Rust 原生 MC 无 JIT / 无网页）。
  *
- * 与 QuartzIosBridge.m（Java 桥）平行、互不共享状态。本文件只负责一件事：
- * 给 quartz-rustmc 原生引擎递一块可渲染的原生画布 ——
- *   - quartz_rustmc_ui_start：主线程同步建全屏 UIView（backing layer 定制为
- *     CAMetalLayer），盖在 keyWindow 之上（z 高于启动器 WebView），返回
- *     视图句柄。引擎（rustmc_bridge.rs ios_launch → quartz-rustmc）经
- *     raw-window-handle UiKit 口径用该视图建 wgpu Surface：引擎 AOT 静态
- *     链接进 libapp.a，无 JIT、不经过任何 WebView / WebAssembly。
- *   - quartz_rustmc_ui_stop：主线程移除画布视图并清引用。
+ * 与 QuartzIosBridge.m（Java 桥）平行、互不共享状态。本文件职责：
+ *   1. quartz_rustmc_ui_start：主线程同步建全屏 UIView（backing layer 定制
+ *      为 CAMetalLayer），盖在 keyWindow 之上（z 高于启动器 WebView），返回
+ *      视图句柄。引擎（rustmc_bridge.rs ios_launch → quartz-rustmc）经
+ *      CoreAnimationLayer 口径用其 backing layer 建 wgpu Surface：引擎 AOT
+ *      静态链入 libapp.a，无 JIT、不经过任何 WebView / WebAssembly。
+ *   2. quartz_rustmc_ui_stop：主线程移除画布视图并清引用。
+ *   3. quartz_rustmc_ui_size：画布像素尺寸（引擎每帧轮询，旋转/分屏跟随）。
+ *   4. quartz_rustmc_ui_layer：backing layer 指针（引擎启动时取一次）。
+ *   5. 触摸事件转发：QuartzRustMcView 捕获多点触摸 → rustmc_ios_touch
+ *      （引擎导出符号）按像素坐标 + 相位投递，输入状态机在 Rust 侧。
  *
  * 失败语义（Rust 侧据此报错并中止启动）：
  *   start 无 keyWindow / 无 Metal 设备 / 已在运行（幂等重入）→ 返回 NULL；
- *   stop 无可移除视图 → 返回 -1（非 0）。
+ *   stop 无可移除视图 → 返回 -1（非 0）；size 无画布 → 返回 0。
  *
  * 视图 tag 固定 0x52555354（"RUST" 四字节 ASCII）：stop 时静态引用失联
  * （窗口重建 / 引用被清）可按 tag 兜底找回。
@@ -22,14 +25,68 @@
 #import <QuartzCore/CAMetalLayer.h>
 
 // 引擎画布视图：唯一目的是把 backing layer 换成 CAMetalLayer（UIView 默认
-// layerClass 是 CALayer，Metal 层必须经 layerClass 定制注入）。
+// layerClass 是 CALayer，Metal 层必须经 layerClass 定制注入），并把触摸
+// 事件按指针粒度转发给引擎。
 @interface QuartzRustMcView : UIView
+@property (nonatomic, strong) NSMutableDictionary<UITouch *, NSNumber *> *touchIds;
 @end
+
+// 触摸序号发生器（触摸事件仅主线程回调 → 无竞态）。
+static long g_rustmc_touch_seq = 0;
+
+// Rust 侧导出（quartz-rustmc lib.rs，#[no_mangle] pub extern "C"）：
+// phase 口径 0=Began 1=Moved 2=Ended 3=Cancelled（engine.rs Phase::from_c）。
+extern void rustmc_ios_touch(float x, float y, int phase, long pointer_id);
 
 @implementation QuartzRustMcView
 + (Class)layerClass {
     return [CAMetalLayer class];
 }
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        self.touchIds = [NSMutableDictionary dictionary];
+        self.multipleTouchEnabled = YES; // 左摇杆 + 右视角 + 跳跃并发
+    }
+    return self;
+}
+
+// 单指针投递：视图坐标 → 像素坐标（× contentsScale）。Ended/Cancelled 后
+// 解绑指针 id（Began 时未登记的 Moved/Ended 丢弃，防幽灵指针）。
+- (void)pushTouch:(UITouch *)touch phase:(int)phase {
+    NSNumber *idNum = self.touchIds[touch];
+    if (!idNum && phase == 0) {
+        g_rustmc_touch_seq += 1;
+        idNum = @(g_rustmc_touch_seq);
+        self.touchIds[touch] = idNum;
+    }
+    if (!idNum) {
+        return;
+    }
+    CGPoint p = [touch locationInView:self];
+    CGFloat scale = self.layer.contentsScale ?: [UIScreen mainScreen].scale ?: 1.0;
+    rustmc_ios_touch((float)(p.x * scale), (float)(p.y * scale), phase, idNum.longValue);
+    if (phase == 2 || phase == 3) {
+        [self.touchIds removeObjectForKey:touch];
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *t in touches) [self pushTouch:t phase:0];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *t in touches) [self pushTouch:t phase:1];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *t in touches) [self pushTouch:t phase:2];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *t in touches) [self pushTouch:t phase:3];
+}
+
 @end
 
 // 进程级引用：全部经主队列进出（start/stop 都 dispatch_sync 主线程），
@@ -70,10 +127,9 @@ static void quartz_rustmc_on_main(void (^block)(void)) {
     }
 }
 
-// 主线程同步：建全屏 CAMetalLayer 画布视图，返回视图句柄（引擎侧经
-// UiKitWindowHandle 口径建 Surface，backing layer 即本视图的 CAMetalLayer）；
-// 失败返回 NULL。返回视图而非层 —— raw-window-handle 的 UiKit 口径以
-// UIView/NSView 为窗口句柄，层由引擎侧从视图自取（view.layer 已是 CAMetalLayer）。
+// 主线程同步：建全屏 CAMetalLayer 画布视图，返回视图句柄；
+// 失败返回 NULL。返回视图而非层 —— 层经 quartz_rustmc_ui_layer 单独取
+// （CoreAnimationLayer 口径以 CAMetalLayer 为 Surface 目标）。
 void *quartz_rustmc_ui_start(void) {
     __block void *view_ptr = NULL;
     quartz_rustmc_on_main(^{
@@ -104,7 +160,6 @@ void *quartz_rustmc_ui_start(void) {
         layer.device = device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer.framebufferOnly = YES; // 引擎只渲染不回读，允许驱动优化
-        layer.contentsScale = window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
         layer.frame = view.bounds;
 
         // 盖在 keyWindow 之上：addSubview 顶到 z 最高（高于 WebView）。
@@ -134,4 +189,36 @@ int quartz_rustmc_ui_stop(void) {
         g_rustmc_view = nil;
     });
     return rc;
+}
+
+// 画布像素尺寸（contentsScale 已乘）：1=成功，0=无画布。引擎每帧轮询，
+// 旋转 / 分屏 / 设备旋转跟随；主队列同步读（跨线程读写 bounds 禁止）。
+int quartz_rustmc_ui_size(double *out_w, double *out_h) {
+    __block int rc = 0;
+    quartz_rustmc_on_main(^{
+        UIView *view = g_rustmc_view;
+        if (!view || !view.window) {
+            rc = 0;
+            return;
+        }
+        CGFloat scale = view.layer.contentsScale ?: [UIScreen mainScreen].scale ?: 1.0;
+        if (out_w) *out_w = view.bounds.size.width * scale;
+        if (out_h) *out_h = view.bounds.size.height * scale;
+        rc = 1;
+    });
+    return rc;
+}
+
+// 画布 backing layer（CAMetalLayer）指针：引擎启动时取一次，用于
+// wgpu SurfaceTargetUnsafe::CoreAnimationLayer。视图由本文件持有、
+// ui_stop（引擎停止后）才摘除 → 生命周期安全。失败返回 NULL。
+void *quartz_rustmc_ui_layer(void) {
+    __block void *layer = NULL;
+    quartz_rustmc_on_main(^{
+        UIView *view = g_rustmc_view;
+        if (view && view.window) {
+            layer = (__bridge void *)view.layer;
+        }
+    });
+    return layer;
 }
