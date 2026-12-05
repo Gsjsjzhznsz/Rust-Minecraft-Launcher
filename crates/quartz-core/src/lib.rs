@@ -26,6 +26,7 @@ pub mod curseforge;
 pub mod download;
 pub mod error;
 pub mod game;
+pub mod horizon;
 pub mod inputbus;
 pub mod instance;
 pub mod jvmops;

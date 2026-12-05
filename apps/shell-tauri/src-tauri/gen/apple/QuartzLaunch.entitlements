@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Quartz「JIT 解锁门禁 + 内存限制解除」六键基准 entitlements
+         （v0.2.56，Prisma ame141/ame173 口径）。与 gen/apple/entitlements/
+         三件套的关系：本文件 = JIT + 内存解除最小集；CI ios.yml 主二进制
+         ldid 伪签用超集 quartz-trollstore.entitlements（另含 no-sandbox /
+         IOKit / storage 等 TrollStore 专属键），本文件挂在 ios.yml
+         xcodebuild 的 CODE_SIGN_ENTITLEMENTS 配置点（CODE_SIGNING_ALLOWED=NO
+         下为声明性基准；开启签名渠道时即生效）。 -->
+    <key>get-task-allow</key>
+    <true/>
+
+    <!-- MAP_JIT / 可执行页：同进程 JVM（HotSpot 代码缓存）需要 -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <!-- 渲染器 / JRE pack dylib（非同证书签名）装载放行 -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+
+    <!-- 内存解除三件套（Prisma ame141/ame173 同款；Rust 侧动态 -Xmx 以
+         os_proc_available_memory + 物理内存为据，见 quartz-bridge ios_bridge） -->
+    <key>com.apple.developer.kernel.increased-memory-limit</key>
+    <true/>
+    <key>com.apple.developer.kernel.extended-virtual-addressing</key>
+    <true/>
+    <key>com.apple.private.memorystatus</key>
+    <true/>
+</dict>
+</plist>

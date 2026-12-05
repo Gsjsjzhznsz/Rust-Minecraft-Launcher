@@ -251,6 +251,22 @@ pub fn assemble_load_diag(attempts: &[(String, CandidateOutcome)]) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// 动态 -Xmx 算术核（Prisma ame141 语义；纯函数 host 可测，iOS-only 消费点
+// 见下方 ios_impl::ios_dynamic_heap —— 壳层 launch_in_process 在 JLI_Launch
+// 前经其把动态值写进 JVM 参数）
+// ---------------------------------------------------------------------------
+
+/// 动态 -Xmx 档位：可用内存减 384MB 非堆预留，与物理内存一半取小，
+/// clamp 256..=8192MB。全程 saturating 防溢出（u64::MAX 输入亦不 panic；
+/// u64 除法本身无溢出路径）。返回值恒 ≤ 8192，u32 转换无截断。
+pub fn ios_dynamic_heap_xmx(avail_mb: u64, phys_mb: u64) -> u32 {
+    avail_mb
+        .saturating_sub(384)
+        .min(phys_mb / 2)
+        .clamp(256, 8192) as u32
+}
+
+// ---------------------------------------------------------------------------
 // iOS-only：全局状态 / EGL 函数表 / Surface 注册表 / C ABI 导出
 // ---------------------------------------------------------------------------
 
@@ -1288,6 +1304,94 @@ mod ios_impl {
         ok
     }
 
+    // -----------------------------------------------------------------------
+    // v0.2.56 JIT 门禁探测 + 动态堆上限（Prisma 实测口径移植）
+    //
+    // 为什么在 Rust 桥再做一份 csops 探测：QuartzIosBridge.m 已有 ObjC 版
+    //（quartz_ios_cs_debugged），但壳层 launch_in_process（JLI_Launch 前
+    // 唯一 Rust 链路点）只消费本 crate 的 pub 面 —— 依据 Prisma 实测结论
+    //「JVM 经 dlsym pJLI_Launch 同进程启动，必须在 JLI_Launch 前探测并
+    // 日志告警」，探测原语下沉到本桥，壳层启动链直接取用。
+    // -----------------------------------------------------------------------
+
+    // libSystem 直链原型（本 crate 无 libc 依赖 —— Cargo.toml 已声明移除；
+    // 原型按 <sys/codesign.h> / <unistd.h> / libSystem os/proc.h 手写，
+    // 不 include 头文件）：
+    unsafe extern "C" {
+        /// csops（libsystem_kernel）：进程 codesign flags 只读查询，
+        /// 返回 0 = 成功（flags 已写入 userent）。
+        fn csops(pid: i32, ops: u32, userent: *mut u32, userentlen: usize) -> i32;
+        /// getpid（unistd.h；pid_t 在 iOS 上恰为 i32）。
+        fn getpid() -> i32;
+        /// os_proc_available_memory（libSystem，iOS 13+）：「距 jetsam 击杀
+        /// 还剩多少字节」的权威读数（size_t，arm64 = u64）。
+        fn os_proc_available_memory() -> u64;
+        /// sysconf（unistd.h）：Darwin 返回 c_long（arm64 = i64；
+        /// std::ffi::c_long 按目标自适配宽度）。
+        fn sysconf(name: std::ffi::c_int) -> std::ffi::c_long;
+    }
+
+    /// <sys/codesign.h>：CS_OPS_STATUS = 读进程 flags；CS_DEBUGGED =
+    /// 0x10000000（外部调试器 StikJIT/SideStore/TrollStore 附加时由内核置位）。
+    const CS_OPS_STATUS: u32 = 0;
+    const CS_DEBUGGED: u32 = 0x1000_0000;
+    /// Apple unistd.h sysconf 名真值（与 libc crate apple 常量同源）。
+    const SC_PAGESIZE: std::ffi::c_int = 29;
+    const SC_PHYS_PAGES: std::ffi::c_int = 200;
+
+    /// JIT 门禁探测（Prisma PLJITGate 实测口径）：只读 csops flags 判
+    /// CS_DEBUGGED。App 端绝不自己打标志 —— iOS 无公开 API 可自授
+    /// CS_DEBUGGED，授予只能来自外部调试器附加。
+    pub fn ios_jit_debugged() -> bool {
+        let mut flags: u32 = 0;
+        // SAFETY: csops 是 libsystem_kernel 的进程内只读 syscall 封装：
+        // 传 getpid() 的当前 pid、容量恰为 sizeof::<u32>() 的可写栈缓冲，
+        // userentlen 与缓冲严格一致；失败返回非零且缓冲保持 0 初始化值，
+        // 无指针越界、无并发副作用。
+        let rc = unsafe { csops(getpid(), CS_OPS_STATUS, &mut flags, std::mem::size_of::<u32>()) };
+        rc == 0 && (flags & CS_DEBUGGED) != 0
+    }
+
+    /// JIT 状态行（JLI_Launch 前调用）：已解锁 → 已置位说明；未解锁 →
+    /// 告警但不阻塞启动（JIT 由外部工具授予，App 端只能事后留痕）。
+    /// 沿用本文件日志机制（log() 同族 stderr —— dup2 链入 launch-*.log /
+    /// os_log）；[quartz-ios] 为跨层统一 grep 标签（壳层 launch://log 同
+    /// 字符串复用，两侧日志可对账）。
+    pub fn ios_jit_status_line() -> &'static str {
+        let line: &'static str = if ios_jit_debugged() {
+            "[quartz-ios] JIT 状态：CS_DEBUGGED 已置位（调试器已附加）"
+        } else {
+            "[quartz-ios] JIT 状态：未解锁 —— 请用 StikJIT/SideStore/TrollStore 附加调试器，否则 JVM 无法 MAP_JIT（不阻塞启动）"
+        };
+        eprintln!("{line}");
+        line
+    }
+
+    /// 动态堆上限探测（Prisma ame141 语义）：os_proc_available_memory 与
+    /// 物理内存（sysconf(_SC_PHYS_PAGES) × _SC_PAGESIZE）双口径，档位算术
+    /// 见顶层 ios_dynamic_heap_xmx（host 可测）。返回
+    /// Some((xmx_mb, avail_mb, phys_mb))；os_proc_available_memory 为 0
+    ///（iOS < 13 / 读数不可用）时返回 None —— 调用方跳过注入，不写死。
+    pub fn ios_dynamic_heap() -> Option<(u32, u64, u64)> {
+        // SAFETY: os_proc_available_memory 为 libSystem 无参只读查询，
+        // 无指针参数、无副作用。
+        let avail_mb = unsafe { os_proc_available_memory() } / 1_048_576;
+        if avail_mb == 0 {
+            return None;
+        }
+        // SAFETY: sysconf 为只读系统配置查询；名字取 Apple unistd.h 真值，
+        // 非法名返回 -1，由下方非负判断兜底，不触碰指针。
+        let page: u64 = unsafe { sysconf(SC_PAGESIZE) }.max(1) as u64;
+        let pages = unsafe { sysconf(SC_PHYS_PAGES) };
+        let phys_mb = if pages > 0 {
+            (pages as u64).saturating_mul(page) / 1_048_576
+        } else {
+            0
+        };
+        let xmx = ios_dynamic_heap_xmx(avail_mb, phys_mb);
+        Some((xmx, avail_mb, phys_mb))
+    }
+
     // ---- 输入注入（签名与 Android bridge.rs 完全一致，硬契约）----
 
     #[no_mangle]
@@ -1529,5 +1633,19 @@ mod tests {
         assert_eq!(EGL_BAD_SURFACE, 0x300D);
         assert_eq!(EGL_WIDTH, 0x3057);
         assert_eq!(EGL_HEIGHT, 0x3056);
+    }
+
+    /// 动态 -Xmx 算术核（ame141 语义）：384MB 非堆预留 + 物理/2 取小 +
+    /// clamp 256..8192（saturating 防溢出 —— 极端输入不 panic、不回绕）。
+    #[test]
+    fn ios_dynamic_heap_xmx_formula() {
+        // 8GB 设备典型：6144-384=5760，物理/2=4096 → min 命中物理口径
+        assert_eq!(ios_dynamic_heap_xmx(6144, 8192), 4096);
+        // 4GB 设备：3584-384=3200，物理/2=2048
+        assert_eq!(ios_dynamic_heap_xmx(3584, 4096), 2048);
+        // 可用 < 384MB 预留：saturating_sub 归零，仍钳到下限 256
+        assert_eq!(ios_dynamic_heap_xmx(100, 8192), 256);
+        // 极端输入：顶格 8192（saturating 防溢出路径）
+        assert_eq!(ios_dynamic_heap_xmx(u64::MAX, u64::MAX), 8192);
     }
 }

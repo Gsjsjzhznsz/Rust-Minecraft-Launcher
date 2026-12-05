@@ -155,6 +155,11 @@ jobs:
         run: |
           cd apps/shell-tauri/src-tauri/gen/apple
           set -o pipefail
+          # v0.2.56：工程 entitlements 基准挂 QuartzLaunch.entitlements（JIT
+          # 门禁 + 内存解除六键，gen/apple 根目录）。CODE_SIGNING_ALLOWED=NO
+          # 下本构建不签名、该设置不进入产物 —— 声明性基准；TrollStore .tipa
+          # 的真实注入在下方打包步骤（ldid -S + quartz-trollstore.entitlements
+          # 超集，v0.2.53 已接线）。
           xcodebuild -project quartz-shell-tauri.xcodeproj \
             -scheme quartz-shell-tauri_iOS \
             -configuration Release \
@@ -162,7 +167,7 @@ jobs:
             -destination "generic/platform=iOS" \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_ENTITLEMENTS="" ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
             build | tail -40
 
       # ---- 打包 ipa / tipa ----

@@ -36,11 +36,33 @@ pub async fn latest_fabric_loader(client: &reqwest::Client) -> Result<LoaderVers
 }
 
 /// 稳定性检查与版本路由的公共入口（后续接入 Forge/NeoForge 安装器编排）。
-pub fn loader_requires_jvm_major(loader: &str) -> u32 {
-    // 经验规则：Forge 1.17-1.20.4 及 Fabric 0.13+ 需要 17；
-    // 1.20.5+ 需要 21。此处按 loader 字符串粗判，精确路由由版本 JSON 决定。
+/// v0.2.58：接收 MC 版本精确路由 JVM 大版本 —— 此前恒返 17，1.20.5+
+/// 与 26.x 年份制式（Mojang 2026 起弃用 "1.x" 前缀，如 26.3）加载器
+/// 实例被降到 Java 17 → 实机 UnsupportedClassVersionError。精确路由
+/// 仍由版本 JSON javaVersion 优先，本函数仅创建实例时的经验起点。
+pub fn loader_requires_jvm_major(loader: &str, mc_version: &str) -> u32 {
     let _ = loader;
-    17
+    let parts: Vec<u32> = mc_version
+        .split('.')
+        .map(|p| p.parse::<u32>().unwrap_or(0))
+        .collect();
+    if parts.first().map(|y| *y >= 26).unwrap_or(false) {
+        // 年份版本号（26.1/26.3…）：26.x 一代按 21 起步
+        return 21;
+    }
+    if parts.first() == Some(&1) {
+        let minor = parts.get(1).copied().unwrap_or(0);
+        let patch = parts.get(2).copied().unwrap_or(0);
+        if minor > 20 || (minor == 20 && patch >= 5) {
+            21 // 1.20.5+ 需要 21
+        } else if minor >= 17 {
+            17 // 1.17 ~ 1.20.4
+        } else {
+            8 // 更老版本
+        }
+    } else {
+        17 // 快照/未知格式兜底
+    }
 }
 
 #[cfg(test)]

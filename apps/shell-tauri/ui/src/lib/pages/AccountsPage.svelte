@@ -212,6 +212,9 @@
   let curSkin = $state<SkinInfo>({ model: null, dataUrl: null, capeUrl: null });
   let curSkinSource = $state<SkinSource>("default");
   let curSkinLoading = $state(false);
+  /** v0.2.58：get_account_skin 附带的拉取失败原因（皮肤站不可达/未上传/缺服务器）
+   *  —— 此前全静默回退 Steve，用户以为「第三方账号没皮肤」是无解 bug。 */
+  let curSkinNote = $state("");
 
   function kindLabel(kind: string): string {
     return kind === "offline" ? "离线账号" : kind === "microsoft" ? "微软账号" : "外置登录账号";
@@ -225,29 +228,48 @@
     }
   }
 
-  /** 当前账号皮肤装载（get_account_skin → authlib 远程补全，v0.2.55 语义
-   *  原样保留）；切换账号后的过期响应按 uuid 丢弃，不回写旧账号数据。 */
+  /** 当前账号皮肤装载（v0.2.58：后端 get_account_skin 对 authlib 账号
+   *  已由 Rust 侧直连皮肤站拉取落盘，返回 source/note；前端旧拉取链仅作
+   *  demo 态兑底）。切换账号后的过期响应按 uuid 丢弃，不回写旧账号数据。 */
   async function loadPreviewSkin(acc: AccountEntry) {
     const uuid = acc.uuid;
     curSkinLoading = true;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const r = await invoke<SkinInfo>("get_account_skin", { uuid });
+      const r = await invoke<
+        SkinInfo & { source?: string | null; note?: string | null }
+      >("get_account_skin", { uuid });
       if (current?.uuid !== uuid) return;
-      let info: SkinInfo = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
-      let src: SkinSource = info.dataUrl ? "local" : "default";
-      // v0.2.55：authlib 账号本地未上传 → 外置服务器 profile 纹理补全（缓存/静默）。
-      if (!info.dataUrl) {
-        info = await resolveAuthlibSkin(acc, info);
+      const info: SkinInfo = {
+        model: r.model ?? null,
+        dataUrl: r.dataUrl ?? null,
+        capeUrl: r.capeUrl ?? null,
+      };
+      let src: SkinSource =
+        r.source === "local" || r.source === "server"
+          ? r.source
+          : info.dataUrl
+            ? "local"
+            : "default";
+      let note = typeof r.note === "string" ? r.note : "";
+      // 兑底：后端未拉到且无诊断信息（旧版后端/demo 态）→ 保留旧前端链重试一次。
+      if (!info.dataUrl && src === "default" && acc.kind === "authlib" && !note) {
+        const remote = await resolveAuthlibSkin(acc, info);
         if (current?.uuid !== uuid) return;
-        if (info.dataUrl) src = "server";
+        if (remote.dataUrl) {
+          Object.assign(info, remote);
+          src = "server";
+          note = "";
+        }
       }
       curSkin = info;
       curSkinSource = src;
+      curSkinNote = src === "default" ? note : "";
     } catch {
       if (current?.uuid !== uuid) return;
       curSkin = { model: null, dataUrl: null, capeUrl: null };
       curSkinSource = "default";
+      curSkinNote = "";
     } finally {
       if (current?.uuid === uuid) curSkinLoading = false;
     }
@@ -259,6 +281,7 @@
       curSkin = { model: null, dataUrl: null, capeUrl: null };
       curSkinSource = "default";
       curSkinLoading = false;
+      curSkinNote = "";
       return;
     }
     void loadPreviewSkin(acc);
@@ -304,6 +327,7 @@
   });
   const curSourceNote = $derived.by(() => {
     if (curSkinLoading || !current || curSkinSource !== "default") return "";
+    if (curSkinNote) return curSkinNote;
     return current.kind === "authlib"
       ? "未获取到皮肤，展示默认形象；可上传本地皮肤或稍后重试。"
       : "未上传皮肤，展示游戏内默认形象。";
@@ -430,14 +454,15 @@
         {/if}
       </div>
 
-      <!-- 画布区：SkinModel3D 的 .skin3d-wrap > canvas 契约与底部工具条不动 -->
+      <!-- v0.2.58：SkinModel3D 工具区已移出画布（组件内正常文档流），
+           root 在 stage 弹性父容器里自动撑满。 -->
       <div class="acc-pv-stage">
         {#if current}
           <SkinModel3D
             dataUrl={curSkin.dataUrl ?? defaultSkin}
             model={curSkin.model === "slim" ? "slim" : "classic"}
             capeUrl={curSkin.capeUrl}
-            height={240}
+            height={300}
           />
           {#if curSkinLoading}
             <div class="acc-pv-loading" role="status">
@@ -446,7 +471,7 @@
             </div>
           {/if}
         {:else}
-          <SkinModel3D dataUrl={defaultSkin} model="classic" height={240} />
+          <SkinModel3D dataUrl={defaultSkin} model="classic" height={300} />
         {/if}
       </div>
 
@@ -479,7 +504,7 @@
             <button class="btn btn-sm btn-danger" disabled={skinBusy} onclick={cardClearCape}>移除披风</button>
           {/if}
         </div>
-        <p class="acc-pv-hint">拖拽旋转 · 双指缩放 · 底部工具条可切换动画与视角</p>
+        <p class="acc-pv-hint">拖拽旋转 · 双指缩放 · 画布下方工具条可切动画与视角（不遮挡模型）</p>
       {:else}
         <p class="acc-pv-hint">添加账号后此处显示当前账号的皮肤预览，支持上传皮肤与披风。</p>
       {/if}
@@ -676,7 +701,7 @@
         离线/微软账号均生效；第三方服务器与原版多人皮肤不变。
       </p>
       <div class="skin-preview">
-        <SkinModel3D dataUrl={skinInfo.dataUrl ?? defaultSkin} model={skinModel} capeUrl={skinInfo.capeUrl} height={210} />
+        <SkinModel3D dataUrl={skinInfo.dataUrl ?? defaultSkin} model={skinModel} capeUrl={skinInfo.capeUrl} height={280} />
         <div class="skin-badges">
           {#if skinInfo.dataUrl}
             <span class="badge badge-ok">已配置（{skinInfo.model === "slim" ? "纤细" : "经典"}）</span>

@@ -179,6 +179,27 @@ fn resolve_memory_ios(configured_mb: u32, app: &tauri::AppHandle) -> u32 {
         );
         mem = ceiling;
     }
+
+    // ---- v0.2.56 动态堆上限（Prisma ame141 语义，quartz-bridge ios_bridge
+    // 移植）：os_proc_available_memory（ jetsam 剩余字节）与物理内存/2 取
+    // 小、减 384MB 非堆预留、clamp 256..8192（saturating 防溢出）。仅收口
+    // 不放大：动态值更小时才收口并留痕（[quartz-ios] 动态堆上限行）；
+    // has_ms 抬升路径在上方提前 return，不经过此处 —— v0.2.53「jetsam
+    // 抬升不钳堆」语义保留。这就是任务口径的 -Xmx 源头动态化。
+    if let Some((dyn_mb, avail, phys)) = quartz_bridge::ios_bridge::ios_dynamic_heap() {
+        if (dyn_mb as i64) < mem {
+            let _ = app.emit(
+                "launch://log",
+                &LaunchLog {
+                    source: "quartz".into(),
+                    line: format!(
+                        "[quartz-ios] 动态堆上限 -Xmx{dyn_mb}M（可用 {avail}M / 物理 {phys}M，参照 Prisma ame141 语义）"
+                    ),
+                },
+            );
+            mem = dyn_mb as i64;
+        }
+    }
     mem.max(256) as u32
 }
 
@@ -252,10 +273,30 @@ pub fn launch_in_process(
 
     // ---- v0.2.53 内存解除（-Xmx 与 jetsam 限额同源，错配 = 启动即 SIGKILL）----
     let resolved_mem = resolve_memory_ios(plan.memory_mb, &app);
+    // v0.2.56：resolved_mem 已在 resolve_memory_ios 尾部叠加动态堆上限
+    //（Prisma ame141 口径，见该函数尾部注释）；set_xmx_arg 对既有 "-Xmx"
+    // 参数原位替换（quartz-core jvmops 保证唯一出现），无则插入队首 ——
+    // 替换/插入语义与既有 -Xmx 处理逻辑对齐，动态值即最终值。
     set_xmx_arg(&mut plan.jvm_args, resolved_mem);
 
     // ---- v0.2.53 JIT 门禁（同进程 JVM 无 JIT 必败，硬前提）----
     ensure_jit_ios(&app)?;
+
+    // ---- v0.2.56 JIT 门禁最终快照（Prisma 实测口径：JVM dlsym pJLI_Launch
+    // 同进程启动，必须在 JLI_Launch 前探测并告警；csops 只读 CS_DEBUGGED，
+    // 不自己打标志 —— 授予只能来自外部调试器附加）----
+    // 状态行双通道：stderr（quartz-bridge ios_bridge 日志机制）+
+    // launch://log（本壳层启动日志通道），同字符串便于日志 grep。
+    // 未解锁不阻塞启动：上方 ensure_jit_ios 深链门禁已尽力开启，此处
+    // 如实记录遗留状态（不阻塞 = Prisma 同款非硬门禁语义）。
+    let jit_line = quartz_bridge::ios_bridge::ios_jit_status_line();
+    let _ = app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: jit_line.into(),
+        },
+    );
 
     // plan_json（ObjC 桥 NSJSONSerialization 解析口径）；log_file 供桥 dup2
     // 重定向 JVM stdout/stderr —— 与本文件下方写头的日志同一文件（追加模式）。

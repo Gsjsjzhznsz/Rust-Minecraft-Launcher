@@ -13,6 +13,8 @@
   import SettingsPage from "../pages/SettingsPage.svelte";
   import LogsPage from "../pages/LogsPage.svelte";
   import MultiplayerPage from "../pages/MultiplayerPage.svelte";
+  /* v0.2.58 新增：Horizon 26.3 Rust 原生 Minecraft 页（无 JVM 引擎，WebGPU 渲染） */
+  import RustMcPage from "../pages/RustMcPage.svelte";
 
   /* 外壳 = 顶栏 + 内容区 + 底栏（2026-11-29 用户裁定恢复底栏）：
      - 底栏 6 项：主页 / 版本 / 下载 / 联机 / 日志 / 设置（导航图标全部下沉底栏，
@@ -26,6 +28,8 @@
     { page: "versions", label: "版本", icon: "grid" },
     { page: "download", label: "下载", icon: "download" },
     { page: "multiplayer", label: "联机", icon: "cube" },
+    /* v0.2.58 新增 Rust MC 导航项（Icon.svelte 无 cpu/chip，按裁定复用 grid） */
+    { page: "rustmc", label: "Rust MC", icon: "grid" },
     { page: "logs", label: "日志", icon: "file" },
     { page: "settings", label: "设置", icon: "settings" },
   ] as const;
@@ -39,6 +43,7 @@
     settings: "设置",
     logs: "日志查看",
     multiplayer: "多人联机",
+    rustmc: "Rust MC",
   };
 
   const taskRunning = $derived(taskState.list.some((f) => !f.done && !f.error));
@@ -132,6 +137,8 @@
           <LogsPage />
         {:else if session.page === "multiplayer"}
           <MultiplayerPage />
+        {:else if session.page === "rustmc"}
+          <RustMcPage />
         {/if}
       </div>
     {/key}

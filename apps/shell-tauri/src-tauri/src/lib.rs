@@ -1786,13 +1786,28 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                         .map(|j| j.major_version)
                         .unwrap_or_else(|| {
                             // 无 javaVersion 字段的旧版本：1.17+ = Java 17，其余 = 8。
-                            let minor: u32 = v
+                            // v0.2.58：Mojang 2026 起改用年份版本号（26.1/26.3…，
+                            // 无 "1." 前缀）—— 此前 "26.3".split('.') 得 minor=3
+                            // 且不满足 starts_with("1.") → 误配 Java 8。年份制式
+                            // 按 26.x 年代现代运行时（21+）处理。
+                            let yearly_modern = v
                                 .id
                                 .split('.')
-                                .nth(1)
-                                .and_then(|s| s.split('.').next().and_then(|s| s.parse().ok()))
-                                .unwrap_or(0);
-                            if minor >= 17 && v.id.starts_with("1.") { 17 } else { 8 }
+                                .next()
+                                .and_then(|p| p.parse::<u32>().ok())
+                                .map(|y| y >= 26)
+                                .unwrap_or(false);
+                            if yearly_modern {
+                                21
+                            } else {
+                                let minor: u32 = v
+                                    .id
+                                    .split('.')
+                                    .nth(1)
+                                    .and_then(|s| s.split('.').next().and_then(|s| s.parse().ok()))
+                                    .unwrap_or(0);
+                                if minor >= 17 && v.id.starts_with("1.") { 17 } else { 8 }
+                            }
                         });
                     let loader = detect_loader_from_json(&v);
                     (v.id.clone(), major, loader)
@@ -1974,12 +1989,58 @@ fn clear_account_skin(uuid: String) -> Result<(), String> {
 }
 
 /// 读取账号皮肤（预览用 data URL；无皮肤 = null；v0.2.52 起附 capeUrl）。
+/// v0.2.58 第三方账号皮肤根治：外置登录（authlib）账号本地无皮肤时，由
+/// Rust 侧直接拉取皮肤站公开 profile 纹理并落盘回写。此前该拉取在前端
+/// （v0.2.55）：APK CSP 无 connect-src 直连必拦 → 兜底 proxy_icon 仅
+/// https 且 ≤2MB —— http 纹理站/超限全灭，重登也无济于事。Rust reqwest
+/// 无 CSP/CORS 概念、http/https 通吃、无体积门槛，且与启动链
+/// sync_account_skin 同源（落盘后 3D 预览/账号卡/启动注入三处一致）。
+/// 返回附 source（local|server|none）与 note（失败原因，来源徽章下方展示）。
 #[tauri::command]
-fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
+async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
     let store = auth::load_store().map_err(|e| e.to_string())?;
-    let Some(acc) = store.accounts.iter().find(|a| a.uuid == uuid) else {
-        return Ok(json!({ "model": null, "dataUrl": null, "capeUrl": null }));
+    let Some(acc0) = store.accounts.iter().find(|a| a.uuid == uuid) else {
+        return Ok(json!({
+            "model": null, "dataUrl": null, "capeUrl": null,
+            "source": "none", "note": null,
+        }));
     };
+    let mut acc = acc0.clone();
+    let is_authlib = matches!(acc.kind, auth::AccountKind::Authlib);
+    let mut source = if acc.skin.is_some() { "local" } else { "none" };
+    let mut note: Option<String> = None;
+    if is_authlib && acc.skin.is_none() {
+        let Some(server) = acc.authlib_server.as_deref().filter(|s| !s.is_empty()) else {
+            note = Some("账号缺少认证服务器地址，无法从皮肤站获取".into());
+        };
+        if note.is_none() {
+            let client = meta::http_client();
+            // 先诊断（区分「站点不可达」与「账号未上传」），再同步落盘。
+            match auth::authlib::fetch_profile_textures(&client, server, &acc.uuid).await {
+                Err(e) => {
+                    note = Some(format!("皮肤站访问失败：{e:.160}"));
+                }
+                Ok(None) => {
+                    note = Some("皮肤站上该账号未上传皮肤（公开 profile 无纹理）".into());
+                }
+                Ok(Some(_)) => match auth::authlib::sync_account_skin(&client, &acc).await {
+                    Some(updated) => {
+                        acc = updated;
+                        source = "server";
+                        // 落盘回写（与启动链 sync 同通道）：下次进页秒开。
+                        let mut st2 = auth::load_store().map_err(|e| e.to_string())?;
+                        if let Some(slot) = st2.accounts.iter_mut().find(|a| a.uuid == uuid) {
+                            *slot = acc.clone();
+                        }
+                        let _ = auth::save_store(&st2);
+                    }
+                    None => {
+                        note = Some("皮肤纹理已取到，但皮肤/披风下载或落盘失败".into());
+                    }
+                },
+            }
+        }
+    }
     // 披风：与皮肤互不依赖（可只有披风），读 cape_path 落盘文件转 data URL。
     let cape_url = acc
         .cape_path
@@ -1990,7 +2051,10 @@ fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
             format!("data:image/png;base64,{b64s}")
         });
     let Some(spec) = acc.skin.clone() else {
-        return Ok(json!({ "model": null, "dataUrl": null, "capeUrl": cape_url }));
+        return Ok(json!({
+            "model": null, "dataUrl": null, "capeUrl": cape_url,
+            "source": source, "note": note,
+        }));
     };
     match std::fs::read(&spec.path) {
         Ok(bytes) => {
@@ -1999,10 +2063,15 @@ fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
                 "model": spec.model,
                 "dataUrl": format!("data:image/png;base64,{b64s}"),
                 "capeUrl": cape_url,
+                "source": source,
+                "note": note,
             }))
         }
         // 皮肤文件丢失时不整体失败：模型回 null，披风仍可预览。
-        Err(_) => Ok(json!({ "model": null, "dataUrl": null, "capeUrl": cape_url })),
+        Err(_) => Ok(json!({
+            "model": null, "dataUrl": null, "capeUrl": cape_url,
+            "source": source, "note": note,
+        })),
     }
 }
 
@@ -2102,7 +2171,7 @@ fn create_instance_cmd(
     // java 主版本：优先 loader 要求，其次基版本（安装时由版本 JSON 决定）
     let java_major = spec
         .as_ref()
-        .map(|_| modkit::loader_requires_jvm_major(loader.as_ref().unwrap()))
+        .map(|_| modkit::loader_requires_jvm_major(loader.as_ref().unwrap(), &mc_version))
         .unwrap_or(17);
     let input = instance::CreateInstance {
         id: format!("{}-{}", mc_version.replace('.', "_"), chrono_like_id()),
@@ -2400,6 +2469,79 @@ async fn download_authlib(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ---- v0.2.58 Horizon 26.3 Rust 原生 MC（非 Java 引擎，见 quartz_core::horizon） ----
+
+/// Horizon 安装状态（透传 quartz_core::horizon::status）。
+#[tauri::command]
+fn horizon_status() -> serde_json::Value {
+    let st = quartz_core::horizon::status();
+    json!({
+        "installed": st.installed,
+        "version": st.version,
+        "bootReady": st.boot_ready,
+        "wasmReady": st.wasm_ready,
+    })
+}
+
+/// 下载并解包 Horizon 资产包（后台；`horizon://progress` 上报，与
+/// authlib://progress 同构：stage/current/total/file/done/error）。
+#[tauri::command]
+async fn horizon_download(app: AppHandle) -> Result<(), String> {
+    let client = meta::http_client();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let app_emit = app2.clone();
+        let result = quartz_core::horizon::download_bundle(&client, move |cur, total| {
+            let _ = app_emit.emit(
+                "horizon://progress",
+                &json!({
+                    "stage": "下载 Horizon 资产包",
+                    "current": cur,
+                    "total": total,
+                    "file": "horizon-web.tar.gz",
+                    "done": false,
+                    "error": serde_json::Value::Null,
+                }),
+            );
+        })
+        .await;
+        let payload = match &result {
+            Ok(()) => json!({
+                "stage": "解包完成", "current": 0, "total": 0, "file": "",
+                "done": true, "error": serde_json::Value::Null,
+            }),
+            Err(e) => json!({
+                "stage": "失败", "current": 0, "total": 0, "file": "",
+                "done": false, "error": e.to_string(),
+            }),
+        };
+        let _ = app2.emit("horizon://progress", &payload);
+    });
+    Ok(())
+}
+
+/// 启动 Horizon（Rust 原生 MC）：打开独立全屏 WebView 窗口，加载
+/// horizon:// 协议页（Android 上 Tauri 自动映射为 https://horizon.localhost/…，
+/// secure context = SharedArrayBuffer/OPFS 前提）。未安装报可操作错误。
+#[tauri::command]
+fn horizon_open(app: AppHandle) -> Result<(), String> {
+    if !quartz_core::horizon::status().installed {
+        return Err("Horizon 尚未安装 —— 请先在 Rust MC 页下载资产包".into());
+    }
+    // 已开窗口则聚焦复用（label 重复 build 会报错）
+    if let Some(win) = app.get_webview_window("horizon-player") {
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let url = tauri::Url::parse("horizon://localhost/index.html").map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(&app, "horizon-player", tauri::WebviewUrl::External(url))
+        .title("Horizon 26.3 · Rust Minecraft")
+        .fullscreen(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 // ---- Modrinth 整合包导入 ----
 
 /// 导入 .mrpack 整合包：建实例 -> 装 loader -> 下载内容文件。
@@ -2461,7 +2603,7 @@ async fn import_mrpack(
             let (spec, java_major) = match &loader_kind {
                 Some((k, v)) => (
                     Some(parse_loader_spec(k, v)?),
-                    modkit::loader_requires_jvm_major(k),
+                    modkit::loader_requires_jvm_major(k, &mc),
                 ),
                 None => (None, 17),
             };
@@ -2482,7 +2624,7 @@ async fn import_mrpack(
             let (spec, java_major) = match &meta.loader {
                 Some((k, v)) => (
                     Some(parse_loader_spec(k, v)?),
-                    modkit::loader_requires_jvm_major(k),
+                    modkit::loader_requires_jvm_major(k, &meta.mc_version),
                 ),
                 None => (None, 17),
             };
@@ -3135,7 +3277,7 @@ async fn spawn_modpack_install_from_file(
     let (spec, java_major) = match &loader_kind {
         Some((k, v)) => (
             Some(parse_loader_spec(k, v)?),
-            modkit::loader_requires_jvm_major(k),
+            modkit::loader_requires_jvm_major(k, &mc),
         ),
         None => (None, 17),
     };
@@ -4842,6 +4984,54 @@ pub fn run() {
     install_panic_hook();
     tauri::Builder::default()
         .manage(AppState::default())
+        // v0.2.58：horizon:// 自定义协议 —— 伺服 <game_root>/horizon/ 下的
+        // Horizon 26.3 Rust MC 资产包，并强制 COOP/COEP 响应头
+        // （SharedArrayBuffer 多线程 + OPFS 持久化的硬性前提；Android 上
+        // Tauri 映射为 https://horizon.localhost/，secure context 自动成立）。
+        .register_asynchronous_uri_scheme_protocol("horizon", |_ctx, request, responder| {
+            let raw = request.uri().path().trim_start_matches('/').to_string();
+            // 防路径穿越：逐段过滤，仅保留普通相对段；空路径 = index.html
+            let clean: std::path::PathBuf = if raw.is_empty() {
+                std::path::PathBuf::from("index.html")
+            } else {
+                raw.split('/')
+                    .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+                    .collect()
+            };
+            let full = quartz_core::horizon::dir().join(&clean);
+            let mime = match full.extension().and_then(|e| e.to_str()) {
+                Some("html") => "text/html; charset=utf-8",
+                Some("js") | Some("mjs") => "text/javascript",
+                Some("css") => "text/css",
+                Some("json") | Some("map") => "application/json",
+                Some("wasm") => "application/wasm",
+                Some("png") => "image/png",
+                Some("jpg") | Some("jpeg") => "image/jpeg",
+                Some("txt") => "text/plain; charset=utf-8",
+                Some("gz") => "application/gzip",
+                _ => "application/octet-stream",
+            };
+            // 文件 IO 放独立线程（协议回调内禁阻塞 async 运行时）
+            std::thread::spawn(move || {
+                let resp = match std::fs::read(&full) {
+                    Ok(bytes) if !bytes.is_empty() => tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", mime)
+                        .header("Cross-Origin-Opener-Policy", "same-origin")
+                        .header("Cross-Origin-Embedder-Policy", "require-corp")
+                        .header("Cross-Origin-Resource-Policy", "cross-origin")
+                        .header("Cache-Control", "no-cache")
+                        .body(bytes)
+                        .expect("horizon 响应构建失败"),
+                    _ => tauri::http::Response::builder()
+                        .status(404)
+                        .header("Content-Type", "text/plain; charset=utf-8")
+                        .body(Vec::new())
+                        .expect("horizon 404 响应构建失败"),
+                };
+                responder.respond(resp);
+            });
+        })
         .setup(|_app| {
             // 启动即清理失败下载的残留缓存（回收空间，断「塞满分区 → 闪退」循环），
             // 再解析真实可写存储并创建标准目录布局（诊断信息供 UI 展示）。
@@ -4912,6 +5102,9 @@ pub fn run() {
             authlib_detect_server,
             authlib_status,
             download_authlib,
+            horizon_status,
+            horizon_download,
+            horizon_open,
             import_mrpack,
             import_modpack_bytes,
             take_pending_import,

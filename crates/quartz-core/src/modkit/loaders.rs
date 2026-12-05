@@ -141,10 +141,16 @@ pub fn parse_maven_versions(xml: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// MC 版本主版本号（"1.21.4" -> "21"，"1.20.1" -> "20"，快照按 1.x 推断失败则原样返回）。
+/// MC 版本主版本号（"1.21.4" -> "21"，"1.20.1" -> "20"；年份制式
+/// "26.3" -> "26" —— v0.2.58 前仅识别 parts[0]=="1"，26.x 原样返回导致
+/// Forge/OptiFine 下载 URL 拼接失败）。
 fn mc_major(mc_version: &str) -> String {
     let parts: Vec<&str> = mc_version.split('.').collect();
-    if parts.len() >= 2 && parts[0] == "1" {
+    let numeric_head = parts
+        .first()
+        .map(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(false);
+    if parts.len() >= 2 && numeric_head {
         parts[1].to_string()
     } else {
         mc_version.to_string()

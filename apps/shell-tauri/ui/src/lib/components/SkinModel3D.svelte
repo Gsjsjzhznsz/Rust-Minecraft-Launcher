@@ -16,17 +16,26 @@
    * - preserveDrawingBuffer 供 ui_parity_check readPixels/toDataURL 断言。
    *
    * v0.2.52 功能扩充（此前仅 IdleAnimation + 自转，用户反馈「功能有点少」）：
-   * - 底部工具条：7 种动画（站立/行走/奔跑/飞行/游泳/潜行/挥手，均为
+   * - 工具条：7 种动画（站立/行走/奔跑/飞行/游泳/潜行/挥手，均为
    *   vendor bundle 实际导出的类，见 export 尾部）、暂停/继续、放大/缩小
-   *   （zoom clamp 0.5~2.0）、正面/背面（相机归位 + 拨 playerWrapper.rotation.y，
+   *   （zoom clamp 0.5~2）、正面/背面（相机归位 + 拨 playerWrapper.rotation.y，
    *   与 autoRotate 的累加坐标系同源，不与 OrbitControls 打架）、重置视角
    *   （resetCameraPose）、自转开关、PNG 截图导出（preserveDrawingBuffer
    *   已开 → toDataURL 随时可读）；
    * - capeUrl prop → viewer.loadCape()（null = resetCape 摘披风）；
    *   装载失败仅 console.error，绝不让预览崩。
    *
-   * DOM 契约（回归锚点）：.skin3d-wrap > canvas —— parity 断言选择器。
-   * 工具条是 canvas 的兄弟节点（absolute 覆盖层），不改画布几何。
+   * v0.2.58 界面重做（用户裁定「一堆按钮挡住了我的3d预览界面」）：
+   * 工具条从画布 absolute 覆盖层改为画布下方独立工具区（正常文档流，
+   * 永不遮挡模型）。两层结构：
+   *   .skin3d-wrap   —— 仅画布（min-height 兜底 + flex:1 填满父容器，
+   *                     画布区域比 v0.2.57 的 240px 高一倍以上）；
+   *   .skin3d-tools  —— 视角/导出图标按钮行（纯图标+title，44px 热区，
+   *                     6 枚一行，任何宽度不换行）；
+   *   .skin3d-anims  —— 动画/视角预设 chips 行（overflow-x 横向滑动，
+   *                     禁 wrap —— 此前 15 枚 flex-wrap 堆 3~4 行）。
+   * DOM 契约（回归锚点）不变：.skin3d-wrap > canvas —— parity
+   * 断言选择器依旧命中。
    */
   import { onMount, onDestroy } from "svelte";
   import Icon from "./Icon.svelte";
@@ -45,7 +54,7 @@
     dataUrl = null,
     model = "classic",
     capeUrl = null,
-    height = 260,
+    height = 340,
   }: {
     dataUrl?: string | null;
     model?: string;
@@ -54,7 +63,6 @@
   } = $props();
 
   let canvas: HTMLCanvasElement | null = $state(null);
-  let wrap: HTMLDivElement | null = $state(null);
   let failed = $state(false);
 
   // 工具条 UI 状态（仅驱动按钮高亮/文案）
@@ -235,20 +243,53 @@
   });
 </script>
 
-<div class="skin3d-wrap" bind:this={wrap} style="height:{height}px">
+<div class="skin3d-root">
   {#if failed}
-    <div class="skin3d-fallback">当前环境不支持 3D 皮肤预览</div>
+    <div class="skin3d-wrap" style="min-height:{height}px">
+      <div class="skin3d-fallback">当前环境不支持 3D 皮肤预览</div>
+    </div>
   {:else}
-    <canvas bind:this={canvas} style="touch-action:none"></canvas>
-    <!-- 工具条：absolute 覆盖层 + pointer-events:none 容器（空隙不拦截画布
-         拖拽，仅按钮可点），不改变 .skin3d-wrap > canvas 几何 —— parity
-         断言的画布宽度/像素检查不受影响。
-         v0.2.55 按钮正经化（用户裁定「3d皮肤预览的按钮能不能写好点」）：
-         动画组 / 操作组两行分组；动作按钮 = Icon 图标 + 文案；全部 token
-         配色（随 21 套主题走）、hover/active/disabled/aria-pressed 全态；
-         视觉紧凑但点击热区经 ::after 外扩至 ≥44px（移动端最小热区）。 -->
-    <div class="skin3d-bar">
-      <div class="skin3d-bar-row" role="group" aria-label="动作动画">
+    <!-- v0.2.58：画布独占一区（无覆盖层），min-height 兜底 + flex:1 在
+         弹性父容器里自动撑满；ResizeObserver 观察 wrap 同步渲染缓冲 -->
+    <div class="skin3d-wrap" style="min-height:{height}px">
+      <canvas bind:this={canvas} style="touch-action:none"></canvas>
+    </div>
+    <!-- 工具区（正常文档流，位于画布下方，永不遮挡模型）：
+         行 1 = 视角/导出图标按钮（纯图标 + title/aria-label，44px 热区）；
+         行 2 = 动画 + 视角预设 chips（overflow-x 横滑，禁 wrap）。 -->
+    <div class="skin3d-controls">
+      <div class="skin3d-tools" role="toolbar" aria-label="视角与导出">
+        <button
+          class="skin3d-tool"
+          aria-pressed={paused}
+          title={paused ? "继续动画" : "暂停动画"}
+          aria-label={paused ? "继续动画" : "暂停动画"}
+          onclick={togglePause}>
+          <Icon name={paused ? "play" : "pause"} />
+        </button>
+        <button class="skin3d-tool" title="放大" aria-label="放大" onclick={() => zoomBy(0.1)}>
+          <Icon name="zoom-in" />
+        </button>
+        <button class="skin3d-tool" title="缩小" aria-label="缩小" onclick={() => zoomBy(-0.1)}>
+          <Icon name="zoom-out" />
+        </button>
+        <button
+          class="skin3d-tool"
+          class:on={autoRotate}
+          aria-pressed={autoRotate}
+          title={autoRotate ? "关闭自转" : "开启自转"}
+          aria-label={autoRotate ? "关闭自转" : "开启自转"}
+          onclick={toggleRotate}>
+          <Icon name="rotate" />
+        </button>
+        <button class="skin3d-tool" title="重置视角" aria-label="重置视角" onclick={resetView}>
+          <Icon name="refresh" />
+        </button>
+        <button class="skin3d-tool" title="PNG 截图导出" aria-label="PNG 截图导出" onclick={screenshot}>
+          <Icon name="camera" />
+        </button>
+      </div>
+      <div class="skin3d-anims" role="group" aria-label="动作动画与视角预设">
         {#each ANIMS as a (a.key)}
           <button
             class="skin3d-chip"
@@ -257,43 +298,29 @@
             onclick={() => setAnim(a.key)}>{a.label}</button
           >
         {/each}
-      </div>
-      <div class="skin3d-bar-row" role="toolbar" aria-label="视角与导出">
-        <button
-          class="skin3d-chip skin3d-op"
-          aria-pressed={paused}
-          onclick={togglePause}>
-          <Icon name={paused ? "play" : "pause"} />
-          {paused ? "继续" : "暂停"}
-        </button>
-        <button class="skin3d-chip skin3d-op" onclick={() => zoomBy(0.1)}>
-          <Icon name="zoom-in" />放大
-        </button>
-        <button class="skin3d-chip skin3d-op" onclick={() => zoomBy(-0.1)}>
-          <Icon name="zoom-out" />缩小
-        </button>
-        <button class="skin3d-chip skin3d-op" onclick={() => faceView(false)}>正面</button>
-        <button class="skin3d-chip skin3d-op" onclick={() => faceView(true)}>背面</button>
-        <button class="skin3d-chip skin3d-op" onclick={resetView}>
-          <Icon name="refresh" />重置
-        </button>
-        <button
-          class="skin3d-chip skin3d-op"
-          aria-pressed={autoRotate}
-          onclick={toggleRotate}>
-          <Icon name="rotate" />自转
-        </button>
-        <button class="skin3d-chip skin3d-op" onclick={screenshot}>
-          <Icon name="camera" />截图
-        </button>
+        <span class="skin3d-sep" aria-hidden="true"></span>
+        <button class="skin3d-chip" onclick={() => faceView(false)}>正面</button>
+        <button class="skin3d-chip" onclick={() => faceView(true)}>背面</button>
       </div>
     </div>
   {/if}
 </div>
 
 <style>
+  /* v0.2.58 界面重做：root 纵向 flex（画布区 + 下方工具区）；wrap 挂
+     flex:1 —— 在 .acc-pv-stage 等弹性父容器里自动撑满可用高度，
+     独立使用时由内联 min-height（height prop）兜底。 */
+  .skin3d-root {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
   .skin3d-wrap {
     width: 100%;
+    flex: 1 1 auto;
     position: relative;
     overflow: hidden;
     border-radius: 12px;
@@ -318,31 +345,71 @@
     font-size: 12px;
     opacity: 0.55;
   }
-  /* 工具条：底部半透明覆盖（容器 pointer-events:none → 空隙透给画布拖拽）。
-     v0.2.55：两行分组（动画 / 视角与导出），全部消费主题 token ——
-     原 rgba 硬编码暗色胶囊在浅色主题（glass 等 21 套）下对比度脏。 */
-  .skin3d-bar {
-    position: absolute;
-    left: 6px;
-    right: 6px;
-    bottom: 6px;
-    z-index: 2;
+  /* 行 1：视角/导出图标按钮（44px 圆形热区，一行 6 枚不换行）。 */
+  .skin3d-tools {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
-    align-items: center;
-    pointer-events: none;
-  }
-  .skin3d-bar-row {
-    display: flex;
-    flex-wrap: wrap; /* 手机窄屏自动换行 */
-    gap: 6px;
+    flex-wrap: nowrap;
+    gap: 8px;
     justify-content: center;
     align-items: center;
-    pointer-events: none;
   }
-  /* 统一按钮基形：token 配色 + 全态 + ≥44px 点击热区（视觉保持紧凑，
-     热区经 ::after 向外扩 7px —— 30px 视觉 + 7×2 ≈ 44px，移动端最小
+  .skin3d-tool {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    padding: 0;
+    border-radius: var(--r-pill, 999px);
+    border: var(--border-w, 1px) solid var(--border-dim, rgba(255, 255, 255, 0.5));
+    background: var(--bg-panel-2, rgba(10, 12, 16, 0.55));
+    color: var(--text, #e8ebf1);
+    cursor: pointer;
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    transition:
+      transform var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      background-color var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      border-color var(--motion-fast, 140ms) var(--ease-out, ease-out),
+      color var(--motion-fast, 140ms) var(--ease-out, ease-out);
+  }
+  .skin3d-tool :global(.icon) {
+    width: 20px;
+    height: 20px;
+    color: var(--accent, #4aa3ff);
+  }
+  .skin3d-tool:hover {
+    background: var(--bg-hover, rgba(36, 33, 67, 0.06));
+    border-color: var(--border, rgba(255, 255, 255, 0.72));
+  }
+  .skin3d-tool:active { transform: var(--btn-active-t, scale(0.94)); }
+  .skin3d-tool.on {
+    background: var(--accent-dim, transparent);
+    border-color: var(--accent, #4aa3ff);
+  }
+  .skin3d-tool.on :global(.icon) { color: var(--accent, #4aa3ff); }
+  /* 行 2：动画/视角预设 chips —— overflow-x 横向滑动（禁 wrap，永远单行），
+     滚动条隐藏、两端渐隐提示可滑。 */
+  .skin3d-anims {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 6px;
+    align-items: center;
+    overflow-x: auto;
+    padding: 2px 4px 4px;
+    scrollbar-width: none;
+  }
+  .skin3d-anims::-webkit-scrollbar { display: none; }
+  .skin3d-sep {
+    flex: none;
+    width: 1px;
+    height: 18px;
+    margin: 0 2px;
+    background: var(--border-dim, rgba(255, 255, 255, 0.4));
+  }
+  /* 统一 chip 基形：token 配色 + 全态 + ≥44px 点击热区（视觉保持紧凑，
+     热区经 ::after 向外扩 —— 30px 视觉 + 7×2 ≈ 44px，移动端最小
      热区规范；伪元素不接收视觉，只吃点击，且不参与 flex 布局）。 */
   .skin3d-chip {
     pointer-events: auto;
@@ -393,8 +460,5 @@
     color: var(--accent, #4aa3ff);
   }
   .skin3d-chip.on :global(.icon) { color: var(--accent, #4aa3ff); }
-  /* 视角/导出操作组：强调色图标与动画组拉开层级 */
-  .skin3d-op :global(.icon) { color: var(--accent, #4aa3ff); }
-  .skin3d-op.on { background: var(--accent-dim, transparent); }
 
 </style>

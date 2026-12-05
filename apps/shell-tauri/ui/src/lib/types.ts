@@ -167,7 +167,8 @@ export type ControlLayout = {
 export type MsPrompt = { userCode: string; verificationUri: string; message?: string | null };
 export type MsResult = { ok: boolean; error?: string | null; account?: Account | null };
 
-export type Page = "home" | "versions" | "download" | "accounts" | "settings" | "logs" | "multiplayer";
+/* v0.2.58 新增 "rustmc"：Horizon 26.3 Rust 原生 Minecraft 页（无 JVM 引擎）导航位 */
+export type Page = "home" | "versions" | "download" | "accounts" | "settings" | "logs" | "multiplayer" | "rustmc";
 
 export const KIND_LABELS: Record<string, string> = {
   release: "正式版",
