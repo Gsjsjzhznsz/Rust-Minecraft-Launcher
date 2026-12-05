@@ -327,11 +327,10 @@ fn b64_decode(s: &str) -> Result<Vec<u8>> {
         if c == b'=' || c == b'\n' || c == b'\r' || c == b' ' || c == b'\t' {
             continue;
         }
-        let v = TBL
-            .iter()
-            .position(|&t| t == c)
-            .ok_or_else(|| Error::Other(format!("textures 元数据 base64 含非法字符 {c:#04x}")))?
-            as u32;
+        let v =
+            TBL.iter().position(|&t| t == c).ok_or_else(|| {
+                Error::Other(format!("textures 元数据 base64 含非法字符 {c:#04x}"))
+            })? as u32;
         acc = (acc << 6) | v;
         bits += 6;
         if bits >= 8 {
@@ -360,8 +359,12 @@ pub async fn refresh(
     let resp = client.post(&url).json(&body).send().await?;
     let status = resp.status();
     let text = resp.text().await?;
-    let parsed: YggAuthResp = serde_json::from_str(&text)
-        .map_err(|e| Error::Other(format!("认证服务器响应异常（HTTP {status}）：{e}；{:.120}", text)))?;
+    let parsed: YggAuthResp = serde_json::from_str(&text).map_err(|e| {
+        Error::Other(format!(
+            "认证服务器响应异常（HTTP {status}）：{e}；{:.120}",
+            text
+        ))
+    })?;
     if !status.is_success() {
         let msg = parsed
             .error_message
@@ -369,7 +372,9 @@ pub async fn refresh(
         return Err(Error::Other(format!("令牌刷新失败：{msg}")));
     }
     if parsed.access_token.is_empty() {
-        return Err(Error::Other("令牌刷新失败：服务器未返回新 accessToken".into()));
+        return Err(Error::Other(
+            "令牌刷新失败：服务器未返回新 accessToken".into(),
+        ));
     }
     Ok(parsed.access_token)
 }
@@ -445,7 +450,11 @@ pub async fn fetch_profile_textures(
     }
     let prof: Prof = serde_json::from_str(&text)
         .map_err(|e| Error::Other(format!("profile 响应解析失败：{e}；{:.120}", text)))?;
-    let Some(value) = prof.properties.iter().find(|p| p.name == "textures").map(|p| p.value.clone())
+    let Some(value) = prof
+        .properties
+        .iter()
+        .find(|p| p.name == "textures")
+        .map(|p| p.value.clone())
     else {
         return Ok(None);
     };
@@ -488,7 +497,9 @@ async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> 
 /// 透明）；本地 PNG 服务启动器侧预览/展示，并为离线场景兜底。
 pub async fn sync_account_skin(client: &reqwest::Client, account: &Account) -> Option<Account> {
     let server = account.authlib_server.as_deref()?.to_string();
-    let tex = fetch_profile_textures(client, &server, &account.uuid).await.ok()??;
+    let tex = fetch_profile_textures(client, &server, &account.uuid)
+        .await
+        .ok()??;
     let mut out = account.clone();
     if let Some(skin_url) = tex.skin_url {
         if let Ok(bytes) = download_bytes(client, &skin_url).await {

@@ -2121,7 +2121,13 @@ pub unsafe extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeCreateGam
     env: *mut JNIEnv,
     _class: jclass,
 ) -> jobject {
-    unsafe { zero_direct_buffer(env, GAMEPAD_BUTTON_ZERO.as_ptr(), GAMEPAD_BUTTON_ZERO.len() as i64) }
+    unsafe {
+        zero_direct_buffer(
+            env,
+            GAMEPAD_BUTTON_ZERO.as_ptr(),
+            GAMEPAD_BUTTON_ZERO.len() as i64,
+        )
+    }
 }
 
 /// FCL 3.4.1 新增：手柄轴缓冲（()Ljava/nio/ByteBuffer;）—— 零化缓冲
@@ -2131,7 +2137,13 @@ pub unsafe extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeCreateGam
     env: *mut JNIEnv,
     _class: jclass,
 ) -> jobject {
-    unsafe { zero_direct_buffer(env, GAMEPAD_AXIS_ZERO.as_ptr(), GAMEPAD_AXIS_ZERO.len() as i64) }
+    unsafe {
+        zero_direct_buffer(
+            env,
+            GAMEPAD_AXIS_ZERO.as_ptr(),
+            GAMEPAD_AXIS_ZERO.len() as i64,
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
