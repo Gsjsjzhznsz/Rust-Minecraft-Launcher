@@ -932,8 +932,13 @@ async fn repair_assets(
     Ok(0)
 }
 
-/// 启动前自动补全缺失资产（阻塞，进度写启动控制台；缺失为 0 时瞬时返回）。
-fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
+/// 启动前自动补全缺失资产（进度写启动控制台；缺失为 0 时瞬时返回）。
+/// v0.2.56：block_on 改纯 await —— 此前在 async 命令（launch_game）内嵌套
+/// runtime block_on，阻塞 tokio 工作线程且与内部任务抢调度，弱网/大包时
+/// 整个启动链表现为「卡死」（用户实测：直接启动卡住，手动点运行时管理页
+/// 的下载按钮 —— spawn 非阻塞路径 —— 反而可用）。同款修复：ensure_lwjgl_pack /
+/// ensure_renderer / ensure_turnip_pack 三处。
+async fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
     let status = instance::count_missing_assets(version_id).map_err(|e| e.to_string())?;
     if status.index_id.is_empty() {
         return Err(format!(
@@ -969,7 +974,7 @@ fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> 
     .ok();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
     let app2 = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let forwarder = tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
             // v0.2.43：结构化阶段事件与文本日志同步发（主页 LaunchOverlay 消费前者）。
             if ev.stage == "error" {
@@ -1018,11 +1023,13 @@ fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> 
     });
     let client = meta::http_client();
     let vid = version_id.to_string();
-    tauri::async_runtime::block_on(async move { instance::repair_assets(&client, &vid, tx).await })
+    instance::repair_assets(&client, &vid, tx)
+        .await
         .map(|n| {
             let _ = n;
         })
         .map_err(|e| format!("资产自动补全失败（可在设置页手动重试）：{e}"))?;
+    let _ = forwarder.await; // 排空进度事件（含 done/error 终态）
     Ok(())
 }
 
@@ -4322,8 +4329,10 @@ fn dump_crash_evidence(
 }
 
 /// Android 启动前置：LWJGL 安卓 pack 缺失时阻塞在线下载（进度写启动控制台）。
+/// v0.2.56：async 化（block_on 嵌套 async 命令 = 启动卡死根因，见
+/// ensure_assets_ready 文档）。
 #[cfg(target_os = "android")]
-fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
+async fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
     if lwjgl::is_installed() {
         return Ok(());
     }
@@ -4336,7 +4345,7 @@ fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
     let app2 = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let forwarder = tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
             // v0.2.43：结构化阶段事件同步发。
             if ev.stage == "error" {
@@ -4365,14 +4374,17 @@ fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
         }
     });
     let client = meta::http_client();
-    tauri::async_runtime::block_on(async move { lwjgl::download_and_install(&client, tx).await })
+    lwjgl::download_and_install(&client, tx)
+        .await
         .map_err(|e| format!("LWJGL 安卓包下载失败：{e}"))?;
+    let _ = forwarder.await;
     Ok(())
 }
 
 /// Android 启动前置：当前渲染层缺失时阻塞在线下载。
+/// v0.2.56：async 化（同 ensure_lwjgl_pack，block_on 卡死根因消除）。
 #[cfg(target_os = "android")]
-fn ensure_renderer(app: &AppHandle) -> Result<(), String> {
+async fn ensure_renderer(app: &AppHandle) -> Result<(), String> {
     let active = renderers::active();
     if renderers::is_installed(&active) {
         return Ok(());
@@ -4392,7 +4404,7 @@ fn ensure_renderer(app: &AppHandle) -> Result<(), String> {
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
     let app2 = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let forwarder = tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
             // v0.2.43：结构化阶段事件同步发。
             if ev.stage == "error" {
@@ -4421,10 +4433,10 @@ fn ensure_renderer(app: &AppHandle) -> Result<(), String> {
         }
     });
     let client = meta::http_client();
-    tauri::async_runtime::block_on(async move {
-        renderers::download_and_install(&client, &renderers::active(), tx).await
-    })
-    .map_err(|e| format!("渲染层下载失败：{e}"))?;
+    renderers::download_and_install(&client, &renderers::active(), tx)
+        .await
+        .map_err(|e| format!("渲染层下载失败：{e}"))?;
+    let _ = forwarder.await;
     Ok(())
 }
 
@@ -4432,8 +4444,9 @@ fn ensure_renderer(app: &AppHandle) -> Result<(), String> {
 /// 仅在 ①当前渲染层为 zink ②主机有 KGSL 节点（/dev/kgsl-3d0，免 root
 /// Adreno 的现实接口）时下载；Mali 等设备直接跳过，行为与 v0.2.16 一致。
 /// 下载失败不阻塞启动（探针仍会尝试厂商 ICD/loader，全败则干净回退）。
+/// v0.2.56：async 化（同 ensure_lwjgl_pack）。
 #[cfg(target_os = "android")]
-fn ensure_turnip_pack(app: &AppHandle) {
+async fn ensure_turnip_pack(app: &AppHandle) {
     if renderers::active() != "zink" || !renderers::turnip_host_gate() {
         return;
     }
@@ -4455,7 +4468,7 @@ fn ensure_turnip_pack(app: &AppHandle) {
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
     let app2 = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let forwarder = tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
             let line = if ev.stage == "error" {
                 format!(
@@ -4475,9 +4488,8 @@ fn ensure_turnip_pack(app: &AppHandle) {
         }
     });
     let client = meta::http_client();
-    let r = tauri::async_runtime::block_on(async move {
-        renderers::download_and_install(&client, renderers::TURNIP_PACK_ID, tx).await
-    });
+    let r = renderers::download_and_install(&client, renderers::TURNIP_PACK_ID, tx).await;
+    let _ = forwarder.await;
     match r {
         Ok(_) => log("[quartz] Turnip 驱动就绪（本次启动即可被 zink 探测）".into()),
         Err(e) => log(format!(
@@ -4593,6 +4605,56 @@ async fn launch_game(
             );
         }
     }
+    // v0.2.56：外置登录令牌启动前轮换 + 皮肤同步（launch-1796446345 根因：
+    // littleskin accessToken 72h 有效期、启动器从不刷新 —— 过期 47h 后游戏内
+    // InvalidCredentialsException「Failed to fetch user properties」→ 第三方
+    // 账号无皮肤/进不了正版服）。刷新失败不阻塞启动（离线/服务器不可达时
+    // 照常进游戏，仅失去会话语义），但错误文案给出明确自救动作。
+    {
+        let needs_auth = auth::active_account()
+            .ok()
+            .flatten()
+            .map(|acc| matches!(acc.kind, auth::AccountKind::Authlib))
+            .unwrap_or(false);
+        if needs_auth {
+            if let Ok(Some(acc)) = auth::active_account() {
+                let client = meta::http_client();
+                match auth::authlib::ensure_fresh_token(&client, &acc).await {
+                    Ok(updated) => {
+                        // 尽力而为皮肤同步（公开 profile 纹理 → 本地 PNG + 模型回写；
+                        // 3D 预览与账号卡即时生效，失败仅提示不阻塞）。
+                        let skin_synced = auth::authlib::sync_account_skin(&client, &updated)
+                            .await
+                            .is_some();
+                        if auth::add_account(updated).is_ok() {
+                            let _ = app.emit(
+                                "launch://log",
+                                &LaunchLog {
+                                    source: "quartz".into(),
+                                    line: if skin_synced {
+                                        "[quartz] 外置登录令牌已自动轮换，皮肤已同步（yggdrasil）".into()
+                                    } else {
+                                        "[quartz] 外置登录令牌已自动轮换（yggdrasil refresh）".into()
+                                    },
+                                },
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        let _ = app.emit(
+                            "launch://log",
+                            &LaunchLog {
+                                source: "quartz".into(),
+                                line: format!(
+                                    "[quartz] 外置登录令牌校验失败：{e}；游戏将使用现有凭据继续启动"
+                                ),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
     #[cfg(target_os = "android")]
     {
         // v0.2.51：旧版 LWJGL pack（修订版<3，缺 GLFW 3.4 API → MC 26.2
@@ -4600,7 +4662,7 @@ async fn launch_game(
         //（4.3MB，进度照常上报）—— build_plan_for 读 classes_jar() 必须看到
         // 新包，先删后装再装配，杜绝「计划里的 jar 已被删」竞态。
         let _ = lwjgl::upgrade_in_place();
-        ensure_lwjgl_pack(&app)?;
+        ensure_lwjgl_pack(&app).await?;
     }
     let (version, plan, major) = build_plan_for(
         &version_id,
@@ -4613,17 +4675,17 @@ async fn launch_game(
         return Err(format!("RUNTIME_MISSING:{major}"));
     }
     // 资源自动化（v9）：启动前 stat 扫描资产完整性，缺失则阻塞补全（进度写启动控制台）。
-    ensure_assets_ready(&version_id, &app)?;
+    ensure_assets_ready(&version_id, &app).await?;
     #[cfg(target_os = "android")]
     {
         emit_launch_phase(&app, "lwjgl", "检查 LWJGL 安卓包", 30.0, "");
-        ensure_lwjgl_pack(&app)?;
+        ensure_lwjgl_pack(&app).await?;
         emit_launch_phase(&app, "renderer", "检查渲染层", 45.0, "");
-        ensure_renderer(&app)?;
+        ensure_renderer(&app).await?;
         // v0.2.17：骁龙（KGSL）+ zink 时预取 Turnip 开源驱动包
         //（不阻塞失败，探针层面有完整兑底链）
         emit_launch_phase(&app, "renderer", "检查 Turnip 驱动包", 60.0, "");
-        ensure_turnip_pack(&app);
+        ensure_turnip_pack(&app).await;
         // 显示桥落位（:game 进程 dlopen）：覆盖 Pojav APK 提取的旧 C 版 pojavexec
         //（jar↔so 错位根因）。
         let _ = &state;

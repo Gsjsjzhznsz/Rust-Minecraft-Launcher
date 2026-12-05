@@ -14,8 +14,8 @@
 //!   本库仅被游戏侧 OpenJDK dlopen，壳层（ART）经 dlsym 调 C ABI
 
 use jni_sys::{
-    jboolean, jbyteArray, jclass, jint, jlong, jmethodID, jobject, jstring, jvalue, JNIEnv, JavaVM,
-    JNI_OK, JNI_VERSION_1_4,
+    jboolean, jbyteArray, jclass, jint, jintArray, jlong, jmethodID, jobject, jstring, jvalue,
+    JNIEnv, JavaVM, JNI_OK, JNI_VERSION_1_4,
 };
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -2066,6 +2066,75 @@ pub unsafe extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbi
 }
 
 // ---------------------------------------------------------------------------
+// jar 契约：pack r5（FCL LWJGL 3.4.1 组件集）新增 native 兑底 stub ——
+// MC 26.2 需要 3.4.1 的 Preedit/IME 绑定（GLFWPreeditCallbackI 实机
+// NoClassDefFoundError，launch-1796446345），组件集整体切换 3.4.1 后
+// FCL 新增的 5 个 JNI native 必须有人导出（惰性解析：缺失符号在首次调用
+// 处 UnsatisfiedLinkError 崩溃）。gamepad/notify 语义桥不实现 —— 恒
+// 「未连接/未处理」安全兜底：缓冲类返回零化内存的 DirectByteBuffer
+//（绝不返回 null，Java 侧 ensureGamepadBuffers 无空判），指针类返回
+// 零化静态缓冲地址，布尔类返回 false。
+// ---------------------------------------------------------------------------
+
+/// FCL 3.4.1 新增：启动器通知（(I[I)Z）—— 无对应消费语义，恒 false（未处理）。
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeNotifyLauncher(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    _what: jint,
+    _data: jintArray,
+) -> jboolean {
+    0
+}
+
+/// FCL 3.4.1 新增：手柄直接输入开关（()Z）—— 无手柄桥，恒 false。
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeEnableGamepadDirectInput(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jboolean {
+    0
+}
+
+/// 零化静态缓冲（进程生命周期有效；手柄恒未连接 = 全零语义）。
+static GAMEPAD_BUTTON_ZERO: [u8; 256] = [0; 256];
+static GAMEPAD_AXIS_ZERO: [u8; 128] = [0; 128];
+static GAMEPAD_DATA_ZERO: [u8; 1024] = [0; 1024];
+
+/// 零化内存 → JNI DirectByteBuffer（vtbl NewDirectByteBuffer；env 缺失/
+/// 反射失败返回 null —— 仅在 JVM 已进入 native 调用时到达，实际不可达）。
+unsafe fn zero_direct_buffer(env: *mut JNIEnv, ptr: *const u8, len: i64) -> jobject {
+    if env.is_null() {
+        return ptr::null_mut();
+    }
+    let tbl = unsafe { env_tbl(env) };
+    match tbl.NewDirectByteBuffer {
+        Some(f) => unsafe { f(env, ptr as *mut c_void, len) },
+        None => ptr::null_mut(),
+    }
+}
+
+/// FCL 3.4.1 新增：手柄按键缓冲（()Ljava/nio/ByteBuffer;）—— 零化缓冲
+///（全键释放），绝不返回 null（Java 侧无空判，null 即 NPE）。
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeCreateGamepadButtonBuffer(
+    env: *mut JNIEnv,
+    _class: jclass,
+) -> jobject {
+    unsafe { zero_direct_buffer(env, GAMEPAD_BUTTON_ZERO.as_ptr(), GAMEPAD_BUTTON_ZERO.len() as i64) }
+}
+
+/// FCL 3.4.1 新增：手柄轴缓冲（()Ljava/nio/ByteBuffer;）—— 零化缓冲
+///（轴归零），绝不返回 null。
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeCreateGamepadAxisBuffer(
+    env: *mut JNIEnv,
+    _class: jclass,
+) -> jobject {
+    unsafe { zero_direct_buffer(env, GAMEPAD_AXIS_ZERO.as_ptr(), GAMEPAD_AXIS_ZERO.len() as i64) }
+}
+
+// ---------------------------------------------------------------------------
 // jar 契约：GLFW native 方法
 // ---------------------------------------------------------------------------
 
@@ -2410,6 +2479,18 @@ pub unsafe extern "system" fn Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos(
     let s = state();
     *s.cursor.lock().unwrap() = (x, y);
     *s.cursor_last.lock().unwrap() = (x, y);
+}
+
+/// GLFW.internalGetGamepadDataPointer —— pack r5（FCL LWJGL 3.4.1）新增
+///（()J）：ensureGamepadBuffers 据此指针构造手柄数据视图。返回零化静态
+/// 缓冲地址 = 手柄恒未连接语义（全零数据），调用方读到的键/轴全为释放态，
+/// 不会悬空、不会 NPE。真实手柄桥待 M2+。
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_lwjgl_glfw_GLFW_internalGetGamepadDataPointer(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jlong {
+    GAMEPAD_DATA_ZERO.as_ptr() as jlong
 }
 
 /// PojavRendererInit.nativeInitGl4esInternals —— MobileGlues/ANGLE 不需要，

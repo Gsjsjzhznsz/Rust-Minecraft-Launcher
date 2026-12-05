@@ -5,12 +5,12 @@
  * 永远只剩默认 Steve。authlib 账号游戏内皮肤来自其 Yggdrasil 服务器
  * （启动注入 authlib-injector 指向同源），预览理应同源 —— 拉该账号
  * profile 纹理端点：
- *   GET {authlibServer}/sessionserver/session/minecraft/profile/<uuid>?unsigned=false
- *   → properties[name="textures"].value = base64(JSON)
- *   → textures.SKIN.url / textures.SKIN.metadata.model（"slim"|"default"，
- *     default 映射 classic）
- *   → textures.CAPE.url（有披风才出现）
- * 皮肤/披风图 URL 落在皮肤站自家域/CDN（littleskin.cn / texture.littleskin.cn）。
+ *   GET {authlibServer}/sessionserver/session/minecraft/profile/<uuid>?unsigned=true
+ *   （v0.2.56 根因修复：unsigned=false = 签名版 profile，Yggdrasil 服务器
+ *    要求 Bearer accessToken（littleskin 实测 401 InvalidCredentials），
+ *    前端无令牌 → 恒 401 → dataUrl 恒空 → 3D 预览只剩默认 Steve。
+ *    unsigned=true = 公开 profile，无认证即返回 textures（skin url+model+cape），
+ *    预览无需签名校验，语义与 authlib-injector 游戏内拉取（unsigned）一致。）
  *
  * HTTP 通道（两条链，直连失败必走第二条）：
  *   1) 前端直连 fetch：演示态（浏览器无 CSP）与开 CORS 的皮肤站可用；
@@ -109,7 +109,7 @@ async function fetchAuthlibSkinInfo(uuid: string, server: string): Promise<SkinI
   const base = server.trim().replace(/\/+$/, "");
   if (!base || !uuid) return null;
   const text = await httpGetText(
-    `${base}/sessionserver/session/minecraft/profile/${uuid}?unsigned=false`,
+    `${base}/sessionserver/session/minecraft/profile/${uuid}?unsigned=true`,
   );
   if (!text) return null;
   let tex: YggTextures | null = null;

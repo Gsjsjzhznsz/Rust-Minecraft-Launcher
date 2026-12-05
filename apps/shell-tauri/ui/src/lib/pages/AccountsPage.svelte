@@ -30,7 +30,12 @@
        操作：皮肤管理 / 刷新 / 复制 UUID / 删除）；
      - 登录 = 弹窗内三方式（离线 / 微软设备码 / authlib 外置）；
      - v0.2.42 皮肤管理 = 本地皮肤上传（PNG → 本机 Yggdrasil 皮肤服务，
-       authlib-injector 注入，离线/微软账号实装）。 */
+       authlib-injector 注入，离线/微软账号实装）；
+     - v0.2.57 预览卡重设计 = 四段信息层次：卡片头（「玩家预览」标题 +
+       当前账号身份行 + 模型徽章 classic/slim）→ 画布区（加载态 chip 覆盖，
+       不遮底部工具条）→ 来源信息行（皮肤来源 本地上传/皮肤站/默认形象 +
+       披风状态 + 回退说明）→ 操作行（上传/移除皮肤、换/移除披风，复用
+       皮肤管理弹窗同一套 handler / invoke 接线）。 */
 
   $effect(() => {
     setSubTitle("");
@@ -123,6 +128,8 @@
       await invoke("set_account_skin", { uuid: skinTarget.uuid, model: skinModel, bytes });
       skinInfo = { ...skinInfo, model: skinModel, dataUrl: `data:image/png;base64,${btoa(bin)}` };
       toast("皮肤已保存（下次启动生效）", "ok");
+      // v0.2.57：操作对象是当前预览账号时回读刷新预览卡（纯前端状态同步）。
+      refreshPreviewIfCurrent(skinTarget.uuid);
     } catch (err) {
       toast(String(err), "err");
     } finally {
@@ -150,6 +157,7 @@
       // 保留皮肤字段只更新披风（皮肤与披风互不依赖）。
       skinInfo = { ...skinInfo, capeUrl: `data:image/png;base64,${btoa(bin)}` };
       toast("披风已保存（下次启动生效）", "ok");
+      refreshPreviewIfCurrent(skinTarget.uuid);
     } catch (err) {
       toast(String(err), "err");
     } finally {
@@ -166,6 +174,7 @@
       await invoke("clear_account_cape", { uuid: skinTarget.uuid });
       skinInfo = { ...skinInfo, capeUrl: null };
       toast("披风已清除", "ok");
+      refreshPreviewIfCurrent(skinTarget.uuid);
     } catch (err) {
       toast(String(err), "err");
     } finally {
@@ -182,6 +191,7 @@
       // 披风与皮肤互不依赖：清皮肤不动披风字段。
       skinInfo = { ...skinInfo, model: null, dataUrl: null };
       toast("皮肤已清除", "ok");
+      refreshPreviewIfCurrent(skinTarget.uuid);
     } catch (err) {
       toast(String(err), "err");
     } finally {
@@ -195,31 +205,110 @@
   const current = $derived(accountsState.list.find((a) => a.selected) ?? null);
 
   // ---- v0.2.45 账号 3D 皮肤模型预览（参照皮肤站 skinview3d）----
-  // 当前账号皮肤（get_account_skin：本地上传皮肤 / 皮肤站 textures）。
+  // v0.2.57 预览卡信息层次重设计：皮肤来源独立成态（本地上传 / 皮肤站 /
+  // 默认形象），驱动来源徽章与回退说明；装载管线抽成 loadPreviewSkin，
+  // effect 首跑与卡片/弹窗操作成功后的回读共用同一入口。
+  type SkinSource = "local" | "server" | "default";
   let curSkin = $state<SkinInfo>({ model: null, dataUrl: null, capeUrl: null });
+  let curSkinSource = $state<SkinSource>("default");
   let curSkinLoading = $state(false);
+
+  function kindLabel(kind: string): string {
+    return kind === "offline" ? "离线账号" : kind === "microsoft" ? "微软账号" : "外置登录账号";
+  }
+  /** authlib API 根 → 站点 host（身份行展示皮肤来自哪个皮肤站）。 */
+  function hostOf(url: string): string {
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  }
+
+  /** 当前账号皮肤装载（get_account_skin → authlib 远程补全，v0.2.55 语义
+   *  原样保留）；切换账号后的过期响应按 uuid 丢弃，不回写旧账号数据。 */
+  async function loadPreviewSkin(acc: AccountEntry) {
+    const uuid = acc.uuid;
+    curSkinLoading = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const r = await invoke<SkinInfo>("get_account_skin", { uuid });
+      if (current?.uuid !== uuid) return;
+      let info: SkinInfo = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
+      let src: SkinSource = info.dataUrl ? "local" : "default";
+      // v0.2.55：authlib 账号本地未上传 → 外置服务器 profile 纹理补全（缓存/静默）。
+      if (!info.dataUrl) {
+        info = await resolveAuthlibSkin(acc, info);
+        if (current?.uuid !== uuid) return;
+        if (info.dataUrl) src = "server";
+      }
+      curSkin = info;
+      curSkinSource = src;
+    } catch {
+      if (current?.uuid !== uuid) return;
+      curSkin = { model: null, dataUrl: null, capeUrl: null };
+      curSkinSource = "default";
+    } finally {
+      if (current?.uuid === uuid) curSkinLoading = false;
+    }
+  }
+
   $effect(() => {
     const acc = current;
     if (!acc) {
       curSkin = { model: null, dataUrl: null, capeUrl: null };
+      curSkinSource = "default";
+      curSkinLoading = false;
       return;
     }
-    curSkinLoading = true;
-    (async () => {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const r = await invoke<SkinInfo>("get_account_skin", { uuid: acc.uuid });
-        let info: SkinInfo = { model: r.model ?? null, dataUrl: r.dataUrl ?? null, capeUrl: r.capeUrl ?? null };
-        // v0.2.55：authlib 账号本地未上传 → 外置服务器 profile 纹理补全（缓存/静默）。
-        if (!info.dataUrl) info = await resolveAuthlibSkin(acc, info);
-        curSkin = info;
-      } catch {
-        curSkin = { model: null, dataUrl: null, capeUrl: null };
-      } finally {
-        curSkinLoading = false;
-      }
-    })();
+    void loadPreviewSkin(acc);
   });
+
+  /** 卡片/弹窗皮肤操作成功后，若对象是当前预览账号则回读刷新预览
+   *  （同一 get_account_skin 通道；纯前端状态同步，不改 invoke 语义）。 */
+  function refreshPreviewIfCurrent(uuid: string) {
+    if (current && current.uuid === uuid) void loadPreviewSkin(current);
+  }
+
+  /* v0.2.57 预览卡快捷操作：与皮肤管理弹窗共用同一隐藏 file input 和
+     同一套 handler / invoke 接线（set/clear_account_skin|cape），仅前置
+     对齐 skinTarget / skinModel —— 上传模型跟随当前预览的模型类型。 */
+  function cardPickSkin() {
+    if (!current || skinBusy) return;
+    skinTarget = { uuid: current.uuid, username: current.username };
+    skinModel = curSkin.model === "slim" ? "slim" : "classic";
+    skinInput?.click();
+  }
+  function cardPickCape() {
+    if (!current || skinBusy) return;
+    skinTarget = { uuid: current.uuid, username: current.username };
+    capeInput?.click();
+  }
+  function cardClearSkin() {
+    if (!current || skinBusy) return;
+    skinTarget = { uuid: current.uuid, username: current.username };
+    void clearSkin();
+  }
+  function cardClearCape() {
+    if (!current || skinBusy) return;
+    skinTarget = { uuid: current.uuid, username: current.username };
+    void clearCape();
+  }
+
+  /* 来源徽章（获取中 / 本地上传 / 皮肤站 / 默认形象）与回退说明文案 */
+  const curSourceBadge = $derived.by(() => {
+    if (curSkinLoading) return { cls: "badge-dim", label: "获取中…" };
+    if (curSkinSource === "local") return { cls: "badge-ok", label: "本地上传" };
+    if (curSkinSource === "server") return { cls: "badge-info", label: "皮肤站" };
+    return { cls: "badge-dim", label: "默认形象" };
+  });
+  const curSourceNote = $derived.by(() => {
+    if (curSkinLoading || !current || curSkinSource !== "default") return "";
+    return current.kind === "authlib"
+      ? "未获取到皮肤，展示默认形象；可上传本地皮肤或稍后重试。"
+      : "未上传皮肤，展示游戏内默认形象。";
+  });
+  const curModelLabel = $derived(curSkin.model === "slim" ? "纤细 Alex" : "经典 Steve");
 
   /** 默认 Steve 皮肤（64x64 程序化生成）：未配置皮肤时预览模型不空白 ——
    *  头(发/脸/眼/嘴) + 青色上衣 + 蓝裤 + 肤色手臂，与游戏内默认形象一致。 */
@@ -314,22 +403,87 @@
 
 <section class="page">
   <div class="acc-layout rise" style="--i:0">
-    <!-- ActionsLayout（参照实现 weight 3）：皮肤模型预览 + 添加账号 -->
+    <!-- ActionsLayout（参照实现 weight 3）：3D 皮肤预览卡 + 添加账号。
+         v0.2.57 四段层次：卡片头（标题+账号身份+模型徽章）→ 画布区
+         （加载态 chip，不遮底部工具条）→ 来源信息行 → 操作行。 -->
     <div class="card panel acc-actions">
-      <div class="acc-preview" class:empty={!current}>
+      <div class="acc-pv-head">
+        <div class="acc-pv-title">
+          <Icon name="user" />
+          <h3>玩家预览</h3>
+          {#if current}
+            <span class="badge badge-dim">{curModelLabel}</span>
+          {:else}
+            <span class="badge badge-dim">未选择账号</span>
+          {/if}
+        </div>
         {#if current}
-          <SkinModel3D dataUrl={curSkin.dataUrl ?? defaultSkin} model={curSkin.model === "slim" ? "slim" : "classic"} capeUrl={curSkin.capeUrl} height={240} />
-          <div class="acc-preview-name">{current.username}</div>
-          <div class="acc-preview-note">
-            {current.kind === "offline" ? "离线账号" : current.kind === "microsoft" ? "微软账号" : "外置登录账号"}
-            · 拖拽旋转 / 双指缩放 · {curSkinLoading ? "皮肤加载中…" : curSkin.dataUrl ? "已配置皮肤" : "默认形象"}{curSkin.capeUrl ? " · 已配置披风" : ""}
+          <div class="acc-pv-who">
+            <span class="avatar" style={avatarStyle(current.uuid)}>{avatarLetter(current.username)}</span>
+            <div class="acc-pv-who-text">
+              <span class="acc-pv-name">{current.username}</span>
+              <span class="acc-pv-kind">
+                {kindLabel(current.kind)}{current.kind === "authlib" && current.authlibServer ? ` · ${hostOf(current.authlibServer)}` : ""}
+              </span>
+            </div>
           </div>
-        {:else}
-          <SkinModel3D dataUrl={defaultSkin} model="classic" height={240} />
-          <div class="acc-preview-name">未选择账号</div>
-          <div class="acc-preview-note">添加账号后此处显示当前账号皮肤预览</div>
         {/if}
       </div>
+
+      <!-- 画布区：SkinModel3D 的 .skin3d-wrap > canvas 契约与底部工具条不动 -->
+      <div class="acc-pv-stage">
+        {#if current}
+          <SkinModel3D
+            dataUrl={curSkin.dataUrl ?? defaultSkin}
+            model={curSkin.model === "slim" ? "slim" : "classic"}
+            capeUrl={curSkin.capeUrl}
+            height={240}
+          />
+          {#if curSkinLoading}
+            <div class="acc-pv-loading" role="status">
+              <span class="acc-pv-spin" aria-hidden="true"></span>
+              皮肤加载中…
+            </div>
+          {/if}
+        {:else}
+          <SkinModel3D dataUrl={defaultSkin} model="classic" height={240} />
+        {/if}
+      </div>
+
+      {#if current}
+        <div class="acc-pv-meta" aria-live="polite">
+          <div class="acc-pv-meta-row">
+            <span class="acc-pv-meta-key">皮肤来源</span>
+            <span class="badge {curSourceBadge.cls}">{curSourceBadge.label}</span>
+          </div>
+          <div class="acc-pv-meta-row">
+            <span class="acc-pv-meta-key">披风</span>
+            <span class="badge {curSkin.capeUrl ? "badge-ok" : "badge-dim"}">{curSkin.capeUrl ? "已配置披风" : "未配置披风"}</span>
+          </div>
+          {#if curSourceNote}
+            <p class="acc-pv-note">{curSourceNote}</p>
+          {/if}
+        </div>
+
+        <div class="acc-pv-ops" role="toolbar" aria-label="皮肤快捷操作">
+          <button class="btn btn-sm btn-primary" disabled={skinBusy} onclick={cardPickSkin}>
+            {curSkin.dataUrl ? "更换皮肤" : "上传皮肤"}
+          </button>
+          {#if curSkin.dataUrl}
+            <button class="btn btn-sm btn-danger" disabled={skinBusy} onclick={cardClearSkin}>移除皮肤</button>
+          {/if}
+          <button class="btn btn-sm" disabled={skinBusy} onclick={cardPickCape}>
+            {curSkin.capeUrl ? "更换披风" : "上传披风"}
+          </button>
+          {#if curSkin.capeUrl}
+            <button class="btn btn-sm btn-danger" disabled={skinBusy} onclick={cardClearCape}>移除披风</button>
+          {/if}
+        </div>
+        <p class="acc-pv-hint">拖拽旋转 · 双指缩放 · 底部工具条可切换动画与视角</p>
+      {:else}
+        <p class="acc-pv-hint">添加账号后此处显示当前账号的皮肤预览，支持上传皮肤与披风。</p>
+      {/if}
+
       <button class="btn btn-primary acc-add" onclick={() => (loginOpen = true)}>添加账号</button>
     </div>
 
@@ -351,9 +505,7 @@
             <span class="avatar" style={avatarStyle(a.uuid)}>{avatarLetter(a.username)}</span>
             <div class="acc-info">
               <div class="acc-name">{a.username}</div>
-              <div class="acc-type">
-                {a.kind === "offline" ? "离线账号" : a.kind === "microsoft" ? "微软账号" : "外置登录账号"}
-              </div>
+              <div class="acc-type">{kindLabel(a.kind)}</div>
             </div>
             <div class="acc-actions-row" role="toolbar">
               <!-- v0.2.55：3D 皮肤预览入口正经化（原 30px 裸图标 < 44px 移动端
@@ -386,6 +538,23 @@
       {/if}
     </div>
   </div>
+
+  <!-- 隐藏文件选择：预览卡与皮肤管理弹窗共用（同一 handler / invoke 接线）。
+       v0.2.57 前自弹窗 {#if} 块内迁出至页面级常驻，卡片快捷操作随时可用。 -->
+  <input
+    bind:this={skinInput}
+    type="file"
+    accept="image/png,.png"
+    style="display:none"
+    onchange={onSkinPicked}
+  />
+  <input
+    bind:this={capeInput}
+    type="file"
+    accept="image/png,.png"
+    style="display:none"
+    onchange={onCapePicked}
+  />
 
   <!-- 登录方式弹窗（参照实现 LoginMenuOperation：离线 / 微软 / authlib） -->
   {#if loginOpen}
@@ -525,20 +694,6 @@
         <button class="chip" class:active={skinModel === "classic"} onclick={() => (skinModel = "classic")}>经典（Steve）</button>
         <button class="chip" class:active={skinModel === "slim"} onclick={() => (skinModel = "slim")}>纤细（Alex）</button>
       </div>
-      <input
-        bind:this={skinInput}
-        type="file"
-        accept="image/png,.png"
-        style="display:none"
-        onchange={onSkinPicked}
-      />
-      <input
-        bind:this={capeInput}
-        type="file"
-        accept="image/png,.png"
-        style="display:none"
-        onchange={onCapePicked}
-      />
       <div class="ops-row" style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-sm btn-primary" disabled={skinBusy} onclick={() => skinInput?.click()}>
           {skinBusy ? "处理中…" : "上传 / 更换皮肤 PNG"}
@@ -572,22 +727,152 @@
     flex-direction: column;
     gap: 12px;
   }
-  .acc-preview {
-    flex: 1;
+  /* v0.2.57 预览卡四段层次样式：全部消费主题 token（21+ 套主题随动），
+     不硬编码色值；圆角/动效走 --r-* / --motion-* / --ease-*。 */
+  .acc-pv-head {
     display: flex;
     flex-direction: column;
+    gap: 10px;
+  }
+  .acc-pv-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .acc-pv-title h3 {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-display);
+    font-size: 14px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .acc-pv-title :global(.icon) {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    color: var(--accent);
+  }
+  /* 账号身份行：头像 + 用户名 + 账号类型（外置账号附皮肤站 host） */
+  .acc-pv-who {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .acc-pv-who .avatar {
+    width: 38px;
+    height: 38px;
+    font-size: 16px;
+  }
+  .acc-pv-who-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .acc-pv-name {
+    font-size: 15px;
+    font-weight: 800;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .acc-pv-kind {
+    font-size: 11.5px;
+    color: var(--text-faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 画布区：居中留白 + 内嵌面板感；flex:1 吃掉卡片余高（与右列等高时
+     模型垂直居中），加载态 chip 覆盖左上角（底部工具条与画布拖拽
+     不受影响 —— pointer-events:none） */
+  .acc-pv-stage {
+    position: relative;
+    flex: 1;
+    display: flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    padding: 18px 12px;
-    border-radius: var(--r-md, 12px);
+    min-height: 0;
+    padding: 10px;
+    border: var(--border-w) solid var(--border-dim);
+    border-radius: var(--r-md);
     background: var(--bg-inset);
-    min-height: 140px;
-    text-align: center;
   }
-  .acc-avatar { width: 64px; height: 64px; font-size: 26px; }
-  .acc-preview-name { font-weight: 800; font-size: 15px; }
-  .acc-preview-note { font-size: 11.5px; color: var(--text-faint); line-height: 1.5; }
+  .acc-pv-loading {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border: var(--border-w) solid var(--border-dim);
+    border-radius: var(--r-pill);
+    background: var(--bg-panel-2);
+    color: var(--text-dim);
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: none;
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+  }
+  .acc-pv-spin {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    border: 2px solid var(--border-dim);
+    border-top-color: var(--accent);
+    border-radius: var(--r-pill);
+    animation: acc-pv-spin 0.9s linear infinite;
+  }
+  @keyframes acc-pv-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  /* 来源信息行：键左值右（徽章），回退说明小字附注 */
+  .acc-pv-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .acc-pv-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .acc-pv-meta-key {
+    flex: none;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .acc-pv-note {
+    font-size: 11.5px;
+    color: var(--text-faint);
+    line-height: 1.55;
+  }
+  /* 操作行：窄屏自动换行成两列，按钮拉伸等宽 */
+  .acc-pv-ops {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .acc-pv-ops .btn {
+    flex: 1 1 auto;
+    min-height: 40px;
+  }
+  .acc-pv-hint {
+    font-size: 11.5px;
+    color: var(--text-faint);
+    line-height: 1.5;
+  }
   .acc-add { width: 100%; }
   .acc-list {
     flex: 1;
@@ -701,8 +986,10 @@
        此前 `.acc-actions { flex-direction: row }` 把 3D 预览与「添加账号」
        按钮横排抢宽 —— flex:1 的预览被挤到 min-content（实测 48px），叠加
        SkinModel3D 固定 fov 的横向裁剪 = 整块空白（实机「皮肤 3D 预览无法
-       正常使用」根因）。恢复上下堆叠：预览全宽 + 按钮底部全宽。 */
-    .acc-preview { min-height: 0; }
+       正常使用」根因）。恢复上下堆叠：预览全宽 + 按钮底部全宽。
+       v0.2.57：预览卡画布内边距与操作行间距随窄屏收紧。 */
+    .acc-pv-stage { padding: 8px; }
+    .acc-pv-loading { top: 8px; left: 8px; }
     /* v0.2.55：窄屏账号卡横排宽度吃紧 —— 皮肤管理按钮收成 40px 图标态
        （title/aria 保留语义，热区仍 ≥44px）；宽屏（横屏/平板）显示全文案。 */
     .acc-skin-btn { padding: 0 10px; }

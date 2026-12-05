@@ -30,6 +30,18 @@ r3（v0.2.55，MC 26.2 VulkanBackend 实机崩溃根治）：合并集补入
   tryLoadingVulkan / backend try 循环的 catch-WARN 路径回落 OpenGL
   （mobilegl/EGL 桥），与桌面「无 Vulkan 运行时」同语义。
 
+r5（v0.2.56，MC 26.2 GLFWPreeditCallbackI 实机崩溃根治）：组件集整体
+  升级为 FCL 的 LWJGL 3.4.1 目录。MC 26.2 KeyboardHandler.setup 引用
+  org.lwjgl.glfw.GLFWPreeditCallbackI（GLFW 3.4 IME 绑定，launch-1796446345
+  实机 NoClassDefFoundError 崩溃 —— r4 的 3.3.3 组件集无此类）；且下一
+  步必碰 GLFW.glfwSetPreeditCallback（3.3.3 GLFW.class 亦无 →
+  NoSuchMethodError）。FCL 3.4.1 集：全套 Preedit/IME 回调类 +
+  glfwSetPreeditCallback 等 Java 实现（FCL 桩，无新增 pojav* dlsym 符号）
+  + internalGetGamepadDataPointer / CallbackBridge 新增 4 个 gamepad/notify
+  native（quartz-bridge 同步 no-op stub 兑底）。桥 ABI 比对：3.4.1
+  GLFW.class 的 pojavexec/libpojavexec.so/POJAV_RENDERER/CallbackBridge
+  钩子与 3.3.3 同机制，原有 12+4 native 名字不变。
+
 产物布局（quartz-lwjgl3-android-arm64.zip）：
   lwjgl-glfw-classes.jar        合并类 jar（core+glfw/opengl+openal+stb+tinyfd+freetype）
   natives/liblwjgl*.so ...      FCL 3.3.3 bionic natives + libopenal + 默认 jnidispatch(5.17.0)
@@ -48,33 +60,36 @@ import zipfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 # FCL 1.3.5.0 APK 内的 LWJGL 组件 jar（合并入 classes.jar）。
+# r5 起切换 3.4.1 目录：MC 26.2 需要 GLFWPreeditCallbackI 等 GLFW 3.4 IME
+# 绑定（3.3.3 组件集无此类的实机崩溃见模块头注释）。
 # r3 起补入 lwjgl-vulkan.jar：MC 26.2 VulkanBackend.<clinit> 无条件类加载
 # org.lwjgl.vulkan.*，缺失即 NoClassDefFoundError 崩溃（桌面 MC 必带此 jar）。
+FCL_LWJGL_DIR = "assets/app_runtime/lwjgl/3.4.1"
 FCL_JARS = [
-    "assets/app_runtime/lwjgl/3.3.3/lwjgl.jar",
-    "assets/app_runtime/lwjgl/3.3.3/lwjgl-3.3.3-merged-modules.jar",
-    "assets/app_runtime/lwjgl/3.3.3/lwjgl-openal.jar",
-    "assets/app_runtime/lwjgl/3.3.3/lwjgl-stb.jar",
-    "assets/app_runtime/lwjgl/3.3.3/lwjgl-tinyfd.jar",
-    "assets/app_runtime/lwjgl/3.3.3/lwjgl-freetype.jar",
-    "assets/app_runtime/lwjgl/3.3.3/lwjgl-vulkan.jar",
+    f"{FCL_LWJGL_DIR}/lwjgl.jar",
+    f"{FCL_LWJGL_DIR}/lwjgl-3.4.1-merged-modules.jar",
+    f"{FCL_LWJGL_DIR}/lwjgl-openal.jar",
+    f"{FCL_LWJGL_DIR}/lwjgl-stb.jar",
+    f"{FCL_LWJGL_DIR}/lwjgl-tinyfd.jar",
+    f"{FCL_LWJGL_DIR}/lwjgl-freetype.jar",
+    f"{FCL_LWJGL_DIR}/lwjgl-vulkan.jar",
 ]
 # 排除：lwjgl-lwjglx（LWJGL2 兼容，1.20+ 不需要）、nanovg/vma/shaderc/spvc
 # （MC 不用）。vulkan 无 bionic natives（FCL 同样不带），类加载后真初始化
 # UnsatisfiedLinkError 由 MC 的 tryLoadingVulkan / backend try 循环兜住回落
 # OpenGL —— 与桌面无 Vulkan 运行时同语义。
 FCL_NATIVES = [
-    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl.so",
-    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl_opengl.so",
-    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl_stb.so",
-    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/liblwjgl_tinyfd.so",
-    "assets/app_runtime/lwjgl/3.3.3/natives/arm64-v8a/libfreetype.so",
+    f"{FCL_LWJGL_DIR}/natives/arm64-v8a/liblwjgl.so",
+    f"{FCL_LWJGL_DIR}/natives/arm64-v8a/liblwjgl_opengl.so",
+    f"{FCL_LWJGL_DIR}/natives/arm64-v8a/liblwjgl_stb.so",
+    f"{FCL_LWJGL_DIR}/natives/arm64-v8a/liblwjgl_tinyfd.so",
+    f"{FCL_LWJGL_DIR}/natives/arm64-v8a/libfreetype.so",
     "lib/arm64-v8a/libopenal.so",
 ]
 JNA_VERSIONS = ["5.13.0", "5.14.0", "5.15.0", "5.16.0", "5.17.0", "5.18.0", "5.19.1"]
 DEFAULT_JNA = "5.17.0"  # MC 26.x 的 jna 版本
 
-PACK_VERSION = "fcl-1.3.5.0-lwjgl3.3.3-r3"
+PACK_VERSION = "fcl-1.3.5.0-lwjgl3.4.1-r5"
 
 
 def elf_machine_aarch64(data: bytes) -> bool:
@@ -151,10 +166,16 @@ def main() -> None:
         for req in (glfw, "org/lwjgl/Version.class", "org/lwjgl/system/JNI.class",
                     "org/lwjgl/opengl/GL11C.class", "org/lwjgl/openal/AL10.class",
                     "org/lwjgl/stb/STBImage.class",
-                    # r3：MC 26.2 VulkanBackend.<clinit> 必需（缺则 NoClassDefFoundError 崩）
-                    "org/lwjgl/vulkan/VK.class",
-                    "org/lwjgl/vulkan/VkPhysicalDeviceProperties2.class",
-                    "org/lwjgl/vulkan/VkInstance.class"):
+        # r5：MC 26.2 KeyboardHandler.setup 必需（3.3.3 组件集缺 → 实机
+        # NoClassDefFoundError，launch-1796446345）
+        "org/lwjgl/glfw/GLFWPreeditCallback.class",
+        "org/lwjgl/glfw/GLFWPreeditCallbackI.class",
+        "org/lwjgl/glfw/GLFWPreeditCandidateCallbackI.class",
+        "org/lwjgl/glfw/GLFWIMEStatusCallbackI.class",
+        # r3：MC 26.2 VulkanBackend.<clinit> 必需（缺则 NoClassDefFoundError 崩）
+        "org/lwjgl/vulkan/VK.class",
+        "org/lwjgl/vulkan/VkPhysicalDeviceProperties2.class",
+        "org/lwjgl/vulkan/VkInstance.class"):
             assert req in names, f"合并 jar 缺 {req}"
         vk_count = sum(1 for n in names if n.startswith("org/lwjgl/vulkan/")
                        and n.endswith(".class"))
@@ -171,10 +192,23 @@ def main() -> None:
         ms = parse_methods(z.read(glfw))
         natives = [n for n, d, f in ms if f == "N"]
         assert "nativeInitializeGLFWNativeBridge" in natives, "GLFW 桥初始化钩子缺失"
-        assert len(natives) == 12, f"GLFW native 方法数 {len(natives)} != 12"
+        # r5：3.4.1 = 12 个原有 + internalGetGamepadDataPointer（桥已 stub 兑底）
+        assert len(natives) == 13, f"GLFW native 方法数 {len(natives)} != 13"
+        assert "internalGetGamepadDataPointer" in natives, "3.4.1 新增 gamepad native 缺失"
         jnames = [n for n, d, f in ms]
-        for m in ("glfwPlatformSupported", "glfwGetPlatform", "glfwInitHint"):
+        for m in ("glfwPlatformSupported", "glfwGetPlatform", "glfwInitHint",
+                  # r5：MC 26.2 IME 链（Java 实现，FCL 桩）
+                  "glfwSetPreeditCallback", "glfwSetPreeditCandidateCallback",
+                  "glfwSetIMEStatusCallback"):
             assert m in jnames, f"GLFW 3.4 API 缺 {m}"
+        # r5：CallbackBridge 契约（桥同步 stub 4 个新增 native）
+        cb = parse_methods(z.read("org/lwjgl/glfw/CallbackBridge.class"))
+        cb_natives = [n for n, d, f in cb if f == "N"]
+        for m in ("nativeSendData", "nativeSetInputReady", "nativeClipboard",
+                  "nativeSetGrabbing", "nativeNotifyLauncher",
+                  "nativeEnableGamepadDirectInput", "nativeCreateGamepadButtonBuffer",
+                  "nativeCreateGamepadAxisBuffer"):
+            assert m in cb_natives, f"CallbackBridge native 缺 {m}"
 
     out = pathlib.Path(args.out)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

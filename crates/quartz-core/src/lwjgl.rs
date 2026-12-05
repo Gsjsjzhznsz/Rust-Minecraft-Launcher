@@ -102,7 +102,16 @@ pub fn install_dir() -> PathBuf {
 /// 老设备上已安装的 1–3 版 pack 无法就地升级（jar 内容变更必须成对
 /// 更换），[`upgrade_in_place`] 直接清空旧包，启动链 ensure_lwjgl_pack
 /// 随即在线重下新包（约 10MB，带进度）。
-pub const PACK_REVISION: u32 = 4;
+/// - 5：**组件集整体升级 FCL LWJGL 3.4.1** —— MC 26.2
+///   `KeyboardHandler.setup` 引用 `org.lwjgl.glfw.GLFWPreeditCallbackI`
+///   （GLFW 3.4 IME 绑定），3.3.3 组件集无此类 → 实机 NoClassDefFoundError
+///   崩溃（launch-1796446345）；且下一步必碰 `GLFW.glfwSetPreeditCallback`
+///   （3.3.3 亦无 → NoSuchMethodError）。FCL 3.4.1 集含全套 Preedit/IME
+///   回调类 + setter 的 Java 实现（FCL 桩，Functions 表无新增 pojav* 符号）；
+///   桥侧同步 no-op stub 3.4.1 新增 JNI native（GLFW
+///   internalGetGamepadDataPointer + CallbackBridge 4 个 gamepad/notify）。
+///   pojavexec/CallbackBridge 钩子机制两版本字节级比对同源。
+pub const PACK_REVISION: u32 = 5;
 
 /// pack 修订版标记文件路径。
 fn revision_file() -> PathBuf {

@@ -6,7 +6,7 @@
 //!
 //! 协议参考：authlib-injector / yggdrasil 官方文档（authserver API v1）。
 
-use super::{Account, AccountKind};
+use super::{Account, AccountKind, SkinSpec};
 use crate::error::{Error, Result};
 use crate::paths;
 use serde::{Deserialize, Serialize};
@@ -250,7 +250,12 @@ pub async fn login(
         username: profile.name,
         uuid: super::microsoft::dashed_uuid(&profile.id),
         access_token: parsed.access_token,
-        refresh_token: None,
+        // v0.2.56：clientToken 落盘（refresh_token 字段复用）—— yggdrasil
+        // /authserver/refresh 要求 clientToken 与登录时一致；旧版本不存
+        // → 令牌过期后无法自动刷新（littleskin 令牌有效期 72h，过期即
+        // 游戏内 InvalidCredentialsException，第三方账号无皮肤/进不了
+        // 正版服 —— 用户实机 launch-1796446345 实锤）。
+        refresh_token: Some(client_token),
         user_type: Some("msa".into()),
         authlib_server: Some(server),
         skin: None,
@@ -305,6 +310,208 @@ fn client_token() -> String {
     let mut h = Md5::new();
     h.update(format!("quartz-{nanos}"));
     hex::encode(h.finalize())
+}
+
+// ---------------------------------------------------------------------------
+// Token 刷新 + 公开 profile 纹理（v0.2.56，第三方账号皮肤链路）
+// ---------------------------------------------------------------------------
+
+/// 极小 base64 解码器（标准字母表；textures 元数据唯一解码点，
+/// quartz-core 不引 base64 依赖 —— 与 skin.rs 的 b64 编码器互为镜像）。
+fn b64_decode(s: &str) -> Result<Vec<u8>> {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes() {
+        // 跳过 padding 与空白（多行 base64 载荷）
+        if c == b'=' || c == b'\n' || c == b'\r' || c == b' ' || c == b'\t' {
+            continue;
+        }
+        let v = TBL
+            .iter()
+            .position(|&t| t == c)
+            .ok_or_else(|| Error::Other(format!("textures 元数据 base64 含非法字符 {c:#04x}")))?
+            as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Yggdrasil refresh（yggdrasil spec /authserver/refresh）：旧 accessToken 作废、
+/// 发新 accessToken。clientToken 必须与登录一致（v0.2.56 起存 refresh_token
+/// 字段；对仍有效的令牌调用同样合法 = 启动前无条件轮换的标准用法）。
+pub async fn refresh(
+    client: &reqwest::Client,
+    server_url: &str,
+    access_token: &str,
+    client_token: &str,
+) -> Result<String> {
+    let server = normalize_server(server_url)?;
+    let body = serde_json::json!({
+        "accessToken": access_token,
+        "clientToken": client_token,
+    });
+    let url = format!("{server}/authserver/refresh");
+    let resp = client.post(&url).json(&body).send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    let parsed: YggAuthResp = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("认证服务器响应异常（HTTP {status}）：{e}；{:.120}", text)))?;
+    if !status.is_success() {
+        let msg = parsed
+            .error_message
+            .unwrap_or_else(|| parsed.error.unwrap_or_else(|| status.to_string()));
+        return Err(Error::Other(format!("令牌刷新失败：{msg}")));
+    }
+    if parsed.access_token.is_empty() {
+        return Err(Error::Other("令牌刷新失败：服务器未返回新 accessToken".into()));
+    }
+    Ok(parsed.access_token)
+}
+
+/// 启动前令牌轮换：有 clientToken → 无条件 refresh 换新令牌（返回更新后的
+/// 账号，调用方负责 add_account 落盘）；旧版登录账号（无 clientToken）→
+/// 报可操作错误（提示重登）。绝不静默 —— 游戏内皮肤/联机都依赖有效令牌。
+pub async fn ensure_fresh_token(client: &reqwest::Client, account: &Account) -> Result<Account> {
+    let server = account
+        .authlib_server
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::Other("外置账号缺少认证服务器地址".into()))?;
+    let Some(ct) = account
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(Error::Other(
+            "该账号为旧版本登录（未存 clientToken），无法自动刷新 —— 请在账户页重新登录（重登后游戏内皮肤即恢复）".into(),
+        ));
+    };
+    let new_token = refresh(client, server, &account.access_token, ct).await?;
+    let mut out = account.clone();
+    out.access_token = new_token;
+    Ok(out)
+}
+
+/// 公开 profile 纹理（`?unsigned=true`，无需令牌 —— v0.2.55 前端通道用
+/// unsigned=false 被服务器 401 拒绝，即「第三方账号没皮肤」预览侧根因）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileTextures {
+    pub skin_url: Option<String>,
+    /// "slim"（Alex 3px 臂）/ "classic"（Steve 4px 臂）；无 SKIN 条目时 None。
+    pub model: Option<String>,
+    pub cape_url: Option<String>,
+}
+
+/// 拉取账号在认证服务器上的公开纹理。无纹理/账号不存在 → Ok(None)；
+/// 服务器异常 → Err（调用方决定降级，绝不阻塞启动）。
+pub async fn fetch_profile_textures(
+    client: &reqwest::Client,
+    server_url: &str,
+    uuid: &str,
+) -> Result<Option<ProfileTextures>> {
+    use reqwest::StatusCode;
+    let server = normalize_server(server_url)?;
+    let nd = uuid.replace('-', "");
+    let url = format!("{server}/sessionserver/session/minecraft/profile/{nd}?unsigned=true");
+    let resp = client.get(&url).send().await?;
+    let status = resp.status();
+    if matches!(status, StatusCode::NOT_FOUND | StatusCode::NO_CONTENT) {
+        return Ok(None); // 该账号无公开纹理（皮肤站未上传）
+    }
+    let text = resp.text().await?;
+    if !status.is_success() {
+        return Err(Error::Other(format!(
+            "profile 纹理拉取失败（HTTP {status}）：{:.120}",
+            text
+        )));
+    }
+    #[derive(Deserialize)]
+    struct Prop {
+        name: String,
+        value: String,
+    }
+    #[derive(Deserialize)]
+    struct Prof {
+        #[serde(default)]
+        properties: Vec<Prop>,
+    }
+    let prof: Prof = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("profile 响应解析失败：{e}；{:.120}", text)))?;
+    let Some(value) = prof.properties.iter().find(|p| p.name == "textures").map(|p| p.value.clone())
+    else {
+        return Ok(None);
+    };
+    let raw = b64_decode(&value)?;
+    let tex: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|e| Error::Other(format!("textures JSON 解析失败：{e}")))?;
+    let skin_url = tex["textures"]["SKIN"]["url"].as_str().map(String::from);
+    let model = tex["textures"]["SKIN"]["metadata"]["model"]
+        .as_str()
+        .map(|m| if m == "slim" { "slim" } else { "classic" }.to_string());
+    let cape_url = tex["textures"]["CAPE"]["url"].as_str().map(String::from);
+    if skin_url.is_none() && cape_url.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(ProfileTextures {
+        skin_url,
+        model,
+        cape_url,
+    }))
+}
+
+/// 按 URL 拉原始字节（镜像候选链，与 agent jar 下载同通道）。
+async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+    let mut resp = crate::mirror::get_stream(client, url).await?;
+    let mut data = Vec::new();
+    while let Some(chunk) = crate::mirror::next_chunk(&mut resp).await? {
+        data.extend_from_slice(&chunk);
+    }
+    if data.is_empty() {
+        return Err(Error::Other(format!("下载内容为空：{url}")));
+    }
+    Ok(data)
+}
+
+/// 第三方账号皮肤同步（尽力而为，任何一步失败 → None，不阻塞启动）：
+/// ① 公开 profile 纹理 → ② 皮肤/披风 PNG 经 skin::save_skin/save_cape 落盘
+/// → ③ 写回 Account.skin / cape_path（模型一并修正 —— 此前登录通道不带
+/// 模型信息，预览与账号卡默认 Steve/4px 臂）。游戏内皮肤仍走
+/// authlib-injector 原服务器通道（skin::ensure_server 对 Authlib 账号
+/// 透明）；本地 PNG 服务启动器侧预览/展示，并为离线场景兜底。
+pub async fn sync_account_skin(client: &reqwest::Client, account: &Account) -> Option<Account> {
+    let server = account.authlib_server.as_deref()?.to_string();
+    let tex = fetch_profile_textures(client, &server, &account.uuid).await.ok()??;
+    let mut out = account.clone();
+    if let Some(skin_url) = tex.skin_url {
+        if let Ok(bytes) = download_bytes(client, &skin_url).await {
+            if let Ok(path) = crate::skin::save_skin(&account.uuid, &bytes) {
+                out.skin = Some(SkinSpec {
+                    path,
+                    model: tex.model.clone().unwrap_or_else(|| "classic".into()),
+                });
+            }
+        }
+    }
+    if let Some(cape_url) = tex.cape_url {
+        if let Ok(bytes) = download_bytes(client, &cape_url).await {
+            if crate::skin::save_cape(&account.uuid, &bytes).is_ok() {
+                out.cape_path = Some(
+                    crate::skin::cape_file(&account.uuid)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    (out.skin.is_some() || out.cape_path.is_some()).then_some(out)
 }
 
 #[cfg(test)]
