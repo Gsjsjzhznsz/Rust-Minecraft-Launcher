@@ -27,13 +27,13 @@
 //!                                （v0.1.8：exit 事件附日志尾部直达 UI）
 //! - `stop_game()`                终止游戏进程（SIGKILL）
 
+use base64::Engine as _;
 use quartz_core::instance::DownloadProgress;
 use quartz_core::renderbus::{self, DeviceCaps};
 use quartz_core::{
     auth, content, curseforge, host_arch, instance, jvmops, lwjgl, meta, model, modkit, modrinth,
     paths, platform, renderers, rules, runtime, settings, RuntimeCtx,
 };
-use base64::Engine as _;
 use serde::Serialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -404,7 +404,10 @@ fn init_storage() -> StorageDiag {
     //  iOS 侧的对等锚点是 QUARTZ_JRES_ROOT env——见下方 iOS 块。）
     #[cfg(target_os = "android")]
     if let Some(internal) = resolve_android_internal() {
-        let _ = std::fs::write(internal.join("quartz-root.txt"), root.to_string_lossy().as_bytes());
+        let _ = std::fs::write(
+            internal.join("quartz-root.txt"),
+            root.to_string_lossy().as_bytes(),
+        );
     }
 
     // 外部目录不可写（EACCES / os error 13）时回退内部私有目录，
@@ -1197,8 +1200,8 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
         window: None,
         client_jar_path: None,
         lwjgl_classes_jar: None,
-            quick_play_server: None,
-            skin_server_url: None,
+        quick_play_server: None,
+        skin_server_url: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -1759,8 +1762,7 @@ fn instances_store() -> instance::InstanceStore {
 fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
     let store = instances_store();
     let existing: Vec<instance::Instance> = store.load().map_err(|e| e.to_string())?;
-    let have: std::collections::HashSet<String> =
-        existing.iter().map(|i| i.id.clone()).collect();
+    let have: std::collections::HashSet<String> = existing.iter().map(|i| i.id.clone()).collect();
     let vdir = paths::versions_dir();
     let mut imported: Vec<instance::Instance> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&vdir) {
@@ -1790,13 +1792,12 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                             // 无 "1." 前缀）—— 此前 "26.3".split('.') 得 minor=3
                             // 且不满足 starts_with("1.") → 误配 Java 8。年份制式
                             // 按 26.x 年代现代运行时（21+）处理。
-                            let yearly_modern = v
-                                .id
-                                .split('.')
-                                .next()
-                                .and_then(|p| p.parse::<u32>().ok())
-                                .map(|y| y >= 26)
-                                .unwrap_or(false);
+                            let yearly_modern =
+                                v.id.split('.')
+                                    .next()
+                                    .and_then(|p| p.parse::<u32>().ok())
+                                    .map(|y| y >= 26)
+                                    .unwrap_or(false);
                             if yearly_modern {
                                 21
                             } else {
@@ -1806,7 +1807,11 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                                     .nth(1)
                                     .and_then(|s| s.split('.').next().and_then(|s| s.parse().ok()))
                                     .unwrap_or(0);
-                                if minor >= 17 && v.id.starts_with("1.") { 17 } else { 8 }
+                                if minor >= 17 && v.id.starts_with("1.") {
+                                    17
+                                } else {
+                                    8
+                                }
                             }
                         });
                     let loader = detect_loader_from_json(&v);
@@ -2367,7 +2372,10 @@ async fn authlib_profiles(
         .map_err(|e| format!("获取角色列表失败：{e}"))?;
     Ok(list
         .into_iter()
-        .map(|p| AuthlibProfile { id: p.id, name: p.name })
+        .map(|p| AuthlibProfile {
+            id: p.id,
+            name: p.name,
+        })
         .collect())
 }
 
@@ -2433,10 +2441,9 @@ async fn authlib_login(
     profile: Option<String>,
 ) -> Result<auth::Account, String> {
     let client = auth_client();
-    let account =
-        auth::authlib::login(&client, &server, &username, &password, profile.as_deref())
-            .await
-            .map_err(|e| format!("外置登录失败：{e}"))?;
+    let account = auth::authlib::login(&client, &server, &username, &password, profile.as_deref())
+        .await
+        .map_err(|e| format!("外置登录失败：{e}"))?;
     // injector jar 未就绪只警告不阻塞（v0.2.38 起 launch_game 启动前自动补下）
     auth::add_account(account.clone()).map_err(|e| e.to_string())?;
     Ok(account)
@@ -2566,12 +2573,13 @@ async fn import_mrpack(
         return Err(format!("整合包文件不存在：{path}"));
     }
     // 参照实现 ModpackImporter 1:1：四格式识别（Modrinth/CurseForge/MultiMC/MCBBS）→ 安装计划分派
-    let (meta, plan) =
-        quartz_core::game::modpack::plan_install(&src).map_err(|e| format!("整合包解析失败：{e}"))?;
+    let (meta, plan) = quartz_core::game::modpack::plan_install(&src)
+        .map_err(|e| format!("整合包解析失败：{e}"))?;
     match plan.as_str() {
         // ① Modrinth 全量安装：索引文件下载 + overrides（原管线）
         "modrinth-full" => {
-            let index = modkit::mrpack::read_index(&src).map_err(|e| format!("整合包解析失败：{e}"))?;
+            let index =
+                modkit::mrpack::read_index(&src).map_err(|e| format!("整合包解析失败：{e}"))?;
             let mc = index
                 .dependencies
                 .get("minecraft")
@@ -2650,7 +2658,11 @@ async fn import_mrpack(
                     current: 1,
                     total: 1,
                     percent: 100.0,
-                    file: format!("{}（overrides {n} 个文件，{}）", inst.id, meta.format.label()),
+                    file: format!(
+                        "{}（overrides {n} 个文件，{}）",
+                        inst.id,
+                        meta.format.label()
+                    ),
                     done: true,
                     error: None,
                 },
@@ -3189,7 +3201,14 @@ async fn curseforge_install(
         };
         let result: Result<(), String> = async {
             let client = meta::http_client();
-            emit("resolve", 0, 0, &format!("{project_id}/{file_id}"), false, None);
+            emit(
+                "resolve",
+                0,
+                0,
+                &format!("{project_id}/{file_id}"),
+                false,
+                None,
+            );
             let main = curseforge::file_detail(&client, project_id, file_id)
                 .await
                 .map_err(|e| format!("文件解析失败：{e}"))?;
@@ -3395,7 +3414,10 @@ fn read_screenshot_data(instance_id: Option<String>, name: String) -> Result<Str
         "webp" => "image/webp",
         _ => "image/png",
     };
-    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    Ok(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 /// 实例内容目录解析（None = 全局 .minecraft）。
@@ -3522,13 +3544,17 @@ fn delete_crash_report(id: String) -> Result<bool, String> {
     if !p.exists() {
         return Err("报告不存在".into());
     }
-    std::fs::remove_file(&p).map(|_| true).map_err(|e| e.to_string())
+    std::fs::remove_file(&p)
+        .map(|_| true)
+        .map_err(|e| e.to_string())
 }
 
 /// 崩溃分析开关（设置→诊断；默认开）。
 #[tauri::command]
 fn set_crash_analysis_enabled(enabled: bool) -> Result<(), String> {
-    quartz_core::settings::set_crash_analysis(enabled).map(|_| ()).map_err(|e| e.to_string())
+    quartz_core::settings::set_crash_analysis(enabled)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// 控件布局列表（不含 classic；编辑器主列表）。
@@ -3570,13 +3596,16 @@ fn active_control_layout() -> Option<String> {
 /// 内置默认布局 JSON（编辑器「从默认新建」种子）。
 #[tauri::command]
 fn default_control_layout() -> serde_json::Value {
-    serde_json::from_str(quartz_core::controls::default_layout_json()).unwrap_or(serde_json::Value::Null)
+    serde_json::from_str(quartz_core::controls::default_layout_json())
+        .unwrap_or(serde_json::Value::Null)
 }
 
 /// 灵敏度（视角/滚动）写回 quartz-settings.json（Kotlin GameView 启动读）。
 #[tauri::command]
 fn set_sensitivity_cmd(look: Option<f32>, cursor: Option<f32>) -> Result<(), String> {
-    quartz_core::settings::set_sensitivity(look, cursor).map(|_| ()).map_err(|e| e.to_string())
+    quartz_core::settings::set_sensitivity(look, cursor)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// 设置 Azure Public Client ID（None 清除）。
@@ -3774,9 +3803,7 @@ fn build_plan_for(
     // v0.2.42 版本隔离（FCL/HMCL 同款语义）：设置开启且未选实例 → gameDir
     // 落 versions/<v>/（saves/mods/config 按版本独立；assets/libraries 仍全局共享）。
     // 实例优先：选了实例沿用 instances/<id>（实例本身即隔离）。
-    let version_isolation = settings::load()
-        .version_isolation
-        .unwrap_or(false);
+    let version_isolation = settings::load().version_isolation.unwrap_or(false);
     // v0.2.43：实例级内存优先（此前 `let _ = found;` 把实例记录丢弃，
     // 实例内存设置恒被全局值覆盖 → 实例内存无法生效，用户实测报障）。
     let mut instance_memory: Option<u32> = None;
@@ -3835,8 +3862,8 @@ fn build_plan_for(
         .ok_or("尚未登录，请先在「账户」页添加账号")?;
     // v0.2.42 本地皮肤：账号配置了皮肤（离线/微软）→ 拉起本机皮肤服务，
     // 端口经 skin_server_url 传给 jvmops 注入 -javaagent（authlib-injector）。
-    let skin_server_url = quartz_core::skin::ensure_server(&account)
-        .map_err(|e| format!("皮肤服务启动失败：{e}"))?;
+    let skin_server_url =
+        quartz_core::skin::ensure_server(&account).map_err(|e| format!("皮肤服务启动失败：{e}"))?;
     let plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
         ctx: &ctx,
         version: &version,
@@ -4674,7 +4701,11 @@ async fn launch_game(
     // v0.2.38：服务器快速启动版本门控 —— --quickPlayServer 为 1.20+（旧式
     // 版本号）与 26.x（新版式）语法，更老版本直接报错（否则静默不带参启动，
     // 用户以为已连接）。
-    if let Some(qs) = quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(qs) = quick_play_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         if !supports_quick_play(&version_id) {
             return Err(format!(
                 "版本 {version_id} 不支持服务器快速启动（需 1.20+ / 26.x）：{qs}"
@@ -4707,7 +4738,9 @@ async fn launch_game(
                     "launch://log",
                     &LaunchLog {
                         source: "quartz".into(),
-                        line: "[quartz] SDL3 运行时就绪（LWJGL 3.4.1 + libSDL3，26.3 起 GLFW→SDL3）".into(),
+                        line:
+                            "[quartz] SDL3 运行时就绪（LWJGL 3.4.1 + libSDL3，26.3 起 GLFW→SDL3）"
+                                .into(),
                     },
                 );
             }
@@ -4725,8 +4758,7 @@ async fn launch_game(
         // v0.2.42：本地皮肤账号同样需要 authlib-injector（-javaagent 指向本机
         // 皮肤服务），与外置登录共用补装逻辑。
         let needs_agent = matches!(acc.kind, auth::AccountKind::Authlib) || acc.skin.is_some();
-        if needs_agent && !auth::authlib::injector_jar().exists()
-        {
+        if needs_agent && !auth::authlib::injector_jar().exists() {
             let _ = app.emit(
                 "launch://log",
                 &LaunchLog {
@@ -4737,7 +4769,11 @@ async fn launch_game(
             let client = meta::http_client();
             let ver = auth::authlib::download_injector(&client)
                 .await
-                .map_err(|e| format!("authlib-injector agent 下载失败：{e}（外置登录必需，可在账户页手动重试）"))?;
+                .map_err(|e| {
+                    format!(
+                        "authlib-injector agent 下载失败：{e}（外置登录必需，可在账户页手动重试）"
+                    )
+                })?;
             let _ = app.emit(
                 "launch://log",
                 &LaunchLog {
@@ -4774,9 +4810,11 @@ async fn launch_game(
                                 &LaunchLog {
                                     source: "quartz".into(),
                                     line: if skin_synced {
-                                        "[quartz] 外置登录令牌已自动轮换，皮肤已同步（yggdrasil）".into()
+                                        "[quartz] 外置登录令牌已自动轮换，皮肤已同步（yggdrasil）"
+                                            .into()
                                     } else {
-                                        "[quartz] 外置登录令牌已自动轮换（yggdrasil refresh）".into()
+                                        "[quartz] 外置登录令牌已自动轮换（yggdrasil refresh）"
+                                            .into()
                                     },
                                 },
                             );
@@ -4809,7 +4847,10 @@ async fn launch_game(
     let (version, plan, major) = build_plan_for(
         &version_id,
         instance_id.as_deref(),
-        quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        quick_play_server
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
         sdl_available,
     )?;
     emit_launch_phase(&app, "plan", "装配启动计划", 15.0, &version_id);

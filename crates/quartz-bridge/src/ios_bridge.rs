@@ -1348,7 +1348,14 @@ mod ios_impl {
         // 传 getpid() 的当前 pid、容量恰为 sizeof::<u32>() 的可写栈缓冲，
         // userentlen 与缓冲严格一致；失败返回非零且缓冲保持 0 初始化值，
         // 无指针越界、无并发副作用。
-        let rc = unsafe { csops(getpid(), CS_OPS_STATUS, &mut flags, std::mem::size_of::<u32>()) };
+        let rc = unsafe {
+            csops(
+                getpid(),
+                CS_OPS_STATUS,
+                &mut flags,
+                std::mem::size_of::<u32>(),
+            )
+        };
         rc == 0 && (flags & CS_DEBUGGED) != 0
     }
 

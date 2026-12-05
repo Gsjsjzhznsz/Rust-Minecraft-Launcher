@@ -26,7 +26,11 @@ extern "C" {
     fn quartz_ios_launch_game(plan_json: *const c_char, jre_root: *const c_char) -> c_int;
     fn quartz_ios_last_error(out_buf: *mut c_char, out_len: c_int) -> c_int;
     // v0.2.53 JIT 门禁 + 内存解除（参考 Prisma PLJITGate/ame141/ame173）
-    fn quartz_ios_ensure_jit_ready(timeout_seconds: c_int, out_buf: *mut c_char, out_len: c_int) -> c_int;
+    fn quartz_ios_ensure_jit_ready(
+        timeout_seconds: c_int,
+        out_buf: *mut c_char,
+        out_len: c_int,
+    ) -> c_int;
     fn quartz_ios_raise_jetsam_limit(limit_mb: c_int) -> c_int;
     // v0.2.55：连续 VA 预检（Prisma validateVirtualMemorySpace 同款，ObjC 侧实现）
     fn quartz_ios_validate_va_space(mb: c_int) -> c_int;
@@ -211,7 +215,10 @@ fn resolve_memory_ios(configured_mb: u32, app: &tauri::AppHandle) -> u32 {
 /// 故这是 iOS 启动链的硬前提而非可选项。
 fn ensure_jit_ios(app: &tauri::AppHandle) -> Result<(), String> {
     let p = probe_environment();
-    if p.get("jit_enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if p.get("jit_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         let _ = app.emit(
             "launch://log",
             &LaunchLog {

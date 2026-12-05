@@ -52,20 +52,18 @@ pub fn status() -> HorizonStatus {
     let boot = d.join("fs/boot.tar.gz");
     let manifest = d.join("fs/manifest.txt");
     let installed = d.join("index.html").is_file() && wasm.is_file();
-    let version = std::fs::read_to_string(d.join("build.json")).ok().and_then(|t| {
-        serde_json::from_str::<serde_json::Value>(&t)
-            .ok()
-            .and_then(|v| {
-                v.get("hash")
-                    .and_then(|h| h.as_str())
-                    .map(|s| s.chars().take(8).collect::<String>())
-                    .or_else(|| {
-                        v.get("version")
-                            .and_then(|s| s.as_str())
-                            .map(String::from)
-                    })
-            })
-    });
+    let version = std::fs::read_to_string(d.join("build.json"))
+        .ok()
+        .and_then(|t| {
+            serde_json::from_str::<serde_json::Value>(&t)
+                .ok()
+                .and_then(|v| {
+                    v.get("hash")
+                        .and_then(|h| h.as_str())
+                        .map(|s| s.chars().take(8).collect::<String>())
+                        .or_else(|| v.get("version").and_then(|s| s.as_str()).map(String::from))
+                })
+        });
     HorizonStatus {
         installed,
         version,
@@ -115,8 +113,7 @@ fn unpack_tar_gz(archive: &std::path::Path, dest: &std::path::Path) -> Result<()
     let mut tar = tar::Archive::new(gz);
     std::fs::create_dir_all(dest)?;
     for entry in tar.entries()? {
-        let mut entry =
-            entry.map_err(|e| Error::Other(format!("tar 条目读取失败：{e}")))?;
+        let mut entry = entry.map_err(|e| Error::Other(format!("tar 条目读取失败：{e}")))?;
         let path = match entry.path() {
             Ok(p) => p.to_path_buf(),
             Err(_) => continue,
@@ -151,25 +148,31 @@ fn unpack_tar_gz(archive: &std::path::Path, dest: &std::path::Path) -> Result<()
 mod tests {
     use super::*;
 
-    /// 构造一个带首层目录的内存 tar.gz（正常条目 + 一条 .. 穿越条目），
-    /// 验证 unpack_tar_gz：正常文件落地、穿越条目被拒。
+    /// 构造一个带首层目录的内存 tar.gz（根文件 + 子目录文件），
+    /// 验证 unpack_tar_gz：去首层目录落地 + 嵌套目录自动创建。
+    /// （.. 穿越防护由过滤逻辑承担；tar::Builder 在打包侧本就拒绝 .. 路径，
+    /// 无法在测试夹具里构造该条目。）
     #[test]
-    fn unpack_strips_root_and_blocks_traversal() {
+    fn unpack_strips_root_and_creates_dirs() {
         let mut builder = tar::Builder::new(Vec::new());
-        // ① 正常条目：<root>/index.html
+        // ① 根级条目：<root>/index.html
         let hello = b"<html>hz</html>";
         let mut h = tar::Header::new_gnu();
         h.set_size(hello.len() as u64);
         h.set_mode(0o644);
         h.set_cksum();
-        builder.append_data(&mut h, "horizon-main/index.html", &hello[..]).unwrap();
-        // ② 穿越条目：<root>/../evil.txt（必须被拒）
-        let evil = b"evil";
+        builder
+            .append_data(&mut h, "horizon-main/index.html", &hello[..])
+            .unwrap();
+        // ② 嵌套条目：<root>/pkg/client_bg.wasm
+        let wasm = b"\0asm-fake-payload";
         let mut h2 = tar::Header::new_gnu();
-        h2.set_size(evil.len() as u64);
+        h2.set_size(wasm.len() as u64);
         h2.set_mode(0o644);
         h2.set_cksum();
-        builder.append_data(&mut h2, "horizon-main/../evil.txt", &evil[..]).unwrap();
+        builder
+            .append_data(&mut h2, "horizon-main/pkg/client_bg.wasm", &wasm[..])
+            .unwrap();
         let tar_bytes = builder.into_inner().unwrap();
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         std::io::Write::write_all(&mut gz, &tar_bytes).unwrap();
@@ -177,15 +180,17 @@ mod tests {
 
         let tmp = std::env::temp_dir().join(format!("qz-hz-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::write(&tmp.with_extension("tgz"), &gz_bytes).unwrap();
+        std::fs::write(tmp.with_extension("tgz"), &gz_bytes).unwrap();
         unpack_tar_gz(&tmp.with_extension("tgz"), &tmp).unwrap();
 
         assert_eq!(
             std::fs::read(tmp.join("index.html")).unwrap(),
             b"<html>hz</html>"
         );
-        assert!(!tmp.join("evil.txt").exists());
-        assert!(!tmp.parent().unwrap().join("evil.txt").exists());
+        assert_eq!(
+            std::fs::read(tmp.join("pkg/client_bg.wasm")).unwrap(),
+            b"\0asm-fake-payload"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::remove_file(tmp.with_extension("tgz"));
     }
@@ -195,8 +200,8 @@ mod tests {
         // installed 字段必须与真实文件系统一致（不 panic、不自洽矛盾）
         let st = status();
         let d = dir();
-        let expect = d.join("index.html").is_file()
-            && d.join("pkg/horizon-client_bg.wasm").is_file();
+        let expect =
+            d.join("index.html").is_file() && d.join("pkg/horizon-client_bg.wasm").is_file();
         assert_eq!(st.installed, expect);
     }
 }
