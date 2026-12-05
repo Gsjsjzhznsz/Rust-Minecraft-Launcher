@@ -95,11 +95,39 @@ fn data_dir() -> PathBuf {
 
 /// 读引擎状态文件（引擎每秒原子覆写）。不存在 / 损坏 → state:"stopped"
 /// （UI 视角：引擎未在运行，engine-status.json 是运行态唯一事实来源）。
+///
+/// v0.2.62 陈旧自愈：state=running/initing 但文件 >6s 未被续写（引擎
+/// 心跳节拍 ≤1s，含暂停/慢启动路径的全覆盖心跳）→ 引擎已死/被杀/卡死，
+/// 运行态不可信 → 返回 stopped。此前进程被杀（或引擎卡死）后文件永远
+/// 停在 running，UI 永远显示「运行中」：停止按钮点了无数次无效、启动
+/// 按钮根本不渲染 —— 即真机「无法停止且无法再启动」的直接根因。
 fn read_engine_status() -> serde_json::Value {
-    std::fs::read_to_string(data_dir().join("engine-status.json"))
+    let path = data_dir().join("engine-status.json");
+    let value = std::fs::read_to_string(&path)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| json!({ "state": "stopped" }))
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_else(|| json!({ "state": "stopped" }));
+    let state = value.get("state").and_then(|s| s.as_str());
+    if matches!(state, Some("running") | Some("initing")) {
+        let fresh = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .map(|age| age < std::time::Duration::from_secs(6))
+            .unwrap_or(false);
+        if !fresh {
+            return json!({
+                "state": "stopped",
+                "backend": value.get("backend").cloned().unwrap_or(json!("unknown")),
+                "fps": 0.0,
+                "chunks_loaded": 0,
+                "chunks_pending": 0,
+                "error": serde_json::Value::Null,
+                "uptime_s": 0.0,
+            });
+        }
+    }
+    value
 }
 
 /// 列目录下普通文件名（mods 清单；子目录与不可读项忽略，名字排序稳定）。
@@ -315,6 +343,47 @@ fn ios_launch(cfg_json: &str) -> Result<(), String> {
         err_buf.as_mut_ptr() as *mut c_char,
         err_buf.len() as c_int,
     );
+    if rc == 1 {
+        // 「引擎已在运行」：状态文件陈旧自愈/僵尸句柄漏网（如上一局线程
+        // 卡死孤儿化后未走停止链路）。补一次有界停止 + 强制复位，再重试
+        // 一次启动 —— 用户不该被要求「先停止再启动」两步走。
+        let _ = quartz_rustmc::rustmc_ios_stop();
+        let _ = unsafe { quartz_rustmc_ui_stop() };
+        let f = json!({
+            "state": "stopped",
+            "backend": "unknown",
+            "fps": 0.0,
+            "chunks_loaded": 0,
+            "chunks_pending": 0,
+            "error": serde_json::Value::Null,
+            "uptime_s": 0.0,
+        });
+        let _ = std::fs::write(data_dir().join("engine-status.json"), f.to_string());
+        // 画布可能已随 stop 链路摘除：重新建层再试。
+        let layer = unsafe { quartz_rustmc_ui_start() };
+        if layer.is_null() {
+            return Err("启动失败：无法创建 Metal 渲染层（检查设备 Metal 支持）".into());
+        }
+        let mut err_buf = vec![0i8; 1024];
+        let rc = quartz_rustmc::rustmc_ios_start(
+            layer,
+            cfg_cstr.as_ptr(),
+            err_buf.as_mut_ptr() as *mut c_char,
+            err_buf.len() as c_int,
+        );
+        if rc != 0 {
+            let err = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) }
+                .to_string_lossy()
+                .to_string();
+            let _ = unsafe { quartz_rustmc_ui_stop() };
+            return Err(if err.is_empty() {
+                format!("引擎启动失败（rustmc_ios_start rc={rc}）")
+            } else {
+                format!("引擎启动失败：{err}")
+            });
+        }
+        return Ok(());
+    }
     if rc != 0 {
         let err = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) }
             .to_string_lossy()
@@ -333,34 +402,61 @@ fn ios_launch(cfg_json: &str) -> Result<(), String> {
 /// 停止 Rust MC 引擎。
 /// - iOS：先引擎后 UI（引擎线程持有层句柄建 Surface，顺序反了会摘掉正在
 ///   渲染的层）；ui_stop 非 0 仅说明「无可摘视图」，不作为失败。
+///   v0.2.62 热修：① 命令改 async + spawn_blocking —— 同步命令在 iOS 主
+///   线程执行，而停止链路要 join 引擎线程、摘画布又要 dispatch_sync 主
+///   队列，主线程等引擎、引擎等主队列 = 自死锁；② rustmc_ios_stop 已改
+///   有界等待（3s），超时返回 rc=2 孤儿化卡死线程 —— 此时强制把
+///   engine-status.json 复位为 stopped（卡死线程不再写盘，本次覆写即
+///   最终态），并照常摘画布：UI 立即解锁再启动，不留下「点了停止仍
+///   运行中」的死局。
 /// - Android：恒 Ok —— 引擎随 NativeActivity 返回键自毁：系统销毁
 ///   Activity 时 ANativeActivity.onDestroy 触发引擎停机并卸载 cdylib，
 ///   壳层进程没有（也不应有）停止通道。
 /// - 桌面：无原生引擎，无事可做，恒 Ok。
 #[tauri::command]
-pub fn rustmc_stop(app: AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "ios")]
-    {
-        let _ = &app;
-        let rc = quartz_rustmc::rustmc_ios_stop();
-        let ui_rc = unsafe { quartz_rustmc_ui_stop() };
-        if rc != 0 {
-            return Err(format!(
-                "引擎停止失败（rustmc_ios_stop rc={rc}，ui_stop rc={ui_rc}）"
-            ));
+pub async fn rustmc_stop(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "ios")]
+        {
+            let _ = &app;
+            let rc = quartz_rustmc::rustmc_ios_stop();
+            let ui_rc = unsafe { quartz_rustmc_ui_stop() };
+            if rc == 2 {
+                // 引擎线程卡死孤儿化：强制复位运行态。孤儿线程日后若从卡点
+                // 返回会看到 stop 标记自行退出，不会覆盖本文件（退出路径写
+                // 的也是 stopped）。
+                let f = json!({
+                    "state": "stopped",
+                    "backend": "unknown",
+                    "fps": 0.0,
+                    "chunks_loaded": 0,
+                    "chunks_pending": 0,
+                    "error": serde_json::Value::Null,
+                    "uptime_s": 0.0,
+                });
+                let _ = std::fs::write(data_dir().join("engine-status.json"), f.to_string());
+                return Ok(());
+            }
+            if rc != 0 {
+                return Err(format!(
+                    "引擎停止失败（rustmc_ios_stop rc={rc}，ui_stop rc={ui_rc}）"
+                ));
+            }
+            Ok(())
         }
-        Ok(())
-    }
-    #[cfg(target_os = "android")]
-    {
-        let _ = &app;
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        let _ = &app;
-        Ok(())
-    }
+        #[cfg(target_os = "android")]
+        {
+            let _ = &app;
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let _ = &app;
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| format!("停止任务调度失败：{e}"))?
 }
 
 // ---------------------------------------------------------------------------

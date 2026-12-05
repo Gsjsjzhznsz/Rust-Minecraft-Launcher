@@ -182,8 +182,8 @@ jobs:
           # 悄悄打包上架（v0.2.47 真机事故根因）。
           # v0.2.59 运行期下载语义变化：jre17/21 随包内置（下方解包进 Payload，
           #   runtime.rs 侧 install_dir bundle 优先 + download_and_install 早退，
-          #   运行期不再下载这两个版本）；jre8/25 仍走运行期下载（仅 TrollStore
-          #   渠道可加载无签名 dylib；普通侧载用内置 17/21）。
+          #   运行期不再下载）；v0.2.62 起全部收录版本 8/25 一并内置 + jres
+          #   全量 ldid 伪签，运行期下载链封死（下载的 dylib 无法签名，必崩）。
           PROD=apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/Release-iphoneos
           test -d "$PROD" || { echo "未找到 Release-iphoneos 产品目录（配置回落 debug？）"; ls apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/; exit 1; }
           APP=$(find "$PROD" -type d -name "*.app" | head -1)
@@ -199,16 +199,43 @@ jobs:
           # AltStore/SideStore 导入重签会覆盖 jres 内全部 Mach-O，dlopen 即
           # 合法；TrollStore 通道无签名校验同样受益。来源与本仓 runtime-assets
           # release 同源（runtime.rs spec_for_ios 字节级对齐）。
+          # v0.2.62 根修（「Java 版启动直接闪退」第二根因）：
+          # ① jre8/25 也随包内置 —— 此前仅 17/21 内置，MC 26.x 需要 Java 25，
+          #    运行期下载的 dylib 无法签名（下载链已封死，见 runtime.rs）；
+          # ② ldid 伪签 jres 内全部 Mach-O —— 此前 tipa 渠道只签主二进制，
+          #    jres 内 libjli/libjvm 等全部裸奔，dlopen 即 code signature
+          #    invalid（AltStore 重签只覆盖 .app 内文件，且顺序不保证）。
           mkdir -p "$APPDIR/jres"
-          JRE17_T=jre17-ios-arm64-20260708-release.tar.xz
-          JRE21_T=jre21-ios-arm64-20260708-release.tar.xz
-          curl -sSfL -o "/tmp/$JRE17_T" "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/$JRE17_T"
-          curl -sSfL -o "/tmp/$JRE21_T" "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/$JRE21_T"
-          mkdir -p "$APPDIR/jres/jre17" "$APPDIR/jres/jre21"
-          tar -xJf "/tmp/$JRE17_T" -C "$APPDIR/jres/jre17"
-          tar -xJf "/tmp/$JRE21_T" -C "$APPDIR/jres/jre21"
+          JRE_BASE="https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets"
+          for MJ in 17 21 25 8; do
+            case $MJ in
+              17) T=jre17-ios-arm64-20260708-release.tar.xz ;;
+              21) T=jre21-ios-arm64-20260708-release.tar.xz ;;
+              25) T=jre25-ios-arm64-20260710-release.tar.xz ;;
+              8)  T=jre8-ios-arm64-20260712-release.tar.xz ;;
+            esac
+            curl -sSfL -o "/tmp/$T" "$JRE_BASE/$T" || { echo "JRE 下载失败：$T"; exit 1; }
+            mkdir -p "$APPDIR/jres/jre$MJ"
+            tar -xJf "/tmp/$T" -C "$APPDIR/jres/jre$MJ"
+          done
           test -f "$APPDIR/jres/jre17/lib/libjli.dylib" || { echo "内置 jre17 dylib 缺失"; exit 1; }
           test -f "$APPDIR/jres/jre21/lib/libjli.dylib" || { echo "内置 jre21 dylib 缺失"; exit 1; }
+          test -f "$APPDIR/jres/jre25/lib/libjli.dylib" || { echo "内置 jre25 dylib 缺失"; exit 1; }
+          # jre8 老布局锚点：lib/jli/libjli.dylib（runtime.rs ios_jli_paths 同口径）
+          test -f "$APPDIR/jres/jre8/lib/jli/libjli.dylib" || test -f "$APPDIR/jres/jre8/lib/libjli.dylib" || { echo "内置 jre8 dylib 缺失"; ls "$APPDIR/jres/jre8/lib" | head; exit 1; }
+          # v0.2.62 JRE 全量伪签：jres 下每个 Mach-O（dylib + bin 可执行）
+          # 都过一遍 ldid -S（ad-hoc）。AMFI 对 dlopen/mmap 的 Mach-O 强制
+          # 验签：无签名即崩；伪签可被侧载重签覆盖，TrollStore 渠道伪签即
+          # 合法。按 Mach-O magic 签而非按扩展名（JDK 里还有无后缀可执行）。
+          SIGNED=0
+          while IFS= read -r -d '' f; do
+            if file "$f" | grep -q 'Mach-O'; then
+              ldid -S "$f" || { echo "ldid 签名失败：$f"; exit 1; }
+              SIGNED=$((SIGNED+1))
+            fi
+          done < <(find "$APPDIR/jres" -type f -print0)
+          echo "jres Mach-O 已伪签 $SIGNED 个"
+          test "$SIGNED" -gt 40 || { echo "伪签数量异常（$SIGNED），JRE 解包不完整？"; exit 1; }
           du -sh "$APPDIR/jres"
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
           OUT="Quartz-${VERSION}-ios-arm64.ipa"

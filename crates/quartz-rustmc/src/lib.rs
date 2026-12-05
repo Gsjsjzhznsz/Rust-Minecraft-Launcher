@@ -161,14 +161,33 @@ pub extern "C" fn rustmc_ios_start(
 }
 
 /// iOS 停止引擎（壳层先停引擎再摘渲染层）。未运行亦返回 0（幂等无害）。
+///
+/// v0.2.62 热修：join 改有界等待 —— 引擎线程可能卡在 CAMetalLayer
+/// drawable 饥饿（锁屏/后台/画布被摘后 nextDrawable 永不返回）等不可中断
+/// 的系统调用里，无界 join 会把壳层调用方（原同步命令 = 主线程）一起拖死，
+/// 表现为「停止无效且无法再启动」。现行为：
+/// - 置 stop 标记后有界轮询 alive（3s）：线程正常退出 → join 立即返回；
+/// - 超时 → 返回 rc=2 并孤儿化（不再 join）：摘画布 + 强制复位运行态由
+///   壳层 rustmc_stop 兜底；孤儿线程若日后从卡点返回，看到 stop 标记即
+///   自行退出（幂等无害），极端场景重启 App 才能彻底回收 GPU 资源。
 #[no_mangle]
 pub extern "C" fn rustmc_ios_stop() -> c_int {
     let handle = engine_slot().lock().unwrap().take();
-    if let Some(h) = handle {
-        h.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(t) = h.thread {
-            let _ = t.join();
+    let Some(h) = handle else {
+        return 0;
+    };
+    h.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    // 有界等待线程退出（alive=false 是线程闭包的最后一步）。std JoinHandle
+    // 无 try_join/timeout，只能轮询 alive；15ms 步进足够灵敏。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while h.alive.load(std::sync::atomic::Ordering::SeqCst) {
+        if std::time::Instant::now() >= deadline {
+            return 2; // 卡死孤儿化：join 会永久阻塞，放弃等待
         }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    if let Some(t) = h.thread {
+        let _ = t.join(); // alive 已 false，立即返回
     }
     0
 }

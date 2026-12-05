@@ -298,6 +298,19 @@ const RULES: &[CrashRule] = &[
         confidence: 90,
     },
     CrashRule {
+        id: "renderer-mali-driver-crash",
+        title: "Mali GPU 驱动线程崩溃（mali-mem-purge SIGSEGV）",
+        category: Category::Renderer,
+        severity: Severity::Fatal,
+        needles: &[
+            "mali-mem-purge",
+            "pthread_mutex_lock called on a destroyed mutex",
+        ],
+        detail: "Mali 官方 Vulkan 驱动（如 Mali-G610 @ driver 32.x）的内存回收线程 mali-mem-purge 在 GL 转译层（MobileGL Direct-Vulkan 后端）负载下段错误（SIGSEGV SEGV_MAPERR），随后常伴发 FORTIFY「对已销毁互斥量加锁」断言 —— ARM Mali 驱动已知缺陷，与游戏本体/JVM 无关（MC 26.2 实机日志：进程 16600 tid mali-mem-purge Fatal signal 11）。",
+        suggestion: "到 设置→环境→渲染层 更换渲染层：优先 gl4es（GLES 直通，完全绕开 Vulkan 驱动路径），或换 MobileGlues 并关闭 Direct（Vulkan）后端；反馈时请附设备型号 + Mali 驱动版本（Graphics Device 行）。",
+        confidence: 90,
+    },
+    CrashRule {
         id: "lwjgl-load-fail",
         title: "LWJGL native 库装载失败",
         category: Category::Java,

@@ -514,9 +514,22 @@ extern "C" {
     /// QuartzRustMcUi.m：主线程移除画布视图（幂等；无可摘视图 rc=-1）。
     #[cfg(target_os = "ios")]
     fn quartz_rustmc_ui_stop() -> std::ffi::c_int;
+    /// QuartzRustMcUi.m：App 是否前台活跃（1=Active）。v0.2.62 新增：
+    /// 锁屏/后台时 CAMetalLayer 不再回收 drawable，nextDrawable 永久阻塞
+    /// 是引擎「卡死且停不下来」的已确认根因 —— 不活跃时暂停绘制轮询。
+    #[cfg(target_os = "ios")]
+    fn quartz_rustmc_ui_active() -> std::ffi::c_int;
 }
 
 /// iOS 主路径：CAMetalLayer 口径建 Surface（wgpu metal 后端原生支持）。
+///
+/// v0.2.62 防卡死三护栏（对应真机「运行中但 0 FPS 且停不下来」复盘）：
+/// 1. 画布摘除护栏：ui_size 连续失联（画布被摘/窗口重建）→ 跳出主循环，
+///    引擎线程正常退出（原来会继续对已摘除的 layer 请求 drawable）；
+/// 2. 不活跃护栏：锁屏/后台（ui_active=0）暂停绘制，避免 nextDrawable
+///    在 drawable 池耗尽后永久阻塞 —— 解锁后自动恢复，无需杀进程；
+/// 3. 心跳护栏：initing/暂停期间每 ≤1s 续写 engine-status.json，壳层的
+///    陈旧检测（>6s 无续写 = 已死）不会把慢启动误判为停止。
 #[cfg(target_os = "ios")]
 fn run_ios_inner(
     view: *mut std::ffi::c_void,
@@ -530,9 +543,10 @@ fn run_ios_inner(
     eng.pregen_spawn();
     let _ = eng.status.write_now(&StatusFields::initing("auto"));
 
-    // 等画布尺寸就绪（ui_start 已建视图；轮询兜底旋转/重建竞态）
+    // 等画布尺寸就绪（ui_start 已建视图；轮询兜底旋转/重建竞态）。每 10 次
+    // （约 500ms）重写一次 initing 心跳 + 全程响应 stop。
     let mut size = [1u32, 1];
-    for _ in 0..40 {
+    for i in 0..40 {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
             eng.write_stopped();
             return Ok(());
@@ -542,6 +556,9 @@ fn run_ios_inner(
         if rc == 1 && w > 1.0 && h > 1.0 {
             size = [w as u32, h as u32];
             break;
+        }
+        if i % 10 == 9 {
+            let _ = eng.status.write_now(&StatusFields::initing("auto"));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -560,14 +577,44 @@ fn run_ios_inner(
     eng.backend = gpu.backend.clone();
     let f = eng.fields("running", None);
     let _ = eng.status.write_now(&f);
+    // Gpu::new 的 block_on 自旋不响应 stop：进主循环前补一次检查
+    if stop.load(std::sync::atomic::Ordering::SeqCst) {
+        eng.write_stopped();
+        return Ok(());
+    }
 
+    let mut paused = false;
+    let mut last_heartbeat = Instant::now();
     while !stop.load(std::sync::atomic::Ordering::SeqCst) {
         // 尺寸跟随（旋转/分屏）：每帧主队列同步读一次像素尺寸，变更即
-        // 重配置 surface（含深度缓冲重建），无变更 no-op。
+        // 重配置 surface（含深度缓冲重建），无变更 no-op。画布失联（被摘/
+        // 窗口重建中）→ 跳出主循环正常停机，不再对已摘除的 layer 取帧。
         let (mut w, mut h) = (0f64, 0f64);
-        if unsafe { quartz_rustmc_ui_size(&mut w, &mut h) } == 1 && w > 1.0 && h > 1.0 {
+        let size_rc = unsafe { quartz_rustmc_ui_size(&mut w, &mut h) };
+        if size_rc != 1 {
+            break;
+        }
+        if w > 1.0 && h > 1.0 {
             gpu.resize(w as u32, h as u32);
         }
+
+        // 不活跃护栏（锁屏/后台）：跳过绘制轮询（nextDrawable 会因 drawable
+        // 池不再回收而永久阻塞）；每约 1s 续写一次 running 心跳，解锁即恢复。
+        if unsafe { quartz_rustmc_ui_active() } != 1 {
+            if !paused {
+                paused = true;
+                last_heartbeat = Instant::now();
+            }
+            if last_heartbeat.elapsed() >= std::time::Duration::from_secs(1) {
+                let f = eng.fields("running", None);
+                let _ = eng.status.write_now(&f);
+                last_heartbeat = Instant::now();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            continue;
+        }
+        paused = false;
+
         eng.input.begin_frame();
         for ev in crate::input::drain_global() {
             eng.input.feed(ev);

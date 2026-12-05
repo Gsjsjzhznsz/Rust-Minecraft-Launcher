@@ -290,7 +290,14 @@ pub async fn download_and_install(
     // v0.2.59 内置 JRE 直通（iOS）：随包内置 pack 已随 ipa/tipa 导入重签
     // （AMFI 拒绝运行期下载的无签名 dylib —— dlopen code signature invalid
     // 实机事故根因，见模块头注释）。内置命中且就位时直接复用，杜绝运行期
-    // 下载；未命中（未内置版本 8/25、旧包、TrollStore 场景）走原下载链。
+    // 下载。
+    //
+    // v0.2.62 收紧：iOS 上 bundle 未命中的版本不再回落原下载链。运行期
+    // 下载的 dylib 落在沙盒 Documents 内，任何渠道（AltStore/SideStore/
+    // LiveContainer/TrollStore）都不会重签 .app 外的文件 → 下载完成 =
+    // dlopen 必崩（code signature invalid，用户报障「Java 版启动直接闪
+    // 退」实锤路径）。CI 已内置全部收录版本（8/17/21/25），走到这里的
+    // 只剩旧包/自定义构建 —— 明确报错优于静默产出一个必崩的运行时。
     #[cfg(target_os = "ios")]
     if crate::platform::host_os() == crate::platform::HostOs::Ios {
         if let Some(bundle_root) = bundle_jres_root() {
@@ -310,6 +317,10 @@ pub async fn download_and_install(
                 return Ok(bundled);
             }
         }
+        return Err(Error::Other(format!(
+            "Java {java_major} 未随本包内置：iOS 的 Java 运行时只随 ipa/tipa 分发（系统签名限制，\
+             运行期下载的 dylib 无法通过 AMFI 校验，装了也必崩）。请更新 App 至最新版本。"
+        )));
     }
 
     // 平台路由：iOS 走 iOS pack（arch 参数在 iOS 上无意义 —— pack 收录按

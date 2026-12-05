@@ -233,3 +233,16 @@ void *quartz_rustmc_ui_layer(void) {
     });
     return layer;
 }
+
+// App 前台活跃探测（v0.2.62 新增）：1=Active，0=Inactive/Background。
+// 引擎每帧轮询，不活跃即暂停绘制 —— 锁屏/后台时 CAMetalLayer 停止回收
+// drawable，nextDrawable 永久阻塞是「引擎卡死且停不下来」的已确认根因。
+// applicationState 经主线程内联执行器读取（跨线程读写该属性不合规）。
+int quartz_rustmc_ui_active(void) {
+    __block int active = 1;
+    quartz_rustmc_on_main(^{
+        UIApplicationState st = [UIApplication sharedApplication].applicationState;
+        active = (st == UIApplicationStateActive) ? 1 : 0;
+    });
+    return active;
+}
