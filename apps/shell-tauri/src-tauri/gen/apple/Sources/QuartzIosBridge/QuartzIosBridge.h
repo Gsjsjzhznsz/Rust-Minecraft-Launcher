@@ -55,6 +55,18 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root);
 int quartz_ios_last_error(char *out_buf, int out_len);
 
 // ---------------------------------------------------------------------------
+// v0.2.59 权威路径导出（路径自愈 + 内置 JRE 锚点；Rust 侧 extern "C" 消费）
+// ---------------------------------------------------------------------------
+
+// iOS 权威 Documents 目录（NSSearchPathForDirectoriesInDomains 直解，
+// 替代 HOME 拼接 —— v0.2.59 路径自愈锚点）。返回 0 = 成功；-1 = 解析失败。
+int quartz_ios_documents_dir_c(char *out_buf, int out_len);
+
+// 应用包 resourcePath（内置 JRE 装载根：<bundle>/jres/jre<主版本>）。
+// 返回 0 = 成功；-1 = 解析失败。
+int quartz_ios_bundle_path_c(char *out_buf, int out_len);
+
+// ---------------------------------------------------------------------------
 // v0.2.55：JIT 自开轨判定面 + 连续 VA 预检（Prisma main.m/utils 直译）。
 // ---------------------------------------------------------------------------
 

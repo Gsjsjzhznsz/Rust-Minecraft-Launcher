@@ -106,6 +106,26 @@
             android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale|mcc|mnc|touchscreen" />
 
+        <!-- Rust MC 原生引擎宿主（v0.2.59 重做：无 JIT / 无网页的 Rust MC）。
+             引擎是独立 cdylib librustmc.so（android.yml 构建进 jniLibs/arm64-v8a，
+             gradle 自动打包进 APK）：NativeActivity onCreate 时经 meta-data
+             android.app.lib_name 自动 System.loadLibrary("rustmc") 装载并启动
+             引擎线程。启动配置由壳层 rustmc_bridge.rs 写
+             internal_data_path/rustmc-launch.json（filesDir 镜像），公共目录
+             FUSE 可见性不保证、不作为引擎入口。
+             launchMode=singleTask 防重复实例抢 engine-status.json（GameSdlActivity
+             同款）；theme 用工程现有 NoActionBar 主题 —— 工程无 AppCompat style，
+             Theme.AppCompat.NoActionBar 不存在（themes.xml 实际清单核对过）。 -->
+        <activity
+            android:name="android.app.NativeActivity"
+            android:label="Rust MC"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
+            android:theme="@style/Theme.quartz_shell_tauri" >
+            <meta-data android:name="android.app.lib_name" android:value="rustmc" />
+        </activity>
+
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

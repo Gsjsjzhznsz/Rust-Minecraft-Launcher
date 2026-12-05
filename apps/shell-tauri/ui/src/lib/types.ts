@@ -341,3 +341,47 @@ export type ProjectDetail = {
   gallery: GalleryItem[];
   downloads: number;
 };
+
+/* ---- v0.2.59 Rust MC 原生引擎（rustmc_bridge.rs 契约，无 JIT / 无网页） ---- */
+/* 引擎每秒原子覆写 <game_root>/rustmc/engine-status.json，壳层 rustmc_status
+   原样透传进 engine 字段（state 必有，其余字段引擎异常时可能缺省）。 */
+export type RustMcEngineStatus = {
+  state: string;
+  backend?: string | null;
+  fps?: number | null;
+  chunks_loaded?: number | null;
+  chunks_pending?: number | null;
+  error?: string | null;
+  uptime_s?: number | null;
+  [key: string]: unknown;
+};
+export type RustMcHorizonStatus = {
+  installed: boolean;
+  version: string | null;
+  bootReady: boolean;
+};
+export type RustMcStatus = {
+  engine: RustMcEngineStatus;
+  /* mods/ 目录普通文件名清单（已安装 .hmod/.smod） */
+  mods: string[];
+  horizon: RustMcHorizonStatus;
+};
+/* rustmc_scan_mods 返回：installed = 移入 mods/ 的文件名；skipped = 非模组
+   扩展名（原位保留）与移动失败条目（附原因）。 */
+export type RustMcScanResult = { installed: string[]; skipped: string[] };
+/* rustmc_ping 返回（引擎 SLP 输出，字段形态未冻结 —— 前端防御式读取）。 */
+export type RustMcPingResult = {
+  version?: string | number | null;
+  protocol?: string | number | null;
+  latency_ms?: number | null;
+  latency?: number | null;
+  ping_ms?: number | null;
+  players_online?: number | null;
+  players_max?: number | null;
+  players?: { online?: number | null; max?: number | null } | null;
+  motd?: string | null;
+  description?: string | null;
+  [key: string]: unknown;
+};
+/* rustmc_mod_registry 透传 Sunrise v2 索引（形态未冻结），前端归一后的条目。 */
+export type RustMcMarketEntry = { name: string; version: string };

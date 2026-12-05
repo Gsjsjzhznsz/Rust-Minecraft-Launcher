@@ -25,6 +25,13 @@
 //!
 //! 来源：17 = Pojav 官方 jre17-ec28559；8/21/25 = 参照实现 APK 内置包合并
 //! （universal + bin-arm64 → 顶层 bin/java 单包，见 scripts/assets_release.py）。
+//!
+//! v0.2.59 iOS 内置 JRE 优先：17/21 pack 改为构建期随 ipa/tipa 内置（CI
+//! ios.yml 解包到 <bundle>/jres/jre<major>，AltStore/SideStore 导入重签时
+//! 连带签名）。为什么必须内置：运行期从 GitHub release 下载解包到 Documents
+//! 的 dylib 无人签名 —— 重签通道只覆盖 ipa 内已有 Mach-O，dlopen 时 AMFI
+//! 直接拒绝（实机事故：dlopen libjli.dylib code signature invalid）。运行期
+//! 下载链保留：TrollStore 渠道无签名校验可用，且覆盖未内置的 8/25。
 
 use crate::error::{Error, Result};
 use crate::instance::DownloadProgress;
@@ -106,9 +113,65 @@ pub fn spec_available(java_major: u32) -> bool {
     }
 }
 
-/// JVM pack 安装目录：runtime_dir()/jre<主版本>。
+/// JVM pack 安装目录（v0.2.59 单源化）。
+/// - iOS：bundle 内置优先（<bundle>/jres/jre<major>，随包签名 —— 运行期下载
+///   的 dylib 无签名 AMFI 必拒，见模块头注释），未命中回退
+///   runtime_dir()/jre<major>（运行期下载落点，TrollStore 渠道语义）；
+/// - 其他平台：runtime_dir()/jre<major>。
 pub fn install_dir(java_major: u32) -> PathBuf {
+    #[cfg(target_os = "ios")]
+    if let Some(bundle_root) = bundle_jres_root() {
+        if let Some(dir) = bundle_install_dir(Some(&bundle_root), java_major, |p| p.exists()) {
+            return dir;
+        }
+    }
     paths::runtime_dir().join(format!("jre{java_major}"))
+}
+
+/// 内置 JRE 装载根（iOS）：应用包 resourcePath/jres（QuartzIosBridge.m 的
+/// `quartz_ios_bundle_path_c` 直解 NSBundle.mainBundle.resourcePath）。未内置
+/// （旧包 / ObjC 桥缺席）返回 None。
+#[cfg(target_os = "ios")]
+pub fn bundle_jres_root() -> Option<PathBuf> {
+    use std::ffi::{c_char, c_int};
+    extern "C" {
+        fn quartz_ios_bundle_path_c(out_buf: *mut c_char, out_len: c_int) -> c_int;
+    }
+    let mut buf = [0u8; 1024];
+    let rc =
+        unsafe { quartz_ios_bundle_path_c(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let s = std::str::from_utf8(&buf[..end]).ok()?;
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s).join("jres"))
+    }
+}
+
+/// 内置 pack 安装目录判定（平台无关纯函数，供 install_dir 与单测共用）：
+/// bundle 根下 jre<major> 存在且 [`ios_jli_paths`] 任一命中（libjli 单点判定
+/// —— 完整性由 CI 打包步骤 `test -f lib/libjli.dylib` + verify_install 兼
+/// 口径兜底）。`exists` 注入化使单测无需真机 bundle 即可覆盖命中/未命中。
+#[cfg(any(target_os = "ios", test))]
+fn bundle_install_dir(
+    bundle: Option<&Path>,
+    java_major: u32,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let bundle = bundle?;
+    let dir = bundle.join(format!("jre{java_major}"));
+    if ios_jli_paths(java_major)
+        .iter()
+        .any(|p| exists(&dir.join(p)))
+    {
+        Some(dir)
+    } else {
+        None
+    }
 }
 
 /// JVM 可执行文件：install_dir()/bin/java。
@@ -224,6 +287,31 @@ pub async fn download_and_install(
     arch: &str,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<PathBuf> {
+    // v0.2.59 内置 JRE 直通（iOS）：随包内置 pack 已随 ipa/tipa 导入重签
+    // （AMFI 拒绝运行期下载的无签名 dylib —— dlopen code signature invalid
+    // 实机事故根因，见模块头注释）。内置命中且就位时直接复用，杜绝运行期
+    // 下载；未命中（未内置版本 8/25、旧包、TrollStore 场景）走原下载链。
+    #[cfg(target_os = "ios")]
+    if crate::platform::host_os() == crate::platform::HostOs::Ios {
+        if let Some(bundle_root) = bundle_jres_root() {
+            let bundled = bundle_root.join(format!("jre{java_major}"));
+            if is_installed(java_major) && install_dir(java_major) == bundled {
+                let _ = progress
+                    .send(DownloadProgress {
+                        stage: "done".into(),
+                        current: 1,
+                        total: 1,
+                        percent: 100.0,
+                        file: "内置 JRE（随包签名）".into(),
+                        done: true,
+                        error: None,
+                    })
+                    .await;
+                return Ok(bundled);
+            }
+        }
+    }
+
     // 平台路由：iOS 走 iOS pack（arch 参数在 iOS 上无意义 —— pack 收录按
     // os 细分而非 arch；桌面/Android 维持原 arm64/arm/x86_64 口径）。
     let ios = crate::platform::host_os() == crate::platform::HostOs::Ios;
@@ -517,5 +605,53 @@ pub(crate) mod tests {
 
         std::fs::remove_dir_all(&root).ok();
         paths::set_runtime_jres_root(std::env::temp_dir().join("quartz-test-jres"));
+    }
+
+    #[test]
+    fn bundle_install_dir_hit_and_miss() {
+        // 平台无关纯函数（exists 注入），不触碰 RUNTIME_* 全局态 —— 无需
+        // TEST_STATE_LOCK。
+        let bundle_root = Path::new("/bundle/jres");
+        // 未命中 ①：bundle 缺席（旧包 / ObjC 桥缺席）
+        assert_eq!(bundle_install_dir(None, 17, |_| true), None);
+        // 未命中 ②：jre<major> 目录不存在
+        assert_eq!(bundle_install_dir(Some(bundle_root), 17, |_| false), None);
+        // 未命中 ③：目录在但 libjli 缺失（半截内置包）
+        assert_eq!(
+            bundle_install_dir(Some(bundle_root), 17, |p| p.ends_with("bin/java")),
+            None
+        );
+        // 命中：JDK9+ 布局 lib/libjli.dylib
+        assert_eq!(
+            bundle_install_dir(Some(bundle_root), 17, |p| p.ends_with("lib/libjli.dylib")),
+            Some(bundle_root.join("jre17"))
+        );
+        // 命中：JDK8 老布局 lib/jli/libjli.dylib（ios_jli_paths 第二候选）
+        assert_eq!(
+            bundle_install_dir(Some(bundle_root), 8, |p| p
+                .ends_with("lib/jli/libjli.dylib")),
+            Some(bundle_root.join("jre8"))
+        );
+    }
+
+    #[test]
+    fn suspicious_root_detection() {
+        // paths::is_suspicious_root（纯函数）的代表性路径表：实机事故形态 /
+        // 合法沙盒形态 / Windows 桌面形态。
+        // ① 实机嵌套污染：Documents 前缀剥除后再 join —— Documents 段两次 +
+        //    (Documents, Data) 相邻段，双条件同时命中。
+        assert!(paths::is_suspicious_root(Path::new(
+            "/var/mobile/Containers/Data/Application/U/Documents/Data/Application/V/Documents/quartz-game"
+        )));
+        // ② 合法 iOS 沙盒根：Documents 仅一次，后随 quartz-game。
+        assert!(!paths::is_suspicious_root(Path::new(
+            "/var/mobile/Containers/Data/Application/U/Documents/quartz-game"
+        )));
+        // ③ Windows 桌面形态：Documents 仅一次、无污染相邻段（开头的
+        //    Containers/Data/Application 与 iOS 容器路径同形，但缺 Documents
+        //    相邻关系 —— 不得误伤）。
+        assert!(!paths::is_suspicious_root(Path::new(
+            "C:/Users/a/Documents/quartz-game"
+        )));
     }
 }

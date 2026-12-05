@@ -430,6 +430,32 @@ int quartz_ios_last_error(char *out_buf, int out_len) {
 }
 
 // ---------------------------------------------------------------------------
+// v0.2.59 权威路径导出（Rust 侧 paths::ios_documents_dir /
+// runtime::bundle_jres_root 经 extern "C" 消费 —— libapp.a 同链接单元）
+// ---------------------------------------------------------------------------
+
+/// iOS 权威 Documents 目录（NSSearchPathForDirectoriesInDomains 直解，
+/// 替代 HOME 拼接 —— v0.2.59 路径自愈锚点）。
+int quartz_ios_documents_dir_c(char *out_buf, int out_len) {
+    @autoreleasepool {
+        NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        if (docs.count == 0) return -1;
+        strlcpy(out_buf, [docs[0] fileSystemRepresentation], (size_t)out_len);
+        return 0;
+    }
+}
+
+/// 应用包 resourcePath（内置 JRE 装载根：<bundle>/jres/jre<主版本>）。
+int quartz_ios_bundle_path_c(char *out_buf, int out_len) {
+    @autoreleasepool {
+        NSString *res = [[NSBundle mainBundle] resourcePath];
+        if (!res) return -1;
+        strlcpy(out_buf, res.fileSystemRepresentation, (size_t)out_len);
+        return 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // JLI_Launch 装载
 // ---------------------------------------------------------------------------
 

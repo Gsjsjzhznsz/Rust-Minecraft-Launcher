@@ -1,22 +1,21 @@
-//! v0.2.58 Horizon 26.3 Rust 原生 Minecraft（非 Java MC 引擎）接入层。
+//! Horizon 26.3 资产包下载/状态层（v0.2.58 引入，v0.2.59 重定位）。
 //!
-//! Horizon = Rust 重写的 Minecraft Java 26.3 客户端（用户仓库
-//! Gsjsjzhznsz/horizon-26-3-web 浏览器快照：wasm-bindgen 胶水 +
-//! WebGPU 渲染 + OPFS/IndexedDB 持久化 + MCPE 触屏 + 中文默认）。
-//! Quartz 以「内嵌 WebView + 本地自定义协议」方式运行它：
-//!   - 资产包 = 该仓 main 分支 codeload tarball（含 pkg/*.wasm 引擎与
-//!     fs/boot.tar.gz 游戏资源，约百 MB 级）；
-//!   - 解包到 <game_root>/horizon/（tarball 去首层目录）；
-//!   - 运行时由 src-tauri 注册 horizon:// 协议伺服并强制 COOP/COEP 响应头
-//!     （SharedArrayBuffer 多线程与 OPFS 持久化的硬性前提）。
+//! Horizon = Rust 重写的 Minecraft Java 26.3 客户端（上游 horizon-rust 已
+//! 归档，社区接棒 Sunrise 专注桌面原生、无移动端构建；用户仓库
+//! Gsjsjzhznsz/horizon-26-3-web 为其浏览器快照：wasm 引擎 + fs/boot.tar.gz
+//! 游戏资源 + bitmap 字体页）。v0.2.58 曾以「内嵌 WebView + horizon://
+//! 协议（COOP/COEP）」运行该快照 —— v0.2.59 按用户裁定整体拆除
+//! （「不要网页，要本地无 JIT 运行 Rust」），改为 quartz-rustmc 原生
+//! AOT 引擎（crates/quartz-rustmc，Android NativeActivity / iOS
+//! CAMetalLayer 直渲染）。
 //!
-//! 与 Horizon 启动器的功能对齐（全部随资产包自带，Quartz 提供宿主）：
-//! MCPE 触屏手势/摇杆/快捷栏滑动、虚拟键盘 + 中文 IME、中文默认
-//! （options.txt lang:zh_cn 老档自动升级 + unicode 字形页兜底）、
-//! 灵敏度/控件设置、ws/wss 直连联机、.hmod 模组、panic 自救重启。
-//!
-//! 上游若恢复原生 Android/iOS 目标（Sunrise 谱系），本层可在不动
-//! 命令面（status/download/open）的前提下切换为 native 引擎分发。
+//! 本层职责收窄为两件事，命令面（status/download）不变：
+//!   - 资产包 = 该仓 main 分支 codeload tarball，解包到
+//!     <game_root>/horizon/（tarball 去首层目录）；
+//!   - 原生引擎消费其中引擎无关的资产：default-font.json /
+//!     cjk-default.json（bitmap 字形页，中文 HUD）与 fs/boot.tar.gz
+//!     （unifont 等）；pkg/*.wasm 引擎本体原生链路不再使用（下载保留
+//!     完整包，便于切回/对照）。
 
 use crate::error::{Error, Result};
 use serde::Serialize;

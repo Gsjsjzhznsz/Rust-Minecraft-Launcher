@@ -1,0 +1,526 @@
+//! Rust MC 原生引擎（quartz-rustmc）壳层桥接层。
+//!
+//! v0.2.59 重做：上一版「Rust MC」页经内嵌 WebView（horizon:// 协议 +
+//! COOP/COEP 头）加载 WebAssembly 引擎，用户否决 —— 改为本地原生 Rust 引擎
+//! （无 JIT、无网页）：引擎 crate `quartz-rustmc` AOT 静态链接进壳层
+//! （iOS，经 ObjC UI 胶水的 CAMetalLayer 渲染）；Android 上引擎是独立
+//! cdylib `librustmc.so`，由 NativeActivity 经 Manifest meta-data
+//! `android.app.lib_name` 自动装载，不经 Rust 命令调用。
+//!
+//! 本模块是引擎与 UI 之间的命令面（薄封装，业务逻辑在引擎 crate）：
+//! - `rustmc_status()`        引擎状态（engine-status.json）+ 模组清单 +
+//!                            Horizon 资产包状态（quartz_core::horizon::status）
+//! - `rustmc_launch(cfg)`     组装冻结契约的启动配置写 launch.json 并拉起引擎
+//!                            （Android：JNI Intent 拉起 NativeActivity；
+//!                             iOS：ObjC 胶水建 Metal 层后 rustmc_ios_start；
+//!                             桌面：明确报「仅支持 Android/iOS」）
+//! - `rustmc_stop()`          停止引擎（iOS 主通道；Android 随 Activity 返回
+//!                            键自毁，桌面无事可做）
+//! - `rustmc_ping(server)`    SLP 直连测速（v1 仅测速，完整进服协议下版）
+//! - `rustmc_scan_mods()`     mods-inbox 内 *.hmod/*.smod 装入 mods/
+//! - `rustmc_mod_registry()`  模组市场索引（Sunrise v2）原样透传
+//!
+//! 主线程集成项（本文件不负责）：
+//! - lib.rs：`mod rustmc_bridge;` + invoke_handler 注册上述 6 个命令；
+//! - gen/android/app/src/main/AndroidManifest.xml：NativeActivity 声明；
+//! - gen/apple/project.yml：sources 为目录通配（path: Sources），
+//!   QuartzRustMcUi.m 放入 Sources/QuartzIosBridge/ 即自动入编译。
+//!
+//! 路径纪律：全部经 quartz_core::paths::game_root() 派生，禁止手拼；
+//! 数据一律落 <game_root>/rustmc/，不碰 std::env::temp_dir。
+//!
+//! 引擎冻结 C ABI 契约（crates/quartz-rustmc，lib 名 quartz_rustmc）：
+//! ```text
+//! rustmc_ios_start(layer: *mut c_void, cfg_json: *const c_char,
+//!                  out_err: *mut c_char, out_err_len: c_int) -> c_int   （iOS）
+//! rustmc_ios_stop() -> c_int                                          （iOS）
+//! rustmc_slp_ping(host_json: *const c_char, out_json: *mut c_char,
+//!                 out_len: c_int) -> c_int                            （全平台）
+//! ```
+//! 启动配置 JSON（壳层生成，键序无关）：
+//! ```text
+//! {"assets_dir":"<game_root>/horizon","data_dir":"<game_root>/rustmc",
+//!  "seed":<u64>,"render_distance":<u32>,"backend":"auto|vulkan|gles|metal",
+//!  "nickname":"<str>","sensitivity":<f64>,"server":null}
+//! ```
+//! 引擎每秒原子覆写 <data_dir>/engine-status.json：
+//! ```text
+//! {"state":"initing|running|stopped|error","backend":"...","fps":60.0,
+//!  "chunks_loaded":49,"chunks_pending":0,"error":null,"uptime_s":12.3}
+//! ```
+
+use serde_json::json;
+use std::path::PathBuf;
+use tauri::AppHandle;
+
+// ---------------------------------------------------------------------------
+// 引擎 C ABI（冻结契约）
+// ---------------------------------------------------------------------------
+
+// SLP 直连测速：全平台导出的冻结 C ABI。选 C ABI 而非内部 pub fn ——
+// 契约只冻结 ABI 形参，pub fn 签名不受冻结保证（rustmc_launch 的 iOS
+// 分支同理）。Android 上壳层链接的 rlib 副本与 NativeActivity 装载的
+// librustmc.so 是两份独立实例，壳层进程内直调不会与引擎实例串状态。
+#[cfg(any(target_os = "android", target_os = "ios"))]
+extern "C" {
+    fn rustmc_slp_ping(host_json: *const c_char, out_json: *mut c_char, out_len: c_int) -> c_int;
+}
+
+// iOS UI 胶水（gen/apple/Sources/QuartzIosBridge/QuartzRustMcUi.m 导出，
+// libapp.a 同链接单元，链接期符号解析 —— 与 ios_bridge.rs 的 ObjC 声明同款）。
+#[cfg(target_os = "ios")]
+extern "C" {
+    /// 主线程同步：建全屏 CAMetalLayer 视图盖在 keyWindow 之上，返回层句柄；
+    /// 失败（无 keyWindow / 无 Metal 设备 / 已在运行）返回 NULL。
+    fn quartz_rustmc_ui_start() -> *mut c_void;
+    /// 主线程移除引擎画布视图并清引用；无可移除视图返回非 0。
+    fn quartz_rustmc_ui_stop() -> c_int;
+}
+
+#[cfg(target_os = "ios")]
+use std::ffi::c_void;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use std::ffi::{c_char, c_int, CStr, CString};
+
+// ---------------------------------------------------------------------------
+// 路径与文件 helpers（quartz-core paths 唯一权威派生）
+// ---------------------------------------------------------------------------
+
+/// Rust MC 数据目录：<game_root>/rustmc（launch.json / engine-status.json /
+/// mods/ / mods-inbox/）。
+fn data_dir() -> PathBuf {
+    quartz_core::paths::game_root().join("rustmc")
+}
+
+/// Horizon 资产目录：<game_root>/horizon（原生引擎与 WebView 版共用同一资产包）。
+fn assets_dir() -> PathBuf {
+    quartz_core::paths::game_root().join("horizon")
+}
+
+/// 读引擎状态文件（引擎每秒原子覆写）。不存在 / 损坏 → state:"stopped"
+/// （UI 视角：引擎未在运行，engine-status.json 是运行态唯一事实来源）。
+fn read_engine_status() -> serde_json::Value {
+    std::fs::read_to_string(data_dir().join("engine-status.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({ "state": "stopped" }))
+}
+
+/// 列目录下普通文件名（mods 清单；子目录与不可读项忽略，名字排序稳定）。
+fn list_dir_file_names(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                out.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 随机种子兜底：纳秒时间戳（UI 留空 = 每次启动不同世界）。
+fn random_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// 组装冻结契约的启动配置 JSON。cfg（UI 设置区透传）字段缺省 / 非法时逐项
+/// 取默认并钳制，任何分支都不 panic：
+/// - seed：UI 未传/解析不出 → 随机（接受 u64 数字或纯数字字符串）；
+/// - render_distance：4..=16 钳制（默认 8）；
+/// - backend：白名单 auto|vulkan|gles|metal（默认 auto）；
+/// - sensitivity：0.2..=3.0 钳制（默认 1.0）；
+/// - nickname：空串回退 Steve；
+/// - server：联机区地址（非空才带，null = 单机）。
+fn build_launch_cfg(cfg: &serde_json::Value) -> serde_json::Value {
+    let seed = cfg.get("seed").and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+    });
+    let render_distance = cfg
+        .get("render_distance")
+        .and_then(|v| v.as_u64())
+        .map(|v| v.clamp(4, 16) as u32)
+        .unwrap_or(8);
+    let backend = cfg
+        .get("backend")
+        .and_then(|v| v.as_str())
+        .filter(|s| matches!(*s, "auto" | "vulkan" | "gles" | "metal"))
+        .unwrap_or("auto")
+        .to_string();
+    let nickname = cfg
+        .get("nickname")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Steve")
+        .to_string();
+    let sensitivity = cfg
+        .get("sensitivity")
+        .and_then(|v| v.as_f64())
+        .map(|v| v.clamp(0.2, 3.0))
+        .unwrap_or(1.0);
+    let server = cfg
+        .get("server")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    json!({
+        "assets_dir": assets_dir(),
+        "data_dir": data_dir(),
+        "seed": seed.unwrap_or_else(random_seed),
+        "render_distance": render_distance,
+        "backend": backend,
+        "nickname": nickname,
+        "sensitivity": sensitivity,
+        "server": server,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 命令：状态
+// ---------------------------------------------------------------------------
+
+/// Rust MC 页状态卡数据源：引擎状态（engine-status.json 原样字段）+ 本地
+/// 模组清单 + Horizon 资产包状态（installed/bootReady，assets_dir 与原生
+/// 引擎共用）。engine-status.json 不存在时 engine.state = "stopped"。
+#[tauri::command]
+pub fn rustmc_status() -> serde_json::Value {
+    let engine = read_engine_status();
+    let mods = list_dir_file_names(&data_dir().join("mods"));
+    let hz = quartz_core::horizon::status();
+    json!({
+        "engine": engine,
+        "mods": mods,
+        "horizon": {
+            "installed": hz.installed,
+            "version": hz.version,
+            "bootReady": hz.boot_ready,
+        },
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 命令：启动 / 停止
+// ---------------------------------------------------------------------------
+
+/// 启动 Rust MC 原生引擎（Android = NativeActivity，iOS = 同进程引擎线程）。
+#[tauri::command]
+pub async fn rustmc_launch(app: AppHandle, cfg: serde_json::Value) -> Result<(), String> {
+    // 公共前置：组装配置 + 落盘 <game_root>/rustmc/launch.json（引擎读 &
+    // UI 排查共用一份事实；目录不存在则建，已存在直接覆写）。
+    let body = serde_json::to_string(&build_launch_cfg(&cfg))
+        .map_err(|e| format!("启动配置序列化失败：{e}"))?;
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建 rustmc 数据目录失败：{e}"))?;
+    std::fs::write(dir.join("launch.json"), &body)
+        .map_err(|e| format!("写入 launch.json 失败：{e}"))?;
+
+    // 引擎拉起放 blocking 线程：iOS 侧 dispatch_sync 主线程建 Metal 层 +
+    // 引擎建 wgpu Surface 是重活，Android 侧 JNI 调用也不该卡 IPC/async
+    // 运行时（与 horizon_download 的 spawn 用法同源）。
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "android")]
+        {
+            let _ = &app;
+            android_launch(&body)
+        }
+        #[cfg(target_os = "ios")]
+        {
+            let _ = &app;
+            ios_launch(&body)
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let _ = &app;
+            let _ = &body;
+            Err("Rust MC 原生引擎仅支持 Android/iOS（桌面壳层无原生引擎）".into())
+        }
+    })
+    .await
+    .map_err(|e| format!("启动任务调度失败：{e}"))?
+}
+
+/// Android 启动链（cfg 已写 <game_root>/rustmc/launch.json 之后执行）：
+/// ① launch.json 镜像进 filesDir（NativeActivity 的 internal_data_path 同源，
+///    公共目录 FUSE 可见性随 ROM/授权状态波动，内部私有目录是引擎唯一可靠
+///    入口）；② 构造 Intent(android.app.NativeActivity) + NEW_TASK flag，
+///    startActivity 拉起。引擎本体不经壳层调用：NativeActivity onCreate 时
+///    经 Manifest meta-data android.app.lib_name=rustmc 自动
+///    System.loadLibrary("rustmc") 装载引擎 cdylib 并启动引擎线程。
+#[cfg(target_os = "android")]
+fn android_launch(cfg_json: &str) -> Result<(), String> {
+    let started = crate::with_jni(|env, ctx| {
+        // ① filesDir 解析 + 配置镜像（jni_internal_files_dir 为 lib.rs 既有
+        //    JNI 辅助，风格/异常清理语义完全一致）。
+        let files_dir = crate::jni_internal_files_dir(env, ctx)?;
+        let mirror = files_dir.join("rustmc-launch.json");
+        std::fs::write(&mirror, cfg_json)
+            .map_err(|e| format!("写入内部目录 rustmc-launch.json 失败：{e}"))
+            .ok()?;
+
+        // ② Intent(Context, Class<android.app.NativeActivity>)：显式组件，
+        //    落到本应用 Manifest 里声明的框架类 NativeActivity。
+        use jni::objects::JValue;
+        let cls = env.find_class("android/app/NativeActivity").ok()?;
+        let intent = env
+            .new_object(
+                "android/content/Intent",
+                "(Landroid/content/Context;Ljava/lang/Class;)V",
+                &[JValue::Object(ctx), JValue::Object(&cls.into())],
+            )
+            .ok()?;
+        // Application context startActivity 必须带 FLAG_ACTIVITY_NEW_TASK
+        // （0x10000000），否则 ActivityNotFoundException。
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(0x1000_0000)],
+        )
+        .ok()?;
+        env.call_method(
+            ctx,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )
+        .ok()?;
+        Some(())
+    });
+    started.ok_or_else(|| {
+        "启动 NativeActivity 失败：JNI 链路异常（filesDir 解析或 Intent 启动未通过，详见系统日志）"
+            .into()
+    })
+}
+
+/// iOS 启动链：ObjC UI 胶水建全屏 CAMetalLayer → 层句柄交给引擎建 wgpu
+/// Surface（引擎线程自驱渲染主循环；本调用为异步启动语义，进度经
+/// engine-status.json 上报，UI 轮询呈现）。
+#[cfg(target_os = "ios")]
+fn ios_launch(cfg_json: &str) -> Result<(), String> {
+    // ① 层句柄先行：无 keyWindow / 无 Metal 设备直接报错，不进引擎。
+    let layer = unsafe { quartz_rustmc_ui_start() };
+    if layer.is_null() {
+        return Err("启动失败：无法创建 Metal 渲染层（检查设备 Metal 支持）".into());
+    }
+
+    // ② 冻结 C ABI 直调（quartz_rustmc::rustmc_ios_start，pub extern "C"）。
+    //    若引擎侧最终声明为 unsafe extern "C"，集成编译在此行补 unsafe 即可。
+    let cfg_cstr = match CString::new(cfg_json) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = unsafe { quartz_rustmc_ui_stop() };
+            return Err(format!("启动配置含非法字节：{e}"));
+        }
+    };
+    let mut err_buf = vec![0i8; 1024];
+    let rc = quartz_rustmc::rustmc_ios_start(
+        layer,
+        cfg_cstr.as_ptr(),
+        err_buf.as_mut_ptr() as *mut c_char,
+        err_buf.len() as c_int,
+    );
+    if rc != 0 {
+        let err = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) }
+            .to_string_lossy()
+            .to_string();
+        // 引擎没起来：摘掉刚盖上的 Metal 层，避免残留在 keyWindow 顶层。
+        let _ = unsafe { quartz_rustmc_ui_stop() };
+        return Err(if err.is_empty() {
+            format!("引擎启动失败（rustmc_ios_start rc={rc}）")
+        } else {
+            format!("引擎启动失败：{err}")
+        });
+    }
+    Ok(())
+}
+
+/// 停止 Rust MC 引擎。
+/// - iOS：先引擎后 UI（引擎线程持有层句柄建 Surface，顺序反了会摘掉正在
+///   渲染的层）；ui_stop 非 0 仅说明「无可摘视图」，不作为失败。
+/// - Android：恒 Ok —— 引擎随 NativeActivity 返回键自毁：系统销毁
+///   Activity 时 ANativeActivity.onDestroy 触发引擎停机并卸载 cdylib，
+///   壳层进程没有（也不应有）停止通道。
+/// - 桌面：无原生引擎，无事可做，恒 Ok。
+#[tauri::command]
+pub fn rustmc_stop(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = &app;
+        let rc = quartz_rustmc::rustmc_ios_stop();
+        let ui_rc = unsafe { quartz_rustmc_ui_stop() };
+        if rc != 0 {
+            return Err(format!(
+                "引擎停止失败（rustmc_ios_stop rc={rc}，ui_stop rc={ui_rc}）"
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = &app;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = &app;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 命令：联机测速
+// ---------------------------------------------------------------------------
+
+/// host:port 解析（缺省端口 25565）。兼容 `host`、`host:25565`、
+/// `[2001:db8::1]:25565`（IPv6 带括号）；裸 IPv6 无括号不猜，返回 None
+/// 让上层报格式错误（避免 "::1" 被切成 "::"/"1"）。
+fn parse_host_port(input: &str) -> Option<(String, u16)> {
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // IPv6：[addr] 或 [addr]:port
+    if let Some(rest) = s.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = rest.get(..end)?.to_string();
+        if host.is_empty() {
+            return None;
+        }
+        let port = rest[end + 1..]
+            .strip_prefix(':')
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(25565);
+        return Some((host, port));
+    }
+    match s.rsplit_once(':') {
+        Some((host, port_str)) => {
+            if host.contains(':') || host.is_empty() || port_str.is_empty() {
+                return None;
+            }
+            let port = port_str.parse::<u16>().ok()?;
+            Some((host.to_string(), port))
+        }
+        None => Some((s.to_string(), 25565)),
+    }
+}
+
+/// SLP 直连测速：host:port → 引擎 C ABI 出 JSON（版本 / 延迟 / 人数 / MOTD，
+/// UI 中文标签渲染）。v1 仅测速不进服 —— 完整协议在后续版本（页面同步标注）。
+/// C ABI 是阻塞 TCP 调用（引擎内带超时），放 blocking 线程防卡 IPC。
+#[tauri::command]
+pub async fn rustmc_ping(server: String) -> Result<serde_json::Value, String> {
+    let (host, port) = parse_host_port(&server)
+        .ok_or_else(|| "地址格式应为 host:port（如 mc.example.com:25565）".to_string())?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let host_json = serde_json::to_string(&json!({ "host": host, "port": port }))
+            .map_err(|e| format!("测连参数序列化失败：{e}"))?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let host_c = CString::new(host_json).map_err(|e| format!("测连参数含非法字节：{e}"))?;
+            let mut out = vec![0i8; 4096];
+            let rc = unsafe {
+                rustmc_slp_ping(
+                    host_c.as_ptr(),
+                    out.as_mut_ptr() as *mut c_char,
+                    out.len() as c_int,
+                )
+            };
+            if rc != 0 {
+                return Err(format!(
+                    "测连失败（SLP rc={rc}）：服务器不可达或非 Java 版端口"
+                ));
+            }
+            let text = unsafe { CStr::from_ptr(out.as_ptr() as *const c_char) }
+                .to_string_lossy()
+                .to_string();
+            serde_json::from_str(&text).map_err(|e| format!("测连返回解析失败：{e}"))
+        })
+        .await
+        .map_err(|e| format!("测连任务调度失败：{e}"))?
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (host, port);
+        Err("Rust MC 原生引擎仅支持 Android/iOS（桌面壳层无 SLP 测速）".into())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 命令：模组
+// ---------------------------------------------------------------------------
+
+/// 扫描安装：mods-inbox 内 *.hmod/*.smod 移入 mods/（重名覆盖 = 重装语义）。
+/// 返回 {installed:[文件名], skipped:[...]}：
+/// - installed：成功移入的文件名；
+/// - skipped：非模组扩展名（原位保留，不误吞用户随手放的其他文件）与
+///   移动失败条目（rename 跨挂载点 EXDEV 时回退 copy+remove 仍失败才计入）。
+#[tauri::command]
+pub fn rustmc_scan_mods() -> Result<serde_json::Value, String> {
+    let base = data_dir();
+    let inbox = base.join("mods-inbox");
+    let mods = base.join("mods");
+    std::fs::create_dir_all(&inbox).map_err(|e| format!("创建 mods-inbox 目录失败：{e}"))?;
+    std::fs::create_dir_all(&mods).map_err(|e| format!("创建 mods 目录失败：{e}"))?;
+
+    let mut installed: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let entries = std::fs::read_dir(&inbox).map_err(|e| format!("读取 mods-inbox 失败：{e}"))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ext = entry
+            .path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if !matches!(ext.as_deref(), Some("hmod") | Some("smod")) {
+            skipped.push(name);
+            continue;
+        }
+        let dest = mods.join(&name);
+        match std::fs::rename(entry.path(), &dest) {
+            Ok(()) => installed.push(name),
+            Err(_) => match std::fs::copy(entry.path(), &dest)
+                .and_then(|_| std::fs::remove_file(entry.path()))
+            {
+                Ok(()) => installed.push(name),
+                Err(e) => skipped.push(format!("{name}（移动失败：{e}）")),
+            },
+        }
+    }
+    Ok(json!({ "installed": installed, "skipped": skipped }))
+}
+
+/// 模组市场索引 URL（Sunrise 官方 v2，原样透传不做二次加工）。
+const RUSTMC_REGISTRY_URL: &str = "https://sunrise-org.github.io/sunrise-mods/v2/index.json";
+
+/// 模组市场列表：GET Sunrise v2 index.json（总超时 15s）原样透传。
+/// v1 只浏览不下载 —— 条目带 url 时 UI 亦仅展示「手动下载放入 mods-inbox」
+/// 指引（应用内下载安装的自动化在后续版本，避免超范围）。
+#[tauri::command]
+pub async fn rustmc_mod_registry() -> Result<serde_json::Value, String> {
+    // 与 auth_client 同款：连接超时 + 总超时双保险，弱网下任何失败都变成
+    // 可见的报错而不是无限挂起。
+    let client = reqwest::Client::builder()
+        .user_agent("Quartz/0.1.0 (Rust Minecraft Launcher)")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP 客户端构建失败：{e}"))?;
+    let text = client
+        .get(RUSTMC_REGISTRY_URL)
+        .send()
+        .await
+        .map_err(|e| format!("模组市场不可达（检查网络后重试）：{e}"))?
+        .text()
+        .await
+        .map_err(|e| format!("模组市场响应读取失败：{e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("模组市场索引不是合法 JSON：{e}"))
+}

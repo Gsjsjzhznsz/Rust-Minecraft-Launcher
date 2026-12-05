@@ -24,7 +24,7 @@
 //! 所有落盘路径必须经由本模块获取，禁止在别处手拼路径。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Android 应用包名（与 apps/shell-tauri/src-tauri/tauri.conf.json 的 identifier 一致）。
@@ -47,9 +47,73 @@ static RUNTIME_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 static RUNTIME_JRES_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// 注入运行时游戏根目录（覆盖旧值；壳层在 ensure_layout 之前调用）。
+///
+/// v0.2.59：iOS 下先过 [`is_suspicious_root`] 嵌套污染判定 —— 命中即拒绝
+/// 注入（返回 false、保留旧值）并留痕，交由壳层 init_storage 的自愈迁移
+/// 清理后再注入（旧值保留 = 不把坏根带进运行期，JRE 全链不至于错位）。
 pub fn set_runtime_root(root: PathBuf) -> bool {
+    #[cfg(target_os = "ios")]
+    if is_suspicious_root(&root) {
+        eprintln!(
+            "[quartz] iOS 拒绝注入疑似嵌套污染根目录（Documents 前缀剥除后再 join 的事故形态）：{}",
+            root.display()
+        );
+        return false;
+    }
     *RUNTIME_ROOT.lock().expect("RUNTIME_ROOT 锁中毒") = Some(root);
     true
+}
+
+/// iOS 权威 Documents 目录（NSSearchPathForDirectoriesInDomains 直解）。
+///
+/// 经 QuartzIosBridge.m 的 `quartz_ios_documents_dir_c`（libapp.a 同链接单元，
+/// 链接期符号解析）取 `NSDocumentDirectory` —— 替代 HOME 拼接：容器地址
+/// 重映射（/private/var 前缀）场景下 HOME 拼接可能产出错位路径，是嵌套
+/// 污染树的解析侧源头之一（v0.2.59 路径自愈锚点）。
+#[cfg(target_os = "ios")]
+pub fn ios_documents_dir() -> Option<PathBuf> {
+    use std::ffi::{c_char, c_int};
+    extern "C" {
+        fn quartz_ios_documents_dir_c(out_buf: *mut c_char, out_len: c_int) -> c_int;
+    }
+    let mut buf = [0u8; 1024];
+    let rc =
+        unsafe { quartz_ios_documents_dir_c(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let s = std::str::from_utf8(&buf[..end]).ok()?;
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
+}
+
+/// 嵌套污染根目录判定（平台无关纯函数，v0.2.59 路径自愈锚点）。
+///
+/// 旧版本 bug：把持久化过的绝对路径剥掉 `/private/var/mobile/Containers`
+/// 前缀后又 join 到 Documents 下，落盘成嵌套树
+/// `Documents/Data/Application/<旧容器>/Documents/quartz-game` —— 该形态
+/// 再次注入会让 JRE 全链（libjli 探测 / launch_env / 存档迁移）整体错位。
+/// 判定：Documents 段出现 >= 2 次（合法沙盒路径只可能有一次），或存在
+/// 污染树的标志性相邻段 (`Documents`, `Data`) / (`Documents`, `Application`)
+/// —— 合法 iOS 路径的 Documents 后面跟的是 quartz-game，绝不跟这两者。
+pub fn is_suspicious_root(p: &Path) -> bool {
+    let comps: Vec<String> = p
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(seg) => Some(seg.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if comps.iter().filter(|s| s.as_str() == "Documents").count() >= 2 {
+        return true;
+    }
+    comps.windows(2).any(|w| {
+        (w[0] == "Documents" && w[1] == "Data") || (w[0] == "Documents" && w[1] == "Application")
+    })
 }
 
 /// 运行时注入的根目录（未注入返回 None）。
@@ -108,13 +172,18 @@ pub fn game_root() -> PathBuf {
         ))
     }
     // iOS：无 runtime_root 注入时的回退。壳层（init_storage）会经
-    // set_runtime_root 注入真实可写根（NSHomeDirectory/Documents 解析自 ObjC 层，
-    // 见 shell lib.rs init_storage）；此处回退只兜「早于注入的调用」。
-    // iOS 沙盒里 HOME = app 容器根（/var/mobile/Containers/Data/Application/<UUID>），
-    // Documents 在其下且经 Info.plist UIFileSharingEnabled 对文件 App 暴露
-    // —— 用户可从任意位置导入整合包/JRE tar.xz/模组。
+    // set_runtime_root 注入真实可写根；此处回退只兜「早于注入的调用」。
+    // iOS 沙盒里 Documents 经 Info.plist UIFileSharingEnabled 对文件 App
+    // 暴露 —— 用户可从任意位置导入整合包/JRE tar.xz/模组。
+    // v0.2.59：优先 ObjC 权威接口直解 Documents（ios_documents_dir ——
+    // NSSearchPathForDirectoriesInDomains，替代 HOME 拼接；HOME 拼接是嵌套
+    // 污染树的解析侧源头），None（ObjC 桥缺席）才回退 HOME 拼接兜底
+    // （原逻辑保留，优先级：注入 > 权威 Documents > HOME）。
     #[cfg(target_os = "ios")]
     {
+        if let Some(docs) = ios_documents_dir() {
+            return docs.join("quartz-game");
+        }
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
         PathBuf::from(home).join("Documents").join("quartz-game")
     }

@@ -12,6 +12,9 @@ name: iOS IPA CI
 # - 手动触发可指定 release_tag 直接发 GitHub Release（IPA 持久化）。
 # - 主分支统一：push main 与 Android APK CI 同步触发（2026-12-02 用户裁定
 #   「一个主分支的修改可以让 iOS 和 Android 的修改同步生效」），tag 触发保留。
+# - v0.2.59：JRE 17/21 随包内置（解包进 Payload，<bundle>/jres/jre<major> ——
+#   导入重签时连带签名，根治运行期下载 dylib 无签名 AMFI 拒绝的 dlopen 事故）；
+#   jre8/25 仍走运行期下载（仅 TrollStore 渠道可加载，普通侧载用内置 17/21）。
 
 on:
   workflow_dispatch:
@@ -177,6 +180,10 @@ jobs:
           # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
           # 配置名不匹配），此处立即报错而非把 debug 包（devUrl + 空资产）
           # 悄悄打包上架（v0.2.47 真机事故根因）。
+          # v0.2.59 运行期下载语义变化：jre17/21 随包内置（下方解包进 Payload，
+          #   runtime.rs 侧 install_dir bundle 优先 + download_and_install 早退，
+          #   运行期不再下载这两个版本）；jre8/25 仍走运行期下载（仅 TrollStore
+          #   渠道可加载无签名 dylib；普通侧载用内置 17/21）。
           PROD=apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/Release-iphoneos
           test -d "$PROD" || { echo "未找到 Release-iphoneos 产品目录（配置回落 debug？）"; ls apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/; exit 1; }
           APP=$(find "$PROD" -type d -name "*.app" | head -1)
@@ -187,6 +194,22 @@ jobs:
           APPDIR=$(ls -d Payload/*.app | head -1)
           EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
           test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
+          # v0.2.59 内置签名 JRE：运行期下载的 dylib 无签名，AMFI 必拒
+          # （dlopen code signature invalid 实机事故）。JRE 随包内置 ——
+          # AltStore/SideStore 导入重签会覆盖 jres 内全部 Mach-O，dlopen 即
+          # 合法；TrollStore 通道无签名校验同样受益。来源与本仓 runtime-assets
+          # release 同源（runtime.rs spec_for_ios 字节级对齐）。
+          mkdir -p "$APPDIR/jres"
+          JRE17_T=jre17-ios-arm64-20260708-release.tar.xz
+          JRE21_T=jre21-ios-arm64-20260708-release.tar.xz
+          curl -sSfL -o "/tmp/$JRE17_T" "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/$JRE17_T"
+          curl -sSfL -o "/tmp/$JRE21_T" "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/$JRE21_T"
+          mkdir -p "$APPDIR/jres/jre17" "$APPDIR/jres/jre21"
+          tar -xJf "/tmp/$JRE17_T" -C "$APPDIR/jres/jre17"
+          tar -xJf "/tmp/$JRE21_T" -C "$APPDIR/jres/jre21"
+          test -f "$APPDIR/jres/jre17/lib/libjli.dylib" || { echo "内置 jre17 dylib 缺失"; exit 1; }
+          test -f "$APPDIR/jres/jre21/lib/libjli.dylib" || { echo "内置 jre21 dylib 缺失"; exit 1; }
+          du -sh "$APPDIR/jres"
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
           OUT="Quartz-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带

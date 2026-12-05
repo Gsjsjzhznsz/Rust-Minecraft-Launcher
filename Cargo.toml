@@ -5,6 +5,7 @@ members = [
     "crates/quartz-cli",
     "crates/quartz-ffi",
     "crates/quartz-bridge",
+    "crates/quartz-rustmc",
 ]
 # apps/shell-tauri/src-tauri 是独立 package（自带空 [workspace] 声明），
 # 因为其构建依赖 Tauri 与各平台系统库（webkit2gtk / Xcode / NDK），

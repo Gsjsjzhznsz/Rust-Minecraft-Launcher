@@ -1,0 +1,32 @@
+[package]
+name = "quartz-rustmc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Quartz RustMC：AOT 编译的 Rust 原生 Minecraft 体素引擎（无 JIT / 无 JVM / 无 WebView，wgpu 渲染）"
+publish = false
+
+# 产出形态：
+# - cdylib   → Android NativeActivity（android_main 由 android-activity 胶水接出）
+# - staticlib→ iOS 宿主 App 直接链入（宿主喂 CAMetalLayer，见 lib.rs rustmc_ios_start）
+# - rlib     → host 单测 / 其他 crate 复用平台无关模块
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# wgpu 24 默认 features 已含 wgsl/vulkan/gl/metal —— 覆盖 Vulkan/GLES(安卓)/Metal(iOS) 三条后端路径，
+# 全部为 AOT 原生后端，无任何 JIT（对比 PojavLaunch 系依赖 ART JIT 跑 Java 版的路径）。
+wgpu = "24"
+bytemuck = { version = "1", features = ["derive"] }
+png = "0.17"
+zip = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+# iOS/Android 手搓 surface 句柄都需要 rwh 0.6（wgpu 24 内部同版本，wgpu::rwh 可复用）
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# NativeActivity 接线：生命周期/输入事件/NativeWindow 全走本 crate 胶水（无 JVM 依赖）
+android-activity = { version = "0.6", features = ["native-activity"] }

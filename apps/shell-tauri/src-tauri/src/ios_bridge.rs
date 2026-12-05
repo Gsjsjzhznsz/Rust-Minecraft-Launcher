@@ -445,19 +445,20 @@ pub fn launch_in_process(
     Ok(())
 }
 
-/// iOS JRE pack 根（M-i1 已实装：runtime::download_and_install 平台路由到
-/// ios pack，落位路径与 Android 同约定 runtime_dir()/jre{major}）。
+/// iOS JRE pack 根（v0.2.59 单源化）。
 ///
-/// jres 根 = init_storage 注入的统一根（QUARTZ_JRES_ROOT env 与
-/// paths::runtime_dir() 双写同步，见 lib.rs init_storage）；iOS 沙盒无 FUSE
-/// noexec 约束，dlopen 即可（bin/java 本就不可 exec，装载全走 dylib）。
+/// 平台说明（保留）：iOS 沙盒无 FUSE noexec 约束，dlopen 即可（bin/java
+/// 本就不可 exec，装载全走 dylib）；落位路径与 Android 同约定
+/// runtime_dir()/jre{major}，bundle 命中时为 <bundle>/jres/jre{major}。
+///
+/// v0.2.59：整个解析收敛到 [`runtime::install_dir`] 单源 —— 其内部 bundle
+/// 优先（随包签名 JRE：运行期下载的 dylib 无签名，AMFI 必拒）→ 注入的
+/// runtime_dir。废弃 QUARTZ_JRES_ROOT env 直读 —— 双源漂移正是嵌套路径
+/// 事故面（env 链与 runtime_dir 链各自 join 出不同根，污染树即由此落盘）；
+/// init_storage 仍注入该 env 仅供 quartz-bridge 渲染器基目录等既有消费点，
+/// 不再作为 JRE 路径源。
 pub fn jre_root_for(java_major: u32) -> std::path::PathBuf {
-    if let Ok(root) = std::env::var("QUARTZ_JRES_ROOT") {
-        if !root.trim().is_empty() {
-            return Path::new(&root).join(format!("jre{java_major}"));
-        }
-    }
-    quartz_core::paths::runtime_dir().join(format!("jre{java_major}"))
+    quartz_core::runtime::install_dir(java_major)
 }
 
 /// iOS 端停止游戏：同进程 JVM 无法 SIGKILL（会带走启动器），M-i0 返回未支持；
