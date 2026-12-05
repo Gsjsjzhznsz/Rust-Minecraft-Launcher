@@ -76,6 +76,13 @@ pub(crate) fn run(app: AndroidApp) {
             }
         }
 
+        // 游戏内退出按钮（HUD 右上角，与 iOS 同款）：android_main 返回即
+        // NativeActivity 结束（系统返回键之外的显式退出通道）。
+        if eng.input.take_quit_requested() {
+            quit = true;
+            break;
+        }
+
         // 窗口就绪/重建 → Surface/Gpu 重建；存活窗口跟随 resize
         if let Some(nw) = app.native_window() {
             let ptr = nw.ptr().as_ptr() as usize;

@@ -415,7 +415,7 @@
           <button class="btn btn-primary rustmc-open" disabled={stopping} onclick={stop}>
             {stopping ? "停止中…" : "停止"}
           </button>
-          <p class="hint">引擎运行中。Android 可直接在游戏页按返回键退出（引擎随 Activity 自毁）。</p>
+          <p class="hint">引擎运行中。游戏内点右上角「退出」按钮可随时回到本页；Android 也可直接按返回键退出（引擎随 Activity 自毁）。</p>
         {:else}
           <button
             class="btn btn-primary rustmc-open"

@@ -12,6 +12,13 @@
  *   5. 触摸事件转发：QuartzRustMcView 捕获多点触摸 → rustmc_ios_touch
  *      （引擎导出符号）按像素坐标 + 相位投递，输入状态机在 Rust 侧。
  *
+ * v0.2.61 热修（真机崩溃复盘）：指针登记原用 NSMutableDictionary
+ * <UITouch *, NSNumber *> —— 字典插入会对 key 调 copyWithZone:，而
+ * UITouch 不实现 NSCopying，Began 一到即抛 unrecognized selector
+ * （-[UITouch copyWithZone:]）→ 画布全屏盖住 WebView，触摸必炸且无法
+ * 退出（被困）。改用 NSMapTable（strong/strong + object personality）：
+ * 身份语义 hash/isEqual，永不 copy，UITouch 天然可用。
+ *
  * 失败语义（Rust 侧据此报错并中止启动）：
  *   start 无 keyWindow / 无 Metal 设备 / 已在运行（幂等重入）→ 返回 NULL；
  *   stop 无可移除视图 → 返回 -1（非 0）；size 无画布 → 返回 0。
@@ -27,8 +34,12 @@
 // 引擎画布视图：唯一目的是把 backing layer 换成 CAMetalLayer（UIView 默认
 // layerClass 是 CALayer，Metal 层必须经 layerClass 定制注入），并把触摸
 // 事件按指针粒度转发给引擎。
+// touchIds：UITouch（同一触摸会话内 UIKit 保证同一实例）→ 指针序号。
+// 必须是 NSMapTable：NSMutableDictionary 插入时复制 key（UITouch 无
+// NSCopying → copyWithZone: 崩溃，见文件头 v0.2.61 热修注记）；MapTable
+// object personality 只用 hash/isEqual（NSObject 默认 = 指针身份），零拷贝。
 @interface QuartzRustMcView : UIView
-@property (nonatomic, strong) NSMutableDictionary<UITouch *, NSNumber *> *touchIds;
+@property (nonatomic, strong) NSMapTable<UITouch *, NSNumber *> *touchIds;
 @end
 
 // 触摸序号发生器（触摸事件仅主线程回调 → 无竞态）。
@@ -45,7 +56,7 @@ extern void rustmc_ios_touch(float x, float y, int phase, long pointer_id);
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (self = [super initWithFrame:frame]) {
-        self.touchIds = [NSMutableDictionary dictionary];
+        self.touchIds = [NSMapTable strongToStrongObjectsMapTable];
         self.multipleTouchEnabled = YES; // 左摇杆 + 右视角 + 跳跃并发
     }
     return self;
@@ -54,11 +65,11 @@ extern void rustmc_ios_touch(float x, float y, int phase, long pointer_id);
 // 单指针投递：视图坐标 → 像素坐标（× contentsScale）。Ended/Cancelled 后
 // 解绑指针 id（Began 时未登记的 Moved/Ended 丢弃，防幽灵指针）。
 - (void)pushTouch:(UITouch *)touch phase:(int)phase {
-    NSNumber *idNum = self.touchIds[touch];
+    NSNumber *idNum = [self.touchIds objectForKey:touch];
     if (!idNum && phase == 0) {
         g_rustmc_touch_seq += 1;
         idNum = @(g_rustmc_touch_seq);
-        self.touchIds[touch] = idNum;
+        [self.touchIds setObject:idNum forKey:touch]; // MapTable：不 copy key
     }
     if (!idNum) {
         return;

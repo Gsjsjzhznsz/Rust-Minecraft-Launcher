@@ -383,6 +383,17 @@ impl Engine {
         let scale = (screen_w / 720.0).clamp(1.0, 2.2);
         let cell = font.cell() as f32 * scale;
         let mut v = Vec::with_capacity(256);
+        // 右上角退出按钮（触区口径见 input.rs QUIT_W/QUIT_H，二者对齐）：
+        // 画布全屏盖住 WebView，这是 iOS 唯一的游戏内退出入口。
+        push_text(
+            &mut v,
+            font,
+            "退出",
+            screen_w - cell * 2.0 - 16.0,
+            10.0,
+            cell,
+        );
+        // 首行诊断：按字符截断避让右上角按钮（缺字/超宽都不允许压进按钮区）。
         let l1 = format!(
             "{} · {:.0} fps · 区块 {}/{} · {:.1},{:.1},{:.1}",
             self.cfg.nickname,
@@ -393,12 +404,15 @@ impl Engine {
             self.player.pos[1],
             self.player.pos[2]
         );
+        let reserve = cell * 2.0 + 40.0; // 按钮宽 + 右侧边距 + 余量
+        let max_chars = ((screen_w - reserve) / cell).floor().max(12.0) as usize;
+        let l1: String = l1.chars().take(max_chars).collect();
         push_text(&mut v, font, &l1, 12.0, 10.0, cell);
         if self.started.elapsed().as_secs_f32() < 12.0 {
             push_text(
                 &mut v,
                 font,
-                "按住左下区域移动 · 右侧滑动转视角 · 右下按钮跳跃",
+                "左下区域移动 · 右侧滑动转视角 · 右下跳跃 · 右上角退出",
                 12.0,
                 cell * 2.2,
                 cell,
@@ -458,9 +472,19 @@ fn find_spawn(seed: u64) -> (i32, i32) {
 // iOS 路径
 // ---------------------------------------------------------------------------
 
-/// iOS 引擎线程入口（rustmc_ios_start 拉起；stop 置位后退出）。
+/// iOS 引擎线程入口（rustmc_ios_start 拉起；stop 置位或游戏内退出后返回）。
+/// 无论正常/异常退出都摘除画布视图（quartz_rustmc_ui_stop）：画布全屏盖在
+/// WebView 上，残留即「被困黑屏」—— v0.2.61 热修同源（崩溃 + 无退出入口
+/// 双通道都会被困）。ui_stop 幂等（无可摘视图 rc=-1，无害）。
 pub fn run_ios(view: *mut std::ffi::c_void, cfg: LaunchCfg, stop: Arc<AtomicBool>) {
-    match run_ios_inner(view, cfg.clone(), stop) {
+    let result = run_ios_inner(view, cfg.clone(), stop);
+    #[cfg(target_os = "ios")]
+    unsafe {
+        quartz_rustmc_ui_stop();
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = &view;
+    match result {
         Ok(()) => {}
         Err(e) => {
             // 引擎初始化失败：状态文件写错误态（UI 轮询可见），rc 语义由
@@ -487,6 +511,9 @@ extern "C" {
     /// QuartzRustMcUi.m：画布 backing layer（CAMetalLayer）指针。
     #[cfg(target_os = "ios")]
     fn quartz_rustmc_ui_layer() -> *mut std::ffi::c_void;
+    /// QuartzRustMcUi.m：主线程移除画布视图（幂等；无可摘视图 rc=-1）。
+    #[cfg(target_os = "ios")]
+    fn quartz_rustmc_ui_stop() -> std::ffi::c_int;
 }
 
 /// iOS 主路径：CAMetalLayer 口径建 Surface（wgpu metal 后端原生支持）。
@@ -544,6 +571,11 @@ fn run_ios_inner(
         eng.input.begin_frame();
         for ev in crate::input::drain_global() {
             eng.input.feed(ev);
+        }
+        // 游戏内退出按钮（HUD 右上角）：触发即跳出主循环 → 状态写 stopped，
+        // 画布由 run_ios 兑底摘除（WebView UI 恢复可达）。
+        if eng.input.take_quit_requested() {
+            break;
         }
         eng.frame(&mut gpu);
     }
