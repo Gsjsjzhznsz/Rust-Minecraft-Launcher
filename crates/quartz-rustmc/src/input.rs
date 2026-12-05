@@ -292,7 +292,7 @@ mod tests {
         s.feed(ev(10.0, 10.0, Phase::Began, 1));
         assert!(!s.take_quit_requested());
         s.feed(ev(10.0, 10.0, Phase::Ended, 1)); // 释放探针指针，隔离后续断言
-        // 屏幕就绪：右上角 Began 触发退出意图，take 后复位
+                                                 // 屏幕就绪：右上角 Began 触发退出意图，take 后复位
         s.set_screen(1170.0, 2532.0);
         s.feed(ev(1170.0 - 60.0, 40.0, Phase::Began, 2));
         assert!(s.take_quit_requested());
@@ -303,7 +303,7 @@ mod tests {
         assert!(!s.take_quit_requested());
         s.feed(ev(600.0, 300.0, Phase::Ended, 3));
         let _ = s.take_look_delta(); // 丢弃指针 3 的视角增量，隔离后续断言
-        // 退出触区 Began 不吞其他分区指针（后续同帧事件仍可用）
+                                     // 退出触区 Began 不吞其他分区指针（后续同帧事件仍可用）
         s.feed(ev(1170.0 - 60.0, 40.0, Phase::Began, 4));
         assert!(s.take_quit_requested());
         s.feed(ev(600.0, 300.0, Phase::Began, 5));
