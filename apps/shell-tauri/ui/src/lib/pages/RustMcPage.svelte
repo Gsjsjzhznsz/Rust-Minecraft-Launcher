@@ -347,6 +347,129 @@
       }
     };
   });
+
+  /* ---- v0.2.63 Sunrise 26.3 完整集成（自动下载 + 自动修补，quartz_core::sunrise） ----
+     Sunrise = MC Java 26.3 完整 Rust 重写（上游 sunrise-org/sunrise，仓库以
+     submodule 完整引入 third_party/sunrise）。本区驱动官方管线：
+     ① ensure_store：piston-meta 官方源下载版本 JSON/客户端 jar/服务端 jar/
+        全部资产（SHA-1 全程校验，断点续传）；
+     ② sunrise-prepare：官方 CLI 协议修补出游戏资源；
+     ③ sunrise-game：官方 Launch API v0.1.1 启动。 */
+  type SunriseStatusT = {
+    version: string;
+    versionJsonOk: boolean;
+    clientJarOk: boolean;
+    serverJarOk: boolean;
+    assetsReady: number;
+    assetsTotal: number;
+    prepared: boolean;
+    prepareOutputVersion: string | null;
+    prepareBinOk: boolean;
+    gameBinOk: boolean;
+  };
+  let sunrise = $state<SunriseStatusT | null>(null);
+  let sunriseBusy = $state<"" | "download" | "prepare" | "java" | "launch">("");
+  let sunriseStage = $state("");
+  let sunriseFile = $state("");
+  let sunriseErr = $state("");
+  let sunriseLogs = $state<string[]>([]);
+  let unlistenSunrise: (() => void) | null = null;
+  let unlistenSunriseLog: (() => void) | null = null;
+
+  async function refreshSunrise() {
+    try {
+      sunrise = (await invoke("sunrise_status")) as SunriseStatusT;
+    } catch {
+      /* 命令缺失等场景静默 */
+    }
+  }
+
+  async function sunriseDownload() {
+    sunriseBusy = "download";
+    sunriseErr = "";
+    sunriseStage = "准备下载…";
+    try {
+      await invoke("sunrise_download", { withServer: true });
+    } catch (e) {
+      sunriseErr = String(e);
+      sunriseBusy = "";
+    }
+  }
+
+  async function sunrisePrepare() {
+    sunriseBusy = "prepare";
+    sunriseErr = "";
+    sunriseStage = "修补中…";
+    sunriseLogs = [];
+    try {
+      await invoke("sunrise_prepare_run", { complete: true });
+    } catch (e) {
+      sunriseErr = String(e);
+      sunriseBusy = "";
+    }
+  }
+
+  async function sunriseJava() {
+    sunriseBusy = "java";
+    sunriseErr = "";
+    try {
+      await invoke("sunrise_java_install");
+    } catch (e) {
+      sunriseErr = String(e);
+    } finally {
+      sunriseBusy = "";
+      void refreshSunrise();
+    }
+  }
+
+  async function sunriseLaunch() {
+    sunriseBusy = "launch";
+    sunriseErr = "";
+    try {
+      await invoke("sunrise_launch", { width: 1280, height: 720 });
+      toast("Sunrise 26.3 已启动", "ok");
+    } catch (e) {
+      sunriseErr = String(e);
+    } finally {
+      sunriseBusy = "";
+    }
+  }
+
+  $effect(() => {
+    let disposed = false;
+    const listen = async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const u1 = await listen<Record<string, unknown>>("sunrise://progress", (ev) => {
+          const p = (ev.payload ?? {}) as Record<string, unknown>;
+          sunriseStage = typeof p.stage === "string" ? p.stage : "";
+          sunriseFile = typeof p.file === "string" ? p.file : "";
+          if (typeof p.error === "string" && p.error) sunriseErr = p.error;
+          if (p.done === true) sunriseBusy = "";
+          void refreshSunrise();
+        });
+        const u2 = await listen<{ line: string }>("sunrise://log", (ev) => {
+          sunriseLogs = [...sunriseLogs.slice(-200), ev.payload?.line ?? ""];
+        });
+        if (disposed) {
+          u1();
+          u2();
+          return;
+        }
+        unlistenSunrise = u1;
+        unlistenSunriseLog = u2;
+      } catch {
+        /* 非 Tauri 环境忽略 */
+      }
+    };
+    void listen();
+    void refreshSunrise();
+    return () => {
+      disposed = true;
+      unlistenSunrise?.();
+      unlistenSunriseLog?.();
+    };
+  });
 </script>
 
 <section class="page">
@@ -427,7 +550,84 @@
       </div>
     </div>
 
-    <!-- 卡4：设置区（localStorage 持久化，改动即存；启动时随 rustmc_launch 传入） -->
+    <!-- 卡4：Sunrise 26.3 完整引擎（自动下载 + 自动修补 + 启动） -->
+    <div class="card panel rustmc-card">
+      <div class="card-title-row">
+        <Icon name="download" />
+        <h3>Sunrise 26.3 · 完整引擎（自动下载 + 修补）</h3>
+        <span class="badge badge-info">{sunrise?.version ?? "26.3"}</span>
+      </div>
+
+      <p class="rustmc-desc">
+        Sunrise 是 Minecraft Java 26.3 的完整 Rust 重写（上游 sunrise-org/sunrise，
+        本仓库以 submodule 完整引入）。下方按钮驱动官方管线：自动从 Mojang
+        下载游戏文件（版本 JSON / 客户端 / 服务端 jar / 全部资产，SHA-1
+        全程校验、断点续传），再驱动官方 sunrise-prepare 自动修补出游戏资源，
+        最后以官方 Launch API 启动。
+      </p>
+
+      <div class="rustmc-badges">
+        {#if !sunrise}
+          <span class="badge badge-dim">检测中…</span>
+        {:else}
+          <span class="badge {sunrise.prepared ? "badge-ok" : "badge-dim"}">
+            {sunrise.prepared
+              ? `已修补${sunrise.prepareOutputVersion ? `（${sunrise.prepareOutputVersion}）` : ""}`
+              : "未修补"}
+          </span>
+          <span class="badge badge-dim">
+            资产 {sunrise.assetsReady}/{sunrise.assetsTotal || "?"}
+          </span>
+          <span class="badge {sunrise.clientJarOk ? "badge-ok" : "badge-dim"}">客户端 jar</span>
+          <span class="badge {sunrise.serverJarOk ? "badge-ok" : "badge-dim"}">服务端 jar</span>
+        {/if}
+      </div>
+
+      {#if sunriseStage}
+        <p class="hint">状态：{sunriseStage}{sunriseFile ? ` — ${sunriseFile}` : ""}</p>
+      {/if}
+      {#if sunriseErr}
+        <p class="rustmc-err">{sunriseErr}</p>
+      {/if}
+      {#if sunriseLogs.length}
+        <div class="sunrise-log">
+          {#each sunriseLogs.slice(-8) as line}
+            <div class="sunrise-log-line">{line}</div>
+          {/each}
+        </div>
+      {/if}
+
+      <div class="rustmc-actions">
+        <button
+          class="btn btn-primary"
+          disabled={sunriseBusy !== ""}
+          onclick={sunriseDownload}
+        >{sunriseBusy === "download" ? "下载中…" : "① 自动下载（游戏 + 资产）"}</button>
+        <button
+          class="btn"
+          disabled={sunriseBusy !== "" || !sunrise?.clientJarOk}
+          onclick={sunrisePrepare}
+        >{sunriseBusy === "prepare" ? "修补中…" : "② 自动修补（sunrise-prepare）"}</button>
+        <button
+          class="btn"
+          disabled={sunriseBusy !== ""}
+          onclick={sunriseJava}
+        >{sunriseBusy === "java" ? "JDK 下载中…" : "补装 JDK 25（修补用，桌面/CI）"}</button>
+        <button
+          class="btn btn-primary"
+          disabled={sunriseBusy !== "" || !sunrise?.prepared || !sunrise?.gameBinOk}
+          onclick={sunriseLaunch}
+        >{sunriseBusy === "launch" ? "启动中…" : "▶ 启动 Sunrise 26.3"}</button>
+        <p class="hint">
+          修补需 JDK 25（Mojang java-runtime-epsilon）：桌面/CI 可自动拉取；移动端请在
+          桌面修补后把 sunrise/.local/sunrise-client/26.3 目录同步到设备（文件夹导入）。
+          引擎二进制（sunrise-prepare / sunrise-game）由 CI 从 third_party/sunrise
+          构建并随包分发。
+        </p>
+      </div>
+    </div>
+
+    <!-- 卡5：设置区（localStorage 持久化，改动即存；启动时随 rustmc_launch 传入） -->
     <div class="card panel rustmc-card">
       <div class="card-title-row">
         <Icon name="settings" />
@@ -801,4 +1001,25 @@
     white-space: nowrap;
   }
   .rustmc-feat-row .badge { flex: none; }
+
+  /* Sunrise 修补日志尾随（最多显示 8 行，等宽小字） */
+  .sunrise-log {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: var(--r-md, 12px);
+    background: var(--bg-inset);
+    max-height: 132px;
+    overflow-y: auto;
+  }
+  .sunrise-log-line {
+    font-size: 11px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    color: var(--text-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 </style>

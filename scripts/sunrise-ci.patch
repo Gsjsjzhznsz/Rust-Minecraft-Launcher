@@ -1,0 +1,31 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -46,3 +46,28 @@
+           cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+       - run: npm ci
+       - run: npm run build
++
++  # Sunrise 26.3 引擎构建（submodule 上游，桌面产物；见 docs/SUNRISE.md）
++  sunrise-engine:
++    name: Sunrise engine (upstream submodule build)
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          submodules: recursive
++      - uses: dtolnay/rust-toolchain@stable
++      - uses: Swatinem/rust-cache@v2
++        with:
++          workspaces: third_party/sunrise
++      - name: build sunrise-game + sunrise-prepare
++        working-directory: third_party/sunrise
++        run: cargo build --profile fast -p sunrise-game -p sunrise-prepare
++      - name: stage artifacts
++        run: |
++          mkdir -p sunrise-bins
++          cp third_party/sunrise/target/fast/sunrise-game third_party/sunrise/target/fast/sunrise-prepare sunrise-bins/
++          cp third_party/sunrise/research-lock.json sunrise-bins/
++      - uses: actions/upload-artifact@v4
++        with:
++          name: sunrise-bins-linux-x64
++          path: sunrise-bins/

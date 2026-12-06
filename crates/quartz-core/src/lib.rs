@@ -46,6 +46,7 @@ pub mod sdl;
 pub mod settings;
 pub mod skin;
 pub mod space;
+pub mod sunrise;
 pub mod uipack;
 
 /// 内嵌测试夹具（合成样例数据）。

@@ -1,0 +1,1250 @@
+//! Sunrise 26.3 完整集成：自动下载游戏（piston-meta 官方源，sha1 钉住）+
+//! 自动修补（驱动 sunrise-prepare 官方 CLI 协议）+ 启动参数装配。
+//!
+//! Sunrise（github.com/sunrise-org/sunrise，Horizon 的接棒项目）是 Minecraft
+//! Java 26.3 的完整 Rust 重写。完整仓库以 git submodule 形式 vendor 在
+//! `third_party/sunrise`；接入后 Quartz 的 Rust 原生线（无 JIT、无 Java 运行时）
+//! 即为真 26.3：官方世界生成、原版协议联机、1.8–26.2 存档升级。
+//!
+//! 本模块与官方 sunrise-launcher 的管线字节级对齐（协议见其 src/preparer.rs 与
+//! sunrise-prepare 的 usage 文本），分三段：
+//!
+//! 1) **下载**（[`ensure_store`]）：research-lock 钉住的版本 JSON
+//!    （`piston-meta.mojang.com/v1/packages/<manifest_sha1>/26.3.json`，sha1 校验，
+//!    兼容官方「仅资产索引重签发」（accepted_manifest_sha1 / libraries digest））→
+//!    client/server jar（sha1 双重校验：research-lock 钉住值）→
+//!    asset index + 全部对象（`resources.download.minecraft.net/<h2>/<sha1>`，
+//!    含约 380 MB 音效）→ libraries（复用 [`crate::meta`] 的规则过滤与任务推导）。
+//!    全部落成官方 launcher 目录布局（`minecraft/versions|libraries|assets`），
+//!    复用 [`crate::download::DownloadTask`] 的断点续传 / 并发 / 哈希校验 / 进度事件。
+//!
+//! 2) **修补**（[`prepare`]）：驱动 `sunrise-prepare`（CI 从 submodule 产出的
+//!    官方二进制，或 [`PrepareOptions::prepare_bin`] 指定），按官方协议执行：
+//!    `needs --json`（server jar / JDK 需求探测）→
+//!    `--prepare --server-jar --minecraft-dir`（Java exporter 数据生成）→
+//!    `sounds`（音效拷贝，失败不致命：游戏无声）→
+//!    `missing-extras --json` / `extras --json`（资源包/全景图/字体/语言）→
+//!    `data-file --json`（sunrise-data.bin）→ `--check`（完整性校验）。
+//!    修补产物：`<root>/.local/sunrise-client/26.3/`。
+//!    注：exporter 跑在 JDK 25 上（java-runtime-epsilon，[`ensure_java_runtime`]
+//!    可从 Mojang 官方源自动拉取）；移动端暂无 JDK 25 时本步骤明确报错，
+//!    可在桌面/CI 修补后经「文件夹导入」同步。
+//!
+//! 3) **启动**（[`launch_command`]）：装配官方 Launch API v0.1.1 命令行
+//!    （`--resources <修补产物> --game-dir --home --width --height` +
+//!    `SUNRISE_HOME`），由 shell 以独立进程运行（桌面直接 spawn；移动端引擎
+//!    进程内接线为下一阶段，见 docs/SUNRISE.md）。
+
+use crate::download::{DownloadTask, ExecSummary, HashSpec, ProgressEvent, Source};
+use crate::error::{Error, Result};
+use crate::model::{AssetIndex, VersionJson};
+use crate::rules::RuntimeCtx;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use tokio::sync::mpsc;
+
+// ---------------------------------------------------------------------------
+// research-lock 钉住值（与 third_party/sunrise/research-lock.json 同步；
+// 运行时若能读到该文件则以文件为准 —— 见 [`pins`]）
+// ---------------------------------------------------------------------------
+
+/// 上游钉住的 Minecraft 版本（年份版本号，无 "1." 前缀）。
+pub const VANILLA_VERSION: &str = "26.3";
+/// 2026-11-25 重签发的版本 JSON sha1（含 Mojang 安全修复后的 lwjgl-freetype 3.4.3-mojang-2.15.0）。
+pub const MANIFEST_SHA1: &str = "8696584e8d2da5726487597e6c5777480387ec22";
+pub const CLIENT_SHA1: &str = "e877b6a07acd633fb3bb475002175cec036e7b87";
+pub const SERVER_SHA1: &str = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c";
+/// 版本 JSON 中 library 下载项的排序 sha1 集合摘要（内容级校验，重签发兼容）。
+pub const LIBRARIES_SHA256: &str = "a7cd2a4fa972711a8a4c8e16a2032614e71b842ab3eb462caf63f6e0224262d3";
+/// exporter JVM 使用的 Mojang JDK 组件（Java 25）。
+pub const JAVA_COMPONENT: &str = "java-runtime-epsilon";
+pub const JAVA_MAJOR: u32 = 25;
+/// 旧版 lwjgl-freetype（安全修复前）的 manifest，上游拒绝。
+pub const REJECTED_MANIFEST_NOTE: &str =
+    "pre-8696584e manifests pin lwjgl-freetype 3.4.3 (security-replaced)";
+
+/// piston-meta 版本 JSON 直链（sha1 即路径的一部分，天然防篡改）。
+pub fn version_json_url(manifest_sha1: &str) -> String {
+    format!("https://piston-meta.mojang.com/v1/packages/{manifest_sha1}/{VANILLA_VERSION}.json")
+}
+
+/// Mojang Java 运行时产品索引（java_index_sha1 内嵌于路径）。
+pub const JAVA_RUNTIMES_URL: &str =
+    "https://launchermeta.mojang.com/v1/products/java-runtime/8265deaae99e5af99970dc19aabcd02695b32a56/all.json";
+
+/// 资产对象 CDN（官方）。
+pub const RESOURCES_BASE: &str = "https://resources.download.minecraft.net";
+
+/// research-lock 钉住值集合。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pins {
+    pub version: String,
+    pub manifest_sha1: String,
+    pub accepted_manifest_sha1: Vec<String>,
+    pub client_sha1: String,
+    pub server_sha1: String,
+    pub libraries_sha256: String,
+    pub java_component: String,
+    pub java_major: u32,
+}
+
+impl Default for Pins {
+    fn default() -> Self {
+        Self {
+            version: VANILLA_VERSION.into(),
+            manifest_sha1: MANIFEST_SHA1.into(),
+            accepted_manifest_sha1: Vec::new(),
+            client_sha1: CLIENT_SHA1.into(),
+            server_sha1: SERVER_SHA1.into(),
+            libraries_sha256: LIBRARIES_SHA256.into(),
+            java_component: JAVA_COMPONENT.into(),
+            java_major: JAVA_MAJOR,
+        }
+    }
+}
+
+/// 读取钉住值：优先运行时可达的 research-lock.json（env /
+/// `<game_root>/sunrise/prepare/research-lock.json` / 开发树 submodule 路径），
+/// 读不到则回落到编译期常量。保证「引用完整仓库」的同时，CI 精简包也能离线工作。
+pub fn pins() -> Pins {
+    for path in research_lock_candidates() {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Some(p) = parse_pins(&text) {
+                return p;
+            }
+        }
+    }
+    Pins::default()
+}
+
+fn research_lock_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(p) = std::env::var("QUARTZ_SUNRISE_RESEARCH_LOCK") {
+        if !p.trim().is_empty() {
+            out.push(PathBuf::from(p));
+        }
+    }
+    out.push(dir().join("prepare/research-lock.json"));
+    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
+        out.push(Path::new(&manifest_dir).join("../../third_party/sunrise/research-lock.json"));
+    }
+    out
+}
+
+/// 从 research-lock.json 文本解析 minecraft.* 钉住段。
+pub fn parse_pins(text: &str) -> Option<Pins> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let m = v.get("minecraft")?;
+    Some(Pins {
+        version: m.get("version")?.as_str()?.to_string(),
+        manifest_sha1: m.get("manifest_sha1")?.as_str()?.to_string(),
+        accepted_manifest_sha1: m
+            .get("accepted_manifest_sha1")
+            .and_then(|a| a.as_array())
+            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .unwrap_or_default(),
+        client_sha1: m.get("client_sha1")?.as_str()?.to_string(),
+        server_sha1: m.get("server_sha1")?.as_str()?.to_string(),
+        libraries_sha256: m.get("libraries_sha256")?.as_str()?.to_string(),
+        java_component: m
+            .get("java_component")
+            .and_then(|s| s.as_str())
+            .unwrap_or(JAVA_COMPONENT)
+            .to_string(),
+        java_major: m.get("java_major").and_then(|n| n.as_u64()).unwrap_or(25) as u32,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 目录布局（与官方 launcher store 一致，供 --minecraft-dir 直接消费）
+// ---------------------------------------------------------------------------
+
+/// Sunrise 集成根：<game_root>/sunrise/。
+pub fn dir() -> PathBuf {
+    crate::paths::game_root().join("sunrise")
+}
+
+/// 官方布局 store（--minecraft-dir 指向这里）。
+pub fn store_dir() -> PathBuf {
+    dir().join("minecraft")
+}
+
+pub fn version_dir() -> PathBuf {
+    store_dir().join("versions").join(VANILLA_VERSION)
+}
+
+pub fn version_json_path() -> PathBuf {
+    version_dir().join(format!("{VANILLA_VERSION}.json"))
+}
+
+pub fn client_jar_path() -> PathBuf {
+    version_dir().join(format!("{VANILLA_VERSION}.jar"))
+}
+
+pub fn server_jar_path() -> PathBuf {
+    dir().join("server-jars").join(format!("{VANILLA_VERSION}.jar"))
+}
+
+pub fn assets_dir() -> PathBuf {
+    store_dir().join("assets")
+}
+
+pub fn asset_index_path(id: &str) -> PathBuf {
+    assets_dir().join("indexes").join(format!("{id}.json"))
+}
+
+pub fn libraries_dir() -> PathBuf {
+    store_dir().join("libraries")
+}
+
+/// 修补产物（--output 默认值）：`<root>/.local/sunrise-client/26.3/`。
+pub fn resources_dir() -> PathBuf {
+    dir().join(".local/sunrise-client").join(VANILLA_VERSION)
+}
+
+/// 修补完整性的 stamp 文件（含上游 OUTPUT_VERSION）。
+pub fn prepare_stamp_path() -> PathBuf {
+    resources_dir().join("sunrise-prepare.json")
+}
+
+/// 游戏资源清单（修补完成的标志文件）。
+pub fn resources_manifest_path() -> PathBuf {
+    resources_dir().join("sunrise-resources.json")
+}
+
+/// Mojang JDK 安装目录（exporter JVM 用，桌面/CI）。
+pub fn java_runtime_dir() -> PathBuf {
+    dir().join("java").join(JAVA_COMPONENT)
+}
+
+/// sunrise-prepare / sunrise-game 二进制的搜索目录。
+pub fn bin_dir() -> PathBuf {
+    dir().join("bin")
+}
+
+// ---------------------------------------------------------------------------
+// 下载计划
+// ---------------------------------------------------------------------------
+
+/// 版本 JSON 的 sha1 校验结果分类（对齐上游 accepted_manifest 语义）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestAccept {
+    Pinned,
+    AcceptedReissue,
+    LibrariesDigestMatch,
+    Rejected,
+}
+
+/// 按 research-lock 语义校验版本 JSON 文本。
+pub fn accept_manifest(pins: &Pins, text: &str) -> ManifestAccept {
+    use sha1::Sha1;
+    use sha2::{Digest as _, Sha256};
+    let sha1_hex = hex::encode(Sha1::digest(text.as_bytes()));
+    if sha1_hex.eq_ignore_ascii_case(&pins.manifest_sha1) {
+        return ManifestAccept::Pinned;
+    }
+    if pins
+        .accepted_manifest_sha1
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(&sha1_hex))
+    {
+        return ManifestAccept::AcceptedReissue;
+    }
+    // 内容级校验：按上游 tools/lab.py libraries_digest —— library 下载项
+    //（artifact 与各 classifier 的 "path sha1"，排序逐行）的 sha256。
+    if let Ok(vj) = serde_json::from_str::<VersionJson>(text) {
+        let mut lines: Vec<String> = Vec::new();
+        for lib in &vj.libraries {
+            if let Some(dls) = &lib.downloads {
+                if let Some(a) = &dls.artifact {
+                    lines.push(format!("{} {}", a.path, a.sha1));
+                }
+                if let Some(classifiers) = &dls.classifiers {
+                    for c in classifiers.values() {
+                        lines.push(format!("{} {}", c.path, c.sha1));
+                    }
+                }
+            }
+        }
+        lines.sort();
+        let digest = hex::encode(Sha256::digest(lines.join("\n").as_bytes()));
+        if digest.eq_ignore_ascii_case(&pins.libraries_sha256) {
+            return ManifestAccept::LibrariesDigestMatch;
+        }
+    }
+    ManifestAccept::Rejected
+}
+
+/// 拉取并校验版本 JSON，写入官方布局 store。返回 (VersionJson, 接受方式)。
+pub async fn fetch_version_json(client: &reqwest::Client) -> Result<(VersionJson, ManifestAccept)> {
+    let pins = pins();
+    let url = version_json_url(&pins.manifest_sha1);
+    let text = crate::mirror::get_text(client, &url).await?;
+    let accept = accept_manifest(&pins, &text);
+    if accept == ManifestAccept::Rejected {
+        return Err(Error::Other(format!(
+            "sunrise: 版本 JSON 校验失败（sha1 不在钉住/接受列表，libraries digest 也不匹配；{REJECTED_MANIFEST_NOTE}）"
+        )));
+    }
+    let vj: VersionJson = serde_json::from_str(&text)?;
+    let path = version_json_path();
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(&path, &text).await?;
+    Ok((vj, accept))
+}
+
+/// 拉取资产索引并展开为全部对象下载任务（官方布局 assets/objects/<h2>/<sha1>）。
+pub async fn fetch_asset_index_and_tasks(
+    client: &reqwest::Client,
+    vj: &VersionJson,
+) -> Result<Vec<DownloadTask>> {
+    let Some(meta) = &vj.asset_index else {
+        return Err(Error::Other("sunrise: 版本 JSON 缺少 assetIndex".into()));
+    };
+    let text = crate::mirror::get_text(client, &meta.url).await?;
+    if let Some(expected) = &meta.sha1 {
+        if !HashSpec::sha1(expected.clone()).matches(text.as_bytes()) {
+            return Err(Error::Other(format!(
+                "sunrise: 资产索引 sha1 不匹配（期望 {expected}）"
+            )));
+        }
+    }
+    let index: AssetIndex = serde_json::from_str(&text)?;
+    let path = asset_index_path(&meta.id);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(&path, &text).await?;
+    Ok(asset_object_tasks(&index))
+}
+
+/// 资产索引 → 下载任务（纯函数，便于离线测试）。
+pub fn asset_object_tasks(index: &AssetIndex) -> Vec<DownloadTask> {
+    let mut tasks = Vec::with_capacity(index.objects.len());
+    for (name, obj) in &index.objects {
+        let h2 = obj.hash.get(..2).unwrap_or_default().to_string();
+        tasks.push(DownloadTask {
+            source: Source::Url(format!("{RESOURCES_BASE}/{h2}/{}", obj.hash)),
+            dest: assets_dir().join("objects").join(&h2).join(&obj.hash),
+            hash: Some(HashSpec::sha1(obj.hash.clone())),
+            size: Some(obj.size),
+            label: format!("sunrise:asset:{name}"),
+        });
+    }
+    tasks
+}
+
+/// 组装 client/server jar 下载任务（sha1 校验用 research-lock 钉住值 —— 上游语义：
+/// 版本 JSON 内 sha1 仅参考，钉住值才是权威）。
+pub fn jar_tasks(vj: &VersionJson, with_server: bool) -> Vec<DownloadTask> {
+    let pins = pins();
+    let mut tasks = Vec::new();
+    if let Some(client) = vj.downloads.get("client") {
+        tasks.push(DownloadTask {
+            source: Source::Url(client.url.clone()),
+            dest: client_jar_path(),
+            hash: Some(HashSpec::sha1(pins.client_sha1.clone())),
+            size: client.size,
+            label: "sunrise:client-jar".into(),
+        });
+    }
+    if with_server {
+        if let Some(server) = vj.downloads.get("server") {
+            tasks.push(DownloadTask {
+                source: Source::Url(server.url.clone()),
+                dest: server_jar_path(),
+                hash: Some(HashSpec::sha1(pins.server_sha1.clone())),
+                size: server.size,
+                label: "sunrise:server-jar".into(),
+            });
+        }
+    }
+    tasks
+}
+
+/// 库下载任务（规则过滤后，复用 meta 推导）。
+pub fn library_tasks(vj: &VersionJson) -> Vec<DownloadTask> {
+    // exporter JVM 与官方 launcher 同样按 host 平台过滤；桌面/CI 直接用本机，
+    // 移动端整包场景由上层以桌面 ctx 预生成（本函数不感知宿主差异）。
+    let (os, arch) = host_mojang_ctx();
+    let ctx = RuntimeCtx::new(&os, &arch);
+    crate::meta::collect_library_tasks(vj, &ctx, &libraries_dir())
+        .into_iter()
+        .map(|mut t| {
+            t.label = format!("sunrise:{}", t.label);
+            t
+        })
+        .collect()
+}
+
+/// Mojang 语义的 (os, arch)：linux/windows/osx + x86_64/arm64（移动端按桌面等价映射）。
+fn host_mojang_ctx() -> (String, String) {
+    let arch = host_arch_str();
+    match crate::platform::host_os() {
+        crate::platform::HostOs::Windows => ("windows".into(), arch),
+        crate::platform::HostOs::Macos => ("osx".into(), arch),
+        // Android/iOS 上跑 exporter 走下载好的 JDK（linux-arm64/mac-os 布局），
+        // 库文件本身平台无关，按等价桌面语义取即可。
+        crate::platform::HostOs::Linux | crate::platform::HostOs::Android => ("linux".into(), arch),
+        crate::platform::HostOs::Ios => ("osx".into(), "arm64".into()),
+        _ => ("linux".into(), arch),
+    }
+}
+
+fn host_arch_str() -> String {
+    if cfg!(target_arch = "aarch64") {
+        "arm64".into()
+    } else if cfg!(target_arch = "x86") {
+        "x86".into()
+    } else {
+        "x86_64".into()
+    }
+}
+
+/// 一次性完成：版本 JSON → client/server jar → 资产索引 → 全部对象 → libraries。
+/// 进度事件经 mpsc 上报（与 download::execute 的语义一致）。
+/// 资产对象失败不致命（对齐上游：缺音效只是无声），其余任务失败即中止。
+pub async fn ensure_store(
+    client: &reqwest::Client,
+    with_server: bool,
+    concurrency: usize,
+    events: mpsc::Sender<ProgressEvent>,
+) -> Result<ExecSummary> {
+    let (vj, _accept) = fetch_version_json(client).await?;
+    let asset_tasks = fetch_asset_index_and_tasks(client, &vj).await?;
+    let mut tasks = jar_tasks(&vj, with_server);
+    tasks.extend(library_tasks(&vj));
+    tasks.extend(asset_tasks);
+    let plan = crate::download::DownloadPlan::new(tasks);
+    let summary = crate::download::execute(&plan, client, concurrency, events).await?;
+    if summary.failed > 0 {
+        // execute 在首个失败即停；资产对象允许缺失（断点续传，下次重试），
+        // 其余项缺失由 prepare 的 --check 与 sounds 结果兜底暴露。
+        eprintln!("sunrise: 下载存在 {} 个失败任务（将于下次重试）", summary.failed);
+    }
+    Ok(summary)
+}
+
+// ---------------------------------------------------------------------------
+// 修补（sunrise-prepare 驱动，协议与官方 launcher 的 preparer.rs 一致）
+// ---------------------------------------------------------------------------
+
+/// 修补步骤标签（与官方 UI 的 PrepareStep 顺序一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrepareStep {
+    Needs,
+    Files,
+    Java,
+    Prepare,
+    Sounds,
+    Extras,
+    DataFile,
+    Check,
+}
+
+/// `needs --json` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NeedsReport {
+    /// 是否需要 server jar（无已校验的可复用导入）。
+    pub server_jar: bool,
+    /// 是否需要 JDK（未随发行包携带 exporter）。
+    pub jdk: bool,
+}
+
+/// 修补选项。
+#[derive(Debug, Clone, Default)]
+pub struct PrepareOptions {
+    /// sunrise-prepare 二进制路径；缺省按 env `QUARTZ_SUNRISE_PREPARE` →
+    /// `bin_dir()/sunrise-prepare[.exe]` → PATH 顺序查找。
+    pub prepare_bin: Option<PathBuf>,
+    /// JDK home（needs.jdk=true 时必需；缺省用 [`java_runtime_dir`]）。
+    pub java_home: Option<PathBuf>,
+    /// --root（缺省 [`dir`]）。
+    pub root: Option<PathBuf>,
+    /// SUNRISE_PREPARE_JOBS（并行度；缺省跟随 CPU）。
+    pub jobs: Option<u32>,
+    /// 是否执行 sounds / extras / data-file / check（完整 = true）。
+    pub complete: bool,
+}
+
+/// 修补结果汇总。
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareReport {
+    pub needs: NeedsReport,
+    pub prepared: bool,
+    pub sounds_ok: bool,
+    pub extras_ok: bool,
+    pub data_file_ok: bool,
+    pub check_ok: bool,
+    /// 失败步骤（完整流程未走完时给出明确缺口）。
+    pub failed_step: Option<PrepareStep>,
+    pub error: Option<String>,
+}
+
+/// 查找 sunrise-prepare 二进制。
+pub fn find_prepare_bin(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+        let exe = p.join(exe_name("sunrise-prepare"));
+        if exe.is_file() {
+            return Some(exe);
+        }
+    }
+    if let Ok(p) = std::env::var("QUARTZ_SUNRISE_PREPARE") {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let bundled = bin_dir().join(exe_name("sunrise-prepare"));
+    if bundled.is_file() {
+        return Some(bundled);
+    }
+    which_sunrise("sunrise-prepare")
+}
+
+fn exe_name(base: &str) -> String {
+    if cfg!(windows) {
+        format!("{base}.exe")
+    } else {
+        base.to_string()
+    }
+}
+
+fn which_sunrise(name: &str) -> Option<PathBuf> {
+    let name = exe_name(name);
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let cand = dir.join(&name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// 运行 needs --json（不落盘、不修改状态）。
+pub async fn probe_needs(opts: &PrepareOptions) -> Result<NeedsReport> {
+    let bin = find_prepare_bin(opts.prepare_bin.as_deref()).ok_or_else(|| {
+        Error::Other("sunrise: 未找到 sunrise-prepare（请安装 bin/ 下的官方二进制）".into())
+    })?;
+    let root = opts.root.clone().unwrap_or_else(dir);
+    let out = run_capture_json(
+        &bin,
+        &[
+            "needs".to_string(),
+            "--root".to_string(),
+            root.display().to_string(),
+            "--json".to_string(),
+        ],
+        &java_env(opts),
+    )
+    .await?;
+    Ok(NeedsReport {
+        server_jar: out.get("server_jar").and_then(|b| b.as_bool()).unwrap_or(true),
+        jdk: out.get("jdk").and_then(|b| b.as_bool()).unwrap_or(false),
+    })
+}
+
+/// 叠加 JAVA_HOME/PATH/SUNRISE_PREPARE_JOBS 的环境表。
+fn java_env(opts: &PrepareOptions) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    if let Some(home) = opts
+        .java_home
+        .clone()
+        .or_else(|| java_runtime_dir().is_dir().then_some(java_runtime_dir()))
+    {
+        env.insert("JAVA_HOME".into(), home.display().to_string());
+        if let Some(bin) = home.join("bin").to_str() {
+            let path = std::env::var_os("PATH")
+                .map(|p| format!("{bin}:{}", p.to_string_lossy()))
+                .unwrap_or_else(|| bin.to_string());
+            env.insert("PATH".into(), path);
+        }
+    }
+    if let Some(jobs) = opts.jobs {
+        env.insert("SUNRISE_PREPARE_JOBS".into(), jobs.to_string());
+    }
+    env
+}
+
+/// 完整修补流程。行级进度经 `on_line` 回调（原始 stdout 行，供 UI 日志）。
+pub async fn prepare<F: FnMut(&str) + Send>(
+    opts: &PrepareOptions,
+    mut on_line: F,
+) -> Result<PrepareReport> {
+    let mut report = PrepareReport::default();
+    let root = opts.root.clone().unwrap_or_else(dir);
+    let root_str = root.display().to_string();
+    let store_str = store_dir().display().to_string();
+
+    // 1) needs 探测
+    on_line("[quartz] sunrise-prepare needs ...");
+    report.needs = match probe_needs(opts).await {
+        Ok(n) => n,
+        Err(e) => {
+            report.failed_step = Some(PrepareStep::Needs);
+            report.error = Some(e.to_string());
+            return Ok(report);
+        }
+    };
+    on_line(&format!(
+        "[quartz] needs: server_jar={} jdk={}",
+        report.needs.server_jar, report.needs.jdk
+    ));
+
+    // 2) 前置校验：store / JDK
+    if !version_json_path().is_file() || !client_jar_path().is_file() {
+        report.failed_step = Some(PrepareStep::Files);
+        report.error = Some(
+            "sunrise: store 未就绪 —— 请先完成下载（--minecraft-dir 需要 versions/26.3 与 assets/objects）"
+                .into(),
+        );
+        return Ok(report);
+    }
+    if report.needs.jdk && java_env(opts).get("JAVA_HOME").is_none() {
+        report.failed_step = Some(PrepareStep::Java);
+        report.error = Some(format!(
+            "sunrise: exporter 需要 JDK {JAVA_MAJOR}（{JAVA_COMPONENT}）—— 桌面/CI 先安装 Java 运行时，或将修补目录同步到设备"
+        ));
+        return Ok(report);
+    }
+
+    let Some(bin) = find_prepare_bin(opts.prepare_bin.as_deref()) else {
+        report.failed_step = Some(PrepareStep::Files);
+        report.error = Some("sunrise-prepare 未找到".into());
+        return Ok(report);
+    };
+
+    // 3) 主修补：--prepare --server-jar --minecraft-dir（官方布局 store 已就绪）
+    let mut args = vec![
+        "--root".to_string(),
+        root_str.clone(),
+        "--minecraft-dir".to_string(),
+        store_str.clone(),
+    ];
+    if report.needs.server_jar && server_jar_path().is_file() {
+        args.push("--server-jar".to_string());
+        args.push(server_jar_path().display().to_string());
+    }
+    on_line("[quartz] sunrise-prepare --prepare ...");
+    report.prepared = match run_streaming(&bin, &args, &java_env(opts), &mut on_line).await {
+        Ok(()) => true,
+        Err(e) => {
+            report.failed_step = Some(PrepareStep::Prepare);
+            report.error = Some(e.to_string());
+            return Ok(report);
+        }
+    };
+
+    if !opts.complete {
+        return Ok(report);
+    }
+
+    // 4) sounds（失败不致命：游戏无声）
+    on_line("[quartz] sunrise-prepare sounds ...");
+    let sounds_args = vec![
+        "sounds".to_string(),
+        "--root".to_string(),
+        root_str.clone(),
+        "--minecraft-dir".to_string(),
+        store_str.clone(),
+    ];
+    report.sounds_ok = run_streaming(&bin, &sounds_args, &java_env(opts), &mut on_line)
+        .await
+        .is_ok();
+
+    // 5) extras：missing-extras 探测 → 有缺口则补
+    let resources_str = resources_dir().display().to_string();
+    let missing = run_capture_json(
+        &bin,
+        &[
+            "missing-extras".to_string(),
+            "--json".to_string(),
+            "--output".to_string(),
+            resources_str.clone(),
+            "--root".to_string(),
+            root_str.clone(),
+        ],
+        &java_env(opts),
+    )
+    .await;
+    let missing_kinds: Vec<String> = missing
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("missing").and_then(|m| m.as_array()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|k| k.as_str().map(String::from))
+        .collect();
+    let need_extras = match &missing {
+        Ok(_) => !missing_kinds.is_empty(),
+        Err(_) => true, // 探测失败时直接尝试补齐
+    };
+    if need_extras {
+        on_line("[quartz] sunrise-prepare extras ...");
+        let mut extras_args = vec![
+            "extras".to_string(),
+            "--json".to_string(),
+            "--output".to_string(),
+            resources_str.clone(),
+            "--root".to_string(),
+            root_str.clone(),
+            "--minecraft-dir".to_string(),
+            store_str.clone(),
+        ];
+        if !missing_kinds.is_empty() {
+            extras_args.push("--only".to_string());
+            extras_args.push(missing_kinds.join(","));
+        }
+        report.extras_ok = run_streaming(&bin, &extras_args, &java_env(opts), &mut on_line)
+            .await
+            .is_ok();
+    } else {
+        report.extras_ok = true;
+    }
+
+    // 6) data-file（可选产物）
+    on_line("[quartz] sunrise-prepare data-file ...");
+    report.data_file_ok = run_capture_json(
+        &bin,
+        &[
+            "data-file".to_string(),
+            "--json".to_string(),
+            "--output".to_string(),
+            resources_str.clone(),
+            "--root".to_string(),
+            root_str.clone(),
+        ],
+        &java_env(opts),
+    )
+    .await
+    .is_ok();
+
+    // 7) --check 完整性
+    on_line("[quartz] sunrise-prepare --check ...");
+    report.check_ok = run_streaming(
+        &bin,
+        &["--check".to_string(), "--root".to_string(), root_str],
+        &java_env(opts),
+        &mut on_line,
+    )
+    .await
+    .is_ok();
+    if !report.check_ok && report.failed_step.is_none() {
+        report.failed_step = Some(PrepareStep::Check);
+    }
+    Ok(report)
+}
+
+/// 子进程运行：stdout 逐行回调（{"message": ...} 解析为人类可读），
+/// stderr 尾随收集；退出码非 0 报错。
+async fn run_streaming<F: FnMut(&str)>(
+    bin: &Path,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    on_line: &mut F,
+) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(args)
+        .current_dir(bin.parent().unwrap_or(Path::new(".")))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::Other(format!("sunrise: 启动 {} 失败：{e}", bin.display())))?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let err_task = tokio::spawn(async move {
+        let mut tail = String::new();
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if tail.len() < 16 * 1024 {
+                tail.push_str(&line);
+                tail.push('\n');
+            }
+        }
+        tail
+    });
+    let mut out_lines = BufReader::new(stdout).lines();
+    while let Ok(Some(line)) = out_lines.next_line().await {
+        let human = json_message_of(&line).unwrap_or_else(|| line.clone());
+        on_line(&human);
+    }
+    let status = child.wait().await?;
+    let tail = err_task.await.unwrap_or_default();
+    if !status.success() {
+        let code = status.code().unwrap_or(-1);
+        return Err(Error::Other(format!(
+            "sunrise-prepare 退出码 {code}：{}",
+            tail.lines().rev().take(8).collect::<Vec<_>>().join(" | ")
+        )));
+    }
+    Ok(())
+}
+
+/// 运行查询类子命令（needs/missing-extras/data-file --json），解析最后一行 JSON。
+async fn run_capture_json(
+    bin: &Path,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+) -> Result<serde_json::Value> {
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(args)
+        .current_dir(bin.parent().unwrap_or(Path::new(".")))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        return Err(Error::Other(format!(
+            "sunrise-prepare {} 退出码 {}",
+            args.first().map(String::as_str).unwrap_or("?"),
+            out.status.code().unwrap_or(-1)
+        )));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines().rev() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+            if v.is_object() {
+                return Ok(v);
+            }
+        }
+    }
+    Err(Error::Other("sunrise-prepare: 未输出 JSON 结果".into()))
+}
+
+/// {"message": "..."} 行 → 人类可读文本（owned，避免借用局部 Value）。
+fn json_message_of(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(m) = v.get("message").and_then(|m| m.as_str()) {
+                return Some(m.to_string());
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Mojang Java 运行时（exporter JVM，桌面/CI）
+// ---------------------------------------------------------------------------
+
+/// 确保主机平台的 Mojang JDK（java-runtime-epsilon，Java 25）就绪。
+/// 移动端无 Mojang 运行时分发 → 明确报错。
+pub async fn ensure_java_runtime(
+    client: &reqwest::Client,
+    events: mpsc::Sender<ProgressEvent>,
+) -> Result<PathBuf> {
+    let dest = java_runtime_dir();
+    let marker = dest.join(".quartz-ok");
+    if marker.is_file() {
+        return Ok(dest);
+    }
+    let (os_key, _arch_key) = java_runtime_platform();
+    if os_key.is_empty() {
+        return Err(Error::Other(
+            "sunrise: 当前平台没有 Mojang Java 运行时分发 —— 请在桌面/CI 修补后同步目录".into(),
+        ));
+    }
+    let text = crate::mirror::get_text(client, JAVA_RUNTIMES_URL).await?;
+    let v: serde_json::Value = serde_json::from_str(&text)?;
+    let entry = v
+        .get(&os_key)
+        .and_then(|o| o.get(&pins().java_component))
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .ok_or_else(|| {
+            Error::Other(format!("sunrise: 运行时索引缺少 {os_key}/{JAVA_COMPONENT}"))
+        })?;
+    let manifest_url = entry
+        .get("manifest")
+        .and_then(|m| m.get("url"))
+        .and_then(|u| u.as_str())
+        .ok_or_else(|| Error::Other("sunrise: 运行时条目缺 manifest url".into()))?;
+    let manifest_text = crate::mirror::get_text(client, manifest_url).await?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)?;
+    let files = manifest
+        .get("files")
+        .and_then(|f| f.as_array())
+        .ok_or_else(|| Error::Other("sunrise: 运行时 manifest 缺 files".into()))?;
+    let mut tasks = Vec::new();
+    for f in files {
+        let path = f.get("path").and_then(|p| p.as_str()).unwrap_or("");
+        let ftype = f.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if path.is_empty() || ftype != "file" {
+            continue;
+        }
+        let raw = f.get("downloads").and_then(|d| d.get("raw"));
+        let url = raw.and_then(|r| r.get("url")).and_then(|u| u.as_str());
+        let sha1 = raw.and_then(|r| r.get("sha1")).and_then(|s| s.as_str());
+        let size = raw.and_then(|r| r.get("size")).and_then(|s| s.as_u64());
+        let (Some(url), Some(sha1)) = (url, sha1) else {
+            continue;
+        };
+        tasks.push(DownloadTask {
+            source: Source::Url(url.to_string()),
+            dest: dest.join(path),
+            hash: Some(HashSpec::sha1(sha1)),
+            size,
+            label: format!("sunrise:jdk:{path}"),
+        });
+    }
+    if tasks.is_empty() {
+        return Err(Error::Other("sunrise: 运行时 manifest 无可下载文件".into()));
+    }
+    let plan = crate::download::DownloadPlan::new(tasks);
+    let summary = crate::download::execute(&plan, client, 8, events).await?;
+    if summary.failed > 0 {
+        return Err(Error::Other(format!(
+            "sunrise: Java 运行时下载失败（{} 个文件）",
+            summary.failed
+        )));
+    }
+    tokio::fs::write(&marker, b"ok\n").await?;
+    Ok(dest)
+}
+
+/// Mojang 运行时平台键；空 = 无分发。
+fn java_runtime_platform() -> (String, String) {
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    match crate::platform::host_os() {
+        crate::platform::HostOs::Linux => ("linux".into(), arch.to_string()),
+        crate::platform::HostOs::Macos => ("mac-os".into(), arch.to_string()),
+        crate::platform::HostOs::Windows => ("windows".into(), arch.to_string()),
+        _ => (String::new(), String::new()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 状态 & 启动
+// ---------------------------------------------------------------------------
+
+/// 集成状态（UI 直读）。
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SunriseStatus {
+    /// 钉住版本（"26.3"）。
+    pub version: String,
+    /// 版本 JSON 已落盘。
+    pub version_json_ok: bool,
+    /// client jar 已落盘。
+    pub client_jar_ok: bool,
+    /// server jar 已落盘。
+    pub server_jar_ok: bool,
+    /// 资产对象：已就绪 / 总数（读索引 + 目录探测，轻量）。
+    pub assets_ready: u64,
+    pub assets_total: u64,
+    /// 修补产物存在（sunrise-resources.json）。
+    pub prepared: bool,
+    /// 修补 stamp 的 OUTPUT_VERSION（有则显示）。
+    pub prepare_output_version: Option<String>,
+    /// sunrise-prepare 二进制可用。
+    pub prepare_bin_ok: bool,
+    /// sunrise-game 二进制可用。
+    pub game_bin_ok: bool,
+}
+
+/// 轻量状态探测（无网络）。
+pub fn status() -> SunriseStatus {
+    let pins = pins();
+    let mut st = SunriseStatus {
+        version: pins.version.clone(),
+        version_json_ok: version_json_path().is_file(),
+        client_jar_ok: client_jar_path().is_file(),
+        server_jar_ok: server_jar_path().is_file(),
+        prepare_bin_ok: find_prepare_bin(None).is_some(),
+        game_bin_ok: find_game_bin(None).is_some(),
+        ..Default::default()
+    };
+    // 资产计数：读索引 JSON，逐对象 stat（约数千次，移动端可承受；失败即 0）。
+    if let Some(index_id) = asset_index_id_on_disk() {
+        if let Ok(text) = std::fs::read_to_string(asset_index_path(&index_id)) {
+            if let Ok(index) = serde_json::from_str::<AssetIndex>(&text) {
+                st.assets_total = index.objects.len() as u64;
+                st.assets_ready = index
+                    .objects
+                    .values()
+                    .filter(|o| {
+                        let h2 = o.hash.get(..2).unwrap_or_default();
+                        assets_dir()
+                            .join("objects")
+                            .join(h2)
+                            .join(&o.hash)
+                            .is_file()
+                    })
+                    .count() as u64;
+            }
+        }
+    }
+    st.prepared = resources_manifest_path().is_file();
+    if let Ok(text) = std::fs::read_to_string(prepare_stamp_path()) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            st.prepare_output_version = v
+                .get("output_version")
+                .or_else(|| v.get("OUTPUT_VERSION"))
+                .and_then(|s| s.as_str())
+                .map(String::from);
+        }
+    }
+    st
+}
+
+fn asset_index_id_on_disk() -> Option<String> {
+    let idx_dir = assets_dir().join("indexes");
+    for entry in std::fs::read_dir(idx_dir).ok()? {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".json") {
+            return Some(name.trim_end_matches(".json").to_string());
+        }
+    }
+    None
+}
+
+/// 查找 sunrise-game 二进制（env QUARTZ_SUNRISE_GAME → bin_dir → PATH）。
+pub fn find_game_bin(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+    }
+    if let Ok(p) = std::env::var("QUARTZ_SUNRISE_GAME") {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let bundled = bin_dir().join(exe_name("sunrise-game"));
+    if bundled.is_file() {
+        return Some(bundled);
+    }
+    which_sunrise("sunrise-game")
+}
+
+/// 启动参数（官方 Launch API v0.1.1）。
+#[derive(Debug, Clone)]
+pub struct LaunchOptions {
+    /// 二进制；缺省按 [`find_game_bin`] 查找。
+    pub game_bin: Option<PathBuf>,
+    pub width: u32,
+    pub height: u32,
+    /// 额外参数（如 --headless / 账号参数）。
+    pub extra_args: Vec<String>,
+}
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            game_bin: None,
+            width: 1280,
+            height: 720,
+            extra_args: Vec::new(),
+        }
+    }
+}
+
+/// 装配 sunrise-game 启动命令（不执行）。
+pub fn launch_command(opts: &LaunchOptions) -> Result<std::process::Command> {
+    let bin = find_game_bin(opts.game_bin.as_deref())
+        .ok_or_else(|| Error::Other("sunrise: 未找到 sunrise-game（请安装 bin/ 下的官方二进制）".into()))?;
+    if !resources_manifest_path().is_file() {
+        return Err(Error::Other(
+            "sunrise: 修补产物不存在 —— 请先完成修补/导入 .local/sunrise-client/26.3".into(),
+        ));
+    }
+    let home = dir().join("home");
+    let game_dir = dir().join("game");
+    std::fs::create_dir_all(&home)?;
+    std::fs::create_dir_all(&game_dir)?;
+    let mut cmd = std::process::Command::new(bin);
+    cmd.current_dir(&home)
+        .env("SUNRISE_HOME", &home)
+        .arg("--resources")
+        .arg(resources_dir())
+        .arg("--game-dir")
+        .arg(&game_dir)
+        .arg("--home")
+        .arg(&home)
+        .arg("--width")
+        .arg(opts.width.to_string())
+        .arg("--height")
+        .arg(opts.height.to_string());
+    cmd.args(&opts.extra_args);
+    Ok(cmd)
+}
+
+// ---------------------------------------------------------------------------
+// 测试（离线，纯函数为主）
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AssetObject;
+    use serde_json::json;
+
+    fn sample_version_json() -> String {
+        json!({
+            "id": VANILLA_VERSION,
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assetIndex": {
+                "id": "99",
+                "url": "https://piston-meta.mojang.com/v1/assets/99/index.json",
+                "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "totalSize": 100
+            },
+            "libraries": [
+                {
+                    "name": "org.lwjgl:lwjgl-freetype:3.4.3-mojang-2.15.0",
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/lwjgl/lwjgl-freetype/3.4.3-mojang-2.15.0/lwjgl-freetype-3.4.3-mojang-2.15.0.jar",
+                            "url": "https://libraries.minecraft.net/x.jar",
+                            "sha1": "1111111111111111111111111111111111111111",
+                            "size": 10
+                        }
+                    }
+                }
+            ],
+            "downloads": {
+                "client": {
+                    "url": "https://piston-data.mojang.com/client.jar",
+                    "sha1": CLIENT_SHA1,
+                    "size": 100
+                },
+                "server": {
+                    "url": "https://piston-data.mojang.com/server.jar",
+                    "sha1": SERVER_SHA1,
+                    "size": 100
+                }
+            },
+            "javaVersion": { "majorVersion": 25, "component": "java-runtime-epsilon" },
+            "releaseTime": "2026-11-25T00:00:00+00:00"
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn pins_parse_from_research_lock_shape() {
+        let text = json!({
+            "minecraft": {
+                "version": "26.3",
+                "manifest_sha1": MANIFEST_SHA1,
+                "accepted_manifest_sha1": ["feedface0000000000000000000000000000000000"],
+                "client_sha1": CLIENT_SHA1,
+                "server_sha1": SERVER_SHA1,
+                "libraries_sha256": LIBRARIES_SHA256,
+                "java_component": JAVA_COMPONENT,
+                "java_major": 25
+            }
+        })
+        .to_string();
+        let p = parse_pins(&text).expect("pins");
+        assert_eq!(p.version, "26.3");
+        assert_eq!(p.accepted_manifest_sha1.len(), 1);
+        assert_eq!(p.java_major, 25);
+    }
+
+    #[test]
+    fn other_text_never_accepted_without_pins() {
+        let pins = Pins::default();
+        let text = sample_version_json();
+        // 该文本的 sha1 与 libraries digest 都对不上钉住值 => 必须拒绝。
+        assert_eq!(accept_manifest(&pins, &text), ManifestAccept::Rejected);
+    }
+
+    #[test]
+    fn version_json_url_contains_sha1_and_year_version() {
+        let url = version_json_url(MANIFEST_SHA1);
+        assert!(url.contains("/v1/packages/8696584e8d2da5726487597e6c5777480387ec22/26.3.json"));
+        assert!(!url.contains("/1."));
+    }
+
+    #[test]
+    fn asset_object_tasks_build_official_layout() {
+        let index = AssetIndex {
+            objects: BTreeMap::from([
+                (
+                    "minecraft/sounds/test.ogg".into(),
+                    AssetObject {
+                        hash: "abcd000000000000000000000000000000000000".into(),
+                        size: 5,
+                    },
+                ),
+                (
+                    "pack.mcmeta".into(),
+                    AssetObject {
+                        hash: "ef12000000000000000000000000000000000000".into(),
+                        size: 3,
+                    },
+                ),
+            ]),
+        };
+        let tasks = asset_object_tasks(&index);
+        assert_eq!(tasks.len(), 2);
+        let sounds = tasks
+            .iter()
+            .find(|t| t.label == "sunrise:asset:minecraft/sounds/test.ogg")
+            .expect("sounds task");
+        assert_eq!(
+            match &sounds.source {
+                Source::Url(u) => u.clone(),
+                _ => String::new(),
+            },
+            "https://resources.download.minecraft.net/ab/abcd000000000000000000000000000000000000"
+        );
+        assert!(sounds
+            .dest
+            .ends_with("objects/ab/abcd000000000000000000000000000000000000"));
+        assert_eq!(
+            sounds.hash.as_ref().unwrap().value,
+            "abcd000000000000000000000000000000000000"
+        );
+    }
+
+    #[test]
+    fn jar_tasks_pin_client_and_server_sha1() {
+        let vj: VersionJson = serde_json::from_str(&sample_version_json()).unwrap();
+        let tasks = jar_tasks(&vj, true);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].hash.as_ref().unwrap().value, CLIENT_SHA1);
+        assert_eq!(tasks[1].hash.as_ref().unwrap().value, SERVER_SHA1);
+        let no_server = jar_tasks(&vj, false);
+        assert_eq!(no_server.len(), 1);
+    }
+
+    #[test]
+    fn library_tasks_label_prefixed() {
+        let vj: VersionJson = serde_json::from_str(&sample_version_json()).unwrap();
+        let tasks = library_tasks(&vj);
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks[0].label.starts_with("sunrise:"));
+    }
+
+    #[test]
+    fn paths_follow_official_layout() {
+        assert!(version_json_path().ends_with("versions/26.3/26.3.json"));
+        assert!(client_jar_path().ends_with("versions/26.3/26.3.jar"));
+        assert!(resources_dir().ends_with(".local/sunrise-client/26.3"));
+        assert!(server_jar_path().ends_with("server-jars/26.3.jar"));
+    }
+}
