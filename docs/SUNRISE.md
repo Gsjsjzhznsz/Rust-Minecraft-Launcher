@@ -72,7 +72,64 @@ submodule 引用上游 + 命令行驱动（进程隔离），未复制其代码�
 prepared 产物全部由用户设备/CI 从 Mojang 官方源在本地生成，不经我们分发
 （对齐上游「never commit or share them」）。
 
-## 阶段二路线（移动端引擎进程内接线）
+## 阶段二实施记录（移动端引擎进程内接线，本轮已落地）
+
+1. **上游补丁**（`scripts/sunrise-embed.patch`，1924 行，应用后提交在
+   submodule 分支 `quartz/embed-v1`；CI/本地构建从 `third_party/sunrise@HEAD
+   8d520dc` 打入）：
+   - `entry.rs`：`prepare_with_command`（显式传参替代 `env::args_os`；
+     holder 租簿按桌面 OS gate，移动端无 holder 模块）；
+   - `sunrise-client-render`：`SurfaceSource::{Window, External{make,size}}`
+     贯穿设备搜索与渲染器 —— 宿主以 `MakeExternalSurface` 闭包提供
+     `wgpu::Surface`（上游 crate 保持 `forbid(unsafe_code)`，unsafe 留宿主）；
+     `backend_order` 补 iOS→Metal、Android→Vulkan,GL；present/HDR/帧生成各
+     窗口使用点全部 Option 化；
+   - `sunrise-client-gameplay`：`start_client_game` 接 `StartSurface::
+     {Desktop, External}`（External 在宿主 surface 上建世界渲染器并解除
+     headless 强制的 offscreen）；新增 `runtime/embed.rs` —— `ClientGame::
+     embed_*` 合成输入（pointer/mouse/scroll/key/turn/focus/resized/close），
+     走 `handle_window_event` + `InputOrigin::Agent` + `WindowId::dummy()`
+     （headless 接受 dummy 事件，菜单与玩法映射复用原生路径）；
+   - `sunrise-client`：`embed.rs` 钩子 —— `request_embedded` 挂号后，
+     `run_with` 的 desktop 分支不再进 `run_event_loop` 而把 `ClientGame`
+     停靠给宿主；`EmbeddedLoop` 复刻 67 行 headless 循环的步进/节流，
+     `EmbeddedGame::{step, finish, pointer_move, ...}` 为宿主驱动面；
+   - `sunrise-client-input`：arboard 剪贴板与 winit 布局/扫描码扩展按
+     平台 gate（Android 无后端，游戏内拷贝历史兜底）；
+   - `sunrise-game`：`main_embedded(args, builtins)`。
+2. **宿主 crate** `crates/sunrise-embed`（独立 workspace：根 workspace 有
+   quartz-rustmc 的 wgpu24/naga24，naga fork 30.0.1 的 [patch] 不能跨图共存）：
+   引擎线程跑完整启动链（prepare → mod host → entry::start → run_with →
+   停靠），冻结 C ABI（`sunrise_embed_{start,touch,scroll,key,turn,resize,
+   focus,stop,status}`），触摸路由：主指针→鼠标、第二指→滚轮。
+3. **iOS 接线**：`QuartzSunriseUi.m`（CAMetalLayer 画布；左半屏=鼠标、
+   右半屏拖动=视角 apply_player_turn、第二指=滚轮）+ `src-tauri/
+   sunrise_bridge.rs`（tauri 命令 `sunrise_embed_{launch,state,stop_cmd,key,
+   turn,scroll,focus,log_path}`，仅 iOS；`libsunrise_embed.a` 由 ios.yml
+   独立 cargo 调用产出，与 libapp.a 并列链接，project.yml 已挂）。
+4. **后端**：iOS Metal / Android Vulkan（上游 `backend_order` 补分支）；
+   `audio` feature 关闭（`--headless` 走 `Audio::silent`，cpal 不编入）；
+   音频后续经平台 sound hook 接 AVAudioEngine/oboe。
+5. **修补产物移动端方案**：桌面/CI 修补（sunrise-prepare + JDK 25）后把
+   `<game_root>/sunrise/.local/sunrise-client/` 同步到设备 `sunrise/import/`
+   （文件 App / adb），tauri 命令 `sunrise_import_prepared` 校验清单后递归
+   并入正式目录（已有文件跳过，重传只补缺口）。JDK 25 无 Mojang 移动端
+   分发，设备端不跑 exporter。
+6. **CI**：ios.yml（submodules: recursive + 引擎宿主 aarch64-apple-ios 构建
+   → Externals）；android.yml（submodules + 后续轮接线）；ci.yml（修复
+   `branches: ain]` 触发 bug + 新增 `sunrise-engine` 桌面腿产出二进制）。
+7. **验证**：`cargo check` 通过 —— 宿主 crate host + aarch64-linux-android
+   全链（含 winit/android-native-activity、psm/stacker 交叉编译）；上游
+   desktop（client 与 no-client 两配置）回归干净；iOS 目标因沙盒无 Apple
+   SDK 由 CI macos runner 验证。
+8. **许可证**：PolyForm Shield 要求衍生 fork 保持自由公开 —— 补丁文件
+   公开在本仓库（GPL-3.0 主仓）与 submodule 分支；静态链接后 Quartz 相应
+   部分继续遵守该条款（本文件即公开说明）。
+
+遗留（下一轮）：音频桥接（AVAudioEngine/oboe）、Android NativeActivity/
+Surface 运行时接线、多指手势增强、引擎日志 UI 展示（sunrise/home/logs）。
+
+## 阶段二路线（原始规划，已按上面实施）
 
 1. 给上游打两个小补丁（fork 保持开放，符合许可证）：
    `entry.rs` 增加 `prepare_with_command`（显式传参替代 `env::args_os`）；

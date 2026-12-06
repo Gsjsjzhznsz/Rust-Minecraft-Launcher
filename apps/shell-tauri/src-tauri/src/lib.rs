@@ -53,6 +53,42 @@ mod multiplayer;
 // v0.2.59：Rust 原生 MC（非 Java、无 JIT、非网页）命令桥（页面 RustMcPage）
 mod rustmc_bridge;
 
+// Sunrise 26.3 引擎进程内桥（阶段二）：iOS 专属（libsunrise_embed.a + ObjC
+// 包装，不经 src-tauri 的 Rust 依赖图）。桌面/Android 返回「仅 iOS」。
+#[cfg(target_os = "ios")]
+mod sunrise_bridge;
+#[cfg(not(target_os = "ios"))]
+mod sunrise_bridge_disabled {
+    pub async fn sunrise_embed_launch() -> Result<serde_json::Value, String> {
+        Err("Sunrise 引擎进程内启动仅支持 iOS".into())
+    }
+    pub fn sunrise_embed_state() -> Result<serde_json::Value, String> {
+        Err("Sunrise 引擎仅支持 iOS".into())
+    }
+    pub async fn sunrise_embed_stop_cmd() -> Result<serde_json::Value, String> {
+        Err("Sunrise 引擎仅支持 iOS".into())
+    }
+    pub fn sunrise_embed_key(_name: String, _pressed: bool) -> Result<(), String> {
+        Err("Sunrise 引擎仅支持 iOS".into())
+    }
+    pub fn sunrise_embed_turn(_dyaw: f32, _dpitch: f32) -> Result<(), String> {
+        Err("Sunrise 引擎仅支持 iOS".into())
+    }
+    pub fn sunrise_embed_scroll(_steps: f32) -> Result<(), String> {
+        Err("Sunrise 引擎仅支持 iOS".into())
+    }
+    pub fn sunrise_embed_focus(_focused: bool) -> Result<(), String> {
+        Err("Sunrise 引擎仅支持 iOS".into())
+    }
+    pub fn sunrise_embed_log_path() -> Result<String, String> {
+        Err("Sunrise 引擎仅支持 iOS".into())
+    }
+}
+#[cfg(target_os = "ios")]
+use sunrise_bridge as sunrise_commands;
+#[cfg(not(target_os = "ios"))]
+use sunrise_bridge_disabled as sunrise_commands;
+
 /// 下载并发互斥：同一时刻只允许一个下载任务。
 #[derive(Default)]
 pub struct AppState {
@@ -2698,6 +2734,31 @@ async fn horizon_download(app: AppHandle) -> Result<(), String> {
 // （官方 CLI 协议修补）→ sunrise-game（Launch API v0.1.1 启动）。
 
 /// Sunrise 安装/修补状态（透传 quartz_core::sunrise::status）。
+/// 导入桌面/CI 修补产物（固定落位 `<game_root>/sunrise/import/`，或传入
+/// 自定义源路径）：递归并入 `.local/sunrise-client/26.3`，已存在的文件跳过。
+#[tauri::command]
+async fn sunrise_import_prepared(
+    source: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let dir = source
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(quartz_core::sunrise::import_dir);
+    if !dir.is_dir() {
+        return Err(format!(
+            "导入目录不存在：{}（把桌面端 sunrise/.local/sunrise-client/ 目录经文件 App 或 adb 同步到设备该路径）",
+            dir.display()
+        ));
+    }
+    let report = quartz_core::sunrise::import_prepared(&dir)?;
+    Ok(serde_json::json!({
+        "source": report.source,
+        "dest": report.dest,
+        "files_copied": report.files_copied,
+        "files_skipped": report.files_skipped,
+        "stamp_present": report.stamp_present,
+    }))
+}
+
 #[tauri::command]
 fn sunrise_status() -> serde_json::Value {
     match serde_json::to_value(quartz_core::sunrise::status()) {
@@ -5548,6 +5609,16 @@ pub fn run() {
             rustmc_bridge::rustmc_status,
             rustmc_bridge::rustmc_launch,
             rustmc_bridge::rustmc_stop,
+            // Sunrise 引擎进程内（阶段二）
+            sunrise_import_prepared,
+            sunrise_commands::sunrise_embed_launch,
+            sunrise_commands::sunrise_embed_state,
+            sunrise_commands::sunrise_embed_stop_cmd,
+            sunrise_commands::sunrise_embed_key,
+            sunrise_commands::sunrise_embed_turn,
+            sunrise_commands::sunrise_embed_scroll,
+            sunrise_commands::sunrise_embed_focus,
+            sunrise_commands::sunrise_embed_log_path,
             rustmc_bridge::rustmc_ping,
             rustmc_bridge::rustmc_scan_mods,
             rustmc_bridge::rustmc_mod_registry,

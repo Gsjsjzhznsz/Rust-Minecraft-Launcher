@@ -52,6 +52,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Sunrise 引擎 submodule（third_party/sunrise + 四 fork 子 submodule）：
+          # 阶段二引擎腿 libsunrise_embed.a 需 crates/sunrise-embed 的路径依赖
+          # 真实在位（docs/SUNRISE.md）。
+          submodules: recursive
 
       # ---- 工具链 ----
       - name: Rust stable + iOS target
@@ -147,6 +152,26 @@ jobs:
           mkdir -p gen/apple/Externals/arm64/Release
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
+
+      # ---- Sunrise 引擎宿主（阶段二：libsunrise_embed.a 并列链接）----
+      - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios）
+        run: |
+          # 上游补丁（scripts/sunrise-embed.patch：entry 显式传参 + SurfaceSource
+          # 外部 surface + embed 钩子 + 移动端适配，docs/SUNRISE.md 阶段二）。
+          # 幂等：已应用则跳过。
+          cd third_party/sunrise
+          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
+            && git apply ../../scripts/sunrise-embed.patch \
+            || echo "sunrise-embed.patch 已在位或冲突，继续"
+          cd ../../crates/sunrise-embed
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          cargo build --workspace --target aarch64-apple-ios --release
+          LIB=target/aarch64-apple-ios/release/libsunrise_embed.a
+          test -f "$LIB" || { echo "libsunrise_embed.a 未产出"; exit 1; }
+          mkdir -p ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+          cp "$LIB" ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
+          ls -la ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/
 
       # ---- Xcode 工程 + 构建 ----
       - name: xcodegen 生成工程

@@ -29,6 +29,32 @@ jobs:
   # windows: windows-11-arm runner（WoA），验证 windows-aarch64 JVM 与 Dozen pack
   # harmony: 自托管鸿蒙构建机（DevEco CLI），ArkWeb 壳 + NAPI-RS 构建
 
+  # Sunrise 引擎构建（上游 submodule @HEAD + scripts/sunrise-embed.patch，
+  # 桌面二进制产物随包捆绑 <game_root>/sunrise/bin/；见 docs/SUNRISE.md）
+  sunrise-engine:
+    name: Sunrise engine (upstream submodule build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: third_party/sunrise
+      - name: build sunrise-game + sunrise-prepare
+        working-directory: third_party/sunrise
+        run: cargo build --profile fast -p sunrise-game -p sunrise-prepare
+      - name: stage artifacts
+        run: |
+          mkdir -p sunrise-bins
+          cp third_party/sunrise/target/fast/sunrise-game third_party/sunrise/target/fast/sunrise-prepare sunrise-bins/
+          cp third_party/sunrise/research-lock.json sunrise-bins/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sunrise-bins-linux-x64
+          path: sunrise-bins/
+
   ui:
     name: UI typecheck
     runs-on: ubuntu-latest

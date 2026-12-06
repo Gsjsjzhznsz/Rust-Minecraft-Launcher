@@ -1,0 +1,43 @@
+[workspace]
+# 独立 workspace：Sunrise 引擎栈要求 [patch.crates-io] 指向上游四 fork
+# （wgpu-hal / naga / winit / libmimalloc-sys）。本仓库根 workspace 另有
+# quartz-rustmc（wgpu 24 + naga 24），naga 补丁会强制全图升到 30.0.1 与之
+# 冲突——故本 crate 不并入根 workspace，iOS 由独立 cargo 调用产出
+# libsunrise_embed.a（见 ios.yml），经 ObjC 桥（QuartzSunriseUi.m /
+# QuartzIosBridge 的 sunrise 导出）链接，不进 src-tauri 的 Rust 依赖图。
+members = ["."]
+
+[package]
+name = "sunrise-embed"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Sunrise 26.3 引擎进程内宿主（阶段二）：无窗口、无 winit 循环，外部 SurfaceTarget（iOS CAMetalLayer / Android Surface）+ 触屏合成输入。引擎代码为 PolyForm Shield + Sunrise Additional Terms 的上游 submodule（third_party/sunrise，补丁公开保持自由），本 crate 为宿主胶水。"
+
+[lib]
+# staticlib：iOS 直接链进 App（与 libapp.a 并列）；rlib：本地/CI cargo check。
+crate-type = ["staticlib", "rlib"]
+
+# 仅链接上游 submodule（third_party/sunrise，补丁应用后）。features 只开
+# `client`：无 audio（cpal 无移动端 host）、无 sunrise-extras —— 与 CI 移动端
+# 引擎腿同一口径（docs/SUNRISE.md 阶段二第 3 步）。
+[dependencies]
+sunrise-game = { path = "../../third_party/sunrise/crates/sunrise-game", default-features = false, features = ["client"] }
+wgpu = "30"
+# Android：winit 的 NDK 后端需显式选实现（NativeActivity）；其余平台无作用。
+winit = { version = "0.30", features = ["android-native-activity"] }
+raw-window-handle = "0.6"
+log = "0.4"
+serde_json = "1"
+
+# 上游同款补丁（third_party/sunrise/Cargo.toml 的四 fork，均为桌面特定修复，
+# 但 naga 的 GLSL InterfaceLimits 是 sunrise-glsl 的硬依赖，必须带）。
+[patch.crates-io]
+wgpu-hal = { path = "../../third_party/sunrise/third_party/wgpu-hal" }
+naga = { path = "../../third_party/sunrise/third_party/naga" }
+winit = { path = "../../third_party/sunrise/third_party/winit" }
+libmimalloc-sys = { path = "../../third_party/sunrise/third_party/libmimalloc-sys" }
+
+# 依赖的 debug 信息只留行表：全量 debug 让 target 膨胀到数 GB。
+[profile.dev]
+debug = "line-tables-only"

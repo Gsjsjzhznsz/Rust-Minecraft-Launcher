@@ -368,7 +368,7 @@
     gameBinOk: boolean;
   };
   let sunrise = $state<SunriseStatusT | null>(null);
-  let sunriseBusy = $state<"" | "download" | "prepare" | "java" | "launch">("");
+  let sunriseBusy = $state<"" | "download" | "prepare" | "java" | "launch" | "import">("");
   let sunriseStage = $state("");
   let sunriseFile = $state("");
   let sunriseErr = $state("");
@@ -414,6 +414,101 @@
     sunriseErr = "";
     try {
       await invoke("sunrise_java_install");
+    } catch (e) {
+      sunriseErr = String(e);
+    } finally {
+      sunriseBusy = "";
+      void refreshSunrise();
+    }
+  }
+
+  // ===== Sunrise 引擎进程内（阶段二：iOS CAMetalLayer，触屏合成输入）=====
+  type EmbedStateT = { state: string; secs: number; error: string | null };
+  let embedState = $state<EmbedStateT | null>(null);
+  let embedBusy = $state(false);
+  let embedErr = $state("");
+  let embedPoll: ReturnType<typeof setInterval> | null = null;
+
+  const EMBED_KEYS: { name: string; label: string }[] = [
+    { name: "w", label: "W" },
+    { name: "a", label: "A" },
+    { name: "s", label: "S" },
+    { name: "d", label: "D" },
+    { name: "space", label: "跳" },
+    { name: "e", label: "背包" },
+    { name: "esc", label: "菜单" },
+    { name: "shift", label: "潜行" },
+  ];
+  let embedKeysDown = $state<Record<string, boolean>>({});
+
+  async function embedRefresh() {
+    try {
+      embedState = (await invoke("sunrise_embed_state")) as EmbedStateT;
+    } catch {
+      /* 桌面/命令缺失静默 */
+    }
+  }
+
+  function embedStartPolling() {
+    if (embedPoll) return;
+    embedPoll = setInterval(() => {
+      void embedRefresh();
+      if (embedState && ["exited", "failed", "orphaned"].includes(embedState.state)) {
+        if (embedPoll) { clearInterval(embedPoll); embedPoll = null; }
+      }
+    }, 1500);
+  }
+
+  async function embedLaunch() {
+    embedBusy = true;
+    embedErr = "";
+    try {
+      await invoke("sunrise_embed_launch", {});
+      embedStartPolling();
+      void embedRefresh();
+      toast("Sunrise 引擎（进程内）启动中…", "ok");
+    } catch (e) {
+      embedErr = String(e);
+    } finally {
+      embedBusy = false;
+      void embedRefresh();
+    }
+  }
+
+  async function embedStop() {
+    embedBusy = true;
+    embedErr = "";
+    try {
+      await invoke("sunrise_embed_stop_cmd", {});
+      if (embedPoll) { clearInterval(embedPoll); embedPoll = null; }
+    } catch (e) {
+      embedErr = String(e);
+    } finally {
+      embedBusy = false;
+      void embedRefresh();
+    }
+  }
+
+  async function embedKey(name: string) {
+    const pressed = !embedKeysDown[name];
+    embedKeysDown = { ...embedKeysDown, [name]: pressed };
+    try {
+      await invoke("sunrise_embed_key", { name, pressed });
+    } catch (e) {
+      embedErr = String(e);
+    }
+  }
+
+  $effect(() => {
+    void embedRefresh();
+  });
+
+  async function sunriseImport() {
+    sunriseBusy = "import";
+    sunriseErr = "";
+    try {
+      const report = (await invoke("sunrise_import_prepared", {})) as Record<string, unknown>;
+      toast(`导入完成：复制 ${report.files_copied} 个文件（跳过 ${report.files_skipped}）`, "ok");
     } catch (e) {
       sunriseErr = String(e);
     } finally {
@@ -614,6 +709,11 @@
           onclick={sunriseJava}
         >{sunriseBusy === "java" ? "JDK 下载中…" : "补装 JDK 25（修补用，桌面/CI）"}</button>
         <button
+          class="btn"
+          disabled={sunriseBusy !== ""}
+          onclick={sunriseImport}
+        >{sunriseBusy === "import" ? "导入中…" : "导入修补产物（桌面同步到 sunrise/import/）"}</button>
+        <button
           class="btn btn-primary"
           disabled={sunriseBusy !== "" || !sunrise?.prepared || !sunrise?.gameBinOk}
           onclick={sunriseLaunch}
@@ -624,6 +724,59 @@
           引擎二进制（sunrise-prepare / sunrise-game）由 CI 从 third_party/sunrise
           构建并随包分发。
         </p>
+      </div>
+    </div>
+
+    <!-- 卡4b：Sunrise 引擎进程内（阶段二：iOS CAMetalLayer + 触屏合成输入） -->
+    <div class="card panel rustmc-card">
+      <div class="card-title-row">
+        <Icon name="cpu" />
+        <h3>Sunrise 26.3 · 引擎进程内（移动端）</h3>
+        <span class="badge {embedState?.state === "running" ? "badge-ok" : "badge-dim"}">
+          {embedState?.state ?? "未运行"}
+        </span>
+      </div>
+
+      <p class="rustmc-desc">
+        引擎静态链入 App 进程内运行：无窗口、无 winit 事件循环，渲染直出
+        Metal（CAMetalLayer），触屏合成引擎输入。左半屏 = 鼠标（菜单/点击），
+        右半屏拖动 = 视角，第二根手指上下拖 = 滚轮；下方虚拟键用于走/跳/背包。
+        需先完成上卡「自动下载 + 修补」或「导入修补产物」。
+      </p>
+
+      {#if embedErr}
+        <p class="rustmc-err">{embedErr}</p>
+      {/if}
+      {#if embedState?.error && embedState?.state === "failed"}
+        <p class="rustmc-err">启动失败：{embedState.error}</p>
+      {/if}
+      {#if embedState?.state === "running"}
+        <p class="hint">已运行 {Math.round(embedState.secs)} 秒。引擎日志：sunrise/home/logs/latest.log（日志页可查）。</p>
+      {/if}
+
+      <div class="rustmc-actions">
+        {#if embedState?.state === "starting" || embedState?.state === "running"}
+          <button class="btn btn-danger" disabled={embedBusy} onclick={embedStop}>
+            {embedBusy ? "停止中（关单保存）…" : "■ 停止引擎"}
+          </button>
+          <div class="embed-keys">
+            {#each EMBED_KEYS as k}
+              <button
+                class="btn embed-key {embedKeysDown[k.name] ? "embed-key-down" : ""}"
+                onclick={() => embedKey(k.name)}
+              >{k.label}</button>
+            {/each}
+          </div>
+        {:else}
+          <button
+            class="btn btn-primary"
+            disabled={embedBusy || !sunrise?.prepared}
+            onclick={embedLaunch}
+          >{embedBusy ? "启动中…" : "▶ 启动引擎（进程内）"}</button>
+          {#if !sunrise?.prepared}
+            <p class="hint">先完成上方 ①② 或导入修补产物。</p>
+          {/if}
+        {/if}
       </div>
     </div>
 
@@ -1003,6 +1156,25 @@
   .rustmc-feat-row .badge { flex: none; }
 
   /* Sunrise 修补日志尾随（最多显示 8 行，等宽小字） */
+  .embed-keys {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .embed-key {
+    min-width: 56px;
+    padding: 10px 12px;
+    font-weight: 600;
+    user-select: none;
+  }
+
+  .embed-key-down {
+    background: var(--accent, #4a9eff);
+    color: #fff;
+  }
+
   .sunrise-log {
     display: flex;
     flex-direction: column;

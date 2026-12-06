@@ -464,6 +464,101 @@ int quartz_ios_bundle_path_c(char *out_buf, int out_len) {
 }
 
 // ---------------------------------------------------------------------------
+// 崩溃捕获 + 启动阶段日志（P0：Java 闪退取证 —— 用户拿不到 log 的解法）
+// ---------------------------------------------------------------------------
+
+// 全局崩溃钩子：ObjC 异常 + 致命信号（SIGSEGV/SIGABRT/SIGBUS/SIGILL/SIGFPE/
+// SIGTRAP）写 crash/objc-crash-<ts>.log（异常原因 + Mach-O 回溯）。dlopen
+// libjli 的 AMFI 拒载、JNI 链路的早期 abort 此前不留任何文件 —— 本钩子把
+// 「闪退」变成可读的日志。信号处理器 async-signal-safe：只 open/write/close。
+static void quartz_crash_write_log(NSString *reason, NSString *stage) {
+    static NSString *crash_dir = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *docs = NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        crash_dir = [docs stringByAppendingPathComponent:@"quartz-game/crash"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:crash_dir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+    });
+    if (!crash_dir) return;
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"yyyyMMdd-HHmmss";
+    NSString *path = [crash_dir stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"objc-crash-%@.log", [fmt stringFromDate:[NSDate date]]]];
+    NSMutableString *body = [NSMutableString stringWithFormat:
+        @"Quartz iOS crash: %@\nstage: %@\ntime: %@\n", reason, stage,
+        [fmt stringFromDate:[NSDate date]]];
+    void *frames[128];
+    int n = backtrace(frames, 128);
+    char **syms = backtrace_symbols(frames, n);
+    [body appendString:@"\nbacktrace:\n"];
+    for (int i = 0; i < n; i++) [body appendFormat:@"  #%d %s\n", i, syms ? syms[i] : "?"];
+    free(syms);
+    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        NSData *d = [body dataUsingEncoding:NSUTF8StringEncoding];
+        write(fd, d.bytes, d.length);
+        close(fd);
+        NSLog(@"[QuartzIosBridge] crash log: %@", path);
+    }
+}
+
+static char g_quartz_crash_stage[128] = "startup";
+
+static void quartz_crash_signal_handler(int sig) {
+    const char *name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT"
+        : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL"
+        : sig == SIGFPE ? "SIGFPE" : "SIGTRAP";
+    quartz_crash_write_log([NSString stringWithFormat:@"%s (signal %d)", name, sig],
+        [NSString stringWithUTF8String:g_quartz_crash_stage]);
+    // 恢复默认处置并重抛，保留系统崩溃报告（.ips）与进程语义。
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static NSSetUncaughtExceptionHandler g_quartz_prev_ueh = NULL;
+
+static void quartz_crash_uncaught_handler(NSException *exception) {
+    quartz_crash_write_log([NSString stringWithFormat:@"NSException: %@\n%@",
+        exception.name, exception.reason ?: @"(no reason)"],
+        [NSString stringWithUTF8String:g_quartz_crash_stage]);
+    if (g_quartz_prev_ueh) g_quartz_prev_ueh(exception);
+}
+
+// 安装（幂等，dispatch_once）：在 JVM 装载链路前调用。
+static void quartz_crash_hooks_install(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_quartz_prev_ueh = NSSetUncaughtExceptionHandler(quartz_crash_uncaught_handler);
+        signal(SIGSEGV, quartz_crash_signal_handler);
+        signal(SIGABRT, quartz_crash_signal_handler);
+        signal(SIGBUS, quartz_crash_signal_handler);
+        signal(SIGILL, quartz_crash_signal_handler);
+        signal(SIGFPE, quartz_crash_signal_handler);
+        signal(SIGTRAP, quartz_crash_signal_handler);
+        NSLog(@"[QuartzIosBridge] crash hooks installed");
+    });
+}
+
+// 阶段标记：写入当前阶段（崩溃时进 crash log）+ 追加到启动日志 fd。
+static void quartz_stage_mark(int lfd, const char *stage) {
+    snprintf(g_quartz_crash_stage, sizeof(g_quartz_crash_stage), "%s", stage);
+    if (lfd >= 0) {
+        char line[256];
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        int n = snprintf(line, sizeof(line),
+            "[quartz-stage %02d:%02d:%02d] %s\n", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, stage);
+        if (n > 0) write(lfd, line, (size_t)n);
+    }
+    NSLog(@"[QuartzIosBridge] stage: %s", stage);
+}
+
+// ---------------------------------------------------------------------------
 // JLI_Launch 装载
 // ---------------------------------------------------------------------------
 
@@ -479,6 +574,9 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         quartz_set_last_error(@"plan.main_class 为空");
         return -100;
     }
+
+    // P0 取证链路：崩溃钩子（进程级一次性）先装，各阶段进度同步进启动日志。
+    quartz_crash_hooks_install();
 
     // --- 环境变量（JVM 启动前必须就位）---
     setenv("JAVA_HOME", jreRoot.UTF8String, 1);
@@ -502,12 +600,16 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     // JVM/游戏全部输出（含 hs_err 落盘前的 panic 打印）进同一文件，app 崩溃后
     // 重进可读 —— 同进程无崩溃隔离（fork 禁止）时的取证通道。
     NSString *logFile = plan[@"log_file"];
+    int lfd = -1;
     if (logFile.length > 0) {
-        int lfd = open(logFile.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        lfd = open(logFile.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (lfd >= 0) {
+            // 阶段日志（dup2 前后都写）：fd 保留不 close —— dup2 副本已接管
+            // stdout/stderr，原 fd 供后续 quartz_stage_mark 继续追加（进程
+            // 生命周期内多一个日志 fd，无副作用）。
+            quartz_stage_mark(lfd, "env: JAVA_HOME/LD_LIBRARY_PATH/PATH set");
             dup2(lfd, STDOUT_FILENO);
             dup2(lfd, STDERR_FILENO);
-            if (lfd > STDERR_FILENO) close(lfd);
             NSLog(@"[QuartzIosBridge] stdout/stderr -> %@", logFile);
         }
     }
@@ -519,18 +621,22 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         if (access(cand.fileSystemRepresentation, R_OK) == 0) { jliPath = cand; break; }
     }
     if (jliPath == nil) {
+        quartz_stage_mark(lfd, "FAIL: no libjli.dylib found");
         quartz_set_last_error([NSString stringWithFormat:@"无可用 JRE 运行时：%@/lib[/jli]/libjli.dylib 均不存在（QUARTZ_JRE_ROOT=%@）", jreRoot, jreRoot]);
         return -3;
     }
     if (!gQuartzJliHandle) {
+        quartz_stage_mark(lfd, [[NSString stringWithFormat:@"dlopen: %@", jliPath] UTF8String]);
         gQuartzJliHandle = dlopen(jliPath.fileSystemRepresentation, RTLD_GLOBAL | RTLD_NOW);
         if (!gQuartzJliHandle) {
             const char *dl = dlerror();
+            quartz_stage_mark(lfd, [[NSString stringWithFormat:@"FAIL: dlopen libjli: %@", dl ? [NSString stringWithUTF8String:dl] : @"(no dlerror)"] UTF8String]);
             quartz_set_last_error([NSString stringWithFormat:@"dlopen libjli 失败：%@",
                 dl ? [NSString stringWithUTF8String:dl] : @"(no dlerror)"]);
             return -4;
         }
     }
+    quartz_stage_mark(lfd, "dlsym: JLI_Launch");
     JLI_Launch_t jli = (JLI_Launch_t)dlsym(gQuartzJliHandle, "JLI_Launch");
     if (!jli) {
         quartz_set_last_error(@"JLI_Launch 符号缺失（libjli 版本不匹配或裁剪版）");
@@ -539,6 +645,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         return -2;
     }
 
+    quartz_stage_mark(lfd, "jlihook: install _main trampoline");
     // v0.2.64：装载 _main trampoline hook dylib 并注入 JLI_Launch 指针（在首遍
     // jli() 调用前 —— apple_main 在 jli() 内部 spawn，随即 dlsym(RTLD_DEFAULT,
     // "main") 按加载序扫全图，本 hook 的导出 _main 是主二进制 trie 缺符号时的

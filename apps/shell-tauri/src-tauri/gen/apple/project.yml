@@ -129,6 +129,11 @@ targets:
     dependencies:
       - framework: libapp.a
         embed: false
+      # Sunrise 26.3 引擎宿主（阶段二）：ios.yml 独立 cargo 调用产出
+      # libsunrise_embed.a（crates/sunrise-embed，自带 [patch.crates-io]），
+      # 与 libapp.a 并列链接；Rust/ObjC 经 sunrise_embed_* C ABI 调用。
+      - framework: libsunrise_embed.a
+        embed: false
       - sdk: CoreGraphics.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework

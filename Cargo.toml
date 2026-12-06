@@ -11,6 +11,12 @@ members = [
 # apps/shell-tauri/src-tauri 是独立 package（自带空 [workspace] 声明），
 # 因为其构建依赖 Tauri 与各平台系统库（webkit2gtk / Xcode / NDK），
 # 不纳入本 workspace 的默认 CI 编译范围。见 docs/ROADMAP.md。
+#
+# third_party/sunrise 是上游 submodule（自带 workspace：edition 2024、
+# rust-version 1.95、[patch.crates-io] 四 fork）。路径依赖会被自动吸进本
+# workspace 当成员，继承会漂移到本根（rust-version 缺失即报错）——必须
+# exclude，让 sunrise-game 等继续归属上游自己的 workspace。
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,3 +38,7 @@ clap = { version = "4", features = ["derive"] }
 tar = "0.4"
 flate2 = "1"
 xz2 = "0.1"
+
+# 依赖的 debug 信息只留行表（与上游同口径）：全量 debug 让 target 膨胀到数 GB。
+[profile.dev]
+debug = "line-tables-only"

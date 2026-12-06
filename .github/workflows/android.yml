@@ -45,6 +45,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Sunrise 引擎 submodule：阶段二引擎检查腿（aarch64 交叉 check，
+          # 运行时接线后续轮次）需 submodule + 其四 fork 在位（docs/SUNRISE.md）。
+          submodules: recursive
 
       # 构建脚本硬编码 /home/z/my-project 与 /tmp/my-project，
       # CI 上用符号链接对齐，避免改动所有脚本（本地行为不变）

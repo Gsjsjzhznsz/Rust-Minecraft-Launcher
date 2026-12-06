@@ -1,0 +1,1924 @@
+From c18d649165f488918b8a84aae8d2fbcd3f258553 Mon Sep 17 00:00:00 2001
+From: quartz-ci <quartz-ci@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 15:38:05 +0000
+Subject: [PATCH] quartz: in-process embedding support (stage two,
+ docs/SUNRISE.md)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- entry.rs: prepare_with_command (explicit args; holder bookkeeping becomes
+  platform-gated so iOS/Android compile)
+- sunrise-client-render: SurfaceSource { Window | External{make,size} } through
+  the device search and the renderer; the host owns the unsafe surface creation
+  (crate stays forbid(unsafe_code)); backend_order gains ios->Metal and
+  android->Vulkan,GL
+- sunrise-client-gameplay: StartSurface::{Desktop,External} in start_client_game
+  (external builds the world renderer on the host's surface and unforces the
+  headless offscreen); runtime/embed.rs: ClientGame::embed_* synthetic input
+  (pointer/mouse/scroll/key/turn/focus/resized/close) through
+  handle_window_event with InputOrigin::Agent, WindowId::dummy()
+- sunrise-client: embed.rs hook — request_embedded before the chain, the
+  desktop branch parks the game instead of run_event_loop, EmbeddedLoop
+  replicates the headless loop's pacing, EmbeddedGame::step/finish
+- sunrise-client-input: arboard and winit layout/scan extensions gated to
+  desktop (no android backend exists)
+- sunrise-game: main_embedded(args, builtins)
+
+Verified: cargo check --no-default-features --features client for
+aarch64-linux-android and the host; the server build unchanged.
+---
+ .../src/game/client_side.rs                   |   3 +
+ .../src/game/game_client.rs                   |   2 +-
+ .../src/game/interface/render_settings.rs     |   2 +-
+ .../interface/shader_pack_teardown_tests.rs   |  13 +-
+ .../src/game/runtime/control.rs               |   2 +-
+ .../src/game/runtime/embed.rs                 | 240 ++++++++++++++++++
+ .../src/game/runtime/loading_screen.rs        |  10 +-
+ .../src/game/runtime/loading_window.rs        | 133 +++++++---
+ .../src/game/runtime/no_resources.rs          |   2 +-
+ .../src/game/runtime/window_handler.rs        |  23 +-
+ .../src/game/world/packs/mod.rs               |   2 +-
+ crates/sunrise-client-input/Cargo.toml        |   3 +
+ crates/sunrise-client-input/src/clipboard.rs  |  54 ++--
+ crates/sunrise-client-input/src/keybinds.rs   |  34 ++-
+ .../examples/entity_shadow_ownership.rs       |   4 +-
+ .../examples/scene_replay.rs                  |   4 +-
+ .../fixtures/standard_pack_gpu_entities.rs    |   4 +-
+ .../fixtures/standard_pack_sky_switches.rs    |   4 +-
+ .../fixtures/world_views.rs                   |   4 +-
+ .../sunrise-client-render/src/gfx/device.rs   | 104 ++++++--
+ .../src/gfx/frame/acquire.rs                  |   2 +-
+ .../src/gfx/frame/submit.rs                   |   6 +-
+ .../src/gfx/frame_gen.rs                      |  10 +-
+ .../src/gfx/output_apply.rs                   |  18 +-
+ .../sunrise-client-render/src/gfx/renderer.rs |   6 +-
+ .../src/gfx/renderer_construction.rs          |  19 +-
+ .../src/gfx/surface_lifecycle.rs              |  10 +-
+ .../src/gfx/surface_setup.rs                  |   5 +-
+ .../src/gfx/test_hooks.rs                     |   6 +-
+ crates/sunrise-client/src/cut_layout/game.rs  |  23 +-
+ crates/sunrise-client/src/embed.rs            | 205 +++++++++++++++
+ crates/sunrise-client/src/entry.rs            |  52 +++-
+ crates/sunrise-client/src/lib.rs              |   3 +
+ crates/sunrise-game/src/lib.rs                |  39 ++-
+ 34 files changed, 903 insertions(+), 148 deletions(-)
+ create mode 100644 crates/sunrise-client-gameplay/src/game/runtime/embed.rs
+ create mode 100644 crates/sunrise-client/src/embed.rs
+
+diff --git a/crates/sunrise-client-gameplay/src/game/client_side.rs b/crates/sunrise-client-gameplay/src/game/client_side.rs
+index 2b0dda00..09c47663 100644
+--- a/crates/sunrise-client-gameplay/src/game/client_side.rs
++++ b/crates/sunrise-client-gameplay/src/game/client_side.rs
+@@ -152,6 +152,9 @@ pub(in crate::game) mod dragon_client;
+ #[cfg(feature = "client")]
+ #[path = "interface/dynamic_lights.rs"]
+ pub(in crate::game) mod dynamic_lights;
++#[cfg(feature = "client")]
++#[path = "runtime/embed.rs"]
++pub mod embed;
+ #[cfg(any(test, feature = "client"))]
+ #[path = "world/end_client.rs"]
+ pub(in crate::game) mod end_client;
+diff --git a/crates/sunrise-client-gameplay/src/game/game_client.rs b/crates/sunrise-client-gameplay/src/game/game_client.rs
+index 76e2e765..b7c10187 100644
+--- a/crates/sunrise-client-gameplay/src/game/game_client.rs
++++ b/crates/sunrise-client-gameplay/src/game/game_client.rs
+@@ -3924,7 +3924,7 @@ impl crate::game::ClientGame<'_> {
+             self.native_texture_atlas_stitched(mod_api::TextureAtlas::Gui);
+         }
+         let (mut renderer, clouds) = build_renderer(
+-            window,
++            sunrise_client::gfx::SurfaceSource::Window(window),
+             self.common.options.offscreen,
+             &self.client.client_pack,
+             &self.client.gui,
+diff --git a/crates/sunrise-client-gameplay/src/game/interface/render_settings.rs b/crates/sunrise-client-gameplay/src/game/interface/render_settings.rs
+index d8f2bf15..59975a8b 100644
+--- a/crates/sunrise-client-gameplay/src/game/interface/render_settings.rs
++++ b/crates/sunrise-client-gameplay/src/game/interface/render_settings.rs
+@@ -46,7 +46,7 @@ impl crate::game::ClientGame<'_> {
+         opened: Option<sunrise_client::gfx::Opened>,
+     ) -> Result<Box<Renderer>> {
+         build_renderer(
+-            window,
++            sunrise_client::gfx::SurfaceSource::Window(window),
+             self.common.options.offscreen,
+             client_pack,
+             gui,
+diff --git a/crates/sunrise-client-gameplay/src/game/interface/shader_pack_teardown_tests.rs b/crates/sunrise-client-gameplay/src/game/interface/shader_pack_teardown_tests.rs
+index ac4f13dc..aa2b5448 100644
+--- a/crates/sunrise-client-gameplay/src/game/interface/shader_pack_teardown_tests.rs
++++ b/crates/sunrise-client-gameplay/src/game/interface/shader_pack_teardown_tests.rs
+@@ -128,7 +128,15 @@ fn a_packs_build_ends_with_its_renderer() {
+                 );
+             }
+             "swap" => {
+-                let window = game.client.renderer.0.as_ref().unwrap().window().clone();
++                let window = game
++                    .client
++                    .renderer
++                    .0
++                    .as_ref()
++                    .unwrap()
++                    .window()
++                    .cloned()
++                    .expect("the test's windowed renderer");
+                 let next = game.new_renderer(window).expect("a second renderer");
+                 let next_watch = next.pack_build_watch();
+                 game.set_renderer(next);
+@@ -142,8 +150,7 @@ fn a_packs_build_ends_with_its_renderer() {
+                 );
+             }
+             "lost" => {
+-                game.client.window.0 =
+-                    Some(game.client.renderer.0.as_ref().unwrap().window().clone());
++                game.client.window.0 = game.client.renderer.0.as_ref().unwrap().window().cloned();
+                 game.client.renderer.0.as_ref().unwrap().lose_device();
+                 game.recover_device().expect("the renderer is rebuilt");
+                 // Recovery went on with the build still held: nothing waited for it.
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/control.rs b/crates/sunrise-client-gameplay/src/game/runtime/control.rs
+index be9f370b..0903e5b7 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/control.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/control.rs
+@@ -1484,7 +1484,7 @@ impl crate::game::ClientGame<'_> {
+ 
+     /// Release modifier, physical-key and debug-key state for the up half of a socket `key … tap`.
+     #[inline(always)]
+-    fn finish_control_tap_release(&mut self, physical: KeyCode) {
++    pub(in crate::game::client_side) fn finish_control_tap_release(&mut self, physical: KeyCode) {
+         self.press_modifier_key(physical, false);
+         let tap_menu = self.context_menu_key_active();
+         if !tap_menu
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/embed.rs b/crates/sunrise-client-gameplay/src/game/runtime/embed.rs
+new file mode 100644
+index 00000000..18ee38d3
+--- /dev/null
++++ b/crates/sunrise-client-gameplay/src/game/runtime/embed.rs
+@@ -0,0 +1,240 @@
++//! Synthetic input for an embedded host: a game with no window and no winit loop
++//! (docs/SUNRISE.md's stage two — iOS CAMetalLayer, Android Surface). The host drives
++//! [`ClientGame::idle`] on its own loop (the headless loop's shape) and calls these
++//! between frames; everything arrives with `WindowId::dummy()` and
++//! [`InputOrigin::Agent`], the same route the control socket's commands take.
++//!
++//! The touch mapping is the host's job (a finger is a pointer): a drag moves the
++//! pointer ([`Self::embed_pointer_move`]), a tap clicks ([`Self::embed_mouse_button`]),
++//! a two-finger drag scrolls ([`Self::embed_scroll`]). While the world is open the
++//! pointer is captured like a desktop click captures it, and look turns come through
++//! [`Self::embed_turn`] (a raw mouse motion the OS never reported, as a pad's stick).
++use super::event_loop::EventLoopCtl;
++use super::*;
++use crate::input_trace;
++use sunrise_client::debug_keys::KeyAction;
++use sunrise_client::held::Source;
++use winit::event::{
++    DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
++};
++use winit::keyboard::KeyCode;
++use winit::window::WindowId;
++
++impl crate::game::ClientGame<'_> {
++    /// The pointer moved to the surface's pixel (`x`, `y`), in physical pixels — the
++    /// host reports the layer's scale itself (`QuartzRustMcUi`'s `contentsScale`).
++    pub fn embed_pointer_move(&mut self, event_loop: &dyn EventLoopCtl, x: f32, y: f32) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::CursorMoved {
++                device_id: DeviceId::dummy(),
++                position: winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)),
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// A mouse button's edge, as the window's own event: it drives the open screen's
++    /// widgets and, with no screen over gameplay, the mouse's mappings (`MouseHandler
++    /// .onButton` — attack, use, the hotbar's drops). The press that reaches gameplay
++    /// captures the pointer, as on the desktop.
++    pub fn embed_mouse_button(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        button: MouseButton,
++        pressed: bool,
++    ) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::MouseInput {
++                device_id: DeviceId::dummy(),
++                state: if pressed {
++                    ElementState::Pressed
++                } else {
++                    ElementState::Released
++                },
++                button,
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// The wheel rolled `steps` lines (positive up) at the pointer's pixel: a screen's
++    /// scrolling, the hotbar's slots, a bundle's wheel.
++    pub fn embed_scroll(&mut self, event_loop: &dyn EventLoopCtl, x: f32, y: f32, steps: f32) {
++        self.embed_pointer_move(event_loop, x, y);
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::MouseWheel {
++                device_id: DeviceId::dummy(),
++                delta: MouseScrollDelta::LineDelta(0.0, steps),
++                phase: TouchPhase::Moved,
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// A physical key edge, named as the control socket names keys (`w`, `space`,
++    /// `esc`, `shift`, `f3`): the open screen's keys first (`dispatch_screen_key`),
++    /// else the keyboard's mappings (`KeyboardHandler.keyPress`) — movement, sneak,
++    /// the inventory. `repeat` holds a held key's auto-repeat.
++    pub fn embed_key(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        name: &str,
++        pressed: bool,
++        repeat: bool,
++    ) -> Result<()> {
++        let Some(physical) = control::key_code(name) else {
++            return Err(format!("unknown key {name}").into());
++        };
++        self.embed_physical_key(event_loop, physical, pressed, repeat, name)
++    }
++
++    /// [`Self::embed_key`] with the key code already known; `name` is the socket's
++    /// name the single-letter edit shortcuts read (`ctrl a`).
++    pub fn embed_physical_key(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        physical: KeyCode,
++        pressed: bool,
++        repeat: bool,
++        name: &str,
++    ) -> Result<()> {
++        // The control socket's `key` command (control.rs), minus its socket plumbing:
++        // the debug keys see the physical key first, the open screen next, the
++        // keyboard's mappings last.
++        if self.observed_screen_view().is_none()
++            && !self.title_input_active()
++            && !self.dialog_open()
++            && !self.prompt_open()
++        {
++            self.require_world()?;
++        }
++        crate::game::client_side::narrator::narrate_key(
++            &mut self.client.narration,
++            physical,
++            pressed,
++        );
++        let menu_active = self.context_menu_key_active();
++        let menu_modal = menu_active
++            && (self.context_menu_open()
++                || ((pressed || repeat) && self.context_menu_owns_key(Source::Agent, physical)));
++        {
++            if !pressed {
++                self.press_modifier_key(physical, false);
++                if !menu_active
++                    || !self
++                        .client
++                        .screen_state
++                        .0
++                        .context_menu_input
++                        .holds_other_source(Source::Agent, physical)
++                {
++                    self.client.physical_keys.remove(&physical);
++                }
++                if menu_modal {
++                    self.debug_key_release_cleanup(physical);
++                } else {
++                    self.debug_key(physical, KeyAction::Release);
++                }
++            } else {
++                self.press_modifier_key(physical, true);
++                self.client.physical_keys.insert(physical);
++                if !menu_modal && self.debug_key(physical, KeyAction::Press) {
++                    if repeat {
++                        self.press_modifier_key(physical, false);
++                        if !self
++                            .client
++                            .screen_state
++                            .0
++                            .context_menu_input
++                            .holds_other_source(Source::Agent, physical)
++                        {
++                            self.client.physical_keys.remove(&physical);
++                        }
++                        self.debug_key(physical, KeyAction::Release);
++                    }
++                    return Ok(());
++                }
++            }
++        }
++        if pressed {
++            if self.screenshot_shortcut(physical, repeat) {
++                if repeat {
++                    self.finish_control_tap_release(physical);
++                }
++                return Ok(());
++            }
++            let letter = name.chars().next().filter(|_| name.len() == 1);
++            let shortcut = self.edit_shortcut_for_letter(letter);
++            if !self.dispatch_screen_key(
++                event_loop,
++                physical,
++                true,
++                repeat,
++                shortcut,
++                Source::Agent,
++            )? && !self.key_press_canceled(physical, true, repeat)
++            {
++                self.native_panel_key_event(physical, true, repeat);
++                self.mapped_key_event_from(physical, true, repeat, Source::Agent)?;
++            }
++        } else {
++            if !self.dispatch_screen_key(event_loop, physical, false, false, None, Source::Agent)?
++                && !self.key_press_canceled(physical, false, false)
++            {
++                self.native_panel_key_event(physical, false, false);
++                self.mapped_key_event_from(physical, false, false, Source::Agent)?;
++                self.release_control_keyboard_standin(physical);
++            }
++        }
++        Ok(())
++    }
++
++    /// The player's look turned `yaw` and `pitch` degrees (positive pitch up), as the
++    /// control socket's `turn` takes them: a touch drag's look, where no raw mouse
++    /// motion exists.
++    pub fn embed_turn(&mut self, yaw_degrees: f32, pitch_degrees: f32) {
++        self.apply_player_turn(
++            f64::from(yaw_degrees / 0.15),
++            f64::from(pitch_degrees / 0.15),
++        );
++    }
++
++    /// The host's surface went to the foreground (`true`) or the background: the same
++    /// focus a window reports, so pause-on-focus-loss and the key releases follow.
++    pub fn embed_focus(&mut self, event_loop: &dyn EventLoopCtl, focused: bool) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::Focused(focused),
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// The host's surface resized to `width` x `height` physical pixels: the renderer's
++    /// swapchain follows.
++    pub fn embed_resized(&mut self, event_loop: &dyn EventLoopCtl, width: u32, height: u32) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::Resized(winit::dpi::PhysicalSize::new(width.max(1), height.max(1))),
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// The host asked the game to end: the closing save, then the loop's exit flag
++    /// (`idle`'s `ControlFlow` answer), as a window's close button.
++    pub fn embed_close(&mut self, event_loop: &dyn EventLoopCtl) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::CloseRequested,
++            input_trace::InputOrigin::Agent,
++        );
++    }
++}
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs b/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
+index 5c739878..53fcdeaf 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
+@@ -1,6 +1,8 @@
+ //! The loading screen while the resources load (`Loading`), the window's app before the game
+ //! takes over (`App`), and the checks a start makes first: missing or damaged prepared files,
+ //! an unclean last exit, a fullscreen the window system could not show.
++#[cfg(feature = "client")]
++use super::loading_window::StartSurface;
+ use super::*;
+ #[cfg(feature = "client")]
+ use crate::game::client_side::{
+@@ -194,7 +196,7 @@ impl Loading {
+         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
+         let boot_step = startup::step("renderer.boot");
+         match loading_renderer(
+-            window.clone(),
++            sunrise_client::gfx::SurfaceSource::Window(window.clone()),
+             offscreen,
+             Some(&self.boot),
+             None,
+@@ -284,7 +286,7 @@ impl Loading {
+         let bundle = self.gui.as_ref().expect("the menu bundle was just set");
+         let _step = startup::step("renderer.title_artwork");
+         match loading_renderer(
+-            window,
++            sunrise_client::gfx::SurfaceSource::Window(window),
+             offscreen,
+             Some(&bundle.atlas),
+             Some(&bundle.panorama),
+@@ -383,7 +385,7 @@ impl Loading {
+         let mut pick_hdr = shader_packs::PickHdr::default();
+         let (renderer, required) = startup::time("renderer.world", || {
+             build_renderer(
+-                window.clone(),
++                sunrise_client::gfx::SurfaceSource::Window(window.clone()),
+                 options.offscreen,
+                 &client_pack,
+                 &gui,
+@@ -444,7 +446,7 @@ impl Loading {
+             loaded.game_cpu,
+             std::mem::take(&mut loaded.client_applies),
+             loaded.entity_models,
+-            Some((window, renderer)),
++            Some(StartSurface::Desktop(window, renderer)),
+             self.serve_integrated,
+             self.run_component_harness,
+             self.session_verifier.clone(),
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs b/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
+index e13f547d..a363168e 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
+@@ -36,9 +36,10 @@ pub(in crate::game) fn prepare_renderer_textures(
+     )
+ }
+ 
+-/// Upload pack textures and create the renderer on the window's device.
++/// Upload pack textures and create the renderer on the window's device (or the
++/// embedded host's external surface).
+ pub(in crate::game) fn build_renderer(
+-    window: Arc<Window>,
++    window: sunrise_client::gfx::SurfaceSource,
+     offscreen: bool,
+     client_pack: &ClientPackResources,
+     gui: &UiResources,
+@@ -158,7 +159,7 @@ pub(in crate::game) fn build_renderer(
+ /// pack's GUI atlas is ready) over one opaque white block-sprite layer, an
+ /// empty border texture and the title panorama once the menu bundle is ready.
+ pub(in crate::game) fn loading_renderer(
+-    window: Arc<Window>,
++    window: sunrise_client::gfx::SurfaceSource,
+     offscreen: bool,
+     atlas: Option<&sunrise_client::hud::HudAtlas>,
+     panorama: Option<&Arc<sunrise_client::gfx::panorama::Faces>>,
+@@ -305,6 +306,19 @@ pub(in crate::game) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
+     }
+ }
+ 
++/// What a start draws into: the desktop's window pair, or an embedded host's
++/// external surface (iOS CAMetalLayer, Android Surface) with no window at all.
++pub enum StartSurface {
++    Desktop(Arc<Window>, Renderer),
++    External {
++        /// Makes the host's `wgpu::Surface` on the device search's instance
++        /// ([`sunrise_client::gfx::SurfaceSource::External`]).
++        make: sunrise_client::gfx::MakeExternalSurface,
++        /// The host's drawable size.
++        size: [u32; 2],
++    },
++}
++
+ /// The post-load setup once the resources are ready for a client run: `ClientGame::construct`
+ /// and the options, packs, mods, control socket, benchmark and world selection the old `run`
+ /// did after loading. `None` means a startup fixture finished here instead.
+@@ -315,7 +329,7 @@ pub fn start_client_game<'a>(
+     pack: PackResources,
+     client_pack: ClientPackResources,
+     gui: UiResources,
+-    options: Options,
++    mut options: Options,
+     pack_error: Option<String>,
+     audio: Audio,
+     vanilla_root: PathBuf,
+@@ -325,7 +339,7 @@ pub fn start_client_game<'a>(
+     prepared: Option<GameCpuResources>,
+     client_applies: Vec<client_reload::PreparedClientReload>,
+     entity_models: Option<Arc<sunrise_client::mobs::EntityModelDocument>>,
+-    window: Option<(Arc<Window>, Renderer)>,
++    window: Option<StartSurface>,
+     serve_integrated: Serve,
+     run_component_harness: RunComponentHarness,
+     session_verifier: SessionVerifier,
+@@ -335,6 +349,12 @@ pub fn start_client_game<'a>(
+     if let Some(d) = options.distance_override {
+         settings.override_render_distance(d);
+     }
++    // An embedded host's game draws into its external surface: `--headless` forced
++    // `offscreen` for the options parser, and the external surface replaces the
++    // offscreen target. Flipped before `construct` so every reader sees it.
++    if matches!(window, Some(StartSurface::External { .. })) {
++        options.offscreen = false;
++    }
+     // A synchronous launch has no handoff worker: build its CPU resources
+     // here, from the same entity-model document the rest worker read.
+     let prepared = match prepared {
+@@ -425,41 +445,78 @@ pub fn start_client_game<'a>(
+         pack_error: pack_error.clone(),
+         handoff,
+     });
+-    if let Some((window, renderer)) = window {
+-        game.client.resize_state = Some(game.resize_state_of(window.inner_size()));
+-        game.client.window.0 = Some(window);
+-        let ready = game.apply_pending_client_start(
+-            pending.expect("loading screen has a client"),
+-            Ok(Some(Box::new(renderer))),
+-        )?;
+-        Ok(ready.then_some(game))
+-    } else if let Some(pending) = pending {
+-        // These synchronous fixtures finish inside startup; they never enter a window loop.
+-        let startup_fixture = [
+-            "SUNRISE_NATIVE_CLIENT_PARTICLES_FIXTURE",
+-            "SUNRISE_BOAT_RIDER_FIXTURE",
+-            "SUNRISE_PASSENGER_ROTATION_FIXTURE",
+-            "SUNRISE_BOAT_AUTHORITY_FIXTURE",
+-            "SUNRISE_SCREEN_BUILD_FIXTURE",
+-            "SUNRISE_DISPENSE_FIXTURE",
+-            "SUNRISE_SCULK_FIXTURE",
+-            "SUNRISE_HOT_PATHS",
+-        ]
+-        .iter()
+-        .any(|name| std::env::var_os(name).is_some())
+-            || (std::env::var_os("SUNRISE_COMMAND_SCRIPT").is_some()
+-                && std::env::var_os("SUNRISE_COMMAND_OUTPUT").is_some())
+-            || (game.options.server.is_some() && std::env::var_os("SUNRISE_NET_REPORT").is_some());
+-        if game.options.headless || startup_fixture {
+-            let ready = game.apply_pending_client_start(pending, Ok(None))?;
++    match window {
++        Some(StartSurface::Desktop(window, renderer)) => {
++            game.client.resize_state = Some(game.resize_state_of(window.inner_size()));
++            game.client.window.0 = Some(window);
++            let ready = game.apply_pending_client_start(
++                pending.expect("loading screen has a client"),
++                Ok(Some(Box::new(renderer))),
++            )?;
++            Ok(ready.then_some(game))
++        }
++        Some(StartSurface::External { make, size }) => {
++            // An embedded host's game: no window and no winit loop (the host drives
++            // `ClientGame::idle` itself, and its events arrive with
++            // `WindowId::dummy()`), the renderer presenting into the host's surface.
++            let mut pick_hdr = shader_packs::PickHdr::default();
++            let (renderer, required) = build_renderer(
++                sunrise_client::gfx::SurfaceSource::External { make, size },
++                false,
++                &game.client.client_pack,
++                &game.client.gui,
++                sunrise_client::gfx::RendererDevice::New,
++                None,
++                game.client.settings.sunrise.api,
++                game.client.settings.sunrise.translucent_batching,
++                game.client.settings.vsync,
++                &game.client.settings.sunrise,
++                shader_packs::startup_pack_shape(&game.client.settings, &mut pick_hdr),
++                Default::default(),
++                game.client.settings.texture_atlas_settings(),
++            )?;
++            let physical = winit::dpi::PhysicalSize::new(size[0].max(1), size[1].max(1));
++            game.client.resize_state = Some(game.resize_state_of(physical));
++            let ready = game.apply_pending_client_start(
++                pending.expect("loading screen has a client"),
++                Ok(Some(Box::new(renderer))),
++            )?;
++            if let Err(error) = required {
++                game.selection_reload_failed(&error);
++            }
+             Ok(ready.then_some(game))
+-        } else {
+-            game.client.pending_initial_models.0 = Some(Box::new(pending));
+-            Ok(Some(game))
+         }
+-    } else {
+-        let ready = game.finish_start_game(pack_error, handoff)?;
+-        Ok(ready.then_some(game))
++        None => {
++            if let Some(pending) = pending {
++                // These synchronous fixtures finish inside startup; they never enter a window loop.
++                let startup_fixture = [
++                    "SUNRISE_NATIVE_CLIENT_PARTICLES_FIXTURE",
++                    "SUNRISE_BOAT_RIDER_FIXTURE",
++                    "SUNRISE_PASSENGER_ROTATION_FIXTURE",
++                    "SUNRISE_BOAT_AUTHORITY_FIXTURE",
++                    "SUNRISE_SCREEN_BUILD_FIXTURE",
++                    "SUNRISE_DISPENSE_FIXTURE",
++                    "SUNRISE_SCULK_FIXTURE",
++                    "SUNRISE_HOT_PATHS",
++                ]
++                .iter()
++                .any(|name| std::env::var_os(name).is_some())
++                    || (std::env::var_os("SUNRISE_COMMAND_SCRIPT").is_some()
++                        && std::env::var_os("SUNRISE_COMMAND_OUTPUT").is_some())
++                    || (game.options.server.is_some()
++                        && std::env::var_os("SUNRISE_NET_REPORT").is_some());
++                if game.options.headless || startup_fixture {
++                    let ready = game.apply_pending_client_start(pending, Ok(None))?;
++                    Ok(ready.then_some(game))
++                } else {
++                    game.client.pending_initial_models.0 = Some(Box::new(pending));
++                    Ok(Some(game))
++                }
++            } else {
++                let ready = game.finish_start_game(pack_error, handoff)?;
++                Ok(ready.then_some(game))
++            }
++        }
+     }
+ }
+ 
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs b/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs
+index d0524c3c..236ef6ff 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs
+@@ -137,7 +137,7 @@ impl ApplicationHandler for Missing {
+             .and_then(|window| {
+                 let window = Arc::new(window);
+                 let renderer = loading_renderer(
+-                    window.clone(),
++                    sunrise_client::gfx::SurfaceSource::Window(window.clone()),
+                     false,
+                     Some(&self.gui.atlas),
+                     Some(&self.gui.panorama),
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
+index 76544d09..4f257c7c 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
+@@ -572,15 +572,28 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
+         };
+         self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
+         if let Some((event, modifiers)) = key {
+-            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+             let name = match event.physical_key {
+                 PhysicalKey::Code(code) => sunrise_client::keybinds::key_name(code),
+                 PhysicalKey::Unidentified(_) => None,
+             };
+-            let layout_key = sunrise_client::keybinds::layout_key_name(
+-                event.physical_key,
+-                &event.key_without_modifiers(),
+-            );
++            #[cfg(not(target_os = "android"))]
++            let layout_key = {
++                use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
++                sunrise_client::keybinds::layout_key_name(
++                    event.physical_key,
++                    &event.key_without_modifiers(),
++                )
++            };
++            #[cfg(target_os = "android")]
++            let layout_key = {
++                // winit 的 android 后端没有布局 supplement：以事件文本近似。
++                let no_mods = event
++                    .text
++                    .clone()
++                    .map(winit::keyboard::Key::Character)
++                    .unwrap_or(winit::keyboard::Key::Dead(None));
++                sunrise_client::keybinds::layout_key_name(event.physical_key, &no_mods)
++            };
+             let raw_code = sunrise_client::keybinds::raw_key_code(event.physical_key);
+             let action = match (event.state, event.repeat) {
+                 (winit::event::ElementState::Released, _) => mod_api::KeyAction::Release,
+diff --git a/crates/sunrise-client-gameplay/src/game/world/packs/mod.rs b/crates/sunrise-client-gameplay/src/game/world/packs/mod.rs
+index d9e47627..1b1ac154 100644
+--- a/crates/sunrise-client-gameplay/src/game/world/packs/mod.rs
++++ b/crates/sunrise-client-gameplay/src/game/world/packs/mod.rs
+@@ -612,7 +612,7 @@ impl crate::game::ClientGame<'_> {
+             .clone()
+             .map(|window| {
+                 build_renderer(
+-                    window,
++                    sunrise_client::gfx::SurfaceSource::Window(window),
+                     self.common.options.offscreen,
+                     &client_pack,
+                     &gui,
+diff --git a/crates/sunrise-client-input/Cargo.toml b/crates/sunrise-client-input/Cargo.toml
+index d2cee1b1..ab56343d 100644
+--- a/crates/sunrise-client-input/Cargo.toml
++++ b/crates/sunrise-client-input/Cargo.toml
+@@ -13,6 +13,9 @@ sunrise-core = { path = "../sunrise-core" }
+ winit = "0.30.13"
+ log = "0.4"
+ png = "0.18"
++# Android 没有本 build 能用的系统剪贴板后端（arboard 无 android impl）：
++# 剪贴板走目标平台 gate，宿主桥后续接。
++[target.'cfg(not(target_os = "android"))'.dependencies]
+ arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
+ 
+ [dev-dependencies]
+diff --git a/crates/sunrise-client-input/src/clipboard.rs b/crates/sunrise-client-input/src/clipboard.rs
+index e2c459bd..879679ed 100644
+--- a/crates/sunrise-client-input/src/clipboard.rs
++++ b/crates/sunrise-client-input/src/clipboard.rs
+@@ -3,7 +3,9 @@
+ //! `isCopy`, `isPaste` and `isCut`, `StringUtil.filterText` and
+ //! `ChatFormatting.stripFormatting`.
+ 
+-use std::cell::{RefCell, RefMut};
++use std::cell::RefCell;
++#[cfg(not(target_os = "android"))]
++use std::cell::RefMut;
+ use winit::keyboard::{Key, KeyCode, PhysicalKey};
+ 
+ /// A text-editing shortcut (`InputWithModifiers.isSelectAll`, `isCopy`,
+@@ -90,6 +92,12 @@ pub trait Clipboard {
+     fn set(&mut self, text: &str);
+ }
+ 
++/// The system clipboard, where the platform has one. Android has none in this
++/// build (an embedded host bridges one later): there is no `system` field and
++/// only the game's own copy history works.
++#[cfg(not(target_os = "android"))]
++type Board = arboard::Clipboard;
++
+ /// The system clipboard (`ClipboardManager`). On Wayland, arboard uses the
+ /// data-control protocol and falls back to X11 (XWayland) on compositors
+ /// without it. When no system clipboard can be reached, text copied in the
+@@ -98,7 +106,8 @@ pub trait Clipboard {
+ /// It reads and writes through `&self`, as a mod's `ClientHost` reaches it.
+ #[derive(Default)]
+ pub struct SystemClipboard {
+-    system: RefCell<Option<arboard::Clipboard>>,
++    #[cfg(not(target_os = "android"))]
++    system: RefCell<Option<Board>>,
+     /// The text Sunrise last copied (`sunrise-ctl status`).
+     copied: RefCell<Option<String>>,
+ }
+@@ -109,7 +118,8 @@ impl SystemClipboard {
+         self.copied.borrow().clone()
+     }
+     /// The system clipboard, connected on first use.
+-    fn system(&self) -> RefMut<'_, Option<arboard::Clipboard>> {
++    #[cfg(not(target_os = "android"))]
++    fn system(&self) -> RefMut<'_, Option<Board>> {
+         let mut system = self.system.borrow_mut();
+         if system.is_none() {
+             *system = arboard::Clipboard::new().ok();
+@@ -118,19 +128,24 @@ impl SystemClipboard {
+     }
+     /// `KeyboardHandler.getClipboard`: empty when there is no text.
+     pub fn text(&self) -> String {
+-        let mut system = self.system();
+-        let Some(board) = system.as_mut() else {
+-            return self.copied().unwrap_or_default();
+-        };
+-        match board.get_text() {
+-            Ok(text) => text,
+-            Err(arboard::Error::ContentNotAvailable) => String::new(),
+-            Err(_) => {
+-                // A lost connection (a restarted compositor): reconnect next time.
+-                *system = None;
+-                String::new()
++        #[cfg(not(target_os = "android"))]
++        {
++            let mut system = self.system();
++            let Some(board) = system.as_mut() else {
++                return self.copied().unwrap_or_default();
++            };
++            match board.get_text() {
++                Ok(text) => text,
++                Err(arboard::Error::ContentNotAvailable) => String::new(),
++                Err(_) => {
++                    // A lost connection (a restarted compositor): reconnect next time.
++                    *system = None;
++                    String::new()
++                }
+             }
+         }
++        #[cfg(target_os = "android")]
++        self.copied().unwrap_or_default()
+     }
+     /// `KeyboardHandler.setClipboard`: empty text is not copied.
+     pub fn set_text(&self, text: &str) {
+@@ -138,11 +153,14 @@ impl SystemClipboard {
+             return;
+         }
+         *self.copied.borrow_mut() = Some(text.to_owned());
+-        let mut system = self.system();
+-        if let Some(board) = system.as_mut()
+-            && board.set_text(text.to_owned()).is_err()
++        #[cfg(not(target_os = "android"))]
+         {
+-            *system = None;
++            let mut system = self.system();
++            if let Some(board) = system.as_mut()
++                && board.set_text(text.to_owned()).is_err()
++            {
++                *system = None;
++            }
+         }
+     }
+ }
+diff --git a/crates/sunrise-client-input/src/keybinds.rs b/crates/sunrise-client-input/src/keybinds.rs
+index 1a260f0e..d4db73fc 100644
+--- a/crates/sunrise-client-input/src/keybinds.rs
++++ b/crates/sunrise-client-input/src/keybinds.rs
+@@ -245,8 +245,9 @@ pub use sunrise_game_data::key_display::{
+ /// that key from now on (`key_display::learn_layout`), so an AZERTY player's
+ /// Q key shows A.
+ pub fn learn_layout(event: &winit::event::KeyEvent) {
+-    use winit::keyboard::{Key, PhysicalKey};
+-    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
++    #[cfg(not(target_os = "android"))]
++    use winit::keyboard::Key;
++    use winit::keyboard::PhysicalKey;
+     let PhysicalKey::Code(code) = event.physical_key else {
+         return;
+     };
+@@ -254,10 +255,22 @@ pub fn learn_layout(event: &winit::event::KeyEvent) {
+         return;
+     };
+     let learn = sunrise_game_data::key_display::learn_layout;
+-    match event.key_without_modifiers() {
+-        Key::Character(text) => learn(name, &text),
+-        Key::Dead(Some(c)) => learn(name, c.encode_utf8(&mut [0; 4])),
+-        _ => {}
++    #[cfg(not(target_os = "android"))]
++    {
++        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
++        match event.key_without_modifiers() {
++            Key::Character(text) => learn(name, &text),
++            Key::Dead(Some(c)) => learn(name, c.encode_utf8(&mut [0; 4])),
++            _ => {}
++        }
++    }
++    #[cfg(target_os = "android")]
++    {
++        // winit 的 android 后端没有布局 supplement：以输入文本近似（嵌入宿主
++        // 的虚拟键无布局概念，本路径几乎不会带文本）。
++        if let Some(text) = event.text.as_deref() {
++            learn(name, text);
++        }
+     }
+ }
+ 
+@@ -299,14 +312,19 @@ pub fn layout_key_name(
+ /// doesn't identify; 0 when there is neither. Stable within a platform only.
+ pub fn raw_key_code(physical: winit::keyboard::PhysicalKey) -> u32 {
+     use winit::keyboard::{NativeKeyCode, PhysicalKey};
+-    use winit::platform::scancode::PhysicalKeyExtScancode;
+     match physical {
+         PhysicalKey::Unidentified(native) => match native {
+             NativeKeyCode::Android(c) | NativeKeyCode::Xkb(c) => c,
+             NativeKeyCode::MacOS(c) | NativeKeyCode::Windows(c) => c.into(),
+             NativeKeyCode::Unidentified => 0,
+         },
+-        PhysicalKey::Code(_) => physical.to_scancode().unwrap_or(0),
++        #[cfg(not(target_os = "android"))]
++        PhysicalKey::Code(_) => {
++            use winit::platform::scancode::PhysicalKeyExtScancode;
++            physical.to_scancode().unwrap_or(0)
++        }
++        #[cfg(target_os = "android")]
++        PhysicalKey::Code(_) => 0,
+     }
+ }
+ 
+diff --git a/crates/sunrise-client-render/examples/entity_shadow_ownership.rs b/crates/sunrise-client-render/examples/entity_shadow_ownership.rs
+index 51aedc93..dc217893 100644
+--- a/crates/sunrise-client-render/examples/entity_shadow_ownership.rs
++++ b/crates/sunrise-client-render/examples/entity_shadow_ownership.rs
+@@ -2,7 +2,7 @@
+ //! Run with fresh SUNRISE_HOME, SUNRISE_LAUNCHER_HOME, XDG_DATA_HOME and XDG_CONFIG_HOME,
+ //! SUNRISE_NO_AUDIO=1 and SUNRISE_LAUNCHER_NO_SELF_UPDATE=1.
+ use std::{io::Write, sync::Arc};
+-use sunrise_client_render::{gfx::Renderer, graphics::GraphicsApi};
++use sunrise_client_render::{gfx::Renderer, gfx::SurfaceSource, graphics::GraphicsApi};
+ use winit::{
+     application::ApplicationHandler,
+     event::WindowEvent,
+@@ -52,7 +52,7 @@ fn fixture(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
+     let white = [255; 4];
+     let panorama = Arc::new(sunrise_client_render::gfx::panorama::Faces::colour([0; 4]));
+     let mut renderer = pollster::block_on(Renderer::new(
+-        window,
++        SurfaceSource::Window(window),
+         true,
+         &white,
+         1,
+diff --git a/crates/sunrise-client-render/examples/scene_replay.rs b/crates/sunrise-client-render/examples/scene_replay.rs
+index 0be9a097..961d2590 100644
+--- a/crates/sunrise-client-render/examples/scene_replay.rs
++++ b/crates/sunrise-client-render/examples/scene_replay.rs
+@@ -32,7 +32,7 @@ use sunrise_client_render::{
+     chunk::{BIOME_STRATEGY, Chunk, ColumnLayout, Light, block_strategy},
+     fast_hash::{FxHashMap, FxHashSet},
+     gfx::{
+-        PreparedTextures, Renderer, ScreenshotRequest,
++        PreparedTextures, Renderer, ScreenshotRequest, SurfaceSource,
+         capture::{self, AtlasCheck, Scene},
+         pack_timing,
+         panorama::Faces,
+@@ -210,7 +210,7 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
+         render.texture_layers,
+     );
+     let mut renderer = pollster::block_on(Renderer::new(
+-        window,
++        SurfaceSource::Window(window),
+         true,
+         &pixels,
+         render.sprite_size,
+diff --git a/crates/sunrise-client-render/fixtures/standard_pack_gpu_entities.rs b/crates/sunrise-client-render/fixtures/standard_pack_gpu_entities.rs
+index 234c1382..a47df180 100644
+--- a/crates/sunrise-client-render/fixtures/standard_pack_gpu_entities.rs
++++ b/crates/sunrise-client-render/fixtures/standard_pack_gpu_entities.rs
+@@ -4,7 +4,7 @@
+ use client::{
+     fog::{FogType, sky_pass_present},
+     gfx::{
+-        Frame, Renderer, ScreenshotRequest,
++        Frame, Renderer, ScreenshotRequest, SurfaceSource,
+         entity_skin::{SkinFrame, SkinJob, SkinPart, SkinVertex},
+         pack_draw::EntitySpan,
+         world_primitives::{Batch, DrawRanges, FrameHooks, PreparedHookGeometry},
+@@ -387,7 +387,7 @@ fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Er
+     let white = [255; 16 * 16 * 4];
+     let zero = [0; 4];
+     let mut renderer = pollster::block_on(Renderer::new(
+-        window,
++        SurfaceSource::Window(window),
+         true,
+         &white,
+         16,
+diff --git a/crates/sunrise-client-render/fixtures/standard_pack_sky_switches.rs b/crates/sunrise-client-render/fixtures/standard_pack_sky_switches.rs
+index 6f3096d2..5355a444 100644
+--- a/crates/sunrise-client-render/fixtures/standard_pack_sky_switches.rs
++++ b/crates/sunrise-client-render/fixtures/standard_pack_sky_switches.rs
+@@ -10,7 +10,7 @@
+ //! has no Wayland socket.
+ use client::{
+     environment::Sky,
+-    gfx::{CelestialBody, Frame, Renderer, ScreenshotRequest},
++    gfx::{CelestialBody, Frame, Renderer, ScreenshotRequest, SurfaceSource},
+     graphics::GraphicsApi,
+     hud::HudBatch,
+     render_geometry::Vertex,
+@@ -170,7 +170,7 @@ fn renderer(window: Arc<Window>) -> client::Result<Renderer> {
+     let white = [255; 16 * 16 * 4];
+     let zero = [0; 4];
+     let mut renderer = pollster::block_on(Renderer::new(
+-        window,
++        SurfaceSource::Window(window),
+         true,
+         &white,
+         16,
+diff --git a/crates/sunrise-client-render/fixtures/world_views.rs b/crates/sunrise-client-render/fixtures/world_views.rs
+index d17f259c..e9491f1e 100644
+--- a/crates/sunrise-client-render/fixtures/world_views.rs
++++ b/crates/sunrise-client-render/fixtures/world_views.rs
+@@ -14,7 +14,7 @@
+ //! without a view, with one 640 by 360 view and with four: their CPU time, visibility spans,
+ //! section draws and GPU time.
+ use client::{
+-    gfx::{Frame, Renderer, ScreenshotRequest},
++    gfx::{Frame, Renderer, ScreenshotRequest, SurfaceSource},
+     graphics::GraphicsApi,
+     hud::HudBatch,
+     mesher::{SectionMesh, TerrainVertex, Vertex},
+@@ -254,7 +254,7 @@ fn fixture(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
+     let white = [255; 16 * 16 * 4];
+     let zero = [0; 4];
+     let mut renderer = pollster::block_on(Renderer::new(
+-        window,
++        SurfaceSource::Window(window),
+         true,
+         &white,
+         16,
+diff --git a/crates/sunrise-client-render/src/gfx/device.rs b/crates/sunrise-client-render/src/gfx/device.rs
+index 021a0dd9..f6879ecf 100644
+--- a/crates/sunrise-client-render/src/gfx/device.rs
++++ b/crates/sunrise-client-render/src/gfx/device.rs
+@@ -92,11 +92,15 @@ pub(crate) fn backend_order(
+     wgpu_backend: bool,
+ ) -> Vec<wgpu::Backends> {
+     use wgpu::Backends;
+-    if os == "macos" || wgpu_backend {
++    if os == "macos" || os == "ios" || wgpu_backend {
+         return vec![Backends::default()];
+     }
+     let windows = os == "windows";
++    // Android: Vulkan first (the NDK ships a loader); OpenGL ES through EGL as the
++    // fallback. Other systems (Linux, iOS through the branch above, the rest) keep
++    // Vulkan then OpenGL.
+     match api {
++        GraphicsApi::Auto if os == "android" => vec![Backends::VULKAN, Backends::GL],
+         GraphicsApi::Auto if windows && arch == "aarch64" => {
+             vec![Backends::DX12, Backends::VULKAN, Backends::GL]
+         }
+@@ -119,6 +123,45 @@ fn backends_name(backends: wgpu::Backends) -> &'static str {
+ pub(crate) fn is_software(kind: wgpu::DeviceType) -> bool {
+     kind == wgpu::DeviceType::Cpu
+ }
++/// What the renderer presents into. A desktop window owns its `winit::window::Window`;
++/// an embedded host (iOS CAMetalLayer, Android Surface) owns a raw target the
++/// windowless game draws into (`SurfaceTargetUnsafe` needs `unsafe`, so the host makes
++/// the surface itself and hands the renderer a maker instead).
++pub enum SurfaceSource {
++    Window(Arc<Window>),
++    External {
++        /// Makes a `wgpu::Surface` on the instance the device search opens (called
++        /// again when a lost surface must be reattached). The host owns the raw
++        /// target's lifetime and calls the closure on the thread the renderer drives.
++        make: MakeExternalSurface,
++        /// The drawable size the host reports (`window.inner_size`'s place).
++        size: [u32; 2],
++    },
++}
++
++impl SurfaceSource {
++    /// The window's drawable size, or the host's reported one.
++    pub(crate) fn size(&self) -> winit::dpi::PhysicalSize<u32> {
++        match self {
++            SurfaceSource::Window(window) => window.inner_size(),
++            SurfaceSource::External { size, .. } => {
++                winit::dpi::PhysicalSize::new(size[0].max(1), size[1].max(1))
++            }
++        }
++    }
++    pub(super) fn window(&self) -> Option<&Arc<Window>> {
++        match self {
++            SurfaceSource::Window(window) => Some(window),
++            SurfaceSource::External { .. } => None,
++        }
++    }
++}
++
++/// The host's surface maker ([`SurfaceSource::External`]).
++pub type MakeExternalSurface = Box<
++    dyn Fn(&wgpu::Instance) -> std::result::Result<wgpu::Surface<'static>, String> + Send + Sync,
++>;
++
+ /// A device and what it came from.
+ pub struct Opened {
+     pub(crate) instance: wgpu::Instance,
+@@ -137,9 +180,20 @@ impl Opened {
+         offscreen: bool,
+         api: GraphicsApi,
+         layers: u32,
++    ) -> Result<Self> {
++        let source = SurfaceSource::Window(window.clone());
++        Self::for_source(&source, offscreen, api, layers).await
++    }
++
++    /// Open a device for the window or the host's external surface.
++    pub async fn for_source(
++        source: &SurfaceSource,
++        offscreen: bool,
++        api: GraphicsApi,
++        layers: u32,
+     ) -> Result<Self> {
+         let _step = crate::spans::startup::step("renderer.open_device");
+-        open_device(window, offscreen, api, layers).await
++        open_device(source, offscreen, api, layers).await
+     }
+ 
+     pub fn max_atlas_size(&self) -> u32 {
+@@ -285,7 +339,7 @@ pub(crate) const LINEAR_FRAME: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16
+ /// Offscreen rendering needs no surface, so it can use a GPU the window's
+ /// display cannot present from (a headless compositor).
+ pub(super) async fn open_device(
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     api: GraphicsApi,
+     layers: u32,
+@@ -299,7 +353,7 @@ pub(super) async fn open_device(
+         sunrise_system::machine_arch(),
+         wgpu_backend,
+     ) {
+-        match open_device_with(window, offscreen, &order, layers, allow_cpu).await {
++        match open_device_with(source, offscreen, &order, layers, allow_cpu).await {
+             Ok(opened) => {
+                 if let Some(first) = &first {
+                     log::warn!(
+@@ -349,7 +403,7 @@ pub(crate) fn device_search(
+ /// `open_device` on `order`'s backends in turn, taking an adapter of the CPU type
+ /// (software rendering) only when `allow_cpu`.
+ async fn open_device_with(
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     order: &[wgpu::Backends],
+     layers: u32,
+@@ -361,7 +415,7 @@ async fn open_device_with(
+         if attempt > 0 {
+             log::warn!("Sunrise renderer: trying {name} ({})", failures.join("; "));
+         }
+-        match open_with_retry(backends, window, offscreen, layers, allow_cpu).await {
++        match open_with_retry(backends, source, offscreen, layers, allow_cpu).await {
+             Ok(opened) => return Ok(opened),
+             Err(e) => failures.push(e),
+         }
+@@ -382,19 +436,19 @@ enum NoDevice {
+ /// all they get). Returns why the backend gave no device.
+ async fn open_with_retry(
+     backends: wgpu::Backends,
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     layers: u32,
+     allow_cpu: bool,
+ ) -> std::result::Result<Opened, String> {
+-    match open_backend(backends, window, offscreen, false, layers, allow_cpu).await {
++    match open_backend(backends, source, offscreen, false, layers, allow_cpu).await {
+         Err(NoDevice::NoAdapter(hidden)) => {
+             log::warn!(
+                 "Sunrise renderer: {} has no conformant adapter ({hidden}); asking again for the \
+                  ones wgpu hides as non-conformant",
+                 backends_name(backends)
+             );
+-            match open_backend(backends, window, offscreen, true, layers, allow_cpu).await {
++            match open_backend(backends, source, offscreen, true, layers, allow_cpu).await {
+                 Ok(opened) => {
+                     let info = opened.adapter.get_info();
+                     if is_broken_haswell_vulkan(&info) {
+@@ -440,23 +494,24 @@ pub(crate) fn is_broken_haswell_vulkan(info: &wgpu::AdapterInfo) -> bool {
+ /// software adapter is taken only when `allow_cpu`.
+ async fn open_backend(
+     backends: wgpu::Backends,
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     allow_nonconformant: bool,
+     layers: u32,
+     allow_cpu: bool,
+ ) -> std::result::Result<Opened, NoDevice> {
+     let name = backends_name(backends);
++    let window = source.window();
+     let open = |dx12_compiler| {
+         wgpu::Instance::new(instance_descriptor(
+             backends,
+-            Some(window),
++            window,
+             allow_nonconformant,
+             dx12_compiler,
+         ))
+     };
+     let instance = open(wgpu::Dx12Compiler::Fxc);
+-    let (surface, adapter) = match surface_and_adapter(&instance, window, offscreen).await {
++    let (surface, adapter) = match surface_and_adapter(&instance, source, offscreen).await {
+         Ok(found) => found,
+         Err(NoDevice::Failed(e)) => return Err(NoDevice::Failed(format!("{name} surface: {e}"))),
+         Err(NoDevice::NoAdapter(e)) => return Err(NoDevice::NoAdapter(format!("{name}: {e}"))),
+@@ -475,7 +530,7 @@ async fn open_backend(
+     // goes wrong keeps the FXC instance.
+     let forced = dx12_compiler::forced();
+     let dxc = if dx12_compiler::wants_dxc(&adapter.get_info(), forced) {
+-        open_dxc(&adapter.get_info(), window, offscreen, open).await
++        open_dxc(&adapter.get_info(), source, offscreen, open).await
+     } else {
+         None
+     };
+@@ -495,8 +550,9 @@ async fn open_backend(
+     // that can is tried before the next backend (#13493).
+     let mut tried = Vec::new();
+     let mut adapter = adapter;
++    let size = source.size();
+     loop {
+-        let why = match open_adapter(name, window, surface.as_ref(), &adapter, layers).await {
++        let why = match open_adapter(name, &size, surface.as_ref(), &adapter, layers).await {
+             Ok(adapted) => {
+                 return Ok(Opened {
+                     instance,
+@@ -544,22 +600,24 @@ async fn open_backend(
+         );
+     }
+ }
+-/// A surface for `window` (none `offscreen`) and the adapter `open_backend`
+-/// asks `instance` for. `Failed` is the surface's error, `NoAdapter` the
+-/// request's.
++/// A surface for the window or the host's external target (none `offscreen`), and
++/// the adapter `open_backend` asks `instance` for. `Failed` is the surface's error,
++/// `NoAdapter` the request's.
+ async fn surface_and_adapter(
+     instance: &wgpu::Instance,
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+ ) -> std::result::Result<(Option<wgpu::Surface<'static>>, wgpu::Adapter), NoDevice> {
+     let surface = if offscreen {
+         None
+     } else {
+-        Some(
+-            instance
++        Some(match source {
++            SurfaceSource::Window(window) => instance
+                 .create_surface(window.clone())
+                 .map_err(|e| NoDevice::Failed(e.to_string()))?,
+-        )
++            SurfaceSource::External { make, .. } => (make)(instance)
++                .map_err(|e| NoDevice::Failed(format!("the host's surface: {e}")))?,
++        })
+     };
+     let adapter = instance
+         .request_adapter(&wgpu::RequestAdapterOptions {
+@@ -578,7 +636,7 @@ async fn surface_and_adapter(
+ /// offers another GPU: the FXC instance stays.
+ async fn open_dxc(
+     fxc: &wgpu::AdapterInfo,
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     open: impl FnOnce(wgpu::Dx12Compiler) -> wgpu::Instance,
+ ) -> Option<(
+@@ -594,7 +652,7 @@ async fn open_dxc(
+         return None;
+     };
+     let instance = open(dx12_compiler::dxc(&dll));
+-    let why = match surface_and_adapter(&instance, window, offscreen).await {
++    let why = match surface_and_adapter(&instance, source, offscreen).await {
+         Ok((surface, adapter)) if dx12_compiler::same_adapter(fxc, &adapter.get_info()) => {
+             log::info!(
+                 "Sunrise renderer: DirectX 12 compiles shaders with DXC ({}) on this integrated GPU",
+diff --git a/crates/sunrise-client-render/src/gfx/frame/acquire.rs b/crates/sunrise-client-render/src/gfx/frame/acquire.rs
+index d3bd901f..5b60b1ac 100644
+--- a/crates/sunrise-client-render/src/gfx/frame/acquire.rs
++++ b/crates/sunrise-client-render/src/gfx/frame/acquire.rs
+@@ -72,7 +72,7 @@ impl Renderer {
+                     &self.queue,
+                     self.surface.as_ref(),
+                     self.offscreen.as_ref(),
+-                    &self.window,
++                    self.window.as_ref(),
+                     &self.surface_config(),
+                 )
+             })
+diff --git a/crates/sunrise-client-render/src/gfx/frame/submit.rs b/crates/sunrise-client-render/src/gfx/frame/submit.rs
+index 2b86b140..60f53b97 100644
+--- a/crates/sunrise-client-render/src/gfx/frame/submit.rs
++++ b/crates/sunrise-client-render/src/gfx/frame/submit.rs
+@@ -238,8 +238,10 @@ impl Renderer {
+             // On Wayland this ties RedrawRequested to the compositor's frame
+             // callbacks, one per refresh. Only VSync (Fifo) waits for the
+             // display: with it off, vanilla's window draws uncapped.
+-            if self.config.present_mode == wgpu::PresentMode::Fifo {
+-                self.window.pre_present_notify();
++            if self.config.present_mode == wgpu::PresentMode::Fifo
++                && let Some(window) = &self.window
++            {
++                window.pre_present_notify();
+             }
+             if first_frame {
+                 startup_step(format_args!("presenting the first frame"));
+diff --git a/crates/sunrise-client-render/src/gfx/frame_gen.rs b/crates/sunrise-client-render/src/gfx/frame_gen.rs
+index 6cf7869f..c208eea2 100644
+--- a/crates/sunrise-client-render/src/gfx/frame_gen.rs
++++ b/crates/sunrise-client-render/src/gfx/frame_gen.rs
+@@ -227,7 +227,7 @@ impl FrameGen {
+         queue: &wgpu::Queue,
+         surface: Option<&Arc<wgpu::Surface<'static>>>,
+         offscreen: Option<&wgpu::Texture>,
+-        window: &Arc<winit::window::Window>,
++        window: Option<&Arc<winit::window::Window>>,
+         config: &wgpu::SurfaceConfiguration,
+     ) -> Option<(wgpu::Texture, wgpu::Texture)> {
+         let Some(surface) = surface else {
+@@ -246,7 +246,7 @@ impl FrameGen {
+             self.presenter = None;
+         }
+         let presenter = self.presenter.get_or_insert_with(|| {
+-            Presenter::start(device, queue, surface.clone(), window.clone(), config)
++            Presenter::start(device, queue, surface.clone(), window.cloned(), config)
+         });
+         // A closed channel: the thread died.
+         let pair = if presenter.failed() {
+@@ -584,7 +584,7 @@ impl Presenter {
+         device: &wgpu::Device,
+         queue: &wgpu::Queue,
+         surface: Arc<wgpu::Surface<'static>>,
+-        window: Arc<winit::window::Window>,
++        window: Option<Arc<winit::window::Window>>,
+         config: &wgpu::SurfaceConfiguration,
+     ) -> Self {
+         // One pair waiting at most: the renderer then waits as for a swapchain image.
+@@ -630,7 +630,9 @@ impl Presenter {
+                         target.texture.size(),
+                     );
+                     queue.submit([encoder.finish()]);
+-                    if notify_before_present(vsync) {
++                    if notify_before_present(vsync)
++                        && let Some(window) = &window
++                    {
+                         window.pre_present_notify();
+                     }
+                     queue.present(target);
+diff --git a/crates/sunrise-client-render/src/gfx/output_apply.rs b/crates/sunrise-client-render/src/gfx/output_apply.rs
+index df135db5..7074242c 100644
+--- a/crates/sunrise-client-render/src/gfx/output_apply.rs
++++ b/crates/sunrise-client-render/src/gfx/output_apply.rs
+@@ -383,13 +383,17 @@ impl Renderer {
+             self.display_fresh = false;
+             self.reading.stop_watching();
+         } else if self.display.is_none() {
+-            let (watch, now) =
+-                DisplayWatch::new(&self.window, self.surface.as_deref(), &self.adapter);
+-            self.display = Some(watch);
+-            let offer = offer(self.surface.as_deref(), &self.adapter);
+-            self.output_caps.hdr = offer.unwrap_or(self.output_caps.hdr);
+-            self.reading = now;
+-            self.display_fresh = true;
++            // An embedded host's renderer has no window: no display watch, no HDR
++            // metadata to follow (the host drives the surface).
++            if let Some(window) = &self.window {
++                let (watch, now) =
++                    DisplayWatch::new(window, self.surface.as_deref(), &self.adapter);
++                self.display = Some(watch);
++                let offer = offer(self.surface.as_deref(), &self.adapter);
++                self.output_caps.hdr = offer.unwrap_or(self.output_caps.hdr);
++                self.reading = now;
++                self.display_fresh = true;
++            }
+         }
+     }
+ 
+diff --git a/crates/sunrise-client-render/src/gfx/renderer.rs b/crates/sunrise-client-render/src/gfx/renderer.rs
+index 9e7841f7..eb94157f 100644
+--- a/crates/sunrise-client-render/src/gfx/renderer.rs
++++ b/crates/sunrise-client-render/src/gfx/renderer.rs
+@@ -36,7 +36,11 @@ pub struct Renderer {
+     pub(crate) reading: output::DisplayReading,
+     /// The watch was just made: the settings' Auto values take what it reported.
+     pub(crate) display_fresh: bool,
+-    pub(crate) window: Arc<Window>,
++    /// The window a desktop renderer presents into; `None` for an embedded host's
++    /// external surface, whose maker `external` reattaches after a loss.
++    pub(crate) window: Option<Arc<Window>>,
++    /// The host's surface maker for an external target ([`SurfaceSource::External`]).
++    pub(crate) external_surface: Option<crate::gfx::MakeExternalSurface>,
+     pub device: wgpu::Device,
+     /// The shader modules, layouts and pipelines kept for the next renderer on
+     /// this device ([`reuse`]).
+diff --git a/crates/sunrise-client-render/src/gfx/renderer_construction.rs b/crates/sunrise-client-render/src/gfx/renderer_construction.rs
+index f446e277..c9af13ee 100644
+--- a/crates/sunrise-client-render/src/gfx/renderer_construction.rs
++++ b/crates/sunrise-client-render/src/gfx/renderer_construction.rs
+@@ -2,7 +2,7 @@ use super::*;
+ 
+ impl Renderer {
+     pub async fn new(
+-        window: Arc<Window>,
++        source: SurfaceSource,
+         offscreen: bool,
+         sprite_pixels: &[u8],
+         sprite_size: u32,
+@@ -57,7 +57,12 @@ impl Renderer {
+                             .take();
+                         Some(match spare {
+                             Some(surface) => surface,
+-                            None => renderer.instance.create_surface(window.clone())?,
++                            None => match &source {
++                                SurfaceSource::Window(window) => {
++                                    renderer.instance.create_surface(window.clone())?
++                                }
++                                SurfaceSource::External { make, .. } => (make)(&renderer.instance)?,
++                            },
+                         })
+                     },
+                     instance: renderer.instance.clone(),
+@@ -69,14 +74,14 @@ impl Renderer {
+                 }
+             }
+             RendererDevice::Opened(opened) => *opened,
+-            RendererDevice::New => Opened::for_window(&window, offscreen, api, layers).await?,
++            RendererDevice::New => Opened::for_source(&source, offscreen, api, layers).await?,
+         };
+         // Computed once: the sprite arrays, the shaders' constants and the
+         // shader pack atlas all cut the sprites by it.
+         let split = check_layers(&adapter, layers)?;
+         let info = adapter.get_info();
+         surface_setup::log_sprite_split(&info, split, layers);
+-        let size = window.inner_size();
++        let size = source.size();
+         let max_side = device.limits().max_texture_dimension_2d;
+         let configured = match (&surface, configured) {
+             (Some(_), Some(configured)) => Some(configured),
+@@ -2284,6 +2289,11 @@ impl Renderer {
+             depth.clone(),
+             previous.map(|renderer| renderer.mod_gpu()),
+         );
++        let window = source.window().cloned();
++        let external_surface = match source {
++            SurfaceSource::External { make, .. } => Some(make),
++            SurfaceSource::Window(_) => None,
++        };
+         Ok(Self {
+             display: None,
+             reading: display,
+@@ -2305,6 +2315,7 @@ impl Renderer {
+             last_wait: std::time::Duration::ZERO,
+             last_encode: std::time::Duration::ZERO,
+             window,
++            external_surface,
+             ray_scene: surface_setup::ray_query::ray_scene::RayScene::new(&device),
+             device,
+             reuse,
+diff --git a/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs b/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
+index 6ced82d1..dba7fb1a 100644
+--- a/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
++++ b/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
+@@ -31,7 +31,15 @@ impl Renderer {
+         self.surface = None;
+         let surface = match spare {
+             Some(surface) => surface,
+-            None => self.instance.create_surface(self.window.clone())?,
++            None => match (&self.window, &self.external_surface) {
++                (Some(window), _) => self.instance.create_surface(window.clone())?,
++                (None, Some(make)) => (make)(&self.instance)?,
++                (None, None) => {
++                    return Err(
++                        "no window and no external surface to reattach the renderer to".into(),
++                    );
++                }
++            },
+         };
+         let configured = Self::configure(
+             &self.device,
+diff --git a/crates/sunrise-client-render/src/gfx/surface_setup.rs b/crates/sunrise-client-render/src/gfx/surface_setup.rs
+index 07a192dd..cb0b4c06 100644
+--- a/crates/sunrise-client-render/src/gfx/surface_setup.rs
++++ b/crates/sunrise-client-render/src/gfx/surface_setup.rs
+@@ -9,7 +9,6 @@ use super::{
+ #[path = "ray_query.rs"]
+ pub(super) mod ray_query;
+ use std::sync::Arc;
+-use winit::window::Window;
+ 
+ /// Sets the window surface up on `device`: the swapchain format (`surface_format`), the
+ /// copies screenshots and frame generation make, and Mailbox when the surface offers it
+@@ -110,7 +109,7 @@ pub(super) struct Adapted {
+ /// offscreen). An adapter the surface offers no format on fails before its device opens.
+ pub(super) async fn open_adapter(
+     name: &str,
+-    window: &Arc<Window>,
++    size: &winit::dpi::PhysicalSize<u32>,
+     surface: Option<&wgpu::Surface<'static>>,
+     adapter: &wgpu::Adapter,
+     layers: u32,
+@@ -209,7 +208,7 @@ pub(super) async fn open_adapter(
+                 &device,
+                 &device_lost,
+                 caps,
+-                window.inner_size(),
++                *size,
+                 None,
+                 true,
+             )
+diff --git a/crates/sunrise-client-render/src/gfx/test_hooks.rs b/crates/sunrise-client-render/src/gfx/test_hooks.rs
+index 6029a87c..f04240b0 100644
+--- a/crates/sunrise-client-render/src/gfx/test_hooks.rs
++++ b/crates/sunrise-client-render/src/gfx/test_hooks.rs
+@@ -48,9 +48,9 @@ impl Renderer {
+     pub fn pack_build_watch(&self) -> PackBuildWatch {
+         self.retired_pack_builds.watch.clone()
+     }
+-    /// The window this renderer draws to.
+-    pub fn window(&self) -> &Arc<Window> {
+-        &self.window
++    /// The window this renderer draws to; `None` for an embedded host's external surface.
++    pub fn window(&self) -> Option<&Arc<Window>> {
++        self.window.as_ref()
+     }
+     /// The device reads as lost from now on, as after the backend reports it.
+     pub fn lose_device(&self) {
+diff --git a/crates/sunrise-client/src/cut_layout/game.rs b/crates/sunrise-client/src/cut_layout/game.rs
+index b8c532a0..2edfa831 100644
+--- a/crates/sunrise-client/src/cut_layout/game.rs
++++ b/crates/sunrise-client/src/cut_layout/game.rs
+@@ -54,6 +54,8 @@ use sunrise_client_gameplay::game::client_side::loading_screen::run_event_loop;
+ #[cfg(feature = "client")]
+ use sunrise_client_gameplay::game::client_side::loading_screen::unclean_start_recovery;
+ #[cfg(feature = "client")]
++use sunrise_client_gameplay::game::client_side::loading_window::StartSurface;
++#[cfg(feature = "client")]
+ use sunrise_client_gameplay::game::client_side::loading_window::start_client_game;
+ #[cfg(feature = "client")]
+ use sunrise_client_gameplay::game::client_side::narrator;
+@@ -902,14 +904,23 @@ fn run_desktop(
+         &options.mods,
+     )?;
+     options.resources = loaded.root.clone();
+-    let resources = loaded.resources;
++    // An embedded host owns the game for the process's lifetime: leak the shared
++    // resources like the loading screen's handoff does, so the parked game is
++    // 'static. The desktop loop's own run holds them until it ends either way.
++    let resources: &'static Arc<Resources> = Box::leak(Box::new(loaded.resources));
++    let embed_start = crate::embed::take_request();
++    let embed_used = embed_start.is_some();
+     let audio = if !options.execution_role.is_client() || options.headless {
+         Audio::silent(&loaded.pack.source)
+     } else {
+         Audio::with_device(&loaded.pack.source, &early_settings.sound_device)
+     };
++    let surface = embed_start.map(|surface| StartSurface::External {
++        make: surface.make,
++        size: surface.size,
++    });
+     let game = start_client_game(
+-        &resources,
++        resources,
+         loaded.client_res.ok_or("missing client resource slot")?,
+         loaded.pack,
+         loaded.client_pack.ok_or("missing client pack")?,
+@@ -924,13 +935,19 @@ fn run_desktop(
+         None,
+         std::mem::take(&mut loaded.client_applies),
+         loaded.entity_models,
+-        None,
++        surface,
+         serve_integrated,
+         run_component_harness_on_server,
+         session_verifier(),
+         profile_resolver,
+     )?;
+     if let Some(game) = game {
++        if embed_used {
++            // The host's loop drives the game from here on: park it, skip the
++            // engine's own (`crate::embed`).
++            crate::embed::deliver(game);
++            return Ok(());
++        }
+         run_event_loop(game)?;
+     }
+     Ok(())
+diff --git a/crates/sunrise-client/src/embed.rs b/crates/sunrise-client/src/embed.rs
+new file mode 100644
+index 00000000..604992db
+--- /dev/null
++++ b/crates/sunrise-client/src/embed.rs
+@@ -0,0 +1,205 @@
++//! In-process embedding for hosts with no winit loop (`docs/SUNRISE.md`'s stage two:
++//! iOS CAMetalLayer, Android Surface). `run_with`'s synchronous path parks the
++//! [`ClientGame`] here instead of running its loop; the host drives it with an
++//! [`EmbeddedLoop`] and injects its touch through the `embed_*` methods.
++//!
++//! The flow: the host sets the request, then runs the engine's own chain
++//! (`sunrise_game::main_embedded` → the mod host → `entry::start` → `run_with`), whose
++//! desktop branch delivers the game here; the host then takes it back and steps it.
++//! Everything between — logging, crash reports, mods, resource loading, the renderer
++//! on the host's surface — is the engine's own startup, unchanged.
++use sunrise_client_gameplay::game::{ClientGame, EventLoopCtl};
++use winit::event_loop::ControlFlow;
++
++use std::cell::RefCell;
++use std::time::{Duration, Instant};
++
++/// The host's surface: how its `wgpu::Surface` is made and how big it is now
++/// (`sunrise_client_render`'s `SurfaceSource::External`, without its `unsafe`).
++pub struct ExternalSurface {
++    /// Makes the host's `wgpu::Surface` on the instance the device search opens;
++    /// called again when a lost surface must be reattached. The host owns the raw
++    /// target's lifetime.
++    pub make: crate::gfx::MakeExternalSurface,
++    /// The drawable size the host reports, in physical pixels.
++    pub size: [u32; 2],
++}
++
++thread_local! {
++    /// Set before the engine's chain runs; taken by `run_with`'s desktop branch.
++    static REQUEST: RefCell<Option<ExternalSurface>> = const { RefCell::new(None) };
++    /// The parked game, once the desktop branch delivered it (or its error).
++    static DELIVERED:
++        RefCell<Option<std::result::Result<Box<ClientGame<'static>>, String>>> =
++        const { RefCell::new(None) };
++}
++
++/// Asks the engine to start for this thread's host. Must be set before
++/// `sunrise_game::main_embedded` runs the chain, on the same thread.
++pub fn request_embedded(surface: ExternalSurface) {
++    REQUEST.with(|request| *request.borrow_mut() = Some(surface));
++}
++
++pub(crate) fn take_request() -> Option<ExternalSurface> {
++    REQUEST.with(|request| request.borrow_mut().take())
++}
++
++pub(crate) fn deliver(game: ClientGame<'static>) {
++    DELIVERED.with(|slot| *slot.borrow_mut() = Some(Ok(Box::new(game))));
++}
++
++pub(crate) fn deliver_error(error: String) {
++    DELIVERED.with(|slot| *slot.borrow_mut() = Some(Err(error)));
++}
++
++/// Whether the desktop branch parked a game instead of running its loop, so
++/// `entry::start` must skip the engine shutdown that a finished run does.
++pub(crate) fn game_parked() -> bool {
++    DELIVERED.with(|slot| slot.borrow().is_some())
++}
++
++/// The parked game. `None` when the chain never reached the desktop branch (a bad
++/// command line, missing prepared resources) — its error text is in the log.
++pub fn take_embedded_game() -> Option<Result<Box<ClientGame<'static>>, String>> {
++    DELIVERED.with(|slot| slot.borrow_mut().take())
++}
++
++/// Whether this thread asked for an embedded start (so an error the chain returns
++/// belongs to the host, not to a process the engine should end).
++pub(crate) fn embed_requested() -> bool {
++    REQUEST.with(|request| request.borrow().is_some())
++        || DELIVERED.with(|slot| slot.borrow().is_some())
++}
++
++/// What the loop asked for after one step.
++#[derive(Debug, PartialEq, Eq)]
++pub enum Step {
++    /// Draw again after `Duration` (the game's own `ControlFlow` answer, one frame
++    /// at 50 ms unless the game asked for sooner — the headless loop's pacing).
++    Continue(Duration),
++    /// The game asked to end (its quit, `embed_close`): call
++    /// [`EmbeddedGame::finish`].
++    Exit,
++}
++
++/// The loop's side of `EventLoopCtl` — the headless loop's `HeadlessLoop`, for the
++/// host that steps the game.
++struct EmbeddedLoop {
++    exit: std::cell::Cell<bool>,
++    flow: std::cell::Cell<ControlFlow>,
++}
++
++impl EventLoopCtl for EmbeddedLoop {
++    fn exit(&self) {
++        self.exit.set(true);
++    }
++    fn set_control_flow(&self, flow: ControlFlow) {
++        self.flow.set(flow);
++    }
++}
++
++impl EmbeddedLoop {
++    /// When the step that started at `started` wants the next one: at the time the
++    /// game asked for (`WaitUntil`, as the closing save's polls do), else one frame
++    /// later — the headless loop's `next_step`.
++    fn next_step(&self, started: Instant) -> Instant {
++        match self.flow.get() {
++            ControlFlow::WaitUntil(at) => at,
++            ControlFlow::Poll | ControlFlow::Wait => started + Duration::from_millis(50),
++        }
++    }
++}
++
++/// The game a host drives: one engine `ClientGame` presenting into the host's
++/// surface, stepped by [`Self::step`], its touch injected through the `embed_*`
++/// methods.
++pub struct EmbeddedGame {
++    game: Box<ClientGame<'static>>,
++    ctl: EmbeddedLoop,
++}
++
++impl EmbeddedGame {
++    /// Takes the game the engine's chain parked. Call on the thread that ran
++    /// `sunrise_game::main_embedded`.
++    pub fn take() -> Result<Self, String> {
++        let game = take_embedded_game().ok_or_else(|| {
++            "Sunrise: the engine never reached its start (bad arguments or missing \
++             prepared resources; see the log)"
++                .to_owned()
++        })??;
++        Ok(Self {
++            game,
++            ctl: EmbeddedLoop {
++                exit: std::cell::Cell::new(false),
++                flow: std::cell::Cell::new(ControlFlow::Poll),
++            },
++        })
++    }
++
++    /// One loop pass: the game's idle (`about_to_wait`), then when it wants the next
++    /// one. The host sleeps for `Step::Continue`'s duration and calls again.
++    pub fn step(&mut self) -> Step {
++        let started = Instant::now();
++        self.ctl.flow.set(ControlFlow::Poll);
++        self.game.idle(&self.ctl);
++        if self.ctl.exit.get() {
++            return Step::Exit;
++        }
++        Step::Continue(
++            self.ctl
++                .next_step(started)
++                .checked_duration_since(Instant::now())
++                .unwrap_or_default(),
++        )
++    }
++
++    /// Ends the game the loop's own exit would: the closing save and the engine's
++    /// shutdown, after [`Step::Exit`].
++    pub fn finish(mut self) {
++        self.game.shut_down();
++        sunrise_hooks::engine::shutdown();
++        crate::logging::flush();
++    }
++
++    /// The pointer moved to the surface's pixel (`x`, `y`), in physical pixels.
++    pub fn pointer_move(&mut self, x: f32, y: f32) {
++        self.game.embed_pointer_move(&self.ctl, x, y);
++    }
++
++    /// A mouse button's edge: screens' widgets, and gameplay's attack/use when no
++    /// screen is open.
++    pub fn mouse_button(&mut self, button: winit::event::MouseButton, pressed: bool) {
++        self.game.embed_mouse_button(&self.ctl, button, pressed);
++    }
++
++    /// The wheel rolled `steps` lines (positive up) at the pointer's pixel.
++    pub fn scroll(&mut self, x: f32, y: f32, steps: f32) {
++        self.game.embed_scroll(&self.ctl, x, y, steps);
++    }
++
++    /// A key edge by the control socket's names (`w`, `space`, `esc`, `shift`).
++    pub fn key(&mut self, name: &str, pressed: bool) -> Result<(), Box<dyn std::error::Error>> {
++        self.game.embed_key(&self.ctl, name, pressed, false)
++    }
++
++    /// The player's look turned `yaw`/`pitch` degrees (positive pitch up).
++    pub fn turn(&mut self, yaw_degrees: f32, pitch_degrees: f32) {
++        self.game.embed_turn(yaw_degrees, pitch_degrees);
++    }
++
++    /// The host's surface went to the foreground (`true`) or the background.
++    pub fn focus(&mut self, focused: bool) {
++        self.game.embed_focus(&self.ctl, focused);
++    }
++
++    /// The host's surface resized to physical pixels.
++    pub fn resized(&mut self, width: u32, height: u32) {
++        self.game.embed_resized(&self.ctl, width, height);
++    }
++
++    /// The host asked the game to end: the closing save starts, `step` answers
++    /// `Exit` when it is done.
++    pub fn close(&mut self) {
++        self.game.embed_close(&self.ctl);
++    }
++}
+diff --git a/crates/sunrise-client/src/entry.rs b/crates/sunrise-client/src/entry.rs
+index 638d97e3..02eb0c1c 100644
+--- a/crates/sunrise-client/src/entry.rs
++++ b/crates/sunrise-client/src/entry.rs
+@@ -37,10 +37,17 @@ impl Startup {
+ /// and resource marker metadata only: no logging, account loading, mods or worker threads.
+ /// Account IO, cwd changes and command registration remain in Options::read, after leases.
+ pub fn prepare() -> Startup {
+-    sunrise_mod_package::holder::enter();
++    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
++    command.args(std::env::args_os().skip(1));
++    prepare_with_command(command)
++}
++
++/// [`prepare`] with explicit arguments: a host that embeds the engine in-process passes
++/// its own command line instead of the process's (`docs/SUNRISE.md`'s stage two). The
++/// command's program is not read; its args, cwd and env overrides are.
++pub fn prepare_with_command(command: std::process::Command) -> Startup {
++    holder_enter();
+     let result: sunrise_game_data::Result<_> = (|| {
+-        let mut command = std::process::Command::new(std::env::current_exe()?);
+-        command.args(std::env::args_os().skip(1));
+         let launch = LaunchArguments::for_command(&command)?;
+         let options = game::Options::validate(launch.clone())?;
+         Ok((launch, options))
+@@ -52,7 +59,7 @@ pub fn prepare() -> Startup {
+     let Some(options) = options else {
+         std::process::exit(0);
+     };
+-    let capture = sunrise_mod_package::holder::acquire(&launch);
++    let capture = holder_acquire(&launch);
+     // Native libraries (including their initializers and hook factories) have not run yet.
+     TICKET_ACTIVATION.get_or_init(|| {
+         TicketActivation::take_for_startup().unwrap_or_else(|| {
+@@ -67,6 +74,27 @@ pub fn prepare() -> Startup {
+     }
+ }
+ 
++/// The holder's lease bookkeeping is a desktop-launcher layout's concern; a
++/// mobile embed (no `holder` module) runs without it.
++fn holder_enter() {
++    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
++    sunrise_mod_package::holder::enter();
++}
++
++/// [`sunrise_mod_package::holder::acquire`], or `None` where the holder module
++/// does not exist (iOS, Android).
++fn holder_acquire(launch: &LaunchArguments) -> Option<sunrise_mod_package::output::Capture> {
++    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
++    {
++        sunrise_mod_package::holder::acquire(launch)
++    }
++    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
++    {
++        let _ = launch;
++        None
++    }
++}
++
+ /// Refuse startup if any merged copy could not be installed, before loading any mod.
+ /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
+ /// start is how we ensure none of a refused mod's rows run.
+@@ -230,6 +258,16 @@ pub fn start(
+         // A bad command line is the caller's mistake, not a crash: no report.
+         let missing_mods = game::dedicated::is_missing_mods_refusal(error.as_ref());
+         let usage = error.is::<game::UsageError>() || missing_mods;
++        #[cfg(feature = "client")]
++        if !usage && crate::embed::embed_requested() {
++            // An embedded host's game is still parked: record why its start failed
++            // where the host reads it, and keep the process (its UI) alive.
++            let text = error.to_string();
++            log::error!("Sunrise: {text}");
++            crate::embed::deliver_error(text);
++            logging::flush();
++            return;
++        }
+         if let Some(refusals) =
+             error.downcast_ref::<sunrise_gameplay_common::game::mods::DeclarationFailures>()
+         {
+@@ -259,6 +297,12 @@ pub fn start(
+             game::exit_code::ERROR
+         });
+     }
++    // An embedded host's game is still parked: its finish (the shutdown and the
++    // flush) is `EmbeddedGame::finish`, when the host's loop is done.
++    #[cfg(feature = "client")]
++    if crate::embed::game_parked() {
++        return;
++    }
+     sunrise_hooks::engine::shutdown();
+     logging::flush();
+ }
+diff --git a/crates/sunrise-client/src/lib.rs b/crates/sunrise-client/src/lib.rs
+index 0079dfb2..9b97d80f 100644
+--- a/crates/sunrise-client/src/lib.rs
++++ b/crates/sunrise-client/src/lib.rs
+@@ -24,6 +24,9 @@ pub mod entry;
+ #[global_allocator]
+ static ALLOCATOR: sunrise_threads::GameAllocator = sunrise_threads::GAME_ALLOCATOR;
+ mod cut_layout;
++#[cfg(feature = "client")]
++#[doc(hidden)]
++pub mod embed;
+ pub mod game_facade;
+ pub use cut_layout::game;
+ #[cfg(all(feature = "test-support", feature = "client"))]
+diff --git a/crates/sunrise-game/src/lib.rs b/crates/sunrise-game/src/lib.rs
+index d86ec7cd..ed02b7c6 100644
+--- a/crates/sunrise-game/src/lib.rs
++++ b/crates/sunrise-game/src/lib.rs
+@@ -19,6 +19,12 @@
+ 
+ pub use sunrise_mod_host::BuiltInMod;
+ 
++/// The in-process embedding hook (`docs/SUNRISE.md`'s stage two): hosts set the
++/// request, run [`main_embedded`], take the parked game.
++#[cfg(feature = "client")]
++#[doc(hidden)]
++pub use sunrise_client::embed;
++
+ /// Identifies an executable as the game for launcher imports, without an API version or build id.
+ pub const GAME_IDENTITY: [u8; sunrise_mod_package::game_identity::MARK.len()] =
+     sunrise_mod_package::game_identity::MARK;
+@@ -32,6 +38,37 @@ pub fn main() {
+ /// Runs the game with the hooks registered so far and statically linked built-in mods.
+ pub fn main_with(builtins: &[BuiltInMod]) {
+     let startup = sunrise_client::entry::prepare();
+-    std::hint::black_box(&sunrise_mod_package::holder::CAPABILITY);
++    std::hint::black_box(&holder_capability());
++    sunrise_mod_host::main_with(Vec::new(), &[], builtins, startup);
++}
++
++/// The holder's capability marker, where the holder module exists (a desktop
++/// launcher layout); a mobile embed has none.
++fn holder_capability() {
++    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
++    {
++        std::hint::black_box(&sunrise_mod_package::holder::CAPABILITY);
++    }
++}
++
++/// In-process embedding (`docs/SUNRISE.md`'s stage two): the game for a host with no
++/// window and no winit loop — iOS CAMetalLayer, Android Surface. The host sets
++/// `sunrise_client::embed::request_embedded` first (the surface and its size), calls
++/// this on the same thread with the command line it wants the engine to see
++/// (`--resources`, `--home`, `--game-dir`, `--width`, `--height` and `--headless`),
++/// then takes the parked [`sunrise_client::embed::EmbeddedGame`] and drives it:
++/// `step()` per frame, the `embed_*` input between frames, `finish()` at the end.
++/// No mods are loaded beyond `builtins`; audio is the build's (the mobile build has
++/// none).
++#[cfg(feature = "client")]
++pub fn main_embedded(
++    args: Vec<std::ffi::OsString>,
++    builtins: &[BuiltInMod],
++) -> std::result::Result<sunrise_client::embed::EmbeddedGame, String> {
++    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
++    command.args(args);
++    let startup = sunrise_client::entry::prepare_with_command(command);
++    std::hint::black_box(&holder_capability());
+     sunrise_mod_host::main_with(Vec::new(), &[], builtins, startup);
++    sunrise_client::embed::EmbeddedGame::take()
+ }
+-- 
+2.47.3
+

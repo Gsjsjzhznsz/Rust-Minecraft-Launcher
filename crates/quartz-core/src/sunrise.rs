@@ -231,6 +231,91 @@ pub fn bin_dir() -> PathBuf {
     dir().join("bin")
 }
 
+/// 文件夹导入的固定落位目录（用户经文件 App / adb 把桌面修补产物放进来）：
+/// `<game_root>/sunrise-import/`。
+pub fn import_dir() -> PathBuf {
+    dir().join("import")
+}
+
+/// 导入桌面/CI 修补产物到 `<game_root>/sunrise/.local/sunrise-client/26.3`。
+///
+/// 移动端没有 Mojang JDK 25 分发（exporter 跑不了），官方修补链路在设备端
+/// 无法闭环 —— 桌面端修补完成后把 `<game_root>/sunrise/.local/sunrise-client/`
+/// 目录同步到设备 `sunrise/import/sunrise-client/`（文件 App / adb push），
+/// 本函数将其递归并入正式目录，校验 `sunrise-resources.json` 清单与 stamp
+/// 齐备后置位 status()。已存在的目标文件跳过不覆盖（重传只补缺口）。
+pub fn import_prepared(source: &std::path::Path) -> std::result::Result<ImportReport, String> {
+    use std::path::PathBuf;
+    // 候选源：<source>/26.3、<source>/sunrise-client/26.3、<source> 本身。
+    let candidates = [
+        source.join(VANILLA_VERSION),
+        source.join("sunrise-client").join(VANILLA_VERSION),
+        source.to_path_buf(),
+    ];
+    let src = candidates
+        .iter()
+        .find(|c| c.join("sunrise-resources.json").is_file())
+        .ok_or_else(|| {
+            format!(
+                "导入目录中找不到 sunrise-resources.json（查找过 {} 的 26.3 / sunrise-client/26.3 / 本身）",
+                source.display()
+            )
+        })?;
+    let stamp_ok = src.join("sunrise-prepare.json").is_file();
+    let dest = resources_dir();
+    std::fs::create_dir_all(&dest).map_err(|e| format!("创建目标目录失败：{e}"))?;
+    let mut files = 0u64;
+    let mut skipped = 0u64;
+    let mut stack = vec![src.to_path_buf()];
+    while let Some(from) = stack.pop() {
+        let entries = std::fs::read_dir(&from)
+            .map_err(|e| format!("读目录 {} 失败：{e}", from.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("遍历目录失败：{e}"))?;
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(src)
+                .map_err(|e| format!("相对路径解析失败：{e}"))?;
+            let to = dest.join(rel);
+            if path.is_dir() {
+                std::fs::create_dir_all(&to).map_err(|e| format!("创建目录 {} 失败：{e}", to.display()))?;
+                stack.push(path);
+            } else if to.is_file() {
+                skipped += 1;
+            } else {
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
+                }
+                std::fs::copy(&path, &to)
+                    .map_err(|e| format!("复制 {} 失败：{e}", path.display()))?;
+                files += 1;
+            }
+        }
+    }
+    let imported = PathBuf::from("imported");
+    Ok(ImportReport {
+        source: src.display().to_string(),
+        dest: dest.display().to_string(),
+        files_copied: files,
+        files_skipped: skipped,
+        stamp_present: stamp_ok,
+        _imported_marker: imported,
+    })
+}
+
+/// 导入结果报告。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImportReport {
+    pub source: String,
+    pub dest: String,
+    pub files_copied: u64,
+    pub files_skipped: u64,
+    pub stamp_present: bool,
+    #[serde(skip)]
+    _imported_marker: std::path::PathBuf,
+}
+
 // ---------------------------------------------------------------------------
 // 下载计划
 // ---------------------------------------------------------------------------
