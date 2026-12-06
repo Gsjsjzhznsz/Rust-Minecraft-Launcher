@@ -56,7 +56,8 @@ pub const MANIFEST_SHA1: &str = "8696584e8d2da5726487597e6c5777480387ec22";
 pub const CLIENT_SHA1: &str = "e877b6a07acd633fb3bb475002175cec036e7b87";
 pub const SERVER_SHA1: &str = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c";
 /// 版本 JSON 中 library 下载项的排序 sha1 集合摘要（内容级校验，重签发兼容）。
-pub const LIBRARIES_SHA256: &str = "a7cd2a4fa972711a8a4c8e16a2032614e71b842ab3eb462caf63f6e0224262d3";
+pub const LIBRARIES_SHA256: &str =
+    "a7cd2a4fa972711a8a4c8e16a2032614e71b842ab3eb462caf63f6e0224262d3";
 /// exporter JVM 使用的 Mojang JDK 组件（Java 25）。
 pub const JAVA_COMPONENT: &str = "java-runtime-epsilon";
 pub const JAVA_MAJOR: u32 = 25;
@@ -143,7 +144,11 @@ pub fn parse_pins(text: &str) -> Option<Pins> {
         accepted_manifest_sha1: m
             .get("accepted_manifest_sha1")
             .and_then(|a| a.as_array())
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default(),
         client_sha1: m.get("client_sha1")?.as_str()?.to_string(),
         server_sha1: m.get("server_sha1")?.as_str()?.to_string(),
@@ -184,7 +189,9 @@ pub fn client_jar_path() -> PathBuf {
 }
 
 pub fn server_jar_path() -> PathBuf {
-    dir().join("server-jars").join(format!("{VANILLA_VERSION}.jar"))
+    dir()
+        .join("server-jars")
+        .join(format!("{VANILLA_VERSION}.jar"))
 }
 
 pub fn assets_dir() -> PathBuf {
@@ -424,7 +431,10 @@ pub async fn ensure_store(
     if summary.failed > 0 {
         // execute 在首个失败即停；资产对象允许缺失（断点续传，下次重试），
         // 其余项缺失由 prepare 的 --check 与 sounds 结果兜底暴露。
-        eprintln!("sunrise: 下载存在 {} 个失败任务（将于下次重试）", summary.failed);
+        eprintln!(
+            "sunrise: 下载存在 {} 个失败任务（将于下次重试）",
+            summary.failed
+        );
     }
     Ok(summary)
 }
@@ -550,7 +560,10 @@ pub async fn probe_needs(opts: &PrepareOptions) -> Result<NeedsReport> {
     )
     .await?;
     Ok(NeedsReport {
-        server_jar: out.get("server_jar").and_then(|b| b.as_bool()).unwrap_or(true),
+        server_jar: out
+            .get("server_jar")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(true),
         jdk: out.get("jdk").and_then(|b| b.as_bool()).unwrap_or(false),
     })
 }
@@ -611,7 +624,7 @@ pub async fn prepare<F: FnMut(&str) + Send>(
         );
         return Ok(report);
     }
-    if report.needs.jdk && java_env(opts).get("JAVA_HOME").is_none() {
+    if report.needs.jdk && !java_env(opts).contains_key("JAVA_HOME") {
         report.failed_step = Some(PrepareStep::Java);
         report.error = Some(format!(
             "sunrise: exporter 需要 JDK {JAVA_MAJOR}（{JAVA_COMPONENT}）—— 桌面/CI 先安装 Java 运行时，或将修补目录同步到设备"
@@ -923,7 +936,11 @@ pub async fn ensure_java_runtime(
 
 /// Mojang 运行时平台键；空 = 无分发。
 fn java_runtime_platform() -> (String, String) {
-    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
     match crate::platform::host_os() {
         crate::platform::HostOs::Linux => ("linux".into(), arch.to_string()),
         crate::platform::HostOs::Macos => ("mac-os".into(), arch.to_string()),
@@ -1063,8 +1080,9 @@ impl Default for LaunchOptions {
 
 /// 装配 sunrise-game 启动命令（不执行）。
 pub fn launch_command(opts: &LaunchOptions) -> Result<std::process::Command> {
-    let bin = find_game_bin(opts.game_bin.as_deref())
-        .ok_or_else(|| Error::Other("sunrise: 未找到 sunrise-game（请安装 bin/ 下的官方二进制）".into()))?;
+    let bin = find_game_bin(opts.game_bin.as_deref()).ok_or_else(|| {
+        Error::Other("sunrise: 未找到 sunrise-game（请安装 bin/ 下的官方二进制）".into())
+    })?;
     if !resources_manifest_path().is_file() {
         return Err(Error::Other(
             "sunrise: 修补产物不存在 —— 请先完成修补/导入 .local/sunrise-client/26.3".into(),
