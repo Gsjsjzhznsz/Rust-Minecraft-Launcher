@@ -49,6 +49,10 @@ static void *gQuartzJliHandle = NULL;              // libjli.dylib dlopen 句柄
 // java_md_macosx.m）的 apple_main 线程需要经 quartz_jvm_reentry_main 二次调用
 // 同一指针（重入契约详见下方函数头注释与 main.mm 顶端分支）。
 static JLI_Launch_t gQuartzJliFn = NULL;
+// v0.2.64：_main trampoline hook dylib（jlihook/QuartzJliHook.c）句柄 ——
+// apple_main 的 dlsym(RTLD_DEFAULT, "main") 在主二进制导出 trie 缺 _main
+// （ld-prime 默认不导出可执行符号）时的确定性命中点，详见 dylib 源文件头注。
+static void *gQuartzJliHookHandle = NULL;
 
 static void quartz_set_last_error(NSString *msg) {
     if (!msg) return;
@@ -533,6 +537,30 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         dlclose(gQuartzJliHandle);
         gQuartzJliHandle = NULL;
         return -2;
+    }
+
+    // v0.2.64：装载 _main trampoline hook dylib 并注入 JLI_Launch 指针（在首遍
+    // jli() 调用前 —— apple_main 在 jli() 内部 spawn，随即 dlsym(RTLD_DEFAULT,
+    // "main") 按加载序扫全图，本 hook 的导出 _main 是主二进制 trie 缺符号时的
+    // 确定性命中点，机制详见 jlihook/QuartzJliHook.c 头注）。缺失/装载失败不
+    // 阻断 —— 主二进制若已导出 _main（未来链接器修复 exported_symbols_list）
+    // 则无需 hook。
+    if (!gQuartzJliHookHandle) {
+        NSString *hookPath = [[NSBundle mainBundle] pathForResource:@"libquartzjlihook" ofType:@"dylib"];
+        if (hookPath.length > 0) {
+            gQuartzJliHookHandle = dlopen(hookPath.fileSystemRepresentation, RTLD_GLOBAL | RTLD_NOW);
+            if (gQuartzJliHookHandle) {
+                void (*hookSet)(void *) = (void (*)(void *))dlsym(gQuartzJliHookHandle, "quartz_jlihook_set");
+                if (hookSet) hookSet((void *)jli);
+                NSLog(@"[QuartzIosBridge] jlihook loaded: %@ (set=%d)", hookPath, hookSet != NULL);
+            } else {
+                const char *dl = dlerror();
+                NSLog(@"[QuartzIosBridge] jlihook dlopen 失败（继续主二进制导出兜底）: %@",
+                      dl ? [NSString stringWithUTF8String:dl] : @"(no dlerror)");
+            }
+        } else {
+            NSLog(@"[QuartzIosBridge] jlihook dylib 不在包内（旧包/重签丢失？继续主二进制导出兜底）");
+        }
     }
 
     // --- argv 装配 ---

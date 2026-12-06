@@ -114,15 +114,13 @@ targets:
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
         # v0.2.64 Java 版启动闪退真根修：libjli（openjdk mobile java_md_macosx.m）
         # 的 apple_main 线程用 dlsym(RTLD_DEFAULT, "main") 找宿主入口重入跑
-        # JavaMain —— iOS 可执行文件默认导出 trie 为空，dlsym 永远失败 →
-        # "error locating main entrypoint" exit(1)（launch-1796489375.log 实锤）。
-        # v0.2.63 只在 main.mm 顶部加了重入分支，但 apple_main 在拿到 main
-        # 指针之前就退出了 —— 分支永远执行不到。本 flag 把 _main 加进主二进制
-        # 导出集，dlsym 才能解析到（Prisma/Amethyst 谱系同款链接 flag；
-        # ios.yml 打包步骤有 dyld_info -exports 导出断言兑底）。
-        # 形式注记：单数 -exported_symbol,_main 首轮 CI（Xcode 16 ld-prime）
-        # 实测被接受但未生效（导出表仍只有 __mh_execute_header）—— 改用
-        # -exported_symbols_list 文件形式（ld64/ld-prime 双硬保证）。
+        # JavaMain —— dyld4 对「有 trie 的 image」只查导出 trie（符号表回退被
+        # 短路），ld-prime（Xcode 15+）默认不导出可执行普通全局符号，本 flag 把
+        # _main 列入导出集做兜底尝试（run #65/#67 实测单数 -exported_symbol 与
+        # 本文件形式均未被 ld-prime 应用 —— 故确定性主路径是 ios.yml 构建的
+        # jlihook dylib（jlihook/QuartzJliHook.c，RTLD_GLOBAL dlopen 后
+        # apple_main 按加载序命中其导出 _main），参照系 Prisma/Amethyst
+        # -fuse-ld=lld 全量导出。ios.yml 有双通道断言）。
         OTHER_LDFLAGS: ["-Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"

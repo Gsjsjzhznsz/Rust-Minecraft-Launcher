@@ -199,23 +199,35 @@ jobs:
           APPDIR=$(ls -d Payload/*.app | head -1)
           EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
           test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
-          # v0.2.64 Java 版启动闪退真根修 —— _main 导出断言：libjli（openjdk
+          # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
           # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
-          # 重入宿主 main 跑 JavaMain，iOS 可执行文件默认导出 trie 为空 → dlsym
-          # 失败 exit(1)「error locating main entrypoint」（launch-1796489375.log
-          # 实锤闪退根因）。project.yml OTHER_LDFLAGS 已挂
-          # -Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt
-          # （单数 -exported_symbol,_main 首轮 CI 被 ld-prime 接受未生效，
-          # 已换文件形式）—— 此处对产物做硬断言：导出 trie 缺 _main 立即判
-          # 构建失败，不允许无符号包上架（v0.2.63 盲区教训）。
+          # 重入宿主 main 跑 JavaMain。dyld4 语义：主二进制有 trie 时只查 trie
+          # （符号表回退被短路），ld-prime 默认不导出可执行普通符号且
+          # -exported_symbols_list 实测不生效（run #65/#67）→ 主二进制 trie 缺
+          # _main（警告）；确定性命中点是 jlihook dylib（下方构建，桥接层
+          # RTLD_GLOBAL dlopen 后 apple_main 按加载序扫到其导出 _main）。
           if xcrun dyld_info -exports "$APPDIR/$EXEC" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
-            echo "_main 导出验证通过（libjli apple_main dlsym 重入契约就绪）"
+            echo "主二进制导出 _main（链接器兜底路径就绪）"
           else
-            echo "::error::主二进制导出表缺 _main —— libjli apple_main dlsym(RTLD_DEFAULT,\"main\") 将失败 exit(1)（Java 版启动闪退根因回归）"
-            echo "==== Ld 链接命令诊断（OTHER_LDFLAGS 实际传递值）===="
-            grep -m2 -A2 "^Ld " /tmp/xcodebuild.log || true
-            grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令，查 project.yml targets.settings.base.OTHER_LDFLAGS）"
-            xcrun dyld_info -exports "$APPDIR/$EXEC" 2>/dev/null | head -20 || true
+            echo "::warning::主二进制导出表缺 _main（ld-prime 默认行为）—— jlihook dylib 为 dlsym 命中点（下方构建并断言）"
+          fi
+          # jlihook dylib 构建（_main trampoline，源码 jlihook/QuartzJliHook.c，
+          # 桥接 QuartzIosBridge.m 首遍 JLI_Launch 前 RTLD_GLOBAL dlopen +
+          # quartz_jlihook_set 注入指针；Prisma/Amethyst -fuse-ld=lld 全量导出
+          # 同语义等价）。
+          HL_SRC="apps/shell-tauri/src-tauri/gen/apple/jlihook/QuartzJliHook.c"
+          HL_OUT="$APPDIR/libquartzjlihook.dylib"
+          SDK=$(xcrun -sdk iphoneos -show-sdk-path)
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib \
+            -isysroot "$SDK" -install_name @executable_path/libquartzjlihook.dylib \
+            -o "$HL_OUT" "$HL_SRC" \
+            || { echo "jlihook dylib 构建失败"; exit 1; }
+          ldid -S "$HL_OUT" || { echo "jlihook dylib 伪签失败"; exit 1; }
+          if xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
+            echo "jlihook dylib 导出 _main 验证通过（apple_main dlsym 命中点就绪）"
+          else
+            echo "::error::jlihook dylib 未导出 _main —— apple_main dlsym(RTLD_DEFAULT,\"main\") 将失败 exit(1)（Java 版启动闪退根因回归）"
+            xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | head -20 || true
             exit 1
           fi
           # v0.2.59 内置签名 JRE：运行期下载的 dylib 无签名，AMFI 必拒
