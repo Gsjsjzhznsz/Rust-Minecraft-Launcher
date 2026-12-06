@@ -27,25 +27,36 @@ extern "C" {
 }
 
 // 引擎宿主 C ABI（libsunrise_embed.a 导出；最终二进制链接期解析）。
-extern "C" {
-    fn sunrise_embed_start(
-        resources: *const c_char,
-        home: *const c_char,
-        game_dir: *const c_char,
-        surface_kind: c_int,
-        surface_ptr: *mut c_void,
-        width: u32,
-        height: u32,
-        out_err: *mut c_char,
-        out_err_len: c_int,
-    ) -> c_int;
-    fn sunrise_embed_stop() -> c_int;
-    fn sunrise_embed_status(out_json: *mut c_char, out_len: c_int) -> c_int;
-    fn sunrise_embed_key(name: *const c_char, pressed: c_int);
-    fn sunrise_embed_turn(dyaw: f32, dpitch: f32);
-    fn sunrise_embed_scroll(x: f32, y: f32, steps: f32);
-    fn sunrise_embed_resize(width: u32, height: u32);
-    fn sunrise_embed_focus(focused: c_int);
+// v0.2.65 CI 根修：声明收进私有 embed_ffi 模块 —— 顶层 `extern fn
+// sunrise_embed_key/turn/scroll/focus` 与下方 #[tauri::command] 同名函数
+// 同属本模块值命名空间（E0428），且 generate_handler![sunrise_commands::*]
+// 经 `use sunrise_bridge as sunrise_commands` 解析时命中私有 extern 声明
+// （E0603 private / E0277 *const i8: CommandArg / E0061 arity），iOS sim /
+// IPA / 真机三腿全红（run #69 实锤）。收进子模块后同名消解，FFI 调用点全部
+// 改 embed_ffi:: 限定。
+mod embed_ffi {
+    use std::os::raw::{c_char, c_int, c_void};
+
+    extern "C" {
+        pub fn sunrise_embed_start(
+            resources: *const c_char,
+            home: *const c_char,
+            game_dir: *const c_char,
+            surface_kind: c_int,
+            surface_ptr: *mut c_void,
+            width: u32,
+            height: u32,
+            out_err: *mut c_char,
+            out_err_len: c_int,
+        ) -> c_int;
+        pub fn sunrise_embed_stop() -> c_int;
+        pub fn sunrise_embed_status(out_json: *mut c_char, out_len: c_int) -> c_int;
+        pub fn sunrise_embed_key(name: *const c_char, pressed: c_int);
+        pub fn sunrise_embed_turn(dyaw: f32, dpitch: f32);
+        pub fn sunrise_embed_scroll(x: f32, y: f32, steps: f32);
+        pub fn sunrise_embed_resize(width: u32, height: u32);
+        pub fn sunrise_embed_focus(focused: c_int);
+    }
 }
 
 const SURFACE_METAL_LAYER: c_int = 0;
@@ -57,14 +68,16 @@ fn cstr(value: &str) -> Result<CString, String> {
 /// 引擎状态 JSON（state: starting|running|exited|failed|orphaned）。
 fn engine_status_json() -> serde_json::Value {
     let mut buf = vec![0i8; 2048];
-    let rc = unsafe { sunrise_embed_status(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
+    let rc = unsafe {
+        embed_ffi::sunrise_embed_status(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int)
+    };
     if rc != 0 {
         return json!({ "state": "unknown", "secs": 0.0, "error": "status 调用失败" });
     }
     let text = unsafe { CStr::from_ptr(buf.as_ptr() as *const c_char) }.to_string_lossy();
-    serde_json::from_str(&text).unwrap_or_else(|_| {
-        json!({ "state": "unknown", "secs": 0.0, "error": format!("状态解析失败：{text}") })
-    })
+    serde_json::from_str(&text).unwrap_or_else(
+        |_| json!({ "state": "unknown", "secs": 0.0, "error": format!("状态解析失败：{text}") }),
+    )
 }
 
 fn prepared_root() -> Result<std::path::PathBuf, String> {
@@ -105,7 +118,10 @@ pub async fn sunrise_embed_launch(
         let mut h = 0f64;
         let rc = unsafe { quartz_sunrise_ui_size(&mut w, &mut h) };
         if rc != 1 || w < 1.0 || h < 1.0 {
-            (f64::from(width.unwrap_or(1280)), f64::from(height.unwrap_or(720)))
+            (
+                f64::from(width.unwrap_or(1280)),
+                f64::from(height.unwrap_or(720)),
+            )
         } else {
             (w, h)
         }
@@ -116,7 +132,7 @@ pub async fn sunrise_embed_launch(
     let game_dir_c = cstr(&game_dir.to_string_lossy())?;
     let mut err_buf = vec![0i8; 1024];
     let rc = unsafe {
-        sunrise_embed_start(
+        embed_ffi::sunrise_embed_start(
             resources_c.as_ptr(),
             home_c.as_ptr(),
             game_dir_c.as_ptr(),
@@ -150,7 +166,7 @@ pub fn sunrise_embed_state() -> Result<serde_json::Value, String> {
 /// 停止引擎（关单保存，有界等待 10 s）并摘除画布。
 #[tauri::command]
 pub async fn sunrise_embed_stop_cmd() -> Result<serde_json::Value, String> {
-    let rc = unsafe { sunrise_embed_stop() };
+    let rc = unsafe { embed_ffi::sunrise_embed_stop() };
     let status = engine_status_json();
     let _ = unsafe { quartz_sunrise_ui_stop() };
     if rc == 2 {
@@ -166,28 +182,28 @@ pub fn sunrise_embed_key(name: String, pressed: bool) -> Result<(), String> {
         return Err("按键名为空".into());
     }
     let name_c = cstr(&name.to_ascii_lowercase())?;
-    unsafe { sunrise_embed_key(name_c.as_ptr(), pressed as c_int) };
+    unsafe { embed_ffi::sunrise_embed_key(name_c.as_ptr(), pressed as c_int) };
     Ok(())
 }
 
 /// 视角增量（度）：右半屏拖动由 ObjC 直投，此命令留给 UI 手势/外设。
 #[tauri::command]
 pub fn sunrise_embed_turn(dyaw: f32, dpitch: f32) -> Result<(), String> {
-    unsafe { sunrise_embed_turn(dyaw, dpitch) };
+    unsafe { embed_ffi::sunrise_embed_turn(dyaw, dpitch) };
     Ok(())
 }
 
 /// 滚轮（steps 行，正为向上）。
 #[tauri::command]
 pub fn sunrise_embed_scroll(steps: f32) -> Result<(), String> {
-    unsafe { sunrise_embed_scroll(0.0, 0.0, steps) };
+    unsafe { embed_ffi::sunrise_embed_scroll(0.0, 0.0, steps) };
     Ok(())
 }
 
 /// 前后台切换（锁屏/切后台时由 shell 调用）。
 #[tauri::command]
 pub fn sunrise_embed_focus(focused: bool) -> Result<(), String> {
-    unsafe { sunrise_embed_focus(focused as c_int) };
+    unsafe { embed_ffi::sunrise_embed_focus(focused as c_int) };
     Ok(())
 }
 

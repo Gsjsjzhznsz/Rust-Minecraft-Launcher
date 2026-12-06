@@ -41,15 +41,45 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: third_party/sunrise
+          workspaces: |
+            third_party/sunrise
+            crates/sunrise-embed
+      # v0.2.65：ubuntu-26.04 runner 镜像不带 ALSA dev 头（run #69 实锤
+      # alsa-sys build.rs `pkg-config alsa` 报 Package 'alsa' not found）。
+      # sunrise-game 默认 features 含 audio（cpal→alsa-sys），桌面产物要带
+      # 声音 —— 装系统依赖，不砍 feature。
+      - name: 系统依赖（ALSA dev）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      # v0.2.65：引擎腿与 ios.yml 同款幂等补丁（阶段二 entry 显式传参 +
+      # SurfaceSource 外部 surface + embed 钩子，1924 行）—— 本腿产出的
+      # bundled 二进制与桌面本地构建同源，顶部注释自此与步骤一致。
+      - name: 应用引擎补丁（scripts/sunrise-embed.patch，幂等）
+        run: |
+          cd third_party/sunrise
+          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
+            && git apply ../../scripts/sunrise-embed.patch \
+            || echo "sunrise-embed.patch 已在位或冲突，继续"
       - name: build sunrise-game + sunrise-prepare
         working-directory: third_party/sunrise
         run: cargo build --profile fast -p sunrise-game -p sunrise-prepare
       - name: stage artifacts
         run: |
           mkdir -p sunrise-bins
-          cp third_party/sunrise/target/fast/sunrise-game third_party/sunrise/target/fast/sunrise-prepare sunrise-bins/
+          # v0.2.65：sunrise-game 包的二进制名是 sunrise-client（其 [[bin]]
+          # name，run #69 实锤 cp No such file 隐患）——产物名对齐 bundled
+          # 布局 <game_root>/sunrise/bin/。
+          cp third_party/sunrise/target/fast/sunrise-client \
+            third_party/sunrise/target/fast/sunrise-prepare sunrise-bins/
           cp third_party/sunrise/research-lock.json sunrise-bins/
+      # v0.2.65：阶段二宿主胶水 CI 门（crates/sunrise-embed 独立 workspace，
+      # 上游四 fork patch）—— linux host check 快速护栏，防 glue 回归；
+      # iOS 真机产物仍由 ios.yml macos 腿构建（libsunrise_embed.a）。
+      - name: check sunrise-embed（linux host）
+        run: |
+          cd crates/sunrise-embed
+          cargo check --workspace
       - uses: actions/upload-artifact@v4
         with:
           name: sunrise-bins-linux-x64

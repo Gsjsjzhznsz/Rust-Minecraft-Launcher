@@ -268,8 +268,8 @@ pub fn import_prepared(source: &std::path::Path) -> std::result::Result<ImportRe
     let mut skipped = 0u64;
     let mut stack = vec![src.to_path_buf()];
     while let Some(from) = stack.pop() {
-        let entries = std::fs::read_dir(&from)
-            .map_err(|e| format!("读目录 {} 失败：{e}", from.display()))?;
+        let entries =
+            std::fs::read_dir(&from).map_err(|e| format!("读目录 {} 失败：{e}", from.display()))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("遍历目录失败：{e}"))?;
             let path = entry.path();
@@ -278,7 +278,8 @@ pub fn import_prepared(source: &std::path::Path) -> std::result::Result<ImportRe
                 .map_err(|e| format!("相对路径解析失败：{e}"))?;
             let to = dest.join(rel);
             if path.is_dir() {
-                std::fs::create_dir_all(&to).map_err(|e| format!("创建目录 {} 失败：{e}", to.display()))?;
+                std::fs::create_dir_all(&to)
+                    .map_err(|e| format!("创建目录 {} 失败：{e}", to.display()))?;
                 stack.push(path);
             } else if to.is_file() {
                 skipped += 1;

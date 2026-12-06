@@ -59,27 +59,39 @@ mod rustmc_bridge;
 mod sunrise_bridge;
 #[cfg(not(target_os = "ios"))]
 mod sunrise_bridge_disabled {
+    // v0.2.65 CI 根修（Android run #69 实锤）：generate_handler! 对每个命令
+    // 路径展开 __cmd__<name> / __tauri_command_name_<name> 查找，stub 必须
+    // 同样挂 #[tauri::command] 才会生成这些伴生项 —— 否则 Android /
+    // 桌面构建 E0433 `cannot find __cmd__sunrise_embed_*`。
+    #[tauri::command]
     pub async fn sunrise_embed_launch() -> Result<serde_json::Value, String> {
         Err("Sunrise 引擎进程内启动仅支持 iOS".into())
     }
+    #[tauri::command]
     pub fn sunrise_embed_state() -> Result<serde_json::Value, String> {
         Err("Sunrise 引擎仅支持 iOS".into())
     }
+    #[tauri::command]
     pub async fn sunrise_embed_stop_cmd() -> Result<serde_json::Value, String> {
         Err("Sunrise 引擎仅支持 iOS".into())
     }
+    #[tauri::command]
     pub fn sunrise_embed_key(_name: String, _pressed: bool) -> Result<(), String> {
         Err("Sunrise 引擎仅支持 iOS".into())
     }
+    #[tauri::command]
     pub fn sunrise_embed_turn(_dyaw: f32, _dpitch: f32) -> Result<(), String> {
         Err("Sunrise 引擎仅支持 iOS".into())
     }
+    #[tauri::command]
     pub fn sunrise_embed_scroll(_steps: f32) -> Result<(), String> {
         Err("Sunrise 引擎仅支持 iOS".into())
     }
+    #[tauri::command]
     pub fn sunrise_embed_focus(_focused: bool) -> Result<(), String> {
         Err("Sunrise 引擎仅支持 iOS".into())
     }
+    #[tauri::command]
     pub fn sunrise_embed_log_path() -> Result<String, String> {
         Err("Sunrise 引擎仅支持 iOS".into())
     }
