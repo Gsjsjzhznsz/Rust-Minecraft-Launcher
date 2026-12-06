@@ -1,71 +1,3 @@
-From c18d649165f488918b8a84aae8d2fbcd3f258553 Mon Sep 17 00:00:00 2001
-From: quartz-ci <quartz-ci@users.noreply.github.com>
-Date: Sun, 6 Dec 2026 15:38:05 +0000
-Subject: [PATCH] quartz: in-process embedding support (stage two,
- docs/SUNRISE.md)
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
-
-- entry.rs: prepare_with_command (explicit args; holder bookkeeping becomes
-  platform-gated so iOS/Android compile)
-- sunrise-client-render: SurfaceSource { Window | External{make,size} } through
-  the device search and the renderer; the host owns the unsafe surface creation
-  (crate stays forbid(unsafe_code)); backend_order gains ios->Metal and
-  android->Vulkan,GL
-- sunrise-client-gameplay: StartSurface::{Desktop,External} in start_client_game
-  (external builds the world renderer on the host's surface and unforces the
-  headless offscreen); runtime/embed.rs: ClientGame::embed_* synthetic input
-  (pointer/mouse/scroll/key/turn/focus/resized/close) through
-  handle_window_event with InputOrigin::Agent, WindowId::dummy()
-- sunrise-client: embed.rs hook — request_embedded before the chain, the
-  desktop branch parks the game instead of run_event_loop, EmbeddedLoop
-  replicates the headless loop's pacing, EmbeddedGame::step/finish
-- sunrise-client-input: arboard and winit layout/scan extensions gated to
-  desktop (no android backend exists)
-- sunrise-game: main_embedded(args, builtins)
-
-Verified: cargo check --no-default-features --features client for
-aarch64-linux-android and the host; the server build unchanged.
----
- .../src/game/client_side.rs                   |   3 +
- .../src/game/game_client.rs                   |   2 +-
- .../src/game/interface/render_settings.rs     |   2 +-
- .../interface/shader_pack_teardown_tests.rs   |  13 +-
- .../src/game/runtime/control.rs               |   2 +-
- .../src/game/runtime/embed.rs                 | 240 ++++++++++++++++++
- .../src/game/runtime/loading_screen.rs        |  10 +-
- .../src/game/runtime/loading_window.rs        | 133 +++++++---
- .../src/game/runtime/no_resources.rs          |   2 +-
- .../src/game/runtime/window_handler.rs        |  23 +-
- .../src/game/world/packs/mod.rs               |   2 +-
- crates/sunrise-client-input/Cargo.toml        |   3 +
- crates/sunrise-client-input/src/clipboard.rs  |  54 ++--
- crates/sunrise-client-input/src/keybinds.rs   |  34 ++-
- .../examples/entity_shadow_ownership.rs       |   4 +-
- .../examples/scene_replay.rs                  |   4 +-
- .../fixtures/standard_pack_gpu_entities.rs    |   4 +-
- .../fixtures/standard_pack_sky_switches.rs    |   4 +-
- .../fixtures/world_views.rs                   |   4 +-
- .../sunrise-client-render/src/gfx/device.rs   | 104 ++++++--
- .../src/gfx/frame/acquire.rs                  |   2 +-
- .../src/gfx/frame/submit.rs                   |   6 +-
- .../src/gfx/frame_gen.rs                      |  10 +-
- .../src/gfx/output_apply.rs                   |  18 +-
- .../sunrise-client-render/src/gfx/renderer.rs |   6 +-
- .../src/gfx/renderer_construction.rs          |  19 +-
- .../src/gfx/surface_lifecycle.rs              |  10 +-
- .../src/gfx/surface_setup.rs                  |   5 +-
- .../src/gfx/test_hooks.rs                     |   6 +-
- crates/sunrise-client/src/cut_layout/game.rs  |  23 +-
- crates/sunrise-client/src/embed.rs            | 205 +++++++++++++++
- crates/sunrise-client/src/entry.rs            |  52 +++-
- crates/sunrise-client/src/lib.rs              |   3 +
- crates/sunrise-game/src/lib.rs                |  39 ++-
- 34 files changed, 903 insertions(+), 148 deletions(-)
- create mode 100644 crates/sunrise-client-gameplay/src/game/runtime/embed.rs
- create mode 100644 crates/sunrise-client/src/embed.rs
-
 diff --git a/crates/sunrise-client-gameplay/src/game/client_side.rs b/crates/sunrise-client-gameplay/src/game/client_side.rs
 index 2b0dda00..09c47663 100644
 --- a/crates/sunrise-client-gameplay/src/game/client_side.rs
@@ -699,21 +631,23 @@ index d9e47627..1b1ac154 100644
                      &client_pack,
                      &gui,
 diff --git a/crates/sunrise-client-input/Cargo.toml b/crates/sunrise-client-input/Cargo.toml
-index d2cee1b1..ab56343d 100644
+index d2cee1b1..d68731ab 100644
 --- a/crates/sunrise-client-input/Cargo.toml
 +++ b/crates/sunrise-client-input/Cargo.toml
-@@ -13,6 +13,9 @@ sunrise-core = { path = "../sunrise-core" }
+@@ -13,6 +13,11 @@ sunrise-core = { path = "../sunrise-core" }
  winit = "0.30.13"
  log = "0.4"
  png = "0.18"
-+# Android 没有本 build 能用的系统剪贴板后端（arboard 无 android impl）：
++# Android / iOS 没有本 build 能用的系统剪贴板后端（arboard 无移动端 impl；
++# 且其 wayland-data-control 依赖会把 wayland-backend 拖进 iOS 目标图 ——
++# v0.2.65 run #70 CI 实锤 wayland-backend 在 apple target 上 E0425/E0599）：
 +# 剪贴板走目标平台 gate，宿主桥后续接。
-+[target.'cfg(not(target_os = "android"))'.dependencies]
++[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
  arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
  
  [dev-dependencies]
 diff --git a/crates/sunrise-client-input/src/clipboard.rs b/crates/sunrise-client-input/src/clipboard.rs
-index e2c459bd..879679ed 100644
+index e2c459bd..491c9447 100644
 --- a/crates/sunrise-client-input/src/clipboard.rs
 +++ b/crates/sunrise-client-input/src/clipboard.rs
 @@ -3,7 +3,9 @@
@@ -722,7 +656,7 @@ index e2c459bd..879679ed 100644
  
 -use std::cell::{RefCell, RefMut};
 +use std::cell::RefCell;
-+#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
 +use std::cell::RefMut;
  use winit::keyboard::{Key, KeyCode, PhysicalKey};
  
@@ -731,10 +665,10 @@ index e2c459bd..879679ed 100644
      fn set(&mut self, text: &str);
  }
  
-+/// The system clipboard, where the platform has one. Android has none in this
-+/// build (an embedded host bridges one later): there is no `system` field and
-+/// only the game's own copy history works.
-+#[cfg(not(target_os = "android"))]
++/// The system clipboard, where the platform has one. Android and iOS have
++/// none in this build (an embedded host bridges one later): there is no
++/// `system` field and only the game's own copy history works.
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
 +type Board = arboard::Clipboard;
 +
  /// The system clipboard (`ClipboardManager`). On Wayland, arboard uses the
@@ -745,7 +679,7 @@ index e2c459bd..879679ed 100644
  #[derive(Default)]
  pub struct SystemClipboard {
 -    system: RefCell<Option<arboard::Clipboard>>,
-+    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
 +    system: RefCell<Option<Board>>,
      /// The text Sunrise last copied (`sunrise-ctl status`).
      copied: RefCell<Option<String>>,
@@ -755,7 +689,7 @@ index e2c459bd..879679ed 100644
      }
      /// The system clipboard, connected on first use.
 -    fn system(&self) -> RefMut<'_, Option<arboard::Clipboard>> {
-+    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
 +    fn system(&self) -> RefMut<'_, Option<Board>> {
          let mut system = self.system.borrow_mut();
          if system.is_none() {
@@ -775,7 +709,7 @@ index e2c459bd..879679ed 100644
 -                // A lost connection (a restarted compositor): reconnect next time.
 -                *system = None;
 -                String::new()
-+        #[cfg(not(target_os = "android"))]
++        #[cfg(not(any(target_os = "android", target_os = "ios")))]
 +        {
 +            let mut system = self.system();
 +            let Some(board) = system.as_mut() else {
@@ -791,7 +725,7 @@ index e2c459bd..879679ed 100644
 +                }
              }
          }
-+        #[cfg(target_os = "android")]
++        #[cfg(any(target_os = "android", target_os = "ios"))]
 +        self.copied().unwrap_or_default()
      }
      /// `KeyboardHandler.setClipboard`: empty text is not copied.
@@ -803,7 +737,7 @@ index e2c459bd..879679ed 100644
 -        let mut system = self.system();
 -        if let Some(board) = system.as_mut()
 -            && board.set_text(text.to_owned()).is_err()
-+        #[cfg(not(target_os = "android"))]
++        #[cfg(not(any(target_os = "android", target_os = "ios")))]
          {
 -            *system = None;
 +            let mut system = self.system();
@@ -1919,6 +1853,3 @@ index d86ec7cd..ed02b7c6 100644
      sunrise_mod_host::main_with(Vec::new(), &[], builtins, startup);
 +    sunrise_client::embed::EmbeddedGame::take()
  }
--- 
-2.47.3
-
