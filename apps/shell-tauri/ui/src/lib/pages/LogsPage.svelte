@@ -128,9 +128,15 @@
       <h3>排障指引</h3>
     </div>
     <p class="page-sub">
-      游戏崩溃时：① 选择 latest.log 查看尾部 ② 上传 mclo.gs 得到分享链接
+      游戏崩溃时：① 选择 launch-*.log 查看尾部 ② 上传 mclo.gs 得到分享链接
       ③ 把链接与退出码一起发给开发者。异常退出（非 0）的崩溃证据（hs_err / logcat
       摘录）已由启动器自动落盘并附在退出详情里。
+    </p>
+    <p class="page-sub">
+      <b>启动闪退（app 直接退出）时</b>：闪退日志仍已落盘 —— 重开本 App 进「日志查看」页，
+      列表里最新的 launch-*.log 即闪退现场（含 dyld / JLI 报错），点「查看尾部」或直接
+      「上传 mclo.gs」即可。也可用系统「文件」App：我的 iPhone/iPad（Quartz）→
+      quartz-game → logs → launch-*.log。
     </p>
   </div>
 </section>

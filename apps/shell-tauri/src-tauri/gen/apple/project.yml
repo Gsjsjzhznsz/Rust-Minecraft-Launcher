@@ -85,7 +85,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: "0.2.63"
+        CFBundleShortVersionString: "0.2.64"
         CFBundleVersion: "1"
         ITSAppUsesNonExemptEncryption: false
         # 沙盒 Documents 对文件 App 暴露：整合包/JRE tar.xz/模组可从任意位置导入
@@ -112,9 +112,18 @@ targets:
         LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
+        # v0.2.64 Java 版启动闪退真根修：libjli（openjdk mobile java_md_macosx.m）
+        # 的 apple_main 线程用 dlsym(RTLD_DEFAULT, "main") 找宿主入口重入跑
+        # JavaMain —— iOS 可执行文件默认导出 trie 为空，dlsym 永远失败 →
+        # "error locating main entrypoint" exit(1)（launch-1796489375.log 实锤）。
+        # v0.2.63 只在 main.mm 顶部加了重入分支，但 apple_main 在拿到 main
+        # 指针之前就退出了 —— 分支永远执行不到。本 flag 把 _main 加进主二进制
+        # 导出集，dlsym 才能解析到（Prisma/Amethyst 谱系同款链接 flag；
+        # ios.yml 打包步骤有 dyld_info -exports 导出断言兑底）。
+        OTHER_LDFLAGS: ["-Wl,-exported_symbol,_main"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"
-        MARKETING_VERSION: "0.2.63"
+        MARKETING_VERSION: "0.2.64"
       groups: [app]
     dependencies:
       - framework: libapp.a
