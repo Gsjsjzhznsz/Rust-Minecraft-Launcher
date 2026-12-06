@@ -26,6 +26,7 @@
 // 桥接装载：QuartzIosBridge.m quartz_launch_with_jli（dlopen RTLD_GLOBAL +
 // quartz_jlihook_set 传 JLI_Launch 指针）。
 
+#include <stdint.h>
 #include <stddef.h>
 
 // jni.h 在 iOS SDK 不存在；与 QuartzIosBridge.m 同款最小定义。
