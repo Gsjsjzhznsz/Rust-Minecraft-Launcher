@@ -1,0 +1,10 @@
+# v0.2.64：主二进制导出符号白名单（-exported_symbols_list 消费）
+# libjli（openjdk mobile java_md_macosx.m）apple_main 线程
+# dlsym(RTLD_DEFAULT, "main") 重入宿主 main 跑 JavaMain —— iOS 可执行文件
+# 默认导出 trie 为空，dlsym 永远失败 exit(1)「error locating main entrypoint」
+#（launch-1796489375.log 实锤）。本文件把 _main 加进导出集。
+# 注：单数形式 -Wl,-exported_symbol,_main 在 v0.2.64 首轮 CI（Xcode 16
+# ld-prime，macos-15 runner）实测被接受但未生效（导出表仍只有
+# __mh_execute_header）—— 改用文件形式 -exported_symbols_list（ld64/ld-prime
+# 双硬保证）；ios.yml 有 dyld_info -exports 断言兜底。
+_main

@@ -171,7 +171,12 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
-            build | tail -40
+            build 2>&1 | tee /tmp/xcodebuild.log | tail -40
+          # v0.2.64：留全量链接诊断 —— Ld 行含 OTHER_LDFLAGS 实际传递值
+          #（-exported_symbol 首轮 CI 实测被 ld-prime 接受未生效，导出问题
+          # 只能靠链接命令行 + 导出断言双面夹击定位）
+          grep -m2 -A1 "^Ld " /tmp/xcodebuild.log || echo "（未见 Ld 行：增量构建无链接或日志格式变化）"
+          grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令！）"
 
       # ---- 打包 ipa / tipa ----
       - name: 打包未签名 IPA + TrollStore TIPA
@@ -198,13 +203,18 @@ jobs:
           # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
           # 重入宿主 main 跑 JavaMain，iOS 可执行文件默认导出 trie 为空 → dlsym
           # 失败 exit(1)「error locating main entrypoint」（launch-1796489375.log
-          # 实锤闪退根因）。project.yml OTHER_LDFLAGS 已挂 -Wl,-exported_symbol,
-          # _main —— 此处对产物做硬断言：导出 trie 缺 _main 立即判构建失败，
-          # 不允许无该符号的包上架（v0.2.63 教训：重入分支写了但永远执行不到）。
+          # 实锤闪退根因）。project.yml OTHER_LDFLAGS 已挂
+          # -Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt
+          # （单数 -exported_symbol,_main 首轮 CI 被 ld-prime 接受未生效，
+          # 已换文件形式）—— 此处对产物做硬断言：导出 trie 缺 _main 立即判
+          # 构建失败，不允许无符号包上架（v0.2.63 盲区教训）。
           if xcrun dyld_info -exports "$APPDIR/$EXEC" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
             echo "_main 导出验证通过（libjli apple_main dlsym 重入契约就绪）"
           else
             echo "::error::主二进制导出表缺 _main —— libjli apple_main dlsym(RTLD_DEFAULT,\"main\") 将失败 exit(1)（Java 版启动闪退根因回归）"
+            echo "==== Ld 链接命令诊断（OTHER_LDFLAGS 实际传递值）===="
+            grep -m2 -A2 "^Ld " /tmp/xcodebuild.log || true
+            grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令，查 project.yml targets.settings.base.OTHER_LDFLAGS）"
             xcrun dyld_info -exports "$APPDIR/$EXEC" 2>/dev/null | head -20 || true
             exit 1
           fi
