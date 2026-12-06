@@ -54,6 +54,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Sunrise 引擎 submodule（third_party/sunrise）：sim 腿与 device 腿
+          # 同一 project（dependencies 无条件 libsunrise_embed.a），
+          # sunrise_bridge.rs 对 sim 同样 target_os=ios —— 引擎宿主 C ABI
+          # 符号必须在链接期满足，libsunrise_embed.a（sim 切片）由下方
+          # 引擎宿主构建腿产出（v0.2.65 run #72 实锤 ld: library
+          # 'sunrise_embed' not found）。
+          submodules: recursive
 
       - name: Rust stable + iOS sim target
         run: |
@@ -132,6 +140,32 @@ jobs:
           mkdir -p gen/apple/Externals/arm64/Release
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
+
+      # ---- Sunrise 引擎宿主（aarch64-apple-ios-sim：sim 同链接 libsunrise_embed.a）----
+      # 缓存键绑补丁内容 + lock：补丁变更 → 新键冷建（正确失效）。
+      - name: 缓存·sunrise-embed target（aarch64-apple-ios-sim）
+        uses: actions/cache@v4
+        with:
+          path: crates/sunrise-embed/target
+          key: sunrise-embed-sim-v1-${{ hashFiles('crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
+          restore-keys: sunrise-embed-sim-v1-
+
+      - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios-sim）
+        run: |
+          # 上游补丁（scripts/sunrise-embed.patch，与 ios.yml 同款，幂等应用）。
+          cd third_party/sunrise
+          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
+            && git apply ../../scripts/sunrise-embed.patch \
+            || echo "sunrise-embed.patch 已在位或冲突，继续"
+          cd ../../crates/sunrise-embed
+          export SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          export CFLAGS_aarch64_apple_ios_sim="-isysroot ${SDKROOT}"
+          cargo build --workspace --target aarch64-apple-ios-sim --release
+          LIB=target/aarch64-apple-ios-sim/release/libsunrise_embed.a
+          test -f "$LIB" || { echo "libsunrise_embed.a（sim）未产出"; exit 1; }
+          mkdir -p ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+          cp "$LIB" ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
+          ls -la ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/
 
       - name: xcodegen 生成工程
         run: |
