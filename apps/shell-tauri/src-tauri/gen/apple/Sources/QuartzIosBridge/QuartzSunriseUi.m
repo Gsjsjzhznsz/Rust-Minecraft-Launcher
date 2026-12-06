@@ -26,6 +26,7 @@
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#include <math.h>
 
 // 引擎宿主导出（crates/sunrise-embed lib.rs，#[no_mangle] pub extern "C"）。
 // phase 口径 0=Began 1=Moved 2=Ended 3=Cancelled；坐标为物理像素。

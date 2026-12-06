@@ -13,12 +13,18 @@
 
 #import "QuartzIosBridge.h"
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <math.h>
 #include <objc/runtime.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #import <UIKit/UIKit.h>
@@ -467,30 +473,22 @@ int quartz_ios_bundle_path_c(char *out_buf, int out_len) {
 // 崩溃捕获 + 启动阶段日志（P0：Java 闪退取证 —— 用户拿不到 log 的解法）
 // ---------------------------------------------------------------------------
 
-// 全局崩溃钩子：ObjC 异常 + 致命信号（SIGSEGV/SIGABRT/SIGBUS/SIGILL/SIGFPE/
-// SIGTRAP）写 crash/objc-crash-<ts>.log（异常原因 + Mach-O 回溯）。dlopen
-// libjli 的 AMFI 拒载、JNI 链路的早期 abort 此前不留任何文件 —— 本钩子把
-// 「闪退」变成可读的日志。信号处理器 async-signal-safe：只 open/write/close。
-static void quartz_crash_write_log(NSString *reason, NSString *stage) {
-    static NSString *crash_dir = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSString *docs = NSSearchPathForDirectoriesInDomains(
-            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        crash_dir = [docs stringByAppendingPathComponent:@"quartz-game/crash"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:crash_dir
-                                  withIntermediateDirectories:YES
-                                                   attributes:nil
-                                                        error:nil];
-    });
-    if (!crash_dir) return;
+// 崩溃目录在 install 时（主线程，ObjC 可用）算好缓存进静态缓冲 —— 信号路径
+// 只做 open/write/close，不碰 ObjC/堆。UEH 路径（ObjC 异常）仍可走完整格式化。
+static char g_quartz_crash_dir[256] = "";
+static char g_quartz_crash_stage[128] = "startup";
+
+// ObjC 异常路径（NSSetUncaughtExceptionHandler 回调，非信号上下文）：
+// 异常原因 + Mach-O 回溯写入 crash 目录。
+static void quartz_crash_write_log(NSString *reason) {
+    if (!g_quartz_crash_dir[0]) return;
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = @"yyyyMMdd-HHmmss";
-    NSString *path = [crash_dir stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"objc-crash-%@.log", [fmt stringFromDate:[NSDate date]]]];
+    NSString *path = [NSString stringWithFormat:@"%s/objc-crash-%@.log",
+        g_quartz_crash_dir, [fmt stringFromDate:[NSDate date]]];
     NSMutableString *body = [NSMutableString stringWithFormat:
-        @"Quartz iOS crash: %@\nstage: %@\ntime: %@\n", reason, stage,
-        [fmt stringFromDate:[NSDate date]]];
+        @"Quartz iOS crash: %@\nstage: %s\ntime: %@\n", reason,
+        g_quartz_crash_stage, [fmt stringFromDate:[NSDate date]]];
     void *frames[128];
     int n = backtrace(frames, 128);
     char **syms = backtrace_symbols(frames, n);
@@ -506,25 +504,41 @@ static void quartz_crash_write_log(NSString *reason, NSString *stage) {
     }
 }
 
-static char g_quartz_crash_stage[128] = "startup";
-
+// 信号路径：async-signal-safe —— 只 snprintf + open/write/close（snprintf
+// 为崩溃处理惯例；回溯交给系统 .ips 与 UEH 路径）。NSString/NSDateFormatter/
+// 堆分配在信号上下文可能死锁或二次崩溃，一律不走。
 static void quartz_crash_signal_handler(int sig) {
     const char *name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT"
         : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL"
         : sig == SIGFPE ? "SIGFPE" : "SIGTRAP";
-    quartz_crash_write_log([NSString stringWithFormat:@"%s (signal %d)", name, sig],
-        [NSString stringWithUTF8String:g_quartz_crash_stage]);
+    if (g_quartz_crash_dir[0]) {
+        char path[384];
+        char line[512];
+        int n = snprintf(line, sizeof(line),
+            "Quartz iOS crash: %s (signal %d)\nstage: %s\n"
+            "(backtrace: see system crash report .ips / UEH path)\n",
+            name, sig, g_quartz_crash_stage);
+        if (n > 0) {
+            snprintf(path, sizeof(path), "%s/signal-crash.log", g_quartz_crash_dir);
+            int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd >= 0) {
+                (void)write(fd, line, (size_t)n);
+                close(fd);
+            }
+        }
+    }
     // 恢复默认处置并重抛，保留系统崩溃报告（.ips）与进程语义。
     signal(sig, SIG_DFL);
     raise(sig);
 }
 
-static NSSetUncaughtExceptionHandler g_quartz_prev_ueh = NULL;
+// 旧 UEH handler（NSGetUncaughtExceptionHandler 取回 —— NSSetUncaught-
+// ExceptionHandler 本身无返回值，取不回旧链，须显式 getter）。
+static NSUncaughtExceptionHandler *g_quartz_prev_ueh = NULL;
 
 static void quartz_crash_uncaught_handler(NSException *exception) {
     quartz_crash_write_log([NSString stringWithFormat:@"NSException: %@\n%@",
-        exception.name, exception.reason ?: @"(no reason)"],
-        [NSString stringWithUTF8String:g_quartz_crash_stage]);
+        exception.name, exception.reason ?: @"(no reason)"]);
     if (g_quartz_prev_ueh) g_quartz_prev_ueh(exception);
 }
 
@@ -532,14 +546,23 @@ static void quartz_crash_uncaught_handler(NSException *exception) {
 static void quartz_crash_hooks_install(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        g_quartz_prev_ueh = NSSetUncaughtExceptionHandler(quartz_crash_uncaught_handler);
+        NSString *docs = NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *dir = [docs stringByAppendingPathComponent:@"quartz-game/crash"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        strlcpy(g_quartz_crash_dir, dir.fileSystemRepresentation, sizeof(g_quartz_crash_dir));
+        g_quartz_prev_ueh = NSGetUncaughtExceptionHandler();
+        NSSetUncaughtExceptionHandler(quartz_crash_uncaught_handler);
         signal(SIGSEGV, quartz_crash_signal_handler);
         signal(SIGABRT, quartz_crash_signal_handler);
         signal(SIGBUS, quartz_crash_signal_handler);
         signal(SIGILL, quartz_crash_signal_handler);
         signal(SIGFPE, quartz_crash_signal_handler);
         signal(SIGTRAP, quartz_crash_signal_handler);
-        NSLog(@"[QuartzIosBridge] crash hooks installed");
+        NSLog(@"[QuartzIosBridge] crash hooks installed (dir: %@)", dir);
     });
 }
 
