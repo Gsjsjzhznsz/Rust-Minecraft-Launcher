@@ -580,7 +580,7 @@ index d0524c3c..236ef6ff 100644
                      Some(&self.gui.atlas),
                      Some(&self.gui.panorama),
 diff --git a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
-index 76544d09..4f257c7c 100644
+index 76544d09..b8621f59 100644
 --- a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
 +++ b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
 @@ -572,15 +572,28 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
@@ -596,7 +596,7 @@ index 76544d09..4f257c7c 100644
 -                event.physical_key,
 -                &event.key_without_modifiers(),
 -            );
-+            #[cfg(not(target_os = "android"))]
++            #[cfg(not(any(target_os = "android", target_os = "ios")))]
 +            let layout_key = {
 +                use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 +                sunrise_client::keybinds::layout_key_name(
@@ -604,9 +604,9 @@ index 76544d09..4f257c7c 100644
 +                    &event.key_without_modifiers(),
 +                )
 +            };
-+            #[cfg(target_os = "android")]
++            #[cfg(any(target_os = "android", target_os = "ios"))]
 +            let layout_key = {
-+                // winit 的 android 后端没有布局 supplement：以事件文本近似。
++                // winit 的 android/ios 后端没有布局 supplement：以事件文本近似。
 +                let no_mods = event
 +                    .text
 +                    .clone()
@@ -750,7 +750,7 @@ index e2c459bd..491c9447 100644
      }
  }
 diff --git a/crates/sunrise-client-input/src/keybinds.rs b/crates/sunrise-client-input/src/keybinds.rs
-index 1a260f0e..d4db73fc 100644
+index 1a260f0e..794326d6 100644
 --- a/crates/sunrise-client-input/src/keybinds.rs
 +++ b/crates/sunrise-client-input/src/keybinds.rs
 @@ -245,8 +245,9 @@ pub use sunrise_game_data::key_display::{
@@ -759,13 +759,13 @@ index 1a260f0e..d4db73fc 100644
  pub fn learn_layout(event: &winit::event::KeyEvent) {
 -    use winit::keyboard::{Key, PhysicalKey};
 -    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-+    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
 +    use winit::keyboard::Key;
 +    use winit::keyboard::PhysicalKey;
      let PhysicalKey::Code(code) = event.physical_key else {
          return;
      };
-@@ -254,10 +255,22 @@ pub fn learn_layout(event: &winit::event::KeyEvent) {
+@@ -254,10 +255,24 @@ pub fn learn_layout(event: &winit::event::KeyEvent) {
          return;
      };
      let learn = sunrise_game_data::key_display::learn_layout;
@@ -773,7 +773,7 @@ index 1a260f0e..d4db73fc 100644
 -        Key::Character(text) => learn(name, &text),
 -        Key::Dead(Some(c)) => learn(name, c.encode_utf8(&mut [0; 4])),
 -        _ => {}
-+    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
 +    {
 +        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 +        match event.key_without_modifiers() {
@@ -782,17 +782,19 @@ index 1a260f0e..d4db73fc 100644
 +            _ => {}
 +        }
 +    }
-+    #[cfg(target_os = "android")]
++    #[cfg(any(target_os = "android", target_os = "ios"))]
 +    {
-+        // winit 的 android 后端没有布局 supplement：以输入文本近似（嵌入宿主
-+        // 的虚拟键无布局概念，本路径几乎不会带文本）。
++        // winit 的 android/ios 后端没有布局 supplement（fork 的
++        // platform/modifier_supplement 与 scancode 模块 cfg 均不含
++        // ios_platform，v0.2.65 run #71 CI 实锤 E0432/E0277/E0599）：以输入
++        // 文本近似（嵌入宿主的虚拟键无布局概念，本路径几乎不会带文本）。
 +        if let Some(text) = event.text.as_deref() {
 +            learn(name, text);
 +        }
      }
  }
  
-@@ -299,14 +312,19 @@ pub fn layout_key_name(
+@@ -299,14 +314,19 @@ pub fn layout_key_name(
  /// doesn't identify; 0 when there is neither. Stable within a platform only.
  pub fn raw_key_code(physical: winit::keyboard::PhysicalKey) -> u32 {
      use winit::keyboard::{NativeKeyCode, PhysicalKey};
@@ -804,12 +806,12 @@ index 1a260f0e..d4db73fc 100644
              NativeKeyCode::Unidentified => 0,
          },
 -        PhysicalKey::Code(_) => physical.to_scancode().unwrap_or(0),
-+        #[cfg(not(target_os = "android"))]
++        #[cfg(not(any(target_os = "android", target_os = "ios")))]
 +        PhysicalKey::Code(_) => {
 +            use winit::platform::scancode::PhysicalKeyExtScancode;
 +            physical.to_scancode().unwrap_or(0)
 +        }
-+        #[cfg(target_os = "android")]
++        #[cfg(any(target_os = "android", target_os = "ios"))]
 +        PhysicalKey::Code(_) => 0,
      }
  }
@@ -925,7 +927,7 @@ index d17f259c..e9491f1e 100644
          &white,
          16,
 diff --git a/crates/sunrise-client-render/src/gfx/device.rs b/crates/sunrise-client-render/src/gfx/device.rs
-index 021a0dd9..f6879ecf 100644
+index 021a0dd9..0ec59d17 100644
 --- a/crates/sunrise-client-render/src/gfx/device.rs
 +++ b/crates/sunrise-client-render/src/gfx/device.rs
 @@ -92,11 +92,15 @@ pub(crate) fn backend_order(
@@ -1170,6 +1172,17 @@ index 021a0dd9..f6879ecf 100644
          Ok((surface, adapter)) if dx12_compiler::same_adapter(fxc, &adapter.get_info()) => {
              log::info!(
                  "Sunrise renderer: DirectX 12 compiles shaders with DXC ({}) on this integrated GPU",
+@@ -618,8 +676,8 @@ async fn open_dxc(
+ const NO_GPU_DRIVER: &str = "No graphics driver with Vulkan, DirectX 12 or OpenGL found: Sunrise needs \
+      a GPU driver with one of them. Install the latest driver for your NVIDIA, AMD or Intel GPU and \
+      start the game again";
+-#[cfg(target_os = "macos")]
++#[cfg(any(target_os = "macos", target_os = "ios"))]
+ const NO_GPU_DRIVER: &str = "No Metal graphics device found";
+-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
++#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
+ const NO_GPU_DRIVER: &str = "No Vulkan or OpenGL graphics driver found: Sunrise needs the Vulkan loader \
+      (libvulkan.so.1) and a Vulkan driver for your GPU (Mesa's, or NVIDIA's), or OpenGL through EGL";
 diff --git a/crates/sunrise-client-render/src/gfx/frame/acquire.rs b/crates/sunrise-client-render/src/gfx/frame/acquire.rs
 index d3bd901f..5b60b1ac 100644
 --- a/crates/sunrise-client-render/src/gfx/frame/acquire.rs
@@ -1374,7 +1387,7 @@ index 6ced82d1..dba7fb1a 100644
          let configured = Self::configure(
              &self.device,
 diff --git a/crates/sunrise-client-render/src/gfx/surface_setup.rs b/crates/sunrise-client-render/src/gfx/surface_setup.rs
-index 07a192dd..cb0b4c06 100644
+index 07a192dd..ac387a05 100644
 --- a/crates/sunrise-client-render/src/gfx/surface_setup.rs
 +++ b/crates/sunrise-client-render/src/gfx/surface_setup.rs
 @@ -9,7 +9,6 @@ use super::{
@@ -1394,7 +1407,23 @@ index 07a192dd..cb0b4c06 100644
      surface: Option<&wgpu::Surface<'static>>,
      adapter: &wgpu::Adapter,
      layers: u32,
-@@ -209,7 +208,7 @@ pub(super) async fn open_adapter(
+@@ -176,12 +175,13 @@ pub(super) async fn open_adapter(
+         experimental_features: ray_query::experimental(features),
+         ..Default::default()
+     };
+-    #[cfg(not(target_os = "macos"))]
++    #[cfg(not(target_vendor = "apple"))]
+     let opened = match info.backend {
+         wgpu::Backend::Vulkan => sunrise_hdr::open_vulkan_device(adapter, &desc),
+         _ => None,
+     };
+-    #[cfg(target_os = "macos")]
++    // Apple (macOS, iOS): Metal, no Vulkan hal, no pre-opened HDR metadata.
++    #[cfg(target_vendor = "apple")]
+     let opened = None;
+     let opened = match opened {
+         Some(opened) => opened,
+@@ -209,7 +209,7 @@ pub(super) async fn open_adapter(
                  &device,
                  &device_lost,
                  caps,
@@ -1853,3 +1882,45 @@ index d86ec7cd..ed02b7c6 100644
      sunrise_mod_host::main_with(Vec::new(), &[], builtins, startup);
 +    sunrise_client::embed::EmbeddedGame::take()
  }
+diff --git a/crates/sunrise-hdr/src/lib.rs b/crates/sunrise-hdr/src/lib.rs
+index 77dad598..1051208f 100644
+--- a/crates/sunrise-hdr/src/lib.rs
++++ b/crates/sunrise-hdr/src/lib.rs
+@@ -11,7 +11,9 @@ pub mod icc;
+ /// Opens a Vulkan device with `VK_EXT_hdr_metadata` too, when the GPU offers
+ /// it, so [`set_metadata`] can tell the compositor the real peak brightness.
+ /// `None` leaves opening to wgpu.
+-#[cfg(not(target_os = "macos"))]
++/// Apple targets (macOS, iOS) have no Vulkan hal — Metal provides HDR natively
++/// there, so the function does not exist on them.
++#[cfg(not(target_vendor = "apple"))]
+ pub fn open_vulkan_device(
+     adapter: &wgpu::Adapter,
+     desc: &wgpu::DeviceDescriptor<'_>,
+@@ -62,7 +64,7 @@ pub fn experimental_features() -> wgpu::ExperimentalFeatures {
+ /// content is BT.709, peaks at `peak` nits and is no darker than `black`. Needs a
+ /// device from `open_vulkan_device` and a configured surface; does nothing otherwise.
+ pub fn set_metadata(device: &wgpu::Device, surface: &wgpu::Surface<'_>, peak: f32, black: f32) {
+-    #[cfg(not(target_os = "macos"))]
++    #[cfg(not(target_vendor = "apple"))]
+     {
+         use wgpu::hal::api::Vulkan;
+         // Safety: read-only access to handles wgpu keeps alive while these guards live.
+@@ -93,7 +95,7 @@ pub fn set_metadata(device: &wgpu::Device, surface: &wgpu::Surface<'_>, peak: f3
+     let _ = (device, surface, peak, black);
+ }
+ 
+-#[cfg(not(target_os = "macos"))]
++#[cfg(not(target_vendor = "apple"))]
+ fn metadata(peak: f32, black: f32) -> ash::vk::HdrMetadataEXT<'static> {
+     let xy = |x, y| ash::vk::XYColorEXT { x, y };
+     ash::vk::HdrMetadataEXT::default()
+@@ -109,7 +111,7 @@ fn metadata(peak: f32, black: f32) -> ash::vk::HdrMetadataEXT<'static> {
+         .max_frame_average_light_level(0.0)
+ }
+ 
+-#[cfg(all(test, not(target_os = "macos")))]
++#[cfg(all(test, not(target_vendor = "apple")))]
+ mod tests {
+     #[test]
+     fn the_frame_average_is_sent_as_unknown() {
