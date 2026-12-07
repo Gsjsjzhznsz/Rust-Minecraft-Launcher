@@ -35,5 +35,22 @@ echo "[build] 退出捕获 hook 就绪：$(ls -la "$HOOK_DIR/quartz-game-hook.ja
 
 # ---- ② 壳层 APK（tauri android build）----
 cd /home/z/my-project/apps/shell-tauri/src-tauri
+# 【打开即闪退根治】libquartz_shell_lib.so 引用引擎符号 rustmc_slp_ping
+# （rustmc_bridge.rs 的 extern "C"），但此前链接时未生成 DT_NEEDED=librustmc.so。
+# aarch64 bionic 无延迟绑定：System.loadLibrary("quartz_shell_lib") 即 dlopen
+# 全量符号解析 → UnsatisfiedLinkError: cannot locate symbol "rustmc_slp_ping"
+# → MainActivity.onCreate 秒退。加 -lrustmc 让链接器写入 DT_NEEDED，
+# dlopen 时 bionic 会从 APK lib 目录自动预加载 librustmc.so（依赖已由
+# 工作流 rustmc-native 步骤拷入 jniLibs）。库不在时按 target 目录兜底。
+RUSTMC_LIB=gen/android/app/src/main/jniLibs/arm64-v8a/librustmc.so
+if [ ! -f "$RUSTMC_LIB" ]; then
+  RUSTMC_LIB="$CARGO_TARGET_DIR/aarch64-linux-android/release/librustmc.so"
+fi
+if [ -f "$RUSTMC_LIB" ]; then
+  export RUSTFLAGS="${RUSTFLAGS:-} -L $(dirname "$RUSTMC_LIB") -C link-arg=-lrustmc"
+  echo "[build] 壳层链接依赖 librustmc.so：$RUSTMC_LIB"
+else
+  echo "[build][warn] librustmc.so 未找到——壳层将缺 DT_NEEDED，运行时必然闪退，请检查 rustmc-native 步骤"
+fi
 # --target aarch64：仅编 arm64 ABI（默认全 ABI 编译耗时 4 倍）
 exec tauri android build --apk --debug --target aarch64
