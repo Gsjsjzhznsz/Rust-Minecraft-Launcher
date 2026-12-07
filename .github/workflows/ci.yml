@@ -85,12 +85,12 @@ jobs:
           name: sunrise-bins-linux-x64
           path: sunrise-bins/
 
-  # v0.2.66：CI 预修补（移动端「一键获取修补产物」的产物源）。
-  # 移动端本地跑 sunrise-prepare 需 spawn JDK 25 javac/exporter JVM
-  # （Android exec 受限 + tagfix 传递链复杂；iOS 沙盒禁 exec 未签名二进制），
-  # 故由 CI 用官方 sunrise-prepare 在 linux 上把 .local/sunrise-client/26.3
-  # 完整修补出来，发布到 runtime-assets release（ghfast 镜像可达），
-  # 壳层 sunrise_fetch_prepared 一键下载+导入后状态即解锁。
+  # v0.2.66：CI 预修补（「一键获取修补产物」的产物源）。
+  # 2026-12-07 起 Android 已可设备端修补（Termux openjdk-25 + APK 内置
+  # sunrise-prepare，见 android.yml 的新 step）；iOS 沙盒禁 exec 未签名
+  # 二进制，仍走本产物导入。本腿由官方 sunrise-prepare 在 linux 上把
+  # .local/sunrise-client/26.3 完整修补出来，发布到 runtime-assets release
+  # （ghfast 镜像可达），壳层 sunrise_fetch_prepared 一键下载+导入后状态即解锁。
   sunrise-prepared:
     name: Sunrise 官方修补产物（CI 预修补）
     runs-on: ubuntu-latest

@@ -518,9 +518,10 @@
     }
   }
 
-  // v0.2.66：移动端修补 —— 一键拉取 CI 预修补产物（GitHub release，镜像回退）
-  // 并自动导入。官方修补需要 spawn JDK 25 javac/exporter JVM（Android exec
-  // 受限、iOS 禁未签名二进制），CI 代跑是最可靠路径，全平台通用。
+  // v0.2.66：一键拉取 CI 预修补产物（GitHub release，镜像回退）并自动导入。
+  // 2026-12-07 起 Android 已可设备端修补（Termux openjdk-25 + APK 内置
+  // sunrise-prepare）；本按钮保留为 iOS（沙盒禁 exec）与不想下载 JDK
+  // 场景的备选，全平台通用。
   async function sunriseFetchPrepared() {
     sunriseBusy = "import";
     sunriseErr = "";
@@ -728,12 +729,12 @@
           class="btn"
           disabled={sunriseBusy !== ""}
           onclick={sunriseJava}
-        >{sunriseBusy === "java" ? "JDK 下载中…" : "补装 JDK 25（修补用，桌面/CI）"}</button>
+        >{sunriseBusy === "java" ? "JDK 下载中…" : "②′ 补装 JDK 25（修补用，Android 用 Termux 构建）"}</button>
         <button
           class="btn"
           disabled={sunriseBusy !== ""}
           onclick={sunriseFetchPrepared}
-        >{sunriseBusy === "import" && sunriseStage?.includes("CI") ? "获取中…" : "②′ 一键获取 CI 修补产物（移动端推荐）"}</button>
+        >{sunriseBusy === "import" && sunriseStage?.includes("CI") ? "获取中…" : "②″ 一键获取 CI 修补产物（iOS/免下载 JDK 备选）"}</button>
         <button
           class="btn"
           disabled={sunriseBusy !== ""}
@@ -745,11 +746,12 @@
           onclick={sunriseLaunch}
         >{sunriseBusy === "launch" ? "启动中…" : "▶ 启动 Sunrise 26.3"}</button>
         <p class="hint">
-          修补（②）需 spawn JDK 25 的 javac/exporter JVM：桌面/CI 可自动拉取 JDK；
-          Android exec 受限、iOS 禁未签名二进制 —— 移动端请用「②′ 一键获取 CI
-          修补产物」（CI 代跑官方 sunrise-prepare，下载导入即解锁，无需 JDK）。
-          引擎二进制（sunrise-prepare / sunrise-game）由 CI 从 third_party/sunrise
-          构建并随包分发。
+          移动端修补三步走（2026-12-07 termux 方案，Android 已全链路打通）：
+          ① 自动下载 → ②′ 补装 JDK 25（Android 自动拉取 Termux openjdk-25 deb，
+          约 118 MB，bionic aarch64 含 javac —— targetSdk 28 放行 exec，与
+          Termux 同款方案）→ ② 自动修补（sunrise-prepare 与修补材料包内置
+          在 APK，首次修补会先解包材料，exporter 首次编译需数分钟）。
+          iOS 沙盒禁 exec，请用「②″ 一键获取 CI 修补产物」导入解锁。
         </p>
       </div>
     </div>

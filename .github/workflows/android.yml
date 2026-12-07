@@ -166,6 +166,45 @@ jobs:
           $NDKBIN/llvm-strip "$JNI/librustmc.so"
           echo "[build] Rust MC 引擎就绪：$(ls -la "$JNI/librustmc.so" | awk '{print $5}') 字节"
 
+      # v0.2.66 移动端修补（2026-12-07 用户裁定 termux 方案）：设备端修补三件套
+      # ① sunrise-prepare 官方修补二进制（aarch64-linux-android，纯 Rust +
+      #    rustls/zlib-rs 交叉编译干净）→ jniLibs/libsunrise_prepare.so
+      #    （安装落位 nativeLibraryDir，可 exec —— targetSdk 28 与 JVM pack 同约束）；
+      # ② 修补材料包（research-lock.json + parity exporter 源）→
+      #    jniLibs/libsunrise_kit.tar.xz（与二进制同源同 commit，首修前解包到
+      #    sunrise/）；JDK 25 由设备端运行时下载 Termux openjdk-25 deb（含 javac，
+      #    exporter bundle 缺失时设备上也能编译）。
+      - name: 构建 sunrise-prepare（Android aarch64）+ 修补材料包
+        run: |
+          . /home/z/my-project/scripts/setup-env.sh
+          export TMPDIR=/tmp/my-project/.qz-tmp
+          # 独立 target 目录：submodule workspace 与根 workspace 缓存隔离
+          export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/sunrise
+          # 与 rustmc-native step 完全一致的 NDK 交叉环境（aarch64 link/cc）
+          NDKBIN=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export PATH="$NDKBIN:$PATH"
+          export CC_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang
+          export CXX_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang++
+          export AR_aarch64_linux_android=$NDKBIN/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDKBIN/aarch64-linux-android24-clang
+          cargo build --profile fast -p sunrise-prepare --target aarch64-linux-android \
+            --manifest-path /home/z/my-project/third_party/sunrise/Cargo.toml || exit 1
+          JNI=/home/z/my-project/apps/shell-tauri/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$JNI"
+          OUT=$CARGO_TARGET_DIR/aarch64-linux-android/fast/sunrise-prepare
+          if [ ! -f "$OUT" ]; then
+            echo "[ci] 未找到 sunrise-prepare 产物（$OUT）"; exit 1
+          fi
+          # jniLibs 命名规则：lib*.so 才随 APK 安装解包（本文件是真实可执行 ELF，
+          # bionic 直接 exec，不经 dlopen）—— find_prepare_bin 按 libsunrise_prepare.so 查找
+          cp "$OUT" "$JNI/libsunrise_prepare.so" || exit 1
+          $NDKBIN/llvm-strip "$JNI/libsunrise_prepare.so"
+          tar -cJf "$JNI/libsunrise_kit.tar.xz" \
+            -C /home/z/my-project/third_party/sunrise \
+            research-lock.json mods/sunrise/src/test/java || exit 1
+          echo "[build] sunrise-prepare：$(ls -la "$JNI/libsunrise_prepare.so" | awk '{print $5}') 字节"
+          echo "[build] 修补材料包：$(ls -la "$JNI/libsunrise_kit.tar.xz" | awk '{print $5}') 字节"
+
       # ① Rust 显示桥（release）→ libpojavexec.so
       # ② 退出捕获 hook jar（javac --release 17）
       # ③ tauri android build --apk --debug --target aarch64

@@ -27,8 +27,10 @@
 //!    `data-file --json`（sunrise-data.bin）→ `--check`（完整性校验）。
 //!    修补产物：`<root>/.local/sunrise-client/26.3/`。
 //!    注：exporter 跑在 JDK 25 上（java-runtime-epsilon，[`ensure_java_runtime`]
-//!    可从 Mojang 官方源自动拉取）；移动端暂无 JDK 25 时本步骤明确报错，
-//!    可在桌面/CI 修补后经「文件夹导入」同步。
+//!    可自动拉取：桌面/CI 用 Mojang 官方源；Android 用 Termux openjdk-25 deb
+//!    （bionic aarch64，targetSdk 28 放行 exec，2026-12-07 用户裁定 termux
+//!    方案，见 [`crate::termux_jdk`]）；iOS 沙盒禁 exec → 明确报错走 CI
+//!    预修补导入。
 //!
 //! 3) **启动**（[`launch_command`]）：装配官方 Launch API v0.1.1 命令行
 //!    （`--resources <修补产物> --game-dir --home --width --height` +
@@ -245,11 +247,13 @@ pub fn import_dir() -> PathBuf {
 
 /// 导入桌面/CI 修补产物到 `<game_root>/sunrise/.local/sunrise-client/26.3`。
 ///
-/// 移动端没有 Mojang JDK 25 分发（exporter 跑不了），官方修补链路在设备端
-/// 无法闭环 —— 桌面端修补完成后把 `<game_root>/sunrise/.local/sunrise-client/`
-/// 目录同步到设备 `sunrise/import/sunrise-client/`（文件 App / adb push），
-/// 本函数将其递归并入正式目录，校验 `sunrise-resources.json` 清单与 stamp
-/// 齐备后置位 status()。已存在的目标文件跳过不覆盖（重传只补缺口）。
+/// 2026-12-07 起 Android 可在设备端直接修补（Termux openjdk-25 + APK 内置
+/// sunrise-prepare，见 [`ensure_prepare_kit`]）；本函数仍是 iOS（沙盒禁 exec）
+/// 与「不想下载 JDK」场景的备选：桌面端修补完成后把
+/// `<game_root>/sunrise/.local/sunrise-client/` 目录同步到设备
+/// `sunrise/import/sunrise-client/`（文件 App / adb push），本函数将其递归
+/// 并入正式目录，校验 `sunrise-resources.json` 清单与 stamp 齐备后置位
+/// status()。已存在的目标文件跳过不覆盖（重传只补缺口）。
 pub fn import_prepared(source: &std::path::Path) -> std::result::Result<ImportReport, String> {
     use std::path::PathBuf;
     // 候选源：<source>/26.3、<source>/sunrise-client/26.3、<source> 本身。
@@ -321,6 +325,68 @@ pub struct ImportReport {
     pub stamp_present: bool,
     #[serde(skip)]
     _imported_marker: std::path::PathBuf,
+}
+
+/// 确保修补 root 材料（research-lock.json + mods/sunrise/src/test/java）就位。
+///
+/// Android（v0.2.66 移动端修补，Termux 方案）：sunrise-prepare 需要
+/// `--root` 树里有 research-lock.json（钉住值 + exporter bundle key 哈希）与
+/// parity exporter 源（`mods/sunrise/src/test/java/`，javac -sourcepath）。
+/// CI 在构建 APK 时把这两个材料从 submodule 打成 `libsunrise_kit.tar.xz`
+/// 随 jniLibs 分发（与 sunrise-prepare 二进制同源同 commit），安装后落位
+/// nativeLibraryDir；本函数在首次修补（或 APK 更新后）将其解包到 [`dir`]，
+/// 并同步一份 research-lock 到 `prepare/`（quartz [`pins`] 读它优先于编译期常量）。
+/// 桌面/CI：开发树天然具备，直接放行。
+pub fn ensure_prepare_kit() -> Result<()> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
+    }
+    #[cfg(target_os = "android")]
+    {
+        use sha1::Sha1;
+        use sha2::Digest as _;
+        let Some(lib_dir) = crate::paths::native_lib_dir() else {
+            return Err(Error::Other(
+                "sunrise: 未注入 nativeLibraryDir（壳层启动注入缺失，修补材料不可达）".into(),
+            ));
+        };
+        let kit = lib_dir.join("libsunrise_kit.tar.xz");
+        if !kit.is_file() {
+            return Err(Error::Other(format!(
+                "sunrise: APK 未携带修补材料包（{} 不存在）—— 该 APK 构建缺 sunrise-prepare kit",
+                kit.display()
+            )));
+        }
+        // kit 内容随每次 APK 构建变化：以 kit 的 sha1 为 stamp，变更即重解包
+        let data = std::fs::read(&kit)?;
+        let want = hex::encode(Sha1::digest(&data));
+        let stamp = dir().join("prepare").join("kit-sha1.txt");
+        if stamp.is_file()
+            && std::fs::read_to_string(&stamp)
+                .map(|t| t.trim() == want)
+                .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        // 干净解包：上游删改 parity 文件后，旧 kit 残留会污染 exporter key 哈希
+        let _ = std::fs::remove_dir_all(dir().join("mods"));
+        let _ = std::fs::remove_file(dir().join("research-lock.json"));
+        // 解包进度旁路（extract_tar_xz 的 try_send 到已关闭通道即静默丢弃）
+        crate::runtime::extract_tar_xz(&kit, &dir(), mpsc::channel(1).0)?;
+        std::fs::create_dir_all(dir().join("prepare"))?;
+        std::fs::write(&stamp, &want)?;
+        // 单一事实源：让 quartz pins() 跟随 APK 内置 kit（而非编译期常量）
+        let _ = std::fs::copy(
+            dir().join("research-lock.json"),
+            dir().join("prepare").join("research-lock.json"),
+        );
+        crate::eventlog::event(
+            "APP",
+            &format!("sunrise 修补材料包已解包（kit sha1 {want}）"),
+        );
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -615,6 +681,16 @@ pub fn find_prepare_bin(explicit: Option<&Path>) -> Option<PathBuf> {
     if bundled.is_file() {
         return Some(bundled);
     }
+    // Android（v0.2.66 移动端修补）：CI 以 libsunrise_prepare.so 把
+    // sunrise-prepare 打进 APK jniLibs，安装后落位 nativeLibraryDir
+    // （可 exec，targetSdk 28 与 JVM pack 同约束）。
+    #[cfg(target_os = "android")]
+    if let Some(lib_dir) = crate::paths::native_lib_dir() {
+        let cand = lib_dir.join("libsunrise_prepare.so");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
     which_sunrise("sunrise-prepare")
 }
 
@@ -664,7 +740,7 @@ pub async fn probe_needs(opts: &PrepareOptions) -> Result<NeedsReport> {
     })
 }
 
-/// 叠加 JAVA_HOME/PATH/SUNRISE_PREPARE_JOBS 的环境表。
+/// 叠加 JAVA_HOME/PATH/LD_LIBRARY_PATH/SUNRISE_PREPARE_JOBS 的环境表。
 fn java_env(opts: &PrepareOptions) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     if let Some(home) = opts
@@ -678,6 +754,24 @@ fn java_env(opts: &PrepareOptions) -> BTreeMap<String, String> {
                 .map(|p| format!("{bin}:{}", p.to_string_lossy()))
                 .unwrap_or_else(|| bin.to_string());
             env.insert("PATH".into(), path);
+        }
+        // Android（Termux openjdk，v0.2.66）：JDK 自带库 + 依赖 .so 同装在
+        // <jdk>/lib（libz.so.1 / libandroid-spawn / libasound…）；
+        // libandroid-spawn 自身依赖的 libc++_shared.so 在壳层 nativeLibraryDir
+        // —— 两条都给，java/javac 由 sunrise-prepare spawn，继承本表。
+        #[cfg(target_os = "android")]
+        {
+            let mut entries = vec![home.join("lib").display().to_string()];
+            if let Some(lib_dir) = crate::paths::native_lib_dir() {
+                entries.push(lib_dir.display().to_string());
+            }
+            if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+                let existing = existing.to_string_lossy().into_owned();
+                if !existing.is_empty() {
+                    entries.push(existing);
+                }
+            }
+            env.insert("LD_LIBRARY_PATH".into(), entries.join(":"));
         }
     }
     if let Some(jobs) = opts.jobs {
@@ -723,7 +817,7 @@ pub async fn prepare<F: FnMut(&str) + Send>(
     if report.needs.jdk && !java_env(opts).contains_key("JAVA_HOME") {
         report.failed_step = Some(PrepareStep::Java);
         report.error = Some(format!(
-            "sunrise: exporter 需要 JDK {JAVA_MAJOR}（{JAVA_COMPONENT}）—— 桌面/CI 先安装 Java 运行时，或将修补目录同步到设备"
+            "sunrise: exporter 需要 JDK {JAVA_MAJOR}（{JAVA_COMPONENT}）—— 桌面/CI 走 Mojang 官方源；Android 先点「补装 JDK 25」（Termux 构建，约 118 MB）再修补；iOS 请用 CI 预修补产物"
         ));
         return Ok(report);
     }
@@ -955,8 +1049,10 @@ fn json_message_of(line: &str) -> Option<String> {
 // Mojang Java 运行时（exporter JVM，桌面/CI）
 // ---------------------------------------------------------------------------
 
-/// 确保主机平台的 Mojang JDK（java-runtime-epsilon，Java 25）就绪。
-/// 移动端无 Mojang 运行时分发 → 明确报错。
+/// 确保主机平台的 JDK 25（java-runtime-epsilon）就绪。
+/// Android：Mojang 无分发 → Termux openjdk-25 deb（bionic aarch64，含 javac，
+/// 见 [`crate::termux_jdk`]，2026-12-07 用户裁定 termux 方案）；
+/// iOS：沙盒禁 exec 未签名二进制 → 明确报错走 CI 预修补导入。
 pub async fn ensure_java_runtime(
     client: &reqwest::Client,
     events: mpsc::Sender<ProgressEvent>,
@@ -966,75 +1062,82 @@ pub async fn ensure_java_runtime(
     if marker.is_file() {
         return Ok(dest);
     }
-    let (os_key, _arch_key) = java_runtime_platform();
-    if os_key.is_empty() {
-        return Err(Error::Other(
-            "sunrise: 当前平台没有 Mojang Java 运行时分发 —— 请在桌面/CI 修补后同步目录".into(),
-        ));
+    #[cfg(target_os = "android")]
+    {
+        return crate::termux_jdk::ensure(client, events).await;
     }
-    let text = crate::mirror::get_text(client, JAVA_RUNTIMES_URL).await?;
-    let v: serde_json::Value = serde_json::from_str(&text)?;
-    let entry = v
-        .get(&os_key)
-        .and_then(|o| o.get(&pins().java_component))
-        .and_then(|c| c.as_array())
-        .and_then(|a| a.first())
-        .ok_or_else(|| {
-            Error::Other(format!("sunrise: 运行时索引缺少 {os_key}/{JAVA_COMPONENT}"))
-        })?;
-    let manifest_url = entry
-        .get("manifest")
-        .and_then(|m| m.get("url"))
-        .and_then(|u| u.as_str())
-        .ok_or_else(|| Error::Other("sunrise: 运行时条目缺 manifest url".into()))?;
-    let manifest_text = crate::mirror::get_text(client, manifest_url).await?;
-    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)?;
-    let files = manifest
-        .get("files")
-        .and_then(|f| f.as_array())
-        .ok_or_else(|| Error::Other("sunrise: 运行时 manifest 缺 files".into()))?;
-    let mut tasks = Vec::new();
-    for f in files {
-        let path = f.get("path").and_then(|p| p.as_str()).unwrap_or("");
-        let ftype = f.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        if path.is_empty() || ftype != "file" {
-            continue;
+    #[cfg(not(target_os = "android"))]
+    {
+        let (os_key, _arch_key) = java_runtime_platform();
+        if os_key.is_empty() {
+            return Err(Error::Other(
+                "sunrise: 当前平台没有 Mojang Java 运行时分发 —— 请在桌面/CI 修补后同步目录".into(),
+            ));
         }
-        let raw = f.get("downloads").and_then(|d| d.get("raw"));
-        let url = raw.and_then(|r| r.get("url")).and_then(|u| u.as_str());
-        let sha1 = raw.and_then(|r| r.get("sha1")).and_then(|s| s.as_str());
-        let size = raw.and_then(|r| r.get("size")).and_then(|s| s.as_u64());
-        let (Some(url), Some(sha1)) = (url, sha1) else {
-            continue;
-        };
-        tasks.push(DownloadTask {
-            source: Source::Url(url.to_string()),
-            dest: dest.join(path),
-            hash: Some(HashSpec::sha1(sha1)),
-            size,
-            label: format!("sunrise:jdk:{path}"),
-        });
+        let text = crate::mirror::get_text(client, JAVA_RUNTIMES_URL).await?;
+        let v: serde_json::Value = serde_json::from_str(&text)?;
+        let entry = v
+            .get(&os_key)
+            .and_then(|o| o.get(&pins().java_component))
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .ok_or_else(|| {
+                Error::Other(format!("sunrise: 运行时索引缺少 {os_key}/{JAVA_COMPONENT}"))
+            })?;
+        let manifest_url = entry
+            .get("manifest")
+            .and_then(|m| m.get("url"))
+            .and_then(|u| u.as_str())
+            .ok_or_else(|| Error::Other("sunrise: 运行时条目缺 manifest url".into()))?;
+        let manifest_text = crate::mirror::get_text(client, manifest_url).await?;
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_text)?;
+        let files = manifest
+            .get("files")
+            .and_then(|f| f.as_array())
+            .ok_or_else(|| Error::Other("sunrise: 运行时 manifest 缺 files".into()))?;
+        let mut tasks = Vec::new();
+        for f in files {
+            let path = f.get("path").and_then(|p| p.as_str()).unwrap_or("");
+            let ftype = f.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if path.is_empty() || ftype != "file" {
+                continue;
+            }
+            let raw = f.get("downloads").and_then(|d| d.get("raw"));
+            let url = raw.and_then(|r| r.get("url")).and_then(|u| u.as_str());
+            let sha1 = raw.and_then(|r| r.get("sha1")).and_then(|s| s.as_str());
+            let size = raw.and_then(|r| r.get("size")).and_then(|s| s.as_u64());
+            let (Some(url), Some(sha1)) = (url, sha1) else {
+                continue;
+            };
+            tasks.push(DownloadTask {
+                source: Source::Url(url.to_string()),
+                dest: dest.join(path),
+                hash: Some(HashSpec::sha1(sha1)),
+                size,
+                label: format!("sunrise:jdk:{path}"),
+            });
+        }
+        if tasks.is_empty() {
+            return Err(Error::Other("sunrise: 运行时 manifest 无可下载文件".into()));
+        }
+        let plan = crate::download::DownloadPlan::new(tasks);
+        // v0.2.66：不再钉死 8 并发 —— 统一走 settings 生效并发（自动数百量级）。
+        let summary = crate::download::execute(
+            &plan,
+            client,
+            crate::settings::effective_download_concurrency(),
+            events,
+        )
+        .await?;
+        if summary.failed > 0 {
+            return Err(Error::Other(format!(
+                "sunrise: Java 运行时下载失败（{} 个文件）",
+                summary.failed
+            )));
+        }
+        tokio::fs::write(&marker, b"ok\n").await?;
+        Ok(dest)
     }
-    if tasks.is_empty() {
-        return Err(Error::Other("sunrise: 运行时 manifest 无可下载文件".into()));
-    }
-    let plan = crate::download::DownloadPlan::new(tasks);
-    // v0.2.66：不再钉死 8 并发 —— 统一走 settings 生效并发（自动数百量级）。
-    let summary = crate::download::execute(
-        &plan,
-        client,
-        crate::settings::effective_download_concurrency(),
-        events,
-    )
-    .await?;
-    if summary.failed > 0 {
-        return Err(Error::Other(format!(
-            "sunrise: Java 运行时下载失败（{} 个文件）",
-            summary.failed
-        )));
-    }
-    tokio::fs::write(&marker, b"ok\n").await?;
-    Ok(dest)
 }
 
 /// Mojang 运行时平台键；空 = 无分发。

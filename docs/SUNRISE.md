@@ -110,11 +110,17 @@ prepared 产物全部由用户设备/CI 从 Mojang 官方源在本地生成，�
 4. **后端**：iOS Metal / Android Vulkan（上游 `backend_order` 补分支）；
    `audio` feature 关闭（`--headless` 走 `Audio::silent`，cpal 不编入）；
    音频后续经平台 sound hook 接 AVAudioEngine/oboe。
-5. **修补产物移动端方案**：桌面/CI 修补（sunrise-prepare + JDK 25）后把
+5. **修补产物移动端方案**（v0.2.66 更新，2026-12-07 用户裁定 termux 方案）：
+   **Android 设备端直接修补全链路已打通** —— ① APK jniLibs 内置
+   `libsunrise_prepare.so`（CI 从 submodule 交叉编译，落位 nativeLibraryDir）+
+   修补材料包 `libsunrise_kit.tar.xz`（research-lock + parity 源，首修前解包
+   到 sunrise/）；② JDK 25 运行时下载 Termux openjdk-25 deb（bionic aarch64
+   含 javac，targetSdk 28 放行 exec，与 Termux 同款方案）；③ quartz-core
+   `termux_jdk.rs` 负责 deb 下载（sha256 钉住 + TUNA 镜像回退）与解包安装。
+   iOS 沙盒禁 exec 未签名二进制，仍走桌面/CI 修补后把
    `<game_root>/sunrise/.local/sunrise-client/` 同步到设备 `sunrise/import/`
    （文件 App / adb），tauri 命令 `sunrise_import_prepared` 校验清单后递归
-   并入正式目录（已有文件跳过，重传只补缺口）。JDK 25 无 Mojang 移动端
-   分发，设备端不跑 exporter。
+   并入正式目录（已有文件跳过，重传只补缺口）。
 6. **CI**：ios.yml（submodules: recursive + 引擎宿主 aarch64-apple-ios 构建
    → Externals）；android.yml（submodules + 后续轮接线）；ci.yml（修复
    `branches: ain]` 触发 bug + 新增 `sunrise-engine` 桌面腿产出二进制）。

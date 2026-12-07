@@ -197,6 +197,41 @@ fn jni_internal_files_dir(
     jni_file_path(env, &file)
 }
 
+/// 壳层 nativeLibraryDir（APK jniLibs 解包落位目录，可 exec）。
+///
+/// ApplicationInfo.nativeLibraryDir 直解。v0.2.66 修补用途：
+/// 1. CI 以 libsunrise_prepare.so 随 APK jniLibs 分发 sunrise-prepare，
+///    quartz 的 find_prepare_bin 在此目录按名查找（见 paths.rs 注）；
+/// 2. 修补材料包 libsunrise_kit.tar.xz 同落位（首修前解包到 sunrise/）；
+/// 3. Termux openjdk 的 libandroid-spawn.so → libc++_shared.so 依赖链
+///    在此解析（java 子进程 LD_LIBRARY_PATH 兜底项）。
+#[cfg(target_os = "android")]
+fn jni_native_library_dir(env: &mut jni::JNIEnv, context: &jni::objects::JObject) -> Option<PathBuf> {
+    let info = env
+        .call_method(
+            context,
+            "getApplicationInfo",
+            "()Landroid/content/pm/ApplicationInfo;",
+            &[],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    if info.is_null() {
+        return None;
+    }
+    let dir = env
+        .get_field(&info, "nativeLibraryDir", "Ljava/lang/String;")
+        .ok()?
+        .l()
+        .ok()?;
+    if dir.is_null() {
+        return None;
+    }
+    let s: String = env.get_string((&dir).into()).ok()?.into();
+    (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
 // ---------------------------------------------------------------------------
 // 存储权限（完整文件权限）
 // ---------------------------------------------------------------------------
@@ -500,6 +535,15 @@ fn init_storage() -> StorageDiag {
     #[cfg(target_os = "android")]
     if let Some(internal) = resolve_android_internal() {
         paths::set_runtime_jres_root(internal.join("jres"));
+    }
+
+    // v0.2.66 移动端修补：注入 nativeLibraryDir —— sunrise-prepare（APK jniLibs
+    // 的 libsunrise_prepare.so）与修补材料包（libsunrise_kit.tar.xz）落位此目录，
+    // quartz find_prepare_bin / ensure_prepare_kit / java 子进程 LD_LIBRARY_PATH
+    // 都从这里解析（见 quartz-core/src/paths.rs 注）。
+    #[cfg(target_os = "android")]
+    if let Some(lib_dir) = with_jni(|env, context| jni_native_library_dir(env, context)) {
+        paths::set_native_lib_dir(lib_dir);
     }
 
     // iOS：JRE pack 随沙盒容器（dlopen 允许，无 FUSE noexec 问题）；
@@ -3005,6 +3049,19 @@ async fn sunrise_download(
 async fn sunrise_prepare_run(app: AppHandle, complete: Option<bool>) -> Result<(), String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
+        // v0.2.66 移动端修补：先确保修补 root 材料就位（Android：APK jniLibs
+        // 的 libsunrise_kit.tar.xz 解包到 sunrise/；桌面：开发树天然具备直接放行）。
+        let log_app0 = app2.clone();
+        if let Err(e) = quartz_core::sunrise::ensure_prepare_kit() {
+            let _ = log_app0.emit(
+                "sunrise://progress",
+                &json!({
+                    "stage": "修补材料就位失败", "current": 0, "total": 0,
+                    "file": "", "bytes": 0, "done": false, "error": e.to_string(),
+                }),
+            );
+            return;
+        }
         let log_app = app2.clone();
         let opts = quartz_core::sunrise::PrepareOptions {
             complete: complete.unwrap_or(true),
@@ -3042,8 +3099,10 @@ async fn sunrise_prepare_run(app: AppHandle, complete: Option<bool>) -> Result<(
     Ok(())
 }
 
-/// 自动安装 exporter 用的 Mojang JDK（java-runtime-epsilon，Java 25）。
-/// 仅桌面/CI 有官方运行时分发；移动端明确报错。
+/// 自动安装 exporter 用的 JDK 25（java-runtime-epsilon）。
+/// 桌面/CI：Mojang 官方源；Android：Termux openjdk-25 deb（bionic aarch64，
+/// 含 javac，targetSdk 28 放行 exec —— 2026-12-07 用户裁定 termux 方案）；
+/// iOS：沙盒禁 exec，明确报错走 CI 预修补导入。
 #[tauri::command]
 async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
@@ -3082,12 +3141,12 @@ async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// 一键获取官方 CI 预修补产物（移动端修补方案）：下载 GitHub release 的
+/// 一键获取官方 CI 预修补产物：下载 GitHub release 的
 /// sunrise-prepared-26.3.tar.xz（自动 ghfast/gh-proxy 镜像回退）→ 解包到
 /// sunrise/import → import_prepared 并入 .local/sunrise-client/26.3 → 完成。
-/// 为什么移动端不本地跑 sunrise-prepare：官方修补要 spawn JDK 25 的
-/// javac/exporter JVM —— Android exec 受限 + tagfix shim 传递链复杂、
-/// iOS 沙盒禁 exec 未签名二进制；CI 预修补产物全平台可直接导入。
+/// 2026-12-07 起 Android 已可设备端修补（Termux openjdk-25 + APK 内置
+/// sunrise-prepare，见 sunrise_prepare_run/ensure_prepare_kit）；本命令保留为
+/// iOS（沙盒禁 exec）与「不想下载 JDK」场景的备选：无需 JDK，下载导入即解锁。
 /// 进度：`sunrise://progress`（与 sunrise_download 同构）。
 #[tauri::command]
 async fn sunrise_fetch_prepared(app: AppHandle) -> Result<(), String> {

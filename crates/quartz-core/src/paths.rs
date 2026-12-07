@@ -121,6 +121,30 @@ pub fn runtime_root() -> Option<PathBuf> {
     RUNTIME_ROOT.lock().expect("RUNTIME_ROOT 锁中毒").clone()
 }
 
+/// 壳层 nativeLibraryDir（APK jniLibs 解包落位目录，可 exec）。
+///
+/// Android 用途（v0.2.66 移动端修补）：
+/// 1. CI 以 `libsunrise_prepare.so` 把 sunrise-prepare 打进 APK jniLibs，
+///    安装后落位本目录 —— [`crate::sunrise::find_prepare_bin`] 在此查找；
+/// 2. 修补材料包 `libsunrise_kit.tar.xz`（research-lock + parity 源）同落位，
+///    首次修补前解包到 sunrise/；
+/// 3. Termux openjdk 的 libandroid-spawn.so 依赖 libc++_shared.so —— 同在
+///    本目录，java 子进程 LD_LIBRARY_PATH 兜底解析（壳层 JNI 注入）。
+static NATIVE_LIB_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// 注入壳层 nativeLibraryDir（Android 壳层启动时经 JNI 取 ApplicationInfo）。
+pub fn set_native_lib_dir(dir: PathBuf) {
+    *NATIVE_LIB_DIR.lock().expect("NATIVE_LIB_DIR 锁中毒") = Some(dir);
+}
+
+/// 壳层 nativeLibraryDir（未注入返回 None；桌面/CI 恒 None）。
+pub fn native_lib_dir() -> Option<PathBuf> {
+    NATIVE_LIB_DIR
+        .lock()
+        .expect("NATIVE_LIB_DIR 锁中毒")
+        .clone()
+}
+
 /// 注入可 exec 的 JVM pack 根目录（Android 壳层注入内部私有目录）。
 pub fn set_runtime_jres_root(root: PathBuf) {
     *RUNTIME_JRES_ROOT.lock().expect("RUNTIME_JRES_ROOT 锁中毒") = Some(root);

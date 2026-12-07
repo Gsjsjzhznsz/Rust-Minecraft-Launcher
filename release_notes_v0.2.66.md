@@ -72,3 +72,34 @@
   写入往返 / 清理只删过期不删活跃文件；download 既有断点/哈希测试全过）。
 - `cargo clippy -p quartz-core --all-targets -- -D warnings` 干净；
   `cargo fmt --all` 干净。
+
+## 移动端修补全链路（Termux 方案，2026-12-07 用户裁定）
+
+- **Android 设备端直接修补打通**：此前判定「Android exec 受限、需 CI 代跑」
+  不成立 —— APK 本就 targetSdk 28（Termux/Pojav 同款），exec() 应用目录文件
+  与 JVM pack 同约束放行。本轮补齐三件套：
+  1. `sunrise-prepare` 官方修补二进制：CI（android.yml 新 step）从 submodule
+     交叉编译 aarch64-linux-android，以 `libsunrise_prepare.so` 入 APK
+     jniLibs，安装落位 nativeLibraryDir（quartz `find_prepare_bin` 新增查找）；
+  2. 修补材料包：research-lock.json + parity exporter 源（mods/sunrise/
+     src/test/java）由 CI 打成 `libsunrise_kit.tar.xz` 同入 jniLibs，首次修补
+     前按 kit sha1 stamp 解包到 `sunrise/`（`ensure_prepare_kit`，同步
+     research-lock 到 prepare/ 供 quartz pins 单源）；
+  3. JDK 25：Mojang 无 Android 分发 → **Termux openjdk-25 deb**
+     （25.0.5.1，bionic aarch64，bin/java + bin/javac 齐备）—— 新模块
+     `quartz-core/termux_jdk.rs`：9 个 deb（JDK + 依赖闭包
+     libandroid-spawn/shmem/sysv-semaphore、alsa-lib、libiconv、
+     libjpeg-turbo、littlecms、zlib，全部 sha256 钉住 + TUNA 镜像整批回退）
+     → ar 流式解析 data.tar.xz → 解包安装进
+     `sunrise/java/java-runtime-epsilon`（JVM 子树 rename + 依赖库并入
+     `<jdk>/lib`），LD_LIBRARY_PATH 由 `java_env` 注入（libc++_shared.so
+     经 nativeLibraryDir 兜底）。依赖闭包按解包后全量 readelf DT_NEEDED
+     实测钉死。
+- exporter 预编译 bundle 缺失时设备上用 Termux javac 直接编译（首次修补
+  数分钟）；`java_env` 报错文案同步更新。
+- UI（RustMcPage）：按钮改「②′ 补装 JDK 25（Android 用 Termux 构建）」、
+  「②″ 一键获取 CI 修补产物（iOS/免下载 JDK 备选）」，hint 重写为三步走；
+  iOS 保持 CI 预修补产物导入路线不变。
+- 回归测试：ar 成员流式提取（合成 deb 奇偶尺寸）+ 布局映射（JVM 子树落位 /
+  依赖库并入 / 非 .so 跳过 / bin 执行位修复）；quartz-core 149 测试全绿、
+  clippy 干净；Android-only 代码块经 `--cfg __qz_shim` 宿主编译验证。
