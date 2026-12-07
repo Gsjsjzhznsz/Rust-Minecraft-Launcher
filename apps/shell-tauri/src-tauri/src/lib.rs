@@ -5543,8 +5543,8 @@ pub fn run() {
         &format!(
             "启动器启动 v{}（{} / {}）",
             env!("CARGO_PKG_VERSION"),
-            std::env::consts::os,
-            std::env::consts::arch
+            std::env::consts::OS,
+            std::env::consts::ARCH
         ),
     );
     // 崩溃证据落盘必须先于一切：setup/主线程 panic 与后续任何线程 panic 都有据可查
