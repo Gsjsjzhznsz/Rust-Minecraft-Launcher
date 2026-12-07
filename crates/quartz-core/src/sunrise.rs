@@ -72,9 +72,15 @@ pub fn version_json_url(manifest_sha1: &str) -> String {
     format!("https://piston-meta.mojang.com/v1/packages/{manifest_sha1}/{VANILLA_VERSION}.json")
 }
 
-/// Mojang Java 运行时产品索引（java_index_sha1 内嵌于路径）。
+/// Mojang Java 运行时产品索引。与上游 sunrise-prepare 的 RUNTIMES 常量
+/// 一致：路径段 2ec0cc96… 是 Mojang 的历史资源键，**不是**文件的内容
+/// sha1（实测该 URL 内容 sha1 为 0d928e40…，且会随运行时更新被 Mojang
+/// 原地重签发）。research-lock 的 java_index_sha1 是内容校验钉住值，
+/// 拿它拼 URL 会 404（CI 首跑实锤）。索引顶层键为平台（linux /
+/// mac-os / mac-os-arm64 / windows-x64 …），本实现按条目内的 manifest
+/// url + files[].downloads.raw sha1 逐文件校验，不依赖索引自身 sha1。
 pub const JAVA_RUNTIMES_URL: &str =
-    "https://launchermeta.mojang.com/v1/products/java-runtime/8265deaae99e5af99970dc19aabcd02695b32a56/all.json";
+    "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 /// 资产对象 CDN（官方）。
 pub const RESOURCES_BASE: &str = "https://resources.download.minecraft.net";
@@ -1068,7 +1074,7 @@ pub async fn ensure_java_runtime(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let (os_key, _arch_key) = java_runtime_platform();
+        let os_key = java_runtime_platform();
         if os_key.is_empty() {
             return Err(Error::Other(
                 "sunrise: 当前平台没有 Mojang Java 运行时分发 —— 请在桌面/CI 修补后同步目录".into(),
@@ -1091,32 +1097,7 @@ pub async fn ensure_java_runtime(
             .ok_or_else(|| Error::Other("sunrise: 运行时条目缺 manifest url".into()))?;
         let manifest_text = crate::mirror::get_text(client, manifest_url).await?;
         let manifest: serde_json::Value = serde_json::from_str(&manifest_text)?;
-        let files = manifest
-            .get("files")
-            .and_then(|f| f.as_array())
-            .ok_or_else(|| Error::Other("sunrise: 运行时 manifest 缺 files".into()))?;
-        let mut tasks = Vec::new();
-        for f in files {
-            let path = f.get("path").and_then(|p| p.as_str()).unwrap_or("");
-            let ftype = f.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if path.is_empty() || ftype != "file" {
-                continue;
-            }
-            let raw = f.get("downloads").and_then(|d| d.get("raw"));
-            let url = raw.and_then(|r| r.get("url")).and_then(|u| u.as_str());
-            let sha1 = raw.and_then(|r| r.get("sha1")).and_then(|s| s.as_str());
-            let size = raw.and_then(|r| r.get("size")).and_then(|s| s.as_u64());
-            let (Some(url), Some(sha1)) = (url, sha1) else {
-                continue;
-            };
-            tasks.push(DownloadTask {
-                source: Source::Url(url.to_string()),
-                dest: dest.join(path),
-                hash: Some(HashSpec::sha1(sha1)),
-                size,
-                label: format!("sunrise:jdk:{path}"),
-            });
-        }
+        let (tasks, exec_files) = java_runtime_tasks(&manifest, &dest)?;
         if tasks.is_empty() {
             return Err(Error::Other("sunrise: 运行时 manifest 无可下载文件".into()));
         }
@@ -1135,25 +1116,89 @@ pub async fn ensure_java_runtime(
                 summary.failed
             )));
         }
+        mark_executable(&exec_files).await;
         tokio::fs::write(&marker, b"ok\n").await?;
         Ok(dest)
     }
 }
 
-/// Mojang 运行时平台键；空 = 无分发。
-fn java_runtime_platform() -> (String, String) {
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    };
-    match crate::platform::host_os() {
-        crate::platform::HostOs::Linux => ("linux".into(), arch.to_string()),
-        crate::platform::HostOs::Macos => ("mac-os".into(), arch.to_string()),
-        crate::platform::HostOs::Windows => ("windows".into(), arch.to_string()),
-        _ => (String::new(), String::new()),
+/// Mojang 运行时平台键（索引顶层键）；空 = 无分发。与上游 sunrise-prepare
+/// install_runtime 的映射一致：linux 的 aarch64 无官方分发（Android 走
+/// Termux），mac arm64 用独立键 mac-os-arm64，windows 键必带架构后缀
+/// （顶层没有裸 "windows" 键）。
+fn java_runtime_platform() -> String {
+    match (crate::platform::host_os(), std::env::consts::ARCH) {
+        (crate::platform::HostOs::Linux, "x86_64") => "linux".into(),
+        (crate::platform::HostOs::Linux, "x86") => "linux-i386".into(),
+        (crate::platform::HostOs::Macos, "aarch64") => "mac-os-arm64".into(),
+        (crate::platform::HostOs::Macos, "x86_64") => "mac-os".into(),
+        (crate::platform::HostOs::Windows, "x86_64") => "windows-x64".into(),
+        (crate::platform::HostOs::Windows, "aarch64") => "windows-arm64".into(),
+        (crate::platform::HostOs::Windows, "x86") => "windows-x86".into(),
+        _ => String::new(),
     }
 }
+
+/// 从 Mojang 运行时 manifest 组装下载任务。注意 manifest.files 是
+/// 「路径 → 条目」字典（不是数组，与 version JSON 的 libraries 不同）；
+/// 条目 type=="file" 且 downloads.raw 提供 url/sha1/size；executable==true
+/// 的（bin/java、bin/javac…）落盘后要补执行位。返回（下载任务，需 chmod
+/// 的文件）。
+fn java_runtime_tasks(
+    manifest: &serde_json::Value,
+    dest: &Path,
+) -> Result<(Vec<DownloadTask>, Vec<PathBuf>)> {
+    let files = manifest
+        .get("files")
+        .and_then(|f| f.as_object())
+        .ok_or_else(|| Error::Other("sunrise: 运行时 manifest 缺 files".into()))?;
+    let mut tasks = Vec::new();
+    let mut exec_files = Vec::new();
+    for (path, f) in files {
+        let ftype = f.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if ftype != "file" {
+            continue;
+        }
+        let raw = f.get("downloads").and_then(|d| d.get("raw"));
+        let url = raw.and_then(|r| r.get("url")).and_then(|u| u.as_str());
+        let sha1 = raw.and_then(|r| r.get("sha1")).and_then(|s| s.as_str());
+        let size = raw.and_then(|r| r.get("size")).and_then(|s| s.as_u64());
+        let (Some(url), Some(sha1)) = (url, sha1) else {
+            continue;
+        };
+        tasks.push(DownloadTask {
+            source: Source::Url(url.to_string()),
+            dest: dest.join(path),
+            hash: Some(HashSpec::sha1(sha1)),
+            size,
+            label: format!("sunrise:jdk:{path}"),
+        });
+        if f.get("executable")
+            .and_then(|e| e.as_bool())
+            .unwrap_or(false)
+        {
+            exec_files.push(dest.join(path));
+        }
+    }
+    Ok((tasks, exec_files))
+}
+
+/// manifest 以 "executable": true 标记 bin/java 等可执行文件；下载器只落
+/// 文件不动权限位，这里统一补 +x，否则 exporter JVM 无法 exec（上游
+/// runtime_in 直接跑 <home>/bin/java）。
+#[cfg(unix)]
+async fn mark_executable(files: &[PathBuf]) {
+    use std::os::unix::fs::PermissionsExt;
+    for p in files {
+        if let Ok(meta) = tokio::fs::metadata(p).await {
+            let mut perm = meta.permissions();
+            perm.set_mode(perm.mode() | 0o755);
+            let _ = tokio::fs::set_permissions(p, perm).await;
+        }
+    }
+}
+#[cfg(not(unix))]
+async fn mark_executable(_files: &[PathBuf]) {}
 
 // ---------------------------------------------------------------------------
 // 状态 & 启动
@@ -1468,6 +1513,62 @@ mod tests {
         let tasks = library_tasks(&vj);
         assert_eq!(tasks.len(), 1);
         assert!(tasks[0].label.starts_with("sunrise:"));
+    }
+
+    #[test]
+    fn java_runtime_manifest_is_path_keyed_object() {
+        // Mojang epsilon manifest 真实形状：files 是「路径 → 条目」字典
+        // （不是数组），executable 标记 bin/java —— 此前按数组解析
+        // （as_array → None）必报「运行时 manifest 缺 files」。
+        let manifest = json!({
+            "files": {
+                "bin": { "type": "directory" },
+                "bin/java": {
+                    "type": "file",
+                    "executable": true,
+                    "downloads": { "raw": {
+                        "url": "https://piston-data.mojang.com/v1/objects/abc/j",
+                        "sha1": "abc0000000000000000000000000000000000000",
+                        "size": 3
+                    }}
+                },
+                "lib/modules": {
+                    "type": "file",
+                    "downloads": { "raw": {
+                        "url": "https://piston-data.mojang.com/v1/objects/def/m",
+                        "sha1": "def0000000000000000000000000000000000000",
+                        "size": 9
+                    }}
+                },
+                "release": { "type": "file", "downloads": {} }
+            }
+        });
+        let dest = Path::new("/jdk");
+        let (tasks, exec) = java_runtime_tasks(&manifest, dest).expect("tasks");
+        assert_eq!(tasks.len(), 2, "directory 与缺 raw 的条目跳过");
+        assert!(tasks.iter().all(|t| t.dest.starts_with(dest)));
+        assert_eq!(tasks[0].label, "sunrise:jdk:bin/java");
+        assert_eq!(
+            tasks[0].hash.as_ref().unwrap().value,
+            "abc0000000000000000000000000000000000000"
+        );
+        assert_eq!(exec, vec![dest.join("bin/java")]);
+        let (empty, exec_empty) = java_runtime_tasks(&json!({ "files": {} }), dest).expect("empty");
+        assert!(empty.is_empty() && exec_empty.is_empty());
+        // files 缺失或为数组（错误形状）必须显式报错，不能静默 0 任务。
+        assert!(java_runtime_tasks(&json!({ "files": [] }), dest).is_err());
+        assert!(java_runtime_tasks(&json!({}), dest).is_err());
+    }
+
+    #[test]
+    fn java_runtime_url_uses_upstream_resource_key() {
+        // 路径段是 Mojang 历史资源键（与上游 sunrise-prepare 的 RUNTIMES
+        // 常量一致），不是内容 sha1 —— 拿 research-lock 的 java_index_sha1
+        // 拼 URL 会 404（CI 首跑实锤）。
+        assert!(JAVA_RUNTIMES_URL.starts_with(
+            "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json"
+        ));
+        assert!(!JAVA_RUNTIMES_URL.contains("8265deaa"));
     }
 
     #[test]

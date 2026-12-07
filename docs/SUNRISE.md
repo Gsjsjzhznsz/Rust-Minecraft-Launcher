@@ -40,7 +40,8 @@ sunrise-prepare 的 usage 文本），UI 入口在 Rust MC 页「Sunrise 26.3」
    产物 `<game_root>/sunrise/.local/sunrise-client/26.3/`。
    exporter 需要 JDK 25（`java-runtime-epsilon`）：桌面/CI 用
    `sunrise_java_install` 从 Mojang 官方运行时索引自动拉取
-   （`launchermeta.mojang.com/v1/products/java-runtime/<java_index_sha1>/all.json`）；
+   （`launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96…/all.json`，
+   路径段为 Mojang 历史资源键而非内容 sha1，索引会原地重签发）；
    移动端无 Mojang 运行时分发 → 明确报错，可在桌面修补后经文件夹导入同步
    `.local/sunrise-client/26.3`。
 3. **启动** `sunrise::launch_command`（tauri 命令 `sunrise_launch`）
