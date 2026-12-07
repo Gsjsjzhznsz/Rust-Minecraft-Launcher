@@ -515,11 +515,15 @@ pub async fn ensure_store(
     let plan = crate::download::DownloadPlan::new(tasks);
     let summary = crate::download::execute(&plan, client, concurrency, events).await?;
     if summary.failed > 0 {
-        // execute 在首个失败即停；资产对象允许缺失（断点续传，下次重试），
-        // 其余项缺失由 prepare 的 --check 与 sounds 结果兜底暴露。
-        eprintln!(
-            "sunrise: 下载存在 {} 个失败任务（将于下次重试）",
-            summary.failed
+        // execute 逐任务计数失败并跑完整个计划（不中断）；资产对象允许缺失
+        // （断点续传，下次重试），其余项缺失由 prepare 的 --check 与 sounds
+        // 结果兜底暴露。
+        crate::eventlog::warn(
+            "DL",
+            &format!(
+                "sunrise store 下载存在 {} 个失败任务（将于下次重试）",
+                summary.failed
+            ),
         );
     }
     Ok(summary)

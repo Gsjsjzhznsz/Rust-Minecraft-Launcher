@@ -385,6 +385,15 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
 
     let part = task.dest.with_extension("qz-part");
     let _ = tokio::fs::remove_file(&part).await;
+    // v0.2.66 热修：part 文件写入前必须先建父目录 —— 此前目录只在
+    // verify_and_commit（下载成功后）才创建，全新 store 的首个任务
+    // File::create(part) 直接「No such file or directory (os error 2)」，
+    // 连锁触发中止 → 整批资产全部缺失（缺 5148 项的根因）。
+    if let Some(parent) = part.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| Error::Other(crate::error::io_context(&e, parent)))?;
+    }
 
     // ②③ 分片快路径：size 已知、> 阈值、候选首个源（镜像优先）支持 Range。
     if let (Source::Url(url), Some(size)) = (&task.source, task.size) {
@@ -572,10 +581,10 @@ pub async fn execute(
                     .await;
             }
         }
-        // 任何失败即中止（可重试语义交给上层）。
-        if summary.failed > 0 {
-            break;
-        }
+        // v0.2.66 热修：不再「首个失败即中止」——数千资产对象里一个瞬时
+        // 错误就掐死整个计划，用户只会看到「缺 N 项资产，可重跑续传」。
+        // 改为失败计数并继续跑完剩余任务（每任务失败已带标签落事件日志
+        // 并推 UI「任务失败（可重试）」），与主流启动器的资产批处理一致。
     }
     crate::eventlog::event(
         "DL",
@@ -715,6 +724,41 @@ mod tests {
         assert_eq!(summary.skipped, 1);
         assert_eq!(summary.done, 0);
         assert_eq!(std::fs::read(&dest).unwrap(), b"stable");
+    }
+
+    #[tokio::test]
+    async fn creates_missing_parent_dirs_before_write() {
+        // v0.2.66 回归：全新 store 首个任务的目标目录不存在时，part 文件
+        // 写入前必须先建目录 —— 此前报「No such file or directory (os
+        // error 2)」并连锁中止整个计划（缺 5148 项资产的根因）。
+        let dir = tempfile_dir("mkdir-parents");
+        let src = dir.join("src.bin");
+        std::fs::File::create(&src)
+            .unwrap()
+            .write_all(b"asset bytes")
+            .unwrap();
+        // 深层嵌套且完全不存在：assets/objects/ab/<sha1>（模拟资产布局）。
+        let dest = dir
+            .join("store")
+            .join("assets")
+            .join("objects")
+            .join("ab")
+            .join(sha1_of(b"asset bytes"));
+        assert!(!dest.parent().unwrap().exists());
+        let plan = DownloadPlan::new(vec![DownloadTask {
+            source: Source::Local(src.clone()),
+            dest: dest.clone(),
+            hash: Some(HashSpec::sha1(sha1_of(b"asset bytes"))),
+            size: None,
+            label: "asset:first".into(),
+        }]);
+        let (tx, _rx) = mpsc::channel(64);
+        let summary = execute(&plan, &reqwest::Client::new(), 1, tx)
+            .await
+            .unwrap();
+        assert_eq!(summary.done, 1, "首个任务必须成功（目录自动创建）");
+        assert_eq!(summary.failed, 0);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"asset bytes");
     }
 
     fn tempfile_dir(tag: &str) -> PathBuf {

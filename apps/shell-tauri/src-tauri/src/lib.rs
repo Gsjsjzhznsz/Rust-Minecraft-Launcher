@@ -1255,19 +1255,29 @@ pub struct LogEntry {
     pub modified_ms: u64,
 }
 
-/// 列出启动日志（launch-*.log / game-*.log / quartz-crash.log，按修改时间倒序，最多 12 条）。
+/// 列出启动日志（launch-*.log / game-*.log / launcher-*.log /
+/// quartz-crash.log，按修改时间倒序，最多 16 条）。
+/// v0.2.66 热修：同时扫描两个日志目录 —— 游戏日志在 `<根>/logs`，
+/// 启动器事件日志（launcher-*.log）在 `<根>/.minecraft/logs`（paths::logs_dir），
+/// 此前只扫前者导致日志页面永远看不到启动器日志。
 #[tauri::command]
 fn list_logs() -> Vec<LogEntry> {
     let mut out: Vec<LogEntry> = Vec::new();
-    let dirs = [paths::game_root().join("logs")];
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let dirs = [paths::game_root().join("logs"), paths::logs_dir()];
     for dir in dirs {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if !(name.starts_with("launch-") && name.ends_with(".log"))
                     && !(name.starts_with("game-") && name.ends_with(".log"))
+                    && !(name.starts_with("launcher-") && name.ends_with(".log"))
                     && name != "quartz-crash.log"
                 {
+                    continue;
+                }
+                // 两目录可能同时存在同名文件（如 quartz-crash.log）：去重取首个。
+                if !seen.insert(name.clone()) {
                     continue;
                 }
                 let meta = e.metadata().ok();
@@ -1301,11 +1311,12 @@ fn list_logs() -> Vec<LogEntry> {
         }
     }
     out.sort_by_key(|e| std::cmp::Reverse(e.modified_ms));
-    out.truncate(12);
+    out.truncate(16);
     out
 }
 
 /// 读取日志尾部（最多 300 行，单行截断 500 字符；读 quartz-crash.log 时取内部目录）。
+/// v0.2.66 热修：launcher-*.log 在 `<根>/.minecraft/logs`，与游戏日志分目录解析。
 #[tauri::command]
 fn read_log_tail(name: String) -> Result<String, String> {
     if name.contains("..") || name.contains('/') || name.contains('\\') {
@@ -1313,6 +1324,8 @@ fn read_log_tail(name: String) -> Result<String, String> {
     }
     let path = if name == "quartz-crash.log" {
         CRASH_LOG.get().cloned().ok_or("崩溃日志不可用")?
+    } else if name.starts_with("launcher-") {
+        paths::logs_dir().join(&name)
     } else {
         paths::game_root().join("logs").join(&name)
     };

@@ -176,11 +176,14 @@ fn write_line(level: &str, cat: &str, msg: &str) {
 
 /// 清理日志目录：launcher-*.log / game-*.log / launch-*.log 三类，
 /// 「超保留天数」或「总量超限」时从旧到新删；活跃文件永不删除。
+/// v0.2.66 热修：同时扫两个目录 —— launcher-* 在 `<根>/.minecraft/logs`，
+/// 而 game-* / launch-* 实际写在 `<根>/logs`（game_bridge），此前只扫前者
+/// 导致游戏日志永远清不到（无限堆积的老问题依旧存在）。
 fn cleanup_logs() {
-    let dir = crate::paths::logs_dir();
-    let Ok(rd) = std::fs::read_dir(&dir) else {
-        return;
-    };
+    let dirs = [
+        crate::paths::logs_dir(),
+        crate::paths::game_root().join("logs"),
+    ];
 
     let retention_days = i64::from(settings::effective_log_retention_days());
     let cutoff = SystemTime::now()
@@ -196,24 +199,29 @@ fn cleanup_logs() {
         .and_then(|g| g.as_ref().map(|s| s.path.clone()));
 
     let mut files: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let keep = name.starts_with("launcher-") && name.ends_with(".log")
-            || name.starts_with("game-") && name.ends_with(".log")
-            || name.starts_with("launch-") && name.ends_with(".log");
-        if !keep {
+    for dir in &dirs {
+        let Ok(rd) = std::fs::read_dir(dir) else {
             continue;
-        }
-        let p = e.path();
-        if active.as_ref() == Some(&p) {
-            continue;
-        }
-        let meta = match e.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
         };
-        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        files.push((mtime, p, meta.len()));
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let keep = name.starts_with("launcher-") && name.ends_with(".log")
+                || name.starts_with("game-") && name.ends_with(".log")
+                || name.starts_with("launch-") && name.ends_with(".log");
+            if !keep {
+                continue;
+            }
+            let p = e.path();
+            if active.as_ref() == Some(&p) {
+                continue;
+            }
+            let meta = match e.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            files.push((mtime, p, meta.len()));
+        }
     }
 
     if files.is_empty() {
