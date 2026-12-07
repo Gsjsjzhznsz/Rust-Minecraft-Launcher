@@ -126,32 +126,287 @@ pub struct ExecSummary {
     pub bytes: u64,
 }
 
-fn spec_matches(hash: &Option<HashSpec>, data: &[u8]) -> bool {
-    match hash {
-        None => true,
-        Some(spec) => spec.matches(data),
+// ---------------------------------------------------------------------------
+// v0.2.66 下载引擎：流式落盘 + 大文件 Range 分片并发 + 数百并发窗口
+// ---------------------------------------------------------------------------
+
+/// 大文件阈值：超过则尝试 Range 分片并发下载（单片 2-8MB、至多 64 片）。
+const BIG_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// 单片下限：分片不小于 2MB（控片数）。
+const CHUNK_MIN_BYTES: u64 = 2 * 1024 * 1024;
+/// 单文件最多分片数。
+const MAX_CHUNKS: u64 = 64;
+/// 单文件分片并发上限（叠加全局任务窗口后整体仍为数百并发）。
+const MAX_CHUNK_PARALLEL: usize = 32;
+/// 流式哈希/拷贝的读盘缓冲（1MB）。
+const READ_BUF: usize = 1024 * 1024;
+
+/// 流式计算文件哈希（分块读盘，大文件不进内存；阻塞 IO，调用方需放
+/// spawn_blocking）。返回 hex 摘要。
+fn hash_file_blocking(path: &Path, spec: &HashSpec) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; READ_BUF];
+    match spec.algo {
+        HashAlgo::Sha1 => {
+            let mut h = Sha1::default();
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                Digest::update(&mut h, &buf[..n]);
+            }
+            Ok(hex::encode(h.finalize()))
+        }
+        HashAlgo::Sha256 => {
+            let mut h = Sha256::default();
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                Digest::update(&mut h, &buf[..n]);
+            }
+            Ok(hex::encode(h.finalize()))
+        }
+        HashAlgo::Sha512 => {
+            let mut h = Sha512::default();
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                Digest::update(&mut h, &buf[..n]);
+            }
+            Ok(hex::encode(h.finalize()))
+        }
     }
 }
 
-/// 从单个 URL 拉全量字节（流式读 + 停滞超时；镜像选择交由 [`crate::mirror`]）。
-async fn fetch_url_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
-    crate::mirror::get_bytes(client, url).await
+use std::io::Read as _;
+
+/// 异步校验本地文件哈希（spawn_blocking 流式读盘，不占内存）。
+async fn file_hash_matches(path: &Path, hash: &Option<HashSpec>) -> Result<bool> {
+    let Some(spec) = hash else { return Ok(true) };
+    let p = path.to_path_buf();
+    let spec = spec.clone();
+    let hex = tokio::task::spawn_blocking(move || hash_file_blocking(&p, &spec))
+        .await
+        .map_err(|e| Error::Other(format!("哈希计算任务失败：{e}")))??;
+    Ok(hex.eq_ignore_ascii_case(&hash.as_ref().expect("已判空").value))
 }
 
-async fn fetch_bytes(source: &Source, client: &reqwest::Client) -> Result<Vec<u8>> {
-    match source {
-        Source::Local(p) => tokio::fs::read(p).await.map_err(Into::into),
-        Source::Url(url) => fetch_url_bytes(client, url).await,
+/// 单个 Range 分片下载：GET bytes=start-end，206 流式 seek 写入预分配文件，
+/// 短读/非 206/网络错误重试 3 次。
+async fn download_chunk(
+    client: reqwest::Client,
+    url: String,
+    part: PathBuf,
+    start: u64,
+    end: u64,
+) -> Result<()> {
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    let want = end - start + 1;
+    let mut last_err: Option<Error> = None;
+    for attempt in 0..3u8 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let resp = match client
+            .get(&url)
+            .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Some(e.into());
+                continue;
+            }
+        };
+        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            last_err = Some(Error::Other(format!("分片响应非 206：{}", resp.status())));
+            continue;
+        }
+        let mut stream = resp;
+        let mut f = match tokio::fs::OpenOptions::new().write(true).open(&part).await {
+            Ok(f) => f,
+            Err(e) => return Err(Error::Io(e)),
+        };
+        if let Err(e) = f.seek(std::io::SeekFrom::Start(start)).await {
+            return Err(Error::Io(e));
+        }
+        let mut written: u64 = 0;
+        let mut io_err: Option<std::io::Error> = None;
+        loop {
+            match crate::mirror::next_chunk(&mut stream).await {
+                Ok(Some(bytes)) => {
+                    if let Err(e) = f.write_all(&bytes).await {
+                        io_err = Some(e);
+                        break;
+                    }
+                    written += bytes.len() as u64;
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = io_err {
+            return Err(Error::Io(e));
+        }
+        if written == want {
+            return Ok(());
+        }
+        // 不足期望长度：无网络错误时才记短读（保留真实网络错误优先）。
+        if last_err.is_none() {
+            last_err = Some(Error::Other(format!("分片短读：{written}/{want} 字节")));
+        }
     }
+    Err(last_err.unwrap_or_else(|| Error::Other("分片下载失败".into())))
 }
 
-/// 执行单个任务：已存在且校验通过 -> 跳过；否则拉取 -> 校验 -> 原子落盘。
+/// 大文件 Range 分片并发下载：预分配 part 文件，按 2-8MB 切片、至多 64 片、
+/// 片间至多 32 并发；任一片最终失败即整体报错（调用方回退整流候选链）。
+async fn try_chunked_download(
+    client: &reqwest::Client,
+    url: &str,
+    size: u64,
+    part: &Path,
+) -> Result<()> {
+    use tokio::task::JoinSet;
+
+    // Range 支持探测：0-0 探针必须回 206，且 Content-Range 总长与预期一致。
+    let probe = client
+        .get(url)
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .send()
+        .await?;
+    let probe = probe.error_for_status()?;
+    if probe.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(Error::Other("源不支持断点分片（未返回 206）".into()));
+    }
+    if let Some(cr) = probe
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(total) = cr.rsplit('/').next().and_then(|t| t.parse::<u64>().ok()) {
+            if total != size {
+                return Err(Error::Other(format!("分片总长不符：{total} ≠ {size}")));
+            }
+        }
+    }
+
+    let chunk_len = size.div_ceil(MAX_CHUNKS).max(CHUNK_MIN_BYTES);
+    let n = size.div_ceil(chunk_len);
+
+    // 预分配目标大小（避免分片写盘时反复扩容）。
+    let pf = tokio::fs::File::create(part).await?;
+    pf.set_len(size).await?;
+    drop(pf);
+
+    let part = part.to_path_buf();
+    let url = url.to_string();
+    let mut set: JoinSet<std::result::Result<(), Error>> = JoinSet::new();
+    let mut inflight = 0usize;
+    let mut next = 0u64;
+    let mut finished = 0u64;
+    loop {
+        while inflight < MAX_CHUNK_PARALLEL {
+            if next >= n {
+                break;
+            }
+            let start = next * chunk_len;
+            let end = ((next + 1) * chunk_len).min(size) - 1;
+            set.spawn(download_chunk(
+                client.clone(),
+                url.clone(),
+                part.clone(),
+                start,
+                end,
+            ));
+            next += 1;
+            inflight += 1;
+        }
+        let Some(r) = set.join_next().await else {
+            break;
+        };
+        inflight -= 1;
+        r.map_err(|e| Error::Other(format!("分片任务崩溃：{e}")))??;
+        finished += 1;
+        crate::eventlog::event(
+            "DL",
+            &format!("分片进度：{finished}/{n}（单片 {chunk_len} 字节）"),
+        );
+    }
+    Ok(())
+}
+
+/// 整流流式下载：候选 URL 直接落盘（不进内存），返回写入字节数。
+async fn stream_url_to_file(client: &reqwest::Client, url: &str, part: &Path) -> Result<u64> {
+    use tokio::io::AsyncWriteExt;
+    let mut resp = crate::mirror::get_stream(client, url).await?;
+    let mut out = tokio::fs::File::create(part).await?;
+    let mut total: u64 = 0;
+    while let Some(bytes) = crate::mirror::next_chunk(&mut resp).await? {
+        out.write_all(&bytes).await?;
+        total += bytes.len() as u64;
+    }
+    out.flush().await?;
+    Ok(total)
+}
+
+/// 执行单个任务（v0.2.66 重写）：
+/// ① 已存在 + 大小/流式哈希校验通过 -> 跳过（断点续传，不整读内存）；
+/// ② 大文件（>8MB 且 size 已知）先走 Range 分片并发，失败回退候选链整流；
+/// ③ 全链路流式落盘（.qz-part 原子改名），高并发下内存 O(1)；
+/// ④ size + SHA 校验统一在落盘前完成。
 async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, bool)> {
-    // 已存在且哈希匹配则跳过（断点续传）。
+    // ① 断点跳过：已存在 + （size 一致）+ 流式哈希校验。
     if tokio::fs::metadata(&task.dest).await.is_ok() {
-        let existing = tokio::fs::read(&task.dest).await?;
-        if spec_matches(&task.hash, &existing) {
-            return Ok((existing.len() as u64, true));
+        let size_ok = match task.size {
+            Some(s) => tokio::fs::metadata(&task.dest)
+                .await
+                .map(|m| m.len() == s)
+                .unwrap_or(false),
+            None => true,
+        };
+        if size_ok && file_hash_matches(&task.dest, &task.hash).await? {
+            let len = tokio::fs::metadata(&task.dest)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            return Ok((len, true));
+        }
+    }
+
+    let part = task.dest.with_extension("qz-part");
+    let _ = tokio::fs::remove_file(&part).await;
+
+    // ②③ 分片快路径：size 已知、> 阈值、候选首个源（镜像优先）支持 Range。
+    if let (Source::Url(url), Some(size)) = (&task.source, task.size) {
+        if size > BIG_FILE_BYTES {
+            match try_chunked_download(&client, url, size, &part).await {
+                Ok(()) => {
+                    crate::eventlog::event(
+                        "DL",
+                        &format!("分片下载完成：{}（{}，64 片内并发）", task.label, url),
+                    );
+                    return verify_and_commit(&task, &part)
+                        .await
+                        .map(|len| (len, false));
+                }
+                Err(e) => {
+                    crate::eventlog::warn(
+                        "DL",
+                        &format!("分片下载不可用，回退整流：{}（{e}）", task.label),
+                    );
+                    let _ = tokio::fs::remove_file(&part).await;
+                }
+            }
         }
     }
 
@@ -172,39 +427,17 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
             Source::Url(_) => urls.iter().map(|u| Source::Url(u.clone())).collect(),
         };
         for src in sources {
-            match fetch_bytes(&src, &client).await {
-                Ok(data) => {
-                    if let Some(size) = task.size {
-                        if data.len() as u64 != size {
-                            let e =
-                                Error::SizeMismatch(task.label.clone(), size, data.len() as u64);
-                            last_err = Some(e);
-                            continue;
-                        }
-                    }
-                    if !spec_matches(&task.hash, &data) {
-                        let (expected, got) = match &task.hash {
-                            Some(h) => (h.value.clone(), hash_hex(h.algo, &data)),
-                            None => (String::new(), String::new()),
-                        };
-                        let e = Error::ShaMismatch(task.label.clone(), expected, got);
+            let fetched = match &src {
+                Source::Local(p) => tokio::fs::copy(p, &part).await.map_err(Error::Io),
+                Source::Url(u) => stream_url_to_file(&client, u, &part).await,
+            };
+            match fetched {
+                Ok(_) => match verify_and_commit(&task, &part).await {
+                    Ok(len) => return Ok((len, false)),
+                    Err(e) => {
                         last_err = Some(e);
-                        continue;
                     }
-                    if let Some(parent) = task.dest.parent() {
-                        tokio::fs::create_dir_all(parent)
-                            .await
-                            .map_err(|e| Error::Other(crate::error::io_context(&e, parent)))?;
-                    }
-                    let tmp = task.dest.with_extension("qz-part");
-                    tokio::fs::write(&tmp, &data)
-                        .await
-                        .map_err(|e| Error::Other(crate::error::io_context(&e, &tmp)))?;
-                    tokio::fs::rename(&tmp, &task.dest)
-                        .await
-                        .map_err(|e| Error::Other(crate::error::io_context(&e, &task.dest)))?;
-                    return Ok((data.len() as u64, false));
-                }
+                },
                 Err(e) => last_err = Some(e),
             }
         }
@@ -212,7 +445,44 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
     Err(last_err.unwrap_or_else(|| Error::Other(format!("task failed: {}", task.label))))
 }
 
+/// 统一校验（size + 流式哈希）并原子落盘：通过则 .qz-part 改名到目标，
+/// 失败则清理临时文件并返回带任务标签的错误。
+async fn verify_and_commit(task: &DownloadTask, part: &Path) -> Result<u64> {
+    let len = tokio::fs::metadata(part).await?.len();
+    if let Some(size) = task.size {
+        if len != size {
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(Error::SizeMismatch(task.label.clone(), size, len));
+        }
+    }
+    if !file_hash_matches(part, &task.hash).await? {
+        let (expected, got) = match &task.hash {
+            Some(h) => (h.value.clone(), {
+                let p = part.to_path_buf();
+                let h = h.clone();
+                tokio::task::spawn_blocking(move || hash_file_blocking(&p, &h))
+                    .await
+                    .map_err(|e| Error::Other(format!("哈希计算任务失败：{e}")))?
+                    .unwrap_or_default()
+            }),
+            None => (String::new(), String::new()),
+        };
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(Error::ShaMismatch(task.label.clone(), expected, got));
+    }
+    if let Some(parent) = task.dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| Error::Other(crate::error::io_context(&e, parent)))?;
+    }
+    tokio::fs::rename(part, &task.dest).await?;
+    Ok(len)
+}
+
 /// 并发执行下载计划，事件通过 mpsc 上报。返回汇总。
+/// v0.2.66：每个任务级事件（开始/完成/跳过/失败）同步写入启动器事件日志；
+/// 并发窗口由 settings::effective_download_concurrency() 决定（自动 64..=256，
+/// 手动至 1024）——与主流启动器数百并发同量级。
 pub async fn execute(
     plan: &DownloadPlan,
     client: &reqwest::Client,
@@ -222,6 +492,14 @@ pub async fn execute(
     use tokio::task::JoinSet;
 
     let concurrency = concurrency.max(1);
+    crate::eventlog::event(
+        "DL",
+        &format!(
+            "下载计划开始：{} 个任务 / {} / 并发 {concurrency}",
+            plan.tasks.len(),
+            crate::space::human_bytes(plan.total_bytes()),
+        ),
+    );
     let mut set: JoinSet<TaskExecOutcome> = JoinSet::new();
     let mut inflight = 0usize;
     let mut iter = plan.tasks.iter().cloned();
@@ -254,16 +532,28 @@ pub async fn execute(
             Ok(Ok((label, bytes, skipped))) => {
                 if skipped {
                     summary.skipped += 1;
+                    crate::eventlog::event(
+                        "DL",
+                        &format!(
+                            "跳过（已就位）：{label}（{}）",
+                            crate::space::human_bytes(bytes)
+                        ),
+                    );
                     let _ = events.send(ProgressEvent::TaskSkipped { label }).await;
                 } else {
                     summary.done += 1;
                     summary.bytes += bytes;
+                    crate::eventlog::event(
+                        "DL",
+                        &format!("完成：{label}（{}）", crate::space::human_bytes(bytes)),
+                    );
                     let _ = events.send(ProgressEvent::TaskDone { label, bytes }).await;
                 }
             }
             // 失败必须携带真实任务标签（v5 前丢标签导致 UI 只能显示 "task"）。
             Ok(Err((label, e))) => {
                 summary.failed += 1;
+                crate::eventlog::warn("DL", &format!("失败：{label} —— {e}"));
                 let _ = events
                     .send(ProgressEvent::TaskFailed {
                         label,
@@ -273,6 +563,7 @@ pub async fn execute(
             }
             Err(join_err) => {
                 summary.failed += 1;
+                crate::eventlog::warn("DL", &format!("任务崩溃：{join_err}"));
                 let _ = events
                     .send(ProgressEvent::TaskFailed {
                         label: "task(panic)".to_string(),
@@ -286,6 +577,16 @@ pub async fn execute(
             break;
         }
     }
+    crate::eventlog::event(
+        "DL",
+        &format!(
+            "下载计划结束：成功 {} / 跳过 {} / 失败 {}（实下 {}）",
+            summary.done,
+            summary.skipped,
+            summary.failed,
+            crate::space::human_bytes(summary.bytes),
+        ),
+    );
     Ok(summary)
 }
 

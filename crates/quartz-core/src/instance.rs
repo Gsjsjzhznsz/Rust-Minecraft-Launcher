@@ -377,11 +377,30 @@ pub async fn install_standard(
     version_id: &str,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<()> {
+    // v0.2.66：安装是启动器一级事件，开始/成败全量入事件日志。
+    crate::eventlog::event("INST", &format!("开始安装原版版本：{version_id}"));
+    match install_standard_inner(client, version_id, &progress).await {
+        Ok(()) => {
+            crate::eventlog::event("INST", &format!("原版版本安装完成：{version_id}"));
+            Ok(())
+        }
+        Err(e) => {
+            crate::eventlog::error("INST", &format!("原版版本安装失败：{version_id} —— {e}"));
+            Err(e)
+        }
+    }
+}
+
+async fn install_standard_inner(
+    client: &reqwest::Client,
+    version_id: &str,
+    progress: &tokio::sync::mpsc::Sender<DownloadProgress>,
+) -> Result<()> {
     crate::paths::ensure_layout()?;
 
     // ① 版本清单
     send_progress(
-        &progress,
+        progress,
         download_progress("manifest", "version_manifest_v2.json", 0, 0, false, None),
     )
     .await;
@@ -393,7 +412,7 @@ pub async fn install_standard(
 
     // ② 版本 JSON（SHA-1 校验） -> versions/<v>/<v>.json
     send_progress(
-        &progress,
+        progress,
         download_progress(
             "version-json",
             &format!("{version_id}.json"),
@@ -437,7 +456,7 @@ pub async fn install_standard(
     // ⑤ 资源索引 + 对象（先取索引内容再展开，保证进度百分比的总字节一次性已知）
     if let Some(idx) = &version.asset_index {
         send_progress(
-            &progress,
+            progress,
             download_progress(
                 "asset-index",
                 &format!("{}.json", idx.id),
@@ -484,10 +503,11 @@ pub async fn install_standard(
     }
 
     // ⑥ 并行下载（共享执行器，进度换算与失败聚合一致）
-    execute_download_plan(tasks, &progress).await
+    execute_download_plan(tasks, progress).await
 }
 
-/// 共享下载执行器：8 并发、SHA-1 校验、断点跳过、失败聚合与进度上报。
+/// 共享下载执行器：settings 生效并发（v0.2.66 自动数百量级）、SHA-1 校验、
+/// 断点跳过、失败聚合与进度上报。
 /// install_standard 与 install_loader 共用，保证两类安装的进度语义一致。
 pub async fn execute_download_plan(
     tasks: Vec<crate::download::DownloadTask>,
@@ -502,8 +522,9 @@ pub async fn execute_download_plan(
         );
     }
 
-    // ⑥ 并行下载：8 并发、单文件 3 次重试、SHA-1 校验、.qz-part 原子改名
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::download::ProgressEvent>(64);
+    // ⑥ 并行下载：settings 生效并发（v0.2.66 自动数百量级）、单文件 3 次重试、
+    //    SHA-1 校验、.qz-part 原子改名；事件通道 1024（高并发下不背压丢进度）。
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::download::ProgressEvent>(1024);
     let plan = crate::download::DownloadPlan::new(tasks);
     let exec_client = crate::meta::http_client();
     let exec = tokio::spawn(async move {
@@ -640,6 +661,32 @@ fn profile_version_id(text: &str) -> Result<String> {
 
 /// loader 版本安装的统一入口。返回安装后的版本 id。
 pub async fn install_loader(
+    client: &reqwest::Client,
+    mc_version: &str,
+    spec: &LoaderSpec,
+    progress: tokio::sync::mpsc::Sender<DownloadProgress>,
+) -> Result<String> {
+    // v0.2.66：加载器安装（Fabric/Quilt/Forge/NeoForge/OptiFine）入事件日志。
+    crate::eventlog::event("INST", &format!("开始安装加载器：{spec:?} @ {mc_version}"));
+    match install_loader_inner(client, mc_version, spec, progress).await {
+        Ok(id) => {
+            crate::eventlog::event(
+                "INST",
+                &format!("加载器安装完成：{id}（基于 {mc_version}）"),
+            );
+            Ok(id)
+        }
+        Err(e) => {
+            crate::eventlog::error(
+                "INST",
+                &format!("加载器安装失败：{spec:?} @ {mc_version} —— {e}"),
+            );
+            Err(e)
+        }
+    }
+}
+
+async fn install_loader_inner(
     client: &reqwest::Client,
     mc_version: &str,
     spec: &LoaderSpec,

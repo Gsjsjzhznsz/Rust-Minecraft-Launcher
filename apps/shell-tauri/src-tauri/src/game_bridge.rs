@@ -1666,6 +1666,12 @@ fn qlog_emit(
             line: ui_line,
         },
     );
+    // v0.2.66：启动流程事件同步写入启动器事件日志（launcher-*.log）。
+    // stdout 是游戏进程输出，已有独立 game-*.log 全量落盘，此处不重复记录；
+    // 其余 source（quartz / 崩溃证据 / 看门狗等）均为启动器自身事件。
+    if source != "stdout" {
+        quartz_core::eventlog::event("LAUNCH", &format!("[{source}] {line}"));
+    }
     if let Ok(mut guard) = log_file.lock() {
         if let Some(f) = guard.as_mut() {
             use std::io::Write;

@@ -1009,7 +1009,14 @@ pub async fn ensure_java_runtime(
         return Err(Error::Other("sunrise: 运行时 manifest 无可下载文件".into()));
     }
     let plan = crate::download::DownloadPlan::new(tasks);
-    let summary = crate::download::execute(&plan, client, 8, events).await?;
+    // v0.2.66：不再钉死 8 并发 —— 统一走 settings 生效并发（自动数百量级）。
+    let summary = crate::download::execute(
+        &plan,
+        client,
+        crate::settings::effective_download_concurrency(),
+        events,
+    )
+    .await?;
     if summary.failed > 0 {
         return Err(Error::Other(format!(
             "sunrise: Java 运行时下载失败（{} 个文件）",

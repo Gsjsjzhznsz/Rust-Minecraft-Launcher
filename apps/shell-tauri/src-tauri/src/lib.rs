@@ -550,9 +550,7 @@ fn init_storage() -> StorageDiag {
         );
         // 规范 .minecraft 先建好（rename/copy 的落点父目录必须存在）。
         if let Err(e) = std::fs::create_dir_all(root.join(".minecraft")) {
-            eprintln!(
-                "[quartz] iOS 嵌套污染迁移：创建规范 .minecraft 失败（下次启动重试）：{e}"
-            );
+            eprintln!("[quartz] iOS 嵌套污染迁移：创建规范 .minecraft 失败（下次启动重试）：{e}");
             return true;
         }
         let mut failures = 0usize;
@@ -619,13 +617,14 @@ fn init_storage() -> StorageDiag {
             }
         }
         if failures > 0 {
-            eprintln!(
-                "[quartz] iOS 嵌套污染迁移：{failures} 项搬移失败，垃圾树保留待下次启动重试"
-            );
+            eprintln!("[quartz] iOS 嵌套污染迁移：{failures} 项搬移失败，垃圾树保留待下次启动重试");
             return true;
         }
         match std::fs::remove_dir_all(&junk) {
-            Ok(()) => eprintln!("[quartz] iOS 嵌套污染迁移：垃圾树 {} 已清除", junk.display()),
+            Ok(()) => eprintln!(
+                "[quartz] iOS 嵌套污染迁移：垃圾树 {} 已清除",
+                junk.display()
+            ),
             Err(e) => eprintln!(
                 "[quartz] iOS 嵌套污染迁移：垃圾树 {} 清除失败（下次启动重试）：{e}",
                 junk.display()
@@ -1423,7 +1422,18 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
 /// 离线登录：校验用户名 -> MD5 离线 UUID -> 写 files/accounts.json -> 直接进主界面。
 #[tauri::command]
 fn offline_login(name: String) -> Result<auth::Account, String> {
-    auth::add_offline_account(&name).map_err(|e| e.to_string())
+    // v0.2.66：登录事件入启动器事件日志。
+    quartz_core::eventlog::event("AUTH", &format!("离线登录：{name}"));
+    match auth::add_offline_account(&name) {
+        Ok(acc) => {
+            quartz_core::eventlog::event("AUTH", &format!("离线登录成功：{name}"));
+            Ok(acc)
+        }
+        Err(e) => {
+            quartz_core::eventlog::error("AUTH", &format!("离线登录失败：{name} —— {e}"));
+            Err(e.to_string())
+        }
+    }
 }
 
 /// 当前选中账号；未登录返回 null。
@@ -1475,6 +1485,11 @@ fn select_account(uuid: String) -> Result<auth::Account, String> {
 /// 删除账号；若删除的是选中账号，则自动选中剩余的最后一个。
 #[tauri::command]
 fn remove_account(uuid: String) -> Result<bool, String> {
+    // v0.2.66：账号删除入事件日志（只记 uuid 前缀，不记用户数据）。
+    quartz_core::eventlog::event(
+        "AUTH",
+        &format!("删除账号：{}…", uuid.chars().take(8).collect::<String>()),
+    );
     let mut store = auth::load_store().map_err(|e| e.to_string())?;
     let before = store.accounts.len();
     store.accounts.retain(|a| a.uuid != uuid);
@@ -2323,8 +2338,9 @@ fn clear_account_cape(uuid: String) -> Result<(), String> {
 
 #[tauri::command]
 fn save_download_threads(threads: u32) -> Result<(), String> {
+    // v0.2.66：手动档上限 64 -> 1024（与主流启动器数百并发同量级）。
     let mut s = settings::load();
-    s.download_threads = Some(threads.clamp(0, 64));
+    s.download_threads = Some(threads.clamp(0, 1024));
     settings::save(&s).map_err(|e| e.to_string())
 }
 
@@ -2476,6 +2492,8 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
                 .to_string(),
         );
     }
+    // v0.2.66：登录开始事件。
+    quartz_core::eventlog::event("AUTH", "微软登录开始（设备码流程）");
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let client = meta::http_client();
@@ -2536,6 +2554,18 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
             }
         }
         .await;
+        // v0.2.66：微软登录成败入事件日志。
+        match &result {
+            Ok(account) => {
+                quartz_core::eventlog::event(
+                    "AUTH",
+                    &format!("微软登录成功：{}（设备码流程）", account.username),
+                );
+            }
+            Err(e) => {
+                quartz_core::eventlog::error("AUTH", &format!("微软登录失败：{e}"));
+            }
+        }
         let payload = match result {
             Ok(account) => {
                 json!({ "ok": true, "account": account, "error": serde_json::Value::Null })
@@ -2650,12 +2680,24 @@ async fn authlib_login(
     password: String,
     profile: Option<String>,
 ) -> Result<auth::Account, String> {
+    // v0.2.66：外置登录事件（密码不落盘）。
+    quartz_core::eventlog::event(
+        "AUTH",
+        &format!("外置登录开始：{server}（用户 {username}）"),
+    );
     let client = auth_client();
     let account = auth::authlib::login(&client, &server, &username, &password, profile.as_deref())
         .await
-        .map_err(|e| format!("外置登录失败：{e}"))?;
+        .map_err(|e| {
+            quartz_core::eventlog::error("AUTH", &format!("外置登录失败：{server} —— {e}"));
+            format!("外置登录失败：{e}")
+        })?;
     // injector jar 未就绪只警告不阻塞（v0.2.38 起 launch_game 启动前自动补下）
     auth::add_account(account.clone()).map_err(|e| e.to_string())?;
+    quartz_core::eventlog::event(
+        "AUTH",
+        &format!("外置登录成功：{} @ {server}", account.username),
+    );
     Ok(account)
 }
 
@@ -2749,9 +2791,7 @@ async fn horizon_download(app: AppHandle) -> Result<(), String> {
 /// 导入桌面/CI 修补产物（固定落位 `<game_root>/sunrise/import/`，或传入
 /// 自定义源路径）：递归并入 `.local/sunrise-client/26.3`，已存在的文件跳过。
 #[tauri::command]
-async fn sunrise_import_prepared(
-    source: Option<String>,
-) -> Result<serde_json::Value, String> {
+async fn sunrise_import_prepared(source: Option<String>) -> Result<serde_json::Value, String> {
     let dir = source
         .map(std::path::PathBuf::from)
         .unwrap_or_else(quartz_core::sunrise::import_dir);
@@ -2883,10 +2923,11 @@ async fn sunrise_download(
             }
         });
         let client = meta::http_client();
+        // v0.2.66：并发走 settings 生效档（自动数百量级），不再钉死 8。
         let result = quartz_core::sunrise::ensure_store(
             &client,
             with_server.unwrap_or(true),
-            8,
+            quartz_core::settings::effective_download_concurrency(),
             tx,
         )
         .await;
@@ -2927,10 +2968,7 @@ async fn sunrise_download(
 /// extras → data-file → check）。日志：`sunrise://log` {line}；
 /// 结果：`sunrise://progress`（done=true 时携带 report）。
 #[tauri::command]
-async fn sunrise_prepare_run(
-    app: AppHandle,
-    complete: Option<bool>,
-) -> Result<(), String> {
+async fn sunrise_prepare_run(app: AppHandle, complete: Option<bool>) -> Result<(), String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         let log_app = app2.clone();
@@ -2979,9 +3017,15 @@ async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
     let fwd = tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             let (stage, file) = match &ev {
-                quartz_core::download::ProgressEvent::TaskStart { label } => ("JDK 下载中", label.clone()),
-                quartz_core::download::ProgressEvent::TaskDone { label, .. } => ("JDK 完成", label.clone()),
-                quartz_core::download::ProgressEvent::TaskSkipped { label } => ("JDK 已就绪", label.clone()),
+                quartz_core::download::ProgressEvent::TaskStart { label } => {
+                    ("JDK 下载中", label.clone())
+                }
+                quartz_core::download::ProgressEvent::TaskDone { label, .. } => {
+                    ("JDK 完成", label.clone())
+                }
+                quartz_core::download::ProgressEvent::TaskSkipped { label } => {
+                    ("JDK 已就绪", label.clone())
+                }
                 quartz_core::download::ProgressEvent::TaskFailed { label, error } => {
                     let _ = app2.emit(
                         "sunrise://progress",
@@ -3013,7 +3057,9 @@ fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String
         ..Default::default()
     };
     let mut cmd = quartz_core::sunrise::launch_command(&opts).map_err(|e| e.to_string())?;
-    let child = cmd.spawn().map_err(|e| format!("sunrise-game 启动失败：{e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("sunrise-game 启动失败：{e}"))?;
     Ok(child.id())
 }
 
@@ -5489,6 +5535,18 @@ fn stop_game(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String>
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // v0.2.66：启动器事件日志最先就位（此后每个事件都落 launcher-YYYYMMDD.log），
+    // 崩溃证据落盘次之（panic hook 也会经事件日志留痕）。
+    quartz_core::eventlog::init();
+    quartz_core::eventlog::event(
+        "APP",
+        &format!(
+            "启动器启动 v{}（{} / {}）",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::os,
+            std::env::consts::arch
+        ),
+    );
     // 崩溃证据落盘必须先于一切：setup/主线程 panic 与后续任何线程 panic 都有据可查
     install_panic_hook();
     tauri::Builder::default()

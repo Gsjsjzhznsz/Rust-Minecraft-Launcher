@@ -243,13 +243,13 @@
       <div class="card-title-row">
         <Icon name="download" />
         <h3>下载与隔离</h3>
-        <span class="badge badge-dim">v0.2.42</span>
+        <span class="badge badge-dim">v0.2.66</span>
       </div>
       <div class="kv"><span class="kv-key">下载线程数</span>
-        <span class="kv-val">{settingsState.downloadThreads > 0 ? `${settingsState.downloadThreads} 线程` : "自动（按 CPU 核数，4–16）"}</span>
+        <span class="kv-val">{settingsState.downloadThreads > 0 ? `${settingsState.downloadThreads} 线程` : "自动（最高 256 并发）"}</span>
       </div>
       <div class="chip-row">
-        {#each [0, 4, 8, 16, 24, 32] as t (t)}
+        {#each [0, 64, 128, 256, 512, 1024] as t (t)}
           <button
             class="chip"
             class:active={settingsState.downloadThreads === t}
@@ -257,7 +257,7 @@
           >{t === 0 ? "自动" : `${t} 线程`}</button>
         {/each}
       </div>
-      <p class="hint">多线程并发下载（游戏/资源/渲染层管线统一生效）；线程过多在弱网下可能适得其反</p>
+      <p class="hint">与主流启动器同量级的数百并发 + 大文件分片（rustmc/游戏/资源/渲染层统一生效）；弱网可回低档</p>
       <div class="kv kv-row" style="margin-top:10px">
         <span class="kv-key">版本隔离</span>
         <span class="kv-val">{settingsState.versionIsolation ? "已开启（各版本独立存档/模组/配置）" : "已关闭（共用 .minecraft）"}</span>

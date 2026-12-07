@@ -25,6 +25,7 @@ pub mod crash;
 pub mod curseforge;
 pub mod download;
 pub mod error;
+pub mod eventlog;
 pub mod game;
 pub mod horizon;
 pub mod inputbus;

@@ -51,20 +51,30 @@ pub struct Settings {
     /// versions/<v>/（saves/mods/config 按版本独立），false = 共享 .minecraft。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_isolation: Option<bool>,
+    /// v0.2.66 日志保留天数（自动清理口径，夹在 3..=90；None = 14 天）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_retention_days: Option<u32>,
 }
 
-/// 生效的下载并发数：设置 > 自动（CPU 核数，夹在 4..=16）。
-/// v0.2.42 多线程下载：既有管线（8 并发窗口）升级为可配置 + 自动档。
+/// 生效的下载并发数：设置 > 自动（数百并发量级，v0.2.66 对齐主流启动器）。
+///
+/// v0.2.42 的旧口径（CPU 核数 4..=16、手动上限 64）远低于主流启动器：
+/// HMCL/PCL/FCL 对 assets/库类海量小文件普遍用数百并发（数百线程/H2 多路）
+/// 才能吃满带宽 —— 资源下载慢的核心根因即并发上限过低。新口径：
+/// - 手动：1..=1024（UI 提供 64/128/256/512/1024 档）；
+/// - 自动：核数 × 16，夹在 64..=256（8 核机 -> 128，16 核+ -> 256）。
+///
+/// 高并发下的内存安全由 download.rs 流式落盘 + 大文件 Range 分片保证。
 pub fn effective_download_concurrency() -> usize {
     let cfg = load().download_threads.unwrap_or(0);
     if cfg > 0 {
-        return (cfg as usize).clamp(1, 64);
+        return (cfg as usize).clamp(1, 1024);
     }
-    // 自动：按可用核数对齐（FCL/主流启动器同款口径：核数即并发）。
+    // 自动：核数 × 16，数百并发起步（对齐主流启动器 assets 下载量级）。
     std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(8)
-        .clamp(4, 16)
+        .map(|n| n.get() * 16)
+        .unwrap_or(128)
+        .clamp(64, 256)
 }
 
 fn settings_path() -> PathBuf {
@@ -79,6 +89,14 @@ pub fn load() -> Settings {
         .unwrap_or_default()
 }
 
+/// 生效的日志保留天数（3..=90；未配置 = 14）。
+pub fn effective_log_retention_days() -> u32 {
+    load()
+        .log_retention_days
+        .unwrap_or(crate::eventlog::DEFAULT_RETENTION_DAYS)
+        .clamp(3, 90)
+}
+
 /// 保存设置。
 pub fn save(s: &Settings) -> Result<()> {
     let path = settings_path();
@@ -86,7 +104,53 @@ pub fn save(s: &Settings) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&path, serde_json::to_string_pretty(s)?)?;
+    // v0.2.66：设置变更是启动器事件，全部入事件日志（敏感值不落盘）。
+    crate::eventlog::event("SET", &format!("设置已保存：{}", summarize(s)));
     Ok(())
+}
+
+/// 设置变更摘要（不含 azure_client_id 等敏感值，只报存在性）。
+fn summarize(s: &Settings) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(t) = s.download_threads {
+        parts.push(format!(
+            "下载线程={}",
+            if t == 0 {
+                "自动".into()
+            } else {
+                t.to_string()
+            }
+        ));
+    }
+    if let Some(v) = &s.game_source {
+        parts.push(format!("游戏源={v}"));
+    }
+    if let Some(v) = &s.addon_source {
+        parts.push(format!("资源源={v}"));
+    }
+    if let Some(v) = s.memory_mb {
+        parts.push(format!("内存={v}MB"));
+    }
+    if let Some(v) = s.version_isolation {
+        parts.push(format!("版本隔离={v}"));
+    }
+    if let Some(v) = s.crash_analysis {
+        parts.push(format!("崩溃分析={v}"));
+    }
+    if let Some(v) = s.log_retention_days {
+        parts.push(format!("日志保留={v}天"));
+    }
+    if !s.extra_jvm_args.is_empty() {
+        parts.push(format!("JVM参数={}个", s.extra_jvm_args.len()));
+    }
+    if s.azure_client_id.is_some() {
+        parts.push("AzureID=已设置".into());
+    }
+    if parts.is_empty() {
+        "（全部默认值）".into()
+    } else {
+        parts.join("，")
+    }
 }
 
 /// 合并追加 JVM 参数（去重：与现有集合相同的参数不重复加入）。

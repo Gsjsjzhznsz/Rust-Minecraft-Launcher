@@ -114,16 +114,41 @@ fn candidates_all(url: &str) -> Vec<String> {
 }
 
 /// 按候选列表取流（跟随镜像回退；返回第一个校验通过的成功响应）。
+/// v0.2.66：候选回退是启动器事件，逐次写入事件日志（可观测镜像健康度）。
 pub async fn get_stream(client: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
     let urls = candidates(url);
     let mut last_err: Option<Error> = None;
-    for u in &urls {
+    for (idx, u) in urls.iter().enumerate() {
         match client.get(u).send().await {
             Ok(resp) => match resp.error_for_status() {
-                Ok(resp) => return Ok(resp),
-                Err(e) => last_err = Some(e.into()),
+                Ok(resp) => {
+                    if idx > 0 {
+                        crate::eventlog::event(
+                            "DL",
+                            &format!("镜像回退生效：第 {} 候选命中 —— {u}", idx + 1),
+                        );
+                    }
+                    return Ok(resp);
+                }
+                Err(e) => {
+                    if urls.len() > 1 {
+                        crate::eventlog::warn(
+                            "DL",
+                            &format!("候选源失败（{}/{}）：{u} —— {e}", idx + 1, urls.len()),
+                        );
+                    }
+                    last_err = Some(e.into());
+                }
             },
-            Err(e) => last_err = Some(e.into()),
+            Err(e) => {
+                if urls.len() > 1 {
+                    crate::eventlog::warn(
+                        "DL",
+                        &format!("候选源失败（{}/{}）：{u} —— {e}", idx + 1, urls.len()),
+                    );
+                }
+                last_err = Some(e.into());
+            }
         }
     }
     Err(Error::Other(format!(
