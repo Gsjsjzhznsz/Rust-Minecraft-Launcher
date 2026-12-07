@@ -369,7 +369,7 @@
     gameBinOk: boolean;
   };
   let sunrise = $state<SunriseStatusT | null>(null);
-  let sunriseBusy = $state<"" | "download" | "prepare" | "java" | "launch" | "import">("");
+  let sunriseBusy = $state<"" | "auto" | "download" | "prepare" | "java" | "launch" | "import">("");
   let sunriseStage = $state("");
   let sunriseFile = $state("");
   let sunriseErr = $state("");
@@ -397,6 +397,26 @@
     }
   }
 
+  // 一键完成（2026-12-07 用户裁定「过程太复杂，能不能一键」）：
+  // 下载资产 → CI 预构建修补产物（首选，免 JDK）→ 不可达时回退设备端
+  // 修补（缺 JDK 自动补装，Android=Termux deb）。终态由 sunrise://progress
+  // 的 done=true 收束。
+  async function sunriseOneClick() {
+    sunriseBusy = "auto";
+    sunriseErr = "";
+    sunriseStage = "一键进行中…";
+    sunriseLogs = [];
+    try {
+      await invoke("sunrise_one_click", {});
+      toast("一键完成：游戏与修补产物已就绪", "ok");
+    } catch (e) {
+      sunriseErr = String(e);
+    } finally {
+      sunriseBusy = "";
+      void refreshSunrise();
+    }
+  }
+
   async function sunrisePrepare() {
     sunriseBusy = "prepare";
     sunriseErr = "";
@@ -410,18 +430,8 @@
     }
   }
 
-  async function sunriseJava() {
-    sunriseBusy = "java";
-    sunriseErr = "";
-    try {
-      await invoke("sunrise_java_install");
-    } catch (e) {
-      sunriseErr = String(e);
-    } finally {
-      sunriseBusy = "";
-      void refreshSunrise();
-    }
-  }
+  // v0.2.66 一键化：「补装 JDK」手工按钮已移除 —— ② 只修补缺 JDK 自动补装
+  // （Android=Termux deb / 桌面=Mojang），一键完成亦同链路。
 
   // ===== Sunrise 引擎进程内（阶段二：iOS CAMetalLayer，触屏合成输入）=====
   type EmbedStateT = { state: string; secs: number; error: string | null };
@@ -718,23 +728,23 @@
         <button
           class="btn btn-primary"
           disabled={sunriseBusy !== ""}
+          onclick={sunriseOneClick}
+        >{sunriseBusy === "auto" ? "一键进行中…" : "⚡ 一键完成（下载 + 修补产物）"}</button>
+        <button
+          class="btn"
+          disabled={sunriseBusy !== ""}
           onclick={sunriseDownload}
-        >{sunriseBusy === "download" ? "下载中…" : "① 自动下载（游戏 + 资产）"}</button>
+        >{sunriseBusy === "download" ? "下载中…" : "① 只下载（游戏 + 资产）"}</button>
         <button
           class="btn"
           disabled={sunriseBusy !== "" || !sunrise?.clientJarOk}
           onclick={sunrisePrepare}
-        >{sunriseBusy === "prepare" ? "修补中…" : "② 自动修补（sunrise-prepare）"}</button>
-        <button
-          class="btn"
-          disabled={sunriseBusy !== ""}
-          onclick={sunriseJava}
-        >{sunriseBusy === "java" ? "JDK 下载中…" : "②′ 补装 JDK 25（修补用，Android 用 Termux 构建）"}</button>
+        >{sunriseBusy === "prepare" ? "修补中…" : "② 只修补（缺 JDK 自动补装）"}</button>
         <button
           class="btn"
           disabled={sunriseBusy !== ""}
           onclick={sunriseFetchPrepared}
-        >{sunriseBusy === "import" && sunriseStage?.includes("CI") ? "获取中…" : "②″ 一键获取 CI 修补产物（iOS/免下载 JDK 备选）"}</button>
+        >{sunriseBusy === "import" && sunriseStage?.includes("CI") ? "获取中…" : "②″ 获取 CI 修补产物（免 JDK 备选）"}</button>
         <button
           class="btn"
           disabled={sunriseBusy !== ""}
@@ -746,12 +756,14 @@
           onclick={sunriseLaunch}
         >{sunriseBusy === "launch" ? "启动中…" : "▶ 启动 Sunrise 26.3"}</button>
         <p class="hint">
-          移动端修补三步走（2026-12-07 termux 方案，Android 已全链路打通）：
-          ① 自动下载 → ②′ 补装 JDK 25（Android 自动拉取 Termux openjdk-25 deb，
-          约 118 MB，bionic aarch64 含 javac —— targetSdk 28 放行 exec，与
-          Termux 同款方案）→ ② 自动修补（sunrise-prepare 与修补材料包内置
-          在 APK，首次修补会先解包材料，exporter 首次编译需数分钟）。
-          iOS 沙盒禁 exec，请用「②″ 一键获取 CI 修补产物」导入解锁。
+          一键完成 = 下载游戏与资产 → 修补产物就绪：首选 CI 预构建产物
+          （release runtime-assets，全平台免 JDK，下载导入即解锁）；不可达时
+          自动回退设备端修补（缺 JDK 自动补装 —— Android 拉 Termux
+          openjdk-25 deb 约 118MB，桌面用 Mojang 官方运行时；修补材料包与
+          sunrise-prepare 内置 APK，exporter 首次编译需数分钟）。
+          2026-12-07 裁定：Android 主走预构建产物，Termux JDK 为备用；
+          iOS 沙盒禁 exec，后备「导入修补产物」（设备端 Rust exporter 参考
+          NCLR hzr-export，为后续方向）。
         </p>
       </div>
     </div>

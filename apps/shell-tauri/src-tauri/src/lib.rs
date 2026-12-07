@@ -3045,33 +3045,13 @@ async fn sunrise_download(
 /// 自动修补（驱动 sunrise-prepare 官方协议：needs → prepare → sounds →
 /// extras → data-file → check）。日志：`sunrise://log` {line}；
 /// 结果：`sunrise://progress`（done=true 时携带 report）。
+/// v0.2.66 一键化：缺 JDK 自动补装（Android=Termux openjdk-25 deb，
+/// 桌面=Mojang java-runtime-epsilon）——「②′ 补装 JDK」不再是前置手工步骤。
 #[tauri::command]
 async fn sunrise_prepare_run(app: AppHandle, complete: Option<bool>) -> Result<(), String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
-        // v0.2.66 移动端修补：先确保修补 root 材料就位（Android：APK jniLibs
-        // 的 libsunrise_kit.tar.xz 解包到 sunrise/；桌面：开发树天然具备直接放行）。
-        let log_app0 = app2.clone();
-        if let Err(e) = quartz_core::sunrise::ensure_prepare_kit() {
-            let _ = log_app0.emit(
-                "sunrise://progress",
-                &json!({
-                    "stage": "修补材料就位失败", "current": 0, "total": 0,
-                    "file": "", "bytes": 0, "done": false, "error": e.to_string(),
-                }),
-            );
-            return;
-        }
-        let log_app = app2.clone();
-        let opts = quartz_core::sunrise::PrepareOptions {
-            complete: complete.unwrap_or(true),
-            ..Default::default()
-        };
-        let report = quartz_core::sunrise::prepare(&opts, move |line| {
-            let _ = log_app.emit("sunrise://log", &json!({ "line": line }));
-        })
-        .await;
-        match report {
+        match run_prepare_with_auto_jdk(&app2, complete.unwrap_or(true)).await {
             Ok(r) => {
                 let ok = r.failed_step.is_none() && r.prepared;
                 let _ = app2.emit(
@@ -3090,7 +3070,7 @@ async fn sunrise_prepare_run(app: AppHandle, complete: Option<bool>) -> Result<(
                     "sunrise://progress",
                     &json!({
                         "stage": "修补失败", "current": 0, "total": 0, "file": "", "bytes": 0,
-                        "done": false, "error": e.to_string(),
+                        "done": false, "error": e,
                     }),
                 );
             }
@@ -3141,12 +3121,155 @@ async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// CI 预修补产物「下载 → 解包 → 导入」内核（sunrise_fetch_prepared 与
+/// sunrise_one_click 共用）。tx 透传下载进度事件；解包进度经 app 直发
+/// sunrise://progress。全平台首选路线（免 JDK，下载导入即解锁）；
+/// 设备端修补（JDK + sunrise-prepare）为备选。
+async fn fetch_and_import_prepared_inner(
+    app: AppHandle,
+    client: &reqwest::Client,
+    tx: tokio::sync::mpsc::Sender<quartz_core::download::ProgressEvent>,
+) -> Result<quartz_core::sunrise::ImportReport, String> {
+    let import_dir = quartz_core::sunrise::import_dir();
+    let archive = import_dir.join("sunrise-prepared-26.3.tar.xz");
+    let task = quartz_core::download::DownloadTask {
+        source: quartz_core::download::Source::Url(
+            quartz_core::sunrise::PREPARED_BUNDLE_URL.to_string(),
+        ),
+        dest: archive.clone(),
+        hash: None,
+        size: None,
+        label: "sunrise:prepared-bundle".into(),
+    };
+    let plan = quartz_core::download::DownloadPlan::new(vec![task]);
+    // fee75d5 语义：执行器失败计数不中止 —— 必须显式检查，否则产物缺失/
+    // 半截 tar.xz 会以更费解的解包错误暴露。
+    let summary = quartz_core::download::execute(&plan, client, 1, tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    if summary.failed > 0 {
+        return Err(format!(
+            "CI 修补产物下载失败（{}/1 项）—— release runtime-assets 不可达或镜像全部失效",
+            summary.failed
+        ));
+    }
+    // 解包到 import 目录（含 .local/sunrise-client/26.3/…），随后导入。
+    let (ptx, mut prx) =
+        tokio::sync::mpsc::channel::<quartz_core::instance::DownloadProgress>(64);
+    let app3 = app.clone();
+    let pfwd = tokio::spawn(async move {
+        while let Some(p) = prx.recv().await {
+            let _ = app3.emit(
+                "sunrise://progress",
+                &json!({ "stage": "修补产物解包中", "current": p.current, "total": p.total,
+                         "file": "", "bytes": 0, "done": false,
+                         "error": serde_json::Value::Null }),
+            );
+        }
+    });
+    quartz_core::runtime::extract_tar_xz(&archive, &import_dir, ptx)
+        .map_err(|e| format!("解包失败：{e}"))?;
+    let _ = pfwd.await;
+    let report = quartz_core::sunrise::import_prepared(&import_dir.join(".local"))
+        .map_err(|e| format!("导入失败：{e}"))?;
+    quartz_core::eventlog::event(
+        "INST",
+        &format!(
+            "CI 修补产物导入完成：{} 个文件复制 / {} 个已存在（来源 release runtime-assets）",
+            report.files_copied, report.files_skipped
+        ),
+    );
+    Ok(report)
+}
+
+/// 设备端修补（sunrise_prepare_run 与一键完成的回退路线共用）：
+/// iOS 明确引导 → 缺 JDK 自动补装（Android=Termux openjdk-25 deb；
+/// 桌面=Mojang java-runtime-epsilon）→ 修补材料包就位 → 官方
+/// sunrise-prepare 全流程。「② 自动修补」自此不再依赖手工「②′ 补装 JDK」。
+async fn run_prepare_with_auto_jdk(
+    app: &AppHandle,
+    complete: bool,
+) -> Result<quartz_core::sunrise::PrepareReport, String> {
+    let emit = |stage: &str, error: Option<&str>, done: bool| {
+        let _ = app.emit(
+            "sunrise://progress",
+            &json!({
+                "stage": stage, "current": 0, "total": 0, "file": "", "bytes": 0,
+                "done": done,
+                "error": error.map(serde_json::Value::String)
+                              .unwrap_or(serde_json::Value::Null),
+            }),
+        );
+    };
+    if quartz_core::platform::host_os() == quartz_core::platform::HostOs::Ios {
+        return Err(
+            "iOS 沙盒禁 exec（无法运行 JDK 与 sunrise-prepare）—— 用「一键完成」的 \
+             CI 预构建产物路线，或桌面修补后「导入修补产物」；设备端 Rust exporter \
+             （参考 NCLR hzr-export）为后续方向"
+                .into(),
+        );
+    }
+    // 缺 JDK 自动补装（Android=Termux deb，桌面=Mojang 官方运行时）
+    if !quartz_core::sunrise::java_runtime_dir().is_dir() {
+        emit("自动补装 JDK 25（Android 用 Termux 构建）…", None, false);
+        let client = meta::http_client();
+        let (jtx, mut jrx) =
+            tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
+        let japp = app.clone();
+        let jfwd = tokio::spawn(async move {
+            while let Some(ev) = jrx.recv().await {
+                let (stage, file, err) = match &ev {
+                    quartz_core::download::ProgressEvent::TaskStart { label } => {
+                        ("JDK 下载中", label.clone(), None)
+                    }
+                    quartz_core::download::ProgressEvent::TaskDone { label, .. } => {
+                        ("JDK 完成", label.clone(), None)
+                    }
+                    quartz_core::download::ProgressEvent::TaskSkipped { label } => {
+                        ("JDK 已就绪", label.clone(), None)
+                    }
+                    quartz_core::download::ProgressEvent::TaskFailed { label, error } => {
+                        ("JDK 任务失败", label.clone(), Some(error.clone()))
+                    }
+                };
+                let _ = japp.emit(
+                    "sunrise://progress",
+                    &json!({
+                        "stage": stage, "current": 0, "total": 0, "file": file,
+                        "bytes": 0, "done": false,
+                        "error": err.map(serde_json::Value::String)
+                                    .unwrap_or(serde_json::Value::Null),
+                    }),
+                );
+            }
+        });
+        let jdk = quartz_core::sunrise::ensure_java_runtime(&client, jtx).await;
+        let _ = jfwd.await;
+        jdk.map_err(|e| {
+            format!("JDK 自动补装失败：{e} —— 可改用「获取 CI 修补产物」路线（免 JDK）")
+        })?;
+    }
+    // 修补材料包就位（Android：APK jniLibs 解包；桌面：开发树天然具备）
+    quartz_core::sunrise::ensure_prepare_kit()
+        .map_err(|e| format!("修补材料就位失败：{e}"))?;
+    emit("修补中（官方 sunrise-prepare）…", None, false);
+    let log_app = app.clone();
+    let opts = quartz_core::sunrise::PrepareOptions {
+        complete,
+        ..Default::default()
+    };
+    quartz_core::sunrise::prepare(&opts, move |line| {
+        let _ = log_app.emit("sunrise://log", &json!({ "line": line }));
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// 一键获取官方 CI 预修补产物：下载 GitHub release 的
 /// sunrise-prepared-26.3.tar.xz（自动 ghfast/gh-proxy 镜像回退）→ 解包到
 /// sunrise/import → import_prepared 并入 .local/sunrise-client/26.3 → 完成。
-/// 2026-12-07 起 Android 已可设备端修补（Termux openjdk-25 + APK 内置
-/// sunrise-prepare，见 sunrise_prepare_run/ensure_prepare_kit）；本命令保留为
-/// iOS（沙盒禁 exec）与「不想下载 JDK」场景的备选：无需 JDK，下载导入即解锁。
+/// 2026-12-07 用户裁定「Android 主走预构建产物，JDK 备用」后，本路线升为
+/// 全平台首选（免 JDK）；设备端修补降为备选（见 run_prepare_with_auto_jdk）。
 /// 进度：`sunrise://progress`（与 sunrise_download 同构）。
 #[tauri::command]
 async fn sunrise_fetch_prepared(app: AppHandle) -> Result<(), String> {
@@ -3194,52 +3317,10 @@ async fn sunrise_fetch_prepared(app: AppHandle) -> Result<(), String> {
     });
     let run = async {
         let client = meta::http_client();
-        let import_dir = quartz_core::sunrise::import_dir();
-        let archive = import_dir.join("sunrise-prepared-26.3.tar.xz");
-        let task = quartz_core::download::DownloadTask {
-            source: quartz_core::download::Source::Url(
-                quartz_core::sunrise::PREPARED_BUNDLE_URL.to_string(),
-            ),
-            dest: archive.clone(),
-            hash: None,
-            size: None,
-            label: "sunrise:prepared-bundle".into(),
-        };
-        let plan = quartz_core::download::DownloadPlan::new(vec![task]);
-        quartz_core::download::execute(&plan, &client, 1, tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        drop(client);
-        // 解包到 import 目录（含 .local/sunrise-client/26.3/…），随后导入。
-        let (ptx, mut prx) =
-            tokio::sync::mpsc::channel::<quartz_core::instance::DownloadProgress>(64);
-        let app3 = app.clone();
-        let pfwd = tokio::spawn(async move {
-            while let Some(p) = prx.recv().await {
-                let _ = app3.emit(
-                    "sunrise://progress",
-                    &json!({ "stage": "修补产物解包中", "current": p.current, "total": p.total,
-                             "file": "", "bytes": 0, "done": false,
-                             "error": serde_json::Value::Null }),
-                );
-            }
-        });
-        quartz_core::runtime::extract_tar_xz(&archive, &import_dir, ptx)
-            .map_err(|e| format!("解包失败：{e}"))?;
-        let _ = pfwd.await;
-        let report = quartz_core::sunrise::import_prepared(&import_dir.join(".local"))
-            .map_err(|e| format!("导入失败：{e}"))?;
-        quartz_core::eventlog::event(
-            "INST",
-            &format!(
-                "CI 修补产物导入完成：{} 个文件复制 / {} 个已存在（来源 release runtime-assets）",
-                report.files_copied, report.files_skipped
-            ),
-        );
-        Ok::<(), String>(())
+        fetch_and_import_prepared_inner(app.clone(), &client, tx).await
     };
     match run.await {
-        Ok(()) => {
+        Ok(_) => {
             let _ = app.emit(
                 "sunrise://progress",
                 &json!({ "stage": "修补完成（CI 产物已导入）", "current": 0, "total": 0,
@@ -3257,6 +3338,182 @@ async fn sunrise_fetch_prepared(app: AppHandle) -> Result<(), String> {
             Err("获取修补产物失败（详见启动器事件日志）".into())
         }
     }
+}
+
+/// 一键完成（2026-12-07 用户裁定：过程太复杂 → 一键；Android 主走预构建
+/// 产物、JDK 备用；iOS 后备参考 NCLR 设备端 exporter 方向）：
+/// ① ensure_store 全量下载（幂等，已有即跳过）；
+/// ② 已修补（status().prepared）→ 直接完成；
+/// ③ CI 预构建产物（runtime-assets release，全平台免 JDK）下载导入即解锁；
+/// ④ 回退设备端修补：自动补装 JDK（Android=Termux deb / 桌面=Mojang）后跑
+///    官方 sunrise-prepare；iOS 无 exec → 明确引导「CI 产物 / 桌面导入」。
+/// 进度：`sunrise://progress`（stage 以「一键」前缀），终态 done=true。
+#[tauri::command]
+async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut busy = state.downloading.lock().map_err(|_| "内部状态锁异常")?;
+        if *busy {
+            return Err("已有下载任务正在进行，请等待完成后再试".to_string());
+        }
+        *busy = true;
+    }
+    check_download_floor(&paths::game_root()).map_err(|e| {
+        if let Ok(mut busy) = state.downloading.lock() {
+            *busy = false;
+        }
+        e.to_string()
+    })?;
+    let busy = state.downloading.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let emit = |stage: &str, file: &str, error: Option<&str>, done: bool| {
+            let _ = app2.emit(
+                "sunrise://progress",
+                &json!({
+                    "stage": stage, "current": 0, "total": 0,
+                    "file": file, "bytes": 0, "done": done,
+                    "error": error.map(serde_json::Value::String)
+                                  .unwrap_or(serde_json::Value::Null),
+                }),
+            );
+        };
+        let run = async {
+            // ① 资产全量下载（幂等；重跑续传）
+            emit("一键 1/3：下载游戏与资产（已有自动跳过）", "", None, false);
+            let client = meta::http_client();
+            let (tx, mut rx) =
+                tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
+            let fwd_app = app2.clone();
+            let forwarder = tokio::spawn(async move {
+                let mut done: u64 = 0;
+                while let Some(ev) = rx.recv().await {
+                    let (stage, file, err) = match &ev {
+                        quartz_core::download::ProgressEvent::TaskStart { label } => {
+                            ("一键 下载中", label.clone(), None)
+                        }
+                        quartz_core::download::ProgressEvent::TaskDone { label, .. } => {
+                            done += 1;
+                            ("一键 下载完成", label.clone(), None)
+                        }
+                        quartz_core::download::ProgressEvent::TaskSkipped { label } => {
+                            done += 1;
+                            ("一键 已就绪（跳过）", label.clone(), None)
+                        }
+                        quartz_core::download::ProgressEvent::TaskFailed { label, error } => {
+                            ("一键 任务失败（可重试）", label.clone(), Some(error.clone()))
+                        }
+                    };
+                    let _ = fwd_app.emit(
+                        "sunrise://progress",
+                        &json!({
+                            "stage": stage, "current": done, "total": 0,
+                            "file": file, "bytes": 0, "done": false,
+                            "error": err.map(serde_json::Value::String)
+                                        .unwrap_or(serde_json::Value::Null),
+                        }),
+                    );
+                }
+            });
+            let store = quartz_core::sunrise::ensure_store(
+                &client,
+                true,
+                quartz_core::settings::effective_download_concurrency(),
+                tx,
+            )
+            .await;
+            let _ = forwarder.await;
+            store.map_err(|e| format!("资产下载失败：{e}（可重跑一键，断点续传）"))?;
+            let st = quartz_core::sunrise::status();
+            let missing = st.assets_total.saturating_sub(st.assets_ready);
+            if missing > 0 {
+                emit(
+                    &format!("一键 1/3：资产缺 {missing} 项（重跑一键续传可补）"),
+                    "",
+                    None,
+                    false,
+                );
+            }
+            // ② 已修补 → 直接完成
+            if quartz_core::sunrise::status().prepared {
+                return Ok("一键完成（修补产物已就绪）");
+            }
+            // ③ CI 预构建产物首选（全平台免 JDK）
+            emit("一键 2/3：获取 CI 预构建修补产物（免 JDK）", "", None, false);
+            let (ptx, mut prx) =
+                tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
+            let pfwd_app = app2.clone();
+            let pfwd = tokio::spawn(async move {
+                while let Some(ev) = prx.recv().await {
+                    let (stage, file, err) = match &ev {
+                        quartz_core::download::ProgressEvent::TaskStart { label } => {
+                            ("一键 修补产物下载中", label.clone(), None)
+                        }
+                        quartz_core::download::ProgressEvent::TaskDone { label, .. } => {
+                            ("一键 修补产物已下载", label.clone(), None)
+                        }
+                        quartz_core::download::ProgressEvent::TaskSkipped { label } => {
+                            ("一键 修补产物已就绪", label.clone(), None)
+                        }
+                        quartz_core::download::ProgressEvent::TaskFailed { label, error } => {
+                            ("一键 修补产物下载失败", label.clone(), Some(error.clone()))
+                        }
+                    };
+                    let _ = pfwd_app.emit(
+                        "sunrise://progress",
+                        &json!({
+                            "stage": stage, "current": 0, "total": 0,
+                            "file": file, "bytes": 0, "done": false,
+                            "error": err.map(serde_json::Value::String)
+                                        .unwrap_or(serde_json::Value::Null),
+                        }),
+                    );
+                }
+            });
+            let prepared = fetch_and_import_prepared_inner(app2.clone(), &client, ptx).await;
+            let _ = pfwd.await;
+            match prepared {
+                Ok(report) => {
+                    quartz_core::eventlog::event(
+                        "INST",
+                        &format!(
+                            "一键：CI 预构建产物导入（复制 {} / 跳过 {}）",
+                            report.files_copied, report.files_skipped
+                        ),
+                    );
+                    return Ok("一键完成（CI 预构建产物已导入）");
+                }
+                Err(e) => {
+                    quartz_core::eventlog::warn(
+                        "INST",
+                        &format!("一键：CI 预构建产物不可达（{e}），尝试设备端修补回退"),
+                    );
+                    if quartz_core::platform::host_os() == quartz_core::platform::HostOs::Ios {
+                        return Err(
+                            "CI 预构建产物不可达。iOS 后备：桌面修补后经「导入修补产物」同步 \
+                             （设备端 Rust exporter 参考 NCLR hzr-export，为后续方向）"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            // ④ 设备端修补回退（Android/桌面：自动补装 JDK + sunrise-prepare）
+            emit("一键 3/3：回退设备端修补（自动补装 JDK）", "", None, false);
+            let report = run_prepare_with_auto_jdk(&app2, true).await?;
+            let ok = report.failed_step.is_none() && report.prepared;
+            if !ok {
+                return Err(report.error.unwrap_or_else(|| "修补流程未走完".to_string()));
+            }
+            Ok("一键完成（设备端修补）")
+        };
+        match run.await {
+            Ok(msg) => emit(msg, "", None, true),
+            Err(e) => emit("一键失败", "", Some(e.as_str()), false),
+        }
+        if let Ok(mut b) = busy.lock() {
+            *b = false;
+        }
+    });
+    Ok(())
 }
 
 /// 启动 sunrise-game（官方 Launch API v0.1.1；桌面 spawn 独立进程）。
@@ -5842,6 +6099,7 @@ pub fn run() {
             sunrise_needs,
             sunrise_download,
             sunrise_prepare_run,
+            sunrise_one_click,
             sunrise_fetch_prepared,
             sunrise_java_install,
             sunrise_launch,

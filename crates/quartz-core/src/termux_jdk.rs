@@ -118,6 +118,9 @@ pub async fn ensure(
     if marker.is_file() {
         return Ok(dest);
     }
+    // 防御性建目录：安装/解包各步虽都会 create_dir_all，这里先把 JDK 目标
+    // 目录立起来，避免「JDK 目录未创建」类 io NotFound 在任何路径复发。
+    std::fs::create_dir_all(&dest)?;
     // 官方源整批失败 → 镜像整批重试（执行器逐任务计数不中断，见 download::execute）
     let conc = crate::settings::effective_download_concurrency();
     let plan = crate::download::DownloadPlan::new(deb_tasks(TERMUX_POOL));

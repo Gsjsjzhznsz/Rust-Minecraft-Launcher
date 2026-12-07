@@ -1077,7 +1077,10 @@ pub async fn ensure_java_runtime(
         let os_key = java_runtime_platform();
         if os_key.is_empty() {
             return Err(Error::Other(
-                "sunrise: 当前平台没有 Mojang Java 运行时分发 —— 请在桌面/CI 修补后同步目录".into(),
+                "sunrise: 当前平台没有 Mojang Java 运行时分发 —— 修补产物走「一键完成」\
+                 的 CI 预构建产物路线（免 JDK）；后备：桌面修补后导入；设备端 Rust \
+                 exporter（参考 NCLR hzr-export）为后续方向"
+                    .into(),
             ));
         }
         let text = crate::mirror::get_text(client, JAVA_RUNTIMES_URL).await?;
