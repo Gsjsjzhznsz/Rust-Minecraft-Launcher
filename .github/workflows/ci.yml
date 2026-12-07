@@ -85,6 +85,59 @@ jobs:
           name: sunrise-bins-linux-x64
           path: sunrise-bins/
 
+  # v0.2.66：CI 预修补（移动端「一键获取修补产物」的产物源）。
+  # 移动端本地跑 sunrise-prepare 需 spawn JDK 25 javac/exporter JVM
+  # （Android exec 受限 + tagfix 传递链复杂；iOS 沙盒禁 exec 未签名二进制），
+  # 故由 CI 用官方 sunrise-prepare 在 linux 上把 .local/sunrise-client/26.3
+  # 完整修补出来，发布到 runtime-assets release（ghfast 镜像可达），
+  # 壳层 sunrise_fetch_prepared 一键下载+导入后状态即解锁。
+  sunrise-prepared:
+    name: Sunrise 官方修补产物（CI 预修补）
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            third_party/sunrise
+      - name: build sunrise-prepare（官方二进制）+ quartz-cli（store/修补驱动）
+        run: |
+          cargo build --release -p quartz-cli
+          cd third_party/sunrise && cargo build --profile fast -p sunrise-prepare
+      - name: ensure store（官方源全量下载 jar/资产/libraries）
+        env:
+          QUARTZ_GAME_ROOT: ${{ github.workspace }}/qz-root
+        run: |
+          ./target/release/qz sunrise-ensure-store
+      - name: run sunrise-prepare（Mojang JDK 25 exporter）
+        env:
+          QUARTZ_GAME_ROOT: ${{ github.workspace }}/qz-root
+        run: |
+          ./target/release/qz sunrise-prepare-run \
+            --prepare-bin "$PWD/third_party/sunrise/target/fast/sunrise-prepare"
+      - name: 打包修补产物（.local/sunrise-client/26.3）
+        run: |
+          test -f qz-root/sunrise/.local/sunrise-client/26.3/sunrise-resources.json \
+            || { echo "修补产物缺失"; exit 1; }
+          tar -cJf sunrise-prepared-26.3.tar.xz -C qz-root/sunrise .local/sunrise-client
+          sha1sum sunrise-prepared-26.3.tar.xz | tee sunrise-prepared-26.3.tar.xz.sha1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sunrise-prepared-26.3
+          path: sunrise-prepared-26.3.tar.xz*
+      - name: 发布到 runtime-assets release（移动端一键获取）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload runtime-assets \
+            sunrise-prepared-26.3.tar.xz sunrise-prepared-26.3.tar.xz.sha1 \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
   ui:
     name: UI typecheck
     runs-on: ubuntu-latest

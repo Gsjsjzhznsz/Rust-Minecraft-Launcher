@@ -77,6 +77,24 @@ enum Cmd {
         #[arg(long, default_value = "install-0001")]
         install_id: String,
     },
+    /// Sunrise 官方 store 全量下载（CI 预修补第一步：版本 JSON/jar/资产/libraries）
+    SunriseEnsureStore {
+        /// 同时下载 server jar（修补需要，默认 true）
+        #[arg(long, default_value_t = true)]
+        with_server: bool,
+    },
+    /// Sunrise 官方修补（CI 预修补第二步：驱动 sunrise-prepare 全步骤）
+    SunrisePrepareRun {
+        /// sunrise-prepare 二进制路径（缺省按 bin_dir/PATH 搜索）
+        #[arg(long)]
+        prepare_bin: Option<PathBuf>,
+        /// JAVA_HOME（缺省自动下载 Mojang java-runtime-epsilon，Java 25）
+        #[arg(long)]
+        java_home: Option<PathBuf>,
+        /// 完整修补（sounds/extras/data-file/check）
+        #[arg(long, default_value_t = true)]
+        complete: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -299,6 +317,104 @@ fn run(cmd: Cmd) -> quartz_core::Result<()> {
         Cmd::Uuid { name } => {
             let acc = quartz_core::auth::offline_account(&name);
             println!("{} -> {}", acc.username, acc.uuid);
+        }
+
+        Cmd::SunriseEnsureStore { with_server } => {
+            let rt = tokio::runtime::Runtime::new()
+                .map_err(|e| quartz_core::Error::Other(e.to_string()))?;
+            rt.block_on(async {
+                let client = quartz_core::meta::http_client();
+                let (tx, mut rx) =
+                    tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
+                let printer = tokio::spawn(async move {
+                    let mut done = 0u64;
+                    while let Some(ev) = rx.recv().await {
+                        match ev {
+                            quartz_core::download::ProgressEvent::TaskDone { label, bytes } => {
+                                done += 1;
+                                println!("  [done #{done}] {label}（{}）", bytes);
+                            }
+                            quartz_core::download::ProgressEvent::TaskSkipped { label: _ } => {
+                                done += 1;
+                            }
+                            quartz_core::download::ProgressEvent::TaskFailed { label, error } => {
+                                println!("  [FAIL] {label}: {error}");
+                            }
+                            quartz_core::download::ProgressEvent::TaskStart { .. } => {}
+                        }
+                    }
+                });
+                let summary = quartz_core::sunrise::ensure_store(
+                    &client,
+                    with_server,
+                    quartz_core::settings::effective_download_concurrency(),
+                    tx,
+                )
+                .await?;
+                let _ = printer.await;
+                println!(
+                    "store done: 成功 {} / 跳过 {} / 失败 {}",
+                    summary.done, summary.skipped, summary.failed
+                );
+                if summary.failed > 0 {
+                    return Err(quartz_core::Error::Other(format!(
+                        "{} 个下载任务失败",
+                        summary.failed
+                    )));
+                }
+                Ok(())
+            })?
+        }
+
+        Cmd::SunrisePrepareRun {
+            prepare_bin,
+            java_home,
+            complete,
+        } => {
+            let rt = tokio::runtime::Runtime::new()
+                .map_err(|e| quartz_core::Error::Other(e.to_string()))?;
+            rt.block_on(async {
+                let client = quartz_core::meta::http_client();
+                let java_home = match java_home {
+                    Some(h) => Some(h),
+                    None => {
+                        println!("[jdk] 下载 Mojang java-runtime-epsilon（Java 25）...");
+                        let (tx, mut rx) =
+                            tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
+                        let printer = tokio::spawn(async move {
+                            while let Some(ev) = rx.recv().await {
+                                if let quartz_core::download::ProgressEvent::TaskFailed {
+                                    label,
+                                    error,
+                                } = ev
+                                {
+                                    println!("  [FAIL] {label}: {error}");
+                                }
+                            }
+                        });
+                        let home = quartz_core::sunrise::ensure_java_runtime(&client, tx).await?;
+                        let _ = printer.await;
+                        println!("[jdk] 就绪：{}", home.display());
+                        Some(home)
+                    }
+                };
+                let opts = quartz_core::sunrise::PrepareOptions {
+                    prepare_bin,
+                    java_home,
+                    complete,
+                    ..Default::default()
+                };
+                let report =
+                    quartz_core::sunrise::prepare(&opts, |line| println!("{line}")).await?;
+                println!(
+                    "prepare: prepared={} failed_step={:?} error={:?}",
+                    report.prepared, report.failed_step, report.error
+                );
+                if report.failed_step.is_some() || !report.prepared {
+                    return Err(quartz_core::Error::Other("修补未完成".into()));
+                }
+                Ok(())
+            })?
         }
 
         Cmd::UipackCheck { file, install_id } => {

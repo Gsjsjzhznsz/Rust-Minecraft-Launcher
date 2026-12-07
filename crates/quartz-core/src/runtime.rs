@@ -423,7 +423,8 @@ pub async fn download_and_install(
 }
 
 /// 解包 tar.xz 到目标目录（unpack_in 阻断路径穿越；解包后修正 bin/* 执行位）。
-fn extract_tar_xz(
+/// v0.2.66：pub —— 壳层「一键获取 CI 修补产物」复用同一解包器。
+pub fn extract_tar_xz(
     archive: &Path,
     dest: &Path,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,

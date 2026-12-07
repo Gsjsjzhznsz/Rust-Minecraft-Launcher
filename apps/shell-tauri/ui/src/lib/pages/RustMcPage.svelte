@@ -362,6 +362,7 @@
     serverJarOk: boolean;
     assetsReady: number;
     assetsTotal: number;
+    missingExamples: string[] | null;
     prepared: boolean;
     prepareOutputVersion: string | null;
     prepareBinOk: boolean;
@@ -509,6 +510,24 @@
     try {
       const report = (await invoke("sunrise_import_prepared", {})) as Record<string, unknown>;
       toast(`导入完成：复制 ${report.files_copied} 个文件（跳过 ${report.files_skipped}）`, "ok");
+    } catch (e) {
+      sunriseErr = String(e);
+    } finally {
+      sunriseBusy = "";
+      void refreshSunrise();
+    }
+  }
+
+  // v0.2.66：移动端修补 —— 一键拉取 CI 预修补产物（GitHub release，镜像回退）
+  // 并自动导入。官方修补需要 spawn JDK 25 javac/exporter JVM（Android exec
+  // 受限、iOS 禁未签名二进制），CI 代跑是最可靠路径，全平台通用。
+  async function sunriseFetchPrepared() {
+    sunriseBusy = "import";
+    sunriseErr = "";
+    sunriseStage = "获取 CI 修补产物…";
+    try {
+      await invoke("sunrise_fetch_prepared", {});
+      toast("CI 修补产物已导入，状态已解锁", "ok");
     } catch (e) {
       sunriseErr = String(e);
     } finally {
@@ -671,7 +690,9 @@
               : "未修补"}
           </span>
           <span class="badge badge-dim">
-            资产 {sunrise.assetsReady}/{sunrise.assetsTotal || "?"}
+            {sunrise.assetsTotal > 0 && sunrise.assetsReady < sunrise.assetsTotal
+              ? `资产 ${sunrise.assetsReady}/${sunrise.assetsTotal}（缺 ${sunrise.assetsTotal - sunrise.assetsReady} 项${sunrise.missingExamples?.length ? `：${sunrise.missingExamples.join("、")}…` : ""}）`
+              : `资产 ${sunrise.assetsReady}/${sunrise.assetsTotal || "?"}`}
           </span>
           <span class="badge {sunrise.clientJarOk ? "badge-ok" : "badge-dim"}">客户端 jar</span>
           <span class="badge {sunrise.serverJarOk ? "badge-ok" : "badge-dim"}">服务端 jar</span>
@@ -711,6 +732,11 @@
         <button
           class="btn"
           disabled={sunriseBusy !== ""}
+          onclick={sunriseFetchPrepared}
+        >{sunriseBusy === "import" && sunriseStage?.includes("CI") ? "获取中…" : "②′ 一键获取 CI 修补产物（移动端推荐）"}</button>
+        <button
+          class="btn"
+          disabled={sunriseBusy !== ""}
           onclick={sunriseImport}
         >{sunriseBusy === "import" ? "导入中…" : "导入修补产物（桌面同步到 sunrise/import/）"}</button>
         <button
@@ -719,8 +745,9 @@
           onclick={sunriseLaunch}
         >{sunriseBusy === "launch" ? "启动中…" : "▶ 启动 Sunrise 26.3"}</button>
         <p class="hint">
-          修补需 JDK 25（Mojang java-runtime-epsilon）：桌面/CI 可自动拉取；移动端请在
-          桌面修补后把 sunrise/.local/sunrise-client/26.3 目录同步到设备（文件夹导入）。
+          修补（②）需 spawn JDK 25 的 javac/exporter JVM：桌面/CI 可自动拉取 JDK；
+          Android exec 受限、iOS 禁未签名二进制 —— 移动端请用「②′ 一键获取 CI
+          修补产物」（CI 代跑官方 sunrise-prepare，下载导入即解锁，无需 JDK）。
           引擎二进制（sunrise-prepare / sunrise-game）由 CI 从 third_party/sunrise
           构建并随包分发。
         </p>

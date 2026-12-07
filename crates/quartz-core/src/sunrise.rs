@@ -226,6 +226,12 @@ pub fn java_runtime_dir() -> PathBuf {
     dir().join("java").join(JAVA_COMPONENT)
 }
 
+/// 官方 CI 预修补产物（tar.xz，含 .local/sunrise-client/26.3）：移动端
+/// 「一键获取修补产物」的下载源 —— GitHub release runtime-assets，下载链
+/// 自动走 mirror::candidates 的 ghfast/gh-proxy 镜像回退。
+/// CI 的 sunrise-prepared 腿每次推送后用最新 store 重跑并以 --clobber 覆盖。
+pub const PREPARED_BUNDLE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-prepared-26.3.tar.xz";
+
 /// sunrise-prepare / sunrise-game 二进制的搜索目录。
 pub fn bin_dir() -> PathBuf {
     dir().join("bin")
@@ -1065,6 +1071,8 @@ pub struct SunriseStatus {
     /// 资产对象：已就绪 / 总数（读索引 + 目录探测，轻量）。
     pub assets_ready: u64,
     pub assets_total: u64,
+    /// 未就绪资产名单（最多 3 个逻辑名，用于 UI/事件日志直接展示哪个文件缺失）。
+    pub missing_examples: Vec<String>,
     /// 修补产物存在（sunrise-resources.json）。
     pub prepared: bool,
     /// 修补 stamp 的 OUTPUT_VERSION（有则显示）。
@@ -1094,14 +1102,18 @@ pub fn status() -> SunriseStatus {
                 st.assets_total = index.objects.len() as u64;
                 st.assets_ready = index
                     .objects
-                    .values()
-                    .filter(|o| {
+                    .iter()
+                    .filter(|(name, o)| {
                         let h2 = o.hash.get(..2).unwrap_or_default();
-                        assets_dir()
+                        let ok = assets_dir()
                             .join("objects")
                             .join(h2)
                             .join(&o.hash)
-                            .is_file()
+                            .is_file();
+                        if !ok && st.missing_examples.len() < 3 {
+                            st.missing_examples.push((*name).clone());
+                        }
+                        ok
                     })
                     .count() as u64;
             }
