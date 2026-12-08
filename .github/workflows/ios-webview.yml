@@ -1,0 +1,342 @@
+name: iOS WebView IPA (legacy)
+
+# Quartz iOS 未签名 IPA 云端构建（v0.2.46 M-i0 地基，docs/IOS-ADAPTATION-PLAN.md）：
+# - macos-15-intel（x86_64）+ aarch64-apple-ios 交叉编译（2026-12-02 用户裁定：
+#   Intel runner 排队显著短于 arm64，产物仍为 iOS 真机 arm64，Rust 全程无感）；
+# - 产物：未签名 .ipa（AltStore/SideStore 导入后重签）+ .tipa（TrollStore 直装，
+#   ldid 伪签 + TrollStore entitlements 完整注入见发布说明）；
+# - 构建链与 gen/apple/project.yml 的 pre-build script 同构（CI 预构建模式：
+#   先 cargo build + 复制 libapp.a，xcodebuild 的 pre-script 检测到即在位跳过）；
+# - UI（ui/dist）必须先于 cargo build 产出：tauri-build 的 codegen 在编译期
+#   把 frontendDist 嵌入 staticlib（Tauri 2 移动端统一机制，Android 同理）。
+# - 手动触发可指定 release_tag 直接发 GitHub Release（IPA 持久化）。
+# - 主分支统一：push main 与 Android APK CI 同步触发（2026-12-02 用户裁定
+#   「一个主分支的修改可以让 iOS 和 Android 的修改同步生效」），tag 触发保留。
+# - v0.2.59：JRE 17/21 随包内置（解包进 Payload，<bundle>/jres/jre<major> ——
+#   导入重签时连带签名，根治运行期下载 dylib 无签名 AMFI 拒绝的 dlopen 事故）；
+#   jre8/25 仍走运行期下载（仅 TrollStore 渠道可加载，普通侧载用内置 17/21）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "发布 Release 的 tag；留空则只构建不发布"
+        required: false
+        default: ""
+      release_notes:
+        description: "Release 说明"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  # v0.2.47：发布（dispatch）与常规 push 分组 —— v0.2.46 期间两度踩中
+  # 「push 挤掉发布 run」：同 ref 同组且无条件 cancel-in-progress 会把
+  # 正在跑的发布 run 取消。现 dispatch 按 release_tag 细分（不同 tag 互不影响，
+  # 同 tag 重发取消旧 run），push 仍保留同 ref 互斥取消。
+  group: ios-${{ github.event_name == 'workflow_dispatch' && format('rel-{0}', inputs.release_tag) || format('ci-{0}', github.ref) }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26 系列）；
+    # macos-15-intel = x86_64 标准线：排队短（用户裁定），交叉编译到
+    # aarch64-apple-ios 由 rustup/LLVM 原生支持，产物仍为 iOS 真机 arm64。
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Sunrise 引擎 submodule（third_party/sunrise + 四 fork 子 submodule）：
+          # 阶段二引擎腿 libsunrise_embed.a 需 crates/sunrise-embed 的路径依赖
+          # 真实在位（docs/SUNRISE.md）。
+          submodules: recursive
+
+      # ---- 工具链 ----
+      - name: Rust stable + iOS target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-ios
+          rustc --version && cargo --version
+
+      - name: 安装 xcodegen / ldid
+        env:
+          # 跳过 brew 自动更新（GH 镜像已预热 —— 自动 update 每次白耗 1-3 分钟）
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install xcodegen ldid
+          xcodegen --version && ldid -V 2>/dev/null || true
+
+      - name: Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+
+      # ---- 缓存 ----
+      # v0.2.47 修复 + iOS 提速核心：缓存路径原为 github.workspace/target ——
+      # src-tauri 是独立 package（自带空 [workspace]），cargo build 实际产出在
+      # apps/shell-tauri/src-tauri/target，旧路径缓存的是空目录 → iOS cargo
+      # 全量重编从未命中过缓存。修正后 Rust 无改动时仅做依赖校验（分钟级）。
+      # v0.2.54：registry/git 与 target 拆分 —— registry 键与 sim 腿
+      # （ios-preview.yml）共享（同 lock，跨 workflow 可读），target 键按
+      # triple 独立（v3 语义，与旧 ios-cargo-v2 键隔离避免布局混淆）。
+      - name: 缓存·cargo registry/git（与 sim 腿共享）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-registry-v1-
+      - name: 缓存·cargo target（aarch64-apple-ios）
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/target
+          key: ios-cargo-v3-aarch64-apple-ios-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: ios-cargo-v3-aarch64-apple-ios-
+
+      # UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入（源码/入口/lock/
+      # 配置 + tauri.conf.json —— __APP_VERSION__ 从 conf 注入）。Rust-only
+      # 改动时命中，整段跳过 npm ci + vite build（mac runner 省 1-2 分钟）。
+      # v0.2.54：键名统一 ui-dist-*（与 android.yml / ios-preview.yml 同键共享）。
+      - name: 缓存·UI 产物（ui/dist）
+        id: ui-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/ui/dist
+          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
+      # ---- UI 构建（frontendDist，必须先于 cargo build）----
+      - name: 构建 UI（ui/dist）
+        if: steps.ui-cache.outputs.cache-hit != 'true'
+        run: |
+          cd apps/shell-tauri/ui
+          npm ci
+          npm run build
+          ls -la dist | head
+
+      # ---- Rust staticlib（libquartz_shell_lib.a → libapp.a）----
+      - name: 构建 Rust（aarch64-apple-ios）
+        run: |
+          cd apps/shell-tauri/src-tauri
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          # custom-protocol（官方模板 feature，v0.2.48 落进 Cargo.toml [features]）
+          # 生产构建必须显式启用，dev 判定与资产嵌入双锚点（2026-12-02 实机根治）：
+          # 1) tauri-macros generate_context! 对本 crate 求
+          #    cfg!(feature = "custom-protocol") —— 缺省则 dev=true，资产表嵌空
+          #    且运行时回落 devUrl；启用后 frontendDist（../ui/dist，上文已先
+          #    构建）在编译期编入 staticlib；
+          # 2) tauri crate build.rs cargo:dev=.. -> DEP_TAURI_DEV -> 应用侧
+          #    cfg_alias("dev", ...) —— 运行时据此选 devUrl 或 tauri://localhost。
+          # tauri ios build 由 CLI 自动带上，本流水线直调 cargo 必须手动补齐；
+          # 裸 cargo build 的包真机加载必败（「Failed to request
+          # http://localhost:5173/」）。
+          cargo build --target aarch64-apple-ios --lib --release \
+            --features custom-protocol
+          LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
+          test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
+          # v0.2.48：路径大小写与 Xcode CONFIGURATION 对齐（Release）——
+          # pre-build script 以 ${CONFIGURATION}=Release 检测预构建产物，
+          # APFS 虽大小写不敏感，显式一致避免依赖文件系统语义。
+          mkdir -p gen/apple/Externals/arm64/Release
+          cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
+          ls -la gen/apple/Externals/arm64/Release/
+
+      # ---- Sunrise 引擎宿主（阶段二：libsunrise_embed.a 并列链接）----
+      - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios）
+        run: |
+          # 上游补丁（scripts/sunrise-embed.patch：entry 显式传参 + SurfaceSource
+          # 外部 surface + embed 钩子 + 移动端适配，docs/SUNRISE.md 阶段二）。
+          # 幂等：已应用则跳过。
+          cd third_party/sunrise
+          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
+            && git apply ../../scripts/sunrise-embed.patch \
+            || echo "sunrise-embed.patch 已在位或冲突，继续"
+          cd ../../crates/sunrise-embed
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          cargo build --workspace --target aarch64-apple-ios --release
+          LIB=target/aarch64-apple-ios/release/libsunrise_embed.a
+          test -f "$LIB" || { echo "libsunrise_embed.a 未产出"; exit 1; }
+          mkdir -p ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+          cp "$LIB" ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
+          ls -la ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/
+
+      # ---- Xcode 工程 + 构建 ----
+      - name: xcodegen 生成工程
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          xcodegen generate
+
+      - name: xcodebuild（未签名，iphoneos）
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          set -o pipefail
+          # v0.2.56：工程 entitlements 基准挂 QuartzLaunch.entitlements（JIT
+          # 门禁 + 内存解除六键，gen/apple 根目录）。CODE_SIGNING_ALLOWED=NO
+          # 下本构建不签名、该设置不进入产物 —— 声明性基准；TrollStore .tipa
+          # 的真实注入在下方打包步骤（ldid -S + quartz-trollstore.entitlements
+          # 超集，v0.2.53 已接线）。
+          xcodebuild -project quartz-shell-tauri.xcodeproj \
+            -scheme quartz-shell-tauri_iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            build 2>&1 | tee /tmp/xcodebuild.log | tail -40
+          # v0.2.64：留全量链接诊断 —— Ld 行含 OTHER_LDFLAGS 实际传递值
+          #（-exported_symbol 首轮 CI 实测被 ld-prime 接受未生效，导出问题
+          # 只能靠链接命令行 + 导出断言双面夹击定位）
+          grep -m2 -A1 "^Ld " /tmp/xcodebuild.log || echo "（未见 Ld 行：增量构建无链接或日志格式变化）"
+          grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令！）"
+
+      # ---- 打包 ipa / tipa ----
+      - name: 打包未签名 IPA + TrollStore TIPA
+        run: |
+          # v0.2.48：只认 Release-iphoneos 产品目录 —— project.yml configs 已
+          # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
+          # 配置名不匹配），此处立即报错而非把 debug 包（devUrl + 空资产）
+          # 悄悄打包上架（v0.2.47 真机事故根因）。
+          # v0.2.59 运行期下载语义变化：jre17/21 随包内置（下方解包进 Payload，
+          #   runtime.rs 侧 install_dir bundle 优先 + download_and_install 早退，
+          #   运行期不再下载）；v0.2.62 起全部收录版本 8/25 一并内置 + jres
+          #   全量 ldid 伪签，运行期下载链封死（下载的 dylib 无法签名，必崩）。
+          PROD=apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/Release-iphoneos
+          test -d "$PROD" || { echo "未找到 Release-iphoneos 产品目录（配置回落 debug？）"; ls apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/; exit 1; }
+          APP=$(find "$PROD" -type d -name "*.app" | head -1)
+          test -n "$APP" || { echo "未找到 .app 产物"; exit 1; }
+          echo "APP=$APP"
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+          APPDIR=$(ls -d Payload/*.app | head -1)
+          EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
+          test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
+          # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
+          # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
+          # 重入宿主 main 跑 JavaMain。dyld4 语义：主二进制有 trie 时只查 trie
+          # （符号表回退被短路），ld-prime 默认不导出可执行普通符号且
+          # -exported_symbols_list 实测不生效（run #65/#67）→ 主二进制 trie 缺
+          # _main（警告）；确定性命中点是 jlihook dylib（下方构建，桥接层
+          # RTLD_GLOBAL dlopen 后 apple_main 按加载序扫到其导出 _main）。
+          if xcrun dyld_info -exports "$APPDIR/$EXEC" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
+            echo "主二进制导出 _main（链接器兜底路径就绪）"
+          else
+            echo "::warning::主二进制导出表缺 _main（ld-prime 默认行为）—— jlihook dylib 为 dlsym 命中点（下方构建并断言）"
+          fi
+          # jlihook dylib 构建（_main trampoline，源码 jlihook/QuartzJliHook.c，
+          # 桥接 QuartzIosBridge.m 首遍 JLI_Launch 前 RTLD_GLOBAL dlopen +
+          # quartz_jlihook_set 注入指针；Prisma/Amethyst -fuse-ld=lld 全量导出
+          # 同语义等价）。
+          HL_SRC="apps/shell-tauri/src-tauri/gen/apple/jlihook/QuartzJliHook.c"
+          HL_OUT="$APPDIR/libquartzjlihook.dylib"
+          SDK=$(xcrun -sdk iphoneos -show-sdk-path)
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib \
+            -isysroot "$SDK" -install_name @executable_path/libquartzjlihook.dylib \
+            -o "$HL_OUT" "$HL_SRC" \
+            || { echo "jlihook dylib 构建失败"; exit 1; }
+          ldid -S "$HL_OUT" || { echo "jlihook dylib 伪签失败"; exit 1; }
+          if xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
+            echo "jlihook dylib 导出 _main 验证通过（apple_main dlsym 命中点就绪）"
+          else
+            echo "::error::jlihook dylib 未导出 _main —— apple_main dlsym(RTLD_DEFAULT,\"main\") 将失败 exit(1)（Java 版启动闪退根因回归）"
+            xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | head -20 || true
+            exit 1
+          fi
+          # v0.2.59 内置签名 JRE：运行期下载的 dylib 无签名，AMFI 必拒
+          # （dlopen code signature invalid 实机事故）。JRE 随包内置 ——
+          # AltStore/SideStore 导入重签会覆盖 jres 内全部 Mach-O，dlopen 即
+          # 合法；TrollStore 通道无签名校验同样受益。来源与本仓 runtime-assets
+          # release 同源（runtime.rs spec_for_ios 字节级对齐）。
+          # v0.2.62 根修（「Java 版启动直接闪退」第二根因）：
+          # ① jre8/25 也随包内置 —— 此前仅 17/21 内置，MC 26.x 需要 Java 25，
+          #    运行期下载的 dylib 无法签名（下载链已封死，见 runtime.rs）；
+          # ② ldid 伪签 jres 内全部 Mach-O —— 此前 tipa 渠道只签主二进制，
+          #    jres 内 libjli/libjvm 等全部裸奔，dlopen 即 code signature
+          #    invalid（AltStore 重签只覆盖 .app 内文件，且顺序不保证）。
+          mkdir -p "$APPDIR/jres"
+          JRE_BASE="https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets"
+          for MJ in 17 21 25 8; do
+            case $MJ in
+              17) T=jre17-ios-arm64-20260708-release.tar.xz ;;
+              21) T=jre21-ios-arm64-20260708-release.tar.xz ;;
+              25) T=jre25-ios-arm64-20260710-release.tar.xz ;;
+              8)  T=jre8-ios-arm64-20260712-release.tar.xz ;;
+            esac
+            curl -sSfL -o "/tmp/$T" "$JRE_BASE/$T" || { echo "JRE 下载失败：$T"; exit 1; }
+            mkdir -p "$APPDIR/jres/jre$MJ"
+            tar -xJf "/tmp/$T" -C "$APPDIR/jres/jre$MJ"
+          done
+          test -f "$APPDIR/jres/jre17/lib/libjli.dylib" || { echo "内置 jre17 dylib 缺失"; exit 1; }
+          test -f "$APPDIR/jres/jre21/lib/libjli.dylib" || { echo "内置 jre21 dylib 缺失"; exit 1; }
+          test -f "$APPDIR/jres/jre25/lib/libjli.dylib" || { echo "内置 jre25 dylib 缺失"; exit 1; }
+          # jre8 老布局锚点：lib/jli/libjli.dylib（runtime.rs ios_jli_paths 同口径）
+          test -f "$APPDIR/jres/jre8/lib/jli/libjli.dylib" || test -f "$APPDIR/jres/jre8/lib/libjli.dylib" || { echo "内置 jre8 dylib 缺失"; ls "$APPDIR/jres/jre8/lib" | head; exit 1; }
+          # v0.2.62 JRE 全量伪签：jres 下每个 Mach-O（dylib + bin 可执行）
+          # 都过一遍 ldid -S（ad-hoc）。AMFI 对 dlopen/mmap 的 Mach-O 强制
+          # 验签：无签名即崩；伪签可被侧载重签覆盖，TrollStore 渠道伪签即
+          # 合法。按 Mach-O magic 签而非按扩展名（JDK 里还有无后缀可执行）。
+          SIGNED=0
+          while IFS= read -r -d '' f; do
+            if file "$f" | grep -q 'Mach-O'; then
+              ldid -S "$f" || { echo "ldid 签名失败：$f"; exit 1; }
+              SIGNED=$((SIGNED+1))
+            fi
+          done < <(find "$APPDIR/jres" -type f -print0)
+          echo "jres Mach-O 已伪签 $SIGNED 个"
+          test "$SIGNED" -gt 40 || { echo "伪签数量异常（$SIGNED），JRE 解包不完整？"; exit 1; }
+          du -sh "$APPDIR/jres"
+          VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
+          OUT="Quartz-${VERSION}-ios-arm64.ipa"
+          # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
+          # get-task-allow → CS_DEBUGGED 通道可开 JIT）
+          zip -qr "$OUT" Payload
+          # v0.2.53 tipa 根修：此前 tipa 是 ipa 原样拷贝 —— TrollStore 安装后
+          # 无任何内核权限（无 increased-memory-limit / memorystatus /
+          # no-sandbox），JIT 自动开启与内存上限解除全部落空。现 ldid 伪签 +
+          # quartz-trollstore.entitlements 完整注入（entitlements 文件注释里
+          # 「.tipa 由 CI ios.yml 用本文件重签」自此兑现）。
+          TIPA="Quartz-${VERSION}-ios-arm64.tipa"
+          ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
+          zip -qr "$TIPA" Payload
+          ls -la *.ipa *.tipa
+          echo "IPA=$OUT" >> "$GITHUB_ENV"
+          echo "TIPA=$TIPA" >> "$GITHUB_ENV"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: |
+            ${{ env.IPA }}
+            ${{ env.TIPA }}
+          retention-days: 30
+
+      - name: 发布 Release（手动指定 release_tag 时）
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          NOTES: ${{ inputs.release_notes }}
+          # IPA/TIPA 由打包步骤写入 GITHUB_ENV（workspace 相对路径）
+        run: |
+          # 与 android.yml 同款 gh CLI upsert（2026-12-02 实证切换）：
+          # softprops/action-gh-release 对 Android 侧 gh release create 先建的
+          # Release 做 update-a-release 时 403「Resource not accessible by
+          # integration」——v0.2.46 双端同 tag 发布路径实测踩坑；gh CLI 的
+          # view/upload --clobber/create 流程在 android.yml 已两轮验证可用。
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" "$TIPA" --clobber
+          else
+            gh release create "$TAG" "$IPA" "$TIPA" \
+              --title "$TAG · iOS 构建产物" --notes "$NOTES"
+          fi
