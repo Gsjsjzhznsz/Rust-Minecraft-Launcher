@@ -340,9 +340,15 @@ jobs:
           split_zip() {
             local F="$1"
             local SIZE HALF
-            SIZE=$(stat -c%s "$F")
+            # macOS 跑这步：BSD stat 无 GNU -c（run 48035305257 实锤
+            # stat: illegal option -- c），wc -c 跨平台；split 的 -n/-b
+            # 组合与 -d 起始编号（.000 起）在 BSD 上都有坑，head/tail
+            # 逐字节切割直出 .zip.001/.002（cat 合并 md5 与原文件一致，
+            # 奇偶尺寸本地实锤）。
+            SIZE=$(wc -c < "$F" | tr -d ' ')
             HALF=$(( (SIZE + 1) / 2 ))
-            split -n 2 -b "$HALF" -d -a 3 "$F" "$F.zip."
+            head -c "$HALF" "$F" > "$F.zip.001"
+            tail -c "+$((HALF + 1))" "$F" > "$F.zip.002"
             ls -la "$F".zip.*
           }
           split_zip "$OUT"
