@@ -377,6 +377,15 @@
   let unlistenSunrise: (() => void) | null = null;
   let unlistenSunriseLog: (() => void) | null = null;
 
+  // 运行平台（UA 判定，轻量够用）：Tauri 安卓壳 = 系统 WebView UA 带 Android；
+  // iOS 壳 = WKWebView UA 带 iPhone/iPad/iOS；桌面都不带。2026-12-08 用户实机
+  // 反馈「所有步骤完成后按钮为灰」——安卓上「启动 Sunrise 26.3」与「启动引擎
+  // （进程内）」都不是可玩路径，需要按平台给出正确指路。
+  const uaPlatform = navigator.userAgent;
+  const isAndroid = /android/i.test(uaPlatform);
+  const isIos = /iphone|ipad|ipod|ios/i.test(uaPlatform);
+  const isMobile = isAndroid || isIos;
+
   async function refreshSunrise() {
     try {
       sunrise = (await invoke("sunrise_status")) as SunriseStatusT;
@@ -669,8 +678,12 @@
             class="btn btn-primary rustmc-open"
             disabled={launching}
             onclick={launch}
-          >{launching ? "启动中…" : "启动 Rust MC（原生）"}</button>
-          <p class="hint">引擎资源内置（程序化材质 + 中文字形），开箱即玩，无需下载。</p>
+          >{launching ? "启动中…" : (isAndroid ? "启动 Rust MC（原生 · 安卓推荐）" : "启动 Rust MC（原生）")}</button>
+          <p class="hint">
+            引擎资源内置（程序化材质 + 中文字形），开箱即玩，无需下载。{isAndroid
+              ? "这是安卓的可玩路径：无需 JDK / 修补产物，直接进世界。真机完整 Minecraft 走主页「启动游戏」（Pojav 同款 JVM 全链）。"
+              : ""}
+          </p>
         {/if}
       </div>
     </div>
@@ -755,6 +768,17 @@
           disabled={sunriseBusy !== "" || !sunrise?.prepared || !sunrise?.gameBinOk}
           onclick={sunriseLaunch}
         >{sunriseBusy === "launch" ? "启动中…" : "▶ 启动 Sunrise 26.3"}</button>
+        {#if sunrise && !sunrise.gameBinOk}
+          <p class="hint">
+            灰色原因：官方独立启动器二进制（sunrise-game）本机不存在 —— 它是桌面
+            独立进程 + 桌面窗口方案，移动端不内置（安卓无窗口系统，独立进程开窗
+            必败）。{isAndroid
+              ? "安卓可玩路径：本页上方「启动 Rust MC（原生）」开箱即玩；主页大按钮「启动游戏」走真机 JVM 全链（Pojav 同款 :game 进程）。"
+              : isIos
+                ? "iOS 可玩路径：下方「启动引擎（进程内）」。"
+                : "桌面请安装官方 sunrise-game 启动器二进制。"}
+          </p>
+        {/if}
         <p class="hint">
           一键完成 = 下载游戏与资产 → 修补产物就绪：首选 CI 预构建产物
           （release runtime-assets，全平台免 JDK，下载导入即解锁）；不可达时
@@ -776,6 +800,9 @@
         <span class="badge {embedState?.state === "running" ? "badge-ok" : "badge-dim"}">
           {embedState?.state ?? "未运行"}
         </span>
+        {#if isAndroid}
+          <span class="badge badge-dim">iOS 专属</span>
+        {/if}
       </div>
 
       <p class="rustmc-desc">
@@ -809,13 +836,21 @@
             {/each}
           </div>
         {:else}
-          <button
-            class="btn btn-primary"
-            disabled={embedBusy || !sunrise?.prepared}
-            onclick={embedLaunch}
-          >{embedBusy ? "启动中…" : "▶ 启动引擎（进程内）"}</button>
-          {#if !sunrise?.prepared}
-            <p class="hint">先完成上方 ①② 或导入修补产物。</p>
+          {#if isAndroid}
+            <button
+              class="btn btn-primary"
+              disabled
+            >▶ 启动引擎（进程内）</button>
+            <p class="hint">此路径仅 iOS 构建可用（安卓壳层返回「仅支持 iOS」）。安卓请用本页上方「启动 Rust MC（原生）」—— 开箱即玩，无需下载。</p>
+          {:else}
+            <button
+              class="btn btn-primary"
+              disabled={embedBusy || !sunrise?.prepared}
+              onclick={embedLaunch}
+            >{embedBusy ? "启动中…" : "▶ 启动引擎（进程内）"}</button>
+            {#if !sunrise?.prepared}
+              <p class="hint">先完成上方 ①② 或导入修补产物。</p>
+            {/if}
           {/if}
         {/if}
       </div>
