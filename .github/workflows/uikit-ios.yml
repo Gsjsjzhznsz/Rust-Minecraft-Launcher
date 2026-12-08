@@ -83,7 +83,7 @@ jobs:
           cd apps/shell-uikit
           set -o pipefail
           xcodebuild -project QuartzUIKit.xcodeproj \
-            -target QuartzUIKit \
+            -scheme QuartzUIKit \
             -configuration Release \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
