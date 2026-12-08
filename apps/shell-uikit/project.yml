@@ -49,6 +49,9 @@ targets:
         NSLocalNetworkUsageDescription: "Quartz 需要访问本地网络以支持局域网联机与游戏输入。"
     entitlements:
       path: ../shell-tauri/src-tauri/gen/apple/QuartzLaunch.entitlements
+    scheme:
+      testTargets: []
+      gatherCoverageData: false
     settings:
       base:
         PRODUCT_NAME: Quartz
