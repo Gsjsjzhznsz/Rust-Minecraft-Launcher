@@ -80,7 +80,9 @@ char *qz_uikit_launch(const char *version, const char *instance);
 - `.github/workflows/ios-webview.yml`：旧 Tauri iOS WebView 流水线，保留为
   手动归档，不再 push 自动跑。
 - `.github/workflows/android.yml`：未改；仍用 `apps/shell-tauri/ui` 构建
-  WebView APK，artifact 名 `Quartz-debug-apk`。
+  WebView APK，artifact 名 `Quartz-debug-apk`（例如 run 48061962853 的
+  `Quartz-debug-apk`，19.6MB）。本轮没有把 APK 塞进 iOS release，避免
+  iOS artifact 变成双端混合包；Android 腿独立上传。
 
 CI 产物：`Quartz-UIKit-<version>-ios-arm64.ipa`（未签名，AltStore/SideStore
 重签）与 `.tipa`（TrollStore，ldid + `quartz-trollstore.entitlements`）。JRE
@@ -90,6 +92,7 @@ CI 产物：`Quartz-UIKit-<version>-ios-arm64.ipa`（未签名，AltStore/SideSt
 ## 5. 本轮构建验证
 
 - Run：https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/48114959010
+- Release：https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/tag/v0.3.0-uikit
 - Commit：`67d608c`
 - 总耗时：7m36s（cargo 2m58s / Xcode 1m42s / 打包 1m23s / 上传 33s）
 - IPA：`Quartz-UIKit-0.3.0-ios-arm64.ipa`，162,580,296 bytes，
