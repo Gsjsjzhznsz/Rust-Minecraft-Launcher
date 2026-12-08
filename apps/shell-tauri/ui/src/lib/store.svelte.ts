@@ -2309,6 +2309,29 @@ export async function downloadJavaRuntime(major: number) {
   }
 }
 
+/* 本地导入 JRE 包（Pojav 式，v0.2.67）：把 .tar.xz / .zip 放进
+   quartz-game/jre-import/（文件 App / adb），按钮扫目录取最新的包；
+   也可传入具体路径。iOS 仅 TrollStore 渠道可导入伪签包 —— 缺签报错。 */
+export async function importJavaRuntimePack(source?: string) {
+  if (runtimeDownloading) {
+    toast("已有运行时下载/导入任务", "");
+    return;
+  }
+  appendLog("quartz", `[quartz] 本地导入 JRE 包…`);
+  showRtProgress();
+  rtState.stage = "解包";
+  try {
+    const r = await invoke<{ installed: string }>("runtime_import_pack", {
+      source: source ?? null,
+    });
+    appendLog("quartz", `[quartz] JRE 导入完成：${r.installed}`);
+  } catch (e) {
+    runtimeDownloading = false;
+    rtState.visible = false;
+    toast(String(e), "err");
+  }
+}
+
 /* ============ 多人联机（EasyTier 内核真实后端，2026-11-29 落地） ============
    内核 = EasyTier 官方静态二进制（运行时下载），--no-tun + port-forward
    直连模式：平板侧免 VPN 权限，游戏内直连 127.0.0.1:<本地端口> 进虚拟网络。 */

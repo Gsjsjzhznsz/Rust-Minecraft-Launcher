@@ -275,7 +275,27 @@ jobs:
               25) T=jre25-ios-arm64-20260710-release.tar.xz ;;
               8)  T=jre8-ios-arm64-20260712-release.tar.xz ;;
             esac
-            curl -sSfL -o "/tmp/$T" "$JRE_BASE/$T" || { echo "JRE 下载失败：$T"; exit 1; }
+            # CI run 48012557960 实锤：runner DNS 瞬断（curl: (6) Could not
+            # resolve host: github.com）裸 curl 一击即死。改为 直连 → ghfast
+            # → gh-proxy 镜像候选 × 每候选 3 次重试（与 core mirror.rs 同候选
+            # 序：GitHub → ghfast.top → gh-proxy.com）。
+            OK=""
+            for U in "$JRE_BASE/$T" \
+                     "https://ghfast.top/$JRE_BASE/$T" \
+                     "https://gh-proxy.com/$JRE_BASE/$T"; do
+              for A in 1 2 3; do
+                if curl -sSfL --retry 3 --retry-delay 3 --retry-all-errors \
+                        --connect-timeout 15 -o "/tmp/$T" "$U"; then
+                  OK=1
+                  echo "JRE 下载成功：$T ← $U（第 $A 次）"
+                  break
+                fi
+                echo "JRE 下载失败（$A/3）：$U"
+                sleep 3
+              done
+              [ -n "$OK" ] && break
+            done
+            [ -n "$OK" ] || { echo "JRE 下载失败（直连+镜像全试尽）：$T"; exit 1; }
             mkdir -p "$APPDIR/jres/jre$MJ"
             tar -xJf "/tmp/$T" -C "$APPDIR/jres/jre$MJ"
           done
@@ -311,9 +331,58 @@ jobs:
           TIPA="Quartz-${VERSION}-ios-arm64.tipa"
           ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
           zip -qr "$TIPA" Payload
-          ls -la *.ipa *.tipa
+          # ---- v0.2.67 ① 分卷 zip：单文件太大下载慢（用户反馈），拆成
+          # 两卷 .zip.001/.002 —— 可分次/并发下载后合并还原：
+          #   macOS/Linux：cat <名>.zip.001 <名>.zip.002 > <名>
+          #   Windows：copy /b <名>.zip.001+<名>.zip.002 <名>
+          # （同时保留单文件 ipa/tipa，旧路径不受影响；cat 合并产物与
+          #   原文件逐字节一致 —— split 纯切割无重编码）
+          split_zip() {
+            local F="$1"
+            local SIZE HALF
+            SIZE=$(stat -c%s "$F")
+            HALF=$(( (SIZE + 1) / 2 ))
+            split -n 2 -b "$HALF" -d -a 3 "$F" "$F.zip."
+            ls -la "$F".zip.*
+          }
+          split_zip "$OUT"
+          split_zip "$TIPA"
+          # ---- v0.2.67 ② 预伪签 JRE 包：iOS「在线下载 JRE」重新开放 ——
+          # 运行期下载必崩的根因是下载的 Mach-O 无签名（AMFI 拒），本步把
+          # ldid 伪签后的 jres 原样打包上传 release：设备侧下载到的每个
+          # Mach-O 已带完整 ad-hoc 签名，dlopen 合法（TrollStore 渠道；
+          # AltStore/SideStore 渠道运行期无重签，仍走随包内置）。布局与
+          # 上游原始包同（tar 顶层 ./ 无包装目录），runtime.rs spec_for_ios
+          # 预伪签名直连下载解包即用。
+          JRE_PRESIGNED=""
+          for MJ in 17 21 25 8; do
+            PJ="jre${MJ}-ios-arm64-presigned.tar.xz"
+            tar -cJf "$PJ" -C "$APPDIR/jres/jre$MJ" .
+            JRE_PRESIGNED="$JRE_PRESIGNED $PJ"
+          done
+          ls -la $JRE_PRESIGNED
+          cat > iOS-下载合并说明.txt <<'EOF'
+Quartz iOS 构建下载与合并说明
+=============================
+
+单文件（直装）：
+  Quartz-<版本>-ios-arm64.ipa    —— AltStore / SideStore 导入（导入时自动重签）
+  Quartz-<版本>-ios-arm64.tipa   —— TrollStore 导入（伪签 + 完整内核权限）
+
+分卷 zip（下载太慢时用，共两卷，可分次下载）：
+  同名 .zip.001 与 .zip.002，下载后合并还原为原文件：
+    macOS / Linux：cat 文件名.zip.001 文件名.zip.002 > 文件名
+    Windows（cmd）：copy /b 文件名.zip.001+文件名.zip.002 文件名
+  合并后的文件与单文件版逐字节一致，md5 相同可直接安装。
+
+Java 运行时（TrollStore 渠道可选，一般无需手动下载）：
+  jre<major>-ios-arm64-presigned.tar.xz —— 已伪签；app 内「设置 → Java 管理 →
+  导入 JRE 包」导入，或经在线下载自动获取。
+EOF
+          ls -la *.ipa *.tipa *.zip.0* $JRE_PRESIGNED iOS-下载合并说明.txt
           echo "IPA=$OUT" >> "$GITHUB_ENV"
           echo "TIPA=$TIPA" >> "$GITHUB_ENV"
+          echo "JRE_PRESIGNED=$JRE_PRESIGNED" >> "$GITHUB_ENV"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
@@ -322,6 +391,15 @@ jobs:
           path: |
             ${{ env.IPA }}
             ${{ env.TIPA }}
+            ${{ env.IPA }}.zip.001
+            ${{ env.IPA }}.zip.002
+            ${{ env.TIPA }}.zip.001
+            ${{ env.TIPA }}.zip.002
+            jre17-ios-arm64-presigned.tar.xz
+            jre21-ios-arm64-presigned.tar.xz
+            jre25-ios-arm64-presigned.tar.xz
+            jre8-ios-arm64-presigned.tar.xz
+            iOS-下载合并说明.txt
           retention-days: 30
 
       - name: 发布 Release（手动指定 release_tag 时）
@@ -338,8 +416,12 @@ jobs:
           # integration」——v0.2.46 双端同 tag 发布路径实测踩坑；gh CLI 的
           # view/upload --clobber/create 流程在 android.yml 已两轮验证可用。
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$IPA" "$TIPA" --clobber
+            gh release upload "$TAG" "$IPA" "$TIPA" \
+              "$IPA.zip.001" "$IPA.zip.002" "$TIPA.zip.001" "$TIPA.zip.002" \
+              $JRE_PRESIGNED "iOS-下载合并说明.txt" --clobber
           else
             gh release create "$TAG" "$IPA" "$TIPA" \
+              "$IPA.zip.001" "$IPA.zip.002" "$TIPA.zip.001" "$TIPA.zip.002" \
+              $JRE_PRESIGNED "iOS-下载合并说明.txt" \
               --title "$TAG · iOS 构建产物" --notes "$NOTES"
           fi

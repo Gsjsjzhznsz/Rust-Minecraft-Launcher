@@ -8,6 +8,7 @@
     downloadLwjgl,
     downloadRenderer,
     downloadJavaRuntime,
+    importJavaRuntimePack,
     envState,
     mirrorState,
     refreshMirrorSources,
@@ -426,6 +427,7 @@
       </div>
       <p class="page-sub">
         按游戏版本自动选择合适的 Java 大版本（启动前自动下载对应运行时）；也可在此手动预下载。
+        离线备用：把 .tar.xz / .zip 放进 <code>quartz-game/jre-import/</code>（文件 App / adb），点「导入」即装（iOS 仅 TrollStore 渠道可导伪签包）。
       </p>
       {#if javaState.list === null}
         <div class="list-note">检测中…</div>
@@ -451,6 +453,11 @@
             {/if}
           </div>
         {/each}
+        <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
+          <span class="kv-key" style="min-width:70px">本地导入</span>
+          <span class="kv-val" style="flex:1">扫 jre-import/ 目录取最新包（tar.xz / zip），自动识别版本</span>
+          <button class="btn btn-sm btn-primary" onclick={() => importJavaRuntimePack()}>导入</button>
+        </div>
       {/if}
       <ProgressCard
         title="Java 运行时"

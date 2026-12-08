@@ -954,7 +954,11 @@ pub async fn prepare<F: FnMut(&str) + Send>(
     };
 
     // 3) 主修补：--prepare --server-jar --minecraft-dir（官方布局 store 已就绪）
+    //    --prepare 是上游 import 阶段的唯一开关（Options.import）：漏传时上游
+    //    跳过 import 直接 verify()，必报「manifest.json is missing: prepare
+    //    with --prepare first」（CI run 48012557980 实锤，自首版起缺失）。
     let mut args = vec![
+        "--prepare".to_string(),
         "--root".to_string(),
         root_str.clone(),
         "--minecraft-dir".to_string(),

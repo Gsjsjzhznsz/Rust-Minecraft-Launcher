@@ -134,6 +134,27 @@ prepared 产物全部由用户设备/CI 从 Mojang 官方源在本地生成，�
    `QUARTZ_SUNRISE_KIT_SRC` → `<game_root>/../third_party/sunrise` →
    编译期 dev 树顺序幂等落位（lock sha1 变化即重落），CLI/壳层/一键全链
    复用；查询类子命令失败时 stderr 尾部进错误信息，不再吞输出。
+
+   v0.2.67 追加（2026-12-08）：① CI run 48012557980 实锤根修 —— quartz
+   `prepare()` 拼参时 `--prepare` 旗标自首版起从未传给上游（日志文案却
+   声称传了），上游 Options.import=false 跳过 import 直接 verify()，必报
+   「manifest.json is missing: prepare with --prepare first」；现补上，
+   sunrise-prepared 腿的 store(5217) → Mojang JDK(8 秒) → needs → prepare
+   全链有望首绿。② iOS「在线下载 JRE」重新开放：崩溃根因是「下载的
+   Mach-O 无签名」而非下载本身 —— ios.yml 把 ldid 伪签后的 jres 打包上传
+   release（`jre<major>-ios-arm64-presigned.tar.xz`，与上游原始包同布局），
+   runtime.rs 新 `spec_for_ios_presigned` 下载链 + 解包后逐 Mach-O 验
+   LC_CODE_SIGNATURE（thin/FAT 双封装，FAT 全 slice 必须带签），缺签即
+   回滚报错；TrollStore 渠道 ad-hoc 伪签即可 dlopen，AltStore/SideStore
+   仍走随包内置（运行期无重签，团队签名校验过不去）。③ 本地导入 JRE
+   （Pojav 式）：`import_local_pack` 支持 tar.xz/zip，release 元文件
+   JAVA_VERSION 优先、文件名 jre<major> 兜底自动识别版本，同签名校验；
+   tauri 命令 `runtime_import_pack` 缺省扫 `<game_root>/jre-import/`
+   取最新包，UI「设置 → Java 管理 → 导入」。④ iOS 构建分卷 zip：
+   ipa/tipa 同时拆两卷 `.zip.001/.002`（split 纯切割，cat/copy /b 合并
+   逐字节还原），单文件版保留；附带《iOS-下载合并说明.txt》。⑤ ios.yml
+   JRE 下载补 直连→ghfast→gh-proxy×3 重试（run 48012557960 runner DNS
+   瞬断一击即死的实锤）。
 6. **CI**：ci.yml 含 sunrise-prepared 腿（官方 sunrise-prepare 全量修补
    → release `runtime-assets`，移动端一键获取）与壳层 host check 腿
    （linux cargo check 壳层，编译回归不再漏到三端构建腿）；ios.yml

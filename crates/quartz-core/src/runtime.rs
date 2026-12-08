@@ -30,8 +30,18 @@
 //! ios.yml 解包到 <bundle>/jres/jre<major>，AltStore/SideStore 导入重签时
 //! 连带签名）。为什么必须内置：运行期从 GitHub release 下载解包到 Documents
 //! 的 dylib 无人签名 —— 重签通道只覆盖 ipa 内已有 Mach-O，dlopen 时 AMFI
-//! 直接拒绝（实机事故：dlopen libjli.dylib code signature invalid）。运行期
-//! 下载链保留：TrollStore 渠道无签名校验可用，且覆盖未内置的 8/25。
+//! 直接拒绝（实机事故：dlopen libjli.dylib code signature invalid）。
+//!
+//! v0.2.67 iOS「在线下载 JRE」重新开放（用户问：Pojav 系列都支持，为什么
+//! 不能在线下载）—— 崩溃根因不是「下载」本身而是「下载的无签名 Mach-O」：
+//! CI ios.yml 现把 ldid 伪签后的 jres 原样上传 release（jre<major>-ios-
+//! arm64-presigned.tar.xz，每个 Mach-O 已带完整 ad-hoc 签名），设备侧下载
+//! 解包后 dlopen 合法（AMFI 验的是「有签名且完整」而非「谁签的」，与随包
+//! 伪签同语义）—— 但仅限 TrollStore 渠道（AltStore/SideStore 运行期无重
+//! 签，其签名校验还要求团队匹配，ad-hoc 伪签不夠，仍走随包内置）。下载后
+//! 逐 Mach-O 校验 LC_CODE_SIGNATURE，缺签即回滚报错，杜绝「装了必崩」。
+//! 另加本地导入入口（Pojav 式）：import_local_pack 解包用户自备的
+//! tar.xz/zip（同样签名校验），落位 runtime_dir()/jre<major>。
 
 use crate::error::{Error, Result};
 use crate::instance::DownloadProgress;
@@ -104,10 +114,33 @@ pub fn spec_for_ios(java_major: u32) -> Option<RuntimeSpec> {
     })
 }
 
+/// iOS 预伪签 pack（v0.2.67 在线下载链的唯一入口）：CI ios.yml 每次构建
+/// 把 ldid 伪签后的 jres 原样上传 release —— 下载链与上游原始包（
+/// [`spec_for_ios`]，无签名，已封死）同布局，差别只在 Mach-O 已带完整
+/// ad-hoc 签名。size 未知（随构建变动）填 0：下载端以 HTTP
+/// content-length 为准，空间预留走兜底（见 download_and_install）。
+pub fn spec_for_ios_presigned(java_major: u32) -> Option<RuntimeSpec> {
+    if !matches!(java_major, 8 | 17 | 21 | 25) {
+        return None;
+    }
+    Some(RuntimeSpec {
+        java_major,
+        arch: "ios-aarch64",
+        file: match java_major {
+            8 => "jre8-ios-arm64-presigned.tar.xz",
+            17 => "jre17-ios-arm64-presigned.tar.xz",
+            21 => "jre21-ios-arm64-presigned.tar.xz",
+            _ => "jre25-ios-arm64-presigned.tar.xz",
+        },
+        size: 0,
+    })
+}
+
 /// 按当前平台路由 pack 收录（UI specAvailable / 下载入口统一走这里）。
 pub fn spec_available(java_major: u32) -> bool {
     if crate::platform::host_os() == crate::platform::HostOs::Ios {
-        spec_for_ios(java_major).is_some()
+        // v0.2.67：iOS 预伪签在线包（TrollStore 渠道）；随包内置仍是首选
+        spec_for_ios_presigned(java_major).is_some()
     } else {
         spec_for(java_major, crate::platform::host_arch()).is_some()
     }
@@ -292,12 +325,10 @@ pub async fn download_and_install(
     // 实机事故根因，见模块头注释）。内置命中且就位时直接复用，杜绝运行期
     // 下载。
     //
-    // v0.2.62 收紧：iOS 上 bundle 未命中的版本不再回落原下载链。运行期
-    // 下载的 dylib 落在沙盒 Documents 内，任何渠道（AltStore/SideStore/
-    // LiveContainer/TrollStore）都不会重签 .app 外的文件 → 下载完成 =
-    // dlopen 必崩（code signature invalid，用户报障「Java 版启动直接闪
-    // 退」实锤路径）。CI 已内置全部收录版本（8/17/21/25），走到这里的
-    // 只剩旧包/自定义构建 —— 明确报错优于静默产出一个必崩的运行时。
+    // v0.2.67 重新开放 iOS 在线下载：不再硬报错，落到下方通用链路改用
+    // [`spec_for_ios_presigned`]（CI 预伪签包）+ 解包后逐 Mach-O 签名校验
+    //（[`verify_dir_signed`]，缺签即回滚）。AltStore/SideStore 渠道运行期无
+    // 重签仍需随包内置 —— 签名校验失败时的报错文案会点明这一点。
     #[cfg(target_os = "ios")]
     if crate::platform::host_os() == crate::platform::HostOs::Ios {
         if let Some(bundle_root) = bundle_jres_root() {
@@ -317,17 +348,14 @@ pub async fn download_and_install(
                 return Ok(bundled);
             }
         }
-        return Err(Error::Other(format!(
-            "Java {java_major} 未随本包内置：iOS 的 Java 运行时只随 ipa/tipa 分发（系统签名限制，\
-             运行期下载的 dylib 无法通过 AMFI 校验，装了也必崩）。请更新 App 至最新版本。"
-        )));
     }
 
-    // 平台路由：iOS 走 iOS pack（arch 参数在 iOS 上无意义 —— pack 收录按
-    // os 细分而非 arch；桌面/Android 维持原 arm64/arm/x86_64 口径）。
+    // 平台路由：iOS 走 iOS 预伪签 pack（v0.2.67：下载/解包/签名校验与桌面
+    // 共链路；arch 参数在 iOS 上无意义 —— pack 收录按 os 细分而非 arch；
+    // 桌面/Android 维持原 arm64/arm/x86_64 口径）。
     let ios = crate::platform::host_os() == crate::platform::HostOs::Ios;
     let spec = if ios {
-        spec_for_ios(java_major).ok_or_else(|| {
+        spec_for_ios_presigned(java_major).ok_or_else(|| {
             Error::Other(format!(
                 "暂无 Java {java_major}（iOS）的运行时 pack 下载源（收录：8/17/21/25）"
             ))
@@ -345,7 +373,13 @@ pub async fn download_and_install(
 
     // 存储空间前置检查：pack 下载 + 解包副本（xz 展开约 2 倍 + 余量）。
     // 空间不足当场报可行动错误，避免下到一半 ENOSPC（v8 加固）。
-    crate::space::ensure_free(&jres, spec.size * 2 + 100 * 1024 * 1024, "下载 Java 运行时")
+    // 预伪签包 size 未知（0）→ 预留 300MB 解包余量兜底。
+    let reserve = if spec.size > 0 {
+        spec.size * 2
+    } else {
+        300 * 1024 * 1024
+    };
+    crate::space::ensure_free(&jres, reserve + 100 * 1024 * 1024, "下载 Java 运行时")
         .map_err(crate::error::Error::Other)?;
 
     // ---- ① 下载（.qz-part 临时名，完成后改名；镜像回退见 mirror 模块） ----
@@ -397,6 +431,21 @@ pub async fn download_and_install(
     tokio::task::spawn_blocking(move || extract_tar_xz(&part2, &staging2, progress2))
         .await
         .map_err(|e| Error::Other(format!("解包线程崩溃：{e}")))??;
+
+    // ---- ②′ 签名校验（iOS，v0.2.67）：预伪签链路的最后一道闸 —— 解包后
+    // 逐 Mach-O 验 LC_CODE_SIGNATURE，缺签即回滚报错（防重演 v0.2.59
+    // 「装了必崩」事故：宁可当场失败，不产出 dlopen 必挂的运行时）。
+    // 非 iOS 平台树里没有 Mach-O，检查空过零成本。
+    if ios {
+        if let Err(e) = verify_dir_signed(&staging) {
+            let _ = std::fs::remove_dir_all(&staging);
+            let _ = std::fs::remove_file(&part);
+            return Err(Error::Other(format!(
+                "{e}\n提示：AltStore/SideStore 渠道请使用随包内置 JRE（导入 ipa/tipa 时已重签）；\
+                 TrollStore 渠道请重试下载 —— release 上的预伪签包每个 Mach-O 都应带 ad-hoc 签名。"
+            )));
+        }
+    }
 
     // ---- ③ 落位（原子改名）+ 清理下载缓存 ----
     let final_dir = install_dir(java_major);
@@ -479,6 +528,374 @@ fn ensure_exec_dir(dir: &Path) {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Mach-O 签名校验 + 本地导入（v0.2.67：iOS 在线下载重新开放 + Pojav 式导入）
+// ---------------------------------------------------------------------------
+
+/// Mach-O magic（thin 32/64 与 FAT 两种封装）。
+const MH_MAGIC_64: u32 = 0xfeedfacf;
+const MH_MAGIC_32: u32 = 0xfeedface;
+const FAT_MAGIC: u32 = 0xcafebabe;
+const FAT_MAGIC_64: u32 = 0xcafebabf;
+/// LC_CODE_SIGNATURE：AMFI 对 dlopen/mmap 的 Mach-O 强制验签的目标。
+const LC_CODE_SIGNATURE: u32 = 0x1b;
+
+fn read_u32_le(file: &mut std::fs::File, off: u64) -> std::io::Result<u32> {
+    use std::io::{Read, Seek};
+    file.seek(std::io::SeekFrom::Start(off))?;
+    let mut b = [0u8; 4];
+    file.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn read_u32_be(file: &mut std::fs::File, off: u64) -> std::io::Result<u32> {
+    use std::io::{Read, Seek};
+    file.seek(std::io::SeekFrom::Start(off))?;
+    let mut b = [0u8; 4];
+    file.read_exact(&mut b)?;
+    Ok(u32::from_be_bytes(b))
+}
+
+fn read_u64_be(file: &mut std::fs::File, off: u64) -> std::io::Result<u64> {
+    use std::io::{Read, Seek};
+    file.seek(std::io::SeekFrom::Start(off))?;
+    let mut b = [0u8; 8];
+    file.read_exact(&mut b)?;
+    Ok(u64::from_be_bytes(b))
+}
+
+/// thin Mach-O 是否带 LC_CODE_SIGNATURE：64 位头 32 字节（ncmds@16）、32 位头
+/// 28 字节（ncmds@16），load command 前两项 cmd/cmdsize 各 4 字节。base 为
+/// 该头在文件内的基址（thin 主头 0；FAT slice 为其 entry.offset）。
+fn thin_macho_has_signature(
+    file: &mut std::fs::File,
+    base: u64,
+    magic: u32,
+) -> std::io::Result<bool> {
+    let (header_len, ncmds) = if magic == MH_MAGIC_64 {
+        (32u64, read_u32_le(file, base + 16)?)
+    } else if magic == MH_MAGIC_32 {
+        (28u64, read_u32_le(file, base + 16)?)
+    } else {
+        return Ok(false);
+    };
+    // ncmds 上限护栏（防损坏头上的荒谬循环）
+    if ncmds > 8192 {
+        return Ok(false);
+    }
+    let mut off = base + header_len;
+    for _ in 0..ncmds {
+        let cmd = read_u32_le(file, off)?;
+        let cmdsize = read_u32_le(file, off + 4)?;
+        if cmdsize == 0 {
+            return Ok(false); // 损坏 load command
+        }
+        if cmd == LC_CODE_SIGNATURE {
+            return Ok(true);
+        }
+        off += cmdsize as u64;
+    }
+    Ok(false)
+}
+
+/// 单个文件是否为带签名的 Mach-O：thin（32/64）直接验；FAT（多架构）所有
+/// slice 都必须带签名（ldid 伪签覆盖全部 slice，缺一个即可能被 AMFI 命中）。
+/// 非 Mach-O（ELF/资源/文本）返回 None（调用方跳过）。
+pub fn macho_has_code_signature(path: &Path) -> Option<bool> {
+    use std::io::{Read, Seek};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut magic_b = [0u8; 4];
+    file.read_exact(&mut magic_b).ok()?;
+    // thin 头在磁盘上是小端；FAT 头（cafe babe）是大端 —— 双向都试，
+    // 否则真机 FAT 包永远落到 None（单测实锤过此坑）
+    let magic_le = u32::from_le_bytes(magic_b);
+    let magic_be = u32::from_be_bytes(magic_b);
+    match magic_le {
+        MH_MAGIC_64 | MH_MAGIC_32 => Some(
+            thin_macho_has_signature(&mut file, 0, magic_le)
+                .unwrap_or(false),
+        ),
+        _ => {
+            if magic_be != FAT_MAGIC && magic_be != FAT_MAGIC_64 {
+                return None;
+            }
+            // FAT 头大端：nfat_arch@4；fat_arch 条目 20 字节（64 位版 32 字节）
+            // cputype/cpusubtype 各 4 + offset/size BE + align。
+            let magic = magic_be;
+            let n = read_u32_be(&mut file, 4).ok()?;
+            if n > 64 {
+                return Some(false);
+            }
+            let entry_size: u64 = if magic == FAT_MAGIC_64 { 32 } else { 20 };
+            let mut all_signed = true;
+            for i in 0..n as u64 {
+                let entry = 8 + i * entry_size;
+                let slice_off = if magic == FAT_MAGIC_64 {
+                    read_u64_be(&mut file, entry + 8).ok()? as u64
+                } else {
+                    read_u32_be(&mut file, entry + 8).ok()? as u64
+                };
+                file.seek(std::io::SeekFrom::Start(slice_off)).ok()?;
+                let mut sm = [0u8; 4];
+                file.read_exact(&mut sm).ok()?;
+                let smagic = u32::from_le_bytes(sm);
+                match smagic {
+                    MH_MAGIC_64 | MH_MAGIC_32 => {
+                        if !thin_macho_has_signature(&mut file, slice_off, smagic)
+                            .unwrap_or(false)
+                        {
+                            all_signed = false;
+                        }
+                    }
+                    _ => all_signed = false,
+                }
+            }
+            Some(all_signed)
+        }
+    }
+}
+
+/// 递归收集目录下全部普通文件（std 实现，无 walkdir 依赖）。
+fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_files(&path, out);
+        } else if path.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+/// 校验目录内每个 Mach-O 都带代码签名（v0.2.67 iOS 预伪签下载链 / 本地导入
+/// 的最后一道闸）：返回 Ok(验过的 Mach-O 数)；有缺签 Mach-O 即 Err（点名前
+/// 8 个），调用方回滚，杜绝「装了必崩」（AMFI 对无签名 Mach-O 的 dlopen/
+/// mmap 必拒 —— v0.2.59 实机事故根因）。非 Mach-O 文件跳过。
+pub fn verify_dir_signed(dir: &Path) -> std::result::Result<usize, String> {
+    let mut files = Vec::new();
+    walk_files(dir, &mut files);
+    let mut macho = 0usize;
+    let mut unsigned: Vec<String> = Vec::new();
+    for f in &files {
+        match macho_has_code_signature(f) {
+            Some(true) => macho += 1,
+            Some(false) => unsigned.push(
+                f.strip_prefix(dir)
+                    .unwrap_or(f)
+                    .display()
+                    .to_string(),
+            ),
+            None => {}
+        }
+    }
+    if unsigned.is_empty() {
+        Ok(macho)
+    } else {
+        unsigned.sort();
+        let list = unsigned
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        Err(format!(
+            "JRE 包含 {} 个无签名 Mach-O（AMFI dlopen 必拒）：{}{}",
+            unsigned.len(),
+            list,
+            if unsigned.len() > 8 { " …" } else { "" }
+        ))
+    }
+}
+
+/// 从 JRE 解包树的 release 元文件探测 Java 主版本（JAVA_VERSION="25.0.1" →
+/// 25；"1.8.0_412" → 8）。release 缺失返回 None（调用方回退文件名探测）。
+pub fn detect_java_major(dir: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(dir.join("release")).ok()?;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("JAVA_VERSION=") {
+            let v = v.trim().trim_matches('"');
+            let mut it = v.split('.');
+            let first = it.next()?;
+            if first == "1" {
+                // 1.8.0_x → 8
+                return it.next()?.parse().ok();
+            }
+            return first.parse().ok();
+        }
+    }
+    None
+}
+
+/// 从源文件名探测 Java 主版本（jre25-xxx → 25；无匹配返回 None）。
+fn detect_java_major_from_name(name: &str) -> Option<u32> {
+    let lower = name.to_lowercase();
+    let idx = lower.find("jre")?;
+    let digits: String = lower[idx + 3..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() || digits.len() > 2 {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// 解包 zip 到目标目录（unpack 语义对齐 extract_tar_xz：路径穿越条目跳过、
+/// bin/ 执行位双保险、条目计数进度）。Pojav 系列的 JRE 分发多用 zip，本地
+/// 导入两种格式通吃。
+fn extract_zip(
+    archive: &Path,
+    dest: &Path,
+    progress: &tokio::sync::mpsc::Sender<DownloadProgress>,
+) -> Result<()> {
+    let file = std::fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .map_err(|e| Error::Other(format!("zip 打开失败：{e}")))?;
+    std::fs::create_dir_all(dest)?;
+    let mut entries: u64 = 0;
+    let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    for i in 0..zip.len() {
+        let mut entry = zip
+            .by_index(i)
+            .map_err(|e| Error::Other(format!("zip 条目读取失败：{e}")))?;
+        let name = entry.name().to_string();
+        if name.starts_with('/') || name.split('/').any(|seg| seg == "..") {
+            continue; // 与 tar.unpack_in 同语义：非法条目直接跳过
+        }
+        let out = dest.join(&name);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out)?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out_file = std::fs::File::create(&out)?;
+        std::io::copy(&mut entry, &mut out_file)?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            if mode & 0o111 != 0 {
+                let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        entries += 1;
+        let now = std::time::Instant::now();
+        if now.duration_since(last) >= std::time::Duration::from_millis(150) {
+            last = now;
+            let _ = progress.try_send(DownloadProgress {
+                stage: "runtime-extract".into(),
+                current: entries,
+                total: 0,
+                percent: 0.0,
+                file: format!("已解包 {entries} 个文件"),
+                done: false,
+                error: None,
+            });
+        }
+    }
+    ensure_exec_dir(&dest.join("bin"));
+    Ok(())
+}
+
+/// 本地导入 JRE pack（Pojav 式，v0.2.67）：用户自备的 tar.xz / zip（经文件
+/// App 放进 `<game_root>/jre-import/`，或传入任意路径），解包 → 探测 Java
+/// 主版本（release 元文件优先，文件名 jre<major> 兜底）→ 逐 Mach-O 签名校
+/// 验（iOS 必需；缺签报错并清理，杜绝「装了必崩」）→ 落位
+/// `runtime_dir()/jre<major>` → verify_install。返回最终安装目录。
+/// 签名渠道语义见模块头注释：TrollStore 渠道 ad-hoc 伪签即可 dlopen；
+/// AltStore/SideStore 渠道请使用随包内置 JRE。
+pub fn import_local_pack(
+    source: &Path,
+    progress: tokio::sync::mpsc::Sender<DownloadProgress>,
+) -> Result<PathBuf> {
+    if !source.is_file() {
+        return Err(Error::Other(format!(
+            "导入文件不存在：{}",
+            source.display()
+        )));
+    }
+    let name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let lower = name.to_lowercase();
+    if !lower.ends_with(".tar.xz") && !lower.ends_with(".txz") && !lower.ends_with(".zip") {
+        return Err(Error::Other(format!(
+            "不支持的 JRE 包格式：{name}（支持 .tar.xz / .zip —— Pojav 系列的 zis/jre 包或本仓 release 的预伪签 tar.xz）"
+        )));
+    }
+    let jres = paths::runtime_dir();
+    std::fs::create_dir_all(&jres)?;
+
+    // 空间预留：解包副本 + 余量（包内为压缩体，按 300MB 树 + 100MB 余量兜底）
+    crate::space::ensure_free(&jres, 400 * 1024 * 1024, "导入 Java 运行时")
+        .map_err(crate::error::Error::Other)?;
+
+    // ---- ① 解包到 staging ----
+    let staging = jres.join(".jre-import.staging");
+    let _ = std::fs::remove_dir_all(&staging);
+    let src = source.to_path_buf();
+    let p2 = progress.clone();
+    let s2 = staging.clone();
+    let lower2 = lower.clone();
+    std::thread::spawn(move || {
+        if lower2.ends_with(".zip") {
+            extract_zip(&src, &s2, &p2)
+        } else {
+            extract_tar_xz(&src, &s2, p2)
+        }
+    })
+    .join()
+    // JoinError 是 Box<dyn Any + Send>（panic payload），无 Display —— 只区分成败
+    .map_err(|_| Error::Other("解包线程崩溃（panic）".into()))??;
+
+    // ---- ② 探测 Java 主版本 ----
+    let java_major = detect_java_major(&staging)
+        .or_else(|| detect_java_major_from_name(&name))
+        .ok_or_else(|| {
+            let _ = std::fs::remove_dir_all(&staging);
+            Error::Other(
+                "无法识别 JRE 包的 Java 大版本（解包树无 release 元文件，文件名也无 jre<major> 前缀）"
+                    .into(),
+            )
+        })?;
+
+    // ---- ③ 签名校验（iOS 必需；缺签即回滚） ----
+    if crate::platform::host_os() == crate::platform::HostOs::Ios {
+        if let Err(e) = verify_dir_signed(&staging) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(Error::Other(format!(
+                "{e}\n提示：AltStore/SideStore 渠道请使用随包内置 JRE（导入 ipa/tipa 时已重签）；\
+                 TrollStore 渠道导入前请先在桌面用 ldid -S 伪签包内全部 Mach-O。"
+            )));
+        }
+    }
+
+    // ---- ④ 落位 + 校验 ----
+    let final_dir = install_dir(java_major);
+    if final_dir.exists() {
+        std::fs::remove_dir_all(&final_dir)?;
+    }
+    std::fs::rename(&staging, &final_dir)?;
+    let version = verify_install(java_major)?;
+    // 同步上下文：mpsc 完成事件走 blocking_send（download_and_install 的
+    // async 版用 .send().await，语义一致）
+    let _ = progress.blocking_send(DownloadProgress {
+        stage: "done".into(),
+        current: 1,
+        total: 1,
+        percent: 100.0,
+        file: format!("jre{java_major}（{version}，本地导入）"),
+        done: true,
+        error: None,
+    });
+    Ok(final_dir)
 }
 
 #[cfg(test)]
@@ -665,5 +1082,221 @@ pub(crate) mod tests {
         assert!(!paths::is_suspicious_root(Path::new(
             "C:/Users/a/Documents/quartz-game"
         )));
+    }
+
+    // ---- v0.2.67：Mach-O 签名校验 / 预伪签 spec / 本地导入 ----
+
+    /// 合成 thin Mach-O 64 字节流（带/不带 LC_CODE_SIGNATURE）。
+    fn thin_macho_bytes(with_sig: bool) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&MH_MAGIC_64.to_le_bytes());
+        b.extend_from_slice(&0x0100_000cu32.to_le_bytes()); // cputype ARM64
+        b.extend_from_slice(&0u32.to_le_bytes()); // cpusubtype
+        b.extend_from_slice(&2u32.to_le_bytes()); // filetype（值不影响解析）
+        b.extend_from_slice(&(if with_sig { 1u32 } else { 0 }).to_le_bytes()); // ncmds
+        b.extend_from_slice(&(if with_sig { 16u32 } else { 0 }).to_le_bytes()); // sizeofcmds
+        b.extend_from_slice(&0u32.to_le_bytes()); // flags
+        b.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        if with_sig {
+            b.extend_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
+            b.extend_from_slice(&16u32.to_le_bytes()); // cmdsize
+            b.extend_from_slice(&0u32.to_le_bytes()); // dataoff
+            b.extend_from_slice(&8u32.to_le_bytes()); // datasize
+        }
+        b
+    }
+
+    /// 合成 FAT Mach-O（每个 slice 的签名状态由 slices 给出）。
+    fn fat_bytes(slices: &[bool]) -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut offsets = Vec::new();
+        for with in slices {
+            offsets.push(8 + 20 * slices.len() + body.len());
+            body.extend(thin_macho_bytes(*with));
+        }
+        let mut b = Vec::new();
+        b.extend_from_slice(&FAT_MAGIC.to_be_bytes());
+        b.extend_from_slice(&(slices.len() as u32).to_be_bytes());
+        for (i, _) in slices.iter().enumerate() {
+            b.extend_from_slice(&0x0100_000cu32.to_le_bytes()); // cputype（LE）
+            b.extend_from_slice(&0u32.to_le_bytes()); // cpusubtype
+            b.extend_from_slice(&(offsets[i] as u32).to_be_bytes()); // offset（BE）
+            b.extend_from_slice(&0u32.to_be_bytes()); // size
+            b.extend_from_slice(&0u32.to_be_bytes()); // align
+        }
+        b.extend(body);
+        b
+    }
+
+    fn write_tmp(name: &str, bytes: &[u8]) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("qz-macho-{}-{name}", std::process::id()));
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn macho_signature_thin() {
+        let signed = write_tmp("signed.bin", &thin_macho_bytes(true));
+        let unsigned = write_tmp("unsigned.bin", &thin_macho_bytes(false));
+        let not_macho = write_tmp("text.bin", b"plain text file");
+        assert_eq!(macho_has_code_signature(&signed), Some(true));
+        assert_eq!(macho_has_code_signature(&unsigned), Some(false));
+        assert_eq!(macho_has_code_signature(&not_macho), None);
+        for p in [&signed, &unsigned, &not_macho] {
+            std::fs::remove_file(p).ok();
+        }
+    }
+
+    #[test]
+    fn macho_signature_fat_all_slices_required() {
+        let ok = write_tmp("fat-ok.bin", &fat_bytes(&[true, true]));
+        let bad = write_tmp("fat-bad.bin", &fat_bytes(&[true, false]));
+        assert_eq!(macho_has_code_signature(&ok), Some(true));
+        assert_eq!(macho_has_code_signature(&bad), Some(false));
+        std::fs::remove_file(ok).ok();
+        std::fs::remove_file(bad).ok();
+    }
+
+    #[test]
+    fn verify_dir_signed_counts_and_names() {
+        let dir = std::env::temp_dir().join(format!("qz-vdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib/server")).unwrap();
+        std::fs::write(dir.join("lib/server/libjvm.dylib"), thin_macho_bytes(true)).unwrap();
+        std::fs::write(dir.join("release"), "JAVA_VERSION=\"21.0.3\"\n").unwrap();
+        assert_eq!(verify_dir_signed(&dir).unwrap(), 1);
+
+        std::fs::write(dir.join("lib/libjli.dylib"), thin_macho_bytes(false)).unwrap();
+        let err = verify_dir_signed(&dir).unwrap_err();
+        assert!(err.contains("1 个无签名"), "{err}");
+        assert!(err.contains("lib/libjli.dylib"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn presigned_spec_naming_and_coverage() {
+        for (major, file) in [
+            (8u32, "jre8-ios-arm64-presigned.tar.xz"),
+            (17, "jre17-ios-arm64-presigned.tar.xz"),
+            (21, "jre21-ios-arm64-presigned.tar.xz"),
+            (25, "jre25-ios-arm64-presigned.tar.xz"),
+        ] {
+            let s = spec_for_ios_presigned(major).expect("预伪签包必须收录 8/17/21/25");
+            assert_eq!(s.file, file);
+            assert_eq!(s.arch, "ios-aarch64");
+            assert_eq!(s.size, 0, "预伪签包 size 走 content-length 兜底");
+            assert_eq!(
+                s.url(),
+                format!(
+                    "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/{file}"
+                )
+            );
+        }
+        assert!(spec_for_ios_presigned(11).is_none());
+        assert!(spec_for_ios_presigned(26).is_none());
+    }
+
+    #[test]
+    fn detect_java_major_release_and_name() {
+        let dir = std::env::temp_dir().join(format!("qz-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // release 元文件优先：JDK9+ 单段 + JDK8 老式 1.x
+        std::fs::write(dir.join("release"), "JAVA_VERSION=\"25.0.1\"\n").unwrap();
+        assert_eq!(detect_java_major(&dir), Some(25));
+        std::fs::write(dir.join("release"), "JAVA_VERSION=\"1.8.0_412\"\n").unwrap();
+        assert_eq!(detect_java_major(&dir), Some(8));
+        std::fs::remove_file(dir.join("release")).unwrap();
+        assert_eq!(detect_java_major(&dir), None);
+        std::fs::remove_dir_all(&dir).ok();
+
+        // 文件名兜底（release 缺失的包）
+        assert_eq!(detect_java_major_from_name("jre25-ios-arm64-presigned.tar.xz"), Some(25));
+        assert_eq!(detect_java_major_from_name("ZIS-JRE17-pojav.zip"), Some(17));
+        assert_eq!(detect_java_major_from_name("runtime.tar.xz"), None);
+        assert_eq!(detect_java_major_from_name("jre1234.zip"), None);
+    }
+
+    #[test]
+    fn import_local_pack_tarxz_and_zip() {
+        let _guard = TEST_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("qz-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        paths::set_runtime_jres_root(root.clone());
+
+        // 伪造 JRE 树（桌面口径：bin/java + lib/server/libjvm.so + release）
+        let tree = root.join("tree");
+        std::fs::create_dir_all(tree.join("bin")).unwrap();
+        std::fs::create_dir_all(tree.join("lib/server")).unwrap();
+        std::fs::write(tree.join("bin/java"), b"elf").unwrap();
+        std::fs::write(tree.join("lib/server/libjvm.so"), b"elf").unwrap();
+        std::fs::write(tree.join("release"), "JAVA_VERSION=\"21.0.3\"\n").unwrap();
+
+        // ① tar.xz 导入（真打包 → 真解包 → 落位）
+        let txz = root.join("jre21-local.tar.xz");
+        let tf = std::fs::File::create(&txz).unwrap();
+        let enc = xz2::write::XzEncoder::new(std::io::BufWriter::new(tf), 1);
+        let mut tarb = tar::Builder::new(enc);
+        tarb.append_dir_all(".", &tree).unwrap();
+        tarb.into_inner().unwrap().finish().unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let inst = import_local_pack(&txz, tx).expect("tar.xz 导入应成功");
+        assert_eq!(inst, install_dir(21));
+        assert_eq!(installed_version(21).as_deref(), Some("21.0.3"));
+        assert!(is_installed(21));
+        // 完成事件（blocking_send）—— 先排空解包进度事件再等 done
+        let mut done_ev = None;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.done {
+                done_ev = Some(ev);
+                break;
+            }
+        }
+        let ev = done_ev.expect("必须发出 done 事件");
+        assert!(ev.file.contains("本地导入"));
+
+        // ② zip 导入（Pojav 常见格式；带无执行位 bin/java —— 解包后补执行位）
+        let zpath = root.join("jre17-local.zip");
+        let zf = std::fs::File::create(&zpath).unwrap();
+        let mut zw = zip::ZipWriter::new(std::io::BufWriter::new(zf));
+        let opts: zip::write::SimpleFileOptions = Default::default();
+        zw.start_file("bin/java", opts).unwrap();
+        std::io::Write::write_all(&mut zw, b"elf").unwrap();
+        zw.start_file("lib/server/libjvm.so", opts).unwrap();
+        std::io::Write::write_all(&mut zw, b"elf").unwrap();
+        zw.start_file("release", opts).unwrap();
+        use std::io::Write as _;
+        std::io::Write::write_all(&mut zw, b"JAVA_VERSION=\"17.0.5\"\n").unwrap();
+        zw.finish().unwrap().flush().unwrap();
+
+        let (tx2, _rx2) = tokio::sync::mpsc::channel(64);
+        let inst2 = import_local_pack(&zpath, tx2).expect("zip 导入应成功");
+        assert_eq!(inst2, install_dir(17));
+        assert_eq!(installed_version(17).as_deref(), Some("17.0.5"));
+
+        // ③ 未知版本（无 release、文件名无 jre<major>）→ 报错且 staging 清理
+        let badtree = root.join("badtree");
+        std::fs::create_dir_all(badtree.join("bin")).unwrap();
+        std::fs::write(badtree.join("bin/java"), b"elf").unwrap();
+        let bad = root.join("mystery.zip");
+        let bf = std::fs::File::create(&bad).unwrap();
+        let mut bw = zip::ZipWriter::new(std::io::BufWriter::new(bf));
+        bw.start_file("bin/java", opts).unwrap();
+        std::io::Write::write_all(&mut bw, b"elf").unwrap();
+        bw.finish().unwrap().flush().unwrap();
+        let (tx3, _rx3) = tokio::sync::mpsc::channel(64);
+        assert!(import_local_pack(&bad, tx3).is_err());
+        assert!(!root.join(".jre-import.staging").exists(), "staging 必须清理");
+
+        // ④ 格式拒绝
+        let (tx4, _rx4) = tokio::sync::mpsc::channel(64);
+        let txt = root.join("jre9.txt");
+        std::fs::write(&txt, b"nope").unwrap();
+        assert!(import_local_pack(&txt, tx4).is_err());
+
+        std::fs::remove_dir_all(&root).ok();
+        paths::set_runtime_jres_root(std::env::temp_dir().join("quartz-test-jres"));
     }
 }

@@ -1756,6 +1756,112 @@ async fn download_runtime(
     Ok(())
 }
 
+/// 本地导入 JRE pack（Pojav 式，v0.2.67）：支持 tar.xz / zip。source 缺省时
+/// 扫 `<game_root>/jre-import/`（文件 App / adb 放入）取最新的包；也可传
+/// 具体文件路径。进度与完成/错误事件走 `runtime://progress`（与在线下载
+/// 同通道，UI ProgressCard 直接复用）。iOS 签名渠道语义见
+/// runtime::import_local_pack：TrollStore 渠道伪签即可，AltStore/SideStore
+/// 用随包内置。
+#[tauri::command]
+async fn runtime_import_pack(
+    source: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    if state
+        .runtime_busy
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err("已有运行时下载/导入任务正在进行".to_string());
+    }
+    let busy = state.runtime_busy.clone();
+    // 落点文件：显式路径 or jre-import/ 目录里最新的 .tar.xz/.zip
+    let src = match source {
+        Some(p) => std::path::PathBuf::from(p),
+        None => {
+            let dir = paths::game_root().join("jre-import");
+            let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+            if dir.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        let supported = name.ends_with(".tar.xz")
+                            || name.ends_with(".txz")
+                            || name.ends_with(".zip");
+                        if p.is_file() && supported {
+                            let m = e
+                                .metadata()
+                                .and_then(|m| m.modified())
+                                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                            if best.as_ref().map(|(t, _)| m > *t).unwrap_or(true) {
+                                best = Some((m, p));
+                            }
+                        }
+                    }
+                }
+            }
+            match best {
+                Some((_, p)) => p,
+                None => {
+                    busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                    return Err(format!(
+                        "导入目录里没有 .tar.xz / .zip 文件：{}（把 JRE 包经文件 App 放进该目录再点导入）",
+                        dir.display()
+                    ));
+                }
+            }
+        }
+    };
+
+    let app = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
+        let forwarder_app = app.clone();
+        let forwarder = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let _ = forwarder_app.emit("runtime://progress", &ev);
+            }
+        });
+        let result = tokio::task::spawn_blocking(move || runtime::import_local_pack(&src, tx))
+            .await
+            .map_err(|e| format!("导入线程崩溃：{e}"))
+            .and_then(|r| r.map_err(|e| e.to_string()));
+        if let Err(e) = &result {
+            let _ = app.emit(
+                "runtime://progress",
+                &DownloadProgress {
+                    stage: "error".to_string(),
+                    current: 0,
+                    total: 0,
+                    percent: 0.0,
+                    file: String::new(),
+                    done: false,
+                    error: Some(e.clone()),
+                },
+            );
+        }
+        busy.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = forwarder.await;
+        result.map(|dir| {
+            json!({
+                "installed": dir.display().to_string(),
+                "source": "local-import",
+            })
+        })
+    });
+    match handle.await {
+        Ok(inner) => inner,
+        Err(e) => {
+            busy.store(false, std::sync::atomic::Ordering::SeqCst);
+            Err(format!("导入任务失败：{e}"))
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 渲染层 pack + LWJGL 安卓 pack（全部在线下载，APK 不内置）
 // ---------------------------------------------------------------------------
@@ -6056,6 +6162,7 @@ pub fn run() {
             reinit_storage,
             get_runtime_status,
             download_runtime,
+            runtime_import_pack,
             launch_preflight,
             launch_game,
             stop_game,
