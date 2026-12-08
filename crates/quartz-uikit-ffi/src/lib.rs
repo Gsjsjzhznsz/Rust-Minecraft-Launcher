@@ -62,7 +62,31 @@ fn launcher_root() -> PathBuf {
     quartz_core::paths::game_root()
 }
 
+#[cfg(target_os = "ios")]
+fn bridge_keepalive() {
+    // C ABI 符号没有 Rust 调用点时，staticlib 不会拉入 quartz-bridge 的对象文件；
+    // 这里显式取地址，保证 QuartzIosBridge.m 的 quartz_bridge_* 全部可解析。
+    use quartz_bridge::ios_bridge as b;
+    let refs: [*const (); 12] = [
+        b::quartz_bridge_ios_set_surface as *const (),
+        b::quartz_bridge_ios_clear_surface as *const (),
+        b::quartz_bridge_ios_surface_ready as *const (),
+        b::quartz_bridge_ios_load_renderer as *const (),
+        b::quartz_bridge_ios_load_diag as *const (),
+        b::quartz_bridge_ios_attach_runtime_vm as *const (),
+        b::quartz_bridge_send_cursor_pos as *const (),
+        b::quartz_bridge_send_mouse_button as *const (),
+        b::quartz_bridge_send_screen_size as *const (),
+        b::quartz_bridge_window_ready as *const (),
+        b::quartz_bridge_is_grabbed as *const (),
+        b::quartz_bridge_api_version as *const (),
+    ];
+    std::hint::black_box(refs);
+}
+
 fn init_impl() -> Result<Value, String> {
+    #[cfg(target_os = "ios")]
+    bridge_keepalive();
     let root = launcher_root();
     let _ = quartz_core::paths::set_runtime_root(root.clone());
     quartz_core::paths::set_runtime_jres_root(root.join("jres"));
