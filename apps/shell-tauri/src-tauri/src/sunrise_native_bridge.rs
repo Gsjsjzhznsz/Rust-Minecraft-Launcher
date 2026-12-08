@@ -161,7 +161,6 @@ pub async fn sunrise_native_stop() -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
         let stopped = crate::with_jni(|env, _ctx| {
-            use jni::objects::JValue;
             let cls = env
                 .find_class("com/quartz/launcher/SunriseNativeActivity")
                 .ok()?;
@@ -175,7 +174,9 @@ pub async fn sunrise_native_stop() -> Result<serde_json::Value, String> {
             Some(())
         });
         if stopped.is_none() {
-            return Err("停止 Sunrise 引擎失败：JNI 链路异常（引擎可能未运行）");
+            return Err(
+                "停止 Sunrise 引擎失败：JNI 链路异常（引擎可能未运行）".into(),
+            );
         }
         Ok(engine_status_json())
     }
