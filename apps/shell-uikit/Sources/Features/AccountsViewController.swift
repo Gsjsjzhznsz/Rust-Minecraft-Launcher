@@ -54,8 +54,9 @@ final class AccountsViewController: UIViewController {
                     try AppEnvironment.shared.reloadAccounts()
                     DispatchQueue.main.async {
                         self.reload()
-                        if (UIApplication.shared.delegate as? AppDelegate)?.window?.rootViewController is UINavigationController {
-                            (UIApplication.shared.delegate as? AppDelegate)?.showMain()
+                        if let app = UIApplication.shared.delegate as? AppDelegate,
+                           app.window?.rootViewController is UINavigationController {
+                            app.showMain()
                         }
                     }
                 } catch {

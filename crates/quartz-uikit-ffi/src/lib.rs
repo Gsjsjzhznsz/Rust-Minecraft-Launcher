@@ -52,38 +52,38 @@ unsafe fn take_str<'a>(p: *const c_char) -> Option<&'a str> {
 
 #[cfg(target_os = "ios")]
 fn launcher_root() -> PathBuf {
-    crate::paths::ios_documents_dir()
+    quartz_core::paths::ios_documents_dir()
         .map(|d| d.join("quartz-game"))
-        .unwrap_or_else(crate::paths::game_root)
+        .unwrap_or_else(quartz_core::paths::game_root)
 }
 
 #[cfg(not(target_os = "ios"))]
 fn launcher_root() -> PathBuf {
-    crate::paths::game_root()
+    quartz_core::paths::game_root()
 }
 
 fn init_impl() -> Result<Value, String> {
     let root = launcher_root();
-    let _ = crate::paths::set_runtime_root(root.clone());
-    crate::paths::set_runtime_jres_root(root.join("jres"));
+    let _ = quartz_core::paths::set_runtime_root(root.clone());
+    quartz_core::paths::set_runtime_jres_root(root.join("jres"));
     std::env::set_var("QUARTZ_JRES_ROOT", root.join("jres"));
-    let jre17 = crate::runtime::install_dir(17);
+    let jre17 = quartz_core::runtime::install_dir(17);
     std::env::set_var("QUARTZ_JRE_ROOT", &jre17);
-    crate::paths::ensure_layout().map_err(|e| e.to_string())?;
-    crate::eventlog::init();
+    quartz_core::paths::ensure_layout().map_err(|e| e.to_string())?;
+    quartz_core::eventlog::init();
     Ok(json!({
-        "gameDir": crate::paths::minecraft_dir().to_string_lossy(),
+        "gameDir": quartz_core::paths::minecraft_dir().to_string_lossy(),
         "root": root.to_string_lossy(),
         "storageMode": "ios-sandbox",
         "jre17": jre17.to_string_lossy(),
     }))
 }
 
-fn safe_account(a: &crate::auth::Account, selected: Option<&str>) -> Value {
+fn safe_account(a: &quartz_core::auth::Account, selected: Option<&str>) -> Value {
     let kind = match a.kind {
-        crate::auth::AccountKind::Microsoft => "microsoft",
-        crate::auth::AccountKind::Offline => "offline",
-        crate::auth::AccountKind::Authlib => "authlib",
+        quartz_core::auth::AccountKind::Microsoft => "microsoft",
+        quartz_core::auth::AccountKind::Offline => "offline",
+        quartz_core::auth::AccountKind::Authlib => "authlib",
     };
     json!({
         "kind": kind,
@@ -94,7 +94,7 @@ fn safe_account(a: &crate::auth::Account, selected: Option<&str>) -> Value {
 }
 
 fn accounts_impl() -> Result<Value, String> {
-    let store = crate::auth::load_store().map_err(|e| e.to_string())?;
+    let store = quartz_core::auth::load_store().map_err(|e| e.to_string())?;
     let selected = store.selected.as_deref();
     Ok(json!({
         "selected": store.selected,
@@ -103,7 +103,7 @@ fn accounts_impl() -> Result<Value, String> {
 }
 
 fn settings_impl() -> Value {
-    let s = crate::settings::load();
+    let s = quartz_core::settings::load();
     json!({
         "memoryMb": s.memory_mb.unwrap_or(2048),
         "downloadThreads": s.download_threads.unwrap_or(0),
@@ -111,14 +111,14 @@ fn settings_impl() -> Value {
         "extraJvmArgs": s.extra_jvm_args,
         "selectedInstance": s.selected_instance,
         "azureConfigured": s.azure_client_id.is_some(),
-        "gameDir": crate::paths::minecraft_dir().to_string_lossy(),
-        "freeBytes": crate::space::free_space(&crate::paths::game_root()),
+        "gameDir": quartz_core::paths::minecraft_dir().to_string_lossy(),
+        "freeBytes": quartz_core::space::free_space(&quartz_core::paths::game_root()),
     })
 }
 
 fn update_settings_impl(raw: &str) -> Result<Value, String> {
     let v: Value = serde_json::from_str(raw).map_err(|e| format!("settings json: {e}"))?;
-    let mut s = crate::settings::load();
+    let mut s = quartz_core::settings::load();
     if let Some(n) = v.get("memoryMb").and_then(Value::as_u64) {
         s.memory_mb = Some(n.clamp(512, 8192) as u32);
     }
@@ -137,13 +137,13 @@ fn update_settings_impl(raw: &str) -> Result<Value, String> {
             .map(ToString::to_string)
             .collect();
     }
-    crate::settings::save(&s).map_err(|e| e.to_string())?;
+    quartz_core::settings::save(&s).map_err(|e| e.to_string())?;
     Ok(settings_impl())
 }
 
-fn instances_store() -> crate::instance::InstanceStore {
+fn instances_store() -> quartz_core::instance::InstanceStore {
     // 与 shell 现状保持一致：root 固定为 .minecraft/instances（Store 内再拼 instances/<id>）
-    crate::instance::InstanceStore::new(crate::paths::minecraft_dir().join("instances"))
+    quartz_core::instance::InstanceStore::new(quartz_core::paths::minecraft_dir().join("instances"))
 }
 
 fn instances_impl() -> Result<Value, String> {
@@ -169,13 +169,13 @@ fn create_instance_impl(name: &str, mc: &str) -> Result<Value, String> {
             .unwrap_or(0)
     );
     let inst = instances_store()
-        .create(crate::instance::CreateInstance {
+        .create(quartz_core::instance::CreateInstance {
             id,
             name: name.to_string(),
             mc_version: mc.to_string(),
             loader: None,
             java_major: 17,
-            memory_mb: crate::settings::load().memory_mb.unwrap_or(2048),
+            memory_mb: quartz_core::settings::load().memory_mb.unwrap_or(2048),
         })
         .map_err(|e| e.to_string())?;
     serde_json::to_value(inst).map_err(|e| e.to_string())
@@ -185,8 +185,8 @@ fn logs_impl() -> Value {
     let mut out: Vec<Value> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for dir in [
-        crate::paths::logs_dir(),
-        crate::paths::game_root().join("logs"),
+        quartz_core::paths::logs_dir(),
+        quartz_core::paths::game_root().join("logs"),
     ] {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
@@ -215,7 +215,7 @@ fn read_log_impl(name: &str) -> Result<Value, String> {
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
         return Err("非法日志名".into());
     }
-    for dir in [crate::paths::logs_dir(), crate::paths::game_root().join("logs")] {
+    for dir in [quartz_core::paths::logs_dir(), quartz_core::paths::game_root().join("logs")] {
         let p = dir.join(name);
         if p.is_file() {
             let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
@@ -244,26 +244,26 @@ fn probe_impl() -> Value {
 
 #[cfg(not(target_os = "ios"))]
 fn probe_impl() -> Value {
-    json!({ "jit_state": -1, "jre_ready": crate::runtime::is_installed(17) })
+    json!({ "jit_state": -1, "jre_ready": quartz_core::runtime::is_installed(17) })
 }
 
-fn build_plan(version_id: &str, instance_id: Option<&str>) -> Result<(crate::jvmops::LaunchPlan, u32, PathBuf), String> {
-    let resolved = crate::meta::resolve_version_chain(version_id).map_err(|e| e.to_string())?;
+fn build_plan(version_id: &str, instance_id: Option<&str>) -> Result<(quartz_core::jvmops::LaunchPlan, u32, PathBuf), String> {
+    let resolved = quartz_core::meta::resolve_version_chain(version_id).map_err(|e| e.to_string())?;
     let version = resolved.version;
-    let jar_path = crate::paths::versions_dir()
+    let jar_path = quartz_core::paths::versions_dir()
         .join(&resolved.jar_version)
         .join(format!("{}.jar", resolved.jar_version));
     if !jar_path.exists() {
         return Err(format!("版本 {} 的 client jar 缺失，请先下载", resolved.jar_version));
     }
     let java_major = version.java_version.as_ref().map(|j| j.major_version).unwrap_or(17);
-    let ctx = crate::instance::standard_rules_ctx();
-    let allowed: Vec<&crate::model::Library> = version
+    let ctx = quartz_core::instance::standard_rules_ctx();
+    let allowed: Vec<&quartz_core::model::Library> = version
         .libraries
         .iter()
-        .filter(|l| crate::meta::library_allowed(l, &ctx))
+        .filter(|l| quartz_core::meta::library_allowed(l, &ctx))
         .collect();
-    let account = crate::auth::active_account()
+    let account = quartz_core::auth::active_account()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "尚未登录，请先添加账号".to_string())?;
     let store = instances_store();
@@ -272,16 +272,16 @@ fn build_plan(version_id: &str, instance_id: Option<&str>) -> Result<(crate::jvm
             let inst = store.get(id).map_err(|e| e.to_string())?.ok_or_else(|| format!("实例不存在：{id}"))?;
             (store.instance_dir(id), inst.memory_mb)
         }
-        None => (crate::paths::minecraft_dir(), crate::settings::load().memory_mb.unwrap_or(2048)),
+        None => (quartz_core::paths::minecraft_dir(), quartz_core::settings::load().memory_mb.unwrap_or(2048)),
     };
-    let plan = crate::jvmops::build_launch_plan(&crate::jvmops::PlanInputs {
+    let plan = quartz_core::jvmops::build_launch_plan(&quartz_core::jvmops::PlanInputs {
         ctx: &ctx,
         version: &version,
         allowed_libs: &allowed,
-        libraries_root: &crate::paths::libraries_dir(),
-        natives_root: &crate::paths::minecraft_dir().join("natives"),
-        assets_root: &crate::paths::assets_dir(),
-        versions_root: &crate::paths::versions_dir(),
+        libraries_root: &quartz_core::paths::libraries_dir(),
+        natives_root: &quartz_core::paths::minecraft_dir().join("natives"),
+        assets_root: &quartz_core::paths::assets_dir(),
+        versions_root: &quartz_core::paths::versions_dir(),
         client_jar_path: Some(jar_path),
         instance_dir: &instance_dir,
         account: &account,
@@ -294,7 +294,7 @@ fn build_plan(version_id: &str, instance_id: Option<&str>) -> Result<(crate::jvm
         skin_server_url: None,
     })
     .map_err(|e| e.to_string())?;
-    let jre = crate::runtime::install_dir(java_major);
+    let jre = quartz_core::runtime::install_dir(java_major);
     Ok((plan, java_major, jre))
 }
 
@@ -306,14 +306,14 @@ fn launch_impl(version_id: &str, instance_id: Option<&str>) -> Result<Value, Str
         fn quartz_ios_last_error(out: *mut c_char, len: i32) -> i32;
     }
     let (plan, _major, jre) = build_plan(version_id, instance_id)?;
-    let log = crate::paths::logs_dir().join(format!(
+    let log = quartz_core::paths::logs_dir().join(format!(
         "launch-{}.log",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0)
     ));
-    std::fs::create_dir_all(crate::paths::logs_dir()).ok();
+    std::fs::create_dir_all(quartz_core::paths::logs_dir()).ok();
     let plan_json = json!({
         "jvm_args": plan.jvm_args,
         "classpath": plan.classpath.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
@@ -351,10 +351,10 @@ fn launch_impl(_version_id: &str, _instance_id: Option<&str>) -> Result<Value, S
 }
 
 async fn install_async(version: String, cb: ProgressCb, ctx: usize) {
-    let client = crate::meta::http_client();
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::instance::DownloadProgress>(64);
+    let client = quartz_core::meta::http_client();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<quartz_core::instance::DownloadProgress>(64);
     let task = tokio::spawn(async move {
-        crate::instance::install_standard(&client, &version, tx).await
+        quartz_core::instance::install_standard(&client, &version, tx).await
     });
     while let Some(ev) = rx.recv().await {
         if let Some(f) = cb {
@@ -406,8 +406,8 @@ pub extern "C" fn qz_uikit_init() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn qz_uikit_versions() -> *mut c_char {
     let r = rt().block_on(async {
-        let c = crate::meta::http_client();
-        crate::meta::fetch_version_manifest(&c).await
+        let c = quartz_core::meta::http_client();
+        quartz_core::meta::fetch_version_manifest(&c).await
     });
     match r {
         Ok(m) => ok(json!({
@@ -431,7 +431,7 @@ pub extern "C" fn qz_uikit_offline_login(name: *const c_char) -> *mut c_char {
     let Some(name) = (unsafe { take_str(name) }) else {
         return err("用户名不能为空");
     };
-    match crate::auth::add_offline_account(name) {
+    match quartz_core::auth::add_offline_account(name) {
         Ok(a) => ok(safe_account(&a, Some(a.uuid.as_str()))),
         Err(e) => err(e),
     }
@@ -442,7 +442,7 @@ pub extern "C" fn qz_uikit_select_account(uuid: *const c_char) -> *mut c_char {
     let Some(uuid) = (unsafe { take_str(uuid) }) else {
         return err("uuid 不能为空");
     };
-    let mut store = match crate::auth::load_store() {
+    let mut store = match quartz_core::auth::load_store() {
         Ok(s) => s,
         Err(e) => return err(e),
     };
@@ -450,7 +450,7 @@ pub extern "C" fn qz_uikit_select_account(uuid: *const c_char) -> *mut c_char {
         return err("账号不存在");
     }
     store.selected = Some(uuid.to_string());
-    match crate::auth::save_store(&store) {
+    match quartz_core::auth::save_store(&store) {
         Ok(()) => match accounts_impl() {
             Ok(v) => ok(v),
             Err(e) => err(e),
