@@ -1818,6 +1818,7 @@ async fn runtime_import_pack(
     };
 
     let app = app.clone();
+    let busy_in = busy.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
@@ -1844,7 +1845,7 @@ async fn runtime_import_pack(
                 },
             );
         }
-        busy.store(false, std::sync::atomic::Ordering::SeqCst);
+        busy_in.store(false, std::sync::atomic::Ordering::SeqCst);
         let _ = forwarder.await;
         result.map(|dir| {
             json!({

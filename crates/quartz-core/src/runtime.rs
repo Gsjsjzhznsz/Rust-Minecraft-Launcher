@@ -613,10 +613,9 @@ pub fn macho_has_code_signature(path: &Path) -> Option<bool> {
     let magic_le = u32::from_le_bytes(magic_b);
     let magic_be = u32::from_be_bytes(magic_b);
     match magic_le {
-        MH_MAGIC_64 | MH_MAGIC_32 => Some(
-            thin_macho_has_signature(&mut file, 0, magic_le)
-                .unwrap_or(false),
-        ),
+        MH_MAGIC_64 | MH_MAGIC_32 => {
+            Some(thin_macho_has_signature(&mut file, 0, magic_le).unwrap_or(false))
+        }
         _ => {
             if magic_be != FAT_MAGIC && magic_be != FAT_MAGIC_64 {
                 return None;
@@ -643,8 +642,7 @@ pub fn macho_has_code_signature(path: &Path) -> Option<bool> {
                 let smagic = u32::from_le_bytes(sm);
                 match smagic {
                     MH_MAGIC_64 | MH_MAGIC_32 => {
-                        if !thin_macho_has_signature(&mut file, slice_off, smagic)
-                            .unwrap_or(false)
+                        if !thin_macho_has_signature(&mut file, slice_off, smagic).unwrap_or(false)
                         {
                             all_signed = false;
                         }
@@ -684,12 +682,7 @@ pub fn verify_dir_signed(dir: &Path) -> std::result::Result<usize, String> {
     for f in &files {
         match macho_has_code_signature(f) {
             Some(true) => macho += 1,
-            Some(false) => unsigned.push(
-                f.strip_prefix(dir)
-                    .unwrap_or(f)
-                    .display()
-                    .to_string(),
-            ),
+            Some(false) => unsigned.push(f.strip_prefix(dir).unwrap_or(f).display().to_string()),
             None => {}
         }
     }
@@ -1211,7 +1204,10 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).ok();
 
         // 文件名兜底（release 缺失的包）
-        assert_eq!(detect_java_major_from_name("jre25-ios-arm64-presigned.tar.xz"), Some(25));
+        assert_eq!(
+            detect_java_major_from_name("jre25-ios-arm64-presigned.tar.xz"),
+            Some(25)
+        );
         assert_eq!(detect_java_major_from_name("ZIS-JRE17-pojav.zip"), Some(17));
         assert_eq!(detect_java_major_from_name("runtime.tar.xz"), None);
         assert_eq!(detect_java_major_from_name("jre1234.zip"), None);
@@ -1288,7 +1284,10 @@ pub(crate) mod tests {
         bw.finish().unwrap().flush().unwrap();
         let (tx3, _rx3) = tokio::sync::mpsc::channel(64);
         assert!(import_local_pack(&bad, tx3).is_err());
-        assert!(!root.join(".jre-import.staging").exists(), "staging 必须清理");
+        assert!(
+            !root.join(".jre-import.staging").exists(),
+            "staging 必须清理"
+        );
 
         // ④ 格式拒绝
         let (tx4, _rx4) = tokio::sync::mpsc::channel(64);
