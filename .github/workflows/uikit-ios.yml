@@ -19,9 +19,6 @@ on:
         description: "Release 说明"
         required: false
         default: ""
-  push:
-    branches: ["main"]
-    tags: ["v*"]
 
 permissions:
   contents: write
