@@ -1,0 +1,46 @@
+[workspace]
+# 独立 workspace：依赖 sunrise-embed（wgpu 30 + 上游四 fork [patch.crates-io]），
+# 与根 workspace（quartz-rustmc 的 wgpu 24 + naga 24）无法在同一 [patch] 下
+# 共存 —— 与 crates/sunrise-embed 的隔离理由完全一致，见其 Cargo.toml 注释。
+# 不进根 workspace members（根 Cargo.toml 是显式成员列表，无需 exclude）。
+members = ["."]
+
+[package]
+name = "sunrise-native"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Sunrise 26.3 Android NativeActivity 装载入口（cdylib libsunrise_native.so）：ANativeWindow 建面 + 触屏路由（左半屏鼠标 / 右半屏视角 / 第二指滚轮 / 左下虚拟摇杆 WASD，iOS QuartzSunriseUi.m 同口径）+ 生命周期转发 + 引擎状态落盘。"
+
+[lib]
+# cdylib：APK jniLibs/libsunrise_native.so，NativeActivity 经 Manifest
+# meta-data android.app.lib_name=sunrise_native 装载（librustmc.so 同款）；
+# rlib：本地 cargo check。依赖链里的 sunrise-embed 经 rlib 链入本 cdylib，
+# 其 #[no_mangle] C ABI（sunrise_embed_*）随之导出 —— 壳层
+# sunrise_bridge_android.rs 用 dlopen(RTLD_NOLOAD)+dlsym 调用。
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# 引擎宿主（SurfaceTarget/输入 C ABI + 引擎线程启动链）。features 口径与
+# sunrise-embed 自身一致（上游 submodule + scripts/sunrise-embed.patch，
+# 构建前必须已在位 —— CI 与 ios.yml 同款幂等应用）。
+sunrise-embed = { path = "../sunrise-embed" }
+# NativeActivity 装载（android_main 契约）—— 与 quartz-rustmc 同版本同
+# feature，两套引擎 so（librustmc / libsunrise_native）行为对齐。
+android-activity = { version = "0.6", features = ["native-activity"] }
+log = "0.4"
+
+# 上游同款补丁（与 crates/sunrise-embed 完全一致的四个 fork）。关键：
+# [patch.crates-io] 只从 workspace root 生效 —— 本包是独立 workspace root，
+# sunrise-embed 作为 path 依赖时它自己的 [patch] 不参与解析；缺了这段
+# naga 会落到 crates.io 版本，sunrise-glsl 的 GLSL InterfaceLimits 硬依赖
+# 直接 E0560（本地 cargo check 实锤）。
+[patch.crates-io]
+wgpu-hal = { path = "../../third_party/sunrise/third_party/wgpu-hal" }
+naga = { path = "../../third_party/sunrise/third_party/naga" }
+winit = { path = "../../third_party/sunrise/third_party/winit" }
+libmimalloc-sys = { path = "../../third_party/sunrise/third_party/libmimalloc-sys" }
+
+# 依赖的 debug 信息只留行表：全量 debug 让 target 膨胀到数 GB。
+[profile.dev]
+debug = "line-tables-only"

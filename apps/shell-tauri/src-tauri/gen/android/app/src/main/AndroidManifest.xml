@@ -126,6 +126,28 @@
             <meta-data android:name="android.app.lib_name" android:value="rustmc" />
         </activity>
 
+        <!-- Sunrise 26.3 引擎宿主（2026-12-08：安卓原生 Rust 引擎路径，与上面
+             Rust MC 声明并列）。框架 NativeActivity 只从自身 ActivityInfo 的
+             meta-data 读装载库名，一份声明只对应一个 lib —— 两套引擎必须各自
+             声明子类（com.quartz.launcher.SunriseNativeActivity，纯继承无逻辑 +
+             静态实例引用供壳层 sunrise_native_stop 的 finishInstance()）。
+             引擎 cdylib libsunrise_native.so（crates/sunrise-native，isolated
+             workspace：sunrise-embed 的 wgpu 30 + 上游四 fork [patch] 与根
+             workspace 无法共存）由 android.yml 构建进 jniLibs/arm64-v8a。
+             启动配置由壳层 sunrise_native_bridge.rs 写
+             internal_data_path/sunrise-launch.json（filesDir 镜像，
+             crates/sunrise-native parse_simple 三键契约）。
+             launchMode/theme/configChanges 与 Rust MC 完全同口径。 -->
+        <activity
+            android:name=".SunriseNativeActivity"
+            android:label="Rust 26.3"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
+            android:theme="@style/Theme.quartz_shell_tauri" >
+            <meta-data android:name="android.app.lib_name" android:value="sunrise_native" />
+        </activity>
+
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

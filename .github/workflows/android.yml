@@ -90,6 +90,17 @@ jobs:
           path: /tmp/my-project/.qz-gradle-home
           key: gradle-v2-${{ hashFiles('apps/shell-tauri/src-tauri/gen/android/**/*.gradle*', 'apps/shell-tauri/src-tauri/gen/android/**/gradle-wrapper.properties') }}
           restore-keys: gradle-v2-
+      # ④ Sunrise 引擎 cdylib 编译产物（v0.2.68 新增）：crates/sunrise-native
+      #    是 isolated workspace（sunrise-embed 的 wgpu 30 + 上游四 fork
+      #    [patch] 与根 workspace 无法共存），根 cargo-target 缓存罩不住它 ——
+      #    wgpu/naga 全量重编 8-12 分钟，独立缓存后 Rust-only 改动秒级增量。
+      #    key 绑两个 lock + 上游补丁（patch 变更 = 引擎行为变更，必须失效）。
+      - name: 缓存·cargo（Sunrise 引擎 isolated workspace）
+        uses: actions/cache@v4
+        with:
+          path: /tmp/my-project/.qz-cargo-target/sunrise-native
+          key: cargo-sunrise-native-v1-${{ hashFiles('crates/sunrise-native/Cargo.lock', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
+          restore-keys: cargo-sunrise-native-v1-
 
       # 幂等安装 rust(aarch64-linux-android) / tauri-cli / SDK(platform36+build-tools36) / NDK27 / JDK21
       # 与本地 scripts/ensure-toolchain.sh 完全一致；缓存命中时全部跳过安装
@@ -165,6 +176,49 @@ jobs:
           cp "$SRC" "$JNI/librustmc.so" || exit 1
           $NDKBIN/llvm-strip "$JNI/librustmc.so"
           echo "[build] Rust MC 引擎就绪：$(ls -la "$JNI/librustmc.so" | awk '{print $5}') 字节"
+
+      # ---- Sunrise 26.3 引擎 cdylib（NativeActivity 装载入口，v0.2.68）----
+      # 用户裁定「iOS也有rust启动器」：iOS 已有进程内 embed 桥（ios.yml 的
+      # libsunrise_embed.a），安卓补齐同款原生路径 —— crates/sunrise-native
+      # （isolated workspace，见其 Cargo.toml 注释）cdylib libsunrise_native.so
+      # → jniLibs/arm64-v8a；Manifest .SunriseNativeActivity（meta-data
+      # lib_name=sunrise_native → 框架 System.loadLibrary 自动装载）；壳层
+      # sunrise_native_bridge.rs 写 sunrise-launch.json + Intent 拉起（rustmc
+      # 逐条同构）。依赖 sunrise-embed → 上游 submodule 必须先应用
+      # sunrise-embed.patch（幂等，ios.yml 同款）。
+      # 缓存：上方「缓存·cargo（Sunrise 引擎 isolated workspace）」专键。
+      - name: 构建 Sunrise 引擎 cdylib（NativeActivity 装载入口）
+        run: |
+          . /home/z/my-project/scripts/setup-env.sh
+          export TMPDIR=/tmp/my-project/.qz-tmp
+          # isolated workspace 独立 target 目录（与根缓存/子模块修补缓存均隔离）
+          export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/sunrise-native
+          # 与 rustmc-native step 完全一致的 NDK 交叉环境（aarch64 link/cc）
+          NDKBIN=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export PATH="$NDKBIN:$PATH"
+          export CC_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang
+          export CXX_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang++
+          export AR_aarch64_linux_android=$NDKBIN/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDKBIN/aarch64-linux-android24-clang
+          # 上游补丁幂等应用（ios.yml 同款：已应用则跳过）
+          cd third_party/sunrise
+          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
+            && git apply ../../scripts/sunrise-embed.patch \
+            || echo "sunrise-embed.patch 已在位或冲突，继续"
+          # sunrise-native 自带空 [workspace] 声明 —— manifest-path 直指本包，
+          # 不经根 workspace（wgpu 24/30 双 [patch] 不共存，见其 Cargo.toml）。
+          cargo build --target aarch64-linux-android --release \
+            --manifest-path /home/z/my-project/crates/sunrise-native/Cargo.toml || exit 1
+          JNI=/home/z/my-project/apps/shell-tauri/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$JNI"
+          # NativeActivity 装载名固定 libsunrise_native.so（[lib].name 同款对齐）
+          OUT=$CARGO_TARGET_DIR/aarch64-linux-android/release/libsunrise_native.so
+          if [ ! -f "$OUT" ]; then
+            echo "[ci] 未找到 Sunrise 引擎 cdylib 产物 libsunrise_native.so（$CARGO_TARGET_DIR/aarch64-linux-android/release/）"; exit 1
+          fi
+          cp "$OUT" "$JNI/libsunrise_native.so" || exit 1
+          $NDKBIN/llvm-strip "$JNI/libsunrise_native.so"
+          echo "[build] Sunrise 引擎就绪：$(ls -la "$JNI/libsunrise_native.so" | awk '{print $5}') 字节"
 
       # v0.2.66 移动端修补（2026-12-07 用户裁定 termux 方案）：设备端修补三件套
       # ① sunrise-prepare 官方修补二进制（aarch64-linux-android，纯 Rust +

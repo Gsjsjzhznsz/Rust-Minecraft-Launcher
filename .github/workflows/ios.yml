@@ -103,6 +103,16 @@ jobs:
           path: apps/shell-tauri/src-tauri/target
           key: ios-cargo-v3-aarch64-apple-ios-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: ios-cargo-v3-aarch64-apple-ios-
+      # v0.2.68 提速①：Sunrise 引擎宿主 isolated workspace（crates/sunrise-embed，
+      # wgpu 30 + 上游四 fork [patch]）此前从未缓存 —— 每轮全量重编 wgpu/naga
+      # + 引擎树（实测占整条 iOS 腿 15-25 分钟，是最大单项）。独立 target 缓存，
+      # key 绑 lock + 上游补丁（patch 变更 = 引擎行为变更，必须失效重建）。
+      - name: 缓存·cargo target（Sunrise 引擎 isolated workspace）
+        uses: actions/cache@v4
+        with:
+          path: crates/sunrise-embed/target
+          key: ios-sunrise-embed-v1-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
+          restore-keys: ios-sunrise-embed-v1-aarch64-apple-ios-
 
       # UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入（源码/入口/lock/
       # 配置 + tauri.conf.json —— __APP_VERSION__ 从 conf 注入）。Rust-only
@@ -114,6 +124,19 @@ jobs:
         with:
           path: apps/shell-tauri/ui/dist
           key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
+      # v0.2.68 提速②：JRE 全量 stage 缓存（.jres-stage）。内置 JRE 四包的
+      # 下载（4×~150MB 经镜像候选）+ xz 解包 + 161 个 Mach-O ldid 伪签 +
+      # 4 个预伪签包 xz 压缩，实测占打包步 10-15 分钟 —— 而四包文件名钉死
+      # （jre17/21/25/8-2026070x），产物确定可缓存：首次构建后直接复用，
+      # 打包步只剩本地 cp（秒级）。key 钉死文件集，换包时手动 bump 键后缀。
+      # 入口锚点四包 libjli 全在位才算命中（cache 半途失败不误判）。
+      - name: 缓存·JRE stage（下载/解包/伪签产物）
+        uses: actions/cache@v4
+        with:
+          path: .jres-stage
+          key: ios-jres-stage-v1-20260708-20260710-20260712
+          restore-keys: ios-jres-stage-v1-
 
       # ---- UI 构建（frontendDist，必须先于 cargo build）----
       - name: 构建 UI（ui/dist）
@@ -266,57 +289,91 @@ jobs:
           # ② ldid 伪签 jres 内全部 Mach-O —— 此前 tipa 渠道只签主二进制，
           #    jres 内 libjli/libjvm 等全部裸奔，dlopen 即 code signature
           #    invalid（AltStore 重签只覆盖 .app 内文件，且顺序不保证）。
-          mkdir -p "$APPDIR/jres"
-          JRE_BASE="https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets"
-          for MJ in 17 21 25 8; do
-            case $MJ in
-              17) T=jre17-ios-arm64-20260708-release.tar.xz ;;
-              21) T=jre21-ios-arm64-20260708-release.tar.xz ;;
-              25) T=jre25-ios-arm64-20260710-release.tar.xz ;;
-              8)  T=jre8-ios-arm64-20260712-release.tar.xz ;;
-            esac
-            # CI run 48012557960 实锤：runner DNS 瞬断（curl: (6) Could not
-            # resolve host: github.com）裸 curl 一击即死。改为 直连 → ghfast
-            # → gh-proxy 镜像候选 × 每候选 3 次重试（与 core mirror.rs 同候选
-            # 序：GitHub → ghfast.top → gh-proxy.com）。
-            OK=""
-            for U in "$JRE_BASE/$T" \
-                     "https://ghfast.top/$JRE_BASE/$T" \
-                     "https://gh-proxy.com/$JRE_BASE/$T"; do
-              for A in 1 2 3; do
-                if curl -sSfL --retry 3 --retry-delay 3 --retry-all-errors \
-                        --connect-timeout 15 -o "/tmp/$T" "$U"; then
-                  OK=1
-                  echo "JRE 下载成功：$T ← $U（第 $A 次）"
-                  break
-                fi
-                echo "JRE 下载失败（$A/3）：$U"
-                sleep 3
+          # ---- JRE stage：下载/解包/伪签只在缓存未命中时做一次（v0.2.68）----
+          # stage 目录 .jres-stage 由上方缓存步跨 run 复用；命中时本段只剩
+          # 本地 cp 进 Payload（秒级）。四包文件名钉死，产物确定可缓存。
+          export XZ_OPT="-T0"   # 并行 xz（压缩吃满多核；对解压无害）
+          STAGE="$PWD/.jres-stage"
+          if [ ! -f "$STAGE/jre17/lib/libjli.dylib" ] \
+             || [ ! -f "$STAGE/jre21/lib/libjli.dylib" ] \
+             || [ ! -f "$STAGE/jre25/lib/libjli.dylib" ] \
+             || { [ ! -f "$STAGE/jre8/lib/jli/libjli.dylib" ] && [ ! -f "$STAGE/jre8/lib/libjli.dylib" ]; }; then
+            echo "JRE stage 未命中缓存：下载/解包/伪签（一次构建，后续全程复用）"
+            mkdir -p "$STAGE"
+            JRE_BASE="https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets"
+            dl_jre() {
+              T="$1"
+              # CI run 48012557960 实锤：runner DNS 瞬断（curl: (6) Could not
+              # resolve host: github.com）裸 curl 一击即死。改为 直连 → ghfast
+              # → gh-proxy 镜像候选 × 每候选 3 次重试（与 core mirror.rs 同候选
+              # 序：GitHub → ghfast.top → gh-proxy.com）。
+              for U in "$JRE_BASE/$T" \
+                       "https://ghfast.top/$JRE_BASE/$T" \
+                       "https://gh-proxy.com/$JRE_BASE/$T"; do
+                for A in 1 2 3; do
+                  if curl -sSfL --retry 3 --retry-delay 3 --retry-all-errors \
+                          --connect-timeout 15 -o "/tmp/$T" "$U"; then
+                    echo "JRE 下载成功：$T ← $U（第 $A 次）"
+                    return 0
+                  fi
+                  echo "JRE 下载失败（$A/3）：$U"
+                  sleep 3
+                done
               done
-              [ -n "$OK" ] && break
+              echo "JRE 下载失败（直连+镜像全试尽）：$T"
+              return 1
+            }
+            # 四包并发下载（v0.2.68：原串行 4×~150MB，并发后墙钟 ≈ 最慢单包）
+            PIDS=""
+            for MJ in 17 21 25 8; do
+              case $MJ in
+                17) T=jre17-ios-arm64-20260708-release.tar.xz ;;
+                21) T=jre21-ios-arm64-20260708-release.tar.xz ;;
+                25) T=jre25-ios-arm64-20260710-release.tar.xz ;;
+                8)  T=jre8-ios-arm64-20260712-release.tar.xz ;;
+              esac
+              dl_jre "$T" & PIDS="$PIDS $!"
             done
-            [ -n "$OK" ] || { echo "JRE 下载失败（直连+镜像全试尽）：$T"; exit 1; }
-            mkdir -p "$APPDIR/jres/jre$MJ"
-            tar -xJf "/tmp/$T" -C "$APPDIR/jres/jre$MJ"
-          done
-          test -f "$APPDIR/jres/jre17/lib/libjli.dylib" || { echo "内置 jre17 dylib 缺失"; exit 1; }
-          test -f "$APPDIR/jres/jre21/lib/libjli.dylib" || { echo "内置 jre21 dylib 缺失"; exit 1; }
-          test -f "$APPDIR/jres/jre25/lib/libjli.dylib" || { echo "内置 jre25 dylib 缺失"; exit 1; }
+            for p in $PIDS; do wait "$p" || exit 1; done
+            # 四包并发解包（xz 解压单流，4 路并行吃满多核）
+            PIDS=""
+            for MJ in 17 21 25 8; do
+              case $MJ in
+                17) T=jre17-ios-arm64-20260708-release.tar.xz ;;
+                21) T=jre21-ios-arm64-20260708-release.tar.xz ;;
+                25) T=jre25-ios-arm64-20260710-release.tar.xz ;;
+                8)  T=jre8-ios-arm64-20260712-release.tar.xz ;;
+              esac
+              mkdir -p "$STAGE/jre$MJ"
+              tar -xJf "/tmp/$T" -C "$STAGE/jre$MJ" & PIDS="$PIDS $!"
+            done
+            for p in $PIDS; do wait "$p" || exit 1; done
+            # v0.2.62 JRE 全量伪签：jres 下每个 Mach-O（dylib + bin 可执行）
+            # 都过一遍 ldid -S（ad-hoc）。AMFI 对 dlopen/mmap 的 Mach-O 强制
+            # 验签：无签名即崩；伪签可被侧载重签覆盖，TrollStore 渠道伪签即
+            # 合法。按 Mach-O magic 签而非按扩展名（JDK 里还有无后缀可执行）。
+            # v0.2.68：xargs -P 8 并行伪签（原单线程 161 个逐个签）。
+            find "$STAGE" -type f -print0 \
+              | xargs -0 -P 8 -n 1 sh -c 'if file "$1" | grep -q Mach-O; then exec ldid -S "$1"; fi' _ \
+              || { echo "ldid 伪签失败（并行批内返回非零）"; exit 1; }
+          else
+            echo "JRE stage 缓存命中：跳过下载/解包/伪签"
+          fi
+          test -f "$STAGE/jre17/lib/libjli.dylib" || { echo "内置 jre17 dylib 缺失"; exit 1; }
+          test -f "$STAGE/jre21/lib/libjli.dylib" || { echo "内置 jre21 dylib 缺失"; exit 1; }
+          test -f "$STAGE/jre25/lib/libjli.dylib" || { echo "内置 jre25 dylib 缺失"; exit 1; }
           # jre8 老布局锚点：lib/jli/libjli.dylib（runtime.rs ios_jli_paths 同口径）
-          test -f "$APPDIR/jres/jre8/lib/jli/libjli.dylib" || test -f "$APPDIR/jres/jre8/lib/libjli.dylib" || { echo "内置 jre8 dylib 缺失"; ls "$APPDIR/jres/jre8/lib" | head; exit 1; }
-          # v0.2.62 JRE 全量伪签：jres 下每个 Mach-O（dylib + bin 可执行）
-          # 都过一遍 ldid -S（ad-hoc）。AMFI 对 dlopen/mmap 的 Mach-O 强制
-          # 验签：无签名即崩；伪签可被侧载重签覆盖，TrollStore 渠道伪签即
-          # 合法。按 Mach-O magic 签而非按扩展名（JDK 里还有无后缀可执行）。
-          SIGNED=0
-          while IFS= read -r -d '' f; do
-            if file "$f" | grep -q 'Mach-O'; then
-              ldid -S "$f" || { echo "ldid 签名失败：$f"; exit 1; }
-              SIGNED=$((SIGNED+1))
-            fi
-          done < <(find "$APPDIR/jres" -type f -print0)
-          echo "jres Mach-O 已伪签 $SIGNED 个"
+          test -f "$STAGE/jre8/lib/jli/libjli.dylib" || test -f "$STAGE/jre8/lib/libjli.dylib" || { echo "内置 jre8 dylib 缺失"; ls "$STAGE/jre8/lib" | head; exit 1; }
+          # 伪签数量断言（按 Mach-O magic 计数，与签名口径一致；-b 只输描述
+          # 不输文件名，文件名含 Mach-O 字样的假阳性不存在）
+          SIGNED=$(find "$STAGE" -type f -print0 | xargs -0 -P 8 -n 1 file -b | grep -c 'Mach-O')
           test "$SIGNED" -gt 40 || { echo "伪签数量异常（$SIGNED），JRE 解包不完整？"; exit 1; }
+          echo "jres Mach-O 共 $SIGNED 个（已全部伪签，stage 缓存态）"
+          # stage → Payload（本地 cp，秒级）
+          mkdir -p "$APPDIR/jres"
+          for MJ in 17 21 25 8; do
+            cp -R "$STAGE/jre$MJ" "$APPDIR/jres/jre$MJ"
+          done
           du -sh "$APPDIR/jres"
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
           OUT="Quartz-${VERSION}-ios-arm64.ipa"
@@ -328,9 +385,13 @@ jobs:
           # no-sandbox），JIT 自动开启与内存上限解除全部落空。现 ldid 伪签 +
           # quartz-trollstore.entitlements 完整注入（entitlements 文件注释里
           # 「.tipa 由 CI ios.yml 用本文件重签」自此兑现）。
+          # v0.2.68 提速③：tipa 不再整包重压 —— ipa 先压完（未签名态），
+          # ldid 重签主二进制后对 tipa 只更新该单条目（zip update 模式，
+          # 条目路径与 ipa 内完全一致），省一次 ~1GB 全量 zip。
           TIPA="Quartz-${VERSION}-ios-arm64.tipa"
+          cp "$OUT" "$TIPA"
           ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
-          zip -qr "$TIPA" Payload
+          zip -q "$TIPA" "$APPDIR/$EXEC"
           # ---- v0.2.67 ① 分卷 zip：单文件太大下载慢（用户反馈），拆成
           # 两卷 .zip.001/.002 —— 可分次/并发下载后合并还原：
           #   macOS/Linux：cat <名>.zip.001 <名>.zip.002 > <名>
@@ -353,17 +414,22 @@ jobs:
           }
           split_zip "$OUT"
           split_zip "$TIPA"
-          # ---- v0.2.67 ② 预伪签 JRE 包：iOS「在线下载 JRE」重新开放 ——
+          # ---- v0.2.67 ② 预伪签 JRE 包：iOS「在线下载 JRE」重新开放 ----
           # 运行期下载必崩的根因是下载的 Mach-O 无签名（AMFI 拒），本步把
           # ldid 伪签后的 jres 原样打包上传 release：设备侧下载到的每个
           # Mach-O 已带完整 ad-hoc 签名，dlopen 合法（TrollStore 渠道；
           # AltStore/SideStore 渠道运行期无重签，仍走随包内置）。布局与
           # 上游原始包同（tar 顶层 ./ 无包装目录），runtime.rs spec_for_ios
           # 预伪签名直连下载解包即用。
+          # v0.2.68：预伪签包同样进 stage 缓存 —— 四包内容确定，压缩一次
+          # 跨 run 复用（XZ_OPT=-T0 多线程，单次压缩也从 4-8 分钟降到分钟级）。
           JRE_PRESIGNED=""
           for MJ in 17 21 25 8; do
             PJ="jre${MJ}-ios-arm64-presigned.tar.xz"
-            tar -cJf "$PJ" -C "$APPDIR/jres/jre$MJ" .
+            if [ ! -f "$STAGE/$PJ" ]; then
+              tar -cJf "$STAGE/$PJ" -C "$STAGE/jre$MJ" .
+            fi
+            cp "$STAGE/$PJ" "$PJ"
             JRE_PRESIGNED="$JRE_PRESIGNED $PJ"
           done
           ls -la $JRE_PRESIGNED

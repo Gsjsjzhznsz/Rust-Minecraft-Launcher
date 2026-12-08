@@ -53,6 +53,10 @@ mod multiplayer;
 // v0.2.59：Rust 原生 MC（非 Java、无 JIT、非网页）命令桥（页面 RustMcPage）
 mod rustmc_bridge;
 
+// Sunrise 26.3 引擎安卓 NativeActivity 装载桥（2026-12-08：与 iOS embed 桥
+// 并列的原生路径 —— crates/sunrise-native cdylib，链路 rustmc 同构）
+mod sunrise_native_bridge;
+
 // Sunrise 26.3 引擎进程内桥（阶段二）：iOS 专属（libsunrise_embed.a + ObjC
 // 包装，不经 src-tauri 的 Rust 依赖图）。桌面/Android 返回「仅 iOS」。
 #[cfg(target_os = "ios")]
@@ -6257,6 +6261,10 @@ pub fn run() {
             rustmc_bridge::rustmc_status,
             rustmc_bridge::rustmc_launch,
             rustmc_bridge::rustmc_stop,
+            // Sunrise 引擎安卓 NativeActivity 装载（sunrise_native_bridge.rs）
+            sunrise_native_bridge::sunrise_native_launch,
+            sunrise_native_bridge::sunrise_native_state,
+            sunrise_native_bridge::sunrise_native_stop,
             // Sunrise 引擎进程内（阶段二）
             sunrise_import_prepared,
             sunrise_commands::sunrise_embed_launch,
