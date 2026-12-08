@@ -361,24 +361,7 @@ jobs:
             JRE_PRESIGNED="$JRE_PRESIGNED $PJ"
           done
           ls -la $JRE_PRESIGNED
-          cat > iOS-下载合并说明.txt <<'EOF'
-Quartz iOS 构建下载与合并说明
-=============================
-
-单文件（直装）：
-  Quartz-<版本>-ios-arm64.ipa    —— AltStore / SideStore 导入（导入时自动重签）
-  Quartz-<版本>-ios-arm64.tipa   —— TrollStore 导入（伪签 + 完整内核权限）
-
-分卷 zip（下载太慢时用，共两卷，可分次下载）：
-  同名 .zip.001 与 .zip.002，下载后合并还原为原文件：
-    macOS / Linux：cat 文件名.zip.001 文件名.zip.002 > 文件名
-    Windows（cmd）：copy /b 文件名.zip.001+文件名.zip.002 文件名
-  合并后的文件与单文件版逐字节一致，md5 相同可直接安装。
-
-Java 运行时（TrollStore 渠道可选，一般无需手动下载）：
-  jre<major>-ios-arm64-presigned.tar.xz —— 已伪签；app 内「设置 → Java 管理 →
-  导入 JRE 包」导入，或经在线下载自动获取。
-EOF
+          cp scripts/ios-download-notes.txt iOS-下载合并说明.txt
           ls -la *.ipa *.tipa *.zip.0* $JRE_PRESIGNED iOS-下载合并说明.txt
           echo "IPA=$OUT" >> "$GITHUB_ENV"
           echo "TIPA=$TIPA" >> "$GITHUB_ENV"
