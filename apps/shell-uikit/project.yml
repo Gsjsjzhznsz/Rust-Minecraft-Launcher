@@ -17,11 +17,11 @@ targets:
       - path: Sources
         excludes:
           - "Runtime/QuartzUikitFFI.h"
+          - "Info.plist"
       - path: ../shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge
         excludes:
           - "QuartzSunriseUi.m"
           - "QuartzRustMcUi.m"
-      - path: ../shell-tauri/src-tauri/gen/apple/jlihook/QuartzJliHook.c
       - path: ../shell-tauri/src-tauri/gen/apple/Assets.xcassets
       - path: ../shell-tauri/src-tauri/gen/apple/LaunchScreen.storyboard
     info:
