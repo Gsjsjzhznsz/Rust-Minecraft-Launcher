@@ -122,9 +122,23 @@ prepared 产物全部由用户设备/CI 从 Mojang 官方源在本地生成，�
    `<game_root>/sunrise/.local/sunrise-client/` 同步到设备 `sunrise/import/`
    （文件 App / adb），tauri 命令 `sunrise_import_prepared` 校验清单后递归
    并入正式目录（已有文件跳过，重传只补缺口）。
-6. **CI**：ios.yml（submodules: recursive + 引擎宿主 aarch64-apple-ios 构建
-   → Externals）；android.yml（submodules + 后续轮接线）；ci.yml（修复
-   `branches: ain]` 触发 bug + 新增 `sunrise-engine` 桌面腿产出二进制）。
+
+   v0.2.66 追加（2026-12-08）：① 壳层「⚡ 一键完成」编排
+   （ensure_store → 已修补即完成 → CI 预构建产物下载导入 → 回退设备端
+   修补并自动补装 JDK），Android 主走预构建产物、JDK 为备用；CI 修补产物
+   `sunrise-prepared-26.3.tar.xz` 发布于 release `runtime-assets`（ghfast
+   镜像可达）。② 修补材料落位根治：上游 sunrise-prepare 一切入库
+   （needs/prepare）都要求 `--root` 下有 research-lock.json 与 parity
+   exporter 源 —— 此前只有 Android kit 解包分支放位，CI 腿 needs 退出
+   码 1；现 `ensure_prepare_kit` 非 Android 分支按
+   `QUARTZ_SUNRISE_KIT_SRC` → `<game_root>/../third_party/sunrise` →
+   编译期 dev 树顺序幂等落位（lock sha1 变化即重落），CLI/壳层/一键全链
+   复用；查询类子命令失败时 stderr 尾部进错误信息，不再吞输出。
+6. **CI**：ci.yml 含 sunrise-prepared 腿（官方 sunrise-prepare 全量修补
+   → release `runtime-assets`，移动端一键获取）与壳层 host check 腿
+   （linux cargo check 壳层，编译回归不再漏到三端构建腿）；ios.yml
+   （submodules: recursive + 引擎宿主 aarch64-apple-ios 构建
+   → Externals）；android.yml（submodules + 移动端修补三件套）。
 7. **验证**：`cargo check` 通过 —— 宿主 crate host + aarch64-linux-android
    全链（含 winit/android-native-activity、psm/stacker 交叉编译）；上游
    desktop（client 与 no-client 两配置）回归干净；iOS 目标因沙盒无 Apple

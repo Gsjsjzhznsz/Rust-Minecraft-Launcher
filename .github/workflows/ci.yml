@@ -117,6 +117,11 @@ jobs:
       - name: run sunrise-prepare（Mojang JDK 25 exporter）
         env:
           QUARTZ_GAME_ROOT: ${{ github.workspace }}/qz-root
+          # 修补材料源（research-lock.json + parity exporter 源）：2026-12-08
+          # 起 ensure_prepare_kit 非 Android 分支也会把材料落位到 root ——
+          # 上游 needs/prepare 一切入库都要求 root 下有这两样，此前只有
+          # Android kit 解包分支放位 → CI 腿 needs 退出码 1。
+          QUARTZ_SUNRISE_KIT_SRC: ${{ github.workspace }}/third_party/sunrise
         run: |
           ./target/release/qz sunrise-prepare-run \
             --prepare-bin "$PWD/third_party/sunrise/target/fast/sunrise-prepare"
@@ -155,3 +160,38 @@ jobs:
           cache-dependency-path: apps/shell-tauri/ui/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  # 2026-12-08：壳层 host check（linux cargo check）。快速腿此前只测
+  # core/cli/ffi，壳层 src/lib.rs 的编译错误（如 Option<&str> 传给
+  # Value::String 的 E0631）要到 Android/iOS 构建腿十几分钟后才炸 ——
+  # Linux 上装 Tauri 2 系统依赖后 cargo check 壳层（其 UI dist 先行构建，
+  # generate_context! 要读 frontendDist），把壳层编译回归挡在本腿。
+  shell-host-check:
+    name: 壳层 host check（linux）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 系统依赖（Tauri 2 Linux）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+      - name: UI dist（generate_context! 需 frontendDist 存在）
+        working-directory: apps/shell-tauri/ui
+        run: |
+          npm ci
+          npm run build
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/shell-tauri/src-tauri
+      - name: cargo check（壳层全 target）
+        working-directory: apps/shell-tauri/src-tauri
+        run: cargo check --all-targets
+

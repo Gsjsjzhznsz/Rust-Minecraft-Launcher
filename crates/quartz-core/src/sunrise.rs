@@ -333,21 +333,30 @@ pub struct ImportReport {
     _imported_marker: std::path::PathBuf,
 }
 
+/// 上游 sunrise-prepare 的 parity exporter 源（root 相对路径，key() 哈希输入；
+/// Android kit / CI 均按此布局打包材料）。
+pub const PARITY_SOURCES: &str = "mods/sunrise/src/test/java";
+
 /// 确保修补 root 材料（research-lock.json + mods/sunrise/src/test/java）就位。
 ///
-/// Android（v0.2.66 移动端修补，Termux 方案）：sunrise-prepare 需要
-/// `--root` 树里有 research-lock.json（钉住值 + exporter bundle key 哈希）与
-/// parity exporter 源（`mods/sunrise/src/test/java/`，javac -sourcepath）。
-/// CI 在构建 APK 时把这两个材料从 submodule 打成 `libsunrise_kit.tar.xz`
-/// 随 jniLibs 分发（与 sunrise-prepare 二进制同源同 commit），安装后落位
-/// nativeLibraryDir；本函数在首次修补（或 APK 更新后）将其解包到 [`dir`]，
-/// 并同步一份 research-lock 到 `prepare/`（quartz [`pins`] 读它优先于编译期常量）。
-/// 桌面/CI：开发树天然具备，直接放行。
+/// 上游 sunrise-prepare 的一切入口（needs/probe/prepare）都要求 `--root` 树
+/// 里有 research-lock.json（`Lock::read`）与 parity exporter 源
+/// （`exporters::key` 哈希输入，jdk 缺失时据此现场 javac 编译）。
+///
+/// Android（v0.2.66 移动端修补，Termux 方案）：CI 在构建 APK 时把这两个
+/// 材料从 submodule 打成 `libsunrise_kit.tar.xz` 随 jniLibs 分发（与
+/// sunrise-prepare 二进制同源同 commit），安装后落位 nativeLibraryDir；
+/// 本函数按 kit sha1 stamp 在首次修补（或 APK 更新后）解包到 [`dir`]，
+/// 并同步一份 research-lock 到 `prepare/`（quartz [`pins`] 读它优先于
+/// 编译期常量）。
+///
+/// 桌面/CI（2026-12-08 修复，CI 实锤：root 缺 research-lock.json →
+/// needs 退出码 1，且 stderr 被吞无从定位）：从来源树把材料幂等落位到
+/// [`dir`] —— 来源优先级：`QUARTZ_SUNRISE_KIT_SRC`（显式指定一棵 submodule
+/// checkout）→ `<game_root>/../third_party/sunrise`（CI/开发树惯例布局）
+/// → 编译期 dev 树路径。材料已在且与源同 sha1 则放行；找不到源时明确
+/// 指引「CI 预构建产物导入」（免材料免 JDK 路线）。
 pub fn ensure_prepare_kit() -> Result<()> {
-    #[cfg(not(target_os = "android"))]
-    {
-        Ok(())
-    }
     #[cfg(target_os = "android")]
     {
         use sha1::Sha1;
@@ -393,6 +402,109 @@ pub fn ensure_prepare_kit() -> Result<()> {
         );
         Ok(())
     }
+    #[cfg(not(target_os = "android"))]
+    ensure_prepare_materials_host()
+}
+
+/// 桌面/CI 的修补材料落位（[`ensure_prepare_kit`] 的非 Android 分支）。
+fn ensure_prepare_materials_host() -> Result<()> {
+    let sources = prepare_material_sources();
+    if stage_prepare_materials(&dir(), &sources)? {
+        // 变更事件里给出实际命中的来源树（与 Android kit 解包事件同语义）
+        if let Some(src) = sources
+            .iter()
+            .find(|s| s.join("research-lock.json").is_file())
+        {
+            crate::eventlog::event(
+                "APP",
+                &format!("sunrise 修补材料已落位（源 {}）", src.display()),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 修补材料来源树候选（桌面/CI）。
+fn prepare_material_sources() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(p) = std::env::var("QUARTZ_SUNRISE_KIT_SRC") {
+        if !p.trim().is_empty() {
+            out.push(PathBuf::from(p));
+        }
+    }
+    // CI：QUARTZ_GAME_ROOT=<workspace>/qz-root → 同级 third_party/sunrise；
+    // 开发树：qz-root 与 third_party/ 同级，同样命中。
+    if let Some(parent) = crate::paths::game_root().parent() {
+        out.push(parent.join("third_party/sunrise"));
+    }
+    // 编译期 dev 树（开发构建同树运行时命中；发行二进制路径不存在则被跳过）
+    out.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/sunrise"));
+    out
+}
+
+/// 材料落位核心（root 与来源树显式传入，测试无环境变量竞态）。
+/// 返回是否发生落位/更新（false = 幂等放行）。
+fn stage_prepare_materials(root: &Path, sources: &[PathBuf]) -> Result<bool> {
+    const LOCK: &str = "research-lock.json";
+    let lock_dst = root.join(LOCK);
+    let parity_dst = root.join(PARITY_SOURCES);
+    if lock_dst.is_file() && parity_dst.is_dir() {
+        // 幂等：材料齐且与第一个可用源同 sha1 → 放行；源 lock 已更新（上游
+        // 重签发）→ 重新落位；无源可比对 → 材料已在，放行。
+        let Some(src_lock) = sources
+            .iter()
+            .find(|s| s.join(LOCK).is_file())
+            .map(|s| s.join(LOCK))
+        else {
+            return Ok(false);
+        };
+        if let (Ok(a), Ok(b)) = (file_sha1_hex(&src_lock), file_sha1_hex(&lock_dst)) {
+            if a == b {
+                return Ok(false);
+            }
+        }
+    }
+    let Some(src) = sources
+        .iter()
+        .find(|s| s.join(LOCK).is_file() && s.join(PARITY_SOURCES).is_dir())
+    else {
+        return Err(Error::Other(
+            "sunrise: 修补材料不全（research-lock.json + mods/sunrise/src/test/java）\
+             —— 开发树/CI 设 QUARTZ_SUNRISE_KIT_SRC 指向 third_party/sunrise，\
+             发行环境走「一键完成」的 CI 预构建产物导入（免材料免 JDK）"
+                .into(),
+        ));
+    };
+    std::fs::create_dir_all(root)?;
+    std::fs::copy(src.join(LOCK), &lock_dst)?;
+    copy_tree(&src.join(PARITY_SOURCES), &parity_dst)?;
+    // 单一事实源：pins() 优先读 prepare/research-lock.json（与 Android kit 同语义）
+    std::fs::create_dir_all(root.join("prepare"))?;
+    let _ = std::fs::copy(&lock_dst, root.join("prepare").join(LOCK));
+    Ok(true)
+}
+
+/// 小文件 sha1（材料幂等比对用）。
+fn file_sha1_hex(p: &Path) -> Result<String> {
+    use sha1::Digest as _;
+    let data = std::fs::read(p)?;
+    Ok(hex::encode(sha1::Sha1::digest(&data)))
+}
+
+/// 目录递归复制（符号链接按普通文件拷贝，避免逃逸）。
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let from = e.path();
+        let to = dst.join(e.file_name());
+        if from.is_dir() {
+            copy_tree(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -722,6 +834,9 @@ fn which_sunrise(name: &str) -> Option<PathBuf> {
 
 /// 运行 needs --json（不落盘、不修改状态）。
 pub async fn probe_needs(opts: &PrepareOptions) -> Result<NeedsReport> {
+    // needs 的第一件事就是 Lock::read(root)（读 root/research-lock.json），
+    // 先把修补材料落位（幂等），否则全新 root 上 needs 必失败。
+    ensure_prepare_kit()?;
     let bin = find_prepare_bin(opts.prepare_bin.as_deref()).ok_or_else(|| {
         Error::Other("sunrise: 未找到 sunrise-prepare（请安装 bin/ 下的官方二进制）".into())
     })?;
@@ -795,6 +910,10 @@ pub async fn prepare<F: FnMut(&str) + Send>(
     let root = opts.root.clone().unwrap_or_else(dir);
     let root_str = root.display().to_string();
     let store_str = store_dir().display().to_string();
+
+    // 0) 修补材料落位（root/research-lock.json + parity 源；幂等）——
+    //    上游 needs/prepare 都以此为前提
+    ensure_prepare_kit()?;
 
     // 1) needs 探测
     on_line("[quartz] sunrise-prepare needs ...");
@@ -1021,10 +1140,27 @@ async fn run_capture_json(
     }
     let out = cmd.output().await?;
     if !out.status.success() {
+        // 2026-12-08 CI 实锤：stderr 被吞导致 needs 退出码 1 无从定位 ——
+        // 把 stderr 尾部带进错误（上游查询类命令的错误/缺口日志都在 stderr）。
+        let tail = String::from_utf8_lossy(&out.stderr);
+        let tail = tail
+            .lines()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
         return Err(Error::Other(format!(
-            "sunrise-prepare {} 退出码 {}",
+            "sunrise-prepare {} 退出码 {}：{}",
             args.first().map(String::as_str).unwrap_or("?"),
-            out.status.code().unwrap_or(-1)
+            out.status.code().unwrap_or(-1),
+            if tail.is_empty() {
+                "(无 stderr 输出)".into()
+            } else {
+                tail
+            }
         )));
     }
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1580,5 +1716,100 @@ mod tests {
         assert!(client_jar_path().ends_with("versions/26.3/26.3.jar"));
         assert!(resources_dir().ends_with(".local/sunrise-client/26.3"));
         assert!(server_jar_path().ends_with("server-jars/26.3.jar"));
+    }
+
+    // ---- 修补材料落位（桌面/CI，2026-12-08 needs 退出码 1 根治）----
+
+    /// 造一棵来源树：research-lock.json + mods/sunrise/src/test/java 子树
+    ///（含非 java 文件，验证整树复制）。
+    fn make_kit_source(tag: &str, lock_text: &str) -> PathBuf {
+        let src = std::env::temp_dir().join(format!("qz-kit-src-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&src);
+        let parity = src.join(PARITY_SOURCES).join("dev/sunriselab/parity");
+        std::fs::create_dir_all(&parity).unwrap();
+        std::fs::write(src.join("research-lock.json"), lock_text).unwrap();
+        std::fs::write(parity.join("Export.java"), "class Export {}").unwrap();
+        std::fs::write(src.join(PARITY_SOURCES).join("README.txt"), "helper").unwrap();
+        src
+    }
+
+    fn kit_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("qz-kit-root-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    #[test]
+    fn prepare_materials_staged_from_source_tree() {
+        let src = make_kit_source("stage", "{\"minecraft\":{\"version\":\"26.3\"}}");
+        let root = kit_root("stage");
+        let staged = stage_prepare_materials(&root, std::slice::from_ref(&src)).expect("stage");
+        assert!(staged);
+        assert!(root.join("research-lock.json").is_file());
+        assert!(root
+            .join(PARITY_SOURCES)
+            .join("dev/sunriselab/parity/Export.java")
+            .is_file());
+        // 整树复制：非 java 的 README 也在
+        assert!(root.join(PARITY_SOURCES).join("README.txt").is_file());
+        // 单一事实源镜像（pins() 优先读）
+        assert!(root.join("prepare/research-lock.json").is_file());
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_materials_idempotent_on_same_lock() {
+        let src = make_kit_source("idem", "{\"minecraft\":{\"version\":\"26.3\"}}");
+        let root = kit_root("idem");
+        assert!(stage_prepare_materials(&root, std::slice::from_ref(&src)).unwrap());
+        // 落位后篡改 root 侧 parity 文件：同 lock sha1 → 幂等放行（不动 root）
+        let junk = root.join(PARITY_SOURCES).join("README.txt");
+        std::fs::write(&junk, "本地改动").unwrap();
+        assert!(!stage_prepare_materials(&root, std::slice::from_ref(&src)).unwrap());
+        assert_eq!(std::fs::read_to_string(&junk).unwrap(), "本地改动");
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_materials_restages_when_source_lock_changes() {
+        let src = make_kit_source("chg", "{\"minecraft\":{\"version\":\"26.3\"}}");
+        let root = kit_root("chg");
+        assert!(stage_prepare_materials(&root, std::slice::from_ref(&src)).unwrap());
+        let junk = root.join(PARITY_SOURCES).join("README.txt");
+        std::fs::write(&junk, "本地改动").unwrap();
+        // 源 lock 更新（上游重签发）→ 必须重新落位
+        std::fs::write(
+            src.join("research-lock.json"),
+            "{\"minecraft\":{\"version\":\"26.4\"}}",
+        )
+        .unwrap();
+        assert!(stage_prepare_materials(&root, std::slice::from_ref(&src)).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.join("research-lock.json")).unwrap(),
+            "{\"minecraft\":{\"version\":\"26.4\"}}"
+        );
+        // 重新落位是干净覆盖：root 侧被篡改的 parity 文件回到源内容
+        assert_eq!(std::fs::read_to_string(&junk).unwrap(), "helper");
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_materials_error_when_source_incomplete() {
+        // 只有 research-lock.json、无 parity 源 → 明确报错（不静默半落位）
+        let src = std::env::temp_dir().join(format!("qz-kit-src-lockonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&src);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("research-lock.json"), "{}").unwrap();
+        let root = kit_root("lockonly");
+        assert!(stage_prepare_materials(&root, std::slice::from_ref(&src)).is_err());
+        // 材料已在且无任何可用源 → 放行（发行环境 CI 产物导入路线不因缺源被卡）
+        std::fs::create_dir_all(root.join(PARITY_SOURCES)).unwrap();
+        std::fs::write(root.join("research-lock.json"), "{}").unwrap();
+        assert!(!stage_prepare_materials(&root, std::slice::from_ref(&src)).unwrap());
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
