@@ -76,6 +76,19 @@ const en: Record<string, string> = {
   "玻璃与光": "Glass & light", "产品语言": "Product language", "极简理性": "Minimal",
   "质感趣味": "Playful", "极客霓虹": "Geek neon",   "深色模式": "Dark mode", "动效已启用": "Motion on", "动效已减少": "Motion reduced",
   "体验反馈动效": "Try motion", "语言与外观": "Language & appearance",
+  "搜索版本，如 1.20.4": "Search versions, e.g. 1.20.4", "搜索版本": "Search versions",
+  "搜索模组、整合包、资源包": "Search mods, modpacks, resource packs", "按ID下载": "Download by ID",
+  "收藏": "Favorites", "整合包": "Modpacks", "模组": "Mods", "资源包": "Resource packs",
+  "光影包": "Shader packs", "存档": "Worlds", "全部": "All", "正式版": "Release",
+  "快照": "Snapshot", "旧测试版": "Old beta", "旧经典版": "Old alpha",
+  "版本清单加载中…": "Loading version manifest…", "没有匹配的版本": "No matching versions",
+  "重试拉取": "Retry", "选择版本": "Select version", "开始安装": "Start install",
+  "下载中": "Downloading", "安装中": "Installing", "启动中": "Launching",
+  "输入服务器地址": "Enter server address", "输入实例名": "Enter instance name",
+  "账号列表加载中…": "Loading accounts…", "添加账户": "Add account",
+  "离线用户名": "Offline username", "进入启动器": "Enter launcher",
+  "请先在账户页登录": "Please sign in on the Accounts page first",
+  "请先在「账户」页登录": "Please sign in on the Accounts page first",
 };
 
 const vi: Record<string, string> = {
@@ -133,6 +146,19 @@ const vi: Record<string, string> = {
   "玻璃与光": "Kính & ánh sáng", "产品语言": "Ngôn ngữ sản phẩm", "极简理性": "Tối giản",
   "质感趣味": "Vui nhộn", "极客霓虹": "Neon geek",   "深色模式": "Chế độ tối", "动效已启用": "Bật chuyển động", "动效已减少": "Giảm chuyển động",
   "体验反馈动效": "Thử chuyển động", "语言与外观": "Ngôn ngữ & giao diện",
+  "搜索版本，如 1.20.4": "Tìm phiên bản, vd 1.20.4", "搜索版本": "Tìm phiên bản",
+  "搜索模组、整合包、资源包": "Tìm mod, modpack, resource pack", "按ID下载": "Tải theo ID",
+  "收藏": "Yêu thích", "整合包": "Modpack", "模组": "Mod", "资源包": "Resource pack",
+  "光影包": "Shader pack", "存档": "Thế giới", "全部": "Tất cả", "正式版": "Bản phát hành",
+  "快照": "Snapshot", "旧测试版": "Beta cũ", "旧经典版": "Alpha cũ",
+  "版本清单加载中…": "Đang tải danh sách phiên bản…", "没有匹配的版本": "Không có phiên bản phù hợp",
+  "重试拉取": "Thử lại", "选择版本": "Chọn phiên bản", "开始安装": "Bắt đầu cài",
+  "下载中": "Đang tải", "安装中": "Đang cài", "启动中": "Đang khởi chạy",
+  "输入服务器地址": "Nhập địa chỉ máy chủ", "输入实例名": "Nhập tên instance",
+  "账号列表加载中…": "Đang tải tài khoản…", "添加账户": "Thêm tài khoản",
+  "离线用户名": "Tên người dùng offline", "进入启动器": "Vào trình khởi chạy",
+  "请先在账户页登录": "Vui lòng đăng nhập ở trang Tài khoản trước",
+  "请先在「账户」页登录": "Vui lòng đăng nhập ở trang Tài khoản trước",
 };
 
 const patterns: { re: RegExp; en: string; vi: string }[] = [
