@@ -136,6 +136,9 @@ const vi: Record<string, string> = {
 };
 
 const patterns: { re: RegExp; en: string; vi: string }[] = [
+  { re: /^(\d+) 进行中$/, en: "$1 in progress", vi: "$1 đang chạy" },
+  { re: /^(\d+) 线程$/, en: "$1 threads", vi: "$1 luồng" },
+  { re: /^(\d+) 个任务$/, en: "$1 tasks", vi: "$1 tác vụ" },
   { re: /^下载 Minecraft (.+)$/, en: "Download Minecraft $1", vi: "Tải Minecraft $1" },
   { re: /^启动 Minecraft (.+)$/, en: "Launch Minecraft $1", vi: "Khởi chạy Minecraft $1" },
   { re: /^安装 (.+)（MC (.+)）$/, en: "Install $1 (MC $2)", vi: "Cài $1 (MC $2)" },
