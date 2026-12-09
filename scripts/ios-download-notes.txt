@@ -1,8 +1,10 @@
 Quartz iOS 构建下载与合并说明
 =============================
 
-单文件（直装）：
+默认构建只产出：
   Quartz-<版本>-ios-arm64.ipa    —— AltStore / SideStore 导入（导入时自动重签）
+
+需要 TrollStore TIPA 时，手动触发 iOS IPA CI 并勾选 build_tipa：
   Quartz-<版本>-ios-arm64.tipa   —— TrollStore 导入（伪签 + 完整内核权限）
 
 分卷 zip（下载太慢时用，共两卷，可分次下载）：

@@ -3,13 +3,13 @@ name: iOS IPA CI
 # Quartz iOS 未签名 IPA 云端构建（v0.2.46 M-i0 地基，docs/IOS-ADAPTATION-PLAN.md）：
 # - macos-15-intel（x86_64）+ aarch64-apple-ios 交叉编译（2026-12-02 用户裁定：
 #   Intel runner 排队显著短于 arm64，产物仍为 iOS 真机 arm64，Rust 全程无感）；
-# - 产物：未签名 .ipa（AltStore/SideStore 导入后重签）+ .tipa（TrollStore 直装，
-#   ldid 伪签 + TrollStore entitlements 完整注入见发布说明）；
+# - 默认产物：未签名 .ipa（AltStore/SideStore 导入后重签）；
+#   手动触发勾选 build_tipa 时才生成 TrollStore .tipa；
 # - 构建链与 gen/apple/project.yml 的 pre-build script 同构（CI 预构建模式：
 #   先 cargo build + 复制 libapp.a，xcodebuild 的 pre-script 检测到即在位跳过）；
 # - UI（ui/dist）必须先于 cargo build 产出：tauri-build 的 codegen 在编译期
 #   把 frontendDist 嵌入 staticlib（Tauri 2 移动端统一机制，Android 同理）。
-# - 手动触发可指定 release_tag 直接发 GitHub Release（IPA 持久化）。
+# - 不自动发布 GitHub Release；产物只走 Actions artifact。
 # - 主分支统一：push main 与 Android APK CI 同步触发（2026-12-02 用户裁定
 #   「一个主分支的修改可以让 iOS 和 Android 的修改同步生效」），tag 触发保留。
 # - v0.2.59：JRE 17/21 随包内置（解包进 Payload，<bundle>/jres/jre<major> ——
