@@ -2070,7 +2070,7 @@ async fn install_loader_cmd(
         let client = meta::http_client();
         let result = instance::install_loader(&client, &mc, &spec, tx).await;
         match &result {
-            Ok(()) => quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成"),
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成"),
             Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
         }
         if let Err(e) = &result {
@@ -3262,7 +3262,7 @@ async fn run_prepare_with_auto_jdk(
             &json!({
                 "stage": stage, "current": 0, "total": 0, "file": "", "bytes": 0,
                 "done": done,
-                "error": error.map(serde_json::Value::String)
+                "error": error.map(|s| serde_json::Value::String(s.to_string()))
                               .unwrap_or(serde_json::Value::Null),
             }),
         );
@@ -3438,7 +3438,7 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
                 &json!({
                     "stage": stage, "current": 0, "total": 0,
                     "file": file, "bytes": 0, "done": done,
-                    "error": error.map(serde_json::Value::String)
+                    "error": error.map(|s| serde_json::Value::String(s.to_string()))
                                   .unwrap_or(serde_json::Value::Null),
                 }),
             );
