@@ -314,7 +314,10 @@
   }
   /* 极窄兜底（网页演示缩窗；APK 横屏锁定不至此）：任务胶囊让位、标题收缩 */
   @media (max-width: 560px) {
-    .topbar-task-pill { display: none; }
+    /* 手机竖屏必须保留任务入口：旧版直接 display:none，用户下载 MC 时
+       看不到任何任务菜单按钮（本次「任务菜单空」投诉的直接原因之一）。 */
+    .topbar-task-pill { width: 84px; padding: 6px 8px; gap: 6px; }
+    .topbar-task-pill :global(.icon) { width: 18px; height: 18px; }
     .topbar-right { gap: 4px; padding-right: 8px; }
     .topbar-title { margin-left: 10px; min-width: 0; flex: 0 1 auto; }
     .topbar-pad { width: 8px; }
