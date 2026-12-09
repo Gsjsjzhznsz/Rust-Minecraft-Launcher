@@ -139,9 +139,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload runtime-assets \
-            sunrise-prepared-26.3.tar.xz sunrise-prepared-26.3.tar.xz.sha1 \
-            --clobber --repo "$GITHUB_REPOSITORY"
+          # 并发 run 同时 --clobber 同名资产时 uploads API 瞬时 404
+          # （run 48238920185 实锤：sha1 05:54:10 成功、tar.xz 05:54:21 撞
+          # 另一 run 的删/传窗口得 404、对方 05:54:26 上传成功，资产终态
+          # 正确——纯竞态）→ 重试自愈，5 次 x 30s 足够跨过对方收尾窗口。
+          for i in 1 2 3 4 5; do
+            if gh release upload runtime-assets \
+              sunrise-prepared-26.3.tar.xz sunrise-prepared-26.3.tar.xz.sha1 \
+              --clobber --repo "$GITHUB_REPOSITORY"; then
+              exit 0
+            fi
+            echo "release upload attempt $i failed (likely concurrent-run race), retry in 30s"
+            sleep 30
+          done
+          echo "release upload failed after 5 attempts"
+          exit 1
 
   ui:
     name: UI typecheck

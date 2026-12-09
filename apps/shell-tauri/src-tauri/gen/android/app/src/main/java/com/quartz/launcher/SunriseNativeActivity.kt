@@ -1,5 +1,11 @@
 package com.quartz.launcher
 
+// android.app.NativeActivity / android.os.Bundle 不在 Kotlin 默认导入集
+// （run 48238920066 实锤：缺 import → Unresolved reference 'NativeActivity'
+// 连锁 9 错），与 MainActivity / GameSdlActivity 同款显式 import。
+import android.app.NativeActivity
+import android.os.Bundle
+
 /**
  * Sunrise 26.3 引擎宿主 Activity（2026-12-08：与 Rust MC 的 android.app.NativeActivity
  * 声明并列 —— 框架 NativeActivity 从自身 ActivityInfo 的 meta-data
