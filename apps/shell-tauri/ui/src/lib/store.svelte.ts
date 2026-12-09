@@ -603,6 +603,7 @@ function onLwjglProgress(p: DownloadProgress) {
 
 /* ============ 游戏下载 ============ */
 function onProgress(p: DownloadProgress) {
+  updateDownloadTask(p, versionsState.selected);
   if (p.stage === "error") {
     downloadState.status = {
       kind: "err",
@@ -633,6 +634,42 @@ function onProgress(p: DownloadProgress) {
   }
 }
 
+function upsertTask(flow: TaskFlow) {
+  const i = taskState.list.findIndex((f) => f.id === flow.id);
+  if (i >= 0) taskState.list[i] = flow;
+  else taskState.list.unshift(flow);
+}
+
+function beginDownloadTask(versionId: string) {
+  const now = Date.now();
+  upsertTask({
+    id: `download-${versionId}`,
+    kind: "download",
+    label: `下载 Minecraft ${versionId}`,
+    stage: "准备中",
+    percent: 0,
+    done: false,
+    error: null,
+    createdMs: now,
+    updatedMs: now,
+  });
+}
+
+function updateDownloadTask(p: DownloadProgress, versionId: string) {
+  const id = `download-${versionId}`;
+  const prev = taskState.list.find((f) => f.id === id);
+  if (!prev) return;
+  const now = Date.now();
+  upsertTask({
+    ...prev,
+    stage: p.stage === "done" ? "安装完成" : p.stage === "error" ? "失败" : (STAGE_LABELS[p.stage] ?? p.stage),
+    percent: p.stage === "done" ? 100 : Math.max(0, Math.min(100, p.percent || 0)),
+    done: p.stage === "done" || p.stage === "error",
+    error: p.stage === "error" ? (p.error ?? "下载失败") : null,
+    updatedMs: now,
+  });
+}
+
 export async function startDownload(versionId: string) {
   if (!versionId) {
     toast("请先选择版本", "err");
@@ -644,6 +681,7 @@ export async function startDownload(versionId: string) {
   }
   versionsState.busy = true;
   versionsState.selected = versionId;
+  beginDownloadTask(versionId);
   window.localStorage.setItem("quartz.selectedVersion", versionId);
   downloadState.status = null;
   downloadState.percent = 0;
@@ -1535,9 +1573,13 @@ export const taskState = $state({ open: false, list: [] as TaskFlow[] });
 
 export async function refreshTasks() {
   try {
-    taskState.list = await invoke<TaskFlow[]>("task_list");
+    const remote = await invoke<TaskFlow[]>("task_list");
+    const merged = new Map<string, TaskFlow>();
+    for (const f of taskState.list) merged.set(f.id, f);
+    for (const f of remote) merged.set(f.id, f);
+    taskState.list = [...merged.values()].sort((a, b) => b.updatedMs - a.updatedMs);
   } catch {
-    taskState.list = [];
+    /* 保留前端本地任务，避免后端不可用时任务菜单被清空 */
   }
 }
 
@@ -2588,10 +2630,9 @@ export async function boot() {
     const acc = await invoke<Account | null>("get_account");
     if (acc && acc.username) {
       session.account = acc;
-      enterApp();
-      return;
     }
   } catch {
-    /* 未登录 */
+    /* 未登录也直接进启动器；账户页可随时添加离线/微软账号 */
   }
+  enterApp();
 }

@@ -3,11 +3,12 @@
   import Backdrop from "./lib/components/Backdrop.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
   import DiagBanner from "./lib/components/DiagBanner.svelte";
-  import LoginScreen from "./lib/components/LoginScreen.svelte";
   import Shell from "./lib/components/Shell.svelte";
-  import { boot, refreshPermission, session } from "./lib/store.svelte";
+  import { boot, refreshPermission } from "./lib/store.svelte";
+  import { installI18n } from "./lib/i18n";
 
   onMount(async () => {
+    installI18n();
     await boot();
     // 授权后回到应用时自动重检权限（覆盖从系统设置返回的场景）
     document.addEventListener("visibilitychange", () => {
@@ -20,10 +21,6 @@
 <Backdrop />
 <DiagBanner />
 
-{#if session.entered}
-  <Shell />
-{:else}
-  <LoginScreen />
-{/if}
+<Shell />
 
 <Toasts />

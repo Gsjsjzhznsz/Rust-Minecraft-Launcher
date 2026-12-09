@@ -1153,16 +1153,24 @@ async fn repair_assets(
     check_download_floor(&paths::game_root())?;
     let busy = state.downloading.clone();
     let app2 = app.clone();
+    let task_id = format!("repair-{version_id}");
+    quartz_core::game::TaskSystem::global().begin(&task_id, "repair", &format!("修复资源 {version_id}"));
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
         let forwarder_app = app2.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("download://progress", &ev);
             }
         });
         let client = meta::http_client();
         let result = instance::repair_assets(&client, &version_id, tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "修复完成"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app2.emit(
                 "download://progress",
@@ -1627,6 +1635,19 @@ fn list_installed_versions() -> Vec<String> {
     out
 }
 
+/// 把 DownloadProgress 同步到全局 TaskSystem（任务菜单唯一数据源）。
+/// 所有长操作共用：开始处 begin，事件处 track_task，结束处 finish/fail。
+fn track_task(id: &str, ev: &instance::DownloadProgress) {
+    let sys = quartz_core::game::TaskSystem::global();
+    if let Some(err) = &ev.error {
+        sys.fail(id, err);
+    } else if ev.done {
+        sys.finish(id, "完成");
+    } else {
+        sys.update(id, &ev.stage, ev.percent);
+    }
+}
+
 /// 后台启动完整下载管线（8 并发 + SHA-1 校验 + 3 次重试 + 原子落盘），
 /// 进度经 `download://progress` 事件上报 {stage,current,total,percent,file,done,error}。
 #[tauri::command]
@@ -1646,18 +1667,30 @@ async fn download_game(
     check_download_floor(&paths::game_root())?;
     let busy = state.downloading.clone();
     let app = app.clone();
+    let task_id = format!("download-{version_id}");
+    quartz_core::game::TaskSystem::global().begin(
+        &task_id,
+        "download",
+        &format!("下载 Minecraft {version_id}"),
+    );
 
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("download://progress", &ev);
             }
         });
 
         let client = meta::http_client();
         let result = instance::install_standard(&client, &version_id, tx).await;
+        match &result {
+            Ok(()) => quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             // 失败也走事件通道（UI 红字报错 + 可重试），绝不静默。
             let _ = app.emit(
@@ -1722,18 +1755,25 @@ async fn download_runtime(
     check_download_floor(&paths::runtime_dir())?;
     let busy = state.runtime_busy.clone();
     let app = app.clone();
-
+    let task_id = format!("runtime-{java_major}");
+    quartz_core::game::TaskSystem::global().begin(&task_id, "runtime", &format!("Java {java_major} 运行时"));
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("runtime://progress", &ev);
             }
         });
 
         let client = meta::http_client();
         let result = runtime::download_and_install(&client, java_major, host_arch(), tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "运行时就绪"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "runtime://progress",
@@ -1798,18 +1838,25 @@ async fn download_renderer(
     check_download_floor(&paths::runtime_dir())?;
     let busy = state.renderer_busy.clone();
     let app = app.clone();
-
+    let task_id = format!("renderer-{id}");
+    quartz_core::game::TaskSystem::global().begin(&task_id, "renderer", &format!("渲染层 {id}"));
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("renderer://progress", &ev);
             }
         });
 
         let client = meta::http_client();
         let result = renderers::download_and_install(&client, &id, tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "渲染层就绪"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "renderer://progress",
@@ -1859,18 +1906,25 @@ async fn download_lwjgl(app: AppHandle, state: State<'_, AppState>) -> Result<()
     check_download_floor(&paths::runtime_dir())?;
     let busy = state.lwjgl_busy.clone();
     let app = app.clone();
-
+    let task_id = "lwjgl".to_string();
+    quartz_core::game::TaskSystem::global().begin(&task_id, "runtime", "LWJGL 安卓包");
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("lwjgl://progress", &ev);
             }
         });
 
         let client = meta::http_client();
         let result = lwjgl::download_and_install(&client, tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "LWJGL 就绪"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "lwjgl://progress",
@@ -1996,17 +2050,29 @@ async fn install_loader_cmd(
     *state.downloading.lock().map_err(|_| "内部状态锁异常")? = true;
     let busy = state.downloading.clone();
     let app = app.clone();
+    let task_id = format!("loader-{mc}-{loader}");
+    quartz_core::game::TaskSystem::global().begin(
+        &task_id,
+        "download",
+        &format!("安装 {loader}（MC {mc}）"),
+    );
 
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("loader://progress", &ev);
             }
         });
         let client = meta::http_client();
         let result = instance::install_loader(&client, &mc, &spec, tx).await;
+        match &result {
+            Ok(()) => quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "loader://progress",

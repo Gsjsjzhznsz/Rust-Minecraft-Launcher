@@ -28,6 +28,7 @@
     switchRenderer,
   } from "../store.svelte";
   import ThemePicker from "../components/ThemePicker.svelte";
+  import { LANGS, getLang, setLang } from "../i18n";
   import { feedbackState, setSfx, setHaptics } from "../feedback.svelte";
 
   /* 设置页 = 参照实现 SettingsScreen 1:1 八分区：渲染器 / 游戏 / 手柄 /
@@ -66,6 +67,7 @@
     setSubTitle(secFullNames[sec]);
   });
 
+  const currentLang = getLang();
   let jvmInput = $state("");
   let memSlider = $state(1024);
   let jvmInit = $state(false);
@@ -309,6 +311,22 @@
 
   <!-- 启动器分区 -->
   {:else if sec === "launcher"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="settings" />
+        <h3>语言</h3>
+        <span class="badge badge-dim">Language / Ngôn ngữ</span>
+      </div>
+      <p class="page-sub">界面语言即时切换；英文 / 越南文覆盖导航、设置、任务与主要操作，游戏/模组名称保持原文。</p>
+      <div class="chip-row">
+        {#each LANGS as l (l.id)}
+          <button class="chip" class:active={currentLang === l.id} onclick={() => setLang(l.id)}>
+            {l.label}
+          </button>
+        {/each}
+      </div>
+    </div>
+
     <div class="card panel rise" style="--i:1">
       <div class="card-title-row">
         <Icon name="layers" />
