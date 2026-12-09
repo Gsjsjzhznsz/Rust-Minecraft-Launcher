@@ -19,17 +19,16 @@ name: iOS IPA CI
 on:
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "发布 Release 的 tag（如 v0.2.46）；留空则只构建不发布"
-        required: false
-        default: ""
-      release_notes:
-        description: "Release 说明（支持 Markdown）"
-        required: false
-        default: ""
+      build_tipa:
+        description: "同时构建 TrollStore TIPA（默认关闭）"
+        type: boolean
+        default: false
   push:
     branches: ["main"]
     tags: ["v*"]
+
+permissions:
+  contents: read
 
 permissions:
   contents: write
@@ -39,7 +38,7 @@ concurrency:
   # 「push 挤掉发布 run」：同 ref 同组且无条件 cancel-in-progress 会把
   # 正在跑的发布 run 取消。现 dispatch 按 release_tag 细分（不同 tag 互不影响，
   # 同 tag 重发取消旧 run），push 仍保留同 ref 互斥取消。
-  group: ios-${{ github.event_name == 'workflow_dispatch' && format('rel-{0}', inputs.release_tag) || format('ci-{0}', github.ref) }}
+  group: ios-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -227,7 +226,9 @@ jobs:
           grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令！）"
 
       # ---- 打包 ipa / tipa ----
-      - name: 打包未签名 IPA + TrollStore TIPA
+      - name: 打包未签名 IPA（TIPA 可选）
+        env:
+          BUILD_TIPA: ${{ github.event_name == 'workflow_dispatch' && inputs.build_tipa || 'false' }}
         run: |
           # v0.2.48：只认 Release-iphoneos 产品目录 —— project.yml configs 已
           # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
@@ -388,10 +389,12 @@ jobs:
           # v0.2.68 提速③：tipa 不再整包重压 —— ipa 先压完（未签名态），
           # ldid 重签主二进制后对 tipa 只更新该单条目（zip update 模式，
           # 条目路径与 ipa 内完全一致），省一次 ~1GB 全量 zip。
-          TIPA="Quartz-${VERSION}-ios-arm64.tipa"
-          cp "$OUT" "$TIPA"
-          ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
-          zip -q "$TIPA" "$APPDIR/$EXEC"
+          if [ "$BUILD_TIPA" = "true" ]; then
+            TIPA="Quartz-${VERSION}-ios-arm64.tipa"
+            cp "$OUT" "$TIPA"
+            ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
+            zip -q "$TIPA" "$APPDIR/$EXEC"
+          fi
           # ---- v0.2.67 ① 分卷 zip：单文件太大下载慢（用户反馈），拆成
           # 两卷 .zip.001/.002 —— 可分次/并发下载后合并还原：
           #   macOS/Linux：cat <名>.zip.001 <名>.zip.002 > <名>
@@ -413,7 +416,9 @@ jobs:
             ls -la "$F".zip.*
           }
           split_zip "$OUT"
-          split_zip "$TIPA"
+          if [ "$BUILD_TIPA" = "true" ]; then
+            split_zip "$TIPA"
+          fi
           # ---- v0.2.67 ② 预伪签 JRE 包：iOS「在线下载 JRE」重新开放 ----
           # 运行期下载必崩的根因是下载的 Mach-O 无签名（AMFI 拒），本步把
           # ldid 伪签后的 jres 原样打包上传 release：设备侧下载到的每个
@@ -434,22 +439,21 @@ jobs:
           done
           ls -la $JRE_PRESIGNED
           cp scripts/ios-download-notes.txt iOS-下载合并说明.txt
-          ls -la *.ipa *.tipa *.zip.0* $JRE_PRESIGNED iOS-下载合并说明.txt
+          ls -la *.ipa *.zip.0* $JRE_PRESIGNED iOS-下载合并说明.txt
           echo "IPA=$OUT" >> "$GITHUB_ENV"
-          echo "TIPA=$TIPA" >> "$GITHUB_ENV"
           echo "JRE_PRESIGNED=$JRE_PRESIGNED" >> "$GITHUB_ENV"
+          if [ "$BUILD_TIPA" = "true" ]; then
+            echo "TIPA=$TIPA" >> "$GITHUB_ENV"
+          fi
 
-      - name: 上传构建产物
+      - name: 上传 IPA / JRE 产物
         uses: actions/upload-artifact@v4
         with:
           name: ios-ipa
           path: |
             ${{ env.IPA }}
-            ${{ env.TIPA }}
             ${{ env.IPA }}.zip.001
             ${{ env.IPA }}.zip.002
-            ${{ env.TIPA }}.zip.001
-            ${{ env.TIPA }}.zip.002
             jre17-ios-arm64-presigned.tar.xz
             jre21-ios-arm64-presigned.tar.xz
             jre25-ios-arm64-presigned.tar.xz
@@ -457,26 +461,13 @@ jobs:
             iOS-下载合并说明.txt
           retention-days: 30
 
-      - name: 发布 Release（手动指定 release_tag 时）
-        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
-          NOTES: ${{ inputs.release_notes }}
-          # IPA/TIPA 由打包步骤写入 GITHUB_ENV（workspace 相对路径）
-        run: |
-          # 与 android.yml 同款 gh CLI upsert（2026-12-02 实证切换）：
-          # softprops/action-gh-release 对 Android 侧 gh release create 先建的
-          # Release 做 update-a-release 时 403「Resource not accessible by
-          # integration」——v0.2.46 双端同 tag 发布路径实测踩坑；gh CLI 的
-          # view/upload --clobber/create 流程在 android.yml 已两轮验证可用。
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$IPA" "$TIPA" \
-              "$IPA.zip.001" "$IPA.zip.002" "$TIPA.zip.001" "$TIPA.zip.002" \
-              $JRE_PRESIGNED "iOS-下载合并说明.txt" --clobber
-          else
-            gh release create "$TAG" "$IPA" "$TIPA" \
-              "$IPA.zip.001" "$IPA.zip.002" "$TIPA.zip.001" "$TIPA.zip.002" \
-              $JRE_PRESIGNED "iOS-下载合并说明.txt" \
-              --title "$TAG · iOS 构建产物" --notes "$NOTES"
-          fi
+      - name: 上传 TIPA（可选）
+        if: github.event_name == 'workflow_dispatch' && inputs.build_tipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-tipa
+          path: |
+            ${{ env.TIPA }}
+            ${{ env.TIPA }}.zip.001
+            ${{ env.TIPA }}.zip.002
+          retention-days: 30
