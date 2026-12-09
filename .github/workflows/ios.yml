@@ -30,14 +30,7 @@ on:
 permissions:
   contents: read
 
-permissions:
-  contents: write
-
 concurrency:
-  # v0.2.47：发布（dispatch）与常规 push 分组 —— v0.2.46 期间两度踩中
-  # 「push 挤掉发布 run」：同 ref 同组且无条件 cancel-in-progress 会把
-  # 正在跑的发布 run 取消。现 dispatch 按 release_tag 细分（不同 tag 互不影响，
-  # 同 tag 重发取消旧 run），push 仍保留同 ref 互斥取消。
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
