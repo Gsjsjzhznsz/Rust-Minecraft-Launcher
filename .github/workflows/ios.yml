@@ -90,43 +90,49 @@ jobs:
           key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: cargo-registry-v1-
       - name: 缓存·cargo target（aarch64-apple-ios）
+        id: cargo-target-cache
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/src-tauri/target
           # 用 commit SHA 做 key：源码变了也必须保存新 target。旧 key 只绑
           # Cargo.lock，源码改动会命中旧 key；cargo 重编后因 key 已存在
           # 不会 save，下一轮继续全量重编。
-          key: ios-cargo-v3-aarch64-apple-ios-${{ github.sha }}
+          # key 绑源码内容（不是 lock/SHA）：同一份源码才能复用 target；
+          # 源码变化必然 miss，避免把旧 target 的 mtime 抬新后误判 fresh。
+          key: ios-cargo-v4-aarch64-apple-ios-${{ hashFiles('apps/shell-tauri/src-tauri/**/*.rs', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/Cargo.toml', 'Cargo.lock', 'crates/**/*.rs', 'crates/**/Cargo.toml') }}
+          restore-keys: ios-cargo-v4-aarch64-apple-ios-
           restore-keys: ios-cargo-v3-aarch64-apple-ios-
       # v0.2.68 提速①：Sunrise 引擎宿主 isolated workspace（crates/sunrise-embed，
       # wgpu 30 + 上游四 fork [patch]）此前从未缓存 —— 每轮全量重编 wgpu/naga
       # + 引擎树（实测占整条 iOS 腿 15-25 分钟，是最大单项）。独立 target 缓存，
       # key 绑 lock + 上游补丁（patch 变更 = 引擎行为变更，必须失效重建）。
       - name: 缓存·cargo target（Sunrise 引擎 isolated workspace）
+        id: sunrise-target-cache
         uses: actions/cache@v4
         with:
           path: crates/sunrise-embed/target
           # 同上：Sunrise 的 Cargo.lock 不随源码变化，旧 key 会命中旧
           # 缓存且永不 save 新 target。
-          key: ios-sunrise-embed-v1-aarch64-apple-ios-${{ github.sha }}
+          # key 绑 Sunrise 源码内容 + 补丁；源码变更必须 miss，不能靠
+          # restore-keys 跨源码复用（cargo 主要按 mtime 判 fresh）。
+          key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
+          restore-keys: ios-sunrise-embed-v2-aarch64-apple-ios-
           restore-keys: ios-sunrise-embed-v1-aarch64-apple-ios-
 
       # actions/cache 解包后 target 文件 mtime 仍是上一轮构建时间，而
       # checkout 源码 mtime 是当前时间；cargo 会判定源码更新而全量重编。
       # 命中缓存不等于 cargo 会复用 —— 必须把 target mtime 抬到源码之后。
-      - name: 修正 cargo target mtime（缓存复用前置）
+      # actions/cache 解包后的 target mtime 仍是上一轮时间；只有在**源码内容
+      # 完全一致**（cache-hit == true）时抬 mtime 才安全，否则会掩盖源码变化。
+      - name: 修正 cargo target mtime（仅 exact cache hit）
         run: |
-          for d in apps/shell-tauri/src-tauri/target crates/sunrise-embed/target; do
-            if [ -d "$d" ]; then
-              echo "touch $d"
-              find "$d" -exec touch {} +
-            fi
-          done
+          if [ "${{ steps.cargo-target-cache.outputs.cache-hit }}" = "true" ] && [ -d apps/shell-tauri/src-tauri/target ]; then
+            find apps/shell-tauri/src-tauri/target -exec touch {} +
+          fi
+          if [ "${{ steps.sunrise-target-cache.outputs.cache-hit }}" = "true" ] && [ -d crates/sunrise-embed/target ]; then
+            find crates/sunrise-embed/target -exec touch {} +
+          fi
 
-      # UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入（源码/入口/lock/
-      # 配置 + tauri.conf.json —— __APP_VERSION__ 从 conf 注入）。Rust-only
-      # 改动时命中，整段跳过 npm ci + vite build（mac runner 省 1-2 分钟）。
-      # v0.2.54：键名统一 ui-dist-*（与 android.yml / ios-preview.yml 同键共享）。
       - name: 缓存·UI 产物（ui/dist）
         id: ui-cache
         uses: actions/cache@v4
@@ -198,7 +204,7 @@ jobs:
           cd ../../crates/sunrise-embed
           # patch 会重写 third_party/sunrise 源文件 mtime；apply 后再次抬
           # target，避免刚恢复的 677MB target 被 cargo 判定过期。
-          if [ -d target ]; then find target -exec touch {} +; fi
+          if [ "${{ steps.sunrise-target-cache.outputs.cache-hit }}" = "true" ] && [ -d target ]; then find target -exec touch {} +; fi
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
           export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
           cargo build --workspace --target aarch64-apple-ios --release
