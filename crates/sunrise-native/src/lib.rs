@@ -218,6 +218,11 @@ mod android {
         let mut win_ptr: usize = 0;
         let mut started = false;
         let mut quit = false;
+        // v0.2.70：starting 超时兜底锚点（sunrise_embed_start 成功返回时刻）。
+        // 引擎线程 panic / wgpu 初始化死锁等会让 phase 永远停在 starting，
+        // 此前 Activity 黑屏挂死无任何出路（用户 v0.2.69 实机反馈「启动就黑屏」
+        // 的高危路径之一）；超时后主动 stop + failed 终态 + 退出 Activity 回启动器。
+        let mut engine_started_at: Option<Instant> = None;
 
         // ---- 等待首窗（Activity onCreate → onResume → surfaceCreated）----
         while !quit && app.native_window().is_none() {
@@ -290,6 +295,7 @@ mod android {
                         break;
                     }
                     started = true;
+                    engine_started_at = Some(Instant::now());
                     pointers.clear();
                     held = [false; 4];
                 } else if started {
@@ -310,8 +316,31 @@ mod android {
             // 引擎状态落盘（1s 节流 + 变化即写）。
             write_status(&status_path, &mut last_state, &mut last_write);
 
+            // v0.2.70：starting 超时兜底（180s = 引擎完整启动链桌面口径秒级
+            // 的 30 倍裕量）——超时即卡死（panic 已被 sunrise-embed 转成
+            // failed，此分支只兜 wgpu 初始化死锁等静默挂起），有界 stop 后
+            // failed 终态落盘 + 退出 Activity 回启动器，不再无限黑屏。
+            if started && last_state == "starting" {
+                if let Some(at) = engine_started_at {
+                    if at.elapsed() > Duration::from_secs(180) {
+                        let _ = std::fs::write(
+                            &status_path,
+                            r#"{"state":"failed","secs":0.0,"error":"引擎启动超时（starting 超 180s，疑似初始化挂起）—— 已自动退出，详见启动器日志页"}"#,
+                        );
+                        unsafe { sunrise_embed_stop() };
+                        started = false;
+                        break;
+                    }
+                }
+            }
+
             // 引擎自退（exited/orphaned/failed）→ 有界 join 后回启动器。
-            if started && (last_state == "exited" || last_state == "orphaned") {
+            // v0.2.70：补 failed —— 引擎启动失败（资源缺失 / wgpu 不支持 /
+            // panic 转写）此前只写状态不退出，Activity 永久黑屏挂死（注释
+            // 一直声称 failed 会退出，代码漏了，用户实机「启动就黑屏」）。
+            if started
+                && (last_state == "exited" || last_state == "orphaned" || last_state == "failed")
+            {
                 unsafe { sunrise_embed_stop() };
                 started = false;
                 break;

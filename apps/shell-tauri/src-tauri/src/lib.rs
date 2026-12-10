@@ -207,8 +207,20 @@ fn with_jni_detailed<T>(
             }),
         }
     })) {
-        Ok(inner) => inner,
-        Err(_) => Err("JNI 调用 panic（详见系统崩溃日志）".into()),
+        Ok(inner) => {
+            // v0.2.70：JNI 链错误同步落盘 launcher 日志（内存控制台重启即丢，
+            // 用户实锤「平时的事件都不会生成启动器日志」——真机黑屏/启动失败
+            // 后重启 App，日志页 launcher-*.log 直接可见全链根因）。
+            if let Err(e) = &inner {
+                launcher_log(&format!("JNI 链失败：{e}"));
+            }
+            inner
+        }
+        Err(_) => {
+            let msg = "JNI 调用 panic（详见系统崩溃日志）";
+            launcher_log(&format!("JNI 链失败：{msg}"));
+            Err(msg.into())
+        }
     }
 }
 
@@ -1356,6 +1368,71 @@ async fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), St
         .map_err(|e| format!("资产自动补全失败（可在设置页手动重试）：{e}"))?;
     let _ = forwarder.await; // 排空进度事件（含 done/error 终态）
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 启动器事件日志（launcher-*.log 落盘）
+// ---------------------------------------------------------------------------
+
+/// 启动器事件日志落盘（launcher-YYYYMMDD.log，paths::logs_dir =
+/// `<根>/.minecraft/logs`，list_logs / read_log_tail 的 launcher-* 分支
+/// 已扫该目录 —— v0.2.66 补了读取端，本轮补写入端）。
+///
+/// 背景（用户 v0.2.69 实机反馈「启动器日志只在 Java 版启动 MC 时才生成，
+/// 平时的事件都不会生成启动器日志」实锤）：launch-*.log 是 Java 游戏进程
+/// stdout/stderr 重定向文件（game_bridge 启动链创建，只有 Java 启动才存在）；
+/// 启动器自身事件（一键配置、原生引擎 JNI 链各步、引擎状态错误）此前只进
+/// 内存控制台，重启即丢、排障无从下手。本函数把启动器事件逐条 append 落盘，
+/// 重启后日志页「启动日志」列表直接可见，与游戏日志分文件不混淆。
+///
+/// 无 chrono 依赖：SystemTime epoch 手动换算 UTC（civil_from_days 算法，
+/// Howard Hinnant 同名算法逐行移植）；日志价值在时序与内容，时区偏差可接受。
+/// 全局 Mutex 串行化防多线程 append 交错；打开失败静默（日志不能拖垮主链路，
+/// 存储不可用时 UI 状态卡仍是主诊断通道）。
+pub fn launcher_log(line: &str) {
+    use std::sync::Mutex;
+    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    fn civil_from_days(z: i64) -> (i64, u32, u32) {
+        let z = z + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+        (if m <= 2 { y + 1 } else { y }, m, d)
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs();
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let rem = secs % 86_400;
+    let stamp = format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    );
+    let dir = paths::logs_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("launcher-{y:04}{m:02}{d:02}.log"));
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(f, "[{stamp}] {line}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6207,10 +6284,23 @@ pub fn run() {
         // quartz-rustmc 引擎 crate（AOT 原生码）+ rustmc_bridge 命令组 +
         // Android NativeActivity / iOS CAMetalLayer 直渲染（见 QuartzRustMcUi.m）。
         .setup(|_app| {
+            // v0.2.70：启动器启动事件落盘 launcher 日志（会话起点，与后续
+            // 各步事件对时）。
+            launcher_log(&format!(
+                "启动器启动 v{}（os={}）",
+                env!("CARGO_PKG_VERSION"),
+                platform::default_hal().os().rule_name()
+            ));
             // 启动即清理失败下载的残留缓存（回收空间，断「塞满分区 → 闪退」循环），
             // 再解析真实可写存储并创建标准目录布局（诊断信息供 UI 展示）。
             cleanup_stale_partials();
             let diag = init_storage();
+            launcher_log(&format!(
+                "存储初始化：{}（mode={}，layout_ok={}）",
+                diag.root.display(),
+                diag.mode,
+                diag.layout_ok
+            ));
             *STORAGE_DIAG.lock().expect("锁中毒") = Some(diag);
             // 参照实现 TaskSystem 1:1 接线：全局任务流变更 → task://update 事件（任务菜单侧板）
             let handle = _app.handle().clone();

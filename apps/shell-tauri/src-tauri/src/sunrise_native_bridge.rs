@@ -175,10 +175,30 @@ pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
             home.to_string_lossy().into_owned(),
             game_dir.to_string_lossy().into_owned(),
         );
-        // JNI 调用不卡 IPC/async 运行时（rustmc_launch spawn_blocking 同源）。
-        tauri::async_runtime::spawn_blocking(move || android_launch(&r, &h, &g))
+        let r_for_log = r.clone(); // 闭包 move 原值后日志仍可用
+                                   // JNI 调用不卡 IPC/async 运行时（rustmc_launch spawn_blocking 同源）。
+        let launch = tauri::async_runtime::spawn_blocking(move || android_launch(&r, &h, &g))
             .await
-            .map_err(|e| format!("启动任务调度失败：{e}"))??;
+            .map_err(|e| format!("启动任务调度失败：{e}"));
+        // v0.2.70：启动事件/失败根因落盘 launcher 日志（内存控制台重启即丢，
+        // 用户实锤「平时的事件都不会生成启动器日志」——黑屏排障靠重启后看）。
+        let launch = match &launch {
+            Ok(Ok(_)) => {
+                crate::launcher_log(&format!(
+                    "Sunrise 原生引擎启动：Intent 已发出（resources={r_for_log}）"
+                ));
+                launch
+            }
+            Ok(Err(e)) => {
+                crate::launcher_log(&format!("Sunrise 原生引擎启动失败：{e}"));
+                launch
+            }
+            Err(e) => {
+                crate::launcher_log(&format!("Sunrise 原生引擎启动失败（调度层）：{e}"));
+                launch
+            }
+        };
+        launch??;
         Ok(serde_json::json!({ "state": "starting", "secs": 0.0 }))
     }
     #[cfg(not(target_os = "android"))]
@@ -188,15 +208,38 @@ pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
 }
 
 /// 引擎状态（安卓：直读引擎落盘状态文件；其它平台 stopped）。
+/// v0.2.70：读到 failed/orphaned 时去重落盘 launcher 日志（引擎侧黑屏根因
+/// —— sunrise_embed_start 失败 / 引擎线程 panic / 启动超时 —— 重启 App 后
+/// 日志页 launcher-*.log 直接可见，不依赖状态卡被看过）。
 #[tauri::command]
 pub fn sunrise_native_state() -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
-        Ok(engine_status_json())
+        let st = engine_status_json();
+        let state = st["state"].as_str().unwrap_or("");
+        let error = st["error"].as_str().unwrap_or("");
+        if (state == "failed" || state == "orphaned") && !error.is_empty() {
+            log_engine_error_once(state, error);
+        }
+        Ok(st)
     }
     #[cfg(not(target_os = "android"))]
     {
         Ok(serde_json::json!({ "state": "stopped", "secs": 0.0 }))
+    }
+}
+
+/// 引擎错误去重落盘（同一次错误只记一条：static 缓存上次已记录内容）。
+#[cfg(target_os = "android")]
+fn log_engine_error_once(state: &str, error: &str) {
+    use std::sync::Mutex;
+    use std::sync::OnceLock;
+    static LAST: OnceLock<Mutex<String>> = OnceLock::new();
+    let last = LAST.get_or_init(|| Mutex::new(String::new()));
+    let mut g = last.lock().unwrap_or_else(|e| e.into_inner());
+    if *g != error {
+        *g = error.to_owned();
+        crate::launcher_log(&format!("Sunrise 引擎状态 {state}：{error}"));
     }
 }
 
@@ -215,8 +258,11 @@ pub async fn sunrise_native_stop() -> Result<serde_json::Value, String> {
             Some(())
         });
         if stopped.is_none() {
-            return Err("停止 Sunrise 引擎失败：JNI 链路异常（引擎可能未运行）".into());
+            let msg = "停止 Sunrise 引擎失败：JNI 链路异常（引擎可能未运行）";
+            crate::launcher_log(msg);
+            return Err(msg.into());
         }
+        crate::launcher_log("Sunrise 原生引擎停止：finishInstance 已发出");
         Ok(engine_status_json())
     }
     #[cfg(not(target_os = "android"))]

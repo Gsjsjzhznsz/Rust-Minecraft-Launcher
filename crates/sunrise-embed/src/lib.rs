@@ -272,8 +272,33 @@ impl PointerRouter {
     }
 }
 
-/// 引擎线程主体：完整启动链 + 步进循环 + 输入注入。
+/// 引擎线程主体（panic 边界）：v0.2.70 —— 引擎链任何 panic（wgpu 设备
+/// 枚举 / surface 配置 / 资源加载等）此前直接杀死线程，phase 永远停在
+/// starting，宿主（Android NativeActivity）黑屏挂死无终态。catch_unwind
+/// 转 Failed + 错误落状态文件，宿主读 failed 即退出回启动器（黑屏秒级
+/// 收敛为可见错误）。
 fn engine_main(args: Vec<OsString>, target: RawTarget, kind: c_int, width: u32, height: u32) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine_main_inner(args, target, kind, width, height);
+    }));
+    if let Err(payload) = result {
+        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "未知 panic（非字符串负载）".to_owned()
+        };
+        log::error!("sunrise-embed: engine thread panicked: {msg}");
+        set_phase(
+            Phase::Failed,
+            Some(format!("引擎线程 panic：{msg}（详见启动器日志页）")),
+        );
+    }
+}
+
+/// 引擎线程实体：完整启动链 + 步进循环 + 输入注入。
+fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width: u32, height: u32) {
     set_phase(Phase::Starting, None);
     STOP_REQUESTED.store(false, Ordering::Relaxed);
 

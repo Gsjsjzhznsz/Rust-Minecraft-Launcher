@@ -215,6 +215,23 @@ fn build_launch_cfg(cfg: &serde_json::Value) -> serde_json::Value {
 #[tauri::command]
 pub fn rustmc_status() -> serde_json::Value {
     let engine = read_engine_status();
+    // v0.2.70：读到 error/failed 状态时去重落盘 launcher 日志（GPU 重建失败
+    // /引擎错误等黑屏根因，重启 App 后日志页 launcher-*.log 直接可见）。
+    {
+        let state = engine["state"].as_str().unwrap_or("");
+        let error = engine["error"].as_str().unwrap_or("");
+        if (state == "error" || state == "failed") && !error.is_empty() {
+            use std::sync::Mutex;
+            use std::sync::OnceLock;
+            static LAST: OnceLock<Mutex<String>> = OnceLock::new();
+            let last = LAST.get_or_init(|| Mutex::new(String::new()));
+            let mut g = last.lock().unwrap_or_else(|e| e.into_inner());
+            if *g != error {
+                *g = error.to_owned();
+                crate::launcher_log(&format!("Rust MC 引擎状态 {state}：{error}"));
+            }
+        }
+    }
     let mods = list_dir_file_names(&data_dir().join("mods"));
     json!({
         "engine": engine,
@@ -241,7 +258,7 @@ pub async fn rustmc_launch(app: AppHandle, cfg: serde_json::Value) -> Result<(),
     // 引擎拉起放 blocking 线程：iOS 侧 dispatch_sync 主线程建 Metal 层 +
     // 引擎建 wgpu Surface 是重活，Android 侧 JNI 调用也不该卡 IPC/async
     // 运行时（与 horizon_download 的 spawn 用法同源）。
-    tauri::async_runtime::spawn_blocking(move || {
+    let launch = tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "android")]
         {
             let _ = &app;
@@ -259,8 +276,23 @@ pub async fn rustmc_launch(app: AppHandle, cfg: serde_json::Value) -> Result<(),
             Err("Rust MC 原生引擎仅支持 Android/iOS（桌面壳层无原生引擎）".into())
         }
     })
-    .await
-    .map_err(|e| format!("启动任务调度失败：{e}"))?
+    .await;
+    // v0.2.70：启动事件/失败根因落盘 launcher 日志（与 sunrise 链同款）。
+    let launch = match &launch {
+        Ok(Ok(_)) => {
+            crate::launcher_log("Rust MC 原生引擎启动：装载链已发出");
+            launch
+        }
+        Ok(Err(e)) => {
+            crate::launcher_log(&format!("Rust MC 原生引擎启动失败：{e}"));
+            launch
+        }
+        Err(e) => {
+            crate::launcher_log(&format!("Rust MC 原生引擎启动失败（调度层）：{e}"));
+            launch
+        }
+    };
+    launch.map_err(|e| format!("启动任务调度失败：{e}"))?
 }
 
 /// Android 启动链（cfg 已写 <game_root>/rustmc/launch.json 之后执行）：
@@ -477,10 +509,11 @@ pub async fn rustmc_stop(app: AppHandle) -> Result<(), String> {
                 return Ok(());
             }
             if rc != 0 {
-                return Err(format!(
-                    "引擎停止失败（rustmc_ios_stop rc={rc}，ui_stop rc={ui_rc}）"
-                ));
+                let msg = format!("引擎停止失败（rustmc_ios_stop rc={rc}，ui_stop rc={ui_rc}）");
+                crate::launcher_log(&msg);
+                return Err(msg);
             }
+            crate::launcher_log("Rust MC 原生引擎停止完成（iOS）");
             Ok(())
         }
         #[cfg(target_os = "android")]

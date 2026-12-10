@@ -35,6 +35,10 @@ pub(crate) fn run(app: AndroidApp) {
     let mut win_ptr: usize = 0;
     let mut paused = false;
     let mut quit = false;
+    // v0.2.70：GPU 重建连续失败计时（error 持续超 10s 视为永久失败 ——
+    // 此前 error 只写状态继续循环，设备不支持/驱动异常时 Activity 黑屏
+    // 挂死无出路；超时后写终态 error 并退出 Activity 回启动器）。
+    let mut error_since: Option<std::time::Instant> = None;
     // 帧计时由 Engine.frame 内部（last_frame）承担；暂停后 clamp 兜底。
 
     // 等待首个窗口（Activity onCreate → onResume → surfaceCreated）
@@ -93,6 +97,7 @@ pub(crate) fn run(app: AndroidApp) {
                     Ok(g) => {
                         eng.backend = g.backend.clone();
                         gpu = Some(g);
+                        error_since = None; // v0.2.70：重建成功清失败计时
                         let f = eng.fields("running", None);
                         let _ = eng.status.write_now(&f);
                     }
@@ -100,10 +105,22 @@ pub(crate) fn run(app: AndroidApp) {
                         gpu = None;
                         let f = eng.fields("error", Some(e));
                         let _ = eng.status.write_now(&f);
+                        // v0.2.70：error 连续 >10s = 永久失败（surface/GPU
+                        // 建不起来），写终态并退出 Activity 回启动器 ——
+                        // 不再黑屏挂死（用户 v0.2.69「启动就黑屏」第二路径）。
+                        let since = *error_since.get_or_insert(std::time::Instant::now());
+                        if since.elapsed() > Duration::from_secs(10) {
+                            let _ = eng.status.write_now(&eng.fields(
+                                "error",
+                                Some("GPU/Surface 重建持续失败超 10s —— 已自动退出，详见启动器日志页".into()),
+                            ));
+                            break;
+                        }
                     }
                 }
             } else if let Some(g) = gpu.as_mut() {
                 g.resize(size[0], size[1]);
+                error_since = None;
             }
         } else {
             // 窗口被系统回收（TerminateWindow）：等下一次 InitWindow
