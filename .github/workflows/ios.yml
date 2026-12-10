@@ -113,10 +113,9 @@ jobs:
           path: crates/sunrise-embed/target
           # 同上：Sunrise 的 Cargo.lock 不随源码变化，旧 key 会命中旧
           # 缓存且永不 save 新 target。
-          # key 绑 Sunrise 源码内容 + 补丁；源码变更必须 miss，不能靠
-          # restore-keys 跨源码复用（cargo 主要按 mtime 判 fresh）。
-          key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
-          restore-keys: ios-sunrise-embed-v2-aarch64-apple-ios-
+          # TEMP: 复用旧 677MB target 以验证本次崩溃修复；源码未变，exact hit 后 touch 安全。
+          key: ios-sunrise-embed-v1-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
+          restore-keys: ios-sunrise-embed-v1-aarch64-apple-ios-
           restore-keys: ios-sunrise-embed-v1-aarch64-apple-ios-
 
       # actions/cache 解包后 target 文件 mtime 仍是上一轮构建时间，而
