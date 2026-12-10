@@ -58,6 +58,18 @@ fn engine_status_json() -> serde_json::Value {
 /// 安卓启动链（与 rustmc_bridge::android_launch 逐条同构）：
 /// ① filesDir 解析 + sunrise-launch.json 镜像；
 /// ② Intent(.SunriseNativeActivity) + FLAG_ACTIVITY_NEW_TASK + startActivity。
+///
+/// v0.2.69 重写（真机报「JNI 链路异常」实锤两处结构性问题）：
+/// ① 错误全部被 .ok()? 吞掉 → UI 只剩笼统文案，真机无 logcat 无从排查
+///    ——改为 with_jni_detailed 全链 map_err 透传（每步带操作标签 + 挂起
+///    Java 异常类名/消息）；
+/// ② find_class("com/quartz/launcher/SunriseNativeActivity") 在
+///    spawn_blocking 新 attach 的线程上走系统 ClassLoader，应用自有类必抛
+///    ClassNotFoundException（JNI 规范：AttachCurrentThread 的原生线程
+///    无 calling class，FindClass 退回系统加载器；framework 类如
+///    android.app.NativeActivity 不受影响，rustmc 链因此未炸）——
+///    改经 context.getClassLoader().loadClass(...) 装载（任何线程正确），
+///    与 PojavLauncher Java 侧 Activity.class 直引的语义等价。
 #[cfg(target_os = "android")]
 fn android_launch(resources: &str, home: &str, game_dir: &str) -> Result<(), String> {
     let body = serde_json::json!({
@@ -66,29 +78,66 @@ fn android_launch(resources: &str, home: &str, game_dir: &str) -> Result<(), Str
         "game_dir": game_dir,
     })
     .to_string();
-    let started = crate::with_jni(|env, ctx| {
+    use jni::objects::{AutoLocal, JValue};
+    crate::with_jni_detailed(|env, ctx| {
         // ① filesDir 镜像（internal_data_path 同源，crates/sunrise-native
         //    load_cfg 唯一入口）。
-        let files_dir = crate::jni_internal_files_dir(env, ctx)?;
-        let mirror = files_dir.join("sunrise-launch.json");
+        let file = env
+            .call_method(ctx, "getFilesDir", "()Ljava/io/File;", &[])
+            .map_err(|e| format!("getFilesDir 调用失败：{e}"))?
+            .l()
+            .map_err(|e| format!("getFilesDir 返回转换失败：{e}"))?;
+        if file.is_null() {
+            return Err("getFilesDir 返回 null（存储不可用）".into());
+        }
+        let path = env
+            .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])
+            .map_err(|e| format!("getAbsolutePath 调用失败：{e}"))?
+            .l()
+            .map_err(|e| format!("getAbsolutePath 返回转换失败：{e}"))?;
+        let files_dir: String = env
+            .get_string((&path).into())
+            .map_err(|e| format!("filesDir 字符串转换失败：{e}"))?
+            .into();
+        if files_dir.is_empty() {
+            return Err("getFilesDir 返回空路径（存储不可用）".into());
+        }
+        let mirror = std::path::Path::new(&files_dir).join("sunrise-launch.json");
         std::fs::write(&mirror, &body)
-            .map_err(|e| format!("写入内部目录 sunrise-launch.json 失败：{e}"))
-            .ok()?;
+            .map_err(|e| format!("写入内部目录 {} 失败：{e}", mirror.display()))?;
 
-        // ② Intent(Context, Class<SunriseNativeActivity>)：显式组件落
-        //    Manifest 声明（meta-data lib_name=sunrise_native → 框架自动
-        //    System.loadLibrary("sunrise_native")）。
-        use jni::objects::JValue;
-        let cls = env
-            .find_class("com/quartz/launcher/SunriseNativeActivity")
-            .ok()?;
+        // ② 应用自有类经 context ClassLoader 装载（新 attach 线程的
+        //    FindClass 只查系统加载器 —— 实锤根因，见函数头注释）。
+        let loader = env
+            .call_method(ctx, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .map_err(|e| format!("getClassLoader 调用失败：{e}"))?
+            .l()
+            .map_err(|e| format!("getClassLoader 返回转换失败：{e}"))?;
+        let act_name = env
+            .new_string("com.quartz.launcher.SunriseNativeActivity")
+            .map_err(|e| format!("Activity 类名构造失败：{e}"))?;
+        let cls_obj = env
+            .call_method(
+                &loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&act_name)],
+            )
+            .map_err(|e| format!("loadClass(SunriseNativeActivity) 失败：{e}"))?
+            .l()
+            .map_err(|e| format!("loadClass 返回转换失败：{e}"))?;
+        // AutoLocal：JNI 局部引用随闭包线程复用会累积，显式管理（与
+        // with_jni 挂起异常防御同款线程卫生）。
+        let cls = AutoLocal::new(cls_obj, env);
+
+        // ③ Intent(Context, Class) + NEW_TASK + startActivity。
         let intent = env
             .new_object(
                 "android/content/Intent",
                 "(Landroid/content/Context;Ljava/lang/Class;)V",
-                &[JValue::Object(ctx), JValue::Object(&cls.into())],
+                &[JValue::Object(ctx), JValue::Object(&cls)],
             )
-            .ok()?;
+            .map_err(|e| format!("Intent 构造失败：{e}"))?;
         // Application context startActivity 必须带 FLAG_ACTIVITY_NEW_TASK
         //（0x10000000），否则 ActivityNotFoundException（rustmc 同款）。
         env.call_method(
@@ -97,20 +146,17 @@ fn android_launch(resources: &str, home: &str, game_dir: &str) -> Result<(), Str
             "(I)Landroid/content/Intent;",
             &[JValue::Int(0x1000_0000)],
         )
-        .ok()?;
+        .map_err(|e| format!("addFlags(NEW_TASK) 失败：{e}"))?;
         env.call_method(
             ctx,
             "startActivity",
             "(Landroid/content/Intent;)V",
             &[JValue::Object(&intent)],
         )
-        .ok()?;
-        Some(())
-    });
-    started.ok_or_else(|| {
-        "启动 SunriseNativeActivity 失败：JNI 链路异常（filesDir 解析或 Intent 启动未通过，详见系统日志）"
-            .into()
+        .map_err(|e| format!("startActivity 调用失败：{e}"))?;
+        Ok(())
     })
+    .map_err(|e| format!("启动 SunriseNativeActivity 失败：{e}"))
 }
 
 /// 启动 Sunrise 26.3（安卓 = NativeActivity；其它平台 stub 报错 ——
@@ -164,19 +210,12 @@ pub async fn sunrise_native_stop() -> Result<serde_json::Value, String> {
             let cls = env
                 .find_class("com/quartz/launcher/SunriseNativeActivity")
                 .ok()?;
-            env.call_static_method(
-                cls,
-                "finishInstance",
-                "()V",
-                &[],
-            )
-            .ok()?;
+            env.call_static_method(cls, "finishInstance", "()V", &[])
+                .ok()?;
             Some(())
         });
         if stopped.is_none() {
-            return Err(
-                "停止 Sunrise 引擎失败：JNI 链路异常（引擎可能未运行）".into(),
-            );
+            return Err("停止 Sunrise 引擎失败：JNI 链路异常（引擎可能未运行）".into());
         }
         Ok(engine_status_json())
     }

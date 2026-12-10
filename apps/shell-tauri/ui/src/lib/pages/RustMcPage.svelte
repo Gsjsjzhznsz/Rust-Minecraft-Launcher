@@ -22,9 +22,16 @@
        桌面引擎窗口自带关闭）。 */
 
   import { invoke } from "@tauri-apps/api/core";
-  import { setSubTitle, toast } from "../store.svelte";
+  import { setSubTitle, toast, appendLog } from "../store.svelte";
 
   type EngineStateT = { state: string; secs: number; error: string | null };
+
+  /* v0.2.69：启动/停止/失败全链写入日志页控制台（launchState.lines）——
+     真机实锤：JNI 错误只在页面状态行一闪而过，用户切到「日志查看」页
+     看到的仍是游戏 JVM 日志，启动器自身的错误完全无处可查。 */
+  function rustLog(source: string, line: string) {
+    appendLog(source, `[Rust 26.3] ${line}`);
+  }
 
   /* ---- 运行平台（UA 判定）：Tauri 安卓壳 = WebView UA 带 Android；iOS 壳 =
      WKWebView UA 带 iPhone/iPad/iOS；桌面都不带。 ---- */
@@ -79,12 +86,14 @@
     stageFile = "";
     progCur = 0;
     progTotal = 0;
+    rustLog("quartz", "一键配置开始（下载游戏与修补产物，已有部分自动跳过）");
     try {
       // ① 一键配置（后端幂等编排：缺了就补，已就绪直接跳过 —— FCL/ZL2/
       //    Pojav 实证模式；进度经 sunrise://progress 呈现）
       await invoke("sunrise_one_click", {});
     } catch (e) {
       stageErr = String(e);
+      rustLog("err", `一键配置失败：${String(e)}`);
       phase = "idle";
       stage = "";
       return;
@@ -92,6 +101,7 @@
     // ② 启动引擎（按平台分派；iOS 进程内 / 安卓 NativeActivity / 桌面独立进程）
     phase = "starting";
     stage = "启动 Rust 26.3 引擎…";
+    rustLog("quartz", `一键配置完成，启动引擎（${isIos ? "iOS 进程内" : isAndroid ? "安卓 NativeActivity" : "桌面独立进程"}）…`);
     try {
       if (isIos) {
         await invoke("sunrise_embed_launch", {});
@@ -102,10 +112,12 @@
       }
       phase = "running";
       stage = "引擎启动中（首次进世界需要数秒）";
+      rustLog("quartz", "launch 命令返回成功，轮询引擎状态…");
       toast("Rust 26.3 已启动", "ok");
       startEnginePolling();
     } catch (e) {
       stageErr = String(e);
+      rustLog("err", `引擎启动失败：${String(e)}`);
       phase = "idle";
       stage = "";
     }
@@ -120,8 +132,10 @@
         await invoke("sunrise_native_stop", {});
       }
       // 桌面：引擎是独立窗口进程，用户直接关窗口；无壳层停止命令。
+      rustLog("quartz", "已请求停止引擎");
     } catch (e) {
       stageErr = String(e);
+      rustLog("err", `停止引擎失败：${String(e)}`);
     }
     stopEnginePolling();
     engine = null;
@@ -153,7 +167,12 @@
           stopEnginePolling();
           phase = "idle";
           stage = ENGINE_LABELS[engine.state] ?? "引擎已退出";
-          if (engine.error) stageErr = engine.error;
+          if (engine.error) {
+            stageErr = engine.error;
+            rustLog("err", `引擎异常退出（${engine.state}）：${engine.error}`);
+          } else {
+            rustLog("err", `引擎异常退出（${engine.state}）`);
+          }
         }
       } catch {
         /* 命令缺失等场景静默 */

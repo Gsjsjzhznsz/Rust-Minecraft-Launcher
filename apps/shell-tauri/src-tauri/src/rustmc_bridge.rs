@@ -270,50 +270,89 @@ pub async fn rustmc_launch(app: AppHandle, cfg: serde_json::Value) -> Result<(),
 ///    startActivity 拉起。引擎本体不经壳层调用：NativeActivity onCreate 时
 ///    经 Manifest meta-data android.app.lib_name=rustmc 自动
 ///    System.loadLibrary("rustmc") 装载引擎 cdylib 并启动引擎线程。
+///
+/// v0.2.69 重写（与 sunrise_native_bridge::android_launch 逐条同构）：
+/// 错误 .ok()? 全吞 → 笼统文案无可见根因；改为 with_jni_detailed 全链
+/// map_err 透传 + ClassLoader.loadClass 统一装载（framework 类经
+/// PathClassLoader 委托链可达，任何线程正确；与 sunrise 链代码同款，
+/// 排查体验一致）。
 #[cfg(target_os = "android")]
 fn android_launch(cfg_json: &str) -> Result<(), String> {
-    let started = crate::with_jni(|env, ctx| {
-        // ① filesDir 解析 + 配置镜像（jni_internal_files_dir 为 lib.rs 既有
-        //    JNI 辅助，风格/异常清理语义完全一致）。
-        let files_dir = crate::jni_internal_files_dir(env, ctx)?;
-        let mirror = files_dir.join("rustmc-launch.json");
+    use jni::objects::{AutoLocal, JValue};
+    crate::with_jni_detailed(|env, ctx| {
+        // ① filesDir 解析 + 配置镜像（每步错误带操作标签透传 UI）。
+        let file = env
+            .call_method(ctx, "getFilesDir", "()Ljava/io/File;", &[])
+            .map_err(|e| format!("getFilesDir 调用失败：{e}"))?
+            .l()
+            .map_err(|e| format!("getFilesDir 返回转换失败：{e}"))?;
+        if file.is_null() {
+            return Err("getFilesDir 返回 null（存储不可用）".into());
+        }
+        let path = env
+            .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])
+            .map_err(|e| format!("getAbsolutePath 调用失败：{e}"))?
+            .l()
+            .map_err(|e| format!("getAbsolutePath 返回转换失败：{e}"))?;
+        let files_dir: String = env
+            .get_string((&path).into())
+            .map_err(|e| format!("filesDir 字符串转换失败：{e}"))?
+            .into();
+        if files_dir.is_empty() {
+            return Err("getFilesDir 返回空路径（存储不可用）".into());
+        }
+        let mirror = std::path::Path::new(&files_dir).join("rustmc-launch.json");
         std::fs::write(&mirror, cfg_json)
-            .map_err(|e| format!("写入内部目录 rustmc-launch.json 失败：{e}"))
-            .ok()?;
+            .map_err(|e| format!("写入内部目录 {} 失败：{e}", mirror.display()))?;
 
         // ② Intent(Context, Class<android.app.NativeActivity>)：显式组件，
-        //    落到本应用 Manifest 里声明的框架类 NativeActivity。
-        use jni::objects::JValue;
-        let cls = env.find_class("android/app/NativeActivity").ok()?;
+        //    落到本应用 Manifest 里声明的框架类 NativeActivity。类装载统一
+        //    走 context ClassLoader（见函数头注释）。
+        let loader = env
+            .call_method(ctx, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .map_err(|e| format!("getClassLoader 调用失败：{e}"))?
+            .l()
+            .map_err(|e| format!("getClassLoader 返回转换失败：{e}"))?;
+        let act_name = env
+            .new_string("android.app.NativeActivity")
+            .map_err(|e| format!("Activity 类名构造失败：{e}"))?;
+        let cls_obj = env
+            .call_method(
+                &loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&act_name)],
+            )
+            .map_err(|e| format!("loadClass(NativeActivity) 失败：{e}"))?
+            .l()
+            .map_err(|e| format!("loadClass 返回转换失败：{e}"))?;
+        let cls = AutoLocal::new(cls_obj, env);
+
+        // ③ NEW_TASK + startActivity（Application context 必须带 flag）。
         let intent = env
             .new_object(
                 "android/content/Intent",
                 "(Landroid/content/Context;Ljava/lang/Class;)V",
-                &[JValue::Object(ctx), JValue::Object(&cls.into())],
+                &[JValue::Object(ctx), JValue::Object(&cls)],
             )
-            .ok()?;
-        // Application context startActivity 必须带 FLAG_ACTIVITY_NEW_TASK
-        // （0x10000000），否则 ActivityNotFoundException。
+            .map_err(|e| format!("Intent 构造失败：{e}"))?;
         env.call_method(
             &intent,
             "addFlags",
             "(I)Landroid/content/Intent;",
             &[JValue::Int(0x1000_0000)],
         )
-        .ok()?;
+        .map_err(|e| format!("addFlags(NEW_TASK) 失败：{e}"))?;
         env.call_method(
             ctx,
             "startActivity",
             "(Landroid/content/Intent;)V",
             &[JValue::Object(&intent)],
         )
-        .ok()?;
-        Some(())
-    });
-    started.ok_or_else(|| {
-        "启动 NativeActivity 失败：JNI 链路异常（filesDir 解析或 Intent 启动未通过，详见系统日志）"
-            .into()
+        .map_err(|e| format!("startActivity 调用失败：{e}"))?;
+        Ok(())
     })
+    .map_err(|e| format!("启动 NativeActivity（Rust MC）失败：{e}"))
 }
 
 /// iOS 启动链：ObjC UI 胶水建全屏 CAMetalLayer → 层句柄交给引擎建 wgpu

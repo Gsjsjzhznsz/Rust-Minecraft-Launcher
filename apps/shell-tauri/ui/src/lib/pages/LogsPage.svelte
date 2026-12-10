@@ -17,6 +17,7 @@
     openDiagnostics,
   } from "../store.svelte";
   import { bytes } from "../format";
+  import { invoke } from "@tauri-apps/api/core";
   import CrashPanel from "../components/CrashPanel.svelte";
 
   /* 日志查看页（参照实现 LogViewScreen 1:1 操作架构）：
@@ -24,6 +25,34 @@
      「启动控制台」为 参照实现 GameScreen 日志（游戏内日志球）的演示态等价物：
      网页端无游戏窗口，实时输出在此展示。 */
   let logSelect = $state("");
+
+  /* v0.2.69：Rust 26.3 原生引擎状态卡（用户实锤：日志页只有游戏 JVM 日志，
+     启动器自身/原生引擎的错误无处可查）——Sunrise 原生（sunrise_native_state）
+     与 Rust MC 原生（rustmc_status.engine）两路状态 + 引擎错误全文直接
+     可见；进页拉一次 + 手动刷新。 */
+  let rustEngine = $state<{ state: string; secs: number; error: string | null } | null>(null);
+  let rustMcEngine = $state<{ state: string; secs: number; error: string | null } | null>(null);
+  let rustBusy = $state(false);
+
+  async function refreshRustEngines() {
+    rustBusy = true;
+    try {
+      rustEngine = (await invoke("sunrise_native_state")) as typeof rustEngine;
+    } catch (e) {
+      rustEngine = { state: "unknown", secs: 0, error: String(e) };
+    }
+    try {
+      const s = (await invoke("rustmc_status")) as { engine: typeof rustMcEngine };
+      rustMcEngine = s.engine;
+    } catch (e) {
+      rustMcEngine = { state: "unknown", secs: 0, error: String(e) };
+    }
+    rustBusy = false;
+  }
+
+  $effect(() => {
+    void refreshRustEngines();
+  });
 
   const consoleBox: { box: HTMLDivElement | null } = { box: null };
   $effect(() => {
@@ -37,8 +66,39 @@
     <p class="page-sub">日志文件浏览 / 实时输出 / 上传分享（参照启动器 LogViewScreen 同款操作）</p>
   </div>
 
-  <!-- 启动控制台（实时输出） -->
+  <!-- v0.2.69：Rust 26.3 原生引擎状态（启动器自身链路错误直达） -->
   <div class="card panel rise" style="--i:1">
+    <div class="card-title-row">
+      <Icon name="console" />
+      <h3>Rust 26.3 原生引擎状态</h3>
+      <span class="title-spacer"></span>
+      <button class="btn btn-sm btn-ghost" disabled={rustBusy} onclick={refreshRustEngines}>刷新</button>
+    </div>
+    <div class="kv" style="gap:6px">
+      <div>
+        <b>Sunrise 26.3（安卓原生）</b>
+        <span class="badge badge-{rustEngine && rustEngine.state === 'running' ? 'ok' : 'dim'}">{rustEngine?.state ?? "未知"}</span>
+        {#if rustEngine && rustEngine.secs > 0}<span class="badge badge-dim">{Math.round(rustEngine.secs)}s</span>{/if}
+      </div>
+      <div>
+        <b>Rust MC（安卓原生）</b>
+        <span class="badge badge-{rustMcEngine && rustMcEngine.state === 'running' ? 'ok' : 'dim'}">{rustMcEngine?.state ?? "未知"}</span>
+        {#if rustMcEngine && rustMcEngine.secs > 0}<span class="badge badge-dim">{Math.round(rustMcEngine.secs)}s</span>{/if}
+      </div>
+      {#if rustEngine?.error}
+        <pre class="tree" style="max-height:140px;overflow:auto">Sunrise 引擎错误：{rustEngine.error}</pre>
+      {/if}
+      {#if rustMcEngine?.error}
+        <pre class="tree" style="max-height:140px;overflow:auto">Rust MC 引擎错误：{rustMcEngine.error}</pre>
+      {/if}
+      {#if !rustEngine?.error && !rustMcEngine?.error && rustEngine?.state === "stopped" && rustMcEngine?.state === "stopped"}
+        <p class="page-sub">两路原生引擎均未运行。启动失败时的错误详情会出现在这里与上方「启动控制台」。</p>
+      {/if}
+    </div>
+  </div>
+
+  <!-- 启动控制台（实时输出） -->
+  <div class="card panel rise" style="--i:2">
     <div class="card-title-row">
       <Icon name="console" />
       <h3>启动控制台</h3>

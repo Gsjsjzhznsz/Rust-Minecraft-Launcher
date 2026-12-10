@@ -148,6 +148,70 @@ fn with_jni<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Optio
     .flatten()
 }
 
+/// 捕获并清掉当前线程挂起的 Java 异常，返回可读描述（类名 + 消息）。
+/// 无挂起异常返回空串。with_jni_detailed 每次闭包返回后调用一次 ——
+/// v0.2.69 实机教训：FindClass(应用自有类) 在 spawn_blocking 新 attach
+/// 线程走系统 ClassLoader 必抛 ClassNotFoundException，被 .ok()? 吞成
+/// 「JNI 链路异常」笼统文案，用户在 UI 与日志页都看不到真根因。
+#[cfg(target_os = "android")]
+fn java_exception_text(env: &mut jni::JNIEnv) -> String {
+    if !env.exception_check().unwrap_or(false) {
+        return String::new();
+    }
+    let mut text = "Java 异常（详情未取到）".to_string();
+    // jni 0.22：exception_occurred 返回 JThrowable（非 Option）。异常的
+    // toString() 一步给出「类名: 消息」（如 java.lang.ClassNotFoundException:
+    // com.quartz.launcher.SunriseNativeActivity），比逐字段取更稳。
+    if let Ok(ex) = env.exception_occurred() {
+        if let Ok(sval) = env.call_method(&ex, "toString", "()Ljava/lang/String;", &[]) {
+            if let Ok(js) = sval.l() {
+                if let Ok(s) = env.get_string((&js).into()) {
+                    text = format!("Java 异常：{}", String::from(s));
+                }
+            }
+        }
+    }
+    let _ = env.exception_clear();
+    text
+}
+
+/// with_jni 的错误透传版：闭包返回 Result<T, String>，JNI 调用失败的
+/// 具体错误（含挂起 Java 异常的类名/消息）原样带到命令层 → UI 状态行 +
+/// 日志页控制台可见。骨架（attach / 挂起异常防御 / catch_unwind）与
+/// with_jni 逐行同构；rustmc_bridge / sunrise_native_bridge 的 launch
+/// 链均用本版本（v0.2.69：错误文案必须可定位，笼统文案等于没有错误）。
+#[cfg(target_os = "android")]
+fn with_jni_detailed<T>(
+    f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Result<T, String>,
+) -> Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
+            .map_err(|e| format!("JavaVM 获取失败：{e}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("线程 attach 失败：{e}"))?;
+        let context = unsafe { jni::objects::JObject::from_raw(ctx.context().cast()) };
+        // 上游遗留挂起异常防御（with_jni 同款注释：CheckJNI 下直接 abort）。
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        let r = f(&mut env, &context);
+        let pending = java_exception_text(&mut env);
+        match r {
+            Ok(v) => Ok(v),
+            Err(e) => Err(if pending.is_empty() {
+                e
+            } else {
+                format!("{e}；{pending}")
+            }),
+        }
+    })) {
+        Ok(inner) => inner,
+        Err(_) => Err("JNI 调用 panic（详见系统崩溃日志）".into()),
+    }
+}
+
 #[cfg(target_os = "android")]
 fn jni_file_path(env: &mut jni::JNIEnv, file: &jni::objects::JObject) -> Option<PathBuf> {
     let path = env
@@ -210,7 +274,10 @@ fn jni_internal_files_dir(
 /// 3. Termux openjdk 的 libandroid-spawn.so → libc++_shared.so 依赖链
 ///    在此解析（java 子进程 LD_LIBRARY_PATH 兜底项）。
 #[cfg(target_os = "android")]
-fn jni_native_library_dir(env: &mut jni::JNIEnv, context: &jni::objects::JObject) -> Option<PathBuf> {
+fn jni_native_library_dir(
+    env: &mut jni::JNIEnv,
+    context: &jni::objects::JObject,
+) -> Option<PathBuf> {
     let info = env
         .call_method(
             context,
@@ -3265,8 +3332,7 @@ async fn fetch_and_import_prepared_inner(
         ));
     }
     // 解包到 import 目录（含 .local/sunrise-client/26.3/…），随后导入。
-    let (ptx, mut prx) =
-        tokio::sync::mpsc::channel::<quartz_core::instance::DownloadProgress>(64);
+    let (ptx, mut prx) = tokio::sync::mpsc::channel::<quartz_core::instance::DownloadProgress>(64);
     let app3 = app.clone();
     let pfwd = tokio::spawn(async move {
         while let Some(p) = prx.recv().await {
@@ -3361,8 +3427,7 @@ async fn run_prepare_with_auto_jdk(
         })?;
     }
     // 修补材料包就位（Android：APK jniLibs 解包；桌面：开发树天然具备）
-    quartz_core::sunrise::ensure_prepare_kit()
-        .map_err(|e| format!("修补材料就位失败：{e}"))?;
+    quartz_core::sunrise::ensure_prepare_kit().map_err(|e| format!("修补材料就位失败：{e}"))?;
     emit("修补中（官方 sunrise-prepare）…", None, false);
     let log_app = app.clone();
     let opts = quartz_core::sunrise::PrepareOptions {
@@ -3510,9 +3575,11 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
                             done += 1;
                             ("一键 已就绪（跳过）", label.clone(), None)
                         }
-                        quartz_core::download::ProgressEvent::TaskFailed { label, error } => {
-                            ("一键 任务失败（可重试）", label.clone(), Some(error.clone()))
-                        }
+                        quartz_core::download::ProgressEvent::TaskFailed { label, error } => (
+                            "一键 任务失败（可重试）",
+                            label.clone(),
+                            Some(error.clone()),
+                        ),
                     };
                     let _ = fwd_app.emit(
                         "sunrise://progress",
@@ -3549,7 +3616,12 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
                 return Ok("一键完成（修补产物已就绪）");
             }
             // ③ CI 预构建产物首选（全平台免 JDK）
-            emit("一键 2/3：获取 CI 预构建修补产物（免 JDK）", "", None, false);
+            emit(
+                "一键 2/3：获取 CI 预构建修补产物（免 JDK）",
+                "",
+                None,
+                false,
+            );
             let (ptx, mut prx) =
                 tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
             let pfwd_app = app2.clone();
