@@ -93,7 +93,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/src-tauri/target
-          key: ios-cargo-v3-aarch64-apple-ios-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          # 用 commit SHA 做 key：源码变了也必须保存新 target。旧 key 只绑
+          # Cargo.lock，源码改动会命中旧 key；cargo 重编后因 key 已存在
+          # 不会 save，下一轮继续全量重编。
+          key: ios-cargo-v3-aarch64-apple-ios-${{ github.sha }}
           restore-keys: ios-cargo-v3-aarch64-apple-ios-
       # v0.2.68 提速①：Sunrise 引擎宿主 isolated workspace（crates/sunrise-embed，
       # wgpu 30 + 上游四 fork [patch]）此前从未缓存 —— 每轮全量重编 wgpu/naga
@@ -103,8 +106,22 @@ jobs:
         uses: actions/cache@v4
         with:
           path: crates/sunrise-embed/target
-          key: ios-sunrise-embed-v1-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
+          # 同上：Sunrise 的 Cargo.lock 不随源码变化，旧 key 会命中旧
+          # 缓存且永不 save 新 target。
+          key: ios-sunrise-embed-v1-aarch64-apple-ios-${{ github.sha }}
           restore-keys: ios-sunrise-embed-v1-aarch64-apple-ios-
+
+      # actions/cache 解包后 target 文件 mtime 仍是上一轮构建时间，而
+      # checkout 源码 mtime 是当前时间；cargo 会判定源码更新而全量重编。
+      # 命中缓存不等于 cargo 会复用 —— 必须把 target mtime 抬到源码之后。
+      - name: 修正 cargo target mtime（缓存复用前置）
+        run: |
+          for d in apps/shell-tauri/src-tauri/target crates/sunrise-embed/target; do
+            if [ -d "$d" ]; then
+              echo "touch $d"
+              find "$d" -exec touch {} +
+            fi
+          done
 
       # UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入（源码/入口/lock/
       # 配置 + tauri.conf.json —— __APP_VERSION__ 从 conf 注入）。Rust-only
@@ -179,6 +196,9 @@ jobs:
             && git apply ../../scripts/sunrise-embed.patch \
             || echo "sunrise-embed.patch 已在位或冲突，继续"
           cd ../../crates/sunrise-embed
+          # patch 会重写 third_party/sunrise 源文件 mtime；apply 后再次抬
+          # target，避免刚恢复的 677MB target 被 cargo 判定过期。
+          if [ -d target ]; then find target -exec touch {} +; fi
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
           export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
           cargo build --workspace --target aarch64-apple-ios --release
