@@ -409,70 +409,20 @@ jobs:
             ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
             zip -q "$TIPA" "$APPDIR/$EXEC"
           fi
-          # ---- v0.2.67 ① 分卷 zip：单文件太大下载慢（用户反馈），拆成
-          # 两卷 .zip.001/.002 —— 可分次/并发下载后合并还原：
-          #   macOS/Linux：cat <名>.zip.001 <名>.zip.002 > <名>
-          #   Windows：copy /b <名>.zip.001+<名>.zip.002 <名>
-          # （同时保留单文件 ipa/tipa，旧路径不受影响；cat 合并产物与
-          #   原文件逐字节一致 —— split 纯切割无重编码）
-          split_zip() {
-            local F="$1"
-            local SIZE HALF
-            # macOS 跑这步：BSD stat 无 GNU -c（run 48035305257 实锤
-            # stat: illegal option -- c），wc -c 跨平台；split 的 -n/-b
-            # 组合与 -d 起始编号（.000 起）在 BSD 上都有坑，head/tail
-            # 逐字节切割直出 .zip.001/.002（cat 合并 md5 与原文件一致，
-            # 奇偶尺寸本地实锤）。
-            SIZE=$(wc -c < "$F" | tr -d ' ')
-            HALF=$(( (SIZE + 1) / 2 ))
-            head -c "$HALF" "$F" > "$F.zip.001"
-            tail -c "+$((HALF + 1))" "$F" > "$F.zip.002"
-            ls -la "$F".zip.*
-          }
-          split_zip "$OUT"
-          if [ "$BUILD_TIPA" = "true" ]; then
-            split_zip "$TIPA"
-          fi
-          # ---- v0.2.67 ② 预伪签 JRE 包：iOS「在线下载 JRE」重新开放 ----
-          # 运行期下载必崩的根因是下载的 Mach-O 无签名（AMFI 拒），本步把
-          # ldid 伪签后的 jres 原样打包上传 release：设备侧下载到的每个
-          # Mach-O 已带完整 ad-hoc 签名，dlopen 合法（TrollStore 渠道；
-          # AltStore/SideStore 渠道运行期无重签，仍走随包内置）。布局与
-          # 上游原始包同（tar 顶层 ./ 无包装目录），runtime.rs spec_for_ios
-          # 预伪签名直连下载解包即用。
-          # v0.2.68：预伪签包同样进 stage 缓存 —— 四包内容确定，压缩一次
-          # 跨 run 复用（XZ_OPT=-T0 多线程，单次压缩也从 4-8 分钟降到分钟级）。
-          JRE_PRESIGNED=""
-          for MJ in 17 21 25 8; do
-            PJ="jre${MJ}-ios-arm64-presigned.tar.xz"
-            if [ ! -f "$STAGE/$PJ" ]; then
-              tar -cJf "$STAGE/$PJ" -C "$STAGE/jre$MJ" .
-            fi
-            cp "$STAGE/$PJ" "$PJ"
-            JRE_PRESIGNED="$JRE_PRESIGNED $PJ"
-          done
-          ls -la $JRE_PRESIGNED
-          cp scripts/ios-download-notes.txt iOS-下载合并说明.txt
-          ls -la *.ipa *.zip.0* $JRE_PRESIGNED iOS-下载合并说明.txt
+          # 构建产物只保留单个 IPA（可选再产出 TIPA）；分卷/重复拷贝/
+          # 预签名 JRE 包不再进入 ios-ipa artifact，避免把同一 IPA 计算两遍。
+          # 需要分卷时由下载方自行 split，Actions 不再内置。
+          ls -la *.ipa
           echo "IPA=$OUT" >> "$GITHUB_ENV"
-          echo "JRE_PRESIGNED=$JRE_PRESIGNED" >> "$GITHUB_ENV"
           if [ "$BUILD_TIPA" = "true" ]; then
             echo "TIPA=$TIPA" >> "$GITHUB_ENV"
           fi
 
-      - name: 上传 IPA / JRE 产物
+      - name: 上传 IPA（仅单个 IPA）
         uses: actions/upload-artifact@v4
         with:
           name: ios-ipa
-          path: |
-            ${{ env.IPA }}
-            ${{ env.IPA }}.zip.001
-            ${{ env.IPA }}.zip.002
-            jre17-ios-arm64-presigned.tar.xz
-            jre21-ios-arm64-presigned.tar.xz
-            jre25-ios-arm64-presigned.tar.xz
-            jre8-ios-arm64-presigned.tar.xz
-            iOS-下载合并说明.txt
+          path: ${{ env.IPA }}
           retention-days: 30
 
       - name: 上传 TIPA（可选）
@@ -480,8 +430,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-tipa
-          path: |
-            ${{ env.TIPA }}
-            ${{ env.TIPA }}.zip.001
-            ${{ env.TIPA }}.zip.002
+          path: ${{ env.TIPA }}
           retention-days: 30
