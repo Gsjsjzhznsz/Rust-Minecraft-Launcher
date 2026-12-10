@@ -1452,7 +1452,7 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
     let account = auth::offline_account(&player);
     let root = paths::minecraft_dir();
 
-    let plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
+    let mut plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
         ctx: &ctx,
         version: &version,
         allowed_libs: &allowed,
