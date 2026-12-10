@@ -4824,6 +4824,60 @@ fn ios_lwjgl_root() -> PathBuf {
         .join("ios-lwjgl")
 }
 
+/// iOS：把只读 app bundle 内的 LWJGL pack 复制到沙盒可写目录。
+///
+/// 不能直接把 `natives_root` 指向 `.app/ios-lwjgl/natives/26.2`：
+/// MC 26.2 的 `NativeLibrariesBootstrap` 会在这里创建 `lwjgl/` 子目录并
+/// 解压 native，而 iOS app bundle 只读 → `FileSystemException: Operation
+/// not permitted`（launch-1796926458 实机崩溃）。复制一次后后续启动只做
+/// 存在性/大小校验。
+#[cfg(target_os = "ios")]
+fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf, String> {
+    let src = ios_lwjgl_root().join("natives").join(version_id);
+    if !src.is_dir() {
+        return Err(format!("iOS LWJGL pack 缺少 natives/{version_id}：{}", src.display()));
+    }
+    let root = mc_dir.join("ios-lwjgl").join("natives");
+    let dst = root.join(version_id);
+    std::fs::create_dir_all(&dst)
+        .map_err(|e| format!("创建可写 natives 目录 {} 失败：{e}", dst.display()))?;
+    let mut copied = 0usize;
+    for entry in std::fs::read_dir(&src)
+        .map_err(|e| format!("读取 iOS LWJGL pack {} 失败：{e}", src.display()))?
+    {
+        let entry = entry.map_err(|e| format!("读取 pack 条目失败：{e}"))?;
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if !ft.is_file() {
+            continue;
+        }
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        let need = match (std::fs::metadata(&sp), std::fs::metadata(&dp)) {
+            (Ok(sm), Ok(dm)) => sm.len() != dm.len(),
+            (Ok(_), Err(_)) => true,
+            (Err(_), _) => false,
+        };
+        if need {
+            std::fs::copy(&sp, &dp)
+                .map_err(|e| format!("复制 {} -> {} 失败：{e}", sp.display(), dp.display()))?;
+            copied += 1;
+        }
+    }
+    // NativeLibrariesBootstrap / JNA 会尝试创建这些子目录；提前建好并确保
+    // 父目录可写，避免下一次又落到 app bundle 只读路径。
+    for sub in ["lwjgl", "jna"] {
+        std::fs::create_dir_all(dst.join(sub))
+            .map_err(|e| format!("创建 natives/{sub} 失败：{e}"))?;
+    }
+    if copied > 0 {
+        eprintln!(
+            "[quartz] iOS LWJGL: 复制 {copied} 个 native 到可写目录 {}",
+            dst.display()
+        );
+    }
+    Ok(root)
+}
+
 fn build_plan_for(
     version_id: &str,
     instance_id: Option<&str>,
@@ -4858,7 +4912,8 @@ fn build_plan_for(
 
     let mc_dir = paths::minecraft_dir();
     #[cfg(target_os = "ios")]
-    let natives_root = ios_lwjgl_root().join("natives");
+    let natives_root = prepare_ios_lwjgl_natives(&mc_dir, version_id)
+        .map_err(|e| format!("iOS LWJGL 原生目录准备失败：{e}"))?;
     #[cfg(not(target_os = "ios"))]
     let natives_root = mc_dir.join("natives");
     // v0.2.42 版本隔离（FCL/HMCL 同款语义）：设置开启且未选实例 → gameDir
