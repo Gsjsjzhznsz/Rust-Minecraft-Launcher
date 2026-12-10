@@ -63,8 +63,16 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install xcodegen ldid
-          xcodegen --version && ldid -V 2>/dev/null || true
+          # Intel runner 上 Homebrew 已停 bottle（2026-09 起公告）全源码编译，
+          # ldid 依赖链升级 openssl@3 时与 runner 预装 openssl@1.1 的
+          # /usr/local/bin/openssl symlink 冲突 → brew install 整体 exit 1
+          # （run 48527235519 实锤：xcodegen/ldid 本体其实已装好）。
+          # 容错跳过 brew 退出码，随后显式验证两工具可用 —— 真缺失仍会立刻
+          # 失败，不掩盖问题。
+          brew install xcodegen ldid || true
+          xcodegen --version
+          command -v ldid >/dev/null
+          ldid -V 2>&1 | head -1
 
       - name: Node 20
         uses: actions/setup-node@v4

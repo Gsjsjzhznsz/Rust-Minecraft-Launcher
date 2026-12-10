@@ -74,7 +74,9 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install xcodegen
+          # brew 依赖升级撞预装包 link 冲突时整体 exit 1 但工具本体已装好
+          # （ios.yml run 48527235519 实锤），容错后显式验证可用。
+          brew install xcodegen || true
           xcodegen --version
 
       - name: Node 20
