@@ -1,1 +1,12 @@
 _main
+_pojavInit
+_pojavCreateContext
+_pojavGetCurrentContext
+_pojavMakeCurrent
+_pojavSwapBuffers
+_pojavSwapInterval
+_pojavSetWindowHint
+_pojavTerminate
+_pojavPumpEvents
+_pojavStartPumping
+_pojavStopPumping

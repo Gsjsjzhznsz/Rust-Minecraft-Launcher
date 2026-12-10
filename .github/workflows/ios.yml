@@ -241,6 +241,27 @@ jobs:
           APPDIR=$(ls -d Payload/*.app | head -1)
           EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
           test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
+
+          # iOS 专用 LWJGL pack（Prisma/Amethyst 同源）。不放进 XcodeGen 资源
+          # 阶段：80MB dylib 由打包步骤直接复制，避免 Xcode 对 dylib 做普通
+          # resource copy 后漏签/错签名；随后统一 ldid。
+          test -d apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl || {
+            echo "::error::缺少 ios-lwjgl pack"; exit 1;
+          }
+          rm -rf "$APPDIR/ios-lwjgl"
+          cp -R apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl "$APPDIR/ios-lwjgl"
+
+          # iOS LWJGL pack（Prisma/Amethyst 同源 Mach-O iOS dylib）：AMFI 要求
+          # 每个 dylib 有签名；ad-hoc 伪签可被 AltStore/TrollStore 重签覆盖。
+          if [ -d "$APPDIR/ios-lwjgl" ]; then
+            find "$APPDIR/ios-lwjgl" -type f -print0 \
+              | while IFS= read -r -d '' f; do
+                  if file "$f" | grep -q 'Mach-O'; then ldid -S "$f"; fi
+                done
+          else
+            echo "::error::ios-lwjgl pack 未进入 .app —— XcodeGen folder reference 配置失效"
+            exit 1
+          fi
           # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
           # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
           # 重入宿主 main 跑 JavaMain。dyld4 语义：主二进制有 trie 时只查 trie

@@ -121,7 +121,9 @@ targets:
         # jlihook dylib（jlihook/QuartzJliHook.c，RTLD_GLOBAL dlopen 后
         # apple_main 按加载序命中其导出 _main），参照系 Prisma/Amethyst
         # -fuse-ld=lld 全量导出。ios.yml 有双通道断言）。
-        OTHER_LDFLAGS: ["-Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt"]
+        OTHER_LDFLAGS:
+          - "-Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt"
+          - "-Wl,-rpath,@executable_path/ios-lwjgl/natives/26.2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"
         MARKETING_VERSION: "0.2.64"

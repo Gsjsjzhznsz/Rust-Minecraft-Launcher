@@ -4814,6 +4814,16 @@ fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::pat
 /// 解析版本 JSON（含 inheritsFrom 链）并装配 LaunchPlan。
 /// 实例隔离：instance_id 有值时游戏目录 = 实例目录（saves/mods/config 隔离，
 /// 资产/库仍全局共享，与 FCL 的版本隔离语义一致）。
+/// iOS 内置 LWJGL pack 根目录（Xcode folder reference 复制到 .app/ios-lwjgl）。
+/// 桌面/Android 不会调用；保留函数便于单元/条件编译。
+fn ios_lwjgl_root() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ios-lwjgl")
+}
+
 fn build_plan_for(
     version_id: &str,
     instance_id: Option<&str>,
@@ -4847,6 +4857,9 @@ fn build_plan_for(
         .collect();
 
     let mc_dir = paths::minecraft_dir();
+    #[cfg(target_os = "ios")]
+    let natives_root = ios_lwjgl_root().join("natives");
+    #[cfg(not(target_os = "ios"))]
     let natives_root = mc_dir.join("natives");
     // v0.2.42 版本隔离（FCL/HMCL 同款语义）：设置开启且未选实例 → gameDir
     // 落 versions/<v>/（saves/mods/config 按版本独立；assets/libraries 仍全局共享）。
@@ -4895,6 +4908,9 @@ fn build_plan_for(
     // + 剔除 Mojang org.lwjgl:* 同语义（jvmops lwjgl_classes_jar 机制复用）。
     let lwjgl_jar = if quartz_core::sdl::needs_sdl(version_id) && sdl_runtime_ok {
         Some(quartz_core::sdl::merged_jar())
+    } else if cfg!(target_os = "ios") {
+        let jar = ios_lwjgl_root().join("lwjgl-ios.jar");
+        jar.exists().then_some(jar)
     } else if cfg!(target_os = "android") {
         let _ = lwjgl::upgrade_in_place();
         if lwjgl::is_installed() {

@@ -610,8 +610,12 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     // LD_LIBRARY_PATH 先行：libjvm 依赖 libjava/libverify/libzip 族
     // （Android v0.2.45 依赖先行教训同款），dyld 自行解析；iOS pack 的
     // libjvm 在 lib/server/，JDK8 libjli 在 lib/jli/ —— 三级全部入库。
-    setenv("LD_LIBRARY_PATH", [NSString stringWithFormat:@"%@:%@:%@:%@:%@",
-        jreLib, jreLibJli, jreLibServer, jreBin, jreLib].UTF8String, 1);
+    NSString *nativesDir = plan[@"natives_dir"] ?: @"";
+    setenv("LD_LIBRARY_PATH", [NSString stringWithFormat:@"%@:%@:%@:%@:%@:%@",
+        nativesDir, jreLib, jreLibJli, jreLibServer, jreBin, jreLib].UTF8String, 1);
+    // LWJGL/Prisma dylib 的 @rpath/依赖解析；iOS 上 dyld 对 app 内路径允许。
+    setenv("DYLD_LIBRARY_PATH", [NSString stringWithFormat:@"%@:%@:%@:%@:%@:%@",
+        nativesDir, jreLib, jreLibJli, jreLibServer, jreBin, jreLib].UTF8String, 1);
     setenv("PATH", [NSString stringWithFormat:@"%@:/usr/bin:/bin:%@", jreBin, NSHomeDirectory()].UTF8String, 1);
     setenv("HACK_IGNORE_START_ON_FIRST_THREAD", "1", 1);
     // JVM 不吃 CWD 参数（jvmops 已把 -XX:ErrorFile 等写成绝对路径）；
