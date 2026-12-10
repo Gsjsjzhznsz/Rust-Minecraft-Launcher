@@ -34,6 +34,11 @@ concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # 固定工具链：stable 自动更新会改变 rustc hash，使 677MB cargo target
+  # 缓存整体失效（2026-12-10 从 1.98 自动升到 1.100.1，Sunrise 被迫全量重编）。
+  RUST_VERSION: "1.100.1"
+
 jobs:
   build:
     # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26 系列）；
@@ -53,7 +58,8 @@ jobs:
       # ---- 工具链 ----
       - name: Rust stable + iOS target
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
           rustup target add aarch64-apple-ios
           rustc --version && cargo --version
 
@@ -96,7 +102,7 @@ jobs:
           path: apps/shell-tauri/src-tauri/target
           # key 绑源码内容（不是 lock/SHA）：同一份源码才能复用 target；
           # 源码变化必然 miss，避免把旧 target 的 mtime 抬新后误判 fresh。
-          key: ios-cargo-v4-aarch64-apple-ios-${{ hashFiles('apps/shell-tauri/src-tauri/**/*.rs', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/Cargo.toml', 'Cargo.lock', 'crates/**/*.rs', 'crates/**/Cargo.toml') }}
+          key: ios-cargo-v4-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('apps/shell-tauri/src-tauri/**/*.rs', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/Cargo.toml', 'Cargo.lock', 'crates/**/*.rs', 'crates/**/Cargo.toml') }}
           restore-keys: ios-cargo-v4-aarch64-apple-ios-
       # v0.2.68 提速①：Sunrise 引擎宿主 isolated workspace（crates/sunrise-embed，
       # wgpu 30 + 上游四 fork [patch]）此前从未缓存 —— 每轮全量重编 wgpu/naga
@@ -109,7 +115,7 @@ jobs:
           path: crates/sunrise-embed/target
           # key 绑 Sunrise 源码内容 + 补丁；源码变更必须 miss，不能靠
           # restore-keys 跨源码复用（cargo 主要按 mtime 判 fresh）。
-          key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
+          key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
           restore-keys: ios-sunrise-embed-v2-aarch64-apple-ios-
 
       # actions/cache 解包后的 target mtime 仍是上一轮时间；只有在**源码内容
