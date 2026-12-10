@@ -4948,6 +4948,25 @@ fn build_plan_for(
         skin_server_url,
     })
     .map_err(|e| format!("启动计划装配失败：{e}"))?;
+
+    // iOS：Prisma/Amethyst 同源 LWJGL pack 的显式 native 属性。仅靠
+    // java.library.path 不够：liblwjgl 的 OpenAL/OpenGL/SPIR-V 加载器读
+    // 专属 Configuration 属性，且依赖 @rpath 解析。
+    #[cfg(target_os = "ios")]
+    {
+        let nd = plan.natives_dir.display().to_string();
+        plan.jvm_args.push(format!("-Djava.library.path={nd}"));
+        plan.jvm_args.push(format!("-Djna.boot.library.path={nd}"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.openal.libname={nd}/libopenal.dylib"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/libEGL.dylib"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/libGLESv2.dylib"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/libspirv-cross-c-shared.0.dylib"));
+        plan.jvm_args.push("-Dorg.lwjgl.system.allocator=system".into());
+        plan.jvm_args.push("-Dorg.lwjgl.glfw.checkThread0=false".into());
+        plan.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
+        plan.jvm_args.push("-Dpojav.lwjgl.version=3.4.1".into());
+    }
     Ok((version, plan, major))
 }
 
