@@ -4928,7 +4928,7 @@ fn build_plan_for(
     // 端口经 skin_server_url 传给 jvmops 注入 -javaagent（authlib-injector）。
     let skin_server_url =
         quartz_core::skin::ensure_server(&account).map_err(|e| format!("皮肤服务启动失败：{e}"))?;
-    let plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
+    let mut plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
         ctx: &ctx,
         version: &version,
         allowed_libs: &allowed,
