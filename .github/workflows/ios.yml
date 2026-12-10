@@ -107,9 +107,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: crates/sunrise-embed/target
-          # TEMP: 复用旧 677MB target 验证 writable-natives 修复。
-          key: ios-sunrise-embed-v1-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
-          restore-keys: ios-sunrise-embed-v1-aarch64-apple-ios-
+          # key 绑 Sunrise 源码内容 + 补丁；源码变更必须 miss，不能靠
+          # restore-keys 跨源码复用（cargo 主要按 mtime 判 fresh）。
+          key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
+          restore-keys: ios-sunrise-embed-v2-aarch64-apple-ios-
 
       # actions/cache 解包后的 target mtime 仍是上一轮时间；只有在**源码内容
       # 完全一致**（cache-hit == true）时抬 mtime 才安全，否则会掩盖源码变化。
