@@ -4875,6 +4875,34 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
             dst.display()
         );
     }
+
+    // Prisma 的渲染器和 LWJGL 同处 Frameworks/；Quartz 的 iOS 桥按
+    // <game_root>/renderers/<pack_id>/ 找 dylib。把整包目录软链到该
+    // 约定路径，等价于 Prisma 的“同一 Frameworks 目录”，同时避免
+    // 为每个依赖再做一次 80MB 拷贝。
+    let renderer_dir = paths::game_root()
+        .join("renderers")
+        .join("ios-mobilegl-moltenvk");
+    if let Some(parent) = renderer_dir.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if !renderer_dir.exists() {
+        #[cfg(unix)]
+        {
+            match std::os::unix::fs::symlink(&dst, &renderer_dir) {
+                Ok(()) => eprintln!(
+                    "[quartz] iOS 渲染器目录软链：{} -> {}",
+                    renderer_dir.display(),
+                    dst.display()
+                ),
+                Err(e) => eprintln!(
+                    "[quartz] iOS 渲染器目录软链失败（{}）：{}；继续用直连 native 兜底",
+                    renderer_dir.display(),
+                    e
+                ),
+            }
+        }
+    }
     Ok(root)
 }
 
