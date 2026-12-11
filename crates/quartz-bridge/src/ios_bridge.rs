@@ -1141,6 +1141,12 @@ mod ios_impl {
         });
     }
 
+    /// `void pojavRewindEvents(void)` —— Prisma GLFW Functions 表必需。
+    /// 事件队列当前不提供倒带语义；Java 侧仅在窗口/输入重置时调用，no-op
+    /// 不改变启动；后续做输入直调链时再实现。
+    #[export_name = "pojavRewindEvents"]
+    pub extern "C" fn pojav_rewind_events() {}
+
     /// `void pojavStopPumping(void)`。
     #[export_name = "pojavStopPumping"]
     pub extern "C" fn pojav_stop_pumping() {
