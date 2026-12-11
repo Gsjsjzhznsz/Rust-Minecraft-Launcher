@@ -154,7 +154,7 @@
     <div class="kv" style="gap:8px">
       <select bind:value={logSelect}>
         {#if settingsState.logs.length === 0}
-          <option value="">暂无日志（先启动一次游戏）</option>
+          <option value="">暂无日志（App 启动即写入 launcher-*.log；游戏日志需启动一次游戏）</option>
         {:else}
           {#each settingsState.logs as l (l.name)}
             <option value={l.name}>{l.name}（{bytes(l.size)}，{new Date(l.modifiedMs).toLocaleString()}）</option>
@@ -191,6 +191,12 @@
       游戏崩溃时：① 选择 launch-*.log 查看尾部 ② 上传 mclo.gs 得到分享链接
       ③ 把链接与退出码一起发给开发者。异常退出（非 0）的崩溃证据（hs_err / logcat
       摘录）已由启动器自动落盘并附在退出详情里。
+    </p>
+    <p class="page-sub">
+      <b>启动器事件日志（launcher-*.log）</b>：App 每次启动都会写入 —— 启动器版本、
+      存储根与模式、页面切换、登录、下载/导入任务、引擎启停与错误全链。黑屏或
+      启动失败时重启 App 进本页，选最新的 launcher-*.log 点「查看尾部」即可看到根因，
+      无需连接电脑抓 logcat。
     </p>
     <p class="page-sub">
       <b>启动闪退（app 直接退出）时</b>：闪退日志仍已落盘 —— 重开本 App 进「日志查看」页，

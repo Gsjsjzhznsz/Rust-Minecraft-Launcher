@@ -5,6 +5,13 @@
 
 **业界第一个 Rust 核心 + 五端同构的 Minecraft: Java Edition 启动器（立项代号 Quartz）。**
 
+> **非官方声明（Minecraft EULA 合规）**：Quartz 是独立的非官方第三方启动器，
+> 与 Mojang Studios / Microsoft / Xbox Game Studios 无任何从属或合作关系；
+> 不分发任何 Minecraft 游戏文件（版本清单/库/资源全部运行时取自 Mojang 官方
+> 服务器）；加入正版服务器需已购买 Minecraft: Java Edition 并登录 Microsoft
+> 账号，离线模式仅供已购玩家单机/局域网使用。详见
+> [docs/EULA_COMPLIANCE.md](docs/EULA_COMPLIANCE.md)。
+
 方案 A 架构：Tauri 2 / 系统 WebView UI（ui-pack 可实时热更）+ Rust 启动器核心
 + 各端原生游戏表面。目标平台：Android / iOS / macOS (ARM) / Windows (ARM) / 鸿蒙 NEXT。
 

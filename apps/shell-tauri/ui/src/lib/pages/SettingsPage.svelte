@@ -497,6 +497,36 @@
       <div class="kv"><span class="kv-key">开源许可</span><span class="kv-val">GPL-3.0</span></div>
     </div>
 
+    <!-- v0.2.71 EULA 合规声明（PojavLauncher/Zalith Launcher 2 同款口径）：
+         非官方声明 + 商标归属 + 授权要求 + 官方来源说明，四要素缺一不可 -->
+    <div class="card panel rise" style="--i:2">
+      <div class="card-title-row">
+        <Icon name="check" />
+        <h3>Minecraft EULA 合规声明</h3>
+      </div>
+      <p class="page-sub">
+        <b>Quartz 是独立的非官方第三方启动器</b>，与 Mojang Studios、Microsoft
+        Corporation、Xbox Game Studios 无任何从属、授权或合作关系。
+        "Minecraft" 及 "我的世界" 是 Mojang Synergies AB / Microsoft Corporation
+        的注册商标，相关标识仅作描述性使用。
+      </p>
+      <p class="page-sub">
+        <b>游戏文件来源</b>：本启动器不分发 Minecraft 客户端、资源或任何 Mojang
+        制作的内容 —— 版本清单、库与资源文件全部在运行时从 Mojang 官方服务器
+        （piston-meta.mojang.com / libraries.minecraft.net / resources.download.minecraft.net）
+        获取（镜像档位仅改传输通道，文件本体与校验和均为官方原件）。
+      </p>
+      <p class="page-sub">
+        <b>授权要求</b>：加入正版服务器与 Realms 需已购买 Minecraft: Java Edition
+        并通过 Microsoft 账号登录；离线模式仅供已购玩家单机/局域网使用。
+        本启动器免费开源，不销售游戏内容，不提供任何绕过授权的途径。
+      </p>
+      <p class="page-sub">
+        条款全文：<a href="https://www.minecraft.net/eula" target="_blank" rel="noreferrer">Minecraft EULA</a>
+        · <a href="https://www.minecraft.net/usage-guidelines" target="_blank" rel="noreferrer">Usage Guidelines（使用指南）</a>
+      </p>
+    </div>
+
     <div class="card panel rise" style="--i:2">
       <div class="card-title-row">
         <Icon name="file" />

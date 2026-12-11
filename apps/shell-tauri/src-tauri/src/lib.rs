@@ -1128,6 +1128,18 @@ fn migrate_root(from: PathBuf, to: PathBuf, app: AppHandle) {
 fn reinit_storage(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let old_root = paths::game_root();
     let diag = init_storage();
+    // v0.2.71：根可能变化（授权/回退切换）——事件日志句柄必须同步重定向，
+    // 否则根切换后当天事件继续写旧根文件（同 setup 的根因闭环）。
+    quartz_core::eventlog::reinit();
+    quartz_core::eventlog::event(
+        "APP",
+        &format!(
+            "存储重解析：{}（mode={}，layout_ok={}）",
+            diag.root.display(),
+            diag.mode,
+            diag.layout_ok
+        ),
+    );
     *STORAGE_DIAG.lock().map_err(|_| "内部状态锁异常")? = Some(diag.clone());
     let new_root = paths::game_root();
     // 游戏运行中不迁移（避免拷贝正在被 JVM 读写的文件）；同时防并发迁移。
@@ -1438,6 +1450,14 @@ pub fn launcher_log(line: &str) {
 // ---------------------------------------------------------------------------
 // 启动日志查看（设置页：最近日志列表 + 尾部读取）
 // ---------------------------------------------------------------------------
+
+/// UI 侧低频事件落盘（v0.2.71）：页面切换、登录动作、引擎启停等前端可见
+/// 事件由前端逐条交给本命令进 launcher-YYYYMMDD.log —— 用户裁定「就算
+/// 启动器启动什么都不干都必须要有日志」，事件日志不能只覆盖后端链路。
+#[tauri::command]
+fn log_event(cat: String, msg: String) {
+    quartz_core::eventlog::event(&cat, &msg);
+}
 
 /// 日志文件条目。
 #[derive(Serialize)]
@@ -6284,19 +6304,24 @@ pub fn run() {
         // quartz-rustmc 引擎 crate（AOT 原生码）+ rustmc_bridge 命令组 +
         // Android NativeActivity / iOS CAMetalLayer 直渲染（见 QuartzRustMcUi.m）。
         .setup(|_app| {
-            // v0.2.70：启动器启动事件落盘 launcher 日志（会话起点，与后续
-            // 各步事件对时）。
-            launcher_log(&format!(
-                "启动器启动 v{}（os={}）",
-                env!("CARGO_PKG_VERSION"),
-                platform::default_hal().os().rule_name()
-            ));
             // 启动即清理失败下载的残留缓存（回收空间，断「塞满分区 → 闪退」循环），
             // 再解析真实可写存储并创建标准目录布局（诊断信息供 UI 展示）。
             cleanup_stale_partials();
             let diag = init_storage();
+            // v0.2.71 黑屏/日志双报告的真正根因闭环：run() 最先
+            // eventlog::init() 时根还是回退路径，init_storage 已把根切到
+            // 公共/外部/内部目录 —— 此刻必须重定向事件日志句柄，否则当天
+            // 全部启动器事件（启动/任务/登录/设置变更）都写进旧根文件，
+            // 日志页只扫当前根，用户永远看不到（实锤「平时的事件都不会
+            // 生成启动器日志」）。
+            quartz_core::eventlog::reinit();
+            // 启动器启动 + 存储诊断在根注入之后落盘：真实根的
+            // launcher-YYYYMMDD.log 从第一行起就在日志页可见（用户裁定
+            // 「就算启动器启动什么都不干都必须要有日志」）。
             launcher_log(&format!(
-                "存储初始化：{}（mode={}，layout_ok={}）",
+                "启动器启动 v{}（os={}，root={}，mode={}，layout_ok={}）",
+                env!("CARGO_PKG_VERSION"),
+                platform::default_hal().os().rule_name(),
                 diag.root.display(),
                 diag.mode,
                 diag.layout_ok
@@ -6305,6 +6330,38 @@ pub fn run() {
             // 参照实现 TaskSystem 1:1 接线：全局任务流变更 → task://update 事件（任务菜单侧板）
             let handle = _app.handle().clone();
             quartz_core::game::TaskSystem::global().set_notifier(Box::new(move |flow| {
+                // v0.2.71：任务流事件同步落盘（下载/导入/修复/运行时/启动编排
+                // 全链）——按 (id, stage, error) 去重，阶段推进与终态各记一条，
+                // 防百分比高频刷新刷爆日志文件。
+                static LOGGED_TASK_STAGES: std::sync::OnceLock<
+                    std::sync::Mutex<std::collections::HashSet<String>>,
+                > = std::sync::OnceLock::new();
+                let mark = format!(
+                    "{}|{}|{}",
+                    flow.id,
+                    flow.stage,
+                    flow.error.as_deref().unwrap_or("")
+                );
+                let fresh = LOGGED_TASK_STAGES
+                    .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(mark);
+                if fresh {
+                    quartz_core::eventlog::event(
+                        "TASK",
+                        &format!(
+                            "{}（{}）：stage={}{}",
+                            flow.label,
+                            flow.kind,
+                            flow.stage,
+                            flow.error
+                                .as_deref()
+                                .map(|e| format!("，错误={e}"))
+                                .unwrap_or_default()
+                        ),
+                    );
+                }
                 let _ = handle.emit("task://update", flow);
             }));
             Ok(())
@@ -6344,6 +6401,7 @@ pub fn run() {
             repair_assets,
             list_logs,
             read_log_tail,
+            log_event,
             list_loader_versions,
             install_loader_cmd,
             list_instances,

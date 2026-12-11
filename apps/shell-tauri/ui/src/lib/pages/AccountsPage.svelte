@@ -606,6 +606,15 @@
           />
           <button class="btn btn-primary" disabled={adding} onclick={submitAdd}>添加</button>
         </div>
+        <!-- v0.2.71 EULA 合规（HMCL 同款警示）：离线模式不校验购买状态，
+             必须明示正版要求，避免被解读为鼓励无授权游玩 -->
+        <div class="alert alert-warn" style="margin-top:8px">
+          <b>正版授权提示（Minecraft EULA）</b>：离线模式不验证购买状态，仅供
+          <b>已购买 Minecraft: Java Edition</b> 的玩家用于单人游戏与局域网联机。
+          加入正版服务器、使用 Realms 或 Microsoft 登录请选择「微软账号」方式；
+          未购买请在 minecraft.net 购买后再使用本启动器。Quartz 是非官方第三方
+          启动器，与 Mojang/Microsoft 无从属关系。
+        </div>
       {:else if loginMethod === "microsoft"}
         <p class="page-sub">设备码流程：验证代码自动复制到剪贴板 → 浏览器完成授权 → 自动回到应用</p>
         {#if settingsState.azureState.startsWith("未配置")}

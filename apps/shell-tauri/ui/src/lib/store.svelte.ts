@@ -702,11 +702,14 @@ export async function addAccount(name: string): Promise<boolean> {
   }
   try {
     const acc = await invoke<Account>("offline_login", { name });
+    /* v0.2.71：登录事件落盘（launcher-YYYYMMDD.log 可回放账号变化轨迹） */
+    void invoke("log_event", { cat: "AUTH", msg: `离线登录成功：${acc.username}` }).catch(() => {});
     toast(`已添加账号 ${acc.username}`, "ok");
     await loadAccounts();
     return true;
   } catch (e) {
     accountsState.error = String(e);
+    void invoke("log_event", { cat: "AUTH", msg: `离线登录失败：${String(e)}` }).catch(() => {});
     return false;
   }
 }
@@ -1378,6 +1381,8 @@ function onLoaderProgress(p: DownloadProgress) {
 
 /* ============ 微软 / authlib ============ */
 export async function startMsLogin() {
+  /* v0.2.71：微软登录启动事件落盘 */
+  void invoke("log_event", { cat: "AUTH", msg: "微软设备码登录开始" }).catch(() => {});
   try {
     await invoke("ms_login");
   } catch (e) {
@@ -1398,9 +1403,11 @@ function onMsPrompt(dc: MsPrompt) {
 function onMsResult(r: MsResult) {
   if (r.ok && r.account) {
     settingsState.msResult = { ok: true, text: `微软登录成功：${r.account.username}` };
+    void invoke("log_event", { cat: "AUTH", msg: `微软登录成功：${r.account.username}` }).catch(() => {});
     void loadAccounts();
   } else {
     settingsState.msResult = { ok: false, text: `微软登录失败：${r.error ?? "未知错误"}` };
+    void invoke("log_event", { cat: "AUTH", msg: `微软登录失败：${r.error ?? "未知错误"}` }).catch(() => {});
   }
 }
 
@@ -1515,6 +1522,10 @@ export async function copyExitDetail() {
 export function showPage(page: Page) {
   session.page = page;
   session.subTitle = "";
+  /* v0.2.71：页面切换事件落盘（用户裁定「就算启动器启动什么都不干
+     都必须要有日志」—— 用户可见事件逐条进 launcher-YYYYMMDD.log，
+     重启后日志页可直接回放本次会话的操作轨迹）。静默失败不干扰 UI。 */
+  void invoke("log_event", { cat: "UI", msg: `切换页面：${page}` }).catch(() => {});
   if (page === "versions") void refreshInstances();
   if (page === "settings") void loadSettings();
   if (page === "accounts") void refreshAuthlib();

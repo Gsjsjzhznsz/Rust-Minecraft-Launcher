@@ -77,6 +77,50 @@ pub fn init() {
     event("APP", "事件日志系统就绪（自动清理已启动）");
 }
 
+/// 存储根切换后重定向事件日志（v0.2.71）。
+///
+/// Android 真机根因（用户 v0.2.69/0.2.70 实测「就算启动器启动什么都不干
+/// 都不应该没有日志」「平时的事件都不会生成启动器日志」实锤链条）：
+/// `run()` 最先 `eventlog::init()` 时 paths::game_root() 还没被 init_storage
+/// 注入真实根，文件句柄缓存在回退根（/storage/emulated/0/Android/data/<pkg>/
+/// files/.minecraft/logs/）；init_storage 把根切到公共/外部/内部目录后，
+/// 当天所有后续事件仍写进旧句柄（写日志页只扫当前根 —— 用户永远看不到），
+/// 直到跨天滚动才重算路径。本函数重开当前日期文件到新 logs_dir；
+/// 目录未变化时为无操作（桌面/iOS 不注入则恒等）。
+pub fn reinit() {
+    let dir = crate::paths::logs_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let day = today_string();
+    let path = dir.join(format!("launcher-{day}.log"));
+    let mut guard = match STATE.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    let Some(st) = guard.as_mut() else {
+        // 尚未初始化：直接返回，下次 write_line 的惰性 init 会以当前
+        // logs_dir 开文件（不在此处调 init，避免锁重入）。
+        return;
+    };
+    if st.path == path {
+        return;
+    }
+    st.file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok();
+    st.path = path;
+    st.day = day;
+    drop(guard);
+    event(
+        "APP",
+        &format!(
+            "存储根切换，事件日志重定向到 {}",
+            crate::paths::logs_dir().display()
+        ),
+    );
+}
+
 /// 记录一条 INFO 级事件。
 pub fn event(cat: &str, msg: &str) {
     write_line("INFO", cat, msg);
@@ -124,18 +168,19 @@ fn write_line(level: &str, cat: &str, msg: &str) {
     let Some(st) = guard.as_mut() else { return };
 
     // 跨天滚动：新文件 + 记一次后台清理。
+    // v0.2.71：目录实时取 paths::logs_dir()（旧代码取 st.path.parent() ——
+    // 句柄缓存的旧根，根切换+跨天叠加时继续写丢）。目录不存在则补建。
     if st.day != today {
-        let dir = st.path.parent().map(|p| p.to_path_buf());
-        if let Some(dir) = dir {
-            let path = dir.join(format!("launcher-{today}.log"));
-            st.file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .ok();
-            st.path = path;
-            st.seq = 0;
-        }
+        let dir = crate::paths::logs_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("launcher-{today}.log"));
+        st.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        st.path = path;
+        st.seq = 0;
         st.day = today.clone();
         if st.last_cleanup_day != today {
             st.last_cleanup_day = today;
