@@ -794,8 +794,10 @@ int quartz_jvm_reentry_main(int argc, char *argv[]) {
 // 重定位是 pojav* / 输入注入全表落地 final binary 的唯一确定性引用链
 //（MC patched natives 运行时 dlopen 绑定面同样依赖本锚点）。
 extern void quartz_shell_ios_bridge_anchor(void);
+extern void quartz_bridge_ios_jni_keepalive(void);
 
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
+    quartz_bridge_ios_jni_keepalive();
     @autoreleasepool {
         quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转，见上注）
         if (gQuartzJvmUsed) {
