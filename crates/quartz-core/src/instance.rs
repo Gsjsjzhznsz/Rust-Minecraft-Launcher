@@ -298,10 +298,21 @@ fn effective_concurrency() -> usize {
     crate::settings::effective_download_concurrency()
 }
 
-/// 标准布局安装的规则上下文：os 按 linux 处理（Mojang 清单没有 android 条目），
-/// arch 沿用 host（arm64 / x86_64）。
+/// 标准布局安装的规则上下文：Android/桌面按 linux 处理（Mojang 清单没有
+/// android 条目），arch 沿用 host（arm64 / x86_64）。
+///
+/// iOS 必须按 **osx** 规则评估：Mojang 的 `ca.weblite:java-objc-bridge`
+/// 只挂在 osx 条目下；若继续用 linux，MacosUtil 会在 setWindowColorSpace
+/// 时 ClassNotFound（launch-1797008412 实锤）。arch 固定 arm64。
 pub fn standard_rules_ctx() -> RuntimeCtx {
-    RuntimeCtx::new("linux", crate::host_arch())
+    #[cfg(target_os = "ios")]
+    {
+        RuntimeCtx::new("osx", "arm64")
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        RuntimeCtx::new("linux", crate::host_arch())
+    }
 }
 
 fn download_progress(

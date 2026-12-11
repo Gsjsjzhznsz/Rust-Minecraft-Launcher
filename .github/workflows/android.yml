@@ -23,9 +23,8 @@ on:
         description: "Release 说明（支持 Markdown）"
         required: false
         default: ""
-  push:
-    branches: ["main"]
-    tags: ["v*"]
+  # iOS 引擎修复期间按用户要求不再因 main push 自动构建 APK。
+  # 需要 Android 包时手动 workflow_dispatch。
 
 permissions:
   contents: write

@@ -5222,6 +5222,33 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
     Ok(root)
 }
 
+/// iOS：MC 26.2 默认 OpenGL backend 会走 MacosUtil → ca.weblite.objc
+/// → JNA；iOS 没有 macOS JNA，直接 ClassNotFound/UnsatisfiedLink。Quartz
+/// 先走 Prisma 的 iOS 主推 Vulkan/MoltenVK 后端，绕开 MacosUtil；
+/// options.txt 明确指定 preferredGraphicsBackend:"vulkan"。
+#[cfg(target_os = "ios")]
+fn ensure_ios_vulkan_option(game_dir: &Path) {
+    let path = game_dir.join("options.txt");
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut replaced = false;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("preferredGraphicsBackend:") {
+            lines.push("preferredGraphicsBackend:\"vulkan\"".to_string());
+            replaced = true;
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    if !replaced {
+        lines.push("preferredGraphicsBackend:\"vulkan\"".to_string());
+    }
+    text = lines.join("\n") + "\n";
+    if let Err(e) = std::fs::write(&path, text) {
+        eprintln!("[quartz] iOS options.txt 写入失败（{}）：{e}", path.display());
+    }
+}
+
 fn build_plan_for(
     version_id: &str,
     instance_id: Option<&str>,
@@ -5371,6 +5398,8 @@ fn build_plan_for(
         plan.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
         plan.jvm_args.push("-Dpojav.lwjgl.version=3.4.1".into());
     }
+    #[cfg(target_os = "ios")]
+    ensure_ios_vulkan_option(&plan.working_dir);
     Ok((version, plan, major))
 }
 
