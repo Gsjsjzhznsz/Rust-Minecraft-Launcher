@@ -48,6 +48,15 @@ pub struct ChunkDraw<'a> {
     pub verts: u32,
 }
 
+/// 离屏截帧像素统计（CI 像素级断言用：黑屏/花屏直接定论）。
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureStats {
+    /// RGB 和 > 30 的像素占比（0.0..=1.0）。
+    pub nonblack_frac: f32,
+    /// 独立 RGB 颜色数。
+    pub colors: usize,
+}
+
 /// wgpu 实例（后端按平台收敛：iOS=Metal，Android=Vulkan|GLES，其余全开）。
 pub fn make_instance() -> wgpu::Instance {
     let backends = if cfg!(target_os = "ios") {
@@ -474,12 +483,7 @@ impl Gpu {
             .create_view(&wgpu::TextureViewDescriptor::default());
 
         // HUD 顶点上传（容量截断）
-        let max_v = (64 * 1024 / std::mem::size_of::<HudVtx>()) as usize;
-        let hud_slice: &[HudVtx] = if hud.len() > max_v {
-            &hud[..max_v]
-        } else {
-            hud
-        };
+        let hud_slice = hud_clamped(hud);
         if !hud_slice.is_empty() {
             let bytes = bytemuck::cast_slice(hud_slice);
             self.queue.write_buffer(&self.hud_vb, 0, bytes);
@@ -490,54 +494,197 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: sky[0] as f64,
-                            g: sky[1] as f64,
-                            b: sky[2] as f64,
-                            a: sky[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-
-            pass.set_pipeline(&self.world_pipeline);
-            pass.set_bind_group(0, &self.world_bg, &[]);
-            for c in chunks {
-                if c.verts == 0 {
-                    continue;
-                }
-                pass.set_vertex_buffer(0, c.buf.slice(..));
-                pass.draw(0..c.verts, 0..1);
-            }
-
-            if !hud_slice.is_empty() {
-                pass.set_pipeline(&self.hud_pipeline);
-                pass.set_bind_group(0, &self.hud_bg, &[]);
-                pass.set_vertex_buffer(0, self.hud_vb.slice(..));
-                pass.draw(0..hud_slice.len() as u32, 0..1);
-            }
-        }
+        self.record_main_pass(&mut enc, &view, &self.depth_view, chunks, hud_slice, sky);
         self.queue.submit([enc.finish()]);
         frame.present();
         Ok(())
+    }
+
+    /// main pass 记录（draw_frame 与 capture_frame_png 共用）：世界 + HUD
+    /// 同 pass 绘制，清屏 = 天空色，深度 Depth24Plus 清 1.0 不回存。
+    fn record_main_pass(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        chunks: &[ChunkDraw],
+        hud_slice: &[HudVtx],
+        sky: [f32; 4],
+    ) {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("main"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: sky[0] as f64,
+                        g: sky[1] as f64,
+                        b: sky[2] as f64,
+                        a: sky[3] as f64,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        pass.set_pipeline(&self.world_pipeline);
+        pass.set_bind_group(0, &self.world_bg, &[]);
+        for c in chunks {
+            if c.verts == 0 {
+                continue;
+            }
+            pass.set_vertex_buffer(0, c.buf.slice(..));
+            pass.draw(0..c.verts, 0..1);
+        }
+
+        if !hud_slice.is_empty() {
+            pass.set_pipeline(&self.hud_pipeline);
+            pass.set_bind_group(0, &self.hud_bg, &[]);
+            pass.set_vertex_buffer(0, self.hud_vb.slice(..));
+            pass.draw(0..hud_slice.len() as u32, 0..1);
+        }
+    }
+
+    /// 离屏截帧：同管线/同 main pass 渲到无头纹理（COPY_SRC）并回读
+    /// RGBA 编码 PNG 返回（附带像素统计）。桌面镜像测试（examples/mirror）
+    /// 与 CI 像素级回归用——不依赖 X11 截图工具，黑屏/花屏直接看像素定论。
+    pub fn capture_frame_png(
+        &self,
+        chunks: &[ChunkDraw],
+        hud: &[HudVtx],
+        sky: [f32; 4],
+    ) -> Result<(Vec<u8>, CaptureStats), String> {
+        let (w, h) = (self.screen[0].max(1), self.screen[1].max(1));
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture-color"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = depth_texture(&self.device, w, h);
+
+        let hud_slice = hud_clamped(hud);
+        if !hud_slice.is_empty() {
+            let bytes = bytemuck::cast_slice(hud_slice);
+            self.queue.write_buffer(&self.hud_vb, 0, bytes);
+        }
+
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("capture"),
+            });
+        self.record_main_pass(&mut enc, &color_view, &depth.1, chunks, hud_slice, sky);
+
+        // 回读：每行按 4 字节对齐 256（wgpu COPY 约束）
+        let bpr = (w as usize * 4).div_ceil(256) * 256;
+        let read = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture-read"),
+            size: (bpr * h as usize) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr as u32),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([enc.finish()]);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let slice = read.slice(..);
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::Maintain::Wait);
+        rx.recv()
+            .map_err(|e| format!("map 回执通道：{e}"))?
+            .map_err(|e| format!("map：{e}"))?;
+        let data = slice.get_mapped_range();
+
+        // BGRA → RGBA（lavapipe/多数桌面交换链首选 Bgra8Unorm）
+        let swizzle = matches!(
+            self.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut nonblack: u64 = 0;
+        let mut colors = std::collections::HashSet::new();
+        for y in 0..h as usize {
+            let row = &data[y * bpr..y * bpr + (w as usize) * 4];
+            let out = &mut rgba[y * (w as usize) * 4..(y + 1) * (w as usize) * 4];
+            for x in 0..w as usize {
+                let (p0, p1, p2, a) = (row[x * 4], row[x * 4 + 1], row[x * 4 + 2], row[x * 4 + 3]);
+                let (r, g, b) = if swizzle { (p2, p1, p0) } else { (p0, p1, p2) };
+                out[x * 4] = r;
+                out[x * 4 + 1] = g;
+                out[x * 4 + 2] = b;
+                out[x * 4 + 3] = a;
+                if u32::from(r) + u32::from(g) + u32::from(b) > 30 {
+                    nonblack += 1;
+                }
+                colors.insert((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
+            }
+        }
+        drop(data);
+        read.unmap();
+
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut pe = png::Encoder::new(&mut out, w, h);
+            pe.set_color(png::ColorType::Rgba);
+            pe.set_depth(png::BitDepth::Eight);
+            let mut wtr = pe.write_header().map_err(|e| format!("png 头：{e}"))?;
+            wtr.write_image_data(&rgba)
+                .map_err(|e| format!("png 数据：{e}"))?;
+        }
+        let total = (w as u64) * (h as u64);
+        let stats = CaptureStats {
+            nonblack_frac: nonblack as f32 / total.max(1) as f32,
+            colors: colors.len(),
+        };
+        Ok((out.into_inner(), stats))
+    }
+}
+
+/// HUD 顶点容量截断（固定 64KB 顶点缓冲，超长截断；draw/capture 共用）。
+fn hud_clamped(hud: &[HudVtx]) -> &[HudVtx] {
+    let max_v = (64 * 1024 / std::mem::size_of::<HudVtx>()) as usize;
+    if hud.len() > max_v {
+        &hud[..max_v]
+    } else {
+        hud
     }
 }
 

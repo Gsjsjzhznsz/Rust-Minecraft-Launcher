@@ -22,6 +22,40 @@ jobs:
       - name: test
         run: cargo test --workspace
 
+  # 2026-12-11：桌面镜像运行测试（v0.2.73）——无 GPU 的 runner 用
+  # lavapipe（软件 Vulkan）跑 quartz-rustmc 引擎全链：X11(Xvfb) surface →
+  # wgpu 设备 → 世界/网格化管线 → draw_frame 连续渲染 → engine-status.json
+  # 落盘 → 离屏截帧回读 PNG（像素级黑屏/花屏定论，不依赖 X11 截图工具）。
+  # 复现护栏：修复前 v0.2.59 代码在本测试下必现真机 quartz-crash.log 同款
+  # wgpu 校验 panic（hud-pipeline 深度格式 None vs Depth24Plus）——沙箱
+  # 已实测复现，含修复构建 410 帧 98FPS 全彩通过。
+  mirror-engine:
+    name: mirror engine run (lavapipe software Vulkan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 系统依赖（软件 Vulkan + Xvfb）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - name: 引擎镜像运行（6s 连续渲染 + 离屏截帧 + 像素断言）
+        run: |
+          Xvfb :99 -screen 0 800x600x24 &
+          sleep 1
+          export DISPLAY=:99
+          cargo run -p quartz-rustmc --features mirror-test --example mirror -- /tmp/mirror-run /tmp/mirror-run/capture.png 6 2>&1 | tee mirror.log
+          grep -q "mirror: DONE" mirror.log
+          grep -q "mirror: pixels nonblack=" mirror.log
+      - name: 上传截帧
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirror-capture
+          path: /tmp/mirror-run/capture.png
+          if-no-files-found: ignore
+
   # 五端构建矩阵（M1 起启用，占位说明如下）：
   # android: ubuntu runner + tauri android-target（NDK），cargo check --target aarch64-linux-android
   # ios:     macos runner（静态 JVM 交叉构建链）

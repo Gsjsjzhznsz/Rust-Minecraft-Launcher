@@ -26,7 +26,20 @@ png = "0.17"
 serde_json = { workspace = true }
 # iOS/Android 手搓 surface 句柄都需要 rwh 0.6（wgpu 24 内部同版本，wgpu::rwh 可复用）
 raw-window-handle = "0.6"
+# 桌面镜像运行测试专用（feature mirror-test 门控，见 [features]）：
+# winit = X11/桌面窗口与 surface 句柄；pollster = 无 async 运行时的 block_on。
+winit = { version = "0.30", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # NativeActivity 接线：生命周期/输入事件/NativeWindow 全走本 crate 胶水（无 JVM 依赖）
 android-activity = { version = "0.6", features = ["native-activity"] }
+
+[features]
+# 桌面镜像运行测试（examples/mirror）：沙箱/CI 无 GPU 实机用 lavapipe
+# 软件 Vulkan 跑引擎全链。feature 门控——默认不启用，移动端构建零影响。
+mirror-test = ["dep:winit", "dep:pollster"]
+
+[[example]]
+name = "mirror"
+required-features = ["mirror-test"]

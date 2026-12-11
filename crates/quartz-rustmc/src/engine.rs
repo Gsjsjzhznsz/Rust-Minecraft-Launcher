@@ -378,7 +378,8 @@ impl Engine {
     // HUD
     // ------------------------------------------------------------------
 
-    fn build_hud(&self, screen_w: f32) -> Vec<HudVtx> {
+    /// HUD 顶点构建（pub：桌面镜像运行器 examples/mirror 离屏截帧用）。
+    pub fn build_hud(&self, screen_w: f32) -> Vec<HudVtx> {
         let font = FontAtlas::shared();
         let scale = (screen_w / 720.0).clamp(1.0, 2.2);
         let cell = font.cell() as f32 * scale;

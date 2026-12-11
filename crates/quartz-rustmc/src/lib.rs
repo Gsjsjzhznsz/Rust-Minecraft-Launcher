@@ -32,13 +32,25 @@
 #[cfg(target_os = "android")]
 mod android;
 mod atlas;
+// 桌面镜像运行测试（examples/mirror，feature mirror-test）需要访问引擎
+// 内部：仅该 feature 下公开三个模块；默认构建（iOS/Android/CI clippy）
+// API 面与原来完全一致。
+#[cfg(feature = "mirror-test")]
+pub mod cfg;
+#[cfg(not(feature = "mirror-test"))]
 mod cfg;
+#[cfg(feature = "mirror-test")]
+pub mod engine;
+#[cfg(not(feature = "mirror-test"))]
 mod engine;
 mod fontmap;
 mod input;
 mod math;
 mod mesher;
 mod ping;
+#[cfg(feature = "mirror-test")]
+pub mod render;
+#[cfg(not(feature = "mirror-test"))]
 mod render;
 mod status;
 mod world;
