@@ -5018,6 +5018,11 @@ fn build_plan_for(
         plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/libspirv-cross-c-shared.0.dylib"));
         plan.jvm_args.push("-Dorg.lwjgl.system.allocator=system".into());
+        // Prisma GLFW 叠层的 <clinit> 直接读这两个属性；Quartz 直接 JLI
+        // 启动 Main（不经 PojavLauncher 包装），必须自己补，否则 GLFW 类
+        // 初始化时 NPE（launch-1796963133：String.split on null）。
+        plan.jvm_args.push("-Dglfw.windowSize=1280x720".into());
+        plan.jvm_args.push("-DUIScreen.maximumFramesPerSecond=60".into());
         plan.jvm_args.push("-Dorg.lwjgl.glfw.checkThread0=false".into());
         plan.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
         plan.jvm_args.push("-Dpojav.lwjgl.version=3.4.1".into());
