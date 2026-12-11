@@ -618,6 +618,9 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         nativesDir, jreLib, jreLibJli, jreLibServer, jreBin, jreLib].UTF8String, 1);
     setenv("PATH", [NSString stringWithFormat:@"%@:/usr/bin:/bin:%@", jreBin, NSHomeDirectory()].UTF8String, 1);
     setenv("HACK_IGNORE_START_ON_FIRST_THREAD", "1", 1);
+    // Prisma GLFW overlay 的 <clinit> 读 BUNDLE_PATH + "/AngelAuraAmethyst"
+    // 并 System.load 主二进制；app 已按同名校验，这里补 env。
+    setenv("BUNDLE_PATH", NSBundle.mainBundle.bundlePath.UTF8String, 1);
     // JVM 不吃 CWD 参数（jvmops 已把 -XX:ErrorFile 等写成绝对路径）；
     // chdir 到游戏目录供相对路径资源访问。
     chdir(workingDir.fileSystemRepresentation);
