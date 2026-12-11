@@ -497,8 +497,9 @@
       <div class="kv"><span class="kv-key">开源许可</span><span class="kv-val">GPL-3.0</span></div>
     </div>
 
-    <!-- v0.2.71 EULA 合规声明（PojavLauncher/Zalith Launcher 2 同款口径）：
-         非官方声明 + 商标归属 + 授权要求 + 官方来源说明，四要素缺一不可 -->
+    <!-- v0.2.71 EULA 合规声明（Rust 启动器生态通行模板：sunrise 上游 /
+         Modrinth App / WUHUICL 同款四要素）：非官方声明 + 商标归属 +
+         授权要求 + 官方来源说明 -->
     <div class="card panel rise" style="--i:2">
       <div class="card-title-row">
         <Icon name="check" />
@@ -511,8 +512,8 @@
         的注册商标，相关标识仅作描述性使用。
       </p>
       <p class="page-sub">
-        <b>游戏文件来源</b>：本启动器不分发 Minecraft 客户端、资源或任何 Mojang
-        制作的内容 —— 版本清单、库与资源文件全部在运行时从 Mojang 官方服务器
+        <b>游戏文件来源</b>：本启动器不捆绑 Minecraft 客户端、资源或任何 Mojang
+        制作的内容 —— Java 链路的版本清单、库与资源文件全部在运行时从 Mojang 官方服务器
         （piston-meta.mojang.com / libraries.minecraft.net / resources.download.minecraft.net）
         获取（镜像档位仅改传输通道，文件本体与校验和均为官方原件）。
       </p>
