@@ -796,6 +796,8 @@ int quartz_jvm_reentry_main(int argc, char *argv[]) {
 extern void quartz_shell_ios_bridge_anchor(void);
 extern void quartz_bridge_ios_jni_keepalive(void);
 
+int quartz_ios_surface_create(int width, int height);
+
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
     quartz_bridge_ios_jni_keepalive();
     @autoreleasepool {
@@ -818,6 +820,19 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
         if (err || ![obj isKindOfClass:[NSDictionary class]]) {
             quartz_set_last_error([NSString stringWithFormat:@"plan_json 解析失败：%@", err.localizedDescription ?: @"非对象"]);
             return -100;
+        }
+        // Prisma 的 GameSurfaceView 在 JavaLauncher 启动 JVM 前创建；
+        // Quartz 之前漏了这一步，pojavInit 等 8s 后以无窗口模式继续，
+        // glfwCreateWindow 必失败。这里按屏幕像素先建 CAMetalLayer 并注册
+        // 给 Rust 桥，再进入 JLI。
+        @autoreleasepool {
+            CGFloat scale = UIScreen.mainScreen.scale ?: 1.0;
+            CGSize points = UIScreen.mainScreen.bounds.size;
+            int pw = (int)lround(points.width * scale);
+            int ph = (int)lround(points.height * scale);
+            if (pw < 1 || ph < 1) { pw = 1280; ph = 720; }
+            int src = quartz_ios_surface_create(pw, ph);
+            NSLog(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
         }
         return quartz_launch_with_jli([NSString stringWithUTF8String:jre_root], obj);
     }
