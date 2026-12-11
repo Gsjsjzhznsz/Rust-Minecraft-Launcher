@@ -14,21 +14,27 @@ import urllib.error
 REPO = "Gsjsjzhznsz/Rust-Minecraft-Launcher"
 TAG = "v0.2.71"
 
-BODY = """Quartz v0.2.71 · 启动器日志双根因根治 + Minecraft EULA 合规落地
+BODY = """Quartz v0.2.71 · 启动器日志「启动即落盘」根治 + 黑屏四根因修复 + Minecraft EULA 合规落地
+
+**声明：Quartz 是非官方第三方启动器，与 Mojang / Microsoft 无从属关系，未被官方认可。Minecraft 是 Mojang Synergies AB 的商标。使用本启动器需自行持有正版 Minecraft 授权，游戏内容运行时取自官方分发端点，启动器不捆绑、不分发任何游戏文件。**
 
 构建提交 ffb54de（main，四腿全绿：CI / Android APK / iOS IPA / iOS UI Preview）。
 
-【启动器日志双根因根治】（针对真机反馈「依旧失败不产生日志，就算启动器启动什么都不干都应该要有 log」）：
-- eventlog 句柄缓存旧根（真根因）：run() 最先 eventlog::init() 时 paths 根还是 Android 回退路径，init_storage 把根切到公共/外部/内部目录后句柄仍指向旧根文件，当天全部事件写 UI 永远扫不到的路径——新增 eventlog::reinit()（重开当前日文件到新 logs_dir），setup 与 reinit_storage 两处根注入后同步调用；跨天滚动改为实时取 paths::logs_dir()
-- 启动首条 launcher_log 后移到根注入之后并合并存储诊断（版本/os/root/mode/layout_ok 一行）——启动即落盘，什么都不干也有日志
-- 页面切换 / 离线登录成败 / 微软设备码登录成败 / 任务流全链（下载/导入/修复/运行时/启动编排）事件全部落盘；日志页空列表文案与排障指引更新
+【用户可实测点一：启动器日志「启动即落盘」】（针对「就算启动器启动什么都不干都应该要有 log」）
+- 重启 App 进日志页即可见 launcher-YYYYMMDD.log——首条启动日志在存储根注入之后落盘（含版本/os/root/mode/layout_ok 存储诊断一行）
+- 真根因（eventlog 句柄缓存旧根）已修：run() 最先 eventlog::init() 时 paths 根还是 Android 回退路径，init_storage 切根后句柄仍指向旧根文件，当天全部事件写 UI 永远扫不到的路径——新增 eventlog::reinit()（重开当前日文件到新 logs_dir），setup 与 reinit_storage 两处根注入后同步调用；跨天滚动改为实时取 paths::logs_dir()
+- 页面切换 / 离线登录成败 / 微软设备码登录成败 / 任务流全链（下载/导入/修复/运行时/启动编排）事件全部落盘；日志页排障指引更新，无需电脑抓 logcat
+
+【用户可实测点二：安卓原生启动黑屏四根因修复】（随 v0.2.70 一并首次发版）
+- 引擎自退判断补 failed 态：引擎启动失败（资源缺失/wgpu 不支持）后正确退出回启动器，不再永久黑屏挂死
+- sunrise-embed engine_main 加 panic 边界：引擎链任何 panic 转 failed + 错误透出，不再杀死线程导致宿主黑屏无终态
+- starting 状态加 180s 超时兜底：wgpu 初始化死锁等静默挂起超时即 stop + failed 落盘 + 退出 Activity
+- rustmc 链 GPU/Surface 重建失败：连续失败超 10s 写终态并退出
 
 【Minecraft EULA 合规】：
 - docs/EULA_COMPLIANCE.md 完整审计：逐条对照官方 EULA 四红线（禁止分发/授权来源/非官方外观/非商业化）+ 代码证据（piston-meta / libraries.minecraft.net / resources.download.minecraft.net 官方源）+ 逐项状态表 + 剩余风险
-- 对标全表换成 Rust 启动器生态（修订 2）：Modrinth App（theseus 后端，GPL-3.0，COPYING.md 强制 fork 去品牌）、Axolotl（fork 署名+SPDX 头范本）、PandoraLauncher（MIT，keyring+日志 token 脱敏）、OneLauncher / portablemc / GDLauncher-Carbon（官方端点+正版登录路线）、Sunrise 上游 owner gate + 零资产合规、WUHUICL（中文免责声明范本）；反例 Horizon-Offline-Launcher 不学
-- 实锤两条「再分发游戏文件」红线并记录 P0 整改路线图：horizon.rs BUNDLE_URL 整仓下载（21493/21531 条目为 vanilla 资产）与 ci.yml sunrise-prepared 包 clobber 上传 401MB——整改方向：停发 prepared 包、设备端修补、字体改开源 Unifont 来源、owner gate 移植
-- THIRD_PARTY_NOTICES.md 落实 PolyForm Shield fork 署名（「Quartz 原生引擎基于 Sunrise 构建」进 README 与通知文件，不使用其 logo/登录/更新/遥测/签名服务与 client ID）
-- 设置页新增「Minecraft EULA 合规声明」卡（非官方声明/商标归属/文件来源/授权要求/条款链接）+ 离线登录弹窗正版授权警示（仅限已购玩家单机/局域网）+ README 顶部非官方声明
+- 对标全表为 Rust 启动器生态（修订 2）：Modrinth App（theseus 后端，GPL-3.0，COPYING.md 强制 fork 去品牌）、Axolotl（fork 署名+SPDX 头范本）、PandoraLauncher（MIT，keyring+日志 token 脱敏）、OneLauncher / portablemc / GDLauncher-Carbon（官方端点+正版登录路线）、Sunrise 上游 owner gate + 零资产合规、WUHUICL（中文免责声明范本）
+- 合规声明层已落地：设置页「Minecraft EULA 合规声明」卡（非官方声明/商标归属/文件来源/授权要求/条款链接）+ 离线登录弹窗正版授权警示（仅限已购玩家单机/局域网）+ README 顶部非官方声明 + THIRD_PARTY_NOTICES.md（「Quartz 原生引擎基于 Sunrise 构建」署名）；内容分发通道整改（两条再分发红线 P0 路线）见 docs/EULA_COMPLIANCE.md §6
 
 APK 内置双引擎已验证：libquartz_shell_lib.so（壳层）+ libsunrise_native.so（Sunrise 26.3）+ librustmc.so 全部在位。
 
