@@ -1762,30 +1762,27 @@ mod ios_jni {
     ) {}
 
     /// 把本模块对象从 libapp.a 里拉进最终链接（ObjC 侧调用一次）。
-    /// `#[used]` 函数指针表同时防止 LTO/GC 把 JNI 导出裁掉。
-    #[used]
-    static JNI_KEEPALIVE: [usize; 17] = [
-        Java_org_lwjgl_glfw_GLFW_nglfwSetCharCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetCharModsCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetCursorEnterCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetCursorPosCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetFramebufferSizeCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetKeyCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetMouseButtonCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetScrollCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetWindowSizeCallback as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwSetShowingWindow as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPos as usize,
-        Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPosA as usize,
-        Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos as usize,
-        Java_org_lwjgl_glfw_CallbackBridge_nativeClipboard as usize,
-        Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbing as usize,
-        Java_org_lwjgl_glfw_CallbackBridge_nativeSetModifiers as usize,
-        0,
-    ];
-
+    /// 这里用运行期函数指针数组，不能用 `#[used] static [fn as usize]`
+    /// —— Rust 1.100 的 const eval 禁止指针转整数（run 48718790799）。
     #[no_mangle]
     pub extern "C" fn quartz_bridge_ios_jni_keepalive() {
-        std::hint::black_box(&JNI_KEEPALIVE);
-    }
-}
+        let keep: [usize; 16] = [
+            Java_org_lwjgl_glfw_GLFW_nglfwSetCharCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetCharModsCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetCursorEnterCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetCursorPosCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetFramebufferSizeCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetKeyCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetMouseButtonCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetScrollCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetWindowSizeCallback as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwSetShowingWindow as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPos as usize,
+            Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPosA as usize,
+            Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos as usize,
+            Java_org_lwjgl_glfw_CallbackBridge_nativeClipboard as usize,
+            Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbing as usize,
+            Java_org_lwjgl_glfw_CallbackBridge_nativeSetModifiers as usize,
+        ];
+        std::hint::black_box(keep);
+    }}
