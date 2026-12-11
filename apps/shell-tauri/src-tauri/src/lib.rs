@@ -614,6 +614,14 @@ fn init_storage() -> StorageDiag {
         }
     }
 
+    // v0.2.72：内部私有目录注入 paths（日志兜底根）—— 无论主根是否可写，
+    // eventlog / launcher_log 都有必定可写的退路（内部沙盒）；list_logs 同扫。
+    // 必须在 eventlog::reinit()（setup 里紧随本函数）之前完成注入。
+    #[cfg(target_os = "android")]
+    if let Some(internal) = resolve_android_internal() {
+        paths::set_internal_files_root(internal);
+    }
+
     // JVM pack 必须放在可 exec 的内部目录（FUSE noexec + targetSdk>=29 禁 exec 的约束）
     #[cfg(target_os = "android")]
     if let Some(internal) = resolve_android_internal() {
@@ -1437,11 +1445,28 @@ pub fn launcher_log(line: &str) {
     let dir = paths::logs_dir();
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(format!("launcher-{y:04}{m:02}{d:02}.log"));
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    // v0.2.72：主根打开失败自动回退内部私有目录（必定可写）——
+    // 「启动即落盘」在任何存储语义下成立，不再静默丢失。
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-    {
+        .ok();
+    if file.is_none() {
+        for dir in paths::log_dirs().into_iter().skip(1) {
+            let _ = std::fs::create_dir_all(&dir);
+            let p = dir.join(format!("launcher-{y:04}{m:02}{d:02}.log"));
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&p)
+            {
+                file = Some(f);
+                break;
+            }
+        }
+    }
+    if let Some(mut f) = file {
         use std::io::Write as _;
         let _ = writeln!(f, "[{stamp}] {line}");
     }
@@ -1457,6 +1482,14 @@ pub fn launcher_log(line: &str) {
 #[tauri::command]
 fn log_event(cat: String, msg: String) {
     quartz_core::eventlog::event(&cat, &msg);
+}
+
+/// 日志链自诊断（v0.2.72）：主目录/兑底目录/实际成功写入目录/失败计数/
+/// 最近错误 —— 日志页自诊断卡数据源。「没有日志」从此可判：写入目标
+/// 不可写（看 last_error）还是读取端目录漂移（看 last_ok_dir）。
+#[tauri::command]
+fn log_diagnostics() -> serde_json::Value {
+    quartz_core::eventlog::diagnostics()
 }
 
 /// 日志文件条目。
@@ -1476,7 +1509,10 @@ pub struct LogEntry {
 fn list_logs() -> Vec<LogEntry> {
     let mut out: Vec<LogEntry> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let dirs = [paths::game_root().join("logs"), paths::logs_dir()];
+    // v0.2.72：加扫 Android 内部私有目录（paths::log_dirs 兜底位）——
+    // 主根写入失败时 eventlog/launcher_log 会兑底到此，读取端必须同扫。
+    let mut dirs = vec![paths::game_root().join("logs"), paths::logs_dir()];
+    dirs.extend(paths::log_dirs().into_iter().skip(1));
     for dir in dirs {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
@@ -6402,6 +6438,7 @@ pub fn run() {
             list_logs,
             read_log_tail,
             log_event,
+            log_diagnostics,
             list_loader_versions,
             install_loader_cmd,
             list_instances,

@@ -130,8 +130,13 @@ mod android {
             .into_owned()
     }
 
-    fn write_status(path: &PathBuf, last_state: &mut String, last_write: &mut Instant) {
-        let text = status_json();
+    fn write_status(
+        path: &PathBuf,
+        last_state: &mut String,
+        last_write: &mut Instant,
+        engine_started_at: Option<Instant>,
+    ) {
+        let mut text = status_json();
         // 粗提 state 字段做变化检测（正则免了 —— 找 "state":"..." 即可）
         let state = text
             .split("\"state\":\"")
@@ -139,6 +144,21 @@ mod android {
             .and_then(|s| s.split('"').next())
             .unwrap_or("")
             .to_owned();
+        // v0.2.72：starting 心跳 —— 引擎侧 Running 才设 started_at（secs
+        // 恒 0），宿主写盘时把启动耗时注入 error 字段，状态卡/轮询日志
+        // 能看到「启动中已 Xs」，慢启动与初始化挂起首次可分辨（180s
+        // 无进展即超时退出，见下方兑底分支）。只在引擎未自带 error 时
+        // 注入，不覆盖引擎真实错误。
+        if state == "starting" {
+            if let Some(at) = engine_started_at {
+                let elapsed = at.elapsed().as_secs();
+                if elapsed >= 10 && !text.contains("\"error\":\"") {
+                    text = format!(
+                        "{{\"state\":\"starting\",\"secs\":{elapsed}.0,\"error\":\"引擎启动中，已 {elapsed}s（180s 无进展将自动退出回启动器）\"}}"
+                    );
+                }
+            }
+        }
         let changed = *last_state != state;
         if !changed && last_write.elapsed() < Duration::from_secs(1) {
             return;
@@ -314,7 +334,7 @@ mod android {
             }
 
             // 引擎状态落盘（1s 节流 + 变化即写）。
-            write_status(&status_path, &mut last_state, &mut last_write);
+            write_status(&status_path, &mut last_state, &mut last_write, engine_started_at);
 
             // v0.2.70：starting 超时兜底（180s = 引擎完整启动链桌面口径秒级
             // 的 30 倍裕量）——超时即卡死（panic 已被 sunrise-embed 转成

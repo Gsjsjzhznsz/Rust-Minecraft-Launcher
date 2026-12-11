@@ -39,6 +39,58 @@ struct State {
     last_cleanup_day: String,
 }
 
+/// 写入自诊断（v0.2.72）：主根写入失败不再完全静默 —— 失败计数与最近
+/// 错误留存在此，UI（日志页自诊断卡 / `log_diagnostics` 命令）可查，
+/// 「日志写到哪了、为什么没写成」第一次对用户可见。
+struct WriteDiag {
+    fails: u64,
+    last_error: Option<String>,
+    /// 实际写入成功的目标目录（主根或内部兑底），供 UI 展示。
+    last_ok_dir: Option<PathBuf>,
+}
+
+static WRITE_DIAG: Mutex<WriteDiag> = Mutex::new(WriteDiag {
+    fails: 0,
+    last_error: None,
+    last_ok_dir: None,
+});
+
+fn note_fail(err: String) {
+    let mut d = WRITE_DIAG.lock().unwrap_or_else(|e| e.into_inner());
+    d.fails = d.fails.saturating_add(1);
+    d.last_error = Some(err);
+}
+
+fn note_ok(dir: PathBuf) {
+    let mut d = WRITE_DIAG.lock().unwrap_or_else(|e| e.into_inner());
+    d.last_ok_dir = Some(dir);
+}
+
+/// 打开当前日文件：主目录（paths::logs_dir）优先，失败（EACCES / FUSE
+/// 拒绝等）自动回退 Android 内部私有目录 —— 那里在任何设备上必定可写。
+/// 返回（文件，实际目录，最终路径，错误）。
+fn open_day_file(day: &str) -> (Option<File>, PathBuf, PathBuf, Option<String>) {
+    let name = format!("launcher-{day}.log");
+    let mut first_err: Option<String> = None;
+    for dir in crate::paths::log_dirs() {
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(&name);
+        match OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => return (Some(f), dir, path, first_err),
+            Err(e) => {
+                let msg = format!("{}：{e}", dir.display());
+                if first_err.is_none() {
+                    first_err = Some(msg);
+                }
+            }
+        }
+    }
+    // 全部失败：返回主目录路径（语义上仍是「应写的位置」）供诊断。
+    let dir = crate::paths::logs_dir();
+    let path = dir.join(&name);
+    (None, dir, path, first_err)
+}
+
 /// 全局状态；None = 尚未初始化（首次写入时惰性初始化）。
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -57,12 +109,13 @@ pub fn init() {
         };
         if guard.is_none() {
             let day = today_string();
-            let path = dir.join(format!("launcher-{day}.log"));
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .ok();
+            let (file, ok_dir, path, err) = open_day_file(&day);
+            if let Some(e) = &err {
+                note_fail(e.clone());
+            }
+            if file.is_some() {
+                note_ok(ok_dir);
+            }
             *guard = Some(State {
                 day,
                 seq: 0,
@@ -88,10 +141,11 @@ pub fn init() {
 /// 直到跨天滚动才重算路径。本函数重开当前日期文件到新 logs_dir；
 /// 目录未变化时为无操作（桌面/iOS 不注入则恒等）。
 pub fn reinit() {
-    let dir = crate::paths::logs_dir();
-    let _ = std::fs::create_dir_all(&dir);
     let day = today_string();
-    let path = dir.join(format!("launcher-{day}.log"));
+    let (_, ok_dir, path, err) = open_day_file(&day);
+    if let Some(e) = &err {
+        note_fail(e.clone());
+    }
     let mut guard = match STATE.lock() {
         Ok(g) => g,
         Err(_) => return,
@@ -104,11 +158,18 @@ pub fn reinit() {
     if st.path == path {
         return;
     }
-    st.file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok();
+    st.file = if err.is_none() {
+        // open_day_file 成功路径重新拿一次句柄（不缓存 err 态）。
+        match OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => {
+                note_ok(ok_dir);
+                Some(f)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     st.path = path;
     st.day = day;
     drop(guard);
@@ -134,6 +195,24 @@ pub fn warn(cat: &str, msg: &str) {
 /// 记录一条 ERROR 级事件。
 pub fn error(cat: &str, msg: &str) {
     write_line("ERROR", cat, msg);
+}
+
+/// 日志链自诊断（v0.2.72）：当前应写的目录、实际成功写入的目录、失败
+/// 计数与最近错误 —— UI（日志页自诊断卡）据此把「日志写到哪了/为什么
+/// 没写成」第一次对用户可见。
+pub fn diagnostics() -> serde_json::Value {
+    let d = WRITE_DIAG.lock().unwrap_or_else(|e| e.into_inner());
+    serde_json::json!({
+        "primary_dir": crate::paths::logs_dir().display().to_string(),
+        "fallback_dirs": crate::paths::log_dirs()
+            .into_iter()
+            .skip(1)
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>(),
+        "last_ok_dir": d.last_ok_dir.as_ref().map(|p| p.display().to_string()),
+        "write_fails": d.fails,
+        "last_error": d.last_error,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -170,15 +249,16 @@ fn write_line(level: &str, cat: &str, msg: &str) {
     // 跨天滚动：新文件 + 记一次后台清理。
     // v0.2.71：目录实时取 paths::logs_dir()（旧代码取 st.path.parent() ——
     // 句柄缓存的旧根，根切换+跨天叠加时继续写丢）。目录不存在则补建。
+    // v0.2.72：走 open_day_file（主根失败自动兑内部私有目录）。
     if st.day != today {
-        let dir = crate::paths::logs_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("launcher-{today}.log"));
-        st.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .ok();
+        let (file, ok_dir, path, err) = open_day_file(&today);
+        if let Some(e) = &err {
+            note_fail(e.clone());
+        }
+        if file.is_some() {
+            note_ok(ok_dir);
+        }
+        st.file = file;
         st.path = path;
         st.seq = 0;
         st.day = today.clone();
@@ -186,6 +266,21 @@ fn write_line(level: &str, cat: &str, msg: &str) {
             st.last_cleanup_day = today;
             std::thread::spawn(cleanup_logs);
         }
+    }
+
+    // v0.2.72：句柄缺失（此前一次打开失败）不永久放弃 —— 每次写入重试
+    // open_day_file。旧代码一次失败后 st.file 永远 None，当天后续全部
+    // 静默丢失（「应该有日志却没有」的隐性坑之一）。
+    if st.file.is_none() {
+        let (file, ok_dir, path, err) = open_day_file(&st.day);
+        if let Some(e) = &err {
+            note_fail(e.clone());
+        }
+        if file.is_some() {
+            note_ok(ok_dir);
+            st.path = path;
+        }
+        st.file = file;
     }
 
     // 大小轮转：超阈值切序号文件。
@@ -210,8 +305,9 @@ fn write_line(level: &str, cat: &str, msg: &str) {
     }
 
     if let Some(f) = st.file.as_mut() {
-        let _ = writeln!(f, "[{stamp}] [{level}] [{cat}] {msg}");
-        let _ = f.flush();
+        if writeln!(f, "[{stamp}] [{level}] [{cat}] {msg}").is_ok() {
+            let _ = f.flush();
+        }
     }
 }
 

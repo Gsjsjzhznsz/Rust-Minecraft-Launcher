@@ -292,7 +292,63 @@ pub async fn rustmc_launch(app: AppHandle, cfg: serde_json::Value) -> Result<(),
             launch
         }
     };
+    // v0.2.72：引擎状态后台轮询落盘（与 sunrise 链同款）—— 引擎状态变化
+    //（initing/running/stopped/错误文案）黑屏期间无人读状态卡，后台 1s 一读
+    // engine-status.json，变化即落盘；黑屏排障时序闭环。
+    #[cfg(target_os = "android")]
+    std::thread::spawn(watch_rustmc_engine_status);
     launch.map_err(|e| format!("启动任务调度失败：{e}"))?
+}
+
+/// Rust MC 引擎状态后台轮询（v0.2.72，Android）：1s 一读
+/// <game_root>/rustmc/engine-status.json，状态/错误变化即落盘 launcher log；
+/// 终止：stopped 终态连续 5s 或 300s 上限（read_engine_status 的 6s 陈旧
+/// 自愈口径 —— 文件停更即视为引擎已死）。
+#[cfg(target_os = "android")]
+fn watch_rustmc_engine_status() {
+    use std::sync::Mutex;
+    use std::sync::OnceLock;
+    static LAST_LOGGED: OnceLock<Mutex<(String, String)>> = OnceLock::new();
+    let last = LAST_LOGGED.get_or_init(|| Mutex::new((String::new(), String::new())));
+    let started = std::time::Instant::now();
+    let mut stopped_since: Option<std::time::Instant> = None;
+    loop {
+        if started.elapsed() > std::time::Duration::from_secs(300) {
+            crate::launcher_log("Rust MC 引擎状态轮询 300s 上限到，退出");
+            return;
+        }
+        let path = data_dir().join("engine-status.json");
+        let st = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .unwrap_or_else(|| serde_json::json!({ "state": "stopped" }));
+        let state = st["state"].as_str().unwrap_or("stopped").to_owned();
+        let error = st["error"].as_str().unwrap_or("").to_owned();
+        let elapsed = started.elapsed().as_secs();
+        {
+            let mut g = last.lock().unwrap_or_else(|e| e.into_inner());
+            if *g != (state.clone(), error.clone()) {
+                *g = (state.clone(), error.clone());
+                if error.is_empty() {
+                    crate::launcher_log(&format!(
+                        "Rust MC 引擎状态 → {state}（启动后 {elapsed}s）"
+                    ));
+                } else {
+                    crate::launcher_log(&format!("Rust MC 引擎状态 → {state}：{error}"));
+                }
+            }
+        }
+        // stopped 连续 5s（陈旧自愈同口径）→ 引擎已退出，轮询收尾。
+        if state == "stopped" {
+            let since = *stopped_since.get_or_insert(std::time::Instant::now());
+            if since.elapsed() > std::time::Duration::from_secs(5) {
+                return;
+            }
+        } else {
+            stopped_since = None;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 /// Android 启动链（cfg 已写 <game_root>/rustmc/launch.json 之后执行）：

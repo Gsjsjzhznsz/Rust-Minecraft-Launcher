@@ -199,6 +199,14 @@ pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
             }
         };
         launch??;
+        // v0.2.72：引擎状态后台轮询落盘 —— 黑屏期间启动器进程仍活着
+        //（NativeActivity 同进程新栈），但无人读状态卡 → 引擎 starting 卡住
+        // / running / failed 的全链时序没人写 launcher-*.log，用户杀 App
+        // 重开进日志页只能看到零碎片段（或空列表）。后台线程 1s 一读
+        // filesDir/sunrise-engine-status.json，状态变化即落盘（30s starting
+        // 心跳），failed/exited/orphaned 或 300s 超时即止。日志页从此能完整
+        // 还原「点了启动之后引擎到底发生了什么」。
+        std::thread::spawn(watch_engine_status);
         Ok(serde_json::json!({ "state": "starting", "secs": 0.0 }))
     }
     #[cfg(not(target_os = "android"))]
@@ -240,6 +248,57 @@ fn log_engine_error_once(state: &str, error: &str) {
     if *g != error {
         *g = error.to_owned();
         crate::launcher_log(&format!("Sunrise 引擎状态 {state}：{error}"));
+    }
+}
+
+/// 引擎状态后台轮询（v0.2.72）：launch 成功后由后台线程执行，1s 一读
+/// filesDir/sunrise-engine-status.json，**任何状态变化**（starting/running/
+/// failed/exited/orphaned）落盘 launcher-*.log；starting 超 30s 起 30s 一条
+/// 心跳（「启动中已 Xs」），让慢启动/卡死在日志页时序里可分辨。终止：
+/// failed / exited / orphaned 或 300s 上限。黑屏排障闭环的关键拼图 ——
+/// 此前引擎状态只在用户主动进日志页（读状态卡）时才被读到，黑屏期间
+/// 全链时序无人落盘。
+#[cfg(target_os = "android")]
+fn watch_engine_status() {
+    use std::sync::Mutex;
+    use std::sync::OnceLock;
+    static LAST_LOGGED: OnceLock<Mutex<(String, String)>> = OnceLock::new();
+    let last = LAST_LOGGED.get_or_init(|| Mutex::new((String::new(), String::new())));
+    let started = std::time::Instant::now();
+    let mut last_heartbeat = 0u64;
+    loop {
+        if started.elapsed() > std::time::Duration::from_secs(300) {
+            crate::launcher_log("Sunrise 引擎状态轮询 300s 上限到，退出（引擎仍未终态，若仍在黑屏请进日志页看状态卡）");
+            return;
+        }
+        let st = engine_status_json();
+        let state = st["state"].as_str().unwrap_or("").to_owned();
+        let error = st["error"].as_str().unwrap_or("").to_owned();
+        let elapsed = started.elapsed().as_secs();
+        {
+            let mut g = last.lock().unwrap_or_else(|e| e.into_inner());
+            if *g != (state.clone(), error.clone()) {
+                *g = (state.clone(), error.clone());
+                if error.is_empty() {
+                    crate::launcher_log(&format!(
+                        "Sunrise 引擎状态 → {state}（启动后 {elapsed}s）"
+                    ));
+                } else {
+                    crate::launcher_log(&format!("Sunrise 引擎状态 → {state}：{error}"));
+                }
+            }
+        }
+        // starting 心跳：慢启动/初始化挂起在日志里可分辨（30s 步进）。
+        if state == "starting" && elapsed >= 30 && elapsed / 30 > last_heartbeat {
+            last_heartbeat = elapsed / 30;
+            crate::launcher_log(&format!(
+                "Sunrise 引擎启动心跳：starting 已 {elapsed}s（180s 无进展将自动退出回启动器）"
+            ));
+        }
+        if matches!(state.as_str(), "failed" | "exited" | "orphaned") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 

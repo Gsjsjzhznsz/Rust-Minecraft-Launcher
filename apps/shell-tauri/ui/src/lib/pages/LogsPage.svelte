@@ -50,8 +50,31 @@
     rustBusy = false;
   }
 
+  /* v0.2.72：日志链自诊断（「没有日志」从此可判）—— 主目录/兑底目录/
+     实际成功写入目录/失败计数/最近错误。写入目标不可写（看 lastError）
+     还是读取端目录漂移（看 lastOkDir）一目了然。 */
+  let logDiag = $state<{
+    primary_dir: string;
+    fallback_dirs: string[];
+    last_ok_dir: string | null;
+    write_fails: number;
+    last_error: string | null;
+  } | null>(null);
+
+  async function refreshLogDiag() {
+    try {
+      logDiag = await invoke("log_diagnostics");
+    } catch (e) {
+      logDiag = null;
+    }
+  }
+
   $effect(() => {
     void refreshRustEngines();
+    // v0.2.72：进页自动拉日志列表 + 自诊断（此前只手动刷新，用户看到的
+    // 「暂无日志」可能是陈旧列表）。
+    void refreshLogList();
+    void refreshLogDiag();
   });
 
   const consoleBox: { box: HTMLDivElement | null } = { box: null };
@@ -94,6 +117,36 @@
       {#if !rustEngine?.error && !rustMcEngine?.error && rustEngine?.state === "stopped" && rustMcEngine?.state === "stopped"}
         <p class="page-sub">两路原生引擎均未运行。启动失败时的错误详情会出现在这里与上方「启动控制台」。</p>
       {/if}
+    </div>
+  </div>
+
+  <!-- v0.2.72：日志链自诊断（「没有日志」从此可判） -->
+  <div class="card panel rise" style="--i:1">
+    <div class="card-title-row">
+      <Icon name="file" />
+      <h3>日志链自诊断</h3>
+      <span class="title-spacer"></span>
+      <button class="btn btn-sm btn-ghost" onclick={refreshLogDiag}>刷新</button>
+    </div>
+    <div class="kv" style="gap:6px">
+      <div><b>主日志目录</b><span class="page-sub" style="word-break:break-all">{logDiag?.primary_dir ?? "…"}</span></div>
+      {#if logDiag?.fallback_dirs?.length}
+        <div><b>兑底目录</b><span class="page-sub" style="word-break:break-all">{logDiag.fallback_dirs.join("；")}</span></div>
+      {/if}
+      <div>
+        <b>写入状态</b>
+        {#if logDiag === null}
+          <span class="badge badge-dim">未知</span>
+        {:else if logDiag.write_fails === 0}
+          <span class="badge badge-ok">正常（已写入 {logDiag.last_ok_dir ?? "主目录"}）</span>
+        {:else}
+          <span class="badge badge-err">失败 {logDiag.write_fails} 次</span>
+        {/if}
+      </div>
+      {#if logDiag?.last_error}
+        <pre class="tree" style="max-height:140px;overflow:auto">最近写入错误：{logDiag.last_error}</pre>
+      {/if}
+      <p class="page-sub">若列表为空且写入正常：当前目录确实无日志（新装设备首次启动前）；若写入失败：上方错误已写明目录与原因。</p>
     </div>
   </div>
 

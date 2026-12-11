@@ -132,6 +132,15 @@ pub fn runtime_root() -> Option<PathBuf> {
 ///    本目录，java 子进程 LD_LIBRARY_PATH 兜底解析（壳层 JNI 注入）。
 static NATIVE_LIB_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// Android 内部私有目录（Context.getFilesDir()，v0.2.72 注入）。
+///
+/// 日志兜底根：注入根（公共/外部目录）的可写性随 ROM/授权/FUSE 波动，而
+/// 内部私有目录在**任何设备上必定可写**（应用沙盒）。eventlog 与
+/// launcher_log 的写入失败不再静默 —— 主根打开失败自动回退本目录同名
+/// 文件；list_logs 同时扫描两处，保证「启动即落盘」在任何存储语义下成立。
+/// 壳层 init_storage 经 resolve_android_internal() 注入；桌面/iOS 恒 None。
+static INTERNAL_FILES_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 /// 注入壳层 nativeLibraryDir（Android 壳层启动时经 JNI 取 ApplicationInfo）。
 pub fn set_native_lib_dir(dir: PathBuf) {
     *NATIVE_LIB_DIR.lock().expect("NATIVE_LIB_DIR 锁中毒") = Some(dir);
@@ -148,6 +157,32 @@ pub fn native_lib_dir() -> Option<PathBuf> {
 /// 注入可 exec 的 JVM pack 根目录（Android 壳层注入内部私有目录）。
 pub fn set_runtime_jres_root(root: PathBuf) {
     *RUNTIME_JRES_ROOT.lock().expect("RUNTIME_JRES_ROOT 锁中毒") = Some(root);
+}
+
+/// 注入 Android 内部私有目录（v0.2.72 日志兜底根；壳层 init_storage 调用）。
+pub fn set_internal_files_root(root: PathBuf) {
+    *INTERNAL_FILES_ROOT
+        .lock()
+        .expect("INTERNAL_FILES_ROOT 锁中毒") = Some(root);
+}
+
+/// Android 内部私有目录（未注入返回 None；桌面/iOS 恒 None）。
+pub fn internal_files_root() -> Option<PathBuf> {
+    INTERNAL_FILES_ROOT
+        .lock()
+        .expect("INTERNAL_FILES_ROOT 锁中毒")
+        .clone()
+}
+
+/// 日志写入/读取目录序列（v0.2.72）：主目录（`<根>/.minecraft/logs`）优先，
+/// Android 内部私有目录（必定可写）兜底 —— 写入端失败即回退，读取端全扫。
+/// 「启动即落盘」从「应该会写对」变为「任何存储语义下都有处可写」。
+pub fn log_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![logs_dir()];
+    if let Some(internal) = internal_files_root() {
+        dirs.push(internal.join(".minecraft").join("logs"));
+    }
+    dirs
 }
 
 /// 清除 JVM pack 根目录注入（仅测试用：验证回退行为）。
