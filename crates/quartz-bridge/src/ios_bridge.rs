@@ -1656,3 +1656,136 @@ mod tests {
         assert_eq!(ios_dynamic_heap_xmx(u64::MAX, u64::MAX), 8192);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Prisma/Amethyst iOS LWJGL overlay 的 JNI 入口
+//
+// Prisma 的 `org.lwjgl.glfw.GLFW` 叠层不是纯 C 函数表：它还声明了
+// `private static native long nglfwSet*Callback(...)`、`nglfwGetCursorPos*`
+// 与 `CallbackBridge.native*`。quartz-bridge 的 Android 版在 bridge.rs 里
+// 有这些 JNI 导出，iOS 版历史上只有 pojav* C ABI；PRISMA jar 一旦真正加载
+// GLFW，JNI 解析就会找不到符号。
+//
+// 这里先提供启动所需的最小实现：回调用指针原样返回/保存由 Java 侧字段
+// 管理，cursor 读写为 no-op。后续输入直调链再把 UIKit 事件接到这些指针。
+// 名称/签名必须与 Prisma jar 的 GLFW.java / CallbackBridge.java 对应。
+// ---------------------------------------------------------------------------
+#[cfg(target_os = "ios")]
+mod ios_jni {
+    use std::ffi::c_void;
+
+    type Env = *mut c_void;
+    type Class = *mut c_void;
+    type Obj = *mut c_void;
+    type JLong = i64;
+    type JInt = i32;
+    type JBoolean = u8;
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCharCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCharModsCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCursorEnterCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCursorPosCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetFramebufferSizeCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetKeyCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetMouseButtonCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetScrollCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetWindowSizeCallback(
+        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+    ) -> JLong { ptr }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetShowingWindow(
+        _env: Env, _class: Class, _window: JLong,
+    ) {}
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPos(
+        _env: Env, _class: Class, _window: JLong, _xpos: Obj, _ypos: Obj,
+    ) {}
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPosA(
+        _env: Env, _class: Class, _window: JLong, _xpos: Obj, _ypos: Obj,
+    ) {}
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos(
+        _env: Env, _class: Class, _window: JLong, _xpos: f64, _ypos: f64,
+    ) {}
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeClipboard(
+        _env: Env, _class: Class, _action: JInt, _copy: Obj,
+    ) -> Obj { std::ptr::null_mut() }
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbing(
+        _env: Env, _class: Class, _grab: JBoolean,
+    ) {}
+
+    #[no_mangle]
+    pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeSetModifiers(
+        _env: Env, _class: Class, _mods: JInt,
+    ) {}
+
+    /// 把本模块对象从 libapp.a 里拉进最终链接（ObjC 侧调用一次）。
+    /// `#[used]` 函数指针表同时防止 LTO/GC 把 JNI 导出裁掉。
+    #[used]
+    static JNI_KEEPALIVE: [usize; 17] = [
+        Java_org_lwjgl_glfw_GLFW_nglfwSetCharCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetCharModsCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetCursorEnterCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetCursorPosCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetFramebufferSizeCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetKeyCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetMouseButtonCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetScrollCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetWindowSizeCallback as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwSetShowingWindow as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPos as usize,
+        Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPosA as usize,
+        Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos as usize,
+        Java_org_lwjgl_glfw_CallbackBridge_nativeClipboard as usize,
+        Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbing as usize,
+        Java_org_lwjgl_glfw_CallbackBridge_nativeSetModifiers as usize,
+        0,
+    ];
+
+    #[no_mangle]
+    pub extern "C" fn quartz_bridge_ios_jni_keepalive() {
+        std::hint::black_box(&JNI_KEEPALIVE);
+    }
+}
