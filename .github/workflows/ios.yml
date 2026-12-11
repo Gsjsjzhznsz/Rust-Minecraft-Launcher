@@ -69,8 +69,17 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install xcodegen ldid
-          xcodegen --version && ldid -V 2>/dev/null || true
+          # Homebrew 在 macOS runner 上偶尔会因 openssl@3 link 冲突返回 1，
+          # 但 xcodegen/ldid 实际已经装好（run 48720164951 实锤）。
+          # 不把 brew 的 link 失败当构建失败；最后以命令可用性为准。
+          brew install xcodegen ldid || true
+          brew link --overwrite openssl@3 xcodegen ldid 2>/dev/null || true
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v ldid >/dev/null || brew install ldid
+          command -v xcodegen >/dev/null || { echo "xcodegen 不可用"; exit 1; }
+          command -v ldid >/dev/null || { echo "ldid 不可用"; exit 1; }
+          xcodegen --version
+          ldid -V 2>/dev/null || ldid -v 2>/dev/null || true
 
       - name: Node 20
         uses: actions/setup-node@v4
