@@ -1256,16 +1256,24 @@ async fn repair_assets(
     check_download_floor(&paths::game_root())?;
     let busy = state.downloading.clone();
     let app2 = app.clone();
+    let task_id = format!("repair-{version_id}");
+    quartz_core::game::TaskSystem::global().begin(&task_id, "repair", &format!("修复资源 {version_id}"));
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
         let forwarder_app = app2.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("download://progress", &ev);
             }
         });
         let client = meta::http_client();
         let result = instance::repair_assets(&client, &version_id, tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "修复完成"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app2.emit(
                 "download://progress",
@@ -1648,7 +1656,7 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
     let account = auth::offline_account(&player);
     let root = paths::minecraft_dir();
 
-    let plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
+    let mut plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
         ctx: &ctx,
         version: &version,
         allowed_libs: &allowed,
@@ -1831,6 +1839,19 @@ fn list_installed_versions() -> Vec<String> {
     out
 }
 
+/// 把 DownloadProgress 同步到全局 TaskSystem（任务菜单唯一数据源）。
+/// 所有长操作共用：开始处 begin，事件处 track_task，结束处 finish/fail。
+fn track_task(id: &str, ev: &instance::DownloadProgress) {
+    let sys = quartz_core::game::TaskSystem::global();
+    if let Some(err) = &ev.error {
+        sys.fail(id, err);
+    } else if ev.done {
+        sys.finish(id, "完成");
+    } else {
+        sys.update(id, &ev.stage, ev.percent);
+    }
+}
+
 /// 后台启动完整下载管线（8 并发 + SHA-1 校验 + 3 次重试 + 原子落盘），
 /// 进度经 `download://progress` 事件上报 {stage,current,total,percent,file,done,error}。
 #[tauri::command]
@@ -1850,18 +1871,30 @@ async fn download_game(
     check_download_floor(&paths::game_root())?;
     let busy = state.downloading.clone();
     let app = app.clone();
+    let task_id = format!("download-{version_id}");
+    quartz_core::game::TaskSystem::global().begin(
+        &task_id,
+        "download",
+        &format!("下载 Minecraft {version_id}"),
+    );
 
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("download://progress", &ev);
             }
         });
 
         let client = meta::http_client();
         let result = instance::install_standard(&client, &version_id, tx).await;
+        match &result {
+            Ok(()) => quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             // 失败也走事件通道（UI 红字报错 + 可重试），绝不静默。
             let _ = app.emit(
@@ -1926,18 +1959,25 @@ async fn download_runtime(
     check_download_floor(&paths::runtime_dir())?;
     let busy = state.runtime_busy.clone();
     let app = app.clone();
-
+    let task_id = format!("runtime-{java_major}");
+    quartz_core::game::TaskSystem::global().begin(&task_id, "runtime", &format!("Java {java_major} 运行时"));
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("runtime://progress", &ev);
             }
         });
 
         let client = meta::http_client();
         let result = runtime::download_and_install(&client, java_major, host_arch(), tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "运行时就绪"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "runtime://progress",
@@ -2109,18 +2149,25 @@ async fn download_renderer(
     check_download_floor(&paths::runtime_dir())?;
     let busy = state.renderer_busy.clone();
     let app = app.clone();
-
+    let task_id = format!("renderer-{id}");
+    quartz_core::game::TaskSystem::global().begin(&task_id, "renderer", &format!("渲染层 {id}"));
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("renderer://progress", &ev);
             }
         });
 
         let client = meta::http_client();
         let result = renderers::download_and_install(&client, &id, tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "渲染层就绪"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "renderer://progress",
@@ -2170,18 +2217,25 @@ async fn download_lwjgl(app: AppHandle, state: State<'_, AppState>) -> Result<()
     check_download_floor(&paths::runtime_dir())?;
     let busy = state.lwjgl_busy.clone();
     let app = app.clone();
-
+    let task_id = "lwjgl".to_string();
+    quartz_core::game::TaskSystem::global().begin(&task_id, "runtime", "LWJGL 安卓包");
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("lwjgl://progress", &ev);
             }
         });
 
         let client = meta::http_client();
         let result = lwjgl::download_and_install(&client, tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "LWJGL 就绪"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "lwjgl://progress",
@@ -2307,17 +2361,29 @@ async fn install_loader_cmd(
     *state.downloading.lock().map_err(|_| "内部状态锁异常")? = true;
     let busy = state.downloading.clone();
     let app = app.clone();
+    let task_id = format!("loader-{mc}-{loader}");
+    quartz_core::game::TaskSystem::global().begin(
+        &task_id,
+        "download",
+        &format!("安装 {loader}（MC {mc}）"),
+    );
 
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
         let forwarder_app = app.clone();
+        let task_id_events = task_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                track_task(&task_id_events, &ev);
                 let _ = forwarder_app.emit("loader://progress", &ev);
             }
         });
         let client = meta::http_client();
         let result = instance::install_loader(&client, &mc, &spec, tx).await;
+        match &result {
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成"),
+            Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "loader://progress",
@@ -5064,6 +5130,98 @@ fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::pat
 /// 解析版本 JSON（含 inheritsFrom 链）并装配 LaunchPlan。
 /// 实例隔离：instance_id 有值时游戏目录 = 实例目录（saves/mods/config 隔离，
 /// 资产/库仍全局共享，与 FCL 的版本隔离语义一致）。
+/// iOS 内置 LWJGL pack 根目录（Xcode folder reference 复制到 .app/ios-lwjgl）。
+/// 桌面/Android 不会调用；保留函数便于单元/条件编译。
+fn ios_lwjgl_root() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ios-lwjgl")
+}
+
+/// iOS：把只读 app bundle 内的 LWJGL pack 复制到沙盒可写目录。
+///
+/// 不能直接把 `natives_root` 指向 `.app/ios-lwjgl/natives/26.2`：
+/// MC 26.2 的 `NativeLibrariesBootstrap` 会在这里创建 `lwjgl/` 子目录并
+/// 解压 native，而 iOS app bundle 只读 → `FileSystemException: Operation
+/// not permitted`（launch-1796926458 实机崩溃）。复制一次后后续启动只做
+/// 存在性/大小校验。
+#[cfg(target_os = "ios")]
+fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf, String> {
+    let src = ios_lwjgl_root().join("natives").join(version_id);
+    if !src.is_dir() {
+        return Err(format!("iOS LWJGL pack 缺少 natives/{version_id}：{}", src.display()));
+    }
+    let root = mc_dir.join("ios-lwjgl").join("natives");
+    let dst = root.join(version_id);
+    std::fs::create_dir_all(&dst)
+        .map_err(|e| format!("创建可写 natives 目录 {} 失败：{e}", dst.display()))?;
+    let mut copied = 0usize;
+    for entry in std::fs::read_dir(&src)
+        .map_err(|e| format!("读取 iOS LWJGL pack {} 失败：{e}", src.display()))?
+    {
+        let entry = entry.map_err(|e| format!("读取 pack 条目失败：{e}"))?;
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if !ft.is_file() {
+            continue;
+        }
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        let need = match (std::fs::metadata(&sp), std::fs::metadata(&dp)) {
+            (Ok(sm), Ok(dm)) => sm.len() != dm.len(),
+            (Ok(_), Err(_)) => true,
+            (Err(_), _) => false,
+        };
+        if need {
+            std::fs::copy(&sp, &dp)
+                .map_err(|e| format!("复制 {} -> {} 失败：{e}", sp.display(), dp.display()))?;
+            copied += 1;
+        }
+    }
+    // NativeLibrariesBootstrap / JNA 会尝试创建这些子目录；提前建好并确保
+    // 父目录可写，避免下一次又落到 app bundle 只读路径。
+    for sub in ["lwjgl", "jna"] {
+        std::fs::create_dir_all(dst.join(sub))
+            .map_err(|e| format!("创建 natives/{sub} 失败：{e}"))?;
+    }
+    if copied > 0 {
+        eprintln!(
+            "[quartz] iOS LWJGL: 复制 {copied} 个 native 到可写目录 {}",
+            dst.display()
+        );
+    }
+
+    // Prisma 的渲染器和 LWJGL 同处 Frameworks/；Quartz 的 iOS 桥按
+    // <game_root>/renderers/<pack_id>/ 找 dylib。把整包目录软链到该
+    // 约定路径，等价于 Prisma 的“同一 Frameworks 目录”，同时避免
+    // 为每个依赖再做一次 80MB 拷贝。
+    let renderer_dir = paths::game_root()
+        .join("renderers")
+        .join("ios-mobilegl-moltenvk");
+    if let Some(parent) = renderer_dir.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if !renderer_dir.exists() {
+        #[cfg(unix)]
+        {
+            match std::os::unix::fs::symlink(&dst, &renderer_dir) {
+                Ok(()) => eprintln!(
+                    "[quartz] iOS 渲染器目录软链：{} -> {}",
+                    renderer_dir.display(),
+                    dst.display()
+                ),
+                Err(e) => eprintln!(
+                    "[quartz] iOS 渲染器目录软链失败（{}）：{}；继续用直连 native 兜底",
+                    renderer_dir.display(),
+                    e
+                ),
+            }
+        }
+    }
+    Ok(root)
+}
+
 fn build_plan_for(
     version_id: &str,
     instance_id: Option<&str>,
@@ -5097,6 +5255,10 @@ fn build_plan_for(
         .collect();
 
     let mc_dir = paths::minecraft_dir();
+    #[cfg(target_os = "ios")]
+    let natives_root = prepare_ios_lwjgl_natives(&mc_dir, version_id)
+        .map_err(|e| format!("iOS LWJGL 原生目录准备失败：{e}"))?;
+    #[cfg(not(target_os = "ios"))]
     let natives_root = mc_dir.join("natives");
     // v0.2.42 版本隔离（FCL/HMCL 同款语义）：设置开启且未选实例 → gameDir
     // 落 versions/<v>/（saves/mods/config 按版本独立；assets/libraries 仍全局共享）。
@@ -5145,6 +5307,9 @@ fn build_plan_for(
     // + 剔除 Mojang org.lwjgl:* 同语义（jvmops lwjgl_classes_jar 机制复用）。
     let lwjgl_jar = if quartz_core::sdl::needs_sdl(version_id) && sdl_runtime_ok {
         Some(quartz_core::sdl::merged_jar())
+    } else if cfg!(target_os = "ios") {
+        let jar = ios_lwjgl_root().join("lwjgl-ios.jar");
+        jar.exists().then_some(jar)
     } else if cfg!(target_os = "android") {
         let _ = lwjgl::upgrade_in_place();
         if lwjgl::is_installed() {
@@ -5162,7 +5327,7 @@ fn build_plan_for(
     // 端口经 skin_server_url 传给 jvmops 注入 -javaagent（authlib-injector）。
     let skin_server_url =
         quartz_core::skin::ensure_server(&account).map_err(|e| format!("皮肤服务启动失败：{e}"))?;
-    let plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
+    let mut plan = jvmops::build_launch_plan(&jvmops::PlanInputs {
         ctx: &ctx,
         version: &version,
         allowed_libs: &allowed,
@@ -5182,6 +5347,30 @@ fn build_plan_for(
         skin_server_url,
     })
     .map_err(|e| format!("启动计划装配失败：{e}"))?;
+
+    // iOS：Prisma/Amethyst 同源 LWJGL pack 的显式 native 属性。仅靠
+    // java.library.path 不够：liblwjgl 的 OpenAL/OpenGL/SPIR-V 加载器读
+    // 专属 Configuration 属性，且依赖 @rpath 解析。
+    #[cfg(target_os = "ios")]
+    {
+        let nd = plan.natives_dir.display().to_string();
+        plan.jvm_args.push(format!("-Djava.library.path={nd}"));
+        plan.jvm_args.push(format!("-Djna.boot.library.path={nd}"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.openal.libname={nd}/libopenal.dylib"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/libEGL.dylib"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/libGLESv2.dylib"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/libspirv-cross-c-shared.0.dylib"));
+        plan.jvm_args.push("-Dorg.lwjgl.system.allocator=system".into());
+        // Prisma GLFW 叠层的 <clinit> 直接读这两个属性；Quartz 直接 JLI
+        // 启动 Main（不经 PojavLauncher 包装），必须自己补，否则 GLFW 类
+        // 初始化时 NPE（launch-1796963133：String.split on null）。
+        plan.jvm_args.push("-Dglfw.windowSize=1280x720".into());
+        plan.jvm_args.push("-DUIScreen.maximumFramesPerSecond=60".into());
+        plan.jvm_args.push("-Dorg.lwjgl.glfw.checkThread0=false".into());
+        plan.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
+        plan.jvm_args.push("-Dpojav.lwjgl.version=3.4.1".into());
+    }
     Ok((version, plan, major))
 }
 

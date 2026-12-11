@@ -4,7 +4,7 @@
   import TaskMenu from "./TaskMenu.svelte";
   import LaunchOverlay from "./LaunchOverlay.svelte";
   import FolderPanel from "./FolderPanel.svelte";
-  import { showPage, session, permBanners, requestPermission, envState, toggleTaskMenu, taskState, refreshTasks, toggleFolderPanel, launchPhase } from "../store.svelte";
+  import { showPage, session, permBanners, requestPermission, envState, toggleTaskMenu, taskState, refreshTasks, toggleFolderPanel } from "../store.svelte";
   import { IS_DEMO } from "../demo";
   import HomePage from "../pages/HomePage.svelte";
   import VersionsPage from "../pages/VersionsPage.svelte";
@@ -46,7 +46,6 @@
     rustmc: "Rust MC",
   };
 
-  const taskRunning = $derived(taskState.list.some((f) => !f.done && !f.error));
   const titleText = $derived.by(() => {
     if (session.page === "home") return "Quartz";
     const parent = parentTitles[session.page] ?? "Quartz";
@@ -92,12 +91,14 @@
       <span class="topbar-title">{titleText}</span>
     </div>
     <div class="topbar-right">
-      <!-- 任务胶囊：菜单展开时隐藏；任务运行或启动阶段进行中保留可点
-           （v0.2.43：此前任务运行时反而隐藏，用户启动期无进度可看） -->
-      {#if !(taskState.open || (taskRunning && !launchPhase.active))}
+      <!-- 任务胶囊：菜单展开时隐藏；无任务时灰置，有任务时始终可点。
+           旧条件把 taskRunning 也隐藏了，用户下载 MC 时反而看不到任务入口。 -->
+      {#if !taskState.open}
         <button
           class="topbar-task-pill"
+          class:is-empty={taskState.list.length === 0}
           aria-label="任务菜单"
+          aria-disabled={taskState.list.length === 0}
           onclick={toggleTaskMenu}
         >
           <span class="topbar-task-line"></span>
@@ -211,6 +212,11 @@
     cursor: pointer;
   }
   .topbar-task-pill:hover { background: var(--bg-hover); color: var(--text); }
+  .topbar-task-pill.is-empty {
+    opacity: 0.35;
+    cursor: default;
+    pointer-events: none;
+  }
   .topbar-task-line {
     flex: 1;
     height: 4px;
@@ -308,7 +314,10 @@
   }
   /* 极窄兜底（网页演示缩窗；APK 横屏锁定不至此）：任务胶囊让位、标题收缩 */
   @media (max-width: 560px) {
-    .topbar-task-pill { display: none; }
+    /* 手机竖屏必须保留任务入口：旧版直接 display:none，用户下载 MC 时
+       看不到任何任务菜单按钮（本次「任务菜单空」投诉的直接原因之一）。 */
+    .topbar-task-pill { width: 84px; padding: 6px 8px; gap: 6px; }
+    .topbar-task-pill :global(.icon) { width: 18px; height: 18px; }
     .topbar-right { gap: 4px; padding-right: 8px; }
     .topbar-title { margin-left: 10px; min-width: 0; flex: 0 1 auto; }
     .topbar-pad { width: 8px; }

@@ -1,0 +1,81 @@
+# Quartz UIKit iOS 工程（XcodeGen）
+# 只链 quartz-uikit-ffi + QuartzIosBridge，不链 Tauri/WKWebView。
+name: QuartzUIKit
+options:
+  bundleIdPrefix: com.quartz.launcher
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+configs:
+  Debug: debug
+  Release: release
+targets:
+  QuartzUIKit:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes:
+          - "Runtime/QuartzUikitFFI.h"
+          - "Info.plist"
+      - path: ../shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge
+        excludes:
+          - "QuartzSunriseUi.m"
+          - "QuartzRustMcUi.m"
+      - path: ../shell-tauri/src-tauri/gen/apple/Assets.xcassets
+      - path: ../shell-tauri/src-tauri/gen/apple/LaunchScreen.storyboard
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Quartz
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UILaunchStoryboardName: LaunchScreen
+        UIRequiredDeviceCapabilities: [arm64, metal]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIStatusBarHidden: false
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
+        NSLocalNetworkUsageDescription: "Quartz 需要访问本地网络以支持局域网联机与游戏输入。"
+    entitlements:
+      path: ../shell-tauri/src-tauri/gen/apple/QuartzLaunch.entitlements
+    scheme:
+      testTargets: []
+      gatherCoverageData: false
+    settings:
+      base:
+        PRODUCT_NAME: Quartz
+        PRODUCT_BUNDLE_IDENTIFIER: com.quartz.launcher.uikit
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Sources/Runtime/QuartzUikitFFI.h"
+        ENABLE_BITCODE: false
+        CLANG_ENABLE_OBJC_ARC: YES
+        ARCHS: [arm64]
+        VALID_ARCHS: arm64
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LIBRARY_SEARCH_PATHS[arch=arm64]: "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME)"
+        OTHER_LDFLAGS: ["-ObjC"]
+    dependencies:
+      - framework: libquartz_uikit_ffi.a
+        embed: false
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: QuartzCore.framework
+      - sdk: Metal.framework
+      - sdk: Security.framework
+      - sdk: GameController.framework
+      - sdk: CoreMotion.framework
+      - sdk: AVFoundation.framework

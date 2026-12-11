@@ -43,7 +43,12 @@ configs:
 settingGroups:
   app:
     base:
-      PRODUCT_NAME: Quartz Launcher
+      # Prisma/Amethyst 的 iOS GLFW overlay 在 <clinit> 里硬编码
+      # System.load(BUNDLE_PATH + "/AngelAuraAmethyst") 与
+      # MacOSXLibraryDL("AngelAuraAmethyst", RTLD_DEFAULT)。可执行文件名
+      # 必须对齐，否则 pojav* 符号找不到；桌面显示名仍由
+      # CFBundleDisplayName 保持 Quartz Launcher。
+      PRODUCT_NAME: AngelAuraAmethyst
       PRODUCT_BUNDLE_IDENTIFIER: com.quartz.launcher
       ENABLE_USER_SCRIPT_SANDBOXING: NO
 targetTemplates:
@@ -85,6 +90,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        CFBundleDisplayName: Quartz Launcher
+        CFBundleName: AngelAuraAmethyst
         CFBundleShortVersionString: "0.2.64"
         CFBundleVersion: "1"
         ITSAppUsesNonExemptEncryption: false
@@ -121,7 +128,9 @@ targets:
         # jlihook dylib（jlihook/QuartzJliHook.c，RTLD_GLOBAL dlopen 后
         # apple_main 按加载序命中其导出 _main），参照系 Prisma/Amethyst
         # -fuse-ld=lld 全量导出。ios.yml 有双通道断言）。
-        OTHER_LDFLAGS: ["-Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt"]
+        OTHER_LDFLAGS:
+          - "-Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt"
+          - "-Wl,-rpath,@executable_path/ios-lwjgl/natives/26.2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"
         MARKETING_VERSION: "0.2.64"

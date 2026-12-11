@@ -1,0 +1,19 @@
+[package]
+name = "quartz-uikit-ffi"
+description = "Quartz UIKit iOS 前端 C-ABI（只链 quartz-core + quartz-bridge，不链 Tauri）"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "quartz_uikit_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+quartz-core = { path = "../quartz-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+quartz-bridge = { path = "../quartz-bridge" }

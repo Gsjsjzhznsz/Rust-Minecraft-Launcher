@@ -3,13 +3,13 @@ name: iOS IPA CI
 # Quartz iOS 未签名 IPA 云端构建（v0.2.46 M-i0 地基，docs/IOS-ADAPTATION-PLAN.md）：
 # - macos-15-intel（x86_64）+ aarch64-apple-ios 交叉编译（2026-12-02 用户裁定：
 #   Intel runner 排队显著短于 arm64，产物仍为 iOS 真机 arm64，Rust 全程无感）；
-# - 产物：未签名 .ipa（AltStore/SideStore 导入后重签）+ .tipa（TrollStore 直装，
-#   ldid 伪签 + TrollStore entitlements 完整注入见发布说明）；
+# - 默认产物：未签名 .ipa（AltStore/SideStore 导入后重签）；
+#   手动触发勾选 build_tipa 时才生成 TrollStore .tipa；
 # - 构建链与 gen/apple/project.yml 的 pre-build script 同构（CI 预构建模式：
 #   先 cargo build + 复制 libapp.a，xcodebuild 的 pre-script 检测到即在位跳过）；
 # - UI（ui/dist）必须先于 cargo build 产出：tauri-build 的 codegen 在编译期
 #   把 frontendDist 嵌入 staticlib（Tauri 2 移动端统一机制，Android 同理）。
-# - 手动触发可指定 release_tag 直接发 GitHub Release（IPA 持久化）。
+# - 不自动发布 GitHub Release；产物只走 Actions artifact。
 # - 主分支统一：push main 与 Android APK CI 同步触发（2026-12-02 用户裁定
 #   「一个主分支的修改可以让 iOS 和 Android 的修改同步生效」），tag 触发保留。
 # - v0.2.59：JRE 17/21 随包内置（解包进 Payload，<bundle>/jres/jre<major> ——
@@ -23,6 +23,10 @@ on:
         description: "同时构建 TrollStore TIPA（默认关闭）"
         type: boolean
         default: false
+      build_sunrise:
+        description: "构建 Sunrise 引擎（默认关闭；Java MC 测试不要开）"
+        type: boolean
+        default: false
   push:
     branches: ["main"]
     tags: ["v*"]
@@ -33,6 +37,11 @@ permissions:
 concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # 固定工具链：stable 自动更新会改变 rustc hash，使 677MB cargo target
+  # 缓存整体失效（2026-12-10 从 1.98 自动升到 1.100.1，Sunrise 被迫全量重编）。
+  RUST_VERSION: "1.100.1"
 
 jobs:
   build:
@@ -53,7 +62,8 @@ jobs:
       # ---- 工具链 ----
       - name: Rust stable + iOS target
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
           rustup target add aarch64-apple-ios
           rustc --version && cargo --version
 
@@ -63,16 +73,17 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          # Intel runner 上 Homebrew 已停 bottle（2026-09 起公告）全源码编译，
-          # ldid 依赖链升级 openssl@3 时与 runner 预装 openssl@1.1 的
-          # /usr/local/bin/openssl symlink 冲突 → brew install 整体 exit 1
-          # （run 48527235519 实锤：xcodegen/ldid 本体其实已装好）。
-          # 容错跳过 brew 退出码，随后显式验证两工具可用 —— 真缺失仍会立刻
-          # 失败，不掩盖问题。
+          # Homebrew 在 macOS runner 上偶尔会因 openssl@3 link 冲突返回 1，
+          # 但 xcodegen/ldid 实际已经装好（run 48720164951 实锤）。
+          # 不把 brew 的 link 失败当构建失败；最后以命令可用性为准。
           brew install xcodegen ldid || true
+          brew link --overwrite openssl@3 xcodegen ldid 2>/dev/null || true
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v ldid >/dev/null || brew install ldid
+          command -v xcodegen >/dev/null || { echo "xcodegen 不可用"; exit 1; }
+          command -v ldid >/dev/null || { echo "ldid 不可用"; exit 1; }
           xcodegen --version
-          command -v ldid >/dev/null
-          ldid -V 2>&1 | head -1
+          ldid -V 2>/dev/null || ldid -v 2>/dev/null || true
 
       - name: Node 20
         uses: actions/setup-node@v4
@@ -98,26 +109,40 @@ jobs:
           key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: cargo-registry-v1-
       - name: 缓存·cargo target（aarch64-apple-ios）
+        id: cargo-target-cache
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/src-tauri/target
-          key: ios-cargo-v3-aarch64-apple-ios-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
-          restore-keys: ios-cargo-v3-aarch64-apple-ios-
+          # key 绑源码内容（不是 lock/SHA）：同一份源码才能复用 target；
+          # 源码变化必然 miss，避免把旧 target 的 mtime 抬新后误判 fresh。
+          key: ios-cargo-v4-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('apps/shell-tauri/src-tauri/**/*.rs', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/Cargo.toml', 'Cargo.lock', 'crates/**/*.rs', 'crates/**/Cargo.toml') }}
+          restore-keys: ios-cargo-v4-aarch64-apple-ios-
       # v0.2.68 提速①：Sunrise 引擎宿主 isolated workspace（crates/sunrise-embed，
       # wgpu 30 + 上游四 fork [patch]）此前从未缓存 —— 每轮全量重编 wgpu/naga
       # + 引擎树（实测占整条 iOS 腿 15-25 分钟，是最大单项）。独立 target 缓存，
       # key 绑 lock + 上游补丁（patch 变更 = 引擎行为变更，必须失效重建）。
       - name: 缓存·cargo target（Sunrise 引擎 isolated workspace）
+        if: ${{ inputs.build_sunrise }}
+        id: sunrise-target-cache
         uses: actions/cache@v4
         with:
           path: crates/sunrise-embed/target
-          key: ios-sunrise-embed-v1-aarch64-apple-ios-${{ hashFiles('crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
-          restore-keys: ios-sunrise-embed-v1-aarch64-apple-ios-
+          # key 绑 Sunrise 源码内容 + 补丁；源码变更必须 miss，不能靠
+          # restore-keys 跨源码复用（cargo 主要按 mtime 判 fresh）。
+          key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
+          restore-keys: ios-sunrise-embed-v2-aarch64-apple-ios-
 
-      # UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入（源码/入口/lock/
-      # 配置 + tauri.conf.json —— __APP_VERSION__ 从 conf 注入）。Rust-only
-      # 改动时命中，整段跳过 npm ci + vite build（mac runner 省 1-2 分钟）。
-      # v0.2.54：键名统一 ui-dist-*（与 android.yml / ios-preview.yml 同键共享）。
+      # actions/cache 解包后的 target mtime 仍是上一轮时间；只有在**源码内容
+      # 完全一致**（cache-hit == true）时抬 mtime 才安全，否则会掩盖源码变化。
+      - name: 修正 cargo target mtime（仅 exact cache hit）
+        run: |
+          if [ "${{ steps.cargo-target-cache.outputs.cache-hit }}" = "true" ] && [ -d apps/shell-tauri/src-tauri/target ]; then
+            find apps/shell-tauri/src-tauri/target -exec touch {} +
+          fi
+          if [ "${{ steps.sunrise-target-cache.outputs.cache-hit }}" = "true" ] && [ -d crates/sunrise-embed/target ]; then
+            find crates/sunrise-embed/target -exec touch {} +
+          fi
+
       - name: 缓存·UI 产物（ui/dist）
         id: ui-cache
         uses: actions/cache@v4
@@ -176,8 +201,36 @@ jobs:
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
 
+      # ---- Java MC 测试：不编译 Sunrise，提供同名 C ABI stub ----
+      # Sunrise 编译占整条腿约 85%；Java MC 路径完全不碰它。Xcode 仍会链接
+      # libsunrise_embed.a，故用空实现满足链接；Tauri 的 Sunrise 命令保留但
+      # 运行时会得到失败，不会影响 Java MC。
+      - name: 构建 Sunrise stub（Java MC 模式）
+        if: ${{ !inputs.build_sunrise }}
+        run: |
+          cat > /tmp/quartz_sunrise_stub.c <<'EOF'
+          void sunrise_embed_start(void) {}
+          void sunrise_embed_stop(void) {}
+          int  sunrise_embed_status(void) { return 1; }
+          void sunrise_embed_key(void) {}
+          void sunrise_embed_turn(void) {}
+          void sunrise_embed_scroll(void) {}
+          void sunrise_embed_resize(void) {}
+          void sunrise_embed_focus(void) {}
+          void sunrise_embed_touch(void) {}
+          EOF
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -isysroot "$SDK" \
+            -c /tmp/quartz_sunrise_stub.c -o /tmp/quartz_sunrise_stub.o
+          mkdir -p apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+          xcrun libtool -static -o \
+            apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a \
+            /tmp/quartz_sunrise_stub.o
+          ls -la apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
+
       # ---- Sunrise 引擎宿主（阶段二：libsunrise_embed.a 并列链接）----
       - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios）
+        if: ${{ inputs.build_sunrise }}
         run: |
           # 上游补丁（scripts/sunrise-embed.patch：entry 显式传参 + SurfaceSource
           # 外部 surface + embed 钩子 + 移动端适配，docs/SUNRISE.md 阶段二）。
@@ -187,6 +240,9 @@ jobs:
             && git apply ../../scripts/sunrise-embed.patch \
             || echo "sunrise-embed.patch 已在位或冲突，继续"
           cd ../../crates/sunrise-embed
+          # patch 会重写 third_party/sunrise 源文件 mtime；apply 后再次抬
+          # target，避免刚恢复的 677MB target 被 cargo 判定过期。
+          if [ "${{ steps.sunrise-target-cache.outputs.cache-hit }}" = "true" ] && [ -d target ]; then find target -exec touch {} +; fi
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
           export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
           cargo build --workspace --target aarch64-apple-ios --release
@@ -249,6 +305,27 @@ jobs:
           APPDIR=$(ls -d Payload/*.app | head -1)
           EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
           test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
+
+          # iOS 专用 LWJGL pack（Prisma/Amethyst 同源）。不放进 XcodeGen 资源
+          # 阶段：80MB dylib 由打包步骤直接复制，避免 Xcode 对 dylib 做普通
+          # resource copy 后漏签/错签名；随后统一 ldid。
+          test -d apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl || {
+            echo "::error::缺少 ios-lwjgl pack"; exit 1;
+          }
+          rm -rf "$APPDIR/ios-lwjgl"
+          cp -R apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl "$APPDIR/ios-lwjgl"
+
+          # iOS LWJGL pack（Prisma/Amethyst 同源 Mach-O iOS dylib）：AMFI 要求
+          # 每个 dylib 有签名；ad-hoc 伪签可被 AltStore/TrollStore 重签覆盖。
+          if [ -d "$APPDIR/ios-lwjgl" ]; then
+            find "$APPDIR/ios-lwjgl" -type f -print0 \
+              | while IFS= read -r -d '' f; do
+                  if file "$f" | grep -q 'Mach-O'; then ldid -S "$f"; fi
+                done
+          else
+            echo "::error::ios-lwjgl pack 未进入 .app —— XcodeGen folder reference 配置失效"
+            exit 1
+          fi
           # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
           # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
           # 重入宿主 main 跑 JavaMain。dyld4 语义：主二进制有 trie 时只查 trie
@@ -396,70 +473,20 @@ jobs:
             ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
             zip -q "$TIPA" "$APPDIR/$EXEC"
           fi
-          # ---- v0.2.67 ① 分卷 zip：单文件太大下载慢（用户反馈），拆成
-          # 两卷 .zip.001/.002 —— 可分次/并发下载后合并还原：
-          #   macOS/Linux：cat <名>.zip.001 <名>.zip.002 > <名>
-          #   Windows：copy /b <名>.zip.001+<名>.zip.002 <名>
-          # （同时保留单文件 ipa/tipa，旧路径不受影响；cat 合并产物与
-          #   原文件逐字节一致 —— split 纯切割无重编码）
-          split_zip() {
-            local F="$1"
-            local SIZE HALF
-            # macOS 跑这步：BSD stat 无 GNU -c（run 48035305257 实锤
-            # stat: illegal option -- c），wc -c 跨平台；split 的 -n/-b
-            # 组合与 -d 起始编号（.000 起）在 BSD 上都有坑，head/tail
-            # 逐字节切割直出 .zip.001/.002（cat 合并 md5 与原文件一致，
-            # 奇偶尺寸本地实锤）。
-            SIZE=$(wc -c < "$F" | tr -d ' ')
-            HALF=$(( (SIZE + 1) / 2 ))
-            head -c "$HALF" "$F" > "$F.zip.001"
-            tail -c "+$((HALF + 1))" "$F" > "$F.zip.002"
-            ls -la "$F".zip.*
-          }
-          split_zip "$OUT"
-          if [ "$BUILD_TIPA" = "true" ]; then
-            split_zip "$TIPA"
-          fi
-          # ---- v0.2.67 ② 预伪签 JRE 包：iOS「在线下载 JRE」重新开放 ----
-          # 运行期下载必崩的根因是下载的 Mach-O 无签名（AMFI 拒），本步把
-          # ldid 伪签后的 jres 原样打包上传 release：设备侧下载到的每个
-          # Mach-O 已带完整 ad-hoc 签名，dlopen 合法（TrollStore 渠道；
-          # AltStore/SideStore 渠道运行期无重签，仍走随包内置）。布局与
-          # 上游原始包同（tar 顶层 ./ 无包装目录），runtime.rs spec_for_ios
-          # 预伪签名直连下载解包即用。
-          # v0.2.68：预伪签包同样进 stage 缓存 —— 四包内容确定，压缩一次
-          # 跨 run 复用（XZ_OPT=-T0 多线程，单次压缩也从 4-8 分钟降到分钟级）。
-          JRE_PRESIGNED=""
-          for MJ in 17 21 25 8; do
-            PJ="jre${MJ}-ios-arm64-presigned.tar.xz"
-            if [ ! -f "$STAGE/$PJ" ]; then
-              tar -cJf "$STAGE/$PJ" -C "$STAGE/jre$MJ" .
-            fi
-            cp "$STAGE/$PJ" "$PJ"
-            JRE_PRESIGNED="$JRE_PRESIGNED $PJ"
-          done
-          ls -la $JRE_PRESIGNED
-          cp scripts/ios-download-notes.txt iOS-下载合并说明.txt
-          ls -la *.ipa *.zip.0* $JRE_PRESIGNED iOS-下载合并说明.txt
+          # 构建产物只保留单个 IPA（可选再产出 TIPA）；分卷/重复拷贝/
+          # 预签名 JRE 包不再进入 ios-ipa artifact，避免把同一 IPA 计算两遍。
+          # 需要分卷时由下载方自行 split，Actions 不再内置。
+          ls -la *.ipa
           echo "IPA=$OUT" >> "$GITHUB_ENV"
-          echo "JRE_PRESIGNED=$JRE_PRESIGNED" >> "$GITHUB_ENV"
           if [ "$BUILD_TIPA" = "true" ]; then
             echo "TIPA=$TIPA" >> "$GITHUB_ENV"
           fi
 
-      - name: 上传 IPA / JRE 产物
+      - name: 上传 IPA（仅单个 IPA）
         uses: actions/upload-artifact@v4
         with:
           name: ios-ipa
-          path: |
-            ${{ env.IPA }}
-            ${{ env.IPA }}.zip.001
-            ${{ env.IPA }}.zip.002
-            jre17-ios-arm64-presigned.tar.xz
-            jre21-ios-arm64-presigned.tar.xz
-            jre25-ios-arm64-presigned.tar.xz
-            jre8-ios-arm64-presigned.tar.xz
-            iOS-下载合并说明.txt
+          path: ${{ env.IPA }}
           retention-days: 30
 
       - name: 上传 TIPA（可选）
@@ -467,8 +494,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-tipa
-          path: |
-            ${{ env.TIPA }}
-            ${{ env.TIPA }}.zip.001
-            ${{ env.TIPA }}.zip.002
+          path: ${{ env.TIPA }}
           retention-days: 30

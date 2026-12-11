@@ -610,10 +610,17 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     // LD_LIBRARY_PATH 先行：libjvm 依赖 libjava/libverify/libzip 族
     // （Android v0.2.45 依赖先行教训同款），dyld 自行解析；iOS pack 的
     // libjvm 在 lib/server/，JDK8 libjli 在 lib/jli/ —— 三级全部入库。
-    setenv("LD_LIBRARY_PATH", [NSString stringWithFormat:@"%@:%@:%@:%@:%@",
-        jreLib, jreLibJli, jreLibServer, jreBin, jreLib].UTF8String, 1);
+    NSString *nativesDir = plan[@"natives_dir"] ?: @"";
+    setenv("LD_LIBRARY_PATH", [NSString stringWithFormat:@"%@:%@:%@:%@:%@:%@",
+        nativesDir, jreLib, jreLibJli, jreLibServer, jreBin, jreLib].UTF8String, 1);
+    // LWJGL/Prisma dylib 的 @rpath/依赖解析；iOS 上 dyld 对 app 内路径允许。
+    setenv("DYLD_LIBRARY_PATH", [NSString stringWithFormat:@"%@:%@:%@:%@:%@:%@",
+        nativesDir, jreLib, jreLibJli, jreLibServer, jreBin, jreLib].UTF8String, 1);
     setenv("PATH", [NSString stringWithFormat:@"%@:/usr/bin:/bin:%@", jreBin, NSHomeDirectory()].UTF8String, 1);
     setenv("HACK_IGNORE_START_ON_FIRST_THREAD", "1", 1);
+    // Prisma GLFW overlay 的 <clinit> 读 BUNDLE_PATH + "/AngelAuraAmethyst"
+    // 并 System.load 主二进制；app 已按同名校验，这里补 env。
+    setenv("BUNDLE_PATH", NSBundle.mainBundle.bundlePath.UTF8String, 1);
     // JVM 不吃 CWD 参数（jvmops 已把 -XX:ErrorFile 等写成绝对路径）；
     // chdir 到游戏目录供相对路径资源访问。
     chdir(workingDir.fileSystemRepresentation);
@@ -787,8 +794,12 @@ int quartz_jvm_reentry_main(int argc, char *argv[]) {
 // 重定位是 pojav* / 输入注入全表落地 final binary 的唯一确定性引用链
 //（MC patched natives 运行时 dlopen 绑定面同样依赖本锚点）。
 extern void quartz_shell_ios_bridge_anchor(void);
+extern void quartz_bridge_ios_jni_keepalive(void);
+
+int quartz_ios_surface_create(int width, int height);
 
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
+    quartz_bridge_ios_jni_keepalive();
     @autoreleasepool {
         quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转，见上注）
         if (gQuartzJvmUsed) {
@@ -809,6 +820,19 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
         if (err || ![obj isKindOfClass:[NSDictionary class]]) {
             quartz_set_last_error([NSString stringWithFormat:@"plan_json 解析失败：%@", err.localizedDescription ?: @"非对象"]);
             return -100;
+        }
+        // Prisma 的 GameSurfaceView 在 JavaLauncher 启动 JVM 前创建；
+        // Quartz 之前漏了这一步，pojavInit 等 8s 后以无窗口模式继续，
+        // glfwCreateWindow 必失败。这里按屏幕像素先建 CAMetalLayer 并注册
+        // 给 Rust 桥，再进入 JLI。
+        @autoreleasepool {
+            CGFloat scale = UIScreen.mainScreen.scale ?: 1.0;
+            CGSize points = UIScreen.mainScreen.bounds.size;
+            int pw = (int)lround(points.width * scale);
+            int ph = (int)lround(points.height * scale);
+            if (pw < 1 || ph < 1) { pw = 1280; ph = 720; }
+            int src = quartz_ios_surface_create(pw, ph);
+            NSLog(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
         }
         return quartz_launch_with_jli([NSString stringWithUTF8String:jre_root], obj);
     }
