@@ -26,7 +26,11 @@ pub fn spec_from_plan(
     let jli_path = {
         let a = jre_root.join("lib/libjli.dylib");
         let b = jre_root.join("jli/libjli.dylib");
-        if a.is_file() { a } else { b }
+        if a.is_file() {
+            a
+        } else {
+            b
+        }
     };
     let spec = LaunchSpec {
         jre_root,
@@ -73,7 +77,11 @@ pub unsafe extern "C" fn quartz_ios_host_validate(
     out: *mut c_char,
     out_len: c_int,
 ) -> c_int {
-    if plan_json.is_null() || jre_root.is_null() || bundle_path.is_null() || executable_name.is_null() {
+    if plan_json.is_null()
+        || jre_root.is_null()
+        || bundle_path.is_null()
+        || executable_name.is_null()
+    {
         write_err(out, out_len, "null argument");
         return -1;
     }
