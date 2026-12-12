@@ -1,36 +1,36 @@
-//! iOS 显示桥 —— quartz-bridge pojavexec 契约的 iOS 版（M-i2 可玩里程碑第一步）。
-//!
-//! 契约基准 = 同 crate `bridge.rs`（Android libpojavexec.so）的字节码核对结果：
-//! MC 侧补丁过的 LWJGL/GLFW natives（gladiolus 系 jar / Prisma javastub 同谱系）
-//! 按同一符号表调用 pojav* 函数表。iOS 与 Android 的关键差异（方案文档
-//! docs/IOS-ADAPTATION-PLAN.md §3/§4）：
-//! - 无独立 :game 进程：游戏 JVM 与启动器同进程（JLI_Launch，M-i1 已落地），
-//!   显示桥不再有「壳层 dlopen 桥 / 游戏 JVM loadLibrary 桥」的双副本分裂问题
-//!   —— iOS 上 quartz-bridge 以 rlib 链入壳层 staticlib（libapp.a），ObjC 侧
-//!   经普通 C 符号直连（无 dlopen、无 dlsym 双份状态）。
-//! - 无 ART 壳层 JVM：Android 的 quartz_bridge_init(vm, class, ...) 注入的是
-//!   ART；iOS 壳层是 UIKit，唯一 JVM 是游戏 OpenJDK（经
-//!   quartz_bridge_ios_attach_runtime_vm 从进程内 dyld 取 JNI_GetCreatedJavaVMs）。
-//! - Surface：CAMetalLayer + IOSurface（同进程），由 QuartzIosBridge.m 的
-//!   GameSurfaceView 经 quartz_bridge_ios_set_surface 注册，替代 Android 的
-//!   ANativeWindow_fromSurface 交接。
-//! - EGL：iOS 无系统 libEGL —— EGL 实现来自渲染器 dylib（mobilegl-moltenvk /
-//!   zink / gl4es，规格见 quartz-core renderers.rs catalog_ios），装载链照抄
-//!   v0.2.50 game_bridge.rs 的 LOAD_DIAG 逐候选诊断模式（候选表构造 / dlerror
-//!   原文采集 / 失败错误串带全量逐候选详情），只缓存成功装载（v0.2.50 修复
-//!   OnceLock<Option> 旧坑的同款语义）。
-//! - 输入：UIKit 触摸（QuartzIosBridge.m touches*）→ 本桥 C ABI
-//!   quartz_bridge_send_*（签名与 Android 完全一致，计划文档 §5 M-i2 第 3 条
-//!   硬要求）；点→像素换算在 ObjC 侧一次到位（Prisma 错位坑，见 .m 注释）。
-//!
-//! JNI 派发边界（诚实声明）：pojavPumpEvents 的事件消费/队列语义与 Android
-//! 一致，但「队列事件 → Java GLFW 回调」的直调链依赖 jar 侧 CallbackBridge/
-//! GLFW 类布局与 JNI_OnLoad 时序 —— iOS jar natives 对齐是实机阶段工作
-//! （见本文件 pojav_pump_events 注释与报告对照表「待 natives」项）。
-//!
-//! 仅 iOS 目标导出 C ABI；`test` 门控让纯逻辑区（事件编码 / 候选表 / 诊断串）
-//! 在 host 上参与 `cargo test -p quartz-bridge --lib`（对齐 egl_sim.rs 的
-//! `#![cfg(...)]` 组织手法）。
+// iOS 显示桥 —— quartz-bridge pojavexec 契约的 iOS 版（M-i2 可玩里程碑第一步）。
+//
+// 契约基准 = 同 crate `bridge.rs`（Android libpojavexec.so）的字节码核对结果：
+// MC 侧补丁过的 LWJGL/GLFW natives（gladiolus 系 jar / Prisma javastub 同谱系）
+// 按同一符号表调用 pojav* 函数表。iOS 与 Android 的关键差异（方案文档
+// docs/IOS-ADAPTATION-PLAN.md §3/§4）：
+// - 无独立 :game 进程：游戏 JVM 与启动器同进程（JLI_Launch，M-i1 已落地），
+//   显示桥不再有「壳层 dlopen 桥 / 游戏 JVM loadLibrary 桥」的双副本分裂问题
+//   —— iOS 上 quartz-bridge 以 rlib 链入壳层 staticlib（libapp.a），ObjC 侧
+//   经普通 C 符号直连（无 dlopen、无 dlsym 双份状态）。
+// - 无 ART 壳层 JVM：Android 的 quartz_bridge_init(vm, class, ...) 注入的是
+//   ART；iOS 壳层是 UIKit，唯一 JVM 是游戏 OpenJDK（经
+//   quartz_bridge_ios_attach_runtime_vm 从进程内 dyld 取 JNI_GetCreatedJavaVMs）。
+// - Surface：CAMetalLayer + IOSurface（同进程），由 QuartzIosBridge.m 的
+//   GameSurfaceView 经 quartz_bridge_ios_set_surface 注册，替代 Android 的
+//   ANativeWindow_fromSurface 交接。
+// - EGL：iOS 无系统 libEGL —— EGL 实现来自渲染器 dylib（mobilegl-moltenvk /
+//   zink / gl4es，规格见 quartz-core renderers.rs catalog_ios），装载链照抄
+//   v0.2.50 game_bridge.rs 的 LOAD_DIAG 逐候选诊断模式（候选表构造 / dlerror
+//   原文采集 / 失败错误串带全量逐候选详情），只缓存成功装载（v0.2.50 修复
+//   OnceLock<Option> 旧坑的同款语义）。
+// - 输入：UIKit 触摸（QuartzIosBridge.m touches*）→ 本桥 C ABI
+//   quartz_bridge_send_*（签名与 Android 完全一致，计划文档 §5 M-i2 第 3 条
+//   硬要求）；点→像素换算在 ObjC 侧一次到位（Prisma 错位坑，见 .m 注释）。
+//
+// JNI 派发边界（诚实声明）：pojavPumpEvents 的事件消费/队列语义与 Android
+// 一致，但「队列事件 → Java GLFW 回调」的直调链依赖 jar 侧 CallbackBridge/
+// GLFW 类布局与 JNI_OnLoad 时序 —— iOS jar natives 对齐是实机阶段工作
+// （见本文件 pojav_pump_events 注释与报告对照表「待 natives」项）。
+//
+// 仅 iOS 目标导出 C ABI；`test` 门控让纯逻辑区（事件编码 / 候选表 / 诊断串）
+// 在 host 上参与 `cargo test -p quartz-bridge --lib`（对齐 egl_sim.rs 的
+// `#![cfg(...)]` 组织手法）。
 
 use std::ffi::c_int;
 use std::path::PathBuf;
