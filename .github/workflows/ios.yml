@@ -73,13 +73,19 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          # Homebrew 在 macOS runner 上偶尔会因 openssl@3 link 冲突返回 1，
-          # 但 xcodegen/ldid 实际已经装好（run 48720164951 实锤）。
-          # 不把 brew 的 link 失败当构建失败；最后以命令可用性为准。
-          brew install xcodegen ldid || true
-          brew link --overwrite openssl@3 xcodegen ldid 2>/dev/null || true
-          command -v xcodegen >/dev/null || brew install xcodegen
-          command -v ldid >/dev/null || brew install ldid
+          # Intel runner 上 brew 的 xcodegen 无 bottle，源码编译约 9 分钟；
+          # 本仓内置官方 xcodegen.zip（universal）直接安装，省掉这段。
+          if ! command -v xcodegen >/dev/null; then
+            rm -rf /tmp/xcodegen-install
+            mkdir -p /tmp/xcodegen-install
+            unzip -q scripts/ios-tools/xcodegen.zip -d /tmp/xcodegen-install
+            bash /tmp/xcodegen-install/xcodegen/install.sh /usr/local
+          fi
+          # ldid 仍然走 brew（体积小），link 冲突不直接失败。
+          if ! command -v ldid >/dev/null; then
+            brew install ldid || true
+            brew link --overwrite openssl@3 ldid 2>/dev/null || true
+          fi
           command -v xcodegen >/dev/null || { echo "xcodegen 不可用"; exit 1; }
           command -v ldid >/dev/null || { echo "ldid 不可用"; exit 1; }
           xcodegen --version
