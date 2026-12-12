@@ -95,10 +95,11 @@ def main():
     with open(zip_path, "rb") as f:  # artifact zip 通常 store 无压缩，直接找 tar.xz 头
         head = f.read(4)
     if head[:2] == b"PK":
-        with tarfile.open(zip_path) as zf:
-            names = zf.getnames()
+        import zipfile
+        with zipfile.ZipFile(zip_path) as zf:
+            names = zf.namelist()
             print(f"artifact zip 内容：{names}")
-            with zf.extractfile(names[0]) as src, open(inner, "wb") as out:
+            with zf.open(names[0]) as src, open(inner, "wb") as out:
                 while True:
                     chunk = src.read(4 * 1024 * 1024)
                     if not chunk:

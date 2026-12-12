@@ -378,7 +378,7 @@ index 5c739878..53fcdeaf 100644
              self.run_component_harness,
              self.session_verifier.clone(),
 diff --git a/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs b/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
-index e13f547d..4b396288 100644
+index e13f547d..17ece2ea 100644
 --- a/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
 +++ b/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
 @@ -21,6 +21,16 @@ pub(in crate::game) fn prepare_renderer_textures(
@@ -471,7 +471,7 @@ index e13f547d..4b396288 100644
      // A synchronous launch has no handoff worker: build its CPU resources
      // here, from the same entity-model document the rest worker read.
      let prepared = match prepared {
-@@ -425,41 +455,78 @@ pub fn start_client_game<'a>(
+@@ -425,41 +455,96 @@ pub fn start_client_game<'a>(
          pack_error: pack_error.clone(),
          handoff,
      });
@@ -522,14 +522,32 @@ index e13f547d..4b396288 100644
 +            // An embedded host's game: no window and no winit loop (the host drives
 +            // `ClientGame::idle` itself, and its events arrive with
 +            // `WindowId::dummy()`), the renderer presenting into the host's surface.
++            // Quartz embed patch (2026-12-12): the game holds
++            // `RenderAssets::unpublished()` until `apply_initial_model_generation`
++            // swaps the real pack in (initial_client_models: the initial game owns
++            // no published model generation until apply). The desktop path hands
++            // in a renderer the loading screen built from the real pack; an
++            // embedded host has no loading screen, so mirror that here: build the
++            // first renderer from `pending.models` (real pack + real GUI) with the
++            // real prepared textures. Building from the unpublished store panicked
++            // in `PreparedTextures` (slice [0..4] of an empty pixel buffer) and,
++            // even without the panic, would upload an empty atlas: the embedded
++            // game's first frames could never show anything (phone black screen,
++            // desktop mirror CI probe pixels_len=0 sprite_size=1 layers=0).
 +            let mut pick_hdr = shader_packs::PickHdr::default();
++            let parked = pending.as_ref();
++            let (client_pack_src, gui_src) = parked.map_or(
++                (&game.client.client_pack, &game.client.gui),
++                |p| (&p.models.client_pack, &p.models.gui),
++            );
++            let prepared = parked.map(|p| prepare_renderer_textures(&p.models.client_pack));
 +            let (renderer, required) = build_renderer(
 +                sunrise_client::gfx::SurfaceSource::External { make, size },
 +                false,
-+                &game.client.client_pack,
-+                &game.client.gui,
++                client_pack_src,
++                gui_src,
 +                sunrise_client::gfx::RendererDevice::New,
-+                None,
++                prepared,
 +                game.client.settings.sunrise.api,
 +                game.client.settings.sunrise.translucent_batching,
 +                game.client.settings.vsync,
