@@ -30,6 +30,10 @@ pub struct JliLauncher {
     launch: JliLaunchFn,
 }
 
+// The handle is process-global (libjli is not unloaded until process exit);
+// the launcher is moved to the dedicated launch thread exactly once.
+unsafe impl Send for JliLauncher {}
+
 impl JliLauncher {
     pub fn open(path: &Path) -> Result<Self, HostError> {
         let cpath = CString::new(path.to_string_lossy().as_bytes())
@@ -55,6 +59,11 @@ impl JliLauncher {
             handle,
             launch: unsafe { std::mem::transmute::<*mut c_void, JliLaunchFn>(sym) },
         })
+    }
+
+    /// Stable function pointer for app-main re-entry.
+    pub fn fn_ptr(&self) -> usize {
+        self.launch as usize
     }
 
     /// Invoke JLI_Launch.  Caller must run this on the dedicated launch
