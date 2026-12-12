@@ -255,3 +255,9 @@ pub fn install() {
         install_nsdata_legacy_selector();
     });
 }
+
+/// C ABI called by the thin ObjC launch shim before JLI_Launch.
+#[no_mangle]
+pub extern "C" fn quartz_ios_host_appkit_install() {
+    install();
+}
