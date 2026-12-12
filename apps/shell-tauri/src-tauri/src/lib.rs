@@ -1551,6 +1551,45 @@ fn list_logs() -> Vec<LogEntry> {
             }
         }
     }
+    // v0.2.79：Rust 引擎日志（sunrise-engine.log）纳入日志页 —— 此前引擎
+    // 落了盘（v0.2.74 起 Android filesDir 根）但扫描面不认，用户在日志页
+    // 永远看不到 Rust 26.3 的启动日志。两个落盘点：Android filesDir 根
+    // （NativeActivity / host_jni 两条路径同位置）与 iOS
+    // <game_root>/sunrise/（sunrise_embed_set_log_file 桥接）；两候选取
+    // mtime 新者入列（同名单条）。
+    {
+        let candidates = [
+            paths::internal_files_root().map(|p| p.join("sunrise-engine.log")),
+            Some(paths::game_root().join("sunrise").join("sunrise-engine.log")),
+        ];
+        let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+        for cand in candidates.into_iter().flatten() {
+            if let Ok(meta) = std::fs::metadata(&cand) {
+                let mtime = meta.modified().ok();
+                let newer = match &best {
+                    None => true,
+                    Some((b, _)) => mtime > Some(*b),
+                };
+                if newer {
+                    best = Some((mtime.unwrap_or(std::time::UNIX_EPOCH), cand));
+                }
+            }
+        }
+        if let Some((_, path)) = best {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                out.push(LogEntry {
+                    name: "sunrise-engine.log".into(),
+                    size: meta.len(),
+                    modified_ms: meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0),
+                });
+            }
+        }
+    }
     // 崩溃日志（内部目录）也纳入展示
     if let Some(p) = CRASH_LOG.get() {
         if let Ok(meta) = std::fs::metadata(p) {
@@ -1580,6 +1619,18 @@ fn read_log_tail(name: String) -> Result<String, String> {
     }
     let path = if name == "quartz-crash.log" {
         CRASH_LOG.get().cloned().ok_or("崩溃日志不可用")?
+    } else if name == "sunrise-engine.log" {
+        // v0.2.79：Rust 引擎日志双候选（Android filesDir 根 / iOS
+        // <game_root>/sunrise/），与 list_logs 同口径。
+        let candidates = [
+            paths::internal_files_root().map(|p| p.join("sunrise-engine.log")),
+            Some(paths::game_root().join("sunrise").join("sunrise-engine.log")),
+        ];
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file())
+            .ok_or("引擎日志不存在（本机尚未启动过 Rust 26.3）")?
     } else if name.starts_with("launcher-") {
         paths::logs_dir().join(&name)
     } else {

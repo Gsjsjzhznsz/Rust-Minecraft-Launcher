@@ -263,6 +263,7 @@ jobs:
           void sunrise_embed_resize(void) {}
           void sunrise_embed_focus(void) {}
           void sunrise_embed_touch(void) {}
+          int  sunrise_embed_set_log_file(void) { return 0; }
           EOF
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun clang -arch arm64 -target arm64-apple-ios14.0 -isysroot "$SDK" \

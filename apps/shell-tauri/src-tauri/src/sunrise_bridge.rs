@@ -56,6 +56,9 @@ mod embed_ffi {
         pub fn sunrise_embed_scroll(x: f32, y: f32, steps: f32);
         pub fn sunrise_embed_resize(width: u32, height: u32);
         pub fn sunrise_embed_focus(focused: c_int);
+        /// v0.2.79：引擎日志落盘口（Android 两条路径用 Rust 直调 set_file，
+        /// iOS 跨 libsunrise_embed.a 只能用 C ABI）—— 日志页可见性的前置。
+        pub fn sunrise_embed_set_log_file(path: *const c_char) -> c_int;
     }
 }
 
@@ -130,6 +133,14 @@ pub async fn sunrise_embed_launch(
     let resources_c = cstr(&resources.to_string_lossy())?;
     let home_c = cstr(&home.to_string_lossy())?;
     let game_dir_c = cstr(&game_dir.to_string_lossy())?;
+    // v0.2.79：引擎日志落盘（<game_root>/sunrise/sunrise-engine.log，追加）。
+    // 安装时机先于 sunrise_embed_start（logger::install 在 start 内部执行，
+    // set_file 只建单例不装 logger，顺序无关但放在 start 前确保首行就落盘）。
+    // 落盘失败不阻塞启动（环缓冲仍可用，watchdog 终态照样带尾部）。
+    let engine_log = quartz_core::sunrise::dir().join("sunrise-engine.log");
+    if let Ok(log_c) = cstr(&engine_log.to_string_lossy()) {
+        let _ = unsafe { embed_ffi::sunrise_embed_set_log_file(log_c.as_ptr()) };
+    }
     let mut err_buf = vec![0i8; 1024];
     let rc = unsafe {
         embed_ffi::sunrise_embed_start(

@@ -186,3 +186,34 @@ pub unsafe extern "C" fn sunrise_embed_logtail(
 const _: () = {
     assert!(std::mem::size_of::<std::ffi::c_int>() == 4);
 };
+
+/// 冻结 C ABI 追加（v0.2.79）：宿主侧设置引擎日志落盘文件（NUL 终止路径，
+/// 追加模式）。Android 两条路径（NativeActivity/host_jni）以 Rust 直调
+/// [`set_file`]（同 crate 内），iOS 跨 .a 只能用 C ABI —— 本口子补齐
+/// iOS 落盘（参考 wasm-port shell 协调器取证口径：引擎日志必须在宿主
+/// 侧有持久文件，不能只活在内环缓冲里）。路径 NULL/空 = 关闭落盘。
+/// rc=0 成功（含关闭）；rc=1 打开失败（路径不可写）。
+///
+/// # Safety
+/// `path` 必须为合法 C 字符串指针（可为 NULL）。
+#[no_mangle]
+pub unsafe extern "C" fn sunrise_embed_set_log_file(path: *const std::ffi::c_char) -> std::ffi::c_int {
+    if path.is_null() {
+        *backend().file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return 0;
+    }
+    let text = unsafe { std::ffi::CStr::from_ptr(path) }
+        .to_string_lossy()
+        .into_owned();
+    if text.is_empty() {
+        *backend().file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return 0;
+    }
+    match std::fs::OpenOptions::new().create(true).append(true).open(&text) {
+        Ok(f) => {
+            *backend().file.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+            0
+        }
+        Err(_) => 1,
+    }
+}

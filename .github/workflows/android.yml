@@ -130,12 +130,18 @@ jobs:
       #    [patch] 与根 workspace 无法共存），根 cargo-target 缓存罩不住它 ——
       #    wgpu/naga 全量重编 8-12 分钟，独立缓存后 Rust-only 改动秒级增量。
       #    key 绑两个 lock + 上游补丁（patch 变更 = 引擎行为变更，必须失效）。
+      #    v0.2.79：key 再绑两 crate 源码（iOS ios-sunrise-embed-v2 同款）——
+      #    exact-hit 信号用于构建步的 mtime touch（见「构建 Sunrise 引擎
+      #    cdylib」步）：Android run #175/#176 实测该步 15m56s/16m08s（占
+      #    整腿 72%），patch 重写 submodule 源文件 mtime 后 cargo 判缓存全
+      #    过期是首要嫌疑；源码没变的轮次 exact hit + touch 直接免重编。
       - name: 缓存·cargo（Sunrise 引擎 isolated workspace）
+        id: sunrise-cache
         uses: actions/cache@v4
         with:
           path: /tmp/my-project/.qz-cargo-target/sunrise-native
-          key: cargo-sunrise-native-v1-${{ hashFiles('crates/sunrise-native/Cargo.lock', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
-          restore-keys: cargo-sunrise-native-v1-
+          key: cargo-sunrise-native-v3-android-${{ hashFiles('crates/sunrise-native/Cargo.lock', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-embed/src/**', 'crates/sunrise-native/src/**') }}
+          restore-keys: cargo-sunrise-native-v3-android-
 
       # 幂等安装 rust(aarch64-linux-android) / tauri-cli / SDK(platform36+build-tools36) / NDK27 / JDK21
       # 与本地 scripts/ensure-toolchain.sh 完全一致；缓存命中时全部跳过安装
@@ -235,11 +241,31 @@ jobs:
           export CXX_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang++
           export AR_aarch64_linux_android=$NDKBIN/llvm-ar
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDKBIN/aarch64-linux-android24-clang
-          # 上游补丁幂等应用（ios.yml 同款：已应用则跳过）
+          # 上游补丁幂等应用（v0.2.79 精确三态）：正检通过=未应用 → 应用；
+          # 正检失败但反检通过=已在位 → 跳过；两检皆败=真冲突 → 显式退出。
+          # 此前「已在位或冲突，继续」把冲突吞掉继续构建 —— 未打补丁的
+          # upstream 缺 embed 钩子（sunrise_game::embed），sunrise-embed
+          # 必编译失败且错误离根因十万八千里（#176 疑点之一）。
           cd third_party/sunrise
-          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
-            && git apply ../../scripts/sunrise-embed.patch \
-            || echo "sunrise-embed.patch 已在位或冲突，继续"
+          if git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            git apply ../../scripts/sunrise-embed.patch
+            echo "[patch] sunrise-embed.patch 已应用"
+          elif git apply --check -R ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            echo "[patch] sunrise-embed.patch 已在位，跳过"
+          else
+            echo "::error::sunrise-embed.patch 与 submodule 8d520dc 冲突（无法应用也无法反向剥离）"
+            exit 1
+          fi
+          cd /home/z/my-project
+          # v0.2.79 mtime 修正（iOS ios-sunrise-embed-v2 同款）：patch 重写
+          # third_party/sunrise 源文件 mtime；exact cache hit 时抬 target，
+          # 避免刚恢复的缓存产物被 cargo 按 mtime 全量判过期（#175/#176 该
+          # 步 15m56s/16m08s 黑洞，占 Android 腿 72%）。miss 时绝不 touch
+          # （会掩盖源码真变化，iOS v4 键注释同纪律）。
+          if [ "${{ steps.sunrise-cache.outputs.cache-hit }}" = "true" ] && [ -d "$CARGO_TARGET_DIR" ]; then
+            find "$CARGO_TARGET_DIR" -exec touch {} +
+            echo "[cache] exact hit：target mtime 已抬至 patch 之后（免 mtime 全量重编）"
+          fi
           # sunrise-native 自带空 [workspace] 声明 —— manifest-path 直指本包，
           # 不经根 workspace（wgpu 24/30 双 [patch] 不共存，见其 Cargo.toml）。
           cargo build --target aarch64-linux-android --release \
