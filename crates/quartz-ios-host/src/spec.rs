@@ -89,10 +89,7 @@ impl LaunchSpec {
         let ld = [
             self.natives_dir.to_string_lossy().into_owned(),
             self.jre_root.join("lib").to_string_lossy().into_owned(),
-            self.jre_root
-                .join("lib/jli")
-                .to_string_lossy()
-                .into_owned(),
+            self.jre_root.join("lib/jli").to_string_lossy().into_owned(),
             self.jre_root
                 .join("lib/server")
                 .to_string_lossy()
