@@ -6257,8 +6257,15 @@ async fn launch_game(
         }
     };
     if running {
+        launcher_log("Java 版启动被拒：已有游戏进程在运行");
         return Err("已有游戏进程在运行，请先停止后再启动".to_string());
     }
+    // v0.2.77：启动请求落盘 —— 此前 Java 链只有 launch-*.log（:game 进程
+    // stdout 重定向，spawn 成功才存在），「点了启动但没走到 spawn」的失败
+    // （预检 / 下载 / 门控 / 快速启动版本不支持）在日志页无据可查。
+    launcher_log(&format!(
+        "Java 版启动请求：v{version_id}（instance={instance_id:?}，quickPlay={quick_play_server:?}）"
+    ));
     // v0.2.43：启动阶段事件链（launch://progress）——用户在主页可见当前阶段。
     emit_launch_phase(&app, "plan", "准备启动", 5.0, &version_id);
     // v0.2.38：服务器快速启动版本门控 —— --quickPlayServer 为 1.20+（旧式

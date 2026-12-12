@@ -31,6 +31,11 @@
      看到的仍是游戏 JVM 日志，启动器自身的错误完全无处可查。 */
   function rustLog(source: string, line: string) {
     appendLog(source, `[Rust 26.3] ${line}`);
+    // v0.2.77：同步落盘 launcher-YYYYMMDD.log —— appendLog 只是内存控制台，
+    // 重启即丢；「一键配置失败 / 引擎启动失败」此前在日志页完全无据可查
+    // （实锤：12/5 后用户日志零新增，Rust 尝试全部消失）。失败静默：
+    // 日志不能拖垮启动链路，UI 状态卡仍是主诊断通道。
+    void invoke("log_event", { cat: "RUST", msg: `[Rust 26.3] ${line}` }).catch(() => {});
   }
 
   /* ---- 运行平台（UA 判定）：Tauri 安卓壳 = WebView UA 带 Android；iOS 壳 =
