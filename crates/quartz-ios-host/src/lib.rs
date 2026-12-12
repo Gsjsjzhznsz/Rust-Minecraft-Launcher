@@ -14,6 +14,9 @@
 
 pub mod abi;
 pub mod host;
+
+#[cfg(any(target_os = "ios", test))]
+pub mod pojav;
 pub mod renderer;
 pub mod spec;
 pub mod surface;
