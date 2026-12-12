@@ -148,6 +148,28 @@
             <meta-data android:name="android.app.lib_name" android:value="sunrise_native" />
         </activity>
 
+        <!-- v0.2.78 宿主复用（用户裁定四步路线第二步）：Sunrise 引擎宿主
+             改走 :game 进程普通 Activity —— 底层 SurfaceView（holder Surface
+             → JNI nativeStart → ANativeWindow_fromSurface → sunrise_embed_start
+             kind=1）+ SunriseGameView 触摸路由（左半屏鼠标/右半屏视角/第二指
+             滚轮，sunrise-native 引擎内路由同口径）+ GameControls overlay
+             原样复用（摇杆/动作键/热键经 GameIpc.sunriseDirect 直调 JNI 层）。
+             同 :game 进程与 GameSdlActivity/GameService 一致（崩溃隔离）；
+             libsunrise_native.so 与 NativeActivity 路径共用（System.loadLibrary
+             一次，android_main 只由框架 NativeActivity 调，本进程仅 JNI 入口）。
+             launchMode=singleTask 防重复实例抢 engine-status.json；
+             configChanges 全套免重建（surface 纹理不重挂）。 -->
+        <activity
+            android:name=".GameSunriseActivity"
+            android:label="Rust 26.3"
+            android:exported="false"
+            android:process=":game"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.quartz_shell_tauri" />
+
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

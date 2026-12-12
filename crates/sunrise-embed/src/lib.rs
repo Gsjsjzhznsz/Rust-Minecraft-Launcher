@@ -66,6 +66,12 @@ enum InputEvent {
         dyaw: f32,
         dpitch: f32,
     },
+    /// 虚拟鼠标键（GLFW 口径 0=左 1=右 2=中）：Java 版控件第二指=右键、
+    /// 中键=选取方块（GameIpc.mouse 直转）。与 Pointer 的左键通道并存。
+    MouseButton {
+        button: c_int,
+        pressed: bool,
+    },
     Resize {
         w: u32,
         h: u32,
@@ -347,6 +353,21 @@ fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width:
                     }
                 }
                 InputEvent::Turn { dyaw, dpitch } => game.turn(dyaw, dpitch),
+                InputEvent::MouseButton { button, pressed } => {
+                    use MouseButton::Left;
+                    use MouseButton::Middle;
+                    use MouseButton::Right;
+                    let btn = match button {
+                        0 => Left,
+                        1 => Right,
+                        2 => Middle,
+                        _ => {
+                            log::warn!("sunrise-embed: mouse button {button} 超出 GLFW 口径，丢弃");
+                            continue;
+                        }
+                    };
+                    game.mouse_button(btn, pressed);
+                }
                 InputEvent::Resize { w, h } => game.resized(w.max(1), h.max(1)),
                 InputEvent::Focus(focused) => game.focus(focused),
             }
@@ -508,6 +529,19 @@ pub extern "C" fn sunrise_embed_key(name: *const c_char, pressed: c_int) {
     }
     push_input(InputEvent::Key {
         name: name.to_ascii_lowercase(),
+        pressed: pressed != 0,
+    });
+}
+
+/// 虚拟鼠标键（GLFW 口径：0=左 1=右 2=中）。Java 版控件层的
+/// 第二指=右键、中键=选取方块、长按=右键等经 GameIpc.mouse 直转。
+#[no_mangle]
+pub extern "C" fn sunrise_embed_mouse(button: c_int, pressed: c_int) {
+    if !(0..=2).contains(&button) {
+        return;
+    }
+    push_input(InputEvent::MouseButton {
+        button,
         pressed: pressed != 0,
     });
 }

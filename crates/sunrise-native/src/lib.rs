@@ -39,6 +39,12 @@
 //! 回到启动器 UI。
 #![allow(unsafe_code)]
 
+/// v0.2.78 宿主复用：:game 进程 GameSunriseActivity 的 JNI 入口层
+/// （宿主 Activity 直调 sunrise_embed_*，与 android_main NativeActivity
+/// 路径并存；见 host_jni.rs 头注）。
+#[cfg(target_os = "android")]
+mod host_jni;
+
 #[cfg(target_os = "android")]
 mod android {
     use android_activity::input::{InputEvent, MotionAction, MotionEvent};

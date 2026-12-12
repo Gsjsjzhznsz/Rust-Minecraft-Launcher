@@ -1157,4 +1157,49 @@ object GlfwKeys {
         93 -> KeyEvent.KEYCODE_RIGHT_BRACKET
         else -> 0
     }
+
+    /**
+     * v0.2.78 Sunrise 直连：GLFW 键码 → 引擎键名（sunrise_embed_key 收
+     * `key.keyboard.*` 全名 —— third_party/sunrise
+     * sunrise-client-input/src/keybinds.rs 的 control::key_code KEYS 表
+     * 只认全名，短名（"w"/"esc"）查不到返回 unknown key，按下无反应）。
+     * 无映射返回 null（GameIpc 侧丢弃）。F1..F12 同段直转。
+     */
+    fun toSunriseName(glfw: Int): String? = when (glfw) {
+        in 65..90 -> "key.keyboard." + (glfw + 32).toChar()       // A..Z → a..z
+        in 48..57 -> "key.keyboard." + (glfw - 48)                // '0'=48 → 0..9
+        32 -> "key.keyboard.space"
+        257 -> "key.keyboard.enter"
+        256 -> "key.keyboard.escape"
+        259 -> "key.keyboard.backspace"
+        261 -> "key.keyboard.delete"
+        258 -> "key.keyboard.tab"
+        340 -> "key.keyboard.left.shift"
+        344 -> "key.keyboard.right.shift"
+        341 -> "key.keyboard.left.control"
+        345 -> "key.keyboard.right.control"
+        342 -> "key.keyboard.left.alt"
+        346 -> "key.keyboard.right.alt"
+        265 -> "key.keyboard.up"
+        264 -> "key.keyboard.down"
+        263 -> "key.keyboard.left"
+        262 -> "key.keyboard.right"
+        280 -> "key.keyboard.page.up"
+        281 -> "key.keyboard.page.down"
+        268 -> "key.keyboard.home"
+        269 -> "key.keyboard.end"
+        in 290..301 -> "key.keyboard.f" + (glfw - 289)            // 290=F1 .. 301=F12
+        45 -> "key.keyboard.minus"
+        61 -> "key.keyboard.equal"
+        44 -> "key.keyboard.comma"
+        46 -> "key.keyboard.period"
+        47 -> "key.keyboard.slash"
+        59 -> "key.keyboard.semicolon"
+        39 -> "key.keyboard.apostrophe"
+        92 -> "key.keyboard.backslash"
+        96 -> "key.keyboard.grave.accent"
+        91 -> "key.keyboard.left.bracket"
+        93 -> "key.keyboard.right.bracket"
+        else -> null
+    }
 }

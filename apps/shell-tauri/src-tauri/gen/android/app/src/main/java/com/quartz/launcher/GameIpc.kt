@@ -87,11 +87,39 @@ object GameIpc {
     @JvmStatic
     var sdlDirect: Boolean = false
 
+    // ------------------------------------------------------------------
+    // v0.2.78 Sunrise 直连模式（仅 :game 进程，GameSunriseActivity.onCreate
+    // 置位）：GameControls 挂在 GameSunriseActivity 窗口内，输入绕过
+    // Messenger 直调 libsunrise_native.so 的 JNI 层（Java_com_quartz_launcher_GameSunriseActivity_*
+    // → sunrise_embed_* C ABI，crates/sunrise-native/src/host_jni.rs）。
+    // 虚拟按键经 GlfwKeys.toSunriseName 转引擎全名键（key.keyboard.*）——
+    // 引擎 control::key_code KEYS 表只认全名。优先级高于 sdlDirect（两
+    // Activity 不同时置位，防御性 else-if）。
+    // ------------------------------------------------------------------
+
+    /** Sunrise 直连开关（进程隔离：主进程恒 false，走原 IPC 通道）。 */
+    @JvmStatic
+    var sunriseDirect: Boolean = false
+
     /** 最近虚拟光标位置（SDL onNativeMouse 需要坐标）。 */
     private var lastCursorX: Float = 0f
     private var lastCursorY: Float = 0f
 
+    /** Sunrise 直连：主指针按下状态（mouse(0,1) 置位 / mouse(0,0) 清零
+     *  —— 按下期间 cursor 移动直转 touch MOVED，菜单拖动指针跟手）。 */
+    private var sunrisePointerDown: Boolean = false
+
     fun cursor(x: Float, y: Float) {
+        if (sunriseDirect) {
+            lastCursorX = x
+            lastCursorY = y
+            // 按下期间 → touch MOVED（sunrise-embed PointerRouter 主指针
+            // 语义：拖动即移动指针，菜单拖选/列表滚动跟手）。
+            if (sunrisePointerDown) {
+                GameSunriseActivity.nativeTouchJNI(x, y, 1 /* PHASE_MOVED */, 0L)
+            }
+            return
+        }
         if (sdlDirect) {
             lastCursorX = x
             lastCursorY = y
@@ -103,6 +131,23 @@ object GameIpc {
     }
 
     fun mouse(button: Int, action: Int, mods: Int) {
+        if (sunriseDirect) {
+            val pressed = if (action == 1) 1 else 0
+            if (button == 0) {
+                // 左键 → 主指针 touch 相位（BEGAN/ENDED 自带坐标点击语义
+                // —— PointerRouter：BEGAN=pointer_move+左键 down）。
+                sunrisePointerDown = pressed == 1
+                GameSunriseActivity.nativeTouchJNI(
+                    lastCursorX, lastCursorY,
+                    if (pressed == 1) 0 else 2, // BEGAN / ENDED
+                    0L
+                )
+            } else {
+                // 右/中键 → 独立 mouse 通道（GLFW 口径按钮直转）。
+                GameSunriseActivity.nativeMouseJNI(button, pressed)
+            }
+            return
+        }
         if (sdlDirect) {
             // GLFW PRESS=1/RELEASE=0 → Android ACTION_DOWN=0/ACTION_UP=1（反转）
             val sdlAction = if (action == 1) 0 else 1
@@ -113,6 +158,13 @@ object GameIpc {
     }
 
     fun key(k: Int, scancode: Int, action: Int, mods: Int) {
+        if (sunriseDirect) {
+            val name = GlfwKeys.toSunriseName(k)
+            if (name != null) {
+                GameSunriseActivity.nativeKeyJNI(name, if (action == 1) 1 else 0)
+            }
+            return
+        }
         if (sdlDirect) {
             val ak = GlfwKeys.androidFromGlfw(k)
             if (ak != 0) {
@@ -125,6 +177,11 @@ object GameIpc {
     }
 
     fun char(codepoint: Int, mods: Int) {
+        if (sunriseDirect) {
+            // TODO(v0.2.79)：sunrise-embed 尚无字符注入 ABI（winit 键事件才
+            // 带字符）—— 聊天/命令输入后置；方向/动作/菜单键已全通。
+            return
+        }
         if (sdlDirect) {
             // 官方 IME 通道同款：逐字符合成 scancode + text（SDLInputConnection
             // 是 package-private，经同包公开门面 SDLQuartzHooks 转发）
@@ -137,6 +194,12 @@ object GameIpc {
     }
 
     fun scroll(dx: Double, dy: Double) {
+        if (sunriseDirect) {
+            // Java 侧 dy 正=向上（GLFW 口径），sunrise steps 正=向上，同向直传；
+            // 坐标用最近光标位置（引擎只用于命中测试，菜单里滚动列表足够）。
+            GameSunriseActivity.nativeScrollJNI(lastCursorX, lastCursorY, dy.toFloat())
+            return
+        }
         if (sdlDirect) {
             // SDLControllerManager.onGenericMotion ACTION_SCROLL 同款：
             // onNativeMouse(buttonState, ACTION_SCROLL(8), hscroll, vscroll, false)
@@ -149,6 +212,12 @@ object GameIpc {
     /** 停止游戏：SDL 直连（:game 进程）= 进程自杀（binder death 回主进程恢复
      *  UI，GameService MSG_STOP 同语义）；主进程 = 原 stopGameService。 */
     fun stopGame() {
+        if (sunriseDirect) {
+            // 引擎停机（关单保存 10s 上界）+ finish 宿主 Activity（回启动器）；
+            // 不 killProcess —— :game 进程与 Java 版 SDL 宿主共享。
+            GameSunriseActivity.requestFinish()
+            return
+        }
         if (sdlDirect) {
             android.os.Process.killProcess(android.os.Process.myPid())
             return
@@ -157,6 +226,10 @@ object GameIpc {
     }
 
     fun size(w: Int, h: Int) {
+        if (sunriseDirect) {
+            GameSunriseActivity.nativeResizeJNI(w, h)
+            return
+        }
         latestSize = intArrayOf(w, h)
         if (GameService.serviceMessenger == null) return
         val m = Message.obtain(null, GameService.MSG_SIZE)

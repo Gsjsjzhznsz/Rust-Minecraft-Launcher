@@ -29,6 +29,11 @@ sunrise-embed = { path = "../sunrise-embed" }
 # feature，两套引擎 so（librustmc / libsunrise_native）行为对齐。
 android-activity = { version = "0.6", features = ["native-activity"] }
 log = "0.4"
+# v0.2.78 宿主复用：:game 进程 GameSunriseActivity 的 JNI 入口层
+# （nativeStart/stop/resize/focus/输入直转 + 状态落盘线程）。与壳层
+# jni 0.21 同版本 —— 不同 so 各自静态链入，无符号冲突。
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 # 上游同款补丁（与 crates/sunrise-embed 完全一致的四个 fork）。关键：
 # [patch.crates-io] 只从 workspace root 生效 —— 本包是独立 workspace root，
