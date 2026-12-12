@@ -117,26 +117,6 @@ pub unsafe extern "C" fn quartz_ios_host_validate(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bad_json_is_error() {
-        let mut out = [0i8; 128];
-        let rc = unsafe {
-            quartz_ios_host_validate(
-                c"{bad".as_ptr(),
-                c"/jre".as_ptr(),
-                c"/app".as_ptr(),
-                c"Quartz".as_ptr(),
-                out.as_mut_ptr(),
-                out.len() as c_int,
-            )
-        };
-        assert_eq!(rc, -2);
-        assert!(out[0] != 0);
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Rust-owned JLI launch path (Prisma JavaLauncher equivalent).
@@ -447,5 +427,26 @@ pub unsafe extern "C" fn quartz_ios_host_reentry_main(
             0,
             0,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bad_json_is_error() {
+        let mut out = [0i8; 128];
+        let rc = unsafe {
+            quartz_ios_host_validate(
+                c"{bad".as_ptr(),
+                c"/jre".as_ptr(),
+                c"/app".as_ptr(),
+                c"Quartz".as_ptr(),
+                out.as_mut_ptr(),
+                out.len() as c_int,
+            )
+        };
+        assert_eq!(rc, -2);
+        assert!(out[0] != 0);
     }
 }
