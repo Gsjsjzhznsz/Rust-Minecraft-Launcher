@@ -378,10 +378,27 @@ index 5c739878..53fcdeaf 100644
              self.run_component_harness,
              self.session_verifier.clone(),
 diff --git a/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs b/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
-index e13f547d..a363168e 100644
+index e13f547d..4b396288 100644
 --- a/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
 +++ b/crates/sunrise-client-gameplay/src/game/runtime/loading_window.rs
-@@ -36,9 +36,10 @@ pub(in crate::game) fn prepare_renderer_textures(
+@@ -21,6 +21,16 @@ pub(in crate::game) fn prepare_renderer_textures(
+     client_pack: &ClientPackResources,
+ ) -> sunrise_client::gfx::PreparedTextures {
+     let assets = &client_pack.render;
++    // Quartz embed patch (2026-12-12): runtime probe for the empty-atlas
++    // panic (prepared_textures slice index) — phone and desktop mirror alike.
++    log::warn!(
++        "Sunrise: renderer-textures probe: pixels_len={} sprite_size={} min={} layers={} generation={}",
++        assets.pixels.len(),
++        assets.sprite_size,
++        assets.sprite_minimum_size,
++        assets.texture_layers,
++        assets.generation,
++    );
+     sunrise_client::gfx::PreparedTextures::new(
+         &assets.pixels.get(),
+         assets.sprite_size,
+@@ -36,9 +46,10 @@ pub(in crate::game) fn prepare_renderer_textures(
      )
  }
  
@@ -394,7 +411,7 @@ index e13f547d..a363168e 100644
      offscreen: bool,
      client_pack: &ClientPackResources,
      gui: &UiResources,
-@@ -158,7 +159,7 @@ pub(in crate::game) fn build_renderer(
+@@ -158,7 +169,7 @@ pub(in crate::game) fn build_renderer(
  /// pack's GUI atlas is ready) over one opaque white block-sprite layer, an
  /// empty border texture and the title panorama once the menu bundle is ready.
  pub(in crate::game) fn loading_renderer(
@@ -403,7 +420,7 @@ index e13f547d..a363168e 100644
      offscreen: bool,
      atlas: Option<&sunrise_client::hud::HudAtlas>,
      panorama: Option<&Arc<sunrise_client::gfx::panorama::Faces>>,
-@@ -305,6 +306,19 @@ pub(in crate::game) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
+@@ -305,6 +316,19 @@ pub(in crate::game) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
      }
  }
  
@@ -423,7 +440,7 @@ index e13f547d..a363168e 100644
  /// The post-load setup once the resources are ready for a client run: `ClientGame::construct`
  /// and the options, packs, mods, control socket, benchmark and world selection the old `run`
  /// did after loading. `None` means a startup fixture finished here instead.
-@@ -315,7 +329,7 @@ pub fn start_client_game<'a>(
+@@ -315,7 +339,7 @@ pub fn start_client_game<'a>(
      pack: PackResources,
      client_pack: ClientPackResources,
      gui: UiResources,
@@ -432,7 +449,7 @@ index e13f547d..a363168e 100644
      pack_error: Option<String>,
      audio: Audio,
      vanilla_root: PathBuf,
-@@ -325,7 +339,7 @@ pub fn start_client_game<'a>(
+@@ -325,7 +349,7 @@ pub fn start_client_game<'a>(
      prepared: Option<GameCpuResources>,
      client_applies: Vec<client_reload::PreparedClientReload>,
      entity_models: Option<Arc<sunrise_client::mobs::EntityModelDocument>>,
@@ -441,7 +458,7 @@ index e13f547d..a363168e 100644
      serve_integrated: Serve,
      run_component_harness: RunComponentHarness,
      session_verifier: SessionVerifier,
-@@ -335,6 +349,12 @@ pub fn start_client_game<'a>(
+@@ -335,6 +359,12 @@ pub fn start_client_game<'a>(
      if let Some(d) = options.distance_override {
          settings.override_render_distance(d);
      }
@@ -454,7 +471,7 @@ index e13f547d..a363168e 100644
      // A synchronous launch has no handoff worker: build its CPU resources
      // here, from the same entity-model document the rest worker read.
      let prepared = match prepared {
-@@ -425,41 +445,78 @@ pub fn start_client_game<'a>(
+@@ -425,41 +455,78 @@ pub fn start_client_game<'a>(
          pack_error: pack_error.clone(),
          handoff,
      });
@@ -493,8 +510,14 @@ index e13f547d..a363168e 100644
 +                pending.expect("loading screen has a client"),
 +                Ok(Some(Box::new(renderer))),
 +            )?;
-+            Ok(ready.then_some(game))
-+        }
+             Ok(ready.then_some(game))
+-        } else {
+-            game.client.pending_initial_models.0 = Some(Box::new(pending));
+-            Ok(Some(game))
+         }
+-    } else {
+-        let ready = game.finish_start_game(pack_error, handoff)?;
+-        Ok(ready.then_some(game))
 +        Some(StartSurface::External { make, size }) => {
 +            // An embedded host's game: no window and no winit loop (the host drives
 +            // `ClientGame::idle` itself, and its events arrive with
@@ -524,14 +547,8 @@ index e13f547d..a363168e 100644
 +            if let Err(error) = required {
 +                game.selection_reload_failed(&error);
 +            }
-             Ok(ready.then_some(game))
--        } else {
--            game.client.pending_initial_models.0 = Some(Box::new(pending));
--            Ok(Some(game))
-         }
--    } else {
--        let ready = game.finish_start_game(pack_error, handoff)?;
--        Ok(ready.then_some(game))
++            Ok(ready.then_some(game))
++        }
 +        None => {
 +            if let Some(pending) = pending {
 +                // These synchronous fixtures finish inside startup; they never enter a window loop.
@@ -579,6 +596,24 @@ index d0524c3c..236ef6ff 100644
                      false,
                      Some(&self.gui.atlas),
                      Some(&self.gui.panorama),
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/resource_load_client.rs b/crates/sunrise-client-gameplay/src/game/runtime/resource_load_client.rs
+index 1b81cf44..ef17aaa8 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/resource_load_client.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/resource_load_client.rs
+@@ -462,6 +462,13 @@ pub fn load_resources_for_mods_with_limit(
+     }) = client
+     {
+         let render = Arc::new(render);
++        // Quartz embed patch (2026-12-12): where do the atlas pixels go?
++        log::warn!(
++            "Sunrise: client-pack assembled: pixels_len={} sprite_size={} layers={}",
++            render.pixels.len(),
++            render.sprite_size,
++            render.texture_layers,
++        );
+         let tables = Arc::new(startup::time("pack.mesh_tables", || {
+             MeshTables::new(
+                 &assets,
 diff --git a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
 index 76544d09..b8621f59 100644
 --- a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
@@ -1721,7 +1756,7 @@ index 00000000..604992db
 +    }
 +}
 diff --git a/crates/sunrise-client/src/entry.rs b/crates/sunrise-client/src/entry.rs
-index 638d97e3..02eb0c1c 100644
+index 638d97e3..f678155e 100644
 --- a/crates/sunrise-client/src/entry.rs
 +++ b/crates/sunrise-client/src/entry.rs
 @@ -37,10 +37,17 @@ impl Startup {
@@ -1782,7 +1817,35 @@ index 638d97e3..02eb0c1c 100644
  /// Refuse startup if any merged copy could not be installed, before loading any mod.
  /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
  /// start is how we ensure none of a refused mod's rows run.
-@@ -230,6 +258,16 @@ pub fn start(
+@@ -222,6 +250,27 @@ pub fn start(
+         game::run_with(options, native)
+     }))
+     .unwrap_or_else(|payload| {
++        // Quartz embed patch (2026-12-12): in embed mode this thread lives in
++        // the host's process (Android NativeActivity / iOS static lib), where
++        // `process::exit(101)` kills the whole launcher — the user sees a
++        // black screen with no error anywhere. Deliver the panic through the
++        // parked-game channel instead (same contract as the Err path below):
++        // the host's `main_embedded` returns Err, its status turns failed, and
++        // the reason is visible in the launcher's log page.
++        #[cfg(feature = "client")]
++        if crate::embed::embed_requested() {
++            let text = if let Some(s) = payload.downcast_ref::<&str>() {
++                (*s).to_owned()
++            } else if let Some(s) = payload.downcast_ref::<String>() {
++                s.clone()
++            } else {
++                "engine panic (non-string payload)".to_owned()
++            };
++            log::error!("Sunrise: {text}");
++            crate::embed::deliver_error(text);
++            logging::flush();
++            return;
++        }
+         crash::report_main_panic(&*payload);
+         logging::flush();
+         std::process::exit(101)
+@@ -230,6 +279,16 @@ pub fn start(
          // A bad command line is the caller's mistake, not a crash: no report.
          let missing_mods = game::dedicated::is_missing_mods_refusal(error.as_ref());
          let usage = error.is::<game::UsageError>() || missing_mods;
@@ -1799,7 +1862,7 @@ index 638d97e3..02eb0c1c 100644
          if let Some(refusals) =
              error.downcast_ref::<sunrise_gameplay_common::game::mods::DeclarationFailures>()
          {
-@@ -259,6 +297,12 @@ pub fn start(
+@@ -259,6 +318,12 @@ pub fn start(
              game::exit_code::ERROR
          });
      }
