@@ -27,9 +27,7 @@ on:
         description: "Release 说明（支持 Markdown）"
         required: false
         default: ""
-  push:
-    branches: [main]
-    tags: ["v*"]
+  # iOS Rust host 重写期间：main push 不自动构建 APK（手动 dispatch 仍可用）。
 
 permissions:
   contents: write
