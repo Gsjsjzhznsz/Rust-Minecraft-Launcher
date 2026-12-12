@@ -132,7 +132,9 @@ impl Renderer {
     pub fn initialize(&self) -> Result<EglDisplay, HostError> {
         let d = unsafe { (self.api.get_display)(EGL_DEFAULT_DISPLAY) };
         if d == EGL_NO_DISPLAY {
-            return Err(HostError::Renderer("eglGetDisplay returned NO_DISPLAY".into()));
+            return Err(HostError::Renderer(
+                "eglGetDisplay returned NO_DISPLAY".into(),
+            ));
         }
         let mut major = 0;
         let mut minor = 0;
