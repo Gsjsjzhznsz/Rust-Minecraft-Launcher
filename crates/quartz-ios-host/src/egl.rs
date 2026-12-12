@@ -6,7 +6,7 @@
 use crate::abi::HostError;
 use crate::renderer;
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_int, c_void};
 use std::path::{Path, PathBuf};
 
 pub type EglDisplay = *mut c_void;
@@ -93,17 +93,17 @@ impl EglApi {
         unsafe {
             Ok(Self {
                 _handle: handle,
-                get_display: std::mem::transmute(sym(handle, "eglGetDisplay")?),
-                initialize: std::mem::transmute(sym(handle, "eglInitialize")?),
-                terminate: std::mem::transmute(sym(handle, "eglTerminate")?),
-                get_error: std::mem::transmute(sym(handle, "eglGetError")?),
-                choose_config: std::mem::transmute(sym(handle, "eglChooseConfig")?),
-                create_window_surface: std::mem::transmute(sym(handle, "eglCreateWindowSurface")?),
-                destroy_surface: std::mem::transmute(sym(handle, "eglDestroySurface")?),
-                create_context: std::mem::transmute(sym(handle, "eglCreateContext")?),
-                destroy_context: std::mem::transmute(sym(handle, "eglDestroyContext")?),
-                make_current: std::mem::transmute(sym(handle, "eglMakeCurrent")?),
-                swap_buffers: std::mem::transmute(sym(handle, "eglSwapBuffers")?),
+                get_display: std::mem::transmute::<*mut c_void, FnGetDisplay>(sym(handle, "eglGetDisplay")?),
+                initialize: std::mem::transmute::<*mut c_void, FnInitialize>(sym(handle, "eglInitialize")?),
+                terminate: std::mem::transmute::<*mut c_void, FnTerminate>(sym(handle, "eglTerminate")?),
+                get_error: std::mem::transmute::<*mut c_void, FnGetError>(sym(handle, "eglGetError")?),
+                choose_config: std::mem::transmute::<*mut c_void, FnChooseConfig>(sym(handle, "eglChooseConfig")?),
+                create_window_surface: std::mem::transmute::<*mut c_void, FnCreateWindowSurface>(sym(handle, "eglCreateWindowSurface")?),
+                destroy_surface: std::mem::transmute::<*mut c_void, FnDestroySurface>(sym(handle, "eglDestroySurface")?),
+                create_context: std::mem::transmute::<*mut c_void, FnCreateContext>(sym(handle, "eglCreateContext")?),
+                destroy_context: std::mem::transmute::<*mut c_void, FnDestroyContext>(sym(handle, "eglDestroyContext")?),
+                make_current: std::mem::transmute::<*mut c_void, FnMakeCurrent>(sym(handle, "eglMakeCurrent")?),
+                swap_buffers: std::mem::transmute::<*mut c_void, FnSwapBuffers>(sym(handle, "eglSwapBuffers")?),
             })
         }
     }
