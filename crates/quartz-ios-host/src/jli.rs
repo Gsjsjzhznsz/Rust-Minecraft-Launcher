@@ -47,7 +47,7 @@ impl JliLauncher {
             };
             return Err(HostError::Jli(format!("dlopen {}: {err}", path.display())));
         }
-        let sym = unsafe { libc::dlsym(handle, b"JLI_Launch\0".as_ptr() as *const c_char) };
+        let sym = unsafe { libc::dlsym(handle, c"JLI_Launch".as_ptr()) };
         if sym.is_null() {
             unsafe { libc::dlclose(handle) };
             return Err(HostError::Jli("JLI_Launch symbol missing".into()));
