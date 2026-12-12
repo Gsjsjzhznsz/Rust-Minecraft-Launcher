@@ -68,6 +68,10 @@ fn write_err(out: *mut c_char, len: c_int, msg: &str) {
 ///
 /// Returns 0 when the spec is valid, negative on error.  Error text is written
 /// to `out` (NUL terminated) when provided.
+///
+/// # Safety
+/// Every pointer must be valid for reads; `out` must be writable for `out_len`
+/// bytes.  Strings must be NUL terminated.
 #[no_mangle]
 pub unsafe extern "C" fn quartz_ios_host_validate(
     plan_json: *const c_char,
