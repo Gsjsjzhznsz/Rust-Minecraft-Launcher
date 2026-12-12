@@ -5194,22 +5194,54 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
 
     // Prisma 的渲染器和 LWJGL 同处 Frameworks/；Quartz 的 iOS 桥按
     // <game_root>/renderers/<pack_id>/ 找 dylib。把整包目录软链到该
-    // 约定路径，等价于 Prisma 的“同一 Frameworks 目录”，同时避免
-    // 为每个依赖再做一次 80MB 拷贝。
-    let renderer_dir = paths::game_root()
+    // 约定路径，等价于 Prisma 的“同一 Frameworks 目录”。
+    //
+    // 不能只判断 `!exists()`：升级/重装后 app container UUID 改变，
+    // 旧绝对软链会变成 broken symlink（exists=false），直接 symlink 又
+    // EEXIST；旧版本还会留下空目录。按 symlink_metadata 清理旧链接/目录，
+    // 并优先使用相对 target（跨 container 仍有效）。
+    let game_root = paths::game_root();
+    let renderer_dir = game_root
         .join("renderers")
         .join("ios-mobilegl-moltenvk");
     if let Some(parent) = renderer_dir.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if !renderer_dir.exists() {
+    let rel_target = match dst.strip_prefix(&game_root) {
+        Ok(suffix) => PathBuf::from("../..").join(suffix),
+        Err(_) => dst.clone(),
+    };
+    let mut stale = false;
+    if let Ok(meta) = std::fs::symlink_metadata(&renderer_dir) {
+        if meta.file_type().is_symlink() {
+            let correct = std::fs::read_link(&renderer_dir).ok().as_deref()
+                == Some(rel_target.as_path())
+                && renderer_dir.join("libMobileGL.dylib").exists();
+            if !correct {
+                stale = true;
+            }
+        } else {
+            stale = true;
+        }
+    }
+    if stale {
+        if std::fs::symlink_metadata(&renderer_dir)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
+            let _ = std::fs::remove_dir_all(&renderer_dir);
+        } else {
+            let _ = std::fs::remove_file(&renderer_dir);
+        }
+    }
+    if std::fs::symlink_metadata(&renderer_dir).is_err() {
         #[cfg(unix)]
         {
-            match std::os::unix::fs::symlink(&dst, &renderer_dir) {
+            match std::os::unix::fs::symlink(&rel_target, &renderer_dir) {
                 Ok(()) => eprintln!(
-                    "[quartz] iOS 渲染器目录软链：{} -> {}",
+                    "[quartz] iOS 渲染器目录软链：{} -> {}（relative）",
                     renderer_dir.display(),
-                    dst.display()
+                    rel_target.display()
                 ),
                 Err(e) => eprintln!(
                     "[quartz] iOS 渲染器目录软链失败（{}）：{}；继续用直连 native 兜底",
@@ -5218,6 +5250,12 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
                 ),
             }
         }
+    }
+    // 软链失败/被文件系统拒绝时，至少把 renderer 主库复制到约定目录，
+    // 避免 pojavInit 再次“渲染器 dylib 未装载”。
+    if !renderer_dir.join("libMobileGL.dylib").exists() {
+        let _ = std::fs::create_dir_all(&renderer_dir);
+        let _ = std::fs::copy(src.join("libMobileGL.dylib"), renderer_dir.join("libMobileGL.dylib"));
     }
     Ok(root)
 }
