@@ -1,10 +1,10 @@
-//! AppKit compatibility stubs for iOS, ported from Prisma Task99/100/229.
-//!
-//! iPhone has UIKit, not AppKit.  Minecraft sees `os.name = Mac OS X`
-//! (the JRE is a macOS/iOS mobile build) and calls `MacosUtil` through
-//! `ca.weblite.objc`; a few AppKit classes/selectors must exist or the Java
-//! bridge throws NoSuchMethodException.  Prisma registers these classes via
-//! the ObjC runtime; this is the Rust equivalent.
+// AppKit compatibility stubs for iOS, ported from Prisma Task99/100/229.
+//
+// iPhone has UIKit, not AppKit.  Minecraft sees `os.name = Mac OS X`
+// (the JRE is a macOS/iOS mobile build) and calls `MacosUtil` through
+// `ca.weblite.objc`; a few AppKit classes/selectors must exist or the Java
+// bridge throws NoSuchMethodException.  Prisma registers these classes via
+// the ObjC runtime; this is the Rust equivalent.
 use std::ffi::{c_char, c_void, CString};
 use std::sync::Once;
 
