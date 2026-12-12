@@ -47,8 +47,15 @@ mod tests {
 
     #[test]
     fn mobilegl_candidate() {
-        let c = candidates(Path::new("/game"), "ios-mobilegl-moltenvk", "libMobileGL.dylib");
-        assert_eq!(c[0], PathBuf::from("/game/renderers/ios-mobilegl-moltenvk/libMobileGL.dylib"));
+        let c = candidates(
+            Path::new("/game"),
+            "ios-mobilegl-moltenvk",
+            "libMobileGL.dylib",
+        );
+        assert_eq!(
+            c[0],
+            PathBuf::from("/game/renderers/ios-mobilegl-moltenvk/libMobileGL.dylib")
+        );
         assert_eq!(c.last().unwrap(), &PathBuf::from("libMobileGL.dylib"));
     }
 
