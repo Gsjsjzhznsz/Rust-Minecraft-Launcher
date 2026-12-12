@@ -11,6 +11,10 @@ name: Android APK CI
 # - 推送 v* tag 自动构建并发布
 # - 主分支统一：push main 与 iOS IPA CI 同步触发（2026-12-02 用户裁定
 #   「一个主分支的修改可以让 iOS 和 Android 的修改同步生效」），tag 触发保留。
+# - iOS 修复期间曾停掉 push 自动构建（6ad8d3c），v0.2.73/74 连推三个黑屏修复
+#   都没有 APK 可测（2026-12-12 用户追问「apk呢」）——v0.2.75 起恢复 push
+#   触发，但用 changes 腿窄路径门控（触发面 = 工作流自身 / crates / 壳层 /
+#   构建脚本 / keystore；纯文档推送不烧 runner），tag/dispatch 无条件构建。
 
 on:
   workflow_dispatch:
@@ -23,8 +27,9 @@ on:
         description: "Release 说明（支持 Markdown）"
         required: false
         default: ""
-  # iOS 引擎修复期间按用户要求不再因 main push 自动构建 APK。
-  # 需要 Android 包时手动 workflow_dispatch。
+  push:
+    branches: [main]
+    tags: ["v*"]
 
 permissions:
   contents: write
@@ -38,7 +43,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: 改动触达面分流
+    # tag 推送不走 paths 分流（tag 无条件构建，见 build 的 if）
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    outputs:
+      apk: ${{ steps.filter.outputs.apk }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            apk:
+              - '.github/workflows/android.yml'
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'apps/shell-tauri/**'
+              - 'scripts/ensure-toolchain.sh'
+              - 'scripts/setup-env.sh'
+              - 'scripts/build-android.sh'
+              - 'scripts/finalize_apk.sh'
+              - 'keystore/**'
+
   build:
+    needs: changes
+    if: |-
+      always() &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.ref_type == 'tag' ||
+       needs.changes.outputs.apk == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:

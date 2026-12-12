@@ -1,13 +1,64 @@
 name: CI
 
+# v0.2.75 CI 资源机制（2026-12-12 用户裁定「能不能改一下 ci 机制，现在的太浪费资源」）：
+# - 推送不再全量跑 6 腿：dorny/paths-filter 按「改动触达面」分流——纯文档推送
+#   零 runner；UI-only 只跑 ui 腿；仅 Sunrise 相关改动才跑三条 Sunrise 腿
+#   （sunrise-prepared 不再每次推送全量下载官方 store + 401MB clobber）；
+# - concurrency 按 ref 取消被赶超的 run（2026-12-12 上午 4 次 cancel 空烧实锤）；
+# - workflow_dispatch 保留全量手动验证通道（dispatch 无 diff，各 job 的 if
+#   均显式放行）；PR 上 paths-filter 对 base diff 生效，规则与 push 相同。
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  changes:
+    name: 改动触达面分流
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      ui: ${{ steps.filter.outputs.ui }}
+      shell: ${{ steps.filter.outputs.shell }}
+      sunrise: ${{ steps.filter.outputs.sunrise }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            code:
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+            ui:
+              - 'apps/shell-tauri/ui/**'
+            shell:
+              - 'apps/shell-tauri/src-tauri/**'
+            sunrise:
+              - 'crates/sunrise-embed/**'
+              - 'crates/sunrise-native/**'
+              - 'scripts/sunrise-embed.patch'
+              - 'third_party/sunrise'
+            workflows:
+              - '.github/workflows/**'
+              - 'scripts/ensure-toolchain.sh'
+
   core:
     name: fmt + clippy + test (core/cli/ffi)
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.code == 'true' ||
+      needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +82,11 @@ jobs:
   # 已实测复现，含修复构建 410 帧 98FPS 全彩通过。
   mirror-engine:
     name: mirror engine run (lavapipe software Vulkan)
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.code == 'true' ||
+      needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +123,10 @@ jobs:
   mirror-sunrise:
     name: mirror Sunrise embed chain (lavapipe software Vulkan)
     runs-on: ubuntu-latest
-    needs: [sunrise-prepared]
+    needs: [changes, sunrise-prepared]
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.sunrise == 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -129,6 +188,11 @@ jobs:
   # 桌面二进制产物随包捆绑 <game_root>/sunrise/bin/；见 docs/SUNRISE.md）
   sunrise-engine:
     name: Sunrise engine (upstream submodule build)
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.sunrise == 'true' ||
+      needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -190,6 +254,11 @@ jobs:
   sunrise-prepared:
     name: Sunrise 官方修补产物（CI 预修补）
     runs-on: ubuntu-latest
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.sunrise == 'true' ||
+      needs.changes.outputs.workflows == 'true'
     permissions:
       contents: write
     steps:
@@ -253,6 +322,11 @@ jobs:
 
   ui:
     name: UI typecheck
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.ui == 'true' ||
+      needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -276,6 +350,12 @@ jobs:
   # generate_context! 要读 frontendDist），把壳层编译回归挡在本腿。
   shell-host-check:
     name: 壳层 host check（linux）
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.shell == 'true' ||
+      needs.changes.outputs.ui == 'true' ||
+      needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

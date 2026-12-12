@@ -38,13 +38,48 @@ concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
+# v0.2.75 CI 资源机制（2026-12-12 用户裁定「能不能改一下 ci 机制」）：
+# build 腿改由 changes 腿窄路径门控（工作流自身 / crates / 壳层 / ios-tools /
+# sunrise 补丁与指针），纯文档推送不再烧 40 分钟 Intel macOS runner；
+# tag 与 dispatch 无条件构建（changes 腿在 tag 上跳过，build 的 if 用
+# always() + ref_type 判定，不依赖 paths-filter 对 tag 的行为）。
+
 env:
   # 固定工具链：stable 自动更新会改变 rustc hash，使 677MB cargo target
   # 缓存整体失效（2026-12-10 从 1.98 自动升到 1.100.1，Sunrise 被迫全量重编）。
   RUST_VERSION: "1.100.1"
 
 jobs:
+  changes:
+    name: 改动触达面分流
+    # tag 推送不走 paths 分流（tag 无条件构建，见 build 的 if）
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    outputs:
+      ios: ${{ steps.filter.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            ios:
+              - '.github/workflows/ios.yml'
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'apps/shell-tauri/**'
+              - 'scripts/ios-tools/**'
+              - 'scripts/sunrise-embed.patch'
+              - 'third_party/sunrise'
+
   build:
+    needs: changes
+    if: |-
+      always() &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.ref_type == 'tag' ||
+       needs.changes.outputs.ios == 'true')
     # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26 系列）；
     # macos-15-intel = x86_64 标准线：排队短（用户裁定），交叉编译到
     # aarch64-apple-ios 由 rustup/LLVM 原生支持，产物仍为 iOS 真机 arm64。
