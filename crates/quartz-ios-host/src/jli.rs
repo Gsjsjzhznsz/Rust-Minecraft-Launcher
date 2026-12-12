@@ -69,7 +69,10 @@ impl JliLauncher {
                     .map_err(|_| HostError::Jli("argument contains NUL".into()))?,
             );
         }
-        let mut ptrs: Vec<*mut c_char> = owned.iter_mut().map(|s| s.as_ptr() as *mut c_char).collect();
+        let mut ptrs: Vec<*mut c_char> = owned
+            .iter_mut()
+            .map(|s| s.as_ptr() as *mut c_char)
+            .collect();
         let argc = ptrs.len() as c_int;
         let rc = unsafe {
             (self.launch)(
