@@ -56,6 +56,68 @@ jobs:
           path: /tmp/mirror-run/capture.png
           if-no-files-found: ignore
 
+  # Sunrise 引擎镜像运行测试（2026-12-12 用户裁定「引擎还是没有进展，
+  # 能不能搞个镜像运行测试」——rustmc 镜像腿同款的 Sunrise 版，覆盖真机
+  # 黑屏卡死的完整链：request_embedded → sunrise_game::main_embedded
+  # （mod host → entry → wgpu 设备搜索 → surface 创建 → 资源加载）→
+  # EmbeddedGame 停靠 → step 循环。真机「starting 永驻」若根因在引擎链
+  # 本体，本腿必现卡死（watchdog 落引擎日志尾部进 CI 日志 —— 上游全链
+  # log:: 诊断由 sunrise-embed logger.rs 捕获，此前手机上全部静默丢弃）。
+  # 资源用同 run 的 sunrise-prepared-26.3（官方 sunrise-prepare 修补产物）。
+  mirror-sunrise:
+    name: mirror Sunrise embed chain (lavapipe software Vulkan)
+    runs-on: ubuntu-latest
+    needs: [sunrise-prepared]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/sunrise-embed
+      - name: 系统依赖（软件 Vulkan + Xvfb）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - name: 应用引擎补丁（scripts/sunrise-embed.patch，幂等）
+        run: |
+          cd third_party/sunrise
+          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
+            && git apply ../../scripts/sunrise-embed.patch \
+            || echo "sunrise-embed.patch 已在位或冲突，继续"
+      - uses: actions/download-artifact@v4
+        with:
+          name: sunrise-prepared-26.3
+          path: prepared
+      - name: 解包修补产物
+        run: |
+          mkdir -p /tmp/sunrise-prepared/root
+          tar -xJf prepared/sunrise-prepared-26.3.tar.xz -C /tmp/sunrise-prepared/root
+          RES=/tmp/sunrise-prepared/root/.local/sunrise-client/26.3
+          test -f "$RES/sunrise-resources.json" || { echo "修补产物缺失"; exit 1; }
+          echo "RES=$RES" >> "$GITHUB_ENV"
+      - name: Sunrise 引擎镜像运行（embed 全链停靠 + step 循环）
+        run: |
+          Xvfb :99 -screen 0 800x600x24 -nolisten tcp &
+          sleep 1
+          export DISPLAY=:99
+          mkdir -p /tmp/sunrise-run/home /tmp/sunrise-run/game
+          cd crates/sunrise-embed
+          cargo run --features mirror-test --example mirror -- \
+            "$RES" /tmp/sunrise-run/home /tmp/sunrise-run/game \
+            20 /tmp/sunrise-run/engine-status.json 2>&1 | tee ../../mirror-sunrise.log
+          grep -q "mirror: DONE" ../../mirror-sunrise.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mirror-sunrise-status
+          path: |
+            /tmp/sunrise-run/engine-status.json
+            /tmp/sunrise-run/engine-status.engine.log
+          if-no-files-found: ignore
+
   # 五端构建矩阵（M1 起启用，占位说明如下）：
   # android: ubuntu runner + tauri android-target（NDK），cargo check --target aarch64-linux-android
   # ios:     macos runner（静态 JVM 交叉构建链）

@@ -27,7 +27,8 @@ wgpu = "30"
 # Android：winit 的 NDK 后端需显式选实现（NativeActivity）；其余平台无作用。
 winit = { version = "0.30", features = ["android-native-activity"] }
 raw-window-handle = "0.6"
-log = "0.4"
+# alloc：set_boxed_logger 需要（上游最小图默认不带）—— logger.rs 引擎日志捕获用。
+log = { version = "0.4", features = ["alloc"] }
 serde_json = "1"
 
 # 上游同款补丁（third_party/sunrise/Cargo.toml 的四 fork，均为桌面特定修复，
@@ -41,3 +42,13 @@ libmimalloc-sys = { path = "../../third_party/sunrise/third_party/libmimalloc-sy
 # 依赖的 debug 信息只留行表：全量 debug 让 target 膨胀到数 GB。
 [profile.dev]
 debug = "line-tables-only"
+
+# 桌面镜像运行测试（examples/mirror）：Xvfb + lavapipe 驱动 Sunrise 引擎
+# 真实 embed 链（request_embedded → main_embedded 停靠 → step 循环）。
+# 无新依赖（winit/raw-window-handle 已在本 crate 依赖图里），仅门控示例编译。
+[features]
+mirror-test = []
+
+[[example]]
+name = "mirror"
+required-features = ["mirror-test"]

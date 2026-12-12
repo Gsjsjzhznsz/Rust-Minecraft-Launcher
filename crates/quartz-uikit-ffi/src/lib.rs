@@ -172,7 +172,7 @@ fn instances_store() -> quartz_core::instance::InstanceStore {
 
 fn instances_impl() -> Result<Value, String> {
     let list = instances_store().load().map_err(|e| e.to_string())?;
-    Ok(serde_json::to_value(list).map_err(|e| e.to_string())?)
+    serde_json::to_value(list).map_err(|e| e.to_string())
 }
 
 fn create_instance_impl(name: &str, mc: &str) -> Result<Value, String> {
@@ -239,7 +239,10 @@ fn read_log_impl(name: &str) -> Result<Value, String> {
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
         return Err("非法日志名".into());
     }
-    for dir in [quartz_core::paths::logs_dir(), quartz_core::paths::game_root().join("logs")] {
+    for dir in [
+        quartz_core::paths::logs_dir(),
+        quartz_core::paths::game_root().join("logs"),
+    ] {
         let p = dir.join(name);
         if p.is_file() {
             let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
@@ -259,7 +262,9 @@ fn probe_impl() -> Value {
     let mut buf = [0i8; 2048];
     let rc = unsafe { quartz_ios_probe_environment(buf.as_mut_ptr(), buf.len() as i32) };
     if rc == 0 {
-        let s = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
+        let s = unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
         serde_json::from_str(&s).unwrap_or_else(|_| json!({ "raw": s }))
     } else {
         json!({ "error": "probe failed" })
@@ -271,16 +276,28 @@ fn probe_impl() -> Value {
     json!({ "jit_state": -1, "jre_ready": quartz_core::runtime::is_installed(17) })
 }
 
-fn build_plan(version_id: &str, instance_id: Option<&str>) -> Result<(quartz_core::jvmops::LaunchPlan, u32, PathBuf), String> {
-    let resolved = quartz_core::meta::resolve_version_chain(version_id).map_err(|e| e.to_string())?;
+#[cfg(target_os = "ios")]
+fn build_plan(
+    version_id: &str,
+    instance_id: Option<&str>,
+) -> Result<(quartz_core::jvmops::LaunchPlan, u32, PathBuf), String> {
+    let resolved =
+        quartz_core::meta::resolve_version_chain(version_id).map_err(|e| e.to_string())?;
     let version = resolved.version;
     let jar_path = quartz_core::paths::versions_dir()
         .join(&resolved.jar_version)
         .join(format!("{}.jar", resolved.jar_version));
     if !jar_path.exists() {
-        return Err(format!("版本 {} 的 client jar 缺失，请先下载", resolved.jar_version));
+        return Err(format!(
+            "版本 {} 的 client jar 缺失，请先下载",
+            resolved.jar_version
+        ));
     }
-    let java_major = version.java_version.as_ref().map(|j| j.major_version).unwrap_or(17);
+    let java_major = version
+        .java_version
+        .as_ref()
+        .map(|j| j.major_version)
+        .unwrap_or(17);
     let ctx = quartz_core::instance::standard_rules_ctx();
     let allowed: Vec<&quartz_core::model::Library> = version
         .libraries
@@ -293,10 +310,16 @@ fn build_plan(version_id: &str, instance_id: Option<&str>) -> Result<(quartz_cor
     let store = instances_store();
     let (instance_dir, memory) = match instance_id {
         Some(id) => {
-            let inst = store.get(id).map_err(|e| e.to_string())?.ok_or_else(|| format!("实例不存在：{id}"))?;
+            let inst = store
+                .get(id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("实例不存在：{id}"))?;
             (store.instance_dir(id), inst.memory_mb)
         }
-        None => (quartz_core::paths::minecraft_dir(), quartz_core::settings::load().memory_mb.unwrap_or(2048)),
+        None => (
+            quartz_core::paths::minecraft_dir(),
+            quartz_core::settings::load().memory_mb.unwrap_or(2048),
+        ),
     };
     let plan = quartz_core::jvmops::build_launch_plan(&quartz_core::jvmops::PlanInputs {
         ctx: &ctx,
@@ -413,7 +436,10 @@ pub extern "C" fn quartz_shell_ios_bridge_anchor() {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_free(p: *mut c_char) {
+/// # Safety
+/// C ABI 契约：指针参数必须由 ObjC/Swift 侧按约定传入（可为 NULL 的参数
+/// 见各实现内空检查）；返回的 C 字符串须用 qz_uikit_free 归还。
+pub unsafe extern "C" fn qz_uikit_free(p: *mut c_char) {
     if !p.is_null() {
         unsafe { drop(CString::from_raw(p)) };
     }
@@ -451,7 +477,10 @@ pub extern "C" fn qz_uikit_accounts() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_offline_login(name: *const c_char) -> *mut c_char {
+/// # Safety
+/// C ABI 契约：指针参数必须由 ObjC/Swift 侧按约定传入（可为 NULL 的参数
+/// 见各实现内空检查）；返回的 C 字符串须用 qz_uikit_free 归还。
+pub unsafe extern "C" fn qz_uikit_offline_login(name: *const c_char) -> *mut c_char {
     let Some(name) = (unsafe { take_str(name) }) else {
         return err("用户名不能为空");
     };
@@ -462,7 +491,10 @@ pub extern "C" fn qz_uikit_offline_login(name: *const c_char) -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_select_account(uuid: *const c_char) -> *mut c_char {
+/// # Safety
+/// C ABI 契约：指针参数必须由 ObjC/Swift 侧按约定传入（可为 NULL 的参数
+/// 见各实现内空检查）；返回的 C 字符串须用 qz_uikit_free 归还。
+pub unsafe extern "C" fn qz_uikit_select_account(uuid: *const c_char) -> *mut c_char {
     let Some(uuid) = (unsafe { take_str(uuid) }) else {
         return err("uuid 不能为空");
     };
@@ -492,7 +524,13 @@ pub extern "C" fn qz_uikit_instances() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_create_instance(name: *const c_char, mc: *const c_char) -> *mut c_char {
+/// # Safety
+/// C ABI 契约：指针参数必须由 ObjC/Swift 侧按约定传入（可为 NULL 的参数
+/// 见各实现内空检查）；返回的 C 字符串须用 qz_uikit_free 归还。
+pub unsafe extern "C" fn qz_uikit_create_instance(
+    name: *const c_char,
+    mc: *const c_char,
+) -> *mut c_char {
     let (Some(name), Some(mc)) = (unsafe { take_str(name) }, unsafe { take_str(mc) }) else {
         return err("名称/版本不能为空");
     };
@@ -508,7 +546,10 @@ pub extern "C" fn qz_uikit_settings() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_update_settings(raw: *const c_char) -> *mut c_char {
+/// # Safety
+/// C ABI 契约：指针参数必须由 ObjC/Swift 侧按约定传入（可为 NULL 的参数
+/// 见各实现内空检查）；返回的 C 字符串须用 qz_uikit_free 归还。
+pub unsafe extern "C" fn qz_uikit_update_settings(raw: *const c_char) -> *mut c_char {
     let Some(raw) = (unsafe { take_str(raw) }) else {
         return err("settings 不能为空");
     };
@@ -529,7 +570,10 @@ pub extern "C" fn qz_uikit_logs() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_read_log(name: *const c_char) -> *mut c_char {
+/// # Safety
+/// C ABI 契约：指针参数必须由 ObjC/Swift 侧按约定传入（可为 NULL 的参数
+/// 见各实现内空检查）；返回的 C 字符串须用 qz_uikit_free 归还。
+pub unsafe extern "C" fn qz_uikit_read_log(name: *const c_char) -> *mut c_char {
     let Some(name) = (unsafe { take_str(name) }) else {
         return err("日志名不能为空");
     };
@@ -540,7 +584,10 @@ pub extern "C" fn qz_uikit_read_log(name: *const c_char) -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_install(
+/// # Safety
+/// C ABI 契约：指针参数必须由 ObjC/Swift 侧按约定传入（可为 NULL 的参数
+/// 见各实现内空检查）；返回的 C 字符串须用 qz_uikit_free 归还。
+pub unsafe extern "C" fn qz_uikit_install(
     version: *const c_char,
     cb: ProgressCb,
     ctx: *mut c_void,
@@ -573,7 +620,10 @@ pub extern "C" fn qz_uikit_prepare_surface(width: i32, height: i32) -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_launch(
+/// # Safety
+/// C ABI 契约：指针参数必须由 ObjC/Swift 侧按约定传入（可为 NULL 的参数
+/// 见各实现内空检查）；返回的 C 字符串须用 qz_uikit_free 归还。
+pub unsafe extern "C" fn qz_uikit_launch(
     version: *const c_char,
     instance: *const c_char,
 ) -> *mut c_char {
@@ -589,5 +639,7 @@ pub extern "C" fn qz_uikit_launch(
 
 #[no_mangle]
 pub extern "C" fn qz_uikit_stop() -> *mut c_char {
-    ok(json!({ "stopped": false, "reason": "同进程 JVM 不能安全 SIGKILL；请在游戏内退出/重启 App" }))
+    ok(
+        json!({ "stopped": false, "reason": "同进程 JVM 不能安全 SIGKILL；请在游戏内退出/重启 App" }),
+    )
 }

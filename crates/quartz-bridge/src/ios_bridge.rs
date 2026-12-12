@@ -1689,83 +1689,157 @@ mod ios_jni {
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCharCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCharModsCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCursorEnterCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCursorPosCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetFramebufferSizeCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetKeyCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetMouseButtonCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetScrollCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetWindowSizeCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        ptr: JLong,
+    ) -> JLong {
+        ptr
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetShowingWindow(
-        _env: Env, _class: Class, _window: JLong,
-    ) {}
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+    ) {
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPos(
-        _env: Env, _class: Class, _window: JLong, _xpos: Obj, _ypos: Obj,
-    ) {}
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        _xpos: Obj,
+        _ypos: Obj,
+    ) {
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPosA(
-        _env: Env, _class: Class, _window: JLong, _xpos: Obj, _ypos: Obj,
-    ) {}
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        _xpos: Obj,
+        _ypos: Obj,
+    ) {
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos(
-        _env: Env, _class: Class, _window: JLong, _xpos: f64, _ypos: f64,
-    ) {}
+        _env: Env,
+        _class: Class,
+        _window: JLong,
+        _xpos: f64,
+        _ypos: f64,
+    ) {
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeClipboard(
-        _env: Env, _class: Class, _action: JInt, _copy: Obj,
-    ) -> Obj { std::ptr::null_mut() }
+        _env: Env,
+        _class: Class,
+        _action: JInt,
+        _copy: Obj,
+    ) -> Obj {
+        std::ptr::null_mut()
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbing(
-        _env: Env, _class: Class, _grab: JBoolean,
-    ) {}
+        _env: Env,
+        _class: Class,
+        _grab: JBoolean,
+    ) {
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeSetModifiers(
-        _env: Env, _class: Class, _mods: JInt,
-    ) {}
+        _env: Env,
+        _class: Class,
+        _mods: JInt,
+    ) {
+    }
 
     /// 把本模块对象从 libapp.a 里拉进最终链接（ObjC 侧调用一次）。
     /// 这里用运行期函数指针数组，不能用 `#[used] static [fn as usize]`
@@ -1791,4 +1865,5 @@ mod ios_jni {
             Java_org_lwjgl_glfw_CallbackBridge_nativeSetModifiers as usize,
         ];
         std::hint::black_box(keep);
-    }}
+    }
+}

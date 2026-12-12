@@ -10,6 +10,8 @@
 //! submodule（third_party/sunrise，补丁保持公开）；本 crate 是宿主胶水。
 #![allow(unsafe_code)]
 
+pub mod logger;
+
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{c_char, c_int, CStr, OsString};
 use std::os::raw::c_void;
@@ -18,11 +20,13 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "android")]
-use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
-#[cfg(any(target_vendor = "apple", target_os = "android"))]
-use wgpu::SurfaceTargetUnsafe;
+use raw_window_handle::{
+    AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
 #[cfg(target_os = "android")]
 use std::ptr::NonNull;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+use wgpu::SurfaceTargetUnsafe;
 use winit::event::MouseButton;
 
 // ---------------------------------------------------------------------------
@@ -187,21 +191,21 @@ fn make_external_surface(
             #[cfg(target_vendor = "apple")]
             if kind == SURFACE_METAL_LAYER {
                 let target = SurfaceTargetUnsafe::CoreAnimationLayer(ptr);
-                return unsafe { instance.create_surface_unsafe(target) }.map_err(|e| e.to_string());
+                return unsafe { instance.create_surface_unsafe(target) }
+                    .map_err(|e| e.to_string());
             }
             #[cfg(target_os = "android")]
             if kind == SURFACE_ANDROID_WINDOW {
                 let target = SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle: Some(RawDisplayHandle::Android(
-                        AndroidDisplayHandle::new(),
-                    )),
-                    raw_window_handle: RawWindowHandle::AndroidNdk(
-                        AndroidNdkWindowHandle::new(
-                            NonNull::new(ptr).expect("checked null above"),
-                        ),
+                    raw_display_handle: Some(
+                        RawDisplayHandle::Android(AndroidDisplayHandle::new()),
                     ),
+                    raw_window_handle: RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(
+                        NonNull::new(ptr).expect("checked null above"),
+                    )),
                 };
-                return unsafe { instance.create_surface_unsafe(target) }.map_err(|e| e.to_string());
+                return unsafe { instance.create_surface_unsafe(target) }
+                    .map_err(|e| e.to_string());
             }
             let _ = kind;
             Err(format!(
@@ -292,7 +296,10 @@ fn engine_main(args: Vec<OsString>, target: RawTarget, kind: c_int, width: u32, 
         log::error!("sunrise-embed: engine thread panicked: {msg}");
         set_phase(
             Phase::Failed,
-            Some(format!("引擎线程 panic：{msg}（详见启动器日志页）")),
+            Some(format!(
+                "引擎线程 panic：{msg}（最后日志：{}）",
+                logger::tail(3)
+            )),
         );
     }
 }
@@ -384,6 +391,11 @@ pub extern "C" fn sunrise_embed_start(
     out_err: *mut c_char,
     out_err_len: c_int,
 ) -> c_int {
+    // 引擎日志捕获先于引擎线程安装（2026-12-12 镜像运行测试裁定）：上游
+    // 全链 log:: 诊断（设备搜索失败原因/资源加载阶段/panic 摘要）从此
+    // 进环形缓冲 + 宿主递入的落盘文件，黑屏卡死不再是无观测黑洞。
+    logger::install();
+
     let read_path = |ptr: *const c_char, what: &str| -> Result<String, c_int> {
         if ptr.is_null() {
             write_err(out_err, out_err_len, &format!("{what} 为空"));
@@ -512,7 +524,10 @@ pub extern "C" fn sunrise_embed_turn(dyaw: f32, dpitch: f32) {
 /// 宿主 surface 尺寸变化（物理像素）。
 #[no_mangle]
 pub extern "C" fn sunrise_embed_resize(width: u32, height: u32) {
-    push_input(InputEvent::Resize { w: width, h: height });
+    push_input(InputEvent::Resize {
+        w: width,
+        h: height,
+    });
 }
 
 /// 前后台切换（true = 回到前台；false = 进后台，按住的键由引擎焦点链释放）。
@@ -578,5 +593,8 @@ pub extern "C" fn sunrise_embed_status(out_json: *mut c_char, out_len: c_int) ->
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<c_int>() == 4, "c_int must be 4 bytes for the frozen ABI");
+    assert!(
+        std::mem::size_of::<c_int>() == 4,
+        "c_int must be 4 bytes for the frozen ABI"
+    );
 };

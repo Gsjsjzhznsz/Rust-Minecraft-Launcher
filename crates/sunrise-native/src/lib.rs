@@ -130,6 +130,27 @@ mod android {
             .into_owned()
     }
 
+    /// 引擎日志尾部 → JSON 字符串安全转义（v0.2.74）：状态文件是手工
+    /// format! 拼的 JSON，日志文本里的引号/反斜杠/换行不转义会把整个
+    /// 状态文件弄坏（bridge serde 解析失败 → 状态卡永远 stopped）。
+    fn escape_json(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 16);
+        for ch in text.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    out.push_str(&format!("\\u{:04x}", c as u32));
+                }
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
     fn write_status(
         path: &PathBuf,
         last_state: &mut String,
@@ -153,8 +174,16 @@ mod android {
             if let Some(at) = engine_started_at {
                 let elapsed = at.elapsed().as_secs();
                 if elapsed >= 10 && !text.contains("\"error\":\"") {
+                    // v0.2.74：心跳携带引擎最新一行日志 —— 卡在哪个阶段
+                    // 从状态卡/轮询日志就能看出（不再等 180s 终态）。
+                    let latest = escape_json(sunrise_embed::logger::tail(1).trim());
+                    let stage = if latest.is_empty() {
+                        String::new()
+                    } else {
+                        format!("；最新：{latest}")
+                    };
                     text = format!(
-                        "{{\"state\":\"starting\",\"secs\":{elapsed}.0,\"error\":\"引擎启动中，已 {elapsed}s（180s 无进展将自动退出回启动器）\"}}"
+                        "{{\"state\":\"starting\",\"secs\":{elapsed}.0,\"error\":\"引擎启动中，已 {elapsed}s（180s 无进展将自动退出回启动器）{stage}\"}}"
                     );
                 }
             }
@@ -285,6 +314,10 @@ mod android {
                         started = false;
                     }
                     win_ptr = ptr;
+                    // v0.2.74：引擎日志落盘（filesDir/sunrise-engine.log）——
+                    // 上游全链启动诊断（设备搜索/资源加载阶段）从此可选回查，
+                    // watchdog failed 终态同步携带尾部（见下方超时分支）。
+                    sunrise_embed::logger::set_file(&internal.join("sunrise-engine.log"));
                     let res_c = CString::new(resources.as_str()).unwrap_or_default();
                     let home_c = CString::new(home.as_str()).unwrap_or_default();
                     let game_c = CString::new(game_dir.as_str()).unwrap_or_default();
@@ -309,7 +342,8 @@ mod android {
                         let _ = std::fs::write(
                             &status_path,
                             format!(
-                                r#"{{"state":"failed","secs":0.0,"error":"sunrise_embed_start rc={rc}: {err}"}}"#
+                                r#"{{"state":"failed","secs":0.0,"error":"sunrise_embed_start rc={rc}: {err}（最后日志：{}）"}}"#,
+                                escape_json(&sunrise_embed::logger::tail(6))
                             ),
                         );
                         break;
@@ -334,7 +368,12 @@ mod android {
             }
 
             // 引擎状态落盘（1s 节流 + 变化即写）。
-            write_status(&status_path, &mut last_state, &mut last_write, engine_started_at);
+            write_status(
+                &status_path,
+                &mut last_state,
+                &mut last_write,
+                engine_started_at,
+            );
 
             // v0.2.70：starting 超时兜底（180s = 引擎完整启动链桌面口径秒级
             // 的 30 倍裕量）——超时即卡死（panic 已被 sunrise-embed 转成
@@ -345,7 +384,10 @@ mod android {
                     if at.elapsed() > Duration::from_secs(180) {
                         let _ = std::fs::write(
                             &status_path,
-                            r#"{"state":"failed","secs":0.0,"error":"引擎启动超时（starting 超 180s，疑似初始化挂起）—— 已自动退出，详见启动器日志页"}"#,
+                            format!(
+                                r#"{{"state":"failed","secs":0.0,"error":"引擎启动超时（starting 超 180s，疑似初始化挂起）——已自动退出。卡死前最后日志：{}"}}"#,
+                                escape_json(&sunrise_embed::logger::tail(12))
+                            ),
                         );
                         unsafe { sunrise_embed_stop() };
                         started = false;
