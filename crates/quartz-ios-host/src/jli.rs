@@ -10,19 +10,18 @@ use std::path::Path;
 
 type JliLaunchFn = unsafe extern "C" fn(
     c_int,
-    *mut *mut c_char,
+    *const *const c_char,
     c_int,
-    *mut *mut c_char,
+    *const *const c_char,
     c_int,
-    *mut *mut c_char,
-    c_int,
-    c_int,
-    c_int,
-    c_int,
-    c_int,
-    c_int,
-    c_int,
-    c_int,
+    *const *const c_char,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    u8,
+    u8,
+    u8,
     c_int,
 ) -> c_int;
 
@@ -69,24 +68,22 @@ impl JliLauncher {
                     .map_err(|_| HostError::Jli("argument contains NUL".into()))?,
             );
         }
-        let mut ptrs: Vec<*mut c_char> = owned
-            .iter_mut()
-            .map(|s| s.as_ptr() as *mut c_char)
-            .collect();
+        let mut ptrs: Vec<*const c_char> = owned.iter_mut().map(|s| s.as_ptr()).collect();
         let argc = ptrs.len() as c_int;
+        let empty = c"";
+        let java = c"java";
         let rc = unsafe {
             (self.launch)(
                 argc,
                 ptrs.as_mut_ptr(),
                 0,
-                std::ptr::null_mut(),
+                std::ptr::null(),
                 0,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                0,
+                std::ptr::null(),
+                empty.as_ptr(),
+                empty.as_ptr(),
+                java.as_ptr(),
+                java.as_ptr(),
                 0,
                 0,
                 0,
