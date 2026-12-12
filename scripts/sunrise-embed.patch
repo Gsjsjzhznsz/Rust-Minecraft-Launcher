@@ -1546,10 +1546,10 @@ index b8c532a0..2edfa831 100644
      Ok(())
 diff --git a/crates/sunrise-client/src/embed.rs b/crates/sunrise-client/src/embed.rs
 new file mode 100644
-index 00000000..604992db
+index 00000000..0aea8ad4
 --- /dev/null
 +++ b/crates/sunrise-client/src/embed.rs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,220 @@
 +//! In-process embedding for hosts with no winit loop (`docs/SUNRISE.md`'s stage two:
 +//! iOS CAMetalLayer, Android Surface). `run_with`'s synchronous path parks the
 +//! [`ClientGame`] here instead of running its loop; the host drives it with an
@@ -1563,7 +1563,7 @@ index 00000000..604992db
 +use sunrise_client_gameplay::game::{ClientGame, EventLoopCtl};
 +use winit::event_loop::ControlFlow;
 +
-+use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
 +use std::time::{Duration, Instant};
 +
 +/// The host's surface: how its `wgpu::Surface` is made and how big it is now
@@ -1580,6 +1580,13 @@ index 00000000..604992db
 +thread_local! {
 +    /// Set before the engine's chain runs; taken by `run_with`'s desktop branch.
 +    static REQUEST: RefCell<Option<ExternalSurface>> = const { RefCell::new(None) };
++    /// A start was requested on this thread and has not been handed back to the
++    /// host yet. `REQUEST`/`DELIVERED` are transient slots (the desktop branch
++    /// takes `REQUEST` while the chain runs — run 48974246275's probe showed a
++    /// mid-chain panic then saw neither slot set, so `entry::start` fell into
++    /// the desktop crash path and the host died silently instead of reading
++    /// the error); this flag survives until the host takes the outcome.
++    static EMBED_START: Cell<bool> = const { Cell::new(false) };
 +    /// The parked game, once the desktop branch delivered it (or its error).
 +    static DELIVERED:
 +        RefCell<Option<std::result::Result<Box<ClientGame<'static>>, String>>> =
@@ -1589,6 +1596,7 @@ index 00000000..604992db
 +/// Asks the engine to start for this thread's host. Must be set before
 +/// `sunrise_game::main_embedded` runs the chain, on the same thread.
 +pub fn request_embedded(surface: ExternalSurface) {
++    EMBED_START.with(|flag| flag.set(true));
 +    REQUEST.with(|request| *request.borrow_mut() = Some(surface));
 +}
 +
@@ -1613,13 +1621,20 @@ index 00000000..604992db
 +/// The parked game. `None` when the chain never reached the desktop branch (a bad
 +/// command line, missing prepared resources) — its error text is in the log.
 +pub fn take_embedded_game() -> Option<Result<Box<ClientGame<'static>>, String>> {
-+    DELIVERED.with(|slot| slot.borrow_mut().take())
++    let outcome = DELIVERED.with(|slot| slot.borrow_mut().take());
++    if outcome.is_some() {
++        // The host has the result (game or error): a reused process's next
++        // start must re-arm through `request_embedded`.
++        EMBED_START.with(|flag| flag.set(false));
++    }
++    outcome
 +}
 +
 +/// Whether this thread asked for an embedded start (so an error the chain returns
 +/// belongs to the host, not to a process the engine should end).
 +pub(crate) fn embed_requested() -> bool {
-+    REQUEST.with(|request| request.borrow().is_some())
++    EMBED_START.with(|flag| flag.get())
++        || REQUEST.with(|request| request.borrow().is_some())
 +        || DELIVERED.with(|slot| slot.borrow().is_some())
 +}
 +

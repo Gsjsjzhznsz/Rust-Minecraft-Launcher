@@ -66,6 +66,8 @@ jobs:
               - 'scripts/setup-env.sh'
               - 'scripts/build-android.sh'
               - 'scripts/finalize_apk.sh'
+              - 'scripts/sunrise-embed.patch'
+              - 'third_party/sunrise'
               - 'keystore/**'
 
   build:
