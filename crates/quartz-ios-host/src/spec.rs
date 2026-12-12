@@ -60,7 +60,11 @@ impl LaunchSpec {
                 )));
             }
         }
-        if self.jvm_args.iter().any(|a| a == "-cp" || a.starts_with("-cp=")) {
+        if self
+            .jvm_args
+            .iter()
+            .any(|a| a == "-cp" || a.starts_with("-cp="))
+        {
             return Err(HostError::InvalidSpec(
                 "jvm_args must not contain -cp; classpath is owned by LaunchSpec".into(),
             ));
@@ -90,12 +94,20 @@ impl LaunchSpec {
     pub fn environment(&self) -> Vec<(String, String)> {
         let mut ld = Vec::new();
         ld.push(self.jre_root.join("lib").to_string_lossy().into_owned());
-        ld.push(self.jre_root.join("lib/server").to_string_lossy().into_owned());
+        ld.push(
+            self.jre_root
+                .join("lib/server")
+                .to_string_lossy()
+                .into_owned(),
+        );
         ld.push(self.natives_dir.to_string_lossy().into_owned());
         vec![
             ("LD_LIBRARY_PATH".into(), ld.join(":")),
             ("DYLD_LIBRARY_PATH".into(), ld.join(":")),
-            ("BUNDLE_PATH".into(), self.bundle_path.to_string_lossy().into_owned()),
+            (
+                "BUNDLE_PATH".into(),
+                self.bundle_path.to_string_lossy().into_owned(),
+            ),
         ]
     }
 
