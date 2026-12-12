@@ -92,7 +92,7 @@ impl LaunchSpec {
     /// Environment ordering matters for dyld: JRE lib dirs first, then the
     /// managed native/renderer directory.
     pub fn environment(&self) -> Vec<(String, String)> {
-        let ld = vec![
+        let ld = [
             self.jre_root.join("lib").to_string_lossy().into_owned(),
             self.jre_root
                 .join("lib/server")
