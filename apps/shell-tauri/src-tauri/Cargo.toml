@@ -47,6 +47,7 @@ jni-sys = "0.3"
 # 相反方向：iOS 上桥与壳层物理同体）。仅在 iOS target 参与，其余平台零影响。
 [target.'cfg(target_os = "ios")'.dependencies]
 quartz-bridge = { path = "../../../crates/quartz-bridge" }
+quartz-ios-host = { path = "../../../crates/quartz-ios-host" }
 
 # Rust MC 原生引擎（v0.2.59 重做：无 JIT / 无网页，AOT 静态链接）——
 # iOS/Android 壳层均链入：iOS 分支 rustmc_ios_start 直调 + ObjC UI 胶水递
