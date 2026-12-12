@@ -316,6 +316,7 @@ pub fn launch_in_process(
         "natives_dir": plan.natives_dir.to_string_lossy(),
         "memory_mb": plan.memory_mb,
         "log_file": log_path.to_string_lossy(),
+        "verbose": quartz_core::settings::load().verbose_log.unwrap_or(false),
     })
     .to_string();
     let plan_c = CString::new(plan_json).map_err(|e| format!("plan_json 含 NUL：{e}"))?;

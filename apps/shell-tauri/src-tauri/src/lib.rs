@@ -4847,6 +4847,7 @@ fn get_settings() -> serde_json::Value {
         // v0.2.42：下载线程数（0 = 自动）/ 版本隔离开关。
         "downloadThreads": s.download_threads.unwrap_or(0),
         "versionIsolation": s.version_isolation.unwrap_or(false),
+        "verboseLog": s.verbose_log.unwrap_or(false),
     })
 }
 
@@ -4876,6 +4877,14 @@ fn set_mirror_sources(game: Option<String>, addon: Option<String>) -> Result<(),
         }
         s.addon_source = Some(a.clone());
     }
+    settings::save(&s).map_err(|e| e.to_string())
+}
+
+/// 详细启动日志开关（默认关闭）。
+#[tauri::command]
+fn set_verbose_logging(enabled: bool) -> Result<(), String> {
+    let mut s = settings::load();
+    s.verbose_log = Some(enabled);
     settings::save(&s).map_err(|e| e.to_string())
 }
 
@@ -6762,6 +6771,7 @@ pub fn run() {
             read_crash_report,
             delete_crash_report,
             set_crash_analysis_enabled,
+            set_verbose_logging,
             list_control_layouts,
             read_control_layout,
             write_control_layout,

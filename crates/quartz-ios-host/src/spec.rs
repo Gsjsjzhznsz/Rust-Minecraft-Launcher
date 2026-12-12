@@ -40,26 +40,6 @@ impl LaunchSpec {
         if self.main_class.is_empty() {
             return Err(HostError::InvalidSpec("main_class is empty".into()));
         }
-        if !self.working_dir.is_dir() {
-            return Err(HostError::InvalidSpec(format!(
-                "working_dir missing: {}",
-                self.working_dir.display()
-            )));
-        }
-        if !self.natives_dir.is_dir() {
-            return Err(HostError::InvalidSpec(format!(
-                "natives_dir missing: {}",
-                self.natives_dir.display()
-            )));
-        }
-        for p in &self.classpath {
-            if !p.is_file() {
-                return Err(HostError::InvalidSpec(format!(
-                    "classpath entry missing: {}",
-                    p.display()
-                )));
-            }
-        }
         if self
             .jvm_args
             .iter()
@@ -70,6 +50,13 @@ impl LaunchSpec {
             ));
         }
         Ok(())
+    }
+
+    /// Missing classpath entries are a JVM-visible launch problem, not a host
+    /// validation failure: Prisma does not refuse to start for a missing jar,
+    /// it lets the JVM report ClassNotFoundException in the launch log.
+    pub fn missing_classpath(&self) -> Vec<&Path> {
+        self.classpath.iter().filter(|p| !p.is_file()).map(|p| p.as_path()).collect()
     }
 
     pub fn classpath_string(&self) -> String {

@@ -14,6 +14,8 @@ pub struct PlanDto {
     pub working_dir: String,
     pub natives_dir: String,
     pub log_file: Option<String>,
+    #[serde(default)]
+    pub verbose: bool,
 }
 
 pub fn spec_from_plan(
@@ -190,6 +192,32 @@ fn redirect_stdio(log: Option<&std::path::Path>) {
     }
 }
 
+fn append_log(path: Option<&std::path::Path>, line: &str) {
+    let Some(path) = path else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn log_plan(path: Option<&std::path::Path>, plan: &PlanDto) {
+    append_log(path, &format!("[host] working_dir={}", plan.working_dir));
+    append_log(path, &format!("[host] natives_dir={}", plan.natives_dir));
+    for p in &plan.classpath {
+        let exists = std::path::Path::new(p).is_file();
+        if plan.verbose || !exists {
+            append_log(
+                path,
+                &format!("[host] classpath{}: {p}", if exists { "" } else { " MISSING" }),
+            );
+        }
+    }
+    if plan.verbose {
+        append_log(path, &format!("[host] jvm_args={:?}", plan.jvm_args));
+        append_log(path, &format!("[host] game_args={:?}", plan.game_args));
+    }
+}
+
 /// Rust-owned launch entry.  Surface must already be registered by ObjC;
 /// this function applies Prisma's env/argv/JLI ordering and starts JLI on a
 /// dedicated thread.  It returns immediately so the ObjC caller can leave
@@ -222,7 +250,10 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
             return -2;
         }
     };
-    let spec = match spec_from_plan(
+    let log_path = plan.log_file.clone().map(PathBuf::from);
+    let plan_verbose = plan.verbose;
+    log_plan(log_path.as_deref(), &plan);
+    let mut spec = match spec_from_plan(
         plan,
         PathBuf::from(jre_s.as_ref()),
         PathBuf::from(bundle_s.as_ref()),
@@ -231,17 +262,59 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
     ) {
         Ok(s) => s,
         Err(e) => {
-            write_err(out, out_len, &e.to_string());
+            let msg = e.to_string();
+            append_log(log_path.as_deref(), &format!("[host] launch rejected: {msg}"));
+            write_err(out, out_len, &msg);
             return -3;
         }
     };
+    if plan_verbose {
+        spec.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
+        spec.jvm_args.push("-Dorg.lwjgl.util.DebugLoader=true".into());
+        spec.jvm_args.push("-Dquartz.verbose=true".into());
+    }
     let launcher = match JliLauncher::open(&spec.jli_path) {
         Ok(l) => l,
         Err(e) => {
-            write_err(out, out_len, &e.to_string());
+            let msg = e.to_string();
+            append_log(spec.log_file(), &format!("[host] libjli rejected: {msg}"));
+            write_err(out, out_len, &msg);
             return -4;
         }
     };
+    if let Err(e) = std::fs::create_dir_all(&spec.working_dir) {
+        append_log(
+            spec.log_file(),
+            &format!("[host] cannot create working_dir {}: {e}", spec.working_dir.display()),
+        );
+    }
+    if let Err(e) = std::fs::create_dir_all(&spec.natives_dir) {
+        append_log(
+            spec.log_file(),
+            &format!("[host] cannot create natives_dir {}: {e}", spec.natives_dir.display()),
+        );
+    }
+    append_log(
+        spec.log_file(),
+        &format!(
+            "[host] jli={} jre={} cwd={} natives={}",
+            spec.jli_path.display(),
+            spec.jre_root.display(),
+            spec.working_dir.display(),
+            spec.natives_dir.display()
+        ),
+    );
+    let missing = spec.missing_classpath();
+    if !missing.is_empty() {
+        append_log(
+            spec.log_file(),
+            &format!(
+                "[host] WARNING missing classpath ({}): {:?}",
+                missing.len(),
+                missing
+            ),
+        );
+    }
     JLI_PTR.store(launcher.fn_ptr(), Ordering::Release);
     install_jlihook(&spec.bundle_path, launcher.fn_ptr());
     for (k, v) in spec.environment() {
@@ -262,8 +335,20 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
             libc::chdir(cwd.as_ptr());
         }
     }
-    std::thread::spawn(move || {
-        let _ = launcher.launch(&spec);
+    if plan_verbose {
+        if let Ok(argv) = spec.argv() {
+            append_log(
+                spec.log_file(),
+                &format!("[host] JLI argc={} argv={:?}", argv.len(), argv),
+            );
+        }
+    }
+    std::thread::spawn(move || match launcher.launch(&spec) {
+        Ok(rc) if rc != 0 => {
+            append_log(spec.log_file(), &format!("[host] JLI_Launch returned {rc}"));
+        }
+        Ok(_) => append_log(spec.log_file(), "[host] JLI_Launch returned 0"),
+        Err(e) => append_log(spec.log_file(), &format!("[host] JLI launch error: {e}")),
     });
     0
 }

@@ -54,6 +54,10 @@ pub struct Settings {
     /// v0.2.66 日志保留天数（自动清理口径，夹在 3..=90；None = 14 天）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_retention_days: Option<u32>,
+    /// 详细启动日志：默认关闭；开启后 host/objc 记录完整 argv、classpath、
+    /// renderer/JLI 阶段。启动失败的关键错误始终记录，不受此开关影响。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verbose_log: Option<bool>,
 }
 
 /// 生效的下载并发数：设置 > 自动（数百并发量级，v0.2.66 对齐主流启动器）。

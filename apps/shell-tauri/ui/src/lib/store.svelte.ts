@@ -944,6 +944,7 @@ export const settingsState = $state({
   /* v0.2.42：下载线程数（0 = 自动）/ 版本隔离开关。 */
   downloadThreads: 0 as number,
   versionIsolation: false as boolean,
+  verboseLog: false as boolean,
 });
 
 async function loadSettings() {
@@ -955,6 +956,7 @@ async function loadSettings() {
     instancesState.selectedId = s.selectedInstance ?? null;
     settingsState.downloadThreads = s.downloadThreads ?? 0;
     settingsState.versionIsolation = s.versionIsolation ?? false;
+    settingsState.verboseLog = s.verboseLog ?? false;
   } catch (e) {
     toast(String(e), "err");
   }
@@ -1001,6 +1003,17 @@ export async function saveVersionIsolation(on: boolean) {
         : "版本隔离已关闭：各版本共用 .minecraft 存档/模组",
       "ok",
     );
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+/// 详细启动日志：记录完整 argv/classpath/host 阶段；失败关键错误始终记录。
+export async function saveVerboseLog(on: boolean) {
+  try {
+    await invoke("set_verbose_logging", { enabled: on });
+    settingsState.verboseLog = on;
+    toast(on ? "详细启动日志已开启（下次启动生效）" : "详细启动日志已关闭", "ok");
   } catch (e) {
     toast(String(e), "err");
   }

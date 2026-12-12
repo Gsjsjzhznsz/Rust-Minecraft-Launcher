@@ -86,6 +86,7 @@ export type SettingsInfo = {
   /* v0.2.42：下载线程数（0 = 自动）/ 版本隔离开关。 */
   downloadThreads?: number;
   versionIsolation?: boolean;
+  verboseLog?: boolean;
 };
 export type AssetsStatus = {
   indexPresent: boolean;

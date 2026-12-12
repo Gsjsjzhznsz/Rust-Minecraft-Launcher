@@ -25,6 +25,7 @@
     saveMemorySetting,
     saveDownloadThreads,
     saveVersionIsolation,
+    saveVerboseLog,
     settingsState,
     switchRenderer,
   } from "../store.svelte";
@@ -312,6 +313,26 @@
 
   <!-- 启动器分区 -->
   {:else if sec === "launcher"}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="settings" />
+        <h3>详细启动日志</h3>
+        <span class="badge badge-dim">诊断</span>
+      </div>
+      <p class="page-sub">
+        关闭时只记录启动阶段和错误；开启后额外记录完整 JVM argv、classpath、
+        JLI/renderer 阶段，便于定位黑屏。下次启动生效。
+      </p>
+      <div class="kv kv-row">
+        <span class="kv-key">详细日志</span>
+        <span class="kv-val">{settingsState.verboseLog ? "已开启" : "关闭"}</span>
+        <button class="btn btn-sm {settingsState.verboseLog ? 'btn-primary' : 'btn-ghost'}"
+          onclick={() => saveVerboseLog(!settingsState.verboseLog)}>
+          {settingsState.verboseLog ? "关闭" : "开启"}
+        </button>
+      </div>
+    </div>
+
     <div class="card panel rise" style="--i:1">
       <div class="card-title-row">
         <Icon name="settings" />
