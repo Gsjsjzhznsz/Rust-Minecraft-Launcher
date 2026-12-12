@@ -53,7 +53,7 @@ mod tests {
     fn surface_lifecycle() {
         let s = SurfaceState::new();
         assert!(s.get().is_none());
-        s.set(1 as *mut c_void, 100, 200);
+        s.set(std::ptr::dangling_mut::<c_void>(), 100, 200);
         assert_eq!(s.get().unwrap().1, 100);
         s.clear();
         assert!(s.get().is_none());
