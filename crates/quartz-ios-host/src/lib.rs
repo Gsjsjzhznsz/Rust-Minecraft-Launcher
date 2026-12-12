@@ -13,8 +13,13 @@
 //! UIKit/CAMetalLayer/JIT remain in a deliberately thin ObjC layer.
 
 pub mod abi;
+pub mod host;
 pub mod renderer;
 pub mod spec;
+pub mod surface;
+
+#[cfg(unix)]
+pub mod egl;
 
 #[cfg(unix)]
 pub mod jli;
