@@ -92,15 +92,14 @@ impl LaunchSpec {
     /// Environment ordering matters for dyld: JRE lib dirs first, then the
     /// managed native/renderer directory.
     pub fn environment(&self) -> Vec<(String, String)> {
-        let mut ld = Vec::new();
-        ld.push(self.jre_root.join("lib").to_string_lossy().into_owned());
-        ld.push(
+        let ld = vec![
+            self.jre_root.join("lib").to_string_lossy().into_owned(),
             self.jre_root
                 .join("lib/server")
                 .to_string_lossy()
                 .into_owned(),
-        );
-        ld.push(self.natives_dir.to_string_lossy().into_owned());
+            self.natives_dir.to_string_lossy().into_owned(),
+        ];
         vec![
             ("LD_LIBRARY_PATH".into(), ld.join(":")),
             ("DYLD_LIBRARY_PATH".into(), ld.join(":")),
