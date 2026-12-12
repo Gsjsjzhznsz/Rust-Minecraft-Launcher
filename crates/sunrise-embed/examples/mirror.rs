@@ -27,10 +27,27 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sunrise_game::embed::{request_embedded, EmbeddedGame, ExternalSurface};
 use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 const WIN_SIZE: [u32; 2] = [800, 600];
+
+/// winit 的 Raw*Handle 内含裸指针（NonNull<c_void>，!Send/!Sync），而
+/// ExternalSurface::make 要求 Send + Sync 闭包（surface 在引擎渲染线程创建）。
+/// 安全性：句柄由本进程唯一的 winit 事件循环持有、整个运行期有效；
+/// display 仅被 lavapipe/EGL 的 surface 创建路径使用，不并发访问 ——
+/// 与 lib.rs `RawTarget`（真机 ANativeWindow 路径）同款 unsafe 承载。
+struct SendSyncHandle<T>(T);
+unsafe impl<T> Send for SendSyncHandle<T> {}
+unsafe impl<T> Sync for SendSyncHandle<T> {}
+impl<T: Copy> SendSyncHandle<T> {
+    /// 直读字段（.0）会被闭包按「最小场所」精确捕获成裸枚举值、绕过包装；
+    /// 方法接收者强制闭包整体捕获包装体。
+    fn get(&self) -> T {
+        self.0
+    }
+}
 
 struct App {
     resources: PathBuf,
@@ -80,16 +97,20 @@ impl ApplicationHandler for App {
             Ok(w) => w,
             Err(e) => finish("failed", 0.0, Some(&format!("创建窗口失败：{e}")), 1),
         };
-        let display = window.display_handle().expect("display handle").as_raw();
-        let win = window.window_handle().expect("window handle").as_raw();
+        let display = SendSyncHandle(window.display_handle().expect("display handle").as_raw());
+        let win = SendSyncHandle(window.window_handle().expect("window handle").as_raw());
         let size = [WIN_SIZE[0], WIN_SIZE[1]];
         let make = Box::new(move |instance: &wgpu::Instance| {
-            instance
-                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle: Some(display),
-                    raw_window_handle: win,
-                })
-                .map_err(|e| e.to_string())
+            // 安全性：RawHandle 指向的 X11 Display/Window 由本进程 winit
+            // 事件循环持有且整个运行期有效（见 SendSyncHandle 注释）。
+            unsafe {
+                instance
+                    .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                        raw_display_handle: Some(display.get()),
+                        raw_window_handle: win.get(),
+                    })
+                    .map_err(|e| e.to_string())
+            }
         });
         request_embedded(ExternalSurface { make, size });
 
@@ -112,10 +133,11 @@ impl ApplicationHandler for App {
         .map(OsString::from)
         .collect();
         let parked = self.parked.clone();
+        let parked_watch = parked.clone();
         std::thread::spawn(move || {
             // watchdog：主线程阻塞在启动链里时，只有本线程能救场。
             std::thread::sleep(Duration::from_secs(150));
-            if !parked.load(Ordering::SeqCst) {
+            if !parked_watch.load(Ordering::SeqCst) {
                 finish("hung", 150.0, Some("引擎启动链 150s 未停靠（黑屏复现）"), 3);
             }
         });

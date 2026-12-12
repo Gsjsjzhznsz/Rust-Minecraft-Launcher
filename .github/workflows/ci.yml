@@ -36,6 +36,10 @@ jobs:
           filters: |
             code:
               - 'crates/**'
+              # Sunrise 隔离仓（根 workspace 之外，根 fmt/clippy/test 与
+              # rustmc 镜像腿都不编译它们）由 sunrise 过滤器独占
+              - '!crates/sunrise-embed/**'
+              - '!crates/sunrise-native/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
