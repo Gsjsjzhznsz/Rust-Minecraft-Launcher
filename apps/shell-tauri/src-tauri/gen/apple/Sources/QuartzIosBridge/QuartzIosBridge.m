@@ -795,11 +795,13 @@ int quartz_jvm_reentry_main(int argc, char *argv[]) {
 //（MC patched natives 运行时 dlopen 绑定面同样依赖本锚点）。
 extern void quartz_shell_ios_bridge_anchor(void);
 extern void quartz_bridge_ios_jni_keepalive(void);
+extern void quartz_ios_host_appkit_install(void);
 
 int quartz_ios_surface_create(int width, int height);
 
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
     quartz_bridge_ios_jni_keepalive();
+    quartz_ios_host_appkit_install();
     @autoreleasepool {
         quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转，见上注）
         if (gQuartzJvmUsed) {
