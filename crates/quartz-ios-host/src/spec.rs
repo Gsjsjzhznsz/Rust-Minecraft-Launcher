@@ -56,7 +56,11 @@ impl LaunchSpec {
     /// validation failure: Prisma does not refuse to start for a missing jar,
     /// it lets the JVM report ClassNotFoundException in the launch log.
     pub fn missing_classpath(&self) -> Vec<&Path> {
-        self.classpath.iter().filter(|p| !p.is_file()).map(|p| p.as_path()).collect()
+        self.classpath
+            .iter()
+            .filter(|p| !p.is_file())
+            .map(|p| p.as_path())
+            .collect()
     }
 
     pub fn classpath_string(&self) -> String {
@@ -83,12 +87,17 @@ impl LaunchSpec {
     /// managed native/renderer directory.
     pub fn environment(&self) -> Vec<(String, String)> {
         let ld = [
+            self.natives_dir.to_string_lossy().into_owned(),
             self.jre_root.join("lib").to_string_lossy().into_owned(),
+            self.jre_root
+                .join("lib/jli")
+                .to_string_lossy()
+                .into_owned(),
             self.jre_root
                 .join("lib/server")
                 .to_string_lossy()
                 .into_owned(),
-            self.natives_dir.to_string_lossy().into_owned(),
+            self.jre_root.join("bin").to_string_lossy().into_owned(),
         ];
         vec![
             ("LD_LIBRARY_PATH".into(), ld.join(":")),

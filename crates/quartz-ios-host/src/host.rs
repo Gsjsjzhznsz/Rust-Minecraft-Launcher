@@ -168,10 +168,8 @@ fn install_jlihook(bundle: &std::path::Path, jli_ptr: usize) {
         }
         let sym = libc::dlsym(h, c"quartz_jlihook_set".as_ptr());
         if !sym.is_null() {
-            let set: unsafe extern "C" fn(*mut c_void) = std::mem::transmute::<
-                *mut c_void,
-                unsafe extern "C" fn(*mut c_void),
-            >(sym);
+            let set: unsafe extern "C" fn(*mut c_void) =
+                std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(sym);
             set(jli_ptr as *mut c_void);
         }
     }
@@ -183,7 +181,11 @@ fn redirect_stdio(log: Option<&std::path::Path>) {
         return;
     };
     unsafe {
-        let fd = libc::open(c.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND, 0o644);
+        let fd = libc::open(
+            c.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+            0o644,
+        );
         if fd >= 0 {
             libc::dup2(fd, 1);
             libc::dup2(fd, 2);
@@ -194,7 +196,11 @@ fn redirect_stdio(log: Option<&std::path::Path>) {
 
 fn append_log(path: Option<&std::path::Path>, line: &str) {
     let Some(path) = path else { return };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         use std::io::Write;
         let _ = writeln!(f, "{line}");
     }
@@ -208,7 +214,10 @@ fn log_plan(path: Option<&std::path::Path>, plan: &PlanDto) {
         if plan.verbose || !exists {
             append_log(
                 path,
-                &format!("[host] classpath{}: {p}", if exists { "" } else { " MISSING" }),
+                &format!(
+                    "[host] classpath{}: {p}",
+                    if exists { "" } else { " MISSING" }
+                ),
             );
         }
     }
@@ -235,7 +244,11 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
     out: *mut c_char,
     out_len: c_int,
 ) -> c_int {
-    if plan_json.is_null() || jre_root.is_null() || bundle_path.is_null() || executable_name.is_null() {
+    if plan_json.is_null()
+        || jre_root.is_null()
+        || bundle_path.is_null()
+        || executable_name.is_null()
+    {
         write_err(out, out_len, "null argument");
         return -1;
     }
@@ -263,14 +276,18 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
         Ok(s) => s,
         Err(e) => {
             let msg = e.to_string();
-            append_log(log_path.as_deref(), &format!("[host] launch rejected: {msg}"));
+            append_log(
+                log_path.as_deref(),
+                &format!("[host] launch rejected: {msg}"),
+            );
             write_err(out, out_len, &msg);
             return -3;
         }
     };
     if plan_verbose {
         spec.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
-        spec.jvm_args.push("-Dorg.lwjgl.util.DebugLoader=true".into());
+        spec.jvm_args
+            .push("-Dorg.lwjgl.util.DebugLoader=true".into());
         spec.jvm_args.push("-Dquartz.verbose=true".into());
     }
     let launcher = match JliLauncher::open(&spec.jli_path) {
@@ -285,13 +302,19 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
     if let Err(e) = std::fs::create_dir_all(&spec.working_dir) {
         append_log(
             spec.log_file(),
-            &format!("[host] cannot create working_dir {}: {e}", spec.working_dir.display()),
+            &format!(
+                "[host] cannot create working_dir {}: {e}",
+                spec.working_dir.display()
+            ),
         );
     }
     if let Err(e) = std::fs::create_dir_all(&spec.natives_dir) {
         append_log(
             spec.log_file(),
-            &format!("[host] cannot create natives_dir {}: {e}", spec.natives_dir.display()),
+            &format!(
+                "[host] cannot create natives_dir {}: {e}",
+                spec.natives_dir.display()
+            ),
         );
     }
     append_log(
@@ -386,22 +409,25 @@ pub unsafe extern "C" fn quartz_ios_host_reentry_main(
         u8,
         u8,
         c_int,
-    ) -> c_int = std::mem::transmute::<usize, unsafe extern "C" fn(
-        c_int,
-        *const *const c_char,
-        c_int,
-        *const *const c_char,
-        c_int,
-        *const *const c_char,
-        *const c_char,
-        *const c_char,
-        *const c_char,
-        *const c_char,
-        u8,
-        u8,
-        u8,
-        c_int,
-    ) -> c_int>(p);
+    ) -> c_int = std::mem::transmute::<
+        usize,
+        unsafe extern "C" fn(
+            c_int,
+            *const *const c_char,
+            c_int,
+            *const *const c_char,
+            c_int,
+            *const *const c_char,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            u8,
+            u8,
+            u8,
+            c_int,
+        ) -> c_int,
+    >(p);
     let empty = c"";
     let java = c"java";
     unsafe {
