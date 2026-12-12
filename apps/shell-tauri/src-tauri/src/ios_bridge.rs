@@ -190,7 +190,7 @@ fn resolve_memory_ios(configured_mb: u32, app: &tauri::AppHandle) -> u32 {
     // 不放大：动态值更小时才收口并留痕（[quartz-ios] 动态堆上限行）；
     // has_ms 抬升路径在上方提前 return，不经过此处 —— v0.2.53「jetsam
     // 抬升不钳堆」语义保留。这就是任务口径的 -Xmx 源头动态化。
-    if let Some((dyn_mb, avail, phys)) = quartz_bridge::ios_bridge::ios_dynamic_heap() {
+    if let Some((dyn_mb, avail, phys)) = quartz_ios_host::pojav::ios_dynamic_heap() {
         if (dyn_mb as i64) < mem {
             let _ = app.emit(
                 "launch://log",
@@ -296,7 +296,7 @@ pub fn launch_in_process(
     // launch://log（本壳层启动日志通道），同字符串便于日志 grep。
     // 未解锁不阻塞启动：上方 ensure_jit_ios 深链门禁已尽力开启，此处
     // 如实记录遗留状态（不阻塞 = Prisma 同款非硬门禁语义）。
-    let jit_line = quartz_bridge::ios_bridge::ios_jit_status_line();
+    let jit_line = quartz_ios_host::pojav::ios_jit_status_line();
     let _ = app.emit(
         "launch://log",
         &LaunchLog {
@@ -483,7 +483,7 @@ pub fn stop_game() -> Result<bool, String> {
 // ---------------------------------------------------------------------------
 #[no_mangle]
 pub extern "C" fn quartz_shell_ios_bridge_anchor() {
-    use quartz_bridge::ios_bridge as b;
+    use quartz_ios_host::pojav as b;
     std::hint::black_box([
         // pojav* 函数表（MC patched LWJGL/GLFW natives 运行时绑定面）
         b::pojav_init as usize,

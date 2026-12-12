@@ -5,6 +5,7 @@ members = [
     "crates/quartz-cli",
     "crates/quartz-ffi",
     "crates/quartz-bridge",
+    "crates/quartz-ios-host",
     "crates/quartz-uikit-ffi",
     "crates/quartz-rustmc",
     "crates/rustmc-native",

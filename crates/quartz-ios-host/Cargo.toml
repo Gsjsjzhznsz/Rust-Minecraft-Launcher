@@ -1,0 +1,22 @@
+[package]
+name = "quartz-ios-host"
+description = "Quartz iOS Rust-first MCJE host: Prisma2 glue contracts in Rust"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "quartz_ios_host"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jni-sys = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+default = []

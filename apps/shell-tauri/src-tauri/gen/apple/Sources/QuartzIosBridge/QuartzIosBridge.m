@@ -585,6 +585,12 @@ static void quartz_stage_mark(int lfd, const char *stage) {
 // JLI_Launch 装载
 // ---------------------------------------------------------------------------
 
+extern int quartz_ios_host_launch(const char *plan_json, const char *jre_root,
+                                  const char *bundle_path, const char *executable_name,
+                                  char *out, int out_len);
+extern int quartz_ios_host_reentry_active(void);
+extern int quartz_ios_host_reentry_main(int argc, const char **argv);
+
 // argv 构建：java + jvm_args + (-cp classpath) + main_class + game_args
 static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     NSArray *jvmArgs = plan[@"jvm_args"] ?: @[];
@@ -764,7 +770,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
 /// apple_main 重入，返回 1 并转交 quartz_jvm_reentry_main；正常 app 启动返回 0。
 /// 指针只在 launch 串行路径写一次、重入线程只读 —— 无锁安全。
 int quartz_jvm_reentry_active(void) {
-    return gQuartzJliFn != NULL ? 1 : 0;
+    return quartz_ios_host_reentry_active();
 }
 
 /// apple_main 重入的二次 JLI_Launch 入口。argc/argv 为 MacOSXStartup 原样
@@ -772,20 +778,7 @@ int quartz_jvm_reentry_active(void) {
 /// 我们不传此类参数 → 原样）。固定参数与首遍完全一致。
 /// 成功路径本函数不返回（JVM 终结即进程 exit）；前置失败返回非零。
 int quartz_jvm_reentry_main(int argc, char *argv[]) {
-    if (!gQuartzJliFn) {
-        quartz_set_last_error(@"quartz_jvm_reentry_main：启动器指针未就绪");
-        return -6;
-    }
-    NSLog(@"[QuartzIosBridge] apple_main re-entry: JLI_Launch argc=%d", argc);
-    quartz_jint rc = gQuartzJliFn(argc, (const char **)argv,
-                                  0, NULL, 0, NULL,
-                                  "", "", "java", "java",
-                                  QUARTZ_JNI_FALSE, QUARTZ_JNI_FALSE,
-                                  QUARTZ_JNI_FALSE, 0);
-    if (rc != 0) {
-        quartz_set_last_error([NSString stringWithFormat:@"JLI_Launch(re-entry) 返回 %d", rc]);
-    }
-    return (int)rc;
+    return quartz_ios_host_reentry_main(argc, (const char **)argv);
 }
 
 // 壳层锚点（apps/shell-tauri/src-tauri/src/ios_bridge.rs）：libapp.a 同链接
@@ -795,11 +788,13 @@ int quartz_jvm_reentry_main(int argc, char *argv[]) {
 //（MC patched natives 运行时 dlopen 绑定面同样依赖本锚点）。
 extern void quartz_shell_ios_bridge_anchor(void);
 extern void quartz_bridge_ios_jni_keepalive(void);
+extern void quartz_ios_host_appkit_install(void);
 
 int quartz_ios_surface_create(int width, int height);
 
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
     quartz_bridge_ios_jni_keepalive();
+    quartz_ios_host_appkit_install();
     @autoreleasepool {
         quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转，见上注）
         if (gQuartzJvmUsed) {
@@ -834,7 +829,19 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             int src = quartz_ios_surface_create(pw, ph);
             NSLog(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
         }
-        return quartz_launch_with_jli([NSString stringWithUTF8String:jre_root], obj);
+        quartz_crash_hooks_install();
+        gQuartzJvmUsed = YES;
+        char host_err[512] = {0};
+        int rc = quartz_ios_host_launch(
+            plan_json,
+            jre_root,
+            NSBundle.mainBundle.bundlePath.UTF8String,
+            NSBundle.mainBundle.executablePath.lastPathComponent.UTF8String,
+            host_err, (int)sizeof(host_err));
+        if (rc != 0) {
+            quartz_set_last_error([NSString stringWithFormat:@"Rust host launch 失败(%d)：%s", rc, host_err]);
+        }
+        return rc;
     }
 }
 
