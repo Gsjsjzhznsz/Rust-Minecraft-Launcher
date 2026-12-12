@@ -13,14 +13,13 @@ use std::sync::Once;
 type Id = *mut c_void;
 type Sel = *mut c_void;
 type Class = *mut c_void;
-type Imp = unsafe extern "C" fn();
 
 #[link(name = "objc")]
 extern "C" {
     fn objc_getClass(name: *const c_char) -> Class;
     fn sel_registerName(name: *const c_char) -> Sel;
     fn objc_allocateClassPair(superclass: Class, name: *const c_char, extra: usize) -> Class;
-    fn class_addMethod(cls: Class, sel: Sel, imp: Imp, types: *const c_char) -> bool;
+    fn class_addMethod(cls: Class, sel: Sel, imp: *const c_void, types: *const c_char) -> bool;
     fn objc_registerClassPair(cls: Class);
     fn object_getClass(obj: Id) -> Class;
     fn class_createInstance(cls: Class, extra: usize) -> Id;
@@ -40,7 +39,7 @@ fn cls(name: &str) -> Class {
     unsafe { objc_getClass(s.as_ptr()) }
 }
 
-fn add_method(cls: Class, name: &str, imp: Imp, types: &str) {
+fn add_method(cls: Class, name: &str, imp: *const c_void, types: &str) {
     let types = cstr(types);
     unsafe {
         class_addMethod(cls, sel(name), imp, types.as_ptr());
@@ -83,7 +82,7 @@ unsafe extern "C" fn resolve_instance_method(_self: Id, _cmd: Sel, name: Sel) ->
     }
     let selector = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy();
     let types = generic_types(&selector);
-    let r = unsafe { class_addMethod(_self as Class, name, generic_nil as Imp, types.as_ptr()) };
+    let r = unsafe { class_addMethod(_self as Class, name, generic_nil as *const c_void, types.as_ptr()) };
     r
 }
 
@@ -147,17 +146,17 @@ fn install_menu() {
     if c.is_null() {
         return;
     }
-    add_method(c, "numberOfItems", menu_count as Imp, "q@:");
-    add_method(c, "itemAtIndex:", menu_item_at as Imp, "@@:q");
-    add_method(c, "title", nil_return as Imp, "@@:");
-    add_method(c, "setTitle:", void_noop_id as Imp, "v@:@");
-    add_method(c, "setAutoenablesItems:", void_noop_bool as Imp, "v@:B");
-    add_method(c, "removeItemAtIndex:", void_noop_i64 as Imp, "v@:q");
-    add_method(c, "addItem:", void_noop_id as Imp, "v@:@");
+    add_method(c, "numberOfItems", menu_count as *const c_void, "q@:");
+    add_method(c, "itemAtIndex:", menu_item_at as *const c_void, "@@:q");
+    add_method(c, "title", nil_return as *const c_void, "@@:");
+    add_method(c, "setTitle:", void_noop_id as *const c_void, "v@:@");
+    add_method(c, "setAutoenablesItems:", void_noop_bool as *const c_void, "v@:B");
+    add_method(c, "removeItemAtIndex:", void_noop_i64 as *const c_void, "v@:q");
+    add_method(c, "addItem:", void_noop_id as *const c_void, "v@:@");
     add_method(
         unsafe { object_getClass(c) },
         "resolveInstanceMethod:",
-        resolve_instance_method as Imp,
+        resolve_instance_method as *const c_void,
         "B@::",
     );
     unsafe { objc_registerClassPair(c) };
@@ -168,16 +167,16 @@ fn install_menu_item() {
     if c.is_null() {
         return;
     }
-    add_method(c, "title", nil_return as Imp, "@@:");
-    add_method(c, "setTitle:", void_noop_id as Imp, "v@:@");
-    add_method(c, "setEnabled:", void_noop_bool as Imp, "v@:B");
-    add_method(c, "isEnabled", bool_false as Imp, "B@:");
-    add_method(c, "submenu", nil_return as Imp, "@@:");
-    add_method(c, "setSubmenu:", void_noop_id as Imp, "v@:@");
+    add_method(c, "title", nil_return as *const c_void, "@@:");
+    add_method(c, "setTitle:", void_noop_id as *const c_void, "v@:@");
+    add_method(c, "setEnabled:", void_noop_bool as *const c_void, "v@:B");
+    add_method(c, "isEnabled", bool_false as *const c_void, "B@:");
+    add_method(c, "submenu", nil_return as *const c_void, "@@:");
+    add_method(c, "setSubmenu:", void_noop_id as *const c_void, "v@:@");
     add_method(
         unsafe { object_getClass(c) },
         "resolveInstanceMethod:",
-        resolve_instance_method as Imp,
+        resolve_instance_method as *const c_void,
         "B@::",
     );
     unsafe { objc_registerClassPair(c) };
@@ -189,20 +188,20 @@ fn install_application() {
         return;
     }
     let meta = unsafe { object_getClass(c) };
-    add_method(meta, "sharedApplication", shared_application as Imp, "@@:");
-    add_method(c, "mainMenu", main_menu as Imp, "@@:");
-    add_method(c, "windowsMenu", main_menu as Imp, "@@:");
-    add_method(c, "appleMenu", main_menu as Imp, "@@:");
-    add_method(c, "helpMenu", main_menu as Imp, "@@:");
-    add_method(c, "servicesMenu", main_menu as Imp, "@@:");
-    add_method(c, "setMainMenu:", void_noop_id as Imp, "v@:@");
-    add_method(c, "windows", windows_array as Imp, "@@:");
-    add_method(c, "delegate", nil_return as Imp, "@@:");
-    add_method(c, "setDelegate:", void_noop_id as Imp, "v@:@");
+    add_method(meta, "sharedApplication", shared_application as *const c_void, "@@:");
+    add_method(c, "mainMenu", main_menu as *const c_void, "@@:");
+    add_method(c, "windowsMenu", main_menu as *const c_void, "@@:");
+    add_method(c, "appleMenu", main_menu as *const c_void, "@@:");
+    add_method(c, "helpMenu", main_menu as *const c_void, "@@:");
+    add_method(c, "servicesMenu", main_menu as *const c_void, "@@:");
+    add_method(c, "setMainMenu:", void_noop_id as *const c_void, "v@:@");
+    add_method(c, "windows", windows_array as *const c_void, "@@:");
+    add_method(c, "delegate", nil_return as *const c_void, "@@:");
+    add_method(c, "setDelegate:", void_noop_id as *const c_void, "v@:@");
     add_method(
         meta,
         "resolveInstanceMethod:",
-        resolve_instance_method as Imp,
+        resolve_instance_method as *const c_void,
         "B@::",
     );
     unsafe { objc_registerClassPair(c) };
@@ -216,11 +215,11 @@ fn install_image() {
     if c.is_null() {
         return;
     }
-    add_method(c, "initWithData:", image_init_with_data as Imp, "@@:@");
+    add_method(c, "initWithData:", image_init_with_data as *const c_void, "@@:@");
     add_method(
         unsafe { object_getClass(c) },
         "resolveInstanceMethod:",
-        resolve_instance_method as Imp,
+        resolve_instance_method as *const c_void,
         "B@::",
     );
     unsafe { objc_registerClassPair(c) };
@@ -234,7 +233,7 @@ fn install_nsdata_legacy_selector() {
     add_method(
         c,
         "initWithBase64Encoding:",
-        data_init_legacy_b64 as Imp,
+        data_init_legacy_b64 as *const c_void,
         "@@:@",
     );
 }
