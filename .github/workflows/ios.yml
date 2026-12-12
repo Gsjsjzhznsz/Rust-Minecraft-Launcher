@@ -81,7 +81,11 @@ jobs:
             unzip -q scripts/ios-tools/xcodegen.zip -d /tmp/xcodegen-install
             bash /tmp/xcodegen-install/xcodegen/install.sh /usr/local
           fi
-          # ldid 仍然走 brew（体积小），link 冲突不直接失败。
+          # ldid 用官方预编译（3.2MB），避免 brew 在 Intel runner 上
+          # 升级 openssl@3 时卡住/编译；失败才回落 brew。
+          if ! command -v ldid >/dev/null; then
+            curl -L --retry 4 --max-time 180               -o /tmp/ldid-prebuilt               https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64               && install -m 0755 /tmp/ldid-prebuilt /usr/local/bin/ldid || true
+          fi
           if ! command -v ldid >/dev/null; then
             brew install ldid || true
             brew link --overwrite openssl@3 ldid 2>/dev/null || true
