@@ -831,15 +831,15 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
         }
         quartz_crash_hooks_install();
         gQuartzJvmUsed = YES;
-        char err[512] = {0};
+        char host_err[512] = {0};
         int rc = quartz_ios_host_launch(
             plan_json,
             jre_root,
             NSBundle.mainBundle.bundlePath.UTF8String,
             NSBundle.mainBundle.executablePath.lastPathComponent.UTF8String,
-            err, (int)sizeof(err));
+            host_err, (int)sizeof(host_err));
         if (rc != 0) {
-            quartz_set_last_error([NSString stringWithFormat:@"Rust host launch 失败(%d)：%s", rc, err]);
+            quartz_set_last_error([NSString stringWithFormat:@"Rust host launch 失败(%d)：%s", rc, host_err]);
         }
         return rc;
     }
