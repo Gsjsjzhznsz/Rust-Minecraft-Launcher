@@ -40,16 +40,29 @@ impl LaunchSpec {
         if self.main_class.is_empty() {
             return Err(HostError::InvalidSpec("main_class is empty".into()));
         }
-        if self
-            .jvm_args
-            .iter()
-            .any(|a| a == "-cp" || a.starts_with("-cp="))
-        {
-            return Err(HostError::InvalidSpec(
-                "jvm_args must not contain -cp; classpath is owned by LaunchSpec".into(),
-            ));
-        }
         Ok(())
+    }
+
+    /// The plan's JVM args already contain `-cp <classpath>` (jvmops owns that
+    /// section); the host also owns the canonical classpath. Strip the copy
+    /// instead of rejecting the launch or emitting `-cp` twice.
+    fn normalized_jvm_args(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.jvm_args.len());
+        let mut i = 0;
+        while i < self.jvm_args.len() {
+            let a = &self.jvm_args[i];
+            if a == "-cp" || a == "-classpath" {
+                i += 2;
+                continue;
+            }
+            if a.starts_with("-cp=") || a.starts_with("-classpath=") {
+                i += 1;
+                continue;
+            }
+            out.push(a.clone());
+            i += 1;
+        }
+        out
     }
 
     /// Missing classpath entries are a JVM-visible launch problem, not a host
@@ -75,7 +88,7 @@ impl LaunchSpec {
         // OpenJDK JLI expects argv[0] to be the launcher name (Prisma uses
         // "java"); without it the first -Xmx is consumed as the program name.
         let mut args = vec!["java".to_string()];
-        args.extend(self.jvm_args.clone());
+        args.extend(self.normalized_jvm_args());
         args.push("-cp".into());
         args.push(self.classpath_string());
         args.push(self.main_class.clone());
@@ -166,9 +179,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_extra_cp() {
+    fn strips_duplicate_cp_from_plan_jvm_args() {
         let mut s = spec();
         s.jvm_args.push("-cp".into());
-        assert!(s.validate().is_err());
+        s.jvm_args.push("/from/plan.jar".into());
+        let args = s.normalized_jvm_args();
+        assert!(!args.iter().any(|a| a == "-cp"));
+        assert!(!args.iter().any(|a| a == "/from/plan.jar"));
     }
 }
