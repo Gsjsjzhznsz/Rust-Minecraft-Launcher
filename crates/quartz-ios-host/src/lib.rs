@@ -16,7 +16,10 @@ pub mod abi;
 pub mod host;
 
 #[cfg(any(target_os = "ios", test))]
-pub mod pojav;
+pub mod pojav {
+    include!("pojav.inc");
+}
+
 pub mod renderer;
 pub mod spec;
 pub mod surface;
@@ -28,7 +31,9 @@ pub mod egl;
 pub mod jli;
 
 #[cfg(target_os = "ios")]
-pub mod appkit;
+pub mod appkit {
+    include!("appkit.inc");
+}
 
 pub use abi::HostError;
 pub use spec::LaunchSpec;
