@@ -81,7 +81,10 @@ impl LaunchSpec {
     /// Prisma's argument order, but generated once and testable.
     pub fn argv(&self) -> Result<Vec<String>, HostError> {
         self.validate()?;
-        let mut args = self.jvm_args.clone();
+        // OpenJDK JLI expects argv[0] to be the launcher name (Prisma uses
+        // "java"); without it the first -Xmx is consumed as the program name.
+        let mut args = vec!["java".to_string()];
+        args.extend(self.jvm_args.clone());
         args.push("-cp".into());
         args.push(self.classpath_string());
         args.push(self.main_class.clone());
@@ -162,7 +165,8 @@ mod tests {
         let cp = args.iter().position(|a| a == "-cp").unwrap();
         assert_eq!(args[cp + 1].split(':').count(), 2);
         assert_eq!(args[cp + 2], "net.minecraft.client.main.Main");
-        assert!(args[0].starts_with("-Xmx"));
+        assert_eq!(args[0], "java");
+        assert!(args[1].starts_with("-Xmx"));
         let env = s.environment();
         assert!(env.iter().any(|(k, _)| k == "BUNDLE_PATH"));
         std::fs::remove_dir_all(&dir).ok();
