@@ -945,7 +945,13 @@ mod ios_impl {
 
     /// 主窗口 EGLSurface 创建/换绑：native window = 注册的 CAMetalLayer
     ///（EGL on IOSurface 经渲染器呈现，方案 §4「EGL 挂 IOSurface」的落点）。
-    fn swap_to_registered_layer(bundle: &Arc<RenderWindow>, a: &IosEglApi, display: EglDisplay) {
+    fn swap_to_registered_layer(
+        bundle: &Arc<RenderWindow>,
+        a: &IosEglApi,
+        display: EglDisplay,
+        width: i32,
+        height: i32,
+    ) {
         if !bundle.surface.get().is_null() {
             unsafe { (a.destroy_surface)(display, bundle.surface.get()) };
             bundle.surface.set(std::ptr::null_mut());
@@ -954,8 +960,16 @@ mod ios_impl {
         if !layer.is_null() {
             bundle.is_pbuffer.set(false);
             log(&format!("eglCreateWindowSurface 开始：layer={layer:p}"));
+            // MobileGL does not infer the surface size from CAMetalLayer; Prisma
+            // always passes EGL_WIDTH/EGL_HEIGHT for the MobileGL renderer.
+            let attrs = [EGL_WIDTH, width.max(1), EGL_HEIGHT, height.max(1), EGL_NONE];
             let surface = unsafe {
-                (a.create_window_surface)(display, bundle.config.get(), layer, std::ptr::null())
+                (a.create_window_surface)(
+                    display,
+                    bundle.config.get(),
+                    layer,
+                    attrs.as_ptr(),
+                )
             };
             bundle.surface.set(surface);
             if surface.is_null() {
@@ -1013,7 +1027,13 @@ mod ios_impl {
                     "pojavMakeCurrent：首帧建 surface（layer={:p}）",
                     bundle.native_layer.get()
                 ));
-                swap_to_registered_layer(&bundle, a, display);
+                swap_to_registered_layer(
+                    &bundle,
+                    a,
+                    display,
+                    s.surface_w.load(Ordering::Acquire),
+                    s.surface_h.load(Ordering::Acquire),
+                );
             }
             log("pojavMakeCurrent：eglMakeCurrent 开始");
             if unsafe {
@@ -1067,7 +1087,13 @@ mod ios_impl {
                 bundle
                     .native_layer
                     .set(s.surface_layer.load(Ordering::Acquire));
-                swap_to_registered_layer(&bundle, a, display);
+                swap_to_registered_layer(
+                    &bundle,
+                    a,
+                    display,
+                    s.surface_w.load(Ordering::Acquire),
+                    s.surface_h.load(Ordering::Acquire),
+                );
                 unsafe {
                     (a.make_current)(
                         display,
@@ -1101,7 +1127,13 @@ mod ios_impl {
                 unsafe {
                     (a.make_current)(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)
                 };
-                swap_to_registered_layer(&bundle, a, display);
+                swap_to_registered_layer(
+                    &bundle,
+                    a,
+                    display,
+                    s.surface_w.load(Ordering::Acquire),
+                    s.surface_h.load(Ordering::Acquire),
+                );
                 unsafe {
                     (a.make_current)(
                         display,
