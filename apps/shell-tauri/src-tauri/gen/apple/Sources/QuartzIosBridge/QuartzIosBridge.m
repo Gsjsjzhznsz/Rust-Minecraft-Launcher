@@ -940,6 +940,10 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
         // drawableSize 由 quartz_ios_surface_create/resize 按（像素）显式设置，
         // 此处随 frame 的点尺寸 × scale 先垫一个保守值。
         CGFloat scale = [UIScreen mainScreen].scale ?: 1.0;
+        ml.contentsScale = scale;
+        ml.magnificationFilter = kCAFilterNearest;
+        ml.drawsAsynchronously = YES;
+        ml.allowsNextDrawableTimeout = YES;
         ml.drawableSize = CGSizeMake(frame.size.width * scale, frame.size.height * scale);
 
         // 前后台 pause/resume（呈现循环随 app 生命周期，§2.7 后台稳定口径）
@@ -1108,6 +1112,7 @@ int quartz_ios_surface_create(int width, int height) {
         [host bringSubviewToFront:v]; // 盖过 WebView（游戏运行期 UI 切游戏页）
 
         CAMetalLayer *ml = (CAMetalLayer *)v.layer;
+        ml.contentsScale = scale;
         ml.drawableSize = CGSizeMake(width, height); // 像素 1:1（原生 retina 渲染）
         gQuartzSurfaceView = v;
 
@@ -1162,6 +1167,7 @@ int quartz_ios_surface_resize(int width, int height) {
         CGFloat scale = gQuartzSurfaceView.window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
         gQuartzSurfaceView.frame = CGRectMake(0, 0, width / scale, height / scale);
         CAMetalLayer *ml = (CAMetalLayer *)gQuartzSurfaceView.layer;
+        ml.contentsScale = scale;
         ml.drawableSize = CGSizeMake(width, height);
         // 同层尺寸更新（指针不变）重新注册：Rust 标 NEW_WINDOW，渲染线程下帧
         // 换绑 EGLSurface（安全换绑在渲染线程 EGL 锁内，同 Android surfaceChanged）
