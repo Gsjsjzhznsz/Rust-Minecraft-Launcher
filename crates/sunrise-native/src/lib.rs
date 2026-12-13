@@ -25,9 +25,13 @@
 //!   方向向量按 0.35 死区合成 WASD 键（sunrise_embed_key），抬指全松 ——
 //!   NativeActivity 无视图层，控制区即手势区（Starling 同款隐区方案）。
 //!
-//! 坐标纪律：sunrise_embed_touch 传物理像素（逻辑 × dpi/160，iOS =
-//! points × scale 同口径）；turn/scroll 增量传逻辑像素（iOS ObjC 以
-//! locationInView points 直算，灵敏度必须逐条一致）。
+//! 坐标纪律（v0.2.80 实修：Android MotionEvent 的 p.x()/p.y() 本身就是
+//! 物理像素 —— AMotionEvent_getX 零转换、android-activity 直传，此前误当
+//! 逻辑像素再乘 dpi/160 属双重缩放（2.75x 机型光标被报出窗外 ~2.75 倍，
+//! 触屏鼠标竖屏横屏皆废，用户实机「虚拟鼠标无法使用」根因）：touch/scroll
+//! 的 x,y 直传原始物理像素（iOS points × scale 同口径）；turn 增量与
+//! scroll 步长按逻辑像素换算（物理 delta ÷ scale，iOS points 直算灵敏度
+//! 逐条一致）。分区判定全用物理比例，竖横屏同构。
 //!
 //! 生命周期：Pause/LostFocus → focus(0)；Resume/GainedFocus → focus(1)；
 //! TerminateWindow（旋转/折叠：Manifest configChanges 全套使 Activity 不重建，
@@ -105,9 +109,9 @@ mod android {
     const STICK_RADIUS_X: f32 = 0.10;
     const STICK_DEADZONE: f32 = 0.35;
 
-    /// 单指针路由元数据：起点（逻辑 px，分区判定）+ 上一帧（逻辑 px，
-    /// 视角/滚轮增量）+ 角色。id 为 Android pointer_id（与 iOS 自增序号
-    /// 语义不同：id 在本会话内稳定唯一，作 embed pointer_id 直传）。
+    /// 单指针路由元数据：起点（物理 px，分区判定）+ 上一帧（物理 px，
+    /// 视角/滚轮增量的换算基准）+ 角色。id 为 Android pointer_id（与 iOS
+    /// 自增序号语义不同：id 在本会话内稳定唯一，作 embed pointer_id 直传）。
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Role {
         Mouse,
@@ -481,19 +485,21 @@ mod android {
             MotionAction::Down | MotionAction::PointerDown => {
                 let p = m.pointer_at_index(m.pointer_index());
                 let (id, lx, ly) = (p.pointer_id() as i64, p.x(), p.y());
-                // 左下角区（以逻辑坐标比例判定，与物理尺寸换算无关）→ 摇杆；
-                // 否则第二并发指 = 滚轮；再按起点横坐标分鼠标/视角（起点物理
-                // 坐标 vs 物理半宽，iOS p0.x*scale < bounds.width*0.5 同口径）。
-                let role =
-                    if lx < phys_w / scale * STICK_ZONE_X && ly > phys_h / scale * STICK_ZONE_Y {
-                        Role::Stick
-                    } else if concurrent {
-                        Role::Scroll
-                    } else if lx * scale < phys_w * 0.5 {
-                        Role::Mouse
-                    } else {
-                        Role::Turn
-                    };
+                // 分区判定全部用物理比例（lx/ly 与 phys_w/phys_h 本就同一
+                // 坐标系，竖横屏同构）：左下角区 → 摇杆；第二并发指 = 滚轮；
+                // 起点横坐标分鼠标/视角（iOS p0.x*scale < bounds.width*0.5
+                // 同口径 —— Android p.x() 已是物理像素，v0.2.80 前误乘 scale
+                // 把分界线挤到 ~18% 宽（2.75x 机型）、摇杆区缩到 1/scale，
+                // 视角区吞掉半屏点击）。
+                let role = if lx < phys_w * STICK_ZONE_X && ly > phys_h * STICK_ZONE_Y {
+                    Role::Stick
+                } else if concurrent {
+                    Role::Scroll
+                } else if lx < phys_w * 0.5 {
+                    Role::Mouse
+                } else {
+                    Role::Turn
+                };
                 pointers.insert(
                     id,
                     PointerMeta {
@@ -505,7 +511,7 @@ mod android {
                     },
                 );
                 if role == Role::Mouse {
-                    unsafe { sunrise_embed_touch(lx * scale, ly * scale, PHASE_BEGAN, id) };
+                    unsafe { sunrise_embed_touch(lx, ly, PHASE_BEGAN, id) };
                 }
                 if role == Role::Stick {
                     reconcile([false; 4], held); // 新摇杆落点先回中，向量从落点起算
@@ -520,11 +526,15 @@ mod android {
                     };
                     match meta.role {
                         Role::Mouse => unsafe {
-                            sunrise_embed_touch(lx * scale, ly * scale, PHASE_MOVED, id)
+                            // 物理 px 直传（embed ABI / host_jni.rs「物理像素坐标」/
+                            // iOS points × scale 三方同口径）
+                            sunrise_embed_touch(lx, ly, PHASE_MOVED, id)
                         },
                         Role::Turn => {
-                            let dx = lx - meta.last_x;
-                            let dy = ly - meta.last_y;
+                            // 物理 delta ÷ scale → 逻辑 px × 0.5°（iOS points
+                            // 直算同灵敏度；此前物理像素当逻辑像素，视角快 scale 倍）
+                            let dx = (lx - meta.last_x) / scale;
+                            let dy = (ly - meta.last_y) / scale;
                             if dx != 0.0 || dy != 0.0 {
                                 unsafe {
                                     sunrise_embed_turn(
@@ -535,9 +545,10 @@ mod android {
                             }
                         }
                         Role::Scroll => {
-                            let steps = (meta.last_y - ly) / SCROLL_PX_PER_LINE;
+                            // 48 逻辑像素一行（iOS 同口径）：物理 delta 先 ÷ scale
+                            let steps = (meta.last_y - ly) / scale / SCROLL_PX_PER_LINE;
                             if steps.abs() >= SCROLL_STEP_THRESHOLD {
-                                unsafe { sunrise_embed_scroll(lx * scale, ly * scale, steps) };
+                                unsafe { sunrise_embed_scroll(lx, ly, steps) };
                             }
                         }
                         Role::Stick => {
@@ -569,7 +580,7 @@ mod android {
                                 // Up/Cancel 的动作指针坐标即该指末位
                                 let p = m.pointer_at_index(m.pointer_index());
                                 let (lx, ly) = (p.x(), p.y());
-                                sunrise_embed_touch(lx * scale, ly * scale, phase, id);
+                                sunrise_embed_touch(lx, ly, phase, id);
                             }
                         }
                         if meta.role == Role::Stick {
