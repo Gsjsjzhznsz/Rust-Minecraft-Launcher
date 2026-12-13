@@ -5,6 +5,7 @@ pub fn egl_lib_for_pack(pack_id: &str) -> Option<&'static str> {
     match pack_id {
         "ios-mobilegl-moltenvk" => Some("libMobileGL.dylib"),
         "ios-zink" => Some("libEGL_mesa.dylib"),
+        "ios-nggl4es" => Some("libEGL.dylib"),
         "ios-gl4es" => Some("libgl4es.dylib"),
         _ => None,
     }

@@ -189,6 +189,7 @@ pub fn renderers_list() -> Value {
                 "installed": installed,
                 "active": active == spec.id,
                 "downloadable": spec.source.is_some(),
+                "bundled": renderers::is_bundled_renderer(spec.id),
                 "onlineDownloadable": spec.source.is_some(),
                 "installDir": renderers::install_dir(spec.id).to_string_lossy(),
                 "platform": if cfg!(target_os = "ios") { "ios" } else { "android" },

@@ -367,9 +367,19 @@ static TURNIP_SPEC: RendererSpec = RendererSpec {
 
 const IOS_MOBILEGL_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-mobilegl-arm64.zip";
 const IOS_ZINK_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-zink-arm64.zip";
+const IOS_NGGL4ES_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-nggl4es-arm64.zip";
 const IOS_GL4ES_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-gl4es-arm64.zip";
 
-/// iOS 渲染器目录（支持从 runtime-assets 在线按需下载，无需内置进 IPA）。
+/// 随包内置的主力三渲染器（MobileGL / Zink / NGGL4ES）；其余全部走在线按需下载。
+pub const BUNDLED_RENDERER_IDS_ANDROID: &[&str] = &["mobilegl", "zink", "nggl4es"];
+pub const BUNDLED_RENDERER_IDS_IOS: &[&str] = &["ios-mobilegl-moltenvk", "ios-zink", "ios-nggl4es"];
+
+/// 判断渲染器是否属于随包内置主力三件套（MobileGL / Zink / NGGL4ES）。
+pub fn is_bundled_renderer(id: &str) -> bool {
+    BUNDLED_RENDERER_IDS_ANDROID.contains(&id) || BUNDLED_RENDERER_IDS_IOS.contains(&id)
+}
+
+/// iOS 渲染器目录：MobileGL / Zink / NGGL4ES 随包内置，其余走在线下载。
 pub fn catalog_ios() -> &'static [RendererSpec] {
     &[
         RendererSpec {
@@ -377,10 +387,10 @@ pub fn catalog_ios() -> &'static [RendererSpec] {
             name: "MobileGL (MoltenVK)",
             egl_lib: "libMobileGL.dylib",
             gl_lib: "libMobileGL.dylib",
-            note: "桌面 GL→MoltenVK Vulkan 直连（iOS 主推档，支持在线下载与 FSR 1.0）",
+            note: "桌面 GL→MoltenVK Vulkan 直连（随包内置主力档，支持 FSR 1.0）",
             source: Some(PackSource::ZipExtract(IOS_MOBILEGL_ZIP, &[])),
             preload: &[],
-            size_hint: "~12 MB（在线下载）",
+            size_hint: "随包内置 / 在线下载",
             rev: 1,
         },
         RendererSpec {
@@ -388,10 +398,21 @@ pub fn catalog_ios() -> &'static [RendererSpec] {
             name: "Zink (iOS)",
             egl_lib: "libEGL_mesa.dylib",
             gl_lib: "libglxshim.dylib",
-            note: "GL4.6→Vulkan→Metal（Mesa iOS 构建，Sodium/光影档，支持在线下载）",
+            note: "GL4.6→Vulkan→Metal（Sodium/光影档，随包内置主力档）",
             source: Some(PackSource::ZipExtract(IOS_ZINK_ZIP, &[])),
             preload: &[],
-            size_hint: "~18 MB（在线下载）",
+            size_hint: "随包内置 / 在线下载",
+            rev: 1,
+        },
+        RendererSpec {
+            id: "ios-nggl4es",
+            name: "NGGL4ES (iOS)",
+            egl_lib: "libEGL.dylib",
+            gl_lib: "libgl4eszl2.dylib",
+            note: "新一代 GL4ES 转译（随包内置兼容档，轻量省电）",
+            source: Some(PackSource::ZipExtract(IOS_NGGL4ES_ZIP, &[])),
+            preload: &[],
+            size_hint: "随包内置 / 在线下载",
             rev: 1,
         },
         RendererSpec {
@@ -399,7 +420,7 @@ pub fn catalog_ios() -> &'static [RendererSpec] {
             name: "GL4ES (iOS)",
             egl_lib: "libgl4es.dylib",
             gl_lib: "libgl4es.dylib",
-            note: "GL2.1→GLES 转译兜底（1.16.5 及旧版兼容，支持在线下载）",
+            note: "经典 GL2.1→GLES 转译兜底（按需在线下载）",
             source: Some(PackSource::ZipExtract(IOS_GL4ES_ZIP, &[])),
             preload: &[],
             size_hint: "~3 MB（在线下载）",
@@ -413,16 +434,33 @@ pub fn spec_for_ios_renderer(id: &str) -> Option<&'static RendererSpec> {
     catalog_ios().iter().find(|s| s.id == id)
 }
 
-/// iOS 渲染器是否具备在线下载源（无需 IPA 内置）。
+/// iOS 渲染器是否具备在线下载源。
 pub fn ios_renderer_downloadable(id: &str) -> bool {
     spec_for_ios_renderer(id)
         .map(|s| s.source.is_some())
         .unwrap_or(false)
 }
 
-/// iOS 渲染器本地落盘就绪状态（检查 runtime_dir()/renderers/<id> 是否已下载安装）。
+/// 查找 iOS 随包内置渲染器目录（优先检查 `<bundle>/renderers/<id>` 与 `<bundle>/ios-lwjgl/natives/26.2`）。
+pub fn ios_bundled_renderer_dir(id: &str) -> Option<PathBuf> {
+    let spec = spec_for_ios_renderer(id)?;
+    let exe = std::env::current_exe().ok()?;
+    let bundle = exe.parent()?;
+    for cand in [
+        bundle.join("renderers").join(id),
+        bundle.join("ios-lwjgl").join("natives").join("26.2"),
+    ] {
+        if cand.join(spec.gl_lib).exists() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// iOS 渲染器就绪状态：优先命中随包内置（MobileGL/Zink/NGGL4ES），否则检查在线下载落盘目录。
 pub fn ios_renderer_available(id: &str) -> bool {
-    spec_for_ios_renderer(id).is_some() && is_installed(id)
+    spec_for_ios_renderer(id).is_some()
+        && (ios_bundled_renderer_dir(id).is_some() || is_installed(id))
 }
 
 /// turnip 驱动库落盘路径。
@@ -1747,7 +1785,7 @@ mod tests {
     /// source 换成真实 PackSource 本测试先红提示翻转断言。
     #[test]
     fn ios_entries_online_downloadable() {
-        for id in ["ios-mobilegl-moltenvk", "ios-zink", "ios-gl4es"] {
+        for id in ["ios-mobilegl-moltenvk", "ios-zink", "ios-nggl4es", "ios-gl4es"] {
             let spec = spec_for_ios_renderer(id).unwrap();
             assert!(spec.source.is_some(), "{id} 必须配置在线下载源");
             assert!(ios_renderer_downloadable(id), "{id} 必须支持在线下载");
