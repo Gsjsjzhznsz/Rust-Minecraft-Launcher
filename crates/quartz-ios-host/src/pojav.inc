@@ -297,7 +297,7 @@ mod ios_impl {
     use jni_sys::{jint, JavaVM, JNI_OK};
     use std::collections::HashMap;
     use std::ffi::{c_char, c_void, CStr, CString};
-    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
 
     pub fn log(line: &str) {
@@ -693,7 +693,10 @@ mod ios_impl {
                     log(&format!("EGL 初始化失败：{err:#06x}"));
                 }
             }
-            log(&format!("pojavInit：窗口 {w}x{h}"));
+            log(&format!(
+                "pojavInit：窗口 {w}x{h}，surface_layer={:p}",
+                s.surface_layer.load(Ordering::Acquire)
+            ));
         });
         if ok {
             1
@@ -950,6 +953,7 @@ mod ios_impl {
         let layer = bundle.native_layer.get();
         if !layer.is_null() {
             bundle.is_pbuffer.set(false);
+            log(&format!("eglCreateWindowSurface 开始：layer={layer:p}"));
             let surface = unsafe {
                 (a.create_window_surface)(display, bundle.config.get(), layer, std::ptr::null())
             };
@@ -957,6 +961,8 @@ mod ios_impl {
             if surface.is_null() {
                 let err = unsafe { (a.get_error)() };
                 log(&format!("eglCreateWindowSurface 失败：{err:#06x}"));
+            } else {
+                log(&format!("eglCreateWindowSurface 成功：surface={surface:p}"));
             }
         } else {
             // 无注册层：1x1 pbuffer 兜底（丢帧输出，层注册后自动恢复 ——
@@ -1003,8 +1009,13 @@ mod ios_impl {
                 }
             }
             if bundle.surface.get().is_null() {
+                log(&format!(
+                    "pojavMakeCurrent：首帧建 surface（layer={:p}）",
+                    bundle.native_layer.get()
+                ));
                 swap_to_registered_layer(&bundle, a, display);
             }
+            log("pojavMakeCurrent：eglMakeCurrent 开始");
             if unsafe {
                 (a.make_current)(
                     display,
@@ -1015,6 +1026,7 @@ mod ios_impl {
             } == EGL_TRUE
             {
                 CURRENT_WINDOW.with(|c| c.set(handle));
+                log(&format!("pojavMakeCurrent：成功（首帧={first_main}）"));
             } else {
                 let err = unsafe { (a.get_error)() };
                 log(&format!(
@@ -1030,7 +1042,12 @@ mod ios_impl {
     /// `void pojavSwapBuffers(void* window)`。
     #[export_name = "pojavSwapBuffers"]
     pub extern "C" fn pojav_swap_buffers(_window: *mut c_void) {
+        static SWAP_COUNT: AtomicU32 = AtomicU32::new(0);
         guard!({
+            let n = SWAP_COUNT.fetch_add(1, Ordering::Relaxed);
+            if n < 3 {
+                log(&format!("pojavSwapBuffers：第 {} 次", n + 1));
+            }
             let s = state();
             let Some(a) = api() else { return };
             let Some(display) = display() else { return };
@@ -1064,8 +1081,20 @@ mod ios_impl {
             if bundle.is_pbuffer.get() {
                 return; // pbuffer 兜底：丢帧输出
             }
-            if !bundle.surface.get().is_null()
-                && unsafe { (a.swap_buffers)(display, bundle.surface.get()) } == 0
+            if bundle.surface.get().is_null() {
+                if n < 3 {
+                    log("pojavSwapBuffers：surface 为空，跳过");
+                }
+                return;
+            }
+            let swap_rc = unsafe { (a.swap_buffers)(display, bundle.surface.get()) };
+            if n < 3 {
+                log(&format!(
+                    "pojavSwapBuffers：eglSwapBuffers rc={swap_rc} err={:#06x}",
+                    unsafe { (a.get_error)() }
+                ));
+            }
+            if swap_rc == 0
                 && unsafe { (a.get_error)() } == EGL_BAD_SURFACE
             {
                 log("EGL surface 失效（resize/层更换），重绑注册层");
