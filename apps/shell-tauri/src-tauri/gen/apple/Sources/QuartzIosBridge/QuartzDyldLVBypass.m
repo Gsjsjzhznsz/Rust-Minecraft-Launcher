@@ -49,6 +49,7 @@
 #include <mach-o/nlist.h>
 #include <mach/mach.h>
 #include <mach/vm_page_size.h>
+#include <os/lock.h>
 #include <setjmp.h>
 #include <string.h>
 #include <stdlib.h>
@@ -643,7 +644,7 @@ int quartz_dyldlv_prepare(void) {
             }
             // Task342：探针区域取证锚（与 libjvm 'Got JIT mapping' 行对拍）
             NSLog(@"[QuartzDyldLV] probe region: %p (1 page) -- brk0x69 channel alive", result);
-            if ((uint32_t)result != 0x690000E0) {
+            if ((uint32_t)(uintptr_t)result != 0x690000E0) {
                 // legacy 脚本（只允许一次 breakpoint）：自动切 Universal
                 munmap(result, getpagesize());
                 NSString *lcAppInfoPath = [NSBundle.mainBundle.bundlePath
