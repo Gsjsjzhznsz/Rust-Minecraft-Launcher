@@ -415,6 +415,18 @@ jobs:
           # ---- JRE stage：下载/解包/伪签只在缓存未命中时做一次（v0.2.68）----
           # stage 目录 .jres-stage 由上方缓存步跨 run 复用；命中时本段只剩
           # 本地 cp 进 Payload（秒级）。四包文件名钉死，产物确定可缓存。
+          # 随包内置主力三渲染器（MobileGL + NGGL4ES 已在 ios-lwjgl/natives/26.2；若 runtime-assets 已有 ios-zink 则一并内置并 ldid 伪签）
+          if curl -sSfL --connect-timeout 10 -o /tmp/renderer-ios-zink-arm64.zip               "https://github.com/${{ github.repository }}/releases/download/runtime-assets/renderer-ios-zink-arm64.zip" 2>/dev/null; then
+            mkdir -p "$APPDIR/renderers/ios-zink"
+            unzip -qo /tmp/renderer-ios-zink-arm64.zip -d "$APPDIR/renderers/ios-zink"
+            find "$APPDIR/renderers/ios-zink" -type f -print0               | while IFS= read -r -d '' f; do
+                  if file -b "$f" | grep -q 'Mach-O'; then ldid -S "$f"; fi
+                done
+            rm -f /tmp/renderer-ios-zink-arm64.zip
+            echo "已随包内置 ios-zink 渲染器"
+          else
+            echo "提示：MobileGL 与 NGGL4ES 已随 ios-lwjgl 内置；ios-zink 包待上传 runtime-assets 后自动内置"
+          fi
           if [ "$BUNDLE_JRES" = "true" ]; then
             export XZ_OPT="-T0"   # 并行 xz（压缩吃满多核；对解压无害）
             STAGE="$PWD/.jres-stage"

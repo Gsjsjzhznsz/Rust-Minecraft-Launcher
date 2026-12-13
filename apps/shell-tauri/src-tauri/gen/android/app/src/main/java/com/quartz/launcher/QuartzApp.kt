@@ -26,6 +26,7 @@ class QuartzApp : Application() {
     instance = this
     installCrashHandler()
     recoverWebViewCrashLoop()
+    unpackBundledRenderers()
   }
 
   private fun crashFile(): File {
@@ -83,6 +84,74 @@ class QuartzApp : Application() {
           "RECOVERY",
           "检测到 $recent 次 2 分钟内崩溃，已在启动前清理 WebView 数据目录（app_webview）以自愈"
         )
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+
+  /**
+   * 首次启动（或版本升级）把 APK 内置的主力三渲染器（MobileGL / Zink / NGGL4ES）
+   * 从 assets/bundled-renderers/<id>/ 解包到 <filesDir>/jres/renderers/<id>/，
+   * 其余渲染器保持在线按需下载。
+   */
+  private fun unpackBundledRenderers() {
+    try {
+      val renderersRoot = File(filesDir, "jres/renderers")
+      val versionStamp = try {
+        val pi = packageManager.getPackageInfo(packageName, 0)
+        @Suppress("DEPRECATION")
+        "${pi.versionName ?: "0"}-${pi.versionCode}"
+      } catch (_: Throwable) {
+        "v1"
+      }
+      val stampFile = File(renderersRoot, ".bundled-renderers-stamp")
+      val bundledIds = arrayOf("mobilegl", "zink", "nggl4es")
+      val alreadySynced = stampFile.exists() &&
+        stampFile.readText().trim() == versionStamp &&
+        bundledIds.all { id ->
+          val d = File(renderersRoot, id)
+          d.isDirectory && (d.list()?.isNotEmpty() == true)
+        }
+      if (alreadySynced) return
+
+      val am = assets
+      val topEntries = try {
+        am.list("bundled-renderers") ?: emptyArray()
+      } catch (_: Throwable) {
+        emptyArray()
+      }
+      if (topEntries.isEmpty()) return
+
+      var unpackedAny = false
+      for (id in bundledIds) {
+        if (id !in topEntries) continue
+        val assetDir = "bundled-renderers/$id"
+        val files = try {
+          am.list(assetDir) ?: emptyArray()
+        } catch (_: Throwable) {
+          emptyArray()
+        }
+        if (files.isEmpty()) continue
+        val outDir = File(renderersRoot, id)
+        if (!outDir.exists()) outDir.mkdirs()
+        for (name in files) {
+          val dst = File(outDir, name)
+          am.open("$assetDir/$name").use { input ->
+            dst.outputStream().use { output ->
+              input.copyTo(output)
+            }
+          }
+          if (name.endsWith(".so")) {
+            dst.setReadable(true, false)
+            dst.setExecutable(true, false)
+          }
+        }
+        unpackedAny = true
+      }
+      if (unpackedAny) {
+        if (!renderersRoot.exists()) renderersRoot.mkdirs()
+        stampFile.writeText(versionStamp)
       }
     } catch (_: Throwable) {
     }

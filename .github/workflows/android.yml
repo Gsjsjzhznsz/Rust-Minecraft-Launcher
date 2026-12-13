@@ -362,6 +362,40 @@ jobs:
       # ① Rust 显示桥（release）→ libpojavexec.so
       # ② 退出捕获 hook jar（javac --release 17）
       # ③ tauri android build --apk --debug --target aarch64
+      - name: 内置主力三渲染器（MobileGL / Zink / NGGL4ES；其余走在线下载）
+        run: |
+          set -euo pipefail
+          OUT="apps/shell-tauri/src-tauri/gen/android/app/src/main/assets/bundled-renderers"
+          rm -rf "$OUT"
+          mkdir -p "$OUT/mobilegl" "$OUT/zink" "$OUT/nggl4es"
+          BASE="https://github.com/${{ github.repository }}/releases/download/runtime-assets"
+
+          dl_and_extract() {
+            FILE="$1"
+            DEST="$2"
+            TMP="/tmp/$FILE"
+            curl -sSfL --retry 3 --retry-delay 3 -o "$TMP" "$BASE/$FILE"               || curl -sSfL --retry 3 --retry-delay 3 -o "$TMP" "https://ghfast.top/$BASE/$FILE"
+            python3 - "$TMP" "$DEST" << 'PY'
+          import sys, zipfile, os
+          src, dest = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(src) as z:
+            for info in z.infolist():
+              name = info.filename
+              if info.is_dir(): continue
+              if not (name.endswith('.so') or name.endswith('.json')): continue
+              if 'lib/' in name and 'arm64-v8a/' not in name: continue
+              base = os.path.basename(name)
+              with z.open(info) as f_in, open(os.path.join(dest, base), 'wb') as f_out:
+                f_out.write(f_in.read())
+          PY
+            rm -f "$TMP"
+          }
+
+          dl_and_extract "renderer-mobilegl-aarch64.apk" "$OUT/mobilegl"
+          dl_and_extract "renderer-zink-aarch64.zip" "$OUT/zink"
+          dl_and_extract "renderer-nggl4es-aarch64.zip" "$OUT/nggl4es"
+          du -sh "$OUT"/*
+
       - name: 构建（桥 + hook + 壳层 APK）
         env:
           # UI dist 缓存命中 → beforeBuildCommand 跳过 vite build（tauri.conf.json）
