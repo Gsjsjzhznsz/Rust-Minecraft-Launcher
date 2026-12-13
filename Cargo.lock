@@ -1837,6 +1837,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "quartz-app"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "quartz-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zip",
+]
+
+[[package]]
 name = "quartz-bridge"
 version = "0.1.0"
 dependencies = [
@@ -1883,6 +1896,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "quartz-ios-host"
+version = "0.1.0"
+dependencies = [
+ "jni-sys 0.3.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "quartz-rustmc"
 version = "0.1.0"
 dependencies = [
@@ -1900,6 +1924,7 @@ dependencies = [
 name = "quartz-uikit-ffi"
 version = "0.1.0"
 dependencies = [
+ "quartz-app",
  "quartz-bridge",
  "quartz-core",
  "serde",

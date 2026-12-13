@@ -583,7 +583,7 @@
 
   <!-- 登录方式弹窗（参照实现 LoginMenuOperation：离线 / 微软 / authlib） -->
   {#if loginOpen}
-    <div class="dlg-scrim" onclick={() => (loginOpen = false)}></div>
+    <button type="button" class="dlg-scrim" aria-label="关闭登录弹窗" onclick={() => (loginOpen = false)}></button>
     <div class="dlg login-dlg card panel" transition:fade={{ duration: 160 }}>
       <div class="dlg-tabs">
         {#each [{ id: "offline", label: "离线账号" }, { id: "microsoft", label: "微软账号" }, { id: "authlib", label: "外置登录" }] as m (m.id)}
@@ -699,7 +699,7 @@
 
   <!-- v0.2.42 皮肤管理弹窗（本地皮肤上传 + 模型选择 + 清除） -->
   {#if skinOpen && skinTarget}
-    <div class="dlg-scrim" onclick={() => (skinOpen = false)}></div>
+    <button type="button" class="dlg-scrim" aria-label="关闭皮肤管理弹窗" onclick={() => (skinOpen = false)}></button>
     <div class="dlg skin-dlg card panel" transition:fade={{ duration: 160 }}>
       <div class="card-title-row">
         <Icon name="user" />
@@ -1075,11 +1075,6 @@
     padding: 14px;
     border-radius: var(--r-md, 12px);
     background: var(--bg-inset);
-  }
-  .skin-preview img {
-    width: 160px;
-    image-rendering: pixelated;
-    border-radius: 6px;
   }
   /* v0.2.52：皮肤/披风状态徽章并排（弹窗窄屏不挤断） */
   .skin-badges {

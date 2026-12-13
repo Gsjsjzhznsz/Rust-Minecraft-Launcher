@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
   import ProgressCard from "../components/ProgressCard.svelte";
   import ModrinthPanel from "../components/ModrinthPanel.svelte";
   import Icon from "../components/Icon.svelte";
@@ -21,16 +20,6 @@
   } from "../store.svelte";
   import { KIND_LABELS } from "../types";
 
-  /* 下载页 = 参照实现 DownloadScreen 1:1（源码对照）：
-     左侧 NavigationRailItem 分区列表（8 项 + 两条分隔线：游戏/整合包 ‖ 模组/资源包/
-     存档/光影 ‖ 按ID/收藏），右侧为当前分区内容。
-     游戏分区 = 参照实现 两步流：SelectGameVersionScreen（版本列表，点行进入）→
-     DownloadGameWithAddonScreen（加载器列表：原版/Fabric/Quilt/Forge/NeoForge/OptiFine
-     + loader 版本列表 + 开始下载）。
-     模组/整合包/资源包/光影/存档 = 双平台搜索屏（Modrinth + CurseForge@MCIM 镜像，
-     参照实现 Platform 枚举同款）；存档仅 CurseForge（Modrinth 无存档分类，参照实现 同款）；
-     版本行点击 = 参照实现 DownloadDialog（目标版本多选 + 依赖勾选）。 */
-
   type Tab = "game" | Exclude<ModrinthKind, "saves"> | "saves" | "byid" | "favorites";
   let tab = $state<Tab>(downloadNav.tab as Tab);
   const rail: { id: Tab; label: string; icon: string; division?: boolean }[] = [
@@ -41,15 +30,13 @@
     { id: "saves", label: "存档", icon: "file" },
     { id: "shaderpack", label: "光影包", icon: "layers", division: true },
     { id: "byid", label: "按ID下载", icon: "search" },
-    { id: "favorites", label: "收藏", icon: "check" },
+    { id: "favorites", label: "收藏", icon: "star" },
   ];
 
-  /* 顶栏标题子段：参照实现「下载 - 模组」同款（当前分区名） */
   $effect(() => {
     setSubTitle(rail.find((r) => r.id === tab)?.label ?? "");
   });
 
-  /* 参照实现 navigateToDownload 语义：版本管理「安装新版本」直达游戏分区 */
   $effect(() => {
     void downloadNav.nonce;
     tab = downloadNav.tab as Tab;
@@ -57,22 +44,29 @@
 
   /* ---- 游戏分区两步流 ---- */
   const kinds = [
-    { kind: "all", label: "全部" },
     { kind: "release", label: "正式版" },
     { kind: "snapshot", label: "快照" },
+    { kind: "all", label: "全部" },
     { kind: "old_beta", label: "旧测试版" },
     { kind: "old_alpha", label: "旧经典版" },
   ];
   const gameLoaders = [
-    { id: "", label: "原版" },
-    { id: "fabric", label: "Fabric" },
-    { id: "quilt", label: "Quilt" },
-    { id: "forge", label: "Forge" },
-    { id: "neoforge", label: "NeoForge" },
-    { id: "optifine", label: "OptiFine" },
+    { id: "", label: "原版", desc: "纯净官方客户端" },
+    { id: "fabric", label: "Fabric", desc: "轻量现代模组加载器" },
+    { id: "neoforge", label: "NeoForge", desc: "1.20+ 主流重型加载器" },
+    { id: "forge", label: "Forge", desc: "经典模组加载器" },
+    { id: "quilt", label: "Quilt", desc: "Fabric 生态分支" },
+    { id: "optifine", label: "OptiFine", desc: "经典优化与光影支持" },
   ];
   let pickedVersion = $state<string | null>(null);
-  let pickedLoader = $state<string>(""); /* "" = 原版 */
+  let pickedLoader = $state<string>("");
+
+  const latestRelease = $derived(
+    (versionsState.list ?? []).find((v) => v.type === "release") ?? null,
+  );
+  const latestSnapshot = $derived(
+    (versionsState.list ?? []).find((v) => v.type === "snapshot") ?? null,
+  );
 
   const filtered = $derived(
     (versionsState.list ?? []).filter(
@@ -95,7 +89,6 @@
     versionsState.kindFilter = kind;
     versionsState.shown = 50;
   }
-  /* 参照实现 SelectGameVersionScreen：点版本行 → 附加内容（加载器）步进 */
   function pickGameVersion(id: string) {
     pickedVersion = id;
     pickedLoader = "";
@@ -117,9 +110,7 @@
     }
   }
 
-  /* 整合包本地导入已移入搜索筛选面板底部（参照实现 extraFilter 同款位置） */
-
-  /* ---- 按ID下载（参照实现 SearchIdScreen 同款） ---- */
+  /* ---- 按ID下载 ---- */
   let byIdInput = $state("");
   let byIdKind = $state<ModrinthKind>("mod");
   function submitById() {
@@ -149,11 +140,10 @@
 <section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>下载</h2>
-    <p class="page-sub">游戏 / 整合包 ‖ 模组 / 资源包 / 存档 / 光影 ‖ 按ID / 收藏（参照启动器 同款分区）</p>
+    <p class="page-sub">安装 Minecraft 游戏版本与模组加载器，或从 Modrinth / CurseForge 获取整合包、模组、资源包与光影。</p>
   </div>
 
   <div class="dl-layout rise" style="--i:1">
-    <!-- 参照实现 TabMenu：NavigationRailItem 分区列表（两条分隔线） -->
     <nav class="dl-rail card panel" aria-label="下载分区">
       {#each rail as item (item.id)}
         {#if item.division}
@@ -165,7 +155,7 @@
         </button>
       {/each}
     </nav>
-    <!-- 窄屏横向分区条 -->
+
     <div class="dl-rail-mobile chip-row">
       {#each rail as item (item.id)}
         <button class="chip" class:active={tab === item.id} onclick={() => (tab = item.id)}>
@@ -188,11 +178,38 @@
 
       {#if tab === "game"}
         {#if pickedVersion === null}
-          <!-- 步骤 1：SelectGameVersionScreen（版本列表） -->
+          <!-- 最新版本快捷推荐卡（PCL2 / HMCL 同款一键直达） -->
+          {#if (latestRelease || latestSnapshot) && !versionsState.search.trim()}
+            <div class="dl-featured-grid">
+              {#if latestRelease}
+                <button class="card panel dl-featured-card" onclick={() => pickGameVersion(latestRelease.id)}>
+                  <span class="dl-featured-tag badge badge-ok">最新正式版</span>
+                  <span class="dl-featured-ver">{latestRelease.id}</span>
+                  <span class="dl-featured-sub">
+                    {versionsState.installed.includes(latestRelease.id)
+                      ? "已安装 · 点击可叠加加载器"
+                      : "稳定推荐 · 点击选择加载器并安装"}
+                  </span>
+                </button>
+              {/if}
+              {#if latestSnapshot}
+                <button class="card panel dl-featured-card" onclick={() => pickGameVersion(latestSnapshot.id)}>
+                  <span class="dl-featured-tag badge badge-warn">最新快照</span>
+                  <span class="dl-featured-ver">{latestSnapshot.id}</span>
+                  <span class="dl-featured-sub">
+                    {versionsState.installed.includes(latestSnapshot.id)
+                      ? "已安装 · 点击可叠加加载器"
+                      : "抢先体验新特性"}
+                  </span>
+                </button>
+              {/if}
+            </div>
+          {/if}
+
           <div class="toolbar rise" style="--i:1">
             <div class="search-box">
               <Icon name="search" />
-              <input placeholder="搜索版本，如 1.20.4" autocomplete="off" oninput={onSearch} />
+              <input placeholder="搜索版本，如 1.21.4 或 1.20.1" autocomplete="off" oninput={onSearch} />
             </div>
             <div class="chip-row">
               {#each kinds as k (k.kind)}
@@ -244,32 +261,41 @@
             </div>
           {/if}
         {:else}
-          <!-- 步骤 2：DownloadGameWithAddonScreen（加载器列表 + 开始下载） -->
+          <!-- 步骤 2：选择加载器并安装 -->
           <div class="card panel rise" style="--i:1">
-            <div class="card-title-row">
+            <div class="dl-steps-bar">
+              <button class="dl-step-link" onclick={backToVersionList}>1. 选择版本（{pickedVersion}）</button>
+              <span class="dl-step-sep">→</span>
+              <span class="dl-step-cur">2. 选择加载器与安装</span>
+            </div>
+
+            <div class="card-title-row" style="margin-top:10px">
               <button class="btn btn-sm btn-ghost" aria-label="返回版本列表" onclick={backToVersionList}>
                 <Icon name="arrow-back" />
               </button>
-              <h3>已选版本：{pickedVersion}</h3>
+              <h3>Minecraft {pickedVersion}</h3>
               {#if versionsState.installed.includes(pickedVersion)}
                 <span class="badge badge-ok">基版本已安装</span>
               {/if}
             </div>
-            <p class="page-sub">选择加载器（原版直接开始；加载器自动先装基版本再装组件）</p>
-            <div class="chip-row" style="margin-top:10px">
+            <p class="page-sub">选择安装方式：原版可直接下载；选择加载器后会自动补齐基版本与组件。</p>
+
+            <div class="loader-grid">
               {#each gameLoaders as l (l.id)}
                 <button
-                  class="chip"
+                  class="loader-card"
                   class:active={pickedLoader === l.id}
                   onclick={() => pickLoader(l.id)}
                 >
-                  {l.label}
+                  <span class="loader-card-name">{l.label}</span>
+                  <span class="loader-card-desc">{l.desc}</span>
                 </button>
               {/each}
             </div>
+
             {#if pickedLoader !== ""}
               {#if loaderState.mcInput === pickedVersion && loaderState.versions.length > 0}
-                <div class="version-list" style="margin-top:12px;max-height:240px;overflow-y:auto">
+                <div class="version-list" style="margin-top:14px;max-height:260px;overflow-y:auto">
                   {#each loaderState.versions.slice(0, 40) as v (v.version)}
                     <div class="v-row">
                       <span class="v-name">{v.version}</span>
@@ -290,16 +316,22 @@
                   {/if}
                 </div>
               {:else if loaderState.error === ""}
-                <div class="list-note" style="margin-top:10px">加载器版本查询中…</div>
+                <div class="list-note" style="margin-top:10px">正在获取加载器版本…</div>
               {/if}
               {#if loaderState.error}
                 <div class="alert alert-error">{loaderState.error}</div>
               {/if}
-              <p class="hint" style="margin-top:10px">安装指定 loader 版本会自动先装基版本（未安装时）再装组件</p>
             {:else}
-              <button class="btn btn-primary" style="margin-top:14px" disabled={versionsState.busy} onclick={() => pickedVersion && startDownload(pickedVersion)}>
-                开始下载 {pickedVersion}
-              </button>
+              <div style="margin-top:16px">
+                <button
+                  class="btn btn-primary"
+                  disabled={versionsState.busy}
+                  onclick={() => pickedVersion && startDownload(pickedVersion)}
+                >
+                  <Icon name="download" />
+                  <span>开始下载原版 {pickedVersion}</span>
+                </button>
+              </div>
             {/if}
           </div>
         {/if}
@@ -315,7 +347,6 @@
           status={loaderState.status}
         />
       {:else if tab === "modpack"}
-        <!-- 整合包分区：Modrinth 在线搜索 + 筛选面板（含「导入整合包」按钮卡，参照实现 extraFilter） -->
         <ModrinthPanel kind="modpack" />
         <ProgressCard
           title="整合包导入"
@@ -328,18 +359,14 @@
           status={importState.progress.status}
         />
       {:else if tab === "saves"}
-        <!-- 存档分区：参照实现 同款分区位，数据源 CurseForge（Modrinth 无存档分类）。
-             CurseForge 走 MCIM 公共镜像（mod.mcimirror.top，参照实现 MCIMMirror 同款
-             通道，免密钥）；存档安装 = zip 解压到 saves/（Rust curseforge.rs）。 -->
         <ModrinthPanel kind="saves" />
       {:else if tab === "byid"}
-        <!-- 按ID下载（参照实现 SearchIdScreen 同款：直接输入 project ID / Slug） -->
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
             <Icon name="search" />
             <h3>按 ID 下载</h3>
           </div>
-          <p class="page-sub">输入项目 ID 或 Slug 直查版本列表（如 sodium / AABBCCDD；CurseForge 仅支持数字 ID）</p>
+          <p class="page-sub">输入项目 ID 或 Slug 直接查询版本列表（如 sodium；CurseForge 支持数字 ID）。</p>
           <div class="chip-row" style="margin-top:10px">
             {#each ["mod", "resourcepack", "shaderpack", "modpack", "saves"] as k (k)}
               <button class="chip" class:active={byIdKind === k} onclick={() => (byIdKind = k as ModrinthKind)}>
@@ -359,15 +386,14 @@
         </div>
         <ModrinthPanel kind={byIdKind} />
       {:else if tab === "favorites"}
-        <!-- 收藏（参照实现 FavoritesScreen 同款：跨分区收藏，点击查版本） -->
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
-            <Icon name="check" />
-            <h3>收藏</h3>
+            <Icon name="star" />
+            <h3>我的收藏</h3>
             <span class="badge badge-dim">{favoriteState.list.length} 项</span>
           </div>
           {#if favoriteState.list.length === 0}
-            <div class="list-note">暂无收藏：在模组/资源包/光影/整合包分区的版本列表里点「收藏」</div>
+            <div class="list-note">暂无收藏：在模组、资源包、光影或整合包详情中点击「收藏」即可保存</div>
           {:else}
             {#each favoriteState.list as f, i (f.project_id + f.kind)}
               <div class="v-row">
@@ -381,7 +407,9 @@
                   <div class="hint">{f.description}</div>
                 </div>
                 <span class="v-badges">
-                  <span class="badge badge-dim">{{ mod: "模组", resourcepack: "资源包", shaderpack: "光影", modpack: "整合包", saves: "存档" }[f.kind]}</span>
+                  <span class="badge badge-dim">
+                    {{ mod: "模组", resourcepack: "资源包", shaderpack: "光影", modpack: "整合包", saves: "存档" }[f.kind]}
+                  </span>
                 </span>
                 <span class="v-actions">
                   <button class="btn btn-sm btn-primary" onclick={() => openFavorite(i)}>查版本</button>
@@ -398,9 +426,7 @@
 </section>
 
 <style>
-  /* 0.2.34 横屏适配：全宽贴两缘（上限移除，类名保留作语义锚点） */
   .page-wide { width: 100%; }
-  /* 参照实现：左侧 NavigationRailItem 分区列表 + 右侧内容 */
   .dl-layout {
     display: flex;
     gap: 14px;
@@ -412,8 +438,8 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 6px;
-    padding: 12px 8px;
+    gap: 4px;
+    padding: 10px 8px;
     position: sticky;
     top: 12px;
   }
@@ -423,23 +449,28 @@
     align-items: center;
     gap: 4px;
     padding: 9px 6px;
-    border: none;
+    border: var(--border-w) solid transparent;
     border-radius: var(--r-md, 12px);
     background: transparent;
     color: var(--text-faint);
     cursor: pointer;
+    font-family: inherit;
     font-size: 12px;
     font-weight: 700;
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out),
+      border-color var(--motion-fast) var(--ease-out);
   }
   .dl-rail-item:hover { background: var(--bg-hover); color: var(--text); }
   .dl-rail-item.active {
-    background: var(--bg-inset);
-    color: var(--text);
-    border: var(--border-w) solid var(--border);
+    background: var(--accent-dim);
+    color: var(--accent);
+    border-color: var(--accent-border);
   }
   .dl-rail-divider {
     width: 40%;
-    margin: 8px auto;
+    margin: 6px auto;
     border-top: 1px solid var(--border);
     opacity: 0.4;
   }
@@ -449,10 +480,111 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
   }
-  /* 横屏锁定后视口宽度 ≥ ~600px（用户设备 703）：左侧 Rail 常驻（参照实现 无折叠档），
-     仅极窄窗口（网页演示缩窗）才退化为横向 chip 行 */
+
+  /* 最新版本快捷推荐卡 */
+  .dl-featured-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px;
+  }
+  .dl-featured-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 14px 16px;
+    text-align: left;
+    cursor: pointer;
+    font-family: inherit;
+    color: var(--text);
+    transition:
+      border-color var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
+  }
+  .dl-featured-card:hover {
+    border-color: var(--accent);
+    transform: var(--btn-hover-t, none);
+  }
+  .dl-featured-ver {
+    font-size: 20px;
+    font-weight: 800;
+    font-family: var(--font-display);
+    font-variant-numeric: tabular-nums;
+  }
+  .dl-featured-sub {
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+
+  /* 步骤条与加载器卡片网格 */
+  .dl-steps-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-faint);
+    flex-wrap: wrap;
+  }
+  .dl-step-link {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0;
+  }
+  .dl-step-link:hover { text-decoration: underline; }
+  .dl-step-cur {
+    font-weight: 700;
+    color: var(--text);
+  }
+  .loader-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .loader-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 10px 12px;
+    border-radius: var(--r-sm, 12px);
+    border: var(--border-w) solid var(--border-dim);
+    background: var(--bg-inset);
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+    font-family: inherit;
+    transition:
+      border-color var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out);
+  }
+  .loader-card:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
+  .loader-card.active {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+  .loader-card-name {
+    font-size: 13.5px;
+    font-weight: 800;
+  }
+  .loader-card.active .loader-card-name {
+    color: var(--accent);
+  }
+  .loader-card-desc {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
   @media (max-width: 540px) {
     .dl-layout { flex-direction: column; }
     .dl-rail { display: none; }

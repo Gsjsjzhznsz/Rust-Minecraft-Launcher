@@ -83,7 +83,7 @@ export const versionsState = $state({
   list: null as VersionInfo[] | null,
   note: "版本清单加载中…",
   installed: [] as string[],
-  kindFilter: "all",
+  kindFilter: "release",
   search: "",
   shown: PAGE_SIZE,
   selected: window.localStorage.getItem("quartz.selectedVersion") ?? "",

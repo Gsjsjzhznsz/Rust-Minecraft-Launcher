@@ -44,7 +44,7 @@
   let importText = $state("");
   let showImport = $state(false);
   let dragId = $state<string | null>(null);
-  let canvasEl: HTMLDivElement | null = null;
+  let canvasEl = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     void loadControlLayouts();
@@ -166,6 +166,68 @@
      控件页面」）：内置三大启动器默认布局模板，点击即建本地副本（可再编辑）；
      摇杆版优先，WASD 十字/方向键版保留给习惯 Pojav 经典排布的用户。 ---- */
   import { CONTROL_PRESETS } from "../control-presets";
+  import { quartzDispatch, type ControlTheme, type ModernControlPreset } from "../quartz-api";
+
+  const STYLE_OPTIONS = [
+    { id: "frosted_glass", label: "毛玻璃（推荐）" },
+    { id: "minimal_outline", label: "极简描边" },
+    { id: "neon_edge", label: "霓虹边缘" },
+    { id: "flat_dark", label: "扁平深色" },
+  ] as const;
+  const SHAPE_OPTIONS = [
+    { id: "rounded", label: "圆角" },
+    { id: "pill", label: "胶囊" },
+    { id: "circle", label: "圆形" },
+    { id: "squircle", label: "超椭圆" },
+  ] as const;
+
+  let ctlTheme = $state<ControlTheme>({
+    presetStyle: "frosted_glass",
+    shape: "rounded",
+    cornerRadiusDp: 16,
+    opacity: 0.78,
+    bgColor: "#B8121824",
+    activeBgColor: "#CC0284C7",
+    borderColor: "#52FFFFFF",
+    textColor: "#F8FAFC",
+    borderWidthDp: 1.2,
+    pressScale: 0.93,
+    hapticFeedback: true,
+    showIcons: true,
+  });
+  let rustPresets = $state<ModernControlPreset[]>([]);
+  let themeLoaded = $state(false);
+
+  $effect(() => {
+    if (themeLoaded) return;
+    themeLoaded = true;
+    void quartzDispatch<ControlTheme>("controls.theme_get")
+      .then((t) => { if (t && t.presetStyle) ctlTheme = { ...ctlTheme, ...t }; })
+      .catch(() => {});
+    void quartzDispatch<{ presets: ModernControlPreset[] }>("controls.presets")
+      .then((r) => { if (Array.isArray(r?.presets)) rustPresets = r.presets; })
+      .catch(() => {});
+  });
+
+  async function patchTheme(patch: Partial<ControlTheme>) {
+    ctlTheme = { ...ctlTheme, ...patch };
+    try {
+      const next = await quartzDispatch<ControlTheme>("controls.theme_update", patch as Record<string, unknown>);
+      ctlTheme = { ...ctlTheme, ...next };
+    } catch (e) {
+      toast(`按键风格保存失败：${e}`, "err");
+    }
+  }
+
+  async function applyRustPreset(p: ModernControlPreset) {
+    try {
+      await quartzDispatch("controls.apply_preset", { presetId: p.id, name: p.id });
+      await loadControlLayouts();
+      toast(`已一键启用「${p.name}」`, "ok");
+    } catch (e) {
+      toast(`应用预设失败：${e}`, "err");
+    }
+  }
   async function installPreset(id: string) {
     const p = CONTROL_PRESETS.find((x) => x.id === id);
     if (!p) return;
@@ -187,6 +249,58 @@
       交给原生 GameControls 渲染；「经典布局」为内置流式排布（无需配置，始终可用）。
       修改在下次启动游戏时生效。
     </p>
+
+    <!-- 现代按键视觉主题（毛玻璃 / 极简描边 / 霓虹边缘 / 扁平深色） -->
+    <div class="preset-head dim">按键视觉风格（Android & iOS 共用，下次进游戏自动应用）</div>
+    <div class="layout-row" style="flex-direction:column;align-items:stretch;gap:8px">
+      <div class="chip-row">
+        {#each STYLE_OPTIONS as s (s.id)}
+          <button
+            class="chip"
+            class:active={ctlTheme.presetStyle === s.id}
+            onclick={() => void patchTheme({ presetStyle: s.id })}
+          >{s.label}</button>
+        {/each}
+      </div>
+      <div class="chip-row">
+        {#each SHAPE_OPTIONS as sh (sh.id)}
+          <button
+            class="chip"
+            class:active={ctlTheme.shape === sh.id}
+            onclick={() => void patchTheme({ shape: sh.id })}
+          >{sh.label}</button>
+        {/each}
+      </div>
+      <div class="ops-row" style="justify-content:space-between;flex-wrap:wrap">
+        <span class="dim">不透明度 {Math.round(ctlTheme.opacity * 100)}% · 圆角 {Math.round(ctlTheme.cornerRadiusDp)}dp</span>
+        <input
+          type="range"
+          min="0.25"
+          max="1"
+          step="0.05"
+          value={ctlTheme.opacity}
+          onchange={(e) => void patchTheme({ opacity: Number((e.target as HTMLInputElement).value) })}
+          style="width:120px"
+        />
+        <button
+          class="btn btn-sm {ctlTheme.hapticFeedback ? 'btn-primary' : 'btn-ghost'}"
+          onclick={() => void patchTheme({ hapticFeedback: !ctlTheme.hapticFeedback })}
+        >触觉反馈：{ctlTheme.hapticFeedback ? "开" : "关"}</button>
+      </div>
+    </div>
+
+    {#if rustPresets.length > 0}
+      <div class="preset-head dim">现代推荐预设（纯 Rust 跨平台布局，点「一键启用」即可）</div>
+      {#each rustPresets as rp (rp.id)}
+        <div class="layout-row">
+          <div class="layout-info">
+            <b>{rp.name}</b>
+            <span class="dim">{rp.description}</span>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick={() => void applyRustPreset(rp)}>一键启用</button>
+        </div>
+      {/each}
+    {/if}
 
     <div class="layout-row classic">
       <div class="layout-info">
@@ -261,6 +375,8 @@
     <div class="editor-body">
       <div
         class="canvas"
+        role="application"
+        aria-label="触控布局画布"
         bind:this={canvasEl}
         onpointermove={pointerMove}
         onpointerup={pointerUp}

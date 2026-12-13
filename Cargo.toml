@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/quartz-core",
+    "crates/quartz-app",
     "crates/quartz-cli",
     "crates/quartz-ffi",
     "crates/quartz-bridge",

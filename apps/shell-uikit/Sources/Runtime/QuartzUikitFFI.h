@@ -10,6 +10,16 @@ typedef void (*qz_progress_cb)(const char *json, void *ctx);
 char *qz_uikit_init(void);
 void  qz_uikit_free(char *p);
 
+// 跨平台统一后端分发入口（由 crates/quartz-app 驱动，与 Android/Desktop 完全同源）：
+// - qz_uikit_dispatch：同步调用任意命令（如 "app.capabilities"、"modrinth.search"、
+//   "instances.rename"、"content.list"、"crash.list"、"controls.list" 等），
+//   返回 {"ok":true,"data":...} 或 {"ok":false,"error":...}，须用 qz_uikit_free 释放。
+// - qz_uikit_dispatch_async：异步调用长耗时命令，cb 实时收到
+//   {"event":"...","payload":...} 进度事件，结束时收到
+//   {"done":true,"ok":true,"data":...} 或 {"done":true,"ok":false,"error":...}。
+char   *qz_uikit_dispatch(const char *cmd, const char *args_json);
+int32_t qz_uikit_dispatch_async(const char *cmd, const char *args_json, qz_progress_cb cb, void *ctx);
+
 char *qz_uikit_versions(void);
 char *qz_uikit_accounts(void);
 char *qz_uikit_offline_login(const char *name);

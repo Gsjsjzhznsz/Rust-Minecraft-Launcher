@@ -6640,6 +6640,26 @@ fn stop_game(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String>
     }
 }
 
+/// 桥接跨平台统一后端 `quartz-app` 到 Tauri 事件总线。
+struct TauriEventSink(tauri::AppHandle);
+
+impl quartz_app::EventSink for TauriEventSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        let _ = self.0.emit(event, payload);
+    }
+}
+
+/// 跨平台统一后端分发命令（与 iOS `qz_uikit_dispatch` 共享同一套 `quartz-app` 实现）。
+#[tauri::command]
+async fn quartz_dispatch(
+    app: tauri::AppHandle,
+    cmd: String,
+    args: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let sink = TauriEventSink(app);
+    quartz_app::dispatch(&cmd, args.unwrap_or(serde_json::Value::Null), &sink).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // v0.2.66：启动器事件日志最先就位（此后每个事件都落 launcher-YYYYMMDD.log），
@@ -6726,6 +6746,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            quartz_dispatch,
             app_meta,
             renderer_advice,
             plan_offline,

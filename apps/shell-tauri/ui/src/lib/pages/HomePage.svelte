@@ -3,76 +3,132 @@
   import Icon from "../components/Icon.svelte";
   import {
     launch,
+    launchPhase,
     versionsState,
     instancesState,
+    instanceAction,
     session,
     showPage,
     navigateToDownload,
+    toggleFolderPanel,
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
 
-  /* 主页 = 参照实现 LauncherScreen 1:1（源码对照）：
-     Row[ 内容区 HomeGrid 用户卡片网格 (weight 7) | 操作菜单卡 (weight 3，停泊侧可换) ]。
-     HomeGrid：版本卡片（图标+名称+MC 版本·加载器信息行+描述+启动按钮，可移除、持久化）
-       + 服务器卡片（地址+快速联机，参照实现 ServerCard 同位）。
-     操作菜单卡（ActionMenuContent）：皮肤模型区（原生层能力占位）→ 账号条（点击进账号管理）
-       → 版本行（版本图标块 → 版本设置；版本名/摘要 点按进版本管理、长按弹 参照实现 同款
-       VersionListMenu 锚定快切菜单：每项 = 版本信息 + 直接启动按钮，点击项 = 切换当前版本）
-       + 启动图标按钮。无版本时显示「暂无版本」+ 右箭头 → 版本管理安装。 */
-
   const selected = $derived(versionsState.selected);
+  const instances = $derived(instancesState.list ?? []);
   const curInst = $derived(
-    (instancesState.list ?? []).find((i) => i.id === instancesState.selectedId) ?? null,
+    instances.find((i) => i.id === instancesState.selectedId) ??
+      instances.find((i) => i.selected) ??
+      instances.find((i) => i.id === selected || i.mcVersion === selected) ??
+      null,
+  );
+  const hasLaunchTarget = $derived(Boolean(curInst || (selected && versionsState.installed.includes(selected))));
+  const launchLabel = $derived(
+    curInst ? curInst.name : selected || "选择版本",
+  );
+  const launchSub = $derived(
+    curInst
+      ? `${curInst.mcVersion} · ${curInst.loaderDesc}`
+      : selected && versionsState.installed.includes(selected)
+        ? "已安装版本"
+        : "尚未安装游戏版本",
   );
 
-  /* ---- HomeGrid：版本卡片（参照实现 VersionCardContent 同构） ---- */
+  /* ---- 主页实例卡片网格 ---- */
   type GridCard =
     | { kind: "version"; id: string; instId: string | null }
     | { kind: "server"; id: string; address: string; note: string };
 
   const gridCards = $state<GridCard[]>(
-    JSON.parse(
+    (JSON.parse(
       window.localStorage.getItem("quartz.homeGrid") ?? "null",
-    ) as GridCard[] | null ?? [],
+    ) as GridCard[] | null) ?? [],
   );
-  /* 默认卡片：首次进入时为每个实例生成一张版本卡（参照实现 VersionCardManager 默认同款） */
-  function ensureDefaultCards() {
-    const insts = instancesState.list ?? [];
-    for (const inst of insts) {
-      const id = `version:${inst.id}`;
-      if (!gridCards.some((c) => c.id === id)) {
-        gridCards.push({ kind: "version", id, instId: inst.id });
-      }
-    }
-    if (!gridCards.some((c) => c.id === "server:default")) {
-      gridCards.push({ kind: "server", id: "server:default", address: "", note: "快速联机卡" });
-    }
-    persistGrid();
-  }
+
   function persistGrid() {
     window.localStorage.setItem("quartz.homeGrid", JSON.stringify(gridCards));
   }
+
+  function ensureDefaultCards(forceRestore = false) {
+    let changed = false;
+    for (const inst of instances) {
+      const id = `version:${inst.id}`;
+      if (!gridCards.some((c) => c.id === id)) {
+        if (forceRestore || !removedCardIds.includes(id)) {
+          gridCards.push({ kind: "version", id, instId: inst.id });
+          changed = true;
+        }
+      }
+    }
+    if (!gridCards.some((c) => c.id === "server:default")) {
+      if (forceRestore || !removedCardIds.includes("server:default")) {
+        gridCards.push({ kind: "server", id: "server:default", address: "", note: "快速直连服务器" });
+        changed = true;
+      }
+    }
+    if (changed) persistGrid();
+  }
+
+  const removedCardIds = $state<string[]>(
+    (JSON.parse(
+      window.localStorage.getItem("quartz.homeGridRemoved") ?? "[]",
+    ) as string[] | null) ?? [],
+  );
+  function persistRemoved() {
+    window.localStorage.setItem("quartz.homeGridRemoved", JSON.stringify(removedCardIds));
+  }
+
   function removeCard(id: string) {
     const i = gridCards.findIndex((c) => c.id === id);
     if (i >= 0) gridCards.splice(i, 1);
+    if (!removedCardIds.includes(id)) removedCardIds.push(id);
     persistGrid();
+    persistRemoved();
   }
+
+  function restoreDefaultCards() {
+    removedCardIds.length = 0;
+    persistRemoved();
+    ensureDefaultCards(true);
+  }
+
   $effect(() => {
     void instancesState.list;
-    ensureDefaultCards();
+    ensureDefaultCards(false);
   });
 
-  function launchInstance(instId: string | null) {
-    if (instId) instancesState.selectedId = instId;
+  const visibleVersionCards = $derived(
+    gridCards.filter(
+      (c) => c.kind === "version" && instances.some((i) => i.id === c.instId),
+    ),
+  );
+  const hasHiddenCards = $derived(
+    removedCardIds.length > 0 &&
+      (instances.some((i) => removedCardIds.includes(`version:${i.id}`)) ||
+        removedCardIds.includes("server:default")),
+  );
+
+  async function selectAndLaunchInstance(instId: string) {
+    const inst = instances.find((i) => i.id === instId);
+    if (inst) {
+      if (instancesState.selectedId !== inst.id) {
+        await instanceAction("select", inst.id);
+      }
+      if (versionsState.installed.includes(inst.id)) {
+        versionsState.selected = inst.id;
+      } else if (versionsState.installed.includes(inst.mcVersion)) {
+        versionsState.selected = inst.mcVersion;
+      }
+      window.localStorage.setItem("quartz.selectedVersion", versionsState.selected);
+    }
     void launch();
   }
-  /* v0.2.38：服务器卡快速联机 = 真实 --quickPlayServer 启动（MC 1.20+ / 26.x，
-     壳层门控；版本过老时后端报错 toast 提示）。不再 alert 占位。 */
+
   function openServerCardQuickPlay(address: string) {
     void launch(address);
   }
 
-  /* ---- 停泊侧（参照实现 ActionMenuSide START/END 同款语义，持久化） ---- */
+  /* ---- 停泊侧切换 ---- */
   type Side = "left" | "right";
   let side = $state<Side>(
     (window.localStorage.getItem("quartz.actionSide") as Side) || "left",
@@ -83,81 +139,160 @@
     window.localStorage.setItem("quartz.actionSide", next);
   }
 
-  /* ---- 长按版本区 → VersionListMenu（参照实现 锚定下拉：上方弹出，每项带直接启动） ---- */
+  /* ---- 一键版本快切面板（主流启动器交互：点击即展开，无需隐蔽长按） ---- */
   let quickSwitch = $state(false);
-  let pressTimer: number | undefined;
-  function pressStart() {
-    pressTimer = window.setTimeout(() => {
-      quickSwitch = true;
-    }, 480);
-  }
-  function pressEnd() {
-    window.clearTimeout(pressTimer);
-  }
-  function pickVersion(id: string) {
-    versionsState.selected = id;
-    window.localStorage.setItem("quartz.selectedVersion", id);
+  let quickSearch = $state("");
+
+  type QuickOption = {
+    key: string;
+    instId: string | null;
+    versionId: string;
+    name: string;
+    sub: string;
+    active: boolean;
+  };
+
+  const quickOptions = $derived.by<QuickOption[]>(() => {
+    const seen = new Set<string>();
+    const opts: QuickOption[] = [];
+    for (const inst of instances) {
+      const versionId = versionsState.installed.includes(inst.id)
+        ? inst.id
+        : versionsState.installed.includes(inst.mcVersion)
+          ? inst.mcVersion
+          : inst.id;
+      seen.add(inst.id);
+      seen.add(versionId);
+      opts.push({
+        key: `inst:${inst.id}`,
+        instId: inst.id,
+        versionId,
+        name: inst.name,
+        sub: `${inst.mcVersion} · ${inst.loaderDesc}`,
+        active: curInst ? curInst.id === inst.id : versionId === selected,
+      });
+    }
+    for (const iv of versionsState.installed) {
+      if (seen.has(iv)) continue;
+      opts.push({
+        key: `ver:${iv}`,
+        instId: null,
+        versionId: iv,
+        name: iv,
+        sub: "已安装版本",
+        active: !curInst && iv === selected,
+      });
+    }
+    const q = quickSearch.trim().toLowerCase();
+    if (!q) return opts;
+    return opts.filter(
+      (o) => o.name.toLowerCase().includes(q) || o.sub.toLowerCase().includes(q),
+    );
+  });
+
+  async function pickOption(opt: QuickOption, autoLaunch = false) {
+    if (opt.instId && instancesState.selectedId !== opt.instId) {
+      await instanceAction("select", opt.instId);
+    }
+    versionsState.selected = opt.versionId;
+    window.localStorage.setItem("quartz.selectedVersion", opt.versionId);
     quickSwitch = false;
+    quickSearch = "";
+    if (autoLaunch) void launch();
   }
-  function launchVersionFrom(id: string) {
-    versionsState.selected = id;
-    window.localStorage.setItem("quartz.selectedVersion", id);
-    quickSwitch = false;
-    void launch();
+
+  function accountKindText(kind: string): string {
+    return kind === "offline" ? "离线账号" : kind === "microsoft" ? "微软正版" : "外置登录";
   }
 </script>
 
 <div class="classic-home">
-  <!-- 内容区：HomeGrid 用户卡片网格 -->
+  <!-- 右侧/主内容区：实例与快速联机卡片网格 -->
   <div class="home-grid-area">
+    <div class="home-section-head">
+      <div class="home-section-title">
+        <span>我的实例</span>
+        <span class="badge badge-dim">{instances.length}</span>
+      </div>
+      <div class="home-section-actions">
+        {#if hasHiddenCards}
+          <button class="btn btn-sm btn-ghost" onclick={restoreDefaultCards}>恢复卡片</button>
+        {/if}
+        <button class="btn btn-sm btn-ghost" onclick={() => navigateToDownload("game")}>
+          <Icon name="plus" />
+          <span>安装新版本</span>
+        </button>
+      </div>
+    </div>
+
+    {#if instances.length === 0 && visibleVersionCards.length === 0}
+      <div class="card panel home-empty">
+        <div class="home-empty-icon"><Icon name="download" size="lg" /></div>
+        <div class="home-empty-title">还没有安装任何 Minecraft 版本</div>
+        <p class="home-empty-sub">选择正式版或搭配 Fabric / Forge / NeoForge 加载器，一键完成下载与配置。</p>
+        <div class="home-empty-actions">
+          <button class="btn btn-primary" onclick={() => navigateToDownload("game")}>下载 Minecraft</button>
+          <button class="btn" onclick={() => navigateToDownload("modpack")}>浏览整合包</button>
+        </div>
+      </div>
+    {/if}
+
     <div class="home-grid">
       {#each gridCards as card (card.id)}
         {#if card.kind === "version"}
-          {@const inst = (instancesState.list ?? []).find((i) => i.id === card.instId)}
-            {#if inst}
-              <div class="card panel home-card">
-                <button class="home-card-close" aria-label="移除卡片" onclick={() => removeCard(card.id)}>×</button>
-                <div class="home-card-head">
-                  <span class="home-card-icon">{inst.name.slice(0, 1).toUpperCase()}</span>
-                  <div class="home-card-title">
+          {@const inst = instances.find((i) => i.id === card.instId)}
+          {#if inst}
+            {@const isCurrent = curInst?.id === inst.id}
+            <div class="card panel home-card" class:is-current={isCurrent}>
+              <button class="home-card-close" aria-label="从主页隐藏卡片" title="从主页隐藏（不删除游戏）" onclick={() => removeCard(card.id)}>×</button>
+              <div class="home-card-head">
+                <span class="home-card-icon">{inst.name.slice(0, 1).toUpperCase()}</span>
+                <div class="home-card-title">
+                  <div class="home-card-name-row">
                     <span class="home-card-name">{inst.name}</span>
-                    <span class="home-card-info">{inst.mcVersion} · {inst.loaderDesc}</span>
+                    {#if isCurrent}<span class="badge badge-ok">当前</span>{/if}
                   </div>
-                </div>
-                {#if inst.javaMajor || inst.memoryMb}
-                  <p class="home-card-desc">Java {inst.javaMajor} · 内存 {inst.memoryMb}MB{inst.renderer ? ` · 渲染层 ${inst.renderer}` : ""}</p>
-                {:else}
-                  <p class="home-card-desc">版本隔离实例</p>
-                {/if}
-                <div class="home-card-actions">
-                  <button class="btn btn-sm btn-ghost" onclick={() => showPage("versions")}>设置</button>
-                  <button class="btn-launch-icon" aria-label="启动游戏" onclick={() => launchInstance(inst.id)}>
-                    <Icon name="play" />
-                  </button>
+                  <span class="home-card-info">{inst.mcVersion} · {inst.loaderDesc}</span>
                 </div>
               </div>
-            {/if}
+              <p class="home-card-desc">
+                {#if inst.javaMajor || inst.memoryMb}
+                  Java {inst.javaMajor} · {inst.memoryMb} MB{inst.renderer ? ` · ${inst.renderer}` : ""}
+                {:else}
+                  版本隔离实例
+                {/if}
+              </p>
+              <div class="home-card-actions">
+                <button class="btn btn-sm btn-ghost" onclick={() => showPage("versions")}>设置</button>
+                <button
+                  class="btn btn-sm btn-primary home-card-play"
+                  onclick={() => void selectAndLaunchInstance(inst.id)}
+                >
+                  <Icon name="play" />
+                  <span>启动</span>
+                </button>
+              </div>
+            </div>
+          {/if}
         {:else}
           <div class="card panel home-card">
-            <button class="home-card-close" aria-label="移除卡片" onclick={() => removeCard(card.id)}>×</button>
+            <button class="home-card-close" aria-label="从主页隐藏卡片" title="从主页隐藏" onclick={() => removeCard(card.id)}>×</button>
             <div class="home-card-head">
               <span class="home-card-icon server"><Icon name="cube" /></span>
               <div class="home-card-title">
-                <span class="home-card-name">{card.address || "服务器卡片"}</span>
+                <span class="home-card-name">{card.address || "快速联机"}</span>
                 <span class="home-card-info">{card.note}</span>
               </div>
             </div>
             <p class="home-card-desc">
               {card.address
-                ? "已保存；点启动直接进服（1.20+）"
-                : "填入服务器地址后可快速联机"}
+                ? "点击启动直接进入该服务器（支持 1.20+）"
+                : "输入服务器地址，保存后即可一键直连"}
             </p>
             <div class="home-card-actions">
-              <!-- v0.2.38：地址改为行内输入（Android WebView 不支持 window.prompt，
-                   旧版「编辑」按钮静默无效） -->
               <input
                 class="server-addr-input"
-                placeholder="host:port"
+                placeholder="例如 mc.hypixel.net"
                 aria-label="服务器地址"
                 value={card.address}
                 onchange={(e) => {
@@ -167,11 +302,12 @@
               />
               {#if card.address}
                 <button
-                  class="btn-launch-icon"
+                  class="btn btn-sm btn-primary home-card-play"
                   aria-label="快速联机"
                   onclick={() => openServerCardQuickPlay(card.address)}
                 >
                   <Icon name="play" />
+                  <span>进服</span>
                 </button>
               {/if}
             </div>
@@ -181,119 +317,204 @@
     </div>
   </div>
 
-    <!-- 操作菜单卡（停泊侧可换；v0.2.38 停泊切换收进卡内右上角小钮，
-         独立占位行撤除 —— 主页信息密度修复） -->
+  <!-- 核心启动操作栏（主流启动器布局：账号卡 → 版本选择器 → 主启动大按钮 → 快捷入口） -->
   <div class="action-col" class:side-right={side === "right"}>
     <div class="card panel action-menu">
-      <!-- 皮肤模型区（参照实现 PetModelContent：原生 3D 皮肤渲染；演示态用头像块占位）
-           v0.2.38 压缩为一行（头像 + 账号类型徽标 + 停泊切换小钮），去掉
-           「原生层能力」占位文案与 96px 居中留白。 -->
-      <div class="skin-model">
-        {#if session.account}
-          <span class="avatar skin-avatar" style={avatarStyle(session.account.uuid)}>
-            {avatarLetter(session.account.username)}
-          </span>
-          <span class="badge badge-dim">{
-            session.account.kind === "offline"
-              ? "离线账号"
-              : session.account.kind === "microsoft"
-                ? "微软账号"
-                : "外置登录"
-          }</span>
-        {:else}
-          <span class="avatar skin-avatar skin-empty">?</span>
-          <span class="badge badge-dim">暂无账号</span>
-        {/if}
-        <button
-          class="side-toggle"
-          aria-label="切换停泊侧"
-          title="切换停泊侧"
-          onclick={flipSide}
-        >{side === "left" ? "停泊：左" : "停泊：右"}</button>
-      </div>
-
-      <!-- 账号条：点击进账号管理（参照实现 AccountAvatarRow 同款） -->
-      <button class="action-account" onclick={() => showPage("accounts")}>
-        <span
-          class="avatar avatar-sm"
-          style={session.account ? avatarStyle(session.account.uuid) : ""}
-        >
-          {session.account ? avatarLetter(session.account.username) : "+"}
-        </span>
-        <span class="action-account-name">{session.account?.username ?? "添加新账号"}</span>
-        <Icon name="arrow" />
-      </button>
-
-      <!-- 版本行：图标块（→版本设置） + 版本名/摘要（点按进版本管理 / 长按快切） + 启动按钮 -->
-      {#if curInst || selected}
-        <div class="action-version-row">
-          <button class="action-version-icon" aria-label="版本设置" onclick={() => showPage("versions")}>
-            <span class="avatar avatar-sm">{(curInst?.name ?? selected ?? "?").slice(0, 1).toUpperCase()}</span>
-            <span class="action-version-icon-gear"><Icon name="settings" /></span>
-          </button>
-          <button
-            class="action-version"
-            onclick={() => showPage("versions")}
-            onpointerdown={pressStart}
-            onpointerup={pressEnd}
-            onpointerleave={pressEnd}
-            oncontextmenu={(e) => e.preventDefault()}
+      <!-- 账号卡：头像 + 用户名 + 类型徽标 + 停泊切换 -->
+      <div class="action-account-wrap">
+        <button class="action-account" onclick={() => showPage("accounts")}>
+          <span
+            class="avatar action-avatar"
+            style={session.account ? avatarStyle(session.account.uuid) : ""}
           >
-            <span class="action-version-name">{curInst ? curInst.name : selected}</span>
-            <span class="action-version-summary">
-              {curInst ? `${curInst.mcVersion} · ${curInst.loaderDesc}` : "未安装，可在下载页获取"}
+            {session.account ? avatarLetter(session.account.username) : "+"}
+          </span>
+          <div class="action-account-meta">
+            <span class="action-account-name">{session.account?.username ?? "点击登录账号"}</span>
+            <span class="action-account-sub">
+              {session.account ? accountKindText(session.account.kind) : "支持微软正版 / 外置 / 离线"}
             </span>
-          </button>
-          <!-- v0.2.40：不得 onclick={launch} 直传——Svelte 会把 MouseEvent 塞进
-               launch 首参 quickPlayServer，IPC 到 Rust Option<String> 报
-               「invalid type: map, expected a string」，主启动键全挂 -->
-          <button class="btn-launch-icon action-version-launch" aria-label="启动游戏" onclick={() => launch()}>
-            <Icon name="play" size="lg" />
-          </button>
-        </div>
-      {:else}
-        <button class="action-version-empty" onclick={() => navigateToDownload("game")}>
-          <span>暂无版本</span>
+          </div>
           <Icon name="arrow" />
         </button>
+        <button
+          class="side-toggle"
+          aria-label="切换操作栏停泊侧"
+          title={side === "left" ? "切到右侧" : "切到左侧"}
+          onclick={flipSide}
+        >
+          <Icon name="swap" />
+        </button>
+      </div>
+
+      <!-- 版本选择器：单击直接弹出快切列表 + 独立版本设置按钮 -->
+      <div class="action-version-row">
+        <button
+          class="action-version"
+          aria-label="切换游戏版本"
+          aria-expanded={quickSwitch}
+          onclick={() => (quickSwitch = !quickSwitch)}
+        >
+          <span class="action-version-badge">
+            {(curInst?.name ?? selected ?? "M").slice(0, 1).toUpperCase()}
+          </span>
+          <span class="action-version-text">
+            <span class="action-version-name">{launchLabel}</span>
+            <span class="action-version-summary">{launchSub}</span>
+          </span>
+          <span class="action-version-chevron" class:open={quickSwitch}>
+            <Icon name="chevron-down" />
+          </span>
+        </button>
+        <button
+          class="action-version-gear"
+          aria-label="版本设置"
+          title="管理版本与模组"
+          onclick={() => showPage("versions")}
+        >
+          <Icon name="settings" />
+        </button>
+      </div>
+
+      <!-- 主启动 CTA 大按钮（PCL2 / HMCL / Modrinth 同款主操作） -->
+      {#if hasLaunchTarget}
+        <button
+          class="btn-launch home-primary-launch"
+          disabled={launchPhase.active}
+          onclick={() => void launch()}
+        >
+          <Icon name="play" size="lg" />
+          <span class="home-launch-copy">
+            <span class="home-launch-title">{launchPhase.active ? "正在启动…" : "启动游戏"}</span>
+            <span class="home-launch-sub">{launchLabel}</span>
+          </span>
+        </button>
+      {:else}
+        <button
+          class="btn-launch home-primary-launch"
+          onclick={() => navigateToDownload("game")}
+        >
+          <Icon name="download" size="lg" />
+          <span class="home-launch-copy">
+            <span class="home-launch-title">安装游戏版本</span>
+            <span class="home-launch-sub">前往下载 Minecraft</span>
+          </span>
+        </button>
       {/if}
+
+      <!-- 快捷操作条 -->
+      <div class="action-shortcuts">
+        <button class="shortcut-btn" onclick={() => navigateToDownload("game")}>
+          <Icon name="download" />
+          <span>下载游戏</span>
+        </button>
+        <button class="shortcut-btn" onclick={() => showPage("versions")}>
+          <Icon name="grid" />
+          <span>版本管理</span>
+        </button>
+        <button class="shortcut-btn" onclick={toggleFolderPanel}>
+          <Icon name="folder" />
+          <span>游戏目录</span>
+        </button>
+      </div>
     </div>
   </div>
 
-  <!-- VersionListMenu（参照实现 锚定下拉快切：每项 = 版本信息 + 直接启动按钮；点击项 = 切换当前版本） -->
+  <!-- 版本快切弹窗（单击版本选择器立即展开） -->
   {#if quickSwitch}
-    <button class="quick-scrim" aria-label="关闭快切" onclick={() => (quickSwitch = false)}></button>
+    <button
+      class="quick-scrim"
+      aria-label="关闭版本列表"
+      onclick={() => {
+        quickSwitch = false;
+        quickSearch = "";
+      }}
+    ></button>
     <div class="card panel quick-panel" transition:fade={{ duration: 140 }}>
-      {#if versionsState.installed.length === 0}
-        <div class="list-note">暂无版本：先在下载页安装</div>
-      {:else}
-        {#each versionsState.installed as iv (iv)}
-          <div class="quick-item" class:quick-item-current={iv === selected}>
-            <button class="quick-item-select" onclick={() => pickVersion(iv)}>
-              <span class="quick-item-info">
-                <span class="quick-item-name">{iv}</span>
-                {#if curInst && instancesState.selectedId}
-                  <span class="quick-item-sub">{instancesState.list?.find((i) => i.id === instancesState.selectedId)?.loaderDesc ?? ""}</span>
-                {/if}
-              </span>
-            </button>
-            <button class="quick-item-play" aria-label="启动 {iv}" onclick={() => launchVersionFrom(iv)}>
-              <Icon name="play" />
-            </button>
-          </div>
-        {/each}
+      <div class="quick-head">
+        <span class="quick-title">切换游戏版本</span>
+        <span class="badge badge-dim">{quickOptions.length}</span>
+        <button
+          class="btn btn-sm btn-ghost quick-close"
+          aria-label="关闭"
+          onclick={() => {
+            quickSwitch = false;
+            quickSearch = "";
+          }}
+        >
+          <Icon name="x" />
+        </button>
+      </div>
+
+      {#if instances.length + versionsState.installed.length > 5}
+        <div class="search-box quick-search">
+          <Icon name="search" />
+          <input placeholder="筛选版本名称…" bind:value={quickSearch} autocomplete="off" />
+        </div>
       {/if}
+
+      <div class="quick-list">
+        {#if quickOptions.length === 0}
+          <div class="list-note">
+            {quickSearch.trim() ? "没有匹配的版本" : "暂无已安装版本"}
+          </div>
+        {:else}
+          {#each quickOptions as opt (opt.key)}
+            <div class="quick-item" class:quick-item-current={opt.active}>
+              <button class="quick-item-select" onclick={() => void pickOption(opt, false)}>
+                <span class="quick-item-avatar">{opt.name.slice(0, 1).toUpperCase()}</span>
+                <span class="quick-item-info">
+                  <span class="quick-item-name">
+                    {opt.name}
+                    {#if opt.active}<span class="badge badge-ok">当前</span>{/if}
+                  </span>
+                  <span class="quick-item-sub">{opt.sub}</span>
+                </span>
+              </button>
+              <button
+                class="quick-item-play"
+                aria-label="启动 {opt.name}"
+                title="直接启动"
+                onclick={() => void pickOption(opt, true)}
+              >
+                <Icon name="play" />
+              </button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+
+      <div class="quick-foot">
+        <button
+          class="btn btn-sm btn-ghost quick-foot-btn"
+          onclick={() => {
+            quickSwitch = false;
+            navigateToDownload("game");
+          }}
+        >
+          <Icon name="plus" />
+          <span>安装新版本</span>
+        </button>
+        <button
+          class="btn btn-sm btn-ghost quick-foot-btn"
+          onclick={() => {
+            quickSwitch = false;
+            showPage("versions");
+          }}
+        >
+          <Icon name="settings" />
+          <span>管理全部</span>
+        </button>
+      </div>
     </div>
   {/if}
 </div>
 
 <style>
-  /* 参照实现 LauncherScreen：Row[ HomeGrid 7 | ActionMenu 3 ]
-     （0.2.34 横屏适配：去掉 1100px 居中上限，全宽贴两缘） */
   .classic-home {
     display: flex;
-    gap: 14px;
-    align-items: stretch;
+    gap: 16px;
+    align-items: flex-start;
     width: 100%;
   }
   .home-grid-area {
@@ -301,19 +522,72 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
   }
-  .action-col {
-    flex: 0 0 32%;
-    min-width: 208px;
-    /* 极宽视口（≥1200px）下 32% 会胖到 400px+，占位卡居中后大片留白；
-       上限 380px 后余宽全部让给卡片网格（参照实现 权重语义不变，仅防肥壮） */
-    max-width: 380px;
+  .home-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .home-section-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 16px;
+    font-weight: 800;
+    font-family: var(--font-display);
+  }
+  .home-section-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .home-empty {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    padding: 28px 20px;
+  }
+  .home-empty-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 16px;
+    display: grid;
+    place-items: center;
+    background: var(--accent-dim);
+    color: var(--accent);
+  }
+  .home-empty-title {
+    font-size: 16px;
+    font-weight: 800;
+  }
+  .home-empty-sub {
+    font-size: 13px;
+    color: var(--text-dim);
+    max-width: 420px;
+    line-height: 1.55;
+  }
+  .home-empty-actions {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-top: 4px;
+  }
+
+  .action-col {
+    flex: 0 0 32%;
+    min-width: 248px;
+    max-width: 360px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     order: -1;
-    /* 参照实现 语义：ActionMenu 全高常驻、HomeGrid 滚动 —— sticky 让长网格滚动时菜单不离开视口 */
     position: sticky;
     top: 0;
     align-self: flex-start;
@@ -321,52 +595,63 @@
   .action-col.side-right {
     order: 2;
   }
-  /* 横屏锁定后 Row[7|3] 常驻（参照实现 LauncherScreen 无折叠档）；仅极窄窗退化为单列 */
-  @media (max-width: 540px) {
+
+  @media (max-width: 640px) {
     .classic-home {
       flex-direction: column;
     }
     .action-col {
+      width: 100%;
+      flex: none;
       min-width: 0;
-      order: 1 !important;
+      max-width: none;
+      position: static;
+      order: -1 !important;
     }
     .home-grid-area {
-      order: 0 !important;
+      width: 100%;
+      order: 1 !important;
     }
   }
 
-  /* HomeGrid 卡片（参照实现 CardGrid：12 列网格，默认版本卡大跨度） */
   .home-grid {
     display: grid;
     grid-template-columns: repeat(6, 1fr);
-    gap: 10px;
+    gap: 12px;
   }
-  @media (max-width: 540px) {
+  @media (max-width: 640px) {
     .home-grid {
       grid-template-columns: repeat(2, 1fr);
     }
   }
   .home-card {
     position: relative;
-    /* span 3/6 = 两列并排（2026-11-30 用户实机截图：span 4 在 6 列网格里放不下
-       两张 → 一行一张 + 右侧空列，宽屏大片留白 = 拉伸不是适配）；
-       参照实现 CardGrid 手机档同款两列跨度 */
     grid-column: span 3;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 14px;
-    min-height: 148px;
+    gap: 10px;
+    padding: 15px;
+    min-height: 146px;
+    transition:
+      border-color var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
   }
-  @media (max-width: 540px) {
+  .home-card:hover {
+    border-color: var(--border-strong);
+  }
+  .home-card.is-current {
+    border-color: var(--accent);
+    background: var(--bg-panel-2);
+  }
+  @media (max-width: 640px) {
     .home-card {
       grid-column: span 2;
     }
   }
   .home-card-close {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: 10px;
+    right: 10px;
     width: 22px;
     height: 22px;
     border-radius: 999px;
@@ -376,30 +661,45 @@
     font-size: 14px;
     line-height: 1;
     cursor: pointer;
+    opacity: 0.7;
   }
-  .home-card-close:hover { color: var(--text); }
+  .home-card-close:hover {
+    opacity: 1;
+    color: var(--text);
+  }
   .home-card-head {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding-right: 20px;
+    padding-right: 22px;
   }
   .home-card-icon {
     display: grid;
     place-items: center;
     width: 42px;
     height: 42px;
-    border-radius: 28%;
-    background: var(--primary-soft, var(--bg-inset));
-    color: var(--text);
+    border-radius: 14px;
+    background: var(--accent-dim);
+    color: var(--accent);
     font-weight: 800;
+    font-size: 16px;
     flex-shrink: 0;
   }
-  .home-card-icon.server { color: var(--primary); }
+  .home-card-icon.server {
+    background: var(--info-dim);
+    color: var(--info);
+  }
   .home-card-title {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+  .home-card-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
   }
   .home-card-name {
@@ -411,17 +711,17 @@
   }
   .home-card-info {
     font-size: 12px;
-    color: var(--text-faint);
+    color: var(--text-dim);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .home-card-desc {
     flex: 1;
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--text-faint);
     margin: 0;
-    overflow: hidden;
+    line-height: 1.45;
   }
   .home-card-actions {
     display: flex;
@@ -429,236 +729,342 @@
     justify-content: flex-end;
     gap: 8px;
   }
-  /* v0.2.38：服务器卡地址行内输入（Android WebView 无 window.prompt） */
+  .home-card-play {
+    padding: 6px 12px;
+    gap: 5px;
+  }
+  .home-card-play :global(.icon) {
+    width: 15px;
+    height: 15px;
+  }
+
   .server-addr-input {
     flex: 1;
     min-width: 0;
-    height: 32px;
+    height: 34px;
     padding: 0 10px;
-    border-radius: var(--r-md, 12px);
+    border-radius: var(--r-sm, 12px);
     border: var(--border-w) solid var(--border);
-    background: var(--bg);
+    background: var(--bg-inset);
     color: var(--text);
     font-family: inherit;
     font-size: 12.5px;
   }
   .server-addr-input:focus {
     outline: none;
-    border-color: var(--primary);
+    border-color: var(--accent);
   }
-  .btn-launch-icon {
-    display: grid;
-    place-items: center;
-    width: 38px;
-    height: 38px;
-    border-radius: 999px;
-    border: var(--border-w) solid var(--border);
-    background: var(--bg-inset);
-    color: var(--primary);
-    cursor: pointer;
-  }
-  .btn-launch-icon:hover {
-    border-color: var(--primary);
-    transform: var(--btn-hover-t, none);
-  }
-  .btn-launch-icon:active { transform: var(--btn-active-t, scale(0.97)); }
 
-  /* 操作菜单卡 */
+  /* 核心启动操作卡 */
   .action-menu {
-    flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 14px;
+    gap: 12px;
+    padding: 16px;
   }
-  /* 皮肤模型区：v0.2.38 压缩为一行（头像 + 账号类型徽标 + 停泊切换小钮）
-     —— 原 96px 居中留白与「原生层能力」占位文案是主页信息杂乱的主因之一 */
-  .skin-model {
+  .action-account-wrap {
     display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 8px;
-    min-height: 0;
-    border-radius: var(--r-md, 12px);
-    background: var(--bg-inset);
-    overflow: hidden;
+    align-items: stretch;
+    gap: 6px;
   }
-  .skin-avatar {
-    width: 34px;
-    height: 34px;
-    font-size: 15px;
-    flex-shrink: 0;
-  }
-  .skin-empty { color: var(--text-faint); }
-  /* 徽标可收缩（窄卡下省略号让位给停泊钮） */
-  .skin-model :global(.badge) {
-    min-width: 0;
-    flex-shrink: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* 停泊切换小钮：右对齐收在皮肤行内（原独立占位行撤除） */
-  .side-toggle {
-    margin-left: auto;
-    flex: none;
-    padding: 3px 10px;
-    border-radius: 999px;
-    border: var(--border-w) solid transparent;
-    background: transparent;
-    color: var(--text-faint);
-    font-family: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .side-toggle:hover { color: var(--text); background: var(--bg-hover); }
   .action-account {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 10px;
-    width: 100%;
     padding: 10px 12px;
-    border-radius: var(--r-md, 12px);
-    border: var(--border-w) solid var(--border);
+    border-radius: var(--r-md, 14px);
+    border: var(--border-w) solid var(--border-dim);
     background: var(--bg-inset);
     color: var(--text);
     cursor: pointer;
+    text-align: left;
+    transition:
+      border-color var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out);
+  }
+  .action-account:hover {
+    border-color: var(--accent);
+    background: var(--bg-panel-2);
+  }
+  .action-avatar {
+    width: 36px;
+    height: 36px;
+    font-size: 15px;
+  }
+  .action-account-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   .action-account-name {
-    flex: 1;
-    text-align: left;
-    font-weight: 700;
+    font-weight: 800;
+    font-size: 14.5px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .action-account-sub {
+    font-size: 11.5px;
+    color: var(--text-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .side-toggle {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    flex: none;
+    border-radius: var(--r-md, 14px);
+    border: var(--border-w) solid var(--border-dim);
+    background: var(--bg-inset);
+    color: var(--text-faint);
+    cursor: pointer;
+  }
+  .side-toggle:hover {
+    color: var(--text);
+    border-color: var(--border);
+    background: var(--bg-hover);
+  }
+  .side-toggle :global(.icon) { width: 16px; height: 16px; }
+
   .action-version-row {
     display: flex;
     align-items: stretch;
-    gap: 8px;
+    gap: 6px;
   }
-  .action-version-icon {
-    position: relative;
-    display: grid;
-    place-items: center;
-    width: 52px;
-    border-radius: var(--r-md, 12px);
-    border: var(--border-w) solid var(--border);
-    background: var(--bg-inset);
-    color: var(--text);
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-  .action-version-icon-gear {
-    position: absolute;
-    right: 2px;
-    bottom: 2px;
-    color: var(--text-faint);
-    display: flex;
-  }
-  .action-version-icon-gear :global(.icon) { width: 13px; height: 13px; }
   .action-version {
     flex: 1;
+    min-width: 0;
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 4px;
+    align-items: center;
+    gap: 10px;
     padding: 10px 12px;
-    border-radius: var(--r-md, 12px);
-    border: var(--border-w) solid var(--border);
+    border-radius: var(--r-md, 14px);
+    border: var(--border-w) solid var(--border-dim);
     background: var(--bg-inset);
     color: var(--text);
     cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-    touch-action: manipulation;
+    text-align: left;
+    transition:
+      border-color var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out);
+  }
+  .action-version:hover {
+    border-color: var(--accent);
+    background: var(--bg-panel-2);
+  }
+  .action-version-badge {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    background: var(--accent-dim);
+    color: var(--accent);
+    font-weight: 800;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .action-version-text {
+    flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   .action-version-name {
     font-weight: 800;
-    font-size: 16px;
-    max-width: 100%;
+    font-size: 14.5px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .action-version-summary {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-faint);
-    max-width: 100%;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .action-version-launch {
-    align-self: center;
-    width: 46px;
-    height: 46px;
-    flex-shrink: 0;
-  }
-  .action-version-empty {
+  .action-version-chevron {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-    padding: 16px 12px;
-    border-radius: var(--r-md, 12px);
-    border: var(--border-w) solid var(--border);
-    background: var(--bg-inset);
     color: var(--text-faint);
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  .action-version-chevron.open {
+    transform: rotate(180deg);
+    color: var(--accent);
+  }
+  .action-version-gear {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    flex: none;
+    border-radius: var(--r-md, 14px);
+    border: var(--border-w) solid var(--border-dim);
+    background: var(--bg-inset);
+    color: var(--text-dim);
     cursor: pointer;
-    font-weight: 700;
+  }
+  .action-version-gear:hover {
+    color: var(--accent);
+    border-color: var(--accent);
   }
 
-  /* VersionListMenu（参照实现：锚点上方弹出，260dp 宽，extraLarge 圆角） */
+  /* 主启动大按钮 */
+  .home-primary-launch {
+    width: 100%;
+    min-width: 0;
+    padding: 14px 18px;
+    justify-content: center;
+    gap: 12px;
+    border-radius: var(--r-md, 16px);
+  }
+  .home-launch-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    line-height: 1.2;
+  }
+  .home-launch-title {
+    font-size: 16px;
+    font-weight: 800;
+  }
+  .home-launch-sub {
+    font-size: 11.5px;
+    font-weight: 600;
+    opacity: 0.86;
+    max-width: 180px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+
+  .action-shortcuts {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .shortcut-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 8px 4px;
+    border-radius: var(--r-sm, 12px);
+    border: var(--border-w) solid transparent;
+    background: var(--bg-inset);
+    color: var(--text-dim);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out),
+      border-color var(--motion-fast) var(--ease-out);
+  }
+  .shortcut-btn:hover {
+    color: var(--accent);
+    border-color: var(--border);
+    background: var(--bg-hover);
+  }
+  .shortcut-btn :global(.icon) { width: 17px; height: 17px; }
+
+  /* 版本快切弹窗 */
   .quick-scrim {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.32);
+    background: rgba(0, 0, 0, 0.36);
     border: 0;
     z-index: 60;
   }
   .quick-panel {
     position: fixed;
     left: 50%;
-    bottom: 18%;
-    transform: translateX(-50%);
-    width: min(280px, 92vw);
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(380px, 92vw);
     z-index: 61;
-    padding: 8px;
+    padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    max-height: 60vh;
+    gap: 10px;
+    max-height: 76vh;
+  }
+  .quick-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .quick-title {
+    font-weight: 800;
+    font-size: 15px;
+  }
+  .quick-close {
+    margin-left: auto;
+    padding: 4px 6px;
+  }
+  .quick-search input {
+    padding: 8px 0;
+    font-size: 13.5px;
+  }
+  .quick-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     overflow-y: auto;
+    max-height: 46vh;
   }
   .quick-item {
     display: flex;
     align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 2px;
-    border: none;
-    border-radius: var(--r-md, 12px);
+    gap: 6px;
+    padding: 4px;
+    border-radius: var(--r-sm, 12px);
+    border: var(--border-w) solid transparent;
     background: transparent;
-    color: var(--text);
   }
   .quick-item:hover { background: var(--bg-hover); }
-  .quick-item-current { background: var(--bg-inset); }
+  .quick-item-current {
+    background: var(--accent-dim);
+    border-color: var(--accent-border);
+  }
   .quick-item-select {
     flex: 1;
     display: flex;
+    align-items: center;
+    gap: 10px;
     min-width: 0;
-    padding: 8px;
+    padding: 6px 8px;
     border: none;
     border-radius: inherit;
     background: transparent;
     color: inherit;
     cursor: pointer;
     text-align: left;
+    font-family: inherit;
+  }
+  .quick-item-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    background: var(--bg-inset);
+    color: var(--accent);
+    font-weight: 800;
+    font-size: 13px;
+    flex-shrink: 0;
   }
   .quick-item-info {
     flex: 1;
@@ -668,6 +1074,9 @@
     min-width: 0;
   }
   .quick-item-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     font-weight: 700;
     font-size: 13.5px;
     white-space: nowrap;
@@ -677,47 +1086,61 @@
   .quick-item-sub {
     font-size: 11.5px;
     color: var(--text-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .quick-item-play {
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
+    width: 34px;
+    height: 34px;
     border-radius: 999px;
-    color: var(--primary);
+    border: none;
+    background: var(--bg-inset);
+    color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
   }
-  .quick-item-play:hover { background: var(--bg-hover); }
+  .quick-item-play:hover {
+    background: var(--accent);
+    color: var(--text-on-accent);
+  }
+  .quick-foot {
+    display: flex;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-dim);
+  }
+  .quick-foot-btn {
+    flex: 1;
+  }
 
-  /* 矮横屏紧凑档（2026-11-30 用户实机截图裁定「你管这叫横屏适配吗」）：
-     703-800x300 视口下按桌面密度渲染 = 一屏一张巨卡 + 皮肤区 96px 居中留白 +
-     账号行被底栏切断。本档对齐 参照实现 手机横屏密度：
-     - 版本/服务器卡 span 3/6 → 两列并排（参照实现 CardGrid 手机档同款跨度）；
-     - 皮肤区/动作菜单卡已默认紧凑（v0.2.38），仅再收紧内距与字号。
-     平板/桌面（视口高 > 420px）不受影响。 */
+  /* 矮横屏紧凑档（手机横屏） */
   @media (max-height: 420px) {
     .classic-home { gap: 10px; }
-    .home-grid-area { gap: 6px; }
+    .home-grid-area { gap: 8px; }
     .home-grid { gap: 8px; }
-    .home-card { min-height: 0; padding: 10px 12px; gap: 5px; }
-    .home-card-head { gap: 8px; }
-    .home-card-icon { width: 32px; height: 32px; }
+    .home-card { min-height: 0; padding: 10px 12px; gap: 6px; }
+    .home-card-icon { width: 32px; height: 32px; font-size: 13px; border-radius: 10px; }
     .home-card-name { font-size: 13.5px; }
     .home-card-info { font-size: 11px; }
-    .home-card-desc { font-size: 11.5px; }
-    .btn-launch-icon { width: 32px; height: 32px; }
-    .action-col { gap: 4px; min-width: 190px; max-width: none; }
-    .action-menu { padding: 10px; gap: 7px; }
-    .skin-model { padding: 4px 6px; gap: 8px; }
-    .skin-avatar { width: 28px; height: 28px; font-size: 12px; }
-    .skin-model :global(.badge) { font-size: 10.5px; }
-    .side-toggle { padding: 2px 8px; font-size: 11px; }
-    .action-account { padding: 5px 10px; gap: 8px; }
-    .action-version-row { gap: 6px; }
-    .action-version-icon { width: 42px; }
-    .action-version { padding: 6px 10px; gap: 2px; }
-    .action-version-name { font-size: 13.5px; }
-    .action-version-summary { font-size: 11px; }
-    .action-version-launch { width: 36px; height: 36px; }
-    .action-version-empty { padding: 8px 10px; }
+    .home-card-desc { font-size: 11px; }
+    .action-col { min-width: 210px; max-width: 280px; }
+    .action-menu { padding: 10px; gap: 8px; }
+    .action-account { padding: 6px 8px; gap: 8px; }
+    .action-avatar { width: 28px; height: 28px; font-size: 12px; }
+    .action-account-name { font-size: 13px; }
+    .action-account-sub { font-size: 10.5px; }
+    .action-version { padding: 6px 8px; gap: 8px; }
+    .action-version-badge { width: 28px; height: 28px; font-size: 12px; }
+    .action-version-name { font-size: 13px; }
+    .action-version-summary { font-size: 10.5px; }
+    .action-version-gear { width: 36px; }
+    .home-primary-launch { padding: 10px 14px; }
+    .home-launch-title { font-size: 14px; }
+    .home-launch-sub { font-size: 10.5px; }
+    .shortcut-btn { padding: 5px 2px; font-size: 10px; }
+    .shortcut-btn :global(.icon) { width: 15px; height: 15px; }
   }
 </style>
