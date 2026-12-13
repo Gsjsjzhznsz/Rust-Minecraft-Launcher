@@ -1,0 +1,115 @@
+name: iOS Presigned JREs（在线运行库发布）
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-presigned-jres
+  cancel-in-progress: true
+
+jobs:
+  publish-presigned-jres:
+    name: 预伪签并上传 iOS JRE 8/17/21/25 到 runtime-assets
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: 安装 ldid（Procursus 预编译）
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          if ! command -v ldid >/dev/null; then
+            curl -fL --retry 4 --max-time 180 \
+              -o /tmp/ldid-prebuilt \
+              https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 \
+              && install -m 0755 /tmp/ldid-prebuilt /usr/local/bin/ldid || true
+          fi
+          if ! command -v ldid >/dev/null; then
+            brew install ldid
+          fi
+          command -v ldid >/dev/null
+          ldid -V 2>/dev/null || ldid -v 2>/dev/null || true
+
+      - name: 下载原始 JRE、全量 ldid 伪签并重打包
+        run: |
+          set -euo pipefail
+          export XZ_OPT="-T0"
+          WORK="$PWD/jre-work"
+          OUT="$PWD/jre-out"
+          rm -rf "$WORK" "$OUT"
+          mkdir -p "$WORK" "$OUT"
+
+          JRE_BASE="https://github.com/${{ github.repository }}/releases/download/runtime-assets"
+
+          dl_jre() {
+            T="$1"
+            for U in "$JRE_BASE/$T" \
+                     "https://ghfast.top/$JRE_BASE/$T" \
+                     "https://gh-proxy.com/$JRE_BASE/$T"; do
+              for A in 1 2 3; do
+                if curl -sSfL --retry 3 --retry-delay 3 --retry-all-errors \
+                        --connect-timeout 15 -o "/tmp/$T" "$U"; then
+                  echo "下载成功：$T ← $U"
+                  return 0
+                fi
+                sleep 2
+              done
+            done
+            echo "下载失败：$T"
+            return 1
+          }
+
+          PIDS=""
+          for MJ in 8 17 21 25; do
+            case $MJ in
+              8)  T=jre8-ios-arm64-20260712-release.tar.xz ;;
+              17) T=jre17-ios-arm64-20260708-release.tar.xz ;;
+              21) T=jre21-ios-arm64-20260708-release.tar.xz ;;
+              25) T=jre25-ios-arm64-20260710-release.tar.xz ;;
+            esac
+            dl_jre "$T" & PIDS="$PIDS $!"
+          done
+          for p in $PIDS; do wait "$p"; done
+
+          for MJ in 8 17 21 25; do
+            case $MJ in
+              8)  T=jre8-ios-arm64-20260712-release.tar.xz ;;
+              17) T=jre17-ios-arm64-20260708-release.tar.xz ;;
+              21) T=jre21-ios-arm64-20260708-release.tar.xz ;;
+              25) T=jre25-ios-arm64-20260710-release.tar.xz ;;
+            esac
+            DIR="$WORK/jre$MJ"
+            mkdir -p "$DIR"
+            tar -xJf "/tmp/$T" -C "$DIR"
+
+            # 对所有 Mach-O（dylib 与无后缀可执行文件）执行 ad-hoc ldid 伪签
+            find "$DIR" -type f -print0 \
+              | xargs -0 -P 8 -n 1 sh -c 'if file -b "$1" | grep -q "Mach-O"; then exec ldid -S "$1"; fi' _
+
+            SIGNED=$(find "$DIR" -type f -print0 | xargs -0 -P 8 -n 1 file -b | grep -c 'Mach-O')
+            echo "jre$MJ 伪签 Mach-O 数量：$SIGNED"
+            test "$SIGNED" -gt 10
+
+            # 保持与原包一致的目录根布局重打包
+            tar -cJf "$OUT/jre${MJ}-ios-arm64-presigned.tar.xz" -C "$DIR" .
+          done
+
+          ls -lh "$OUT"
+
+      - name: 上传 4 个预伪签 JRE 到 runtime-assets Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload runtime-assets \
+            jre-out/jre8-ios-arm64-presigned.tar.xz \
+            jre-out/jre17-ios-arm64-presigned.tar.xz \
+            jre-out/jre21-ios-arm64-presigned.tar.xz \
+            jre-out/jre25-ios-arm64-presigned.tar.xz \
+            --repo "${{ github.repository }}" \
+            --clobber
+          echo "全部 4 个预伪签 iOS JRE 已上传至 runtime-assets"
