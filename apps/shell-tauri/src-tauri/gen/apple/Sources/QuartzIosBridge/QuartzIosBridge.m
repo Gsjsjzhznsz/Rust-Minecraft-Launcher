@@ -16,6 +16,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
 #include <math.h>
 #include <objc/runtime.h>
 #include <signal.h>
@@ -279,7 +280,38 @@ int quartz_ios_ensure_jit_ready(int timeout_seconds, char *out_buf, int out_len)
                                   out_buf, out_len);
             return 1;
         }
-        NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"com.quartz.launcher";
+        // 解析真实 SpringBoard 宿主 Bundle ID：
+        // 在 LiveContainer 内，NSBundle.mainBundle 被 hook 成客体 com.quartz.launcher，
+        // 但 SpringBoard 实际安装的是 LiveContainer 本身；若传客体 ID 给 StikDebug/StikJIT，
+        // 外部工具挂载完 JIT 后切回 SpringBoard 会失败（停留在 StikDebug 不返回应用）。
+        // _NSGetExecutablePath() 始终指向真实宿主 .app 目录，读其 Info.plist 即可拿到
+        // 真实的 SpringBoard CFBundleIdentifier（普通侧载/巨魔下与 mainBundle 一致）。
+        NSString *bid = nil;
+        {
+            uint32_t sz = 0;
+            _NSGetExecutablePath(NULL, &sz);
+            if (sz > 0) {
+                char *buf = (char *)malloc(sz + 1);
+                if (buf) {
+                    if (_NSGetExecutablePath(buf, &sz) == 0) {
+                        NSString *exePath = [NSString stringWithUTF8String:buf];
+                        NSString *appDir = [exePath stringByDeletingLastPathComponent];
+                        NSString *plistPath = [appDir stringByAppendingPathComponent:@"Info.plist"];
+                        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+                        NSString *hostBid = info[@"CFBundleIdentifier"];
+                        if ([hostBid isKindOfClass:[NSString class]] && hostBid.length > 0) {
+                            bid = hostBid;
+                        }
+                    }
+                    free(buf);
+                }
+            }
+        }
+        if (bid.length == 0) {
+            bid = NSBundle.mainBundle.bundleIdentifier ?: @"com.quartz.launcher";
+        }
+        NSLog(@"[QuartzJIT] target bundle-id=%@ (mainBundle=%@)",
+              bid, NSBundle.mainBundle.bundleIdentifier);
         const char *enablerEnv = getenv("QUARTZ_IOS_JIT_ENABLER");
         NSString *pref = enablerEnv ? [[NSString stringWithUTF8String:enablerEnv] lowercaseString] : @"auto";
         const char *stripEnv = getenv("QUARTZ_IOS_STRIP_JIT26_SCRIPT");
@@ -870,6 +902,13 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             NSBundle.mainBundle.executablePath.lastPathComponent.UTF8String,
             host_err, (int)sizeof(host_err));
         if (rc != 0) {
+            // 启动失败时必须立即销毁全屏游戏 Metal 遮罩层，回到 WebView 显示错误日志，
+            // 否则黑屏视图会永久盖在启动器上方造成黑屏卡死。
+            quartz_ios_surface_dispose();
+            // 若尚未进入 JLI 重入（例如 libjli dlopen 因签名/JIT 失败），允许修正后直接重试。
+            if (!quartz_ios_host_reentry_active()) {
+                gQuartzJvmUsed = NO;
+            }
             quartz_set_last_error([NSString stringWithFormat:@"Rust host launch 失败(%d)：%s", rc, host_err]);
         }
         return rc;

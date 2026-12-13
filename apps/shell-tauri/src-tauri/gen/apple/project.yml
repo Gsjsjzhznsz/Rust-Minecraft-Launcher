@@ -105,6 +105,19 @@ targets:
         # 联机（局域网自动直连/TouchController UDP 回落）在 iOS 上需要本地网络授权
         # 描述；不声明则系统静默拒绝所有组播/本机流量。
         NSLocalNetworkUsageDescription: "Quartz 需要访问本地网络以支持局域网联机与游戏输入回落通道。"
+        # 注册自定义 URL Scheme 供外部 JIT 工具/深链回调，并声明允许探测的 JIT 工具 Scheme。
+        CFBundleURLTypes:
+          - CFBundleURLName: com.quartz.launcher
+            CFBundleURLSchemes:
+              - quartzlauncher
+        LSApplicationQueriesSchemes:
+          - stikdebug
+          - stikjit
+          - stosdebug
+          - sidestore
+          - jitstreamer
+          - apple-magnifier
+          - livecontainer
     entitlements:
       path: quartz-shell-tauri/quartz-shell-tauri_iOS.entitlements
     scheme:
