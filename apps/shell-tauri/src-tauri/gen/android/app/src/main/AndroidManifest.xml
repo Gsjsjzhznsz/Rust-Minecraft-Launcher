@@ -121,6 +121,7 @@
             android:label="Rust MC"
             android:exported="false"
             android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
             android:theme="@style/Theme.quartz_shell_tauri" >
             <meta-data android:name="android.app.lib_name" android:value="rustmc" />
@@ -143,6 +144,7 @@
             android:label="Rust 26.3"
             android:exported="false"
             android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
             android:theme="@style/Theme.quartz_shell_tauri" >
             <meta-data android:name="android.app.lib_name" android:value="sunrise_native" />
@@ -165,6 +167,7 @@
             android:exported="false"
             android:process=":game"
             android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
             android:excludeFromRecents="true"
             android:taskAffinity=""
