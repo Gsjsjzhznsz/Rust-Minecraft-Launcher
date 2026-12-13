@@ -1,16 +1,17 @@
 //! Quartz UIKit iOS 前端 C-ABI。
 //!
 //! 这个 crate 只做三件事：
-//! 1) 把 quartz-core 的查询/安装/启动能力包成稳定 C ABI；
+//! 1) 把跨平台统一后端 `quartz-app` 的全部能力通过稳定 C ABI 暴露给 iOS UIKit；
 //! 2) 在 iOS 上把 JLI/Surface 交给 `QuartzIosBridge.m`（同链接单元）；
 //! 3) 绝不链接 Tauri/WebView —— UIKit 版不启动 Tauri。
 //!
 //! 设计约束：
 //! - 所有字符串 UTF-8 JSON；调用方用 `qz_uikit_free` 释放；
 //! - 长任务走「立即返回 + 进度回调」，避免 Swift 主线程阻塞；
-//! - 没有 Tauri `AppHandle`；事件只走 C 回调；
+//! - 没有 Tauri `AppHandle`；事件经 `EventSink` 桥接到 C 回调；
 //! - iOS 专属符号只在 `cfg(target_os = "ios")` 下引用，宿主可编译/测试纯逻辑。
 
+use quartz_app::{EventSink, NoopSink};
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
@@ -48,6 +49,37 @@ unsafe fn take_str<'a>(p: *const c_char) -> Option<&'a str> {
         return None;
     }
     CStr::from_ptr(p).to_str().ok()
+}
+
+fn invoke_cb(cb: ProgressCb, ctx: usize, payload: &Value) {
+    if let Some(f) = cb {
+        if let Ok(c) = CString::new(payload.to_string()) {
+            unsafe { f(c.as_ptr(), ctx as *mut c_void) };
+        }
+    }
+}
+
+/// 将 `quartz_app::EventSink` 事件实时桥接到 iOS C 回调。
+struct CallbackSink {
+    cb: ProgressCb,
+    ctx: usize,
+    /// `true` 时直接发 `payload`（兼容旧 `qz_uikit_install` 回调契约）；
+    /// `false` 时包装为 `{"event": ..., "payload": ...}`（通用 `qz_uikit_dispatch_async`）。
+    raw_payload: bool,
+}
+
+impl EventSink for CallbackSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if self.raw_payload {
+            invoke_cb(self.cb, self.ctx, &payload);
+        } else {
+            invoke_cb(
+                self.cb,
+                self.ctx,
+                &json!({ "event": event, "payload": payload }),
+            );
+        }
+    }
 }
 
 #[cfg(target_os = "ios")]
@@ -103,157 +135,6 @@ fn init_impl() -> Result<Value, String> {
     }))
 }
 
-fn safe_account(a: &quartz_core::auth::Account, selected: Option<&str>) -> Value {
-    let kind = match a.kind {
-        quartz_core::auth::AccountKind::Microsoft => "microsoft",
-        quartz_core::auth::AccountKind::Offline => "offline",
-        quartz_core::auth::AccountKind::Authlib => "authlib",
-    };
-    json!({
-        "kind": kind,
-        "username": a.username,
-        "uuid": a.uuid,
-        "selected": selected == Some(a.uuid.as_str()),
-    })
-}
-
-fn accounts_impl() -> Result<Value, String> {
-    let store = quartz_core::auth::load_store().map_err(|e| e.to_string())?;
-    let selected = store.selected.as_deref();
-    Ok(json!({
-        "selected": store.selected,
-        "accounts": store.accounts.iter().map(|a| safe_account(a, selected)).collect::<Vec<_>>(),
-    }))
-}
-
-fn settings_impl() -> Value {
-    let s = quartz_core::settings::load();
-    json!({
-        "memoryMb": s.memory_mb.unwrap_or(2048),
-        "downloadThreads": s.download_threads.unwrap_or(0),
-        "versionIsolation": s.version_isolation.unwrap_or(false),
-        "extraJvmArgs": s.extra_jvm_args,
-        "selectedInstance": s.selected_instance,
-        "azureConfigured": s.azure_client_id.is_some(),
-        "gameDir": quartz_core::paths::minecraft_dir().to_string_lossy(),
-        "freeBytes": quartz_core::space::free_space(&quartz_core::paths::game_root()),
-    })
-}
-
-fn update_settings_impl(raw: &str) -> Result<Value, String> {
-    let v: Value = serde_json::from_str(raw).map_err(|e| format!("settings json: {e}"))?;
-    let mut s = quartz_core::settings::load();
-    if let Some(n) = v.get("memoryMb").and_then(Value::as_u64) {
-        s.memory_mb = Some(n.clamp(512, 8192) as u32);
-    }
-    if let Some(n) = v.get("downloadThreads").and_then(Value::as_u64) {
-        s.download_threads = Some(n.clamp(0, 1024) as u32);
-    }
-    if let Some(b) = v.get("versionIsolation").and_then(Value::as_bool) {
-        s.version_isolation = Some(b);
-    }
-    if let Some(a) = v.get("extraJvmArgs").and_then(Value::as_array) {
-        s.extra_jvm_args = a
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(ToString::to_string)
-            .collect();
-    }
-    quartz_core::settings::save(&s).map_err(|e| e.to_string())?;
-    Ok(settings_impl())
-}
-
-fn instances_store() -> quartz_core::instance::InstanceStore {
-    // 与 shell 现状保持一致：root 固定为 .minecraft/instances（Store 内再拼 instances/<id>）
-    quartz_core::instance::InstanceStore::new(quartz_core::paths::minecraft_dir().join("instances"))
-}
-
-fn instances_impl() -> Result<Value, String> {
-    let list = instances_store().load().map_err(|e| e.to_string())?;
-    serde_json::to_value(list).map_err(|e| e.to_string())
-}
-
-fn create_instance_impl(name: &str, mc: &str) -> Result<Value, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("实例名不能为空".into());
-    }
-    let mc = mc.trim();
-    if mc.is_empty() {
-        return Err("MC 版本不能为空".into());
-    }
-    let id = format!(
-        "{}-{}",
-        mc.replace('.', "_"),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    );
-    let inst = instances_store()
-        .create(quartz_core::instance::CreateInstance {
-            id,
-            name: name.to_string(),
-            mc_version: mc.to_string(),
-            loader: None,
-            java_major: 17,
-            memory_mb: quartz_core::settings::load().memory_mb.unwrap_or(2048),
-        })
-        .map_err(|e| e.to_string())?;
-    serde_json::to_value(inst).map_err(|e| e.to_string())
-}
-
-fn logs_impl() -> Value {
-    let mut out: Vec<Value> = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for dir in [
-        quartz_core::paths::logs_dir(),
-        quartz_core::paths::game_root().join("logs"),
-    ] {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if !seen.insert(name.clone()) {
-                    continue;
-                }
-                let meta = e.metadata().ok();
-                out.push(json!({
-                    "name": name,
-                    "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                    "modified": meta.as_ref()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0),
-                }));
-            }
-        }
-    }
-    out.sort_by_key(|v| std::cmp::Reverse(v["modified"].as_u64().unwrap_or(0)));
-    json!({ "logs": out })
-}
-
-fn read_log_impl(name: &str) -> Result<Value, String> {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-        return Err("非法日志名".into());
-    }
-    for dir in [
-        quartz_core::paths::logs_dir(),
-        quartz_core::paths::game_root().join("logs"),
-    ] {
-        let p = dir.join(name);
-        if p.is_file() {
-            let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-            let tail: Vec<&str> = text.lines().rev().take(500).collect();
-            let body = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-            return Ok(json!({ "name": name, "text": body }));
-        }
-    }
-    Err(format!("日志不存在：{name}"))
-}
-
 #[cfg(target_os = "ios")]
 fn probe_impl() -> Value {
     extern "C" {
@@ -307,7 +188,7 @@ fn build_plan(
     let account = quartz_core::auth::active_account()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "尚未登录，请先添加账号".to_string())?;
-    let store = instances_store();
+    let store = quartz_app::instances::store();
     let (instance_dir, memory) = match instance_id {
         Some(id) => {
             let inst = store
@@ -397,34 +278,6 @@ fn launch_impl(_version_id: &str, _instance_id: Option<&str>) -> Result<Value, S
     Err("UIKit 启动仅支持 iOS target".into())
 }
 
-async fn install_async(version: String, cb: ProgressCb, ctx: usize) {
-    let client = quartz_core::meta::http_client();
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<quartz_core::instance::DownloadProgress>(64);
-    let task = tokio::spawn(async move {
-        quartz_core::instance::install_standard(&client, &version, tx).await
-    });
-    while let Some(ev) = rx.recv().await {
-        if let Some(f) = cb {
-            if let Ok(s) = serde_json::to_string(&ev) {
-                if let Ok(c) = CString::new(s) {
-                    unsafe { f(c.as_ptr(), ctx as *mut c_void) };
-                }
-            }
-        }
-    }
-    let result = task.await;
-    let payload = match result {
-        Ok(Ok(())) => json!({"stage":"done","done":true,"percent":100.0}),
-        Ok(Err(e)) => json!({"stage":"error","done":true,"error":e.to_string()}),
-        Err(e) => json!({"stage":"error","done":true,"error":format!("install task: {e}")}),
-    };
-    if let Some(f) = cb {
-        if let Ok(c) = CString::new(payload.to_string()) {
-            unsafe { f(c.as_ptr(), ctx as *mut c_void) };
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // C ABI
 // ---------------------------------------------------------------------------
@@ -454,23 +307,78 @@ pub extern "C" fn qz_uikit_init() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qz_uikit_versions() -> *mut c_char {
-    let r = rt().block_on(async {
-        let c = quartz_core::meta::http_client();
-        quartz_core::meta::fetch_version_manifest(&c).await
+/// # Safety
+/// 跨平台统一后端（`quartz-app`）同步分发入口：`cmd` 须为有效 UTF-8 C 字符串，
+/// `args_json` 可为 NULL 或 JSON 字符串；返回字符串须用 `qz_uikit_free` 释放。
+pub unsafe extern "C" fn qz_uikit_dispatch(
+    cmd: *const c_char,
+    args_json: *const c_char,
+) -> *mut c_char {
+    let Some(cmd) = (unsafe { take_str(cmd) }) else {
+        return err("cmd 不能为空");
+    };
+    let args = match unsafe { take_str(args_json) }.filter(|s| !s.trim().is_empty()) {
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(v) => v,
+            Err(e) => return err(format!("args_json 解析失败：{e}")),
+        },
+        None => Value::Null,
+    };
+    match rt().block_on(quartz_app::dispatch(cmd, args, &NoopSink)) {
+        Ok(v) => ok(v),
+        Err(e) => err(e),
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// 跨平台统一后端（`quartz-app`）异步分发入口：立即返回 0 并在后台线程执行命令，
+/// 进度事件以 `{"event":...,"payload":...}` 回调，结束时回调
+/// `{"done":true,"ok":true,"data":...}` 或 `{"done":true,"ok":false,"error":...}`。
+pub unsafe extern "C" fn qz_uikit_dispatch_async(
+    cmd: *const c_char,
+    args_json: *const c_char,
+    cb: ProgressCb,
+    ctx: *mut c_void,
+) -> i32 {
+    let Some(cmd) = (unsafe { take_str(cmd) }) else {
+        return -1;
+    };
+    let args = match unsafe { take_str(args_json) }.filter(|s| !s.trim().is_empty()) {
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(v) => v,
+            Err(_) => return -2,
+        },
+        None => Value::Null,
+    };
+    let cmd = cmd.to_string();
+    let ctx = ctx as usize;
+    std::thread::spawn(move || {
+        let sink = CallbackSink {
+            cb,
+            ctx,
+            raw_payload: false,
+        };
+        let final_payload = match rt().block_on(quartz_app::dispatch(&cmd, args, &sink)) {
+            Ok(data) => json!({ "done": true, "ok": true, "data": data }),
+            Err(e) => json!({ "done": true, "ok": false, "error": e }),
+        };
+        invoke_cb(cb, ctx, &final_payload);
     });
-    match r {
-        Ok(m) => ok(json!({
-            "latest": { "release": m.latest.release, "snapshot": m.latest.snapshot },
-            "versions": m.versions.iter().map(|v| json!({"id": v.id, "type": v.kind})).collect::<Vec<_>>(),
-        })),
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn qz_uikit_versions() -> *mut c_char {
+    match rt().block_on(quartz_app::downloads::versions_manifest()) {
+        Ok(v) => ok(v),
         Err(e) => err(e),
     }
 }
 
 #[no_mangle]
 pub extern "C" fn qz_uikit_accounts() -> *mut c_char {
-    match accounts_impl() {
+    match quartz_app::accounts::list() {
         Ok(v) => ok(v),
         Err(e) => err(e),
     }
@@ -484,8 +392,8 @@ pub unsafe extern "C" fn qz_uikit_offline_login(name: *const c_char) -> *mut c_c
     let Some(name) = (unsafe { take_str(name) }) else {
         return err("用户名不能为空");
     };
-    match quartz_core::auth::add_offline_account(name) {
-        Ok(a) => ok(safe_account(&a, Some(a.uuid.as_str()))),
+    match quartz_app::accounts::offline_login(name) {
+        Ok(v) => ok(v),
         Err(e) => err(e),
     }
 }
@@ -498,26 +406,15 @@ pub unsafe extern "C" fn qz_uikit_select_account(uuid: *const c_char) -> *mut c_
     let Some(uuid) = (unsafe { take_str(uuid) }) else {
         return err("uuid 不能为空");
     };
-    let mut store = match quartz_core::auth::load_store() {
-        Ok(s) => s,
-        Err(e) => return err(e),
-    };
-    if !store.accounts.iter().any(|a| a.uuid == uuid) {
-        return err("账号不存在");
-    }
-    store.selected = Some(uuid.to_string());
-    match quartz_core::auth::save_store(&store) {
-        Ok(()) => match accounts_impl() {
-            Ok(v) => ok(v),
-            Err(e) => err(e),
-        },
+    match quartz_app::accounts::select(uuid) {
+        Ok(v) => ok(v),
         Err(e) => err(e),
     }
 }
 
 #[no_mangle]
 pub extern "C" fn qz_uikit_instances() -> *mut c_char {
-    match instances_impl() {
+    match quartz_app::instances::list() {
         Ok(v) => ok(v),
         Err(e) => err(e),
     }
@@ -534,7 +431,7 @@ pub unsafe extern "C" fn qz_uikit_create_instance(
     let (Some(name), Some(mc)) = (unsafe { take_str(name) }, unsafe { take_str(mc) }) else {
         return err("名称/版本不能为空");
     };
-    match create_instance_impl(name, mc) {
+    match quartz_app::instances::create(&json!({ "name": name, "mcVersion": mc })) {
         Ok(v) => ok(v),
         Err(e) => err(e),
     }
@@ -542,7 +439,7 @@ pub unsafe extern "C" fn qz_uikit_create_instance(
 
 #[no_mangle]
 pub extern "C" fn qz_uikit_settings() -> *mut c_char {
-    ok(settings_impl())
+    ok(quartz_app::settings::get())
 }
 
 #[no_mangle]
@@ -553,7 +450,11 @@ pub unsafe extern "C" fn qz_uikit_update_settings(raw: *const c_char) -> *mut c_
     let Some(raw) = (unsafe { take_str(raw) }) else {
         return err("settings 不能为空");
     };
-    match update_settings_impl(raw) {
+    let v: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => return err(format!("settings json: {e}")),
+    };
+    match quartz_app::settings::update(&v) {
         Ok(v) => ok(v),
         Err(e) => err(e),
     }
@@ -566,7 +467,7 @@ pub extern "C" fn qz_uikit_probe() -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn qz_uikit_logs() -> *mut c_char {
-    ok(logs_impl())
+    ok(quartz_app::diagnostics::logs_list())
 }
 
 #[no_mangle]
@@ -577,7 +478,7 @@ pub unsafe extern "C" fn qz_uikit_read_log(name: *const c_char) -> *mut c_char {
     let Some(name) = (unsafe { take_str(name) }) else {
         return err("日志名不能为空");
     };
-    match read_log_impl(name) {
+    match quartz_app::diagnostics::logs_read(name, 500) {
         Ok(v) => ok(v),
         Err(e) => err(e),
     }
@@ -598,7 +499,12 @@ pub unsafe extern "C" fn qz_uikit_install(
     let version = version.to_string();
     let ctx = ctx as usize;
     std::thread::spawn(move || {
-        rt().block_on(install_async(version, cb, ctx));
+        let sink = CallbackSink {
+            cb,
+            ctx,
+            raw_payload: true,
+        };
+        let _ = rt().block_on(quartz_app::downloads::versions_install(&version, &sink));
     });
     0
 }
@@ -642,4 +548,35 @@ pub extern "C" fn qz_uikit_stop() -> *mut c_char {
     ok(
         json!({ "stopped": false, "reason": "同进程 JVM 不能安全 SIGKILL；请在游戏内退出/重启 App" }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_capabilities_via_c_abi() {
+        let cmd = CString::new("app.capabilities").unwrap();
+        let args = CString::new("{}").unwrap();
+        let ptr = unsafe { qz_uikit_dispatch(cmd.as_ptr(), args.as_ptr()) };
+        assert!(!ptr.is_null());
+        let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
+        unsafe { qz_uikit_free(ptr) };
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["ok"], true);
+        let cmds = parsed["data"]["commands"].as_array().unwrap();
+        assert!(cmds.iter().any(|c| c == "modrinth.search"));
+        assert!(cmds.iter().any(|c| c == "crash.list"));
+    }
+
+    #[test]
+    fn dispatch_rejects_invalid_json() {
+        let cmd = CString::new("settings.get").unwrap();
+        let bad = CString::new("{invalid").unwrap();
+        let ptr = unsafe { qz_uikit_dispatch(cmd.as_ptr(), bad.as_ptr()) };
+        let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
+        unsafe { qz_uikit_free(ptr) };
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["ok"], false);
+    }
 }

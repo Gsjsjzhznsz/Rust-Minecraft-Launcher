@@ -1,0 +1,13 @@
+[package]
+name = "quartz-app"
+description = "Quartz 跨平台统一应用层后端（iOS / Android / Desktop 共享业务编排与命令分发，零 Tauri / UIKit / JNI 依赖）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quartz-core = { path = "../quartz-core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
