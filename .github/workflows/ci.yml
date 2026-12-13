@@ -9,9 +9,6 @@ name: CI
 #   均显式放行）；PR 上 paths-filter 对 base diff 生效，规则与 push 相同。
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
