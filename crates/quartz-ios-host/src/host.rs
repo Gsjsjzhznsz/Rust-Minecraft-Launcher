@@ -117,7 +117,6 @@ pub unsafe extern "C" fn quartz_ios_host_validate(
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Rust-owned JLI launch path (Prisma JavaLauncher equivalent).
 // ---------------------------------------------------------------------------
