@@ -7,6 +7,7 @@ import android.os.Looper
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -271,16 +272,17 @@ class GameSunriseActivity : Activity() {
         finish()
     }
 
-    /** v0.2.81：sticky immersive（老 API，targetSdk 28 正路）。 */
+    /** v0.2.81：sticky immersive（老 API，targetSdk 28 正路）。类引用经
+     *  import 直引（Android #185 实锤：val v = android.view.View 把类名当
+     *  值赋在表达式上下文无此解析，连锁 SYSTEM_UI_FLAG 全 Unresolved）。 */
     private fun enterImmersive() {
-        val v = android.view.View
         window.decorView.systemUiVisibility =
-            v.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                v.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                v.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                v.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                v.SYSTEM_UI_FLAG_FULLSCREEN or
-                v.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
