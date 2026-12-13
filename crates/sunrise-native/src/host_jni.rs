@@ -147,7 +147,7 @@ fn watcher_loop(status_path: std::path::PathBuf, gen: usize) {
             std::thread::sleep(std::time::Duration::from_millis(250));
             continue;
         }
-        last_state = state;
+        last_state = state.clone();
         last_write = std::time::Instant::now();
         let tmp = status_path.with_extension("json.tmp");
         if std::fs::write(&tmp, &text).is_ok() {
