@@ -11,12 +11,6 @@ name: Renderer packs
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "scripts/build_turnip.sh"
-      - "scripts/build_zinkpack.sh"
-      - "scripts/mesa-turnip-plain-gpa.patch"
 
 permissions:
   contents: read
