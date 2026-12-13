@@ -177,17 +177,12 @@ jobs:
           key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
           restore-keys: ios-sunrise-embed-v2-aarch64-apple-ios-
 
-      # actions/cache 解包后的 target mtime 仍是上一轮时间；只有在**源码内容
-      # 完全一致**（cache-hit == true）时抬 mtime 才安全，否则会掩盖源码变化。
-      - name: 修正 cargo target mtime（仅 exact cache hit）
-        run: |
-          if [ "${{ steps.cargo-target-cache.outputs.cache-hit }}" = "true" ] && [ -d apps/shell-tauri/src-tauri/target ]; then
-            find apps/shell-tauri/src-tauri/target -exec touch {} +
-          fi
-          if [ "${{ steps.sunrise-target-cache.outputs.cache-hit }}" = "true" ] && [ -d crates/sunrise-embed/target ]; then
-            find crates/sunrise-embed/target -exec touch {} +
-          fi
-
+      # v0.2.80：target-touch 步已删（Android #4 双 run 实锤反向证据）——
+      # cargo 的 freshness 按「源文件 mtime 新于 fingerprint 记录值即重编」
+      # 单调判脏，tar 恢复保留的 dep-info/fingerprint mtime 与记录值天然
+      # 一致；touch 把 target 内全部文件 mtime 抬到 now 恰恰制造全量失配
+      # （Android #4：exact hit + touch = 223 个全量重编，无 touch = 67）。
+      # 源码 mtime 钉提交时间戳治理见 android.yml 构建步。
       - name: 缓存·UI 产物（ui/dist）
         id: ui-cache
         uses: actions/cache@v4
