@@ -176,6 +176,7 @@
           class="btn btn-sm mp-switch {mpState.enabled ? 'on' : ''}"
           class:busy={mpState.busy || mpState.downloading}
           onclick={mpToggle}
+          aria-label="切换多人联机开关"
           aria-pressed={mpState.enabled}
           disabled={mpState.busy || mpState.downloading}
         ><span class="mp-knob"></span></button>
@@ -187,6 +188,7 @@
         <button
           class="btn btn-sm mp-switch {customNodes ? 'on' : ''}"
           onclick={() => (customNodes = !customNodes)}
+          aria-label="切换自定义 EasyTier 服务器节点"
           aria-pressed={customNodes}
         ><span class="mp-knob"></span></button>
       </div>

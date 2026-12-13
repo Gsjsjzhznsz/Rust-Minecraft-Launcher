@@ -44,7 +44,7 @@
   let importText = $state("");
   let showImport = $state(false);
   let dragId = $state<string | null>(null);
-  let canvasEl: HTMLDivElement | null = null;
+  let canvasEl = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     void loadControlLayouts();
@@ -261,6 +261,8 @@
     <div class="editor-body">
       <div
         class="canvas"
+        role="application"
+        aria-label="按键布局编辑器画布"
         bind:this={canvasEl}
         onpointermove={pointerMove}
         onpointerup={pointerUp}

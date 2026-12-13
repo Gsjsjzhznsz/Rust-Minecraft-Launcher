@@ -1,13 +1,12 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
-  import { launchPhase, launchOverallPercent } from "../store.svelte";
+  import { launchPhase, launchOverallPercent, showPage } from "../store.svelte";
 
-  /* v0.2.43 启动进度覆盖层（用户实测「启动游戏之后调资源的过程中用户完全
-     不知道在什么地方了」）：消费 launch://progress 结构化阶段事件，任何
-     页面可见的底部悬浮卡 —— 阶段名（补全游戏资源 / 获取 LWJGL / 获取渲染层 /
-     正在启动游戏进程）+ 总体进度条 + 当前字节/文件明细。失败态常驻直至
-     手动收起；正常完成由 launch://exit（store 内 resetLaunchPhase）收起。 */
   const overall = $derived(launchOverallPercent());
+
+  function openLogs() {
+    showPage("logs");
+  }
 </script>
 
 {#if launchPhase.active}
@@ -20,8 +19,10 @@
         <button
           class="btn btn-sm btn-ghost lo-close"
           aria-label="收起启动进度"
-          onclick={() => (launchPhase.active = false)}>收起</button
+          onclick={() => (launchPhase.active = false)}
         >
+          收起
+        </button>
       </div>
       <div class="lo-bar" aria-hidden="true">
         <div class="lo-fill" class:err={launchPhase.failed} style="width: {overall}%"></div>
@@ -30,7 +31,7 @@
         <span>
           {Math.round(overall)}%{launchPhase.detail ? ` · ${launchPhase.detail}` : ""}
         </span>
-        <span class="lo-hint">详情见「日志」页</span>
+        <button class="lo-log-btn" onclick={openLogs}>查看日志 →</button>
       </div>
     </div>
   </div>
@@ -40,7 +41,6 @@
   .launch-overlay {
     position: fixed;
     left: 50%;
-    /* 竖屏垫在悬浮胶囊底栏上方；横屏 Rail 不占底部，此值同样安全 */
     bottom: calc(84px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
     z-index: 90;
@@ -48,7 +48,7 @@
     pointer-events: none;
   }
   .lo-card {
-    padding: 10px 14px;
+    padding: 12px 16px;
     box-shadow: var(--shadow-pop);
     pointer-events: auto;
   }
@@ -83,7 +83,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--text-dim);
   }
   .lo-bar {
@@ -105,10 +105,11 @@
   .lo-detail {
     display: flex;
     justify-content: space-between;
+    align-items: center;
     gap: 8px;
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--text-faint);
-    margin-top: 6px;
+    margin-top: 7px;
   }
   .lo-detail span:first-child {
     min-width: 0;
@@ -116,8 +117,19 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .lo-hint {
+  .lo-log-btn {
     flex: none;
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0;
+  }
+  .lo-log-btn:hover {
+    text-decoration: underline;
   }
   .lo-close {
     flex: none;
