@@ -27,9 +27,6 @@ on:
         description: "构建 Sunrise 引擎（默认关闭；Java MC 测试不要开）"
         type: boolean
         default: false
-  push:
-    branches: ["main"]
-    tags: ["v*"]
 
 permissions:
   contents: read
