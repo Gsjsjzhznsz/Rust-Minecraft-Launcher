@@ -12,6 +12,7 @@
 // argv[0] 约定为 java 可执行名，后续依次是 jvm 参数、-cp、主类、游戏参数。
 
 #import "QuartzIosBridge.h"
+#import "QuartzDyldLVBypass.h"
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
@@ -893,6 +894,33 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             NSLog(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
         }
         quartz_crash_hooks_install();
+        // v0.2.84：TXM/UniversalJIT26 握手 + DyldLVBypass（幂等）—— 本进程
+        // 首个在线下载 dylib（libjli）dlopen 之前必须就位，否则报 code
+        // signature invalid (errno=1)。病历与机制见 QuartzDyldLVBypass.m 头注；
+        // 返回非 0 = 握手/补丁未就绪，继续只会以同一签名错误收场 —— 按
+        // 契约错误码 -1（JIT 未启用/legacy 脚本需重启）优雅中止，诊断串
+        // 分状态透出。
+        int qdlv = quartz_dyldlv_prepare();
+        if (qdlv != 0) {
+            NSString *qdlvMsg = nil;
+            switch (qdlv) {
+                case 1:
+                    qdlvMsg = @"检测到 legacy JIT 脚本：已自动写入 Universal 脚本（LiveContainer 需重启 LC / StikDebug 需重新指派 UniversalJIT26.js，已导出到 Documents）后重试";
+                    break;
+                case 2:
+                    qdlvMsg = @"JIT26 调试器未应答 brk（未附加/已死）：请先在 StikDebug 附加本应用（或重新开启 JIT）再启动";
+                    break;
+                case 3:
+                    qdlvMsg = @"包内缺 UniversalJIT26(.Extension).js 资源（构建问题，请更新 IPA）";
+                    break;
+                default:
+                    qdlvMsg = @"dyld 补丁未完成（详见启动日志 [DyldLVBypass]），请重启 app 重试";
+                    break;
+            }
+            quartz_ios_surface_dispose();
+            quartz_set_last_error([NSString stringWithFormat:@"DyldLVBypass 未就绪(%d)：%@", qdlv, qdlvMsg]);
+            return -1;
+        }
         gQuartzJvmUsed = YES;
         char host_err[512] = {0};
         int rc = quartz_ios_host_launch(
@@ -1263,6 +1291,15 @@ int quartz_ios_surface_ready(void) {
 
 int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
     @autoreleasepool {
+        // v0.2.84：下载态渲染器 dylib 无签名 —— Rust 侧 dlopen 前确保
+        // DyldLVBypass 就位（幂等；首次调用通常已在 quartz_ios_launch_game
+        // 完成，此处为「渲染器先于 JVM 装载」调用序的兜底）。未就绪不阻断
+        // 本调用 —— 内置渲染器（ios-lwjgl，ldid 伪签）无需 bypass，
+        // 下载态渲染器的失败由 LOAD_DIAG 逐候选诊断透出。
+        int qdlv = quartz_dyldlv_prepare();
+        if (qdlv != 0) {
+            NSLog(@"[QuartzIosBridge] DyldLVBypass 未就绪(%d) —— 下载态渲染器 dlopen 可能报 code signature invalid（详见 [QuartzDyldLV]/[DyldLVBypass] 日志）", qdlv);
+        }
         int rc = quartz_bridge_ios_load_renderer(base_dir, pack_id);
         NSLog(@"[QuartzIosBridge] renderer load %@ rc=%d",
               pack_id ? [NSString stringWithUTF8String:pack_id] : @"(nil)", rc);
