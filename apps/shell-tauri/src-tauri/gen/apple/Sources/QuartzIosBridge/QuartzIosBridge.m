@@ -932,7 +932,10 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
         //（MoltenVK/zink）自建实例不受影响，仅默认层无 device。
         ml.device = MTLCreateSystemDefaultDevice();
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        ml.framebufferOnly = YES;
+        ml.framebufferOnly = NO;
+        ml.maximumDrawableCount = 3;
+        ml.presentsWithTransaction = NO;
+        ml.needsDisplayOnBoundsChange = YES;
         // 注：CAOpenGLLayer 的 asynchronous 属性在 CAMetalLayer 上不存在
         //（首跑 CI 实锤 364:12 编译错）；CAMetalLayer 的 drawable 呈现本就
         // 由 Core Animation 合成器异步消费，无需开关（计划 §2.3 呈现层
