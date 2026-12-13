@@ -158,101 +158,25 @@ fn probe_impl() -> Value {
 }
 
 #[cfg(target_os = "ios")]
-fn build_plan(
-    version_id: &str,
-    instance_id: Option<&str>,
-) -> Result<(quartz_core::jvmops::LaunchPlan, u32, PathBuf), String> {
-    let resolved =
-        quartz_core::meta::resolve_version_chain(version_id).map_err(|e| e.to_string())?;
-    let version = resolved.version;
-    let jar_path = quartz_core::paths::versions_dir()
-        .join(&resolved.jar_version)
-        .join(format!("{}.jar", resolved.jar_version));
-    if !jar_path.exists() {
-        return Err(format!(
-            "版本 {} 的 client jar 缺失，请先下载",
-            resolved.jar_version
-        ));
-    }
-    let java_major = version
-        .java_version
-        .as_ref()
-        .map(|j| j.major_version)
-        .unwrap_or(17);
-    let ctx = quartz_core::instance::standard_rules_ctx();
-    let allowed: Vec<&quartz_core::model::Library> = version
-        .libraries
-        .iter()
-        .filter(|l| quartz_core::meta::library_allowed(l, &ctx))
-        .collect();
-    let account = quartz_core::auth::active_account()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "尚未登录，请先添加账号".to_string())?;
-    let store = quartz_app::instances::store();
-    let (instance_dir, memory) = match instance_id {
-        Some(id) => {
-            let inst = store
-                .get(id)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("实例不存在：{id}"))?;
-            (store.instance_dir(id), inst.memory_mb)
-        }
-        None => (
-            quartz_core::paths::minecraft_dir(),
-            quartz_core::settings::load().memory_mb.unwrap_or(2048),
-        ),
-    };
-    let plan = quartz_core::jvmops::build_launch_plan(&quartz_core::jvmops::PlanInputs {
-        ctx: &ctx,
-        version: &version,
-        allowed_libs: &allowed,
-        libraries_root: &quartz_core::paths::libraries_dir(),
-        natives_root: &quartz_core::paths::minecraft_dir().join("natives"),
-        assets_root: &quartz_core::paths::assets_dir(),
-        versions_root: &quartz_core::paths::versions_dir(),
-        client_jar_path: Some(jar_path),
-        instance_dir: &instance_dir,
-        account: &account,
-        memory_mb: memory.clamp(512, 8192),
-        java_major,
-        java_path: None,
-        window: None,
-        lwjgl_classes_jar: None,
-        quick_play_server: None,
-        skin_server_url: None,
-    })
-    .map_err(|e| e.to_string())?;
-    let jre = quartz_core::runtime::install_dir(java_major);
-    Ok((plan, java_major, jre))
-}
-
-#[cfg(target_os = "ios")]
 fn launch_impl(version_id: &str, instance_id: Option<&str>) -> Result<Value, String> {
     extern "C" {
         fn quartz_ios_ensure_jit_ready(timeout: i32, out: *mut c_char, len: i32) -> i32;
         fn quartz_ios_launch_game(plan: *const c_char, jre_root: *const c_char) -> i32;
         fn quartz_ios_last_error(out: *mut c_char, len: i32) -> i32;
     }
-    let (plan, _major, jre) = build_plan(version_id, instance_id)?;
-    let log = quartz_core::paths::logs_dir().join(format!(
-        "launch-{}.log",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
-    ));
-    std::fs::create_dir_all(quartz_core::paths::logs_dir()).ok();
-    let plan_json = json!({
-        "jvm_args": plan.jvm_args,
-        "classpath": plan.classpath.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
-        "main_class": plan.main_class,
-        "game_args": plan.game_args,
-        "working_dir": plan.working_dir.to_string_lossy(),
-        "log_file": log.to_string_lossy(),
-    })
-    .to_string();
-    let plan_c = CString::new(plan_json).map_err(|e| e.to_string())?;
-    let jre_c = CString::new(jre.to_string_lossy().to_string()).map_err(|e| e.to_string())?;
+    // 完全复用跨平台统一启动管线 quartz_app::launch::prepare（四步校验/模组扫描/
+    // 版本隔离/extra_jvm_args/渲染器环境变量与 Android 100% 同源）。
+    let opts = quartz_app::launch::LaunchOptions {
+        version: version_id.to_string(),
+        instance_id: instance_id.map(ToString::to_string),
+        ..Default::default()
+    };
+    let spec = rt().block_on(quartz_app::launch::prepare(&opts, &NoopSink))?;
+    let plan_c = CString::new(spec.to_host_plan_json().to_string()).map_err(|e| e.to_string())?;
+    let jre_c =
+        CString::new(spec.jre_root.to_string_lossy().to_string()).map_err(|e| e.to_string())?;
+
+    // iOS 系统限制边界：JIT 门控 + 同进程 JLI_Launch（由 PlatformLimits.requires_jit 声明）
     let mut jit = [0i8; 512];
     let jit_rc = unsafe { quartz_ios_ensure_jit_ready(120, jit.as_mut_ptr(), jit.len() as i32) };
     if jit_rc <= 0 {
@@ -263,6 +187,12 @@ fn launch_impl(version_id: &str, instance_id: Option<&str>) -> Result<Value, Str
     }
     let rc = unsafe { quartz_ios_launch_game(plan_c.as_ptr(), jre_c.as_ptr()) };
     if rc < 0 {
+        let _ = quartz_app::launch::analyze_exit(
+            rc,
+            &spec.version_id,
+            spec.log_file.to_str(),
+            &NoopSink,
+        );
         let mut buf = [0i8; 1024];
         unsafe { quartz_ios_last_error(buf.as_mut_ptr(), buf.len() as i32) };
         return Err(format!(
@@ -270,7 +200,15 @@ fn launch_impl(version_id: &str, instance_id: Option<&str>) -> Result<Value, Str
             unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy()
         ));
     }
-    Ok(json!({ "started": true, "rc": rc, "log": log.to_string_lossy() }))
+    Ok(json!({
+        "started": true,
+        "rc": rc,
+        "log": spec.log_file.to_string_lossy(),
+        "renderer": spec.renderer,
+        "javaMajor": spec.java_major,
+        "limits": spec.limits,
+        "warnings": spec.warnings,
+    }))
 }
 
 #[cfg(not(target_os = "ios"))]

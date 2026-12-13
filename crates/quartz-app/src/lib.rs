@@ -11,6 +11,7 @@ pub mod diagnostics;
 pub mod downloads;
 pub mod events;
 pub mod instances;
+pub mod launch;
 pub mod settings;
 
 pub use events::{EventSink, FnSink, NoopSink};
@@ -75,6 +76,10 @@ pub const CAPABILITIES: &[&str] = &[
     "controls.active",
     "controls.set_active",
     "controls.default",
+    "launch.limits",
+    "launch.preflight",
+    "launch.prepare",
+    "launch.analyze_exit",
 ];
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -96,6 +101,7 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
             "version": env!("CARGO_PKG_VERSION"),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
+            "limits": launch::platform_limits(),
             "commands": CAPABILITIES,
         })),
         "app.env" => Ok(json!({
@@ -267,6 +273,34 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
         "controls.active" => Ok(diagnostics::controls_active()),
         "controls.set_active" => diagnostics::controls_set_active(req_str(&args, "id")?),
         "controls.default" => diagnostics::controls_default(),
+
+
+        // ---- 统一游戏启动管线与平台限制 ----
+        "launch.limits" => serde_json::to_value(launch::platform_limits()).map_err(|e| e.to_string()),
+        "launch.preflight" => {
+            let opts: launch::LaunchOptions =
+                serde_json::from_value(args).map_err(|e| format!("启动参数无效：{e}"))?;
+            serde_json::to_value(launch::preflight(&opts)).map_err(|e| e.to_string())
+        }
+        "launch.prepare" => {
+            let opts: launch::LaunchOptions =
+                serde_json::from_value(args).map_err(|e| format!("启动参数无效：{e}"))?;
+            let spec = launch::prepare(&opts, sink).await?;
+            serde_json::to_value(spec).map_err(|e| e.to_string())
+        }
+        "launch.analyze_exit" => {
+            let exit_code = args
+                .get("exitCode")
+                .or_else(|| args.get("exit_code"))
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "缺少必填参数：exitCode".to_string())? as i32;
+            let version = req_str(&args, "version")?;
+            let log_file = args
+                .get("logFile")
+                .or_else(|| args.get("log_file"))
+                .and_then(Value::as_str);
+            launch::analyze_exit(exit_code, version, log_file, sink)
+        }
 
         other => Err(format!("未知命令：{other}")),
     }
@@ -452,5 +486,35 @@ mod tests {
             .await
             .unwrap();
         assert!(def["buttons"].is_array());
+    }
+
+    #[tokio::test]
+    async fn launch_limits_preflight_and_exit_analysis() {
+        let _g = test_lock();
+        let limits = dispatch("launch.limits", json!({}), &NoopSink)
+            .await
+            .unwrap();
+        assert!(limits["platform"].is_string());
+        assert!(limits["processModel"].is_string());
+        assert!(limits["notes"].is_array());
+
+        let preflight = dispatch(
+            "launch.preflight",
+            json!({ "version": "1.21.4-missing" }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(preflight["ready"], false);
+        assert!(!preflight["blockers"].as_array().unwrap().is_empty());
+
+        let crash = dispatch(
+            "launch.analyze_exit",
+            json!({ "exitCode": 1, "version": "1.21.4" }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert!(crash["renderedText"].is_string());
     }
 }
