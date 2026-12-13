@@ -32,6 +32,8 @@
   import ThemePicker from "../components/ThemePicker.svelte";
   import { LANGS, getLang, setLang } from "../i18n";
   import { feedbackState, setSfx, setHaptics } from "../feedback.svelte";
+  import { quartzDispatch, type GraphicsSettings, type InputSettings } from "../quartz-api";
+  import { toast } from "../store.svelte";
 
   type Sec =
     | "renderer"
@@ -49,13 +51,13 @@
     { id: "java", label: "Java 管理", icon: "layers" },
     { id: "launcher", label: "启动器", icon: "settings", division: true },
     { id: "controlmanage", label: "控制管理", icon: "grid" },
-    { id: "gamepad", label: "手柄", icon: "console" },
+    { id: "gamepad", label: "键鼠与手柄", icon: "console" },
     { id: "about", label: "关于", icon: "check", division: true },
   ];
   const secFullNames: Record<Sec, string> = {
     renderer: "渲染设置",
     game: "游戏设置",
-    gamepad: "手柄设置",
+    gamepad: "键鼠与手柄",
     launcher: "启动器设置",
     java: "Java 管理",
     controlmanage: "控制管理",
@@ -131,6 +133,75 @@
   });
 
   /* ---- 全屏 ---- */
+  const FSR_PRESETS = [
+    { id: "off", label: "关闭 (100%)" },
+    { id: "ultra_quality", label: "超高质量 (77%)" },
+    { id: "quality", label: "质量 (67%)" },
+    { id: "balanced", label: "平衡 (59%)" },
+    { id: "performance", label: "性能 (50%)" },
+  ] as const;
+  const MG_BACKENDS = [
+    { id: "vulkan", label: "DirectVulkan（推荐）" },
+    { id: "gles", label: "DirectGLES" },
+    { id: "opengl40", label: "OpenGL 4.0" },
+  ] as const;
+  const FPS_CAPS = [0, 60, 90, 120, 144] as const;
+
+  let gfx = $state<GraphicsSettings>({
+    fsrPreset: "off",
+    fsrRcas: 2,
+    resolutionScale: 1.0,
+    mobileglBackend: "vulkan",
+    vsync: true,
+    maxFps: 0,
+    nativeRetina: true,
+    fsrScale: 1.0,
+    rcasSharpness: 0.33,
+  });
+  let inp = $state<InputSettings>({
+    keyboardMouseEnabled: true,
+    autoHideTouchControls: true,
+    pointerCapture: true,
+    mouseSensitivity: 1.0,
+    scrollSpeed: 1.0,
+    invertScroll: false,
+    swapCmdCtrl: false,
+    enableSideButtons: true,
+    gamepadEnabled: true,
+  });
+  let unifiedLoaded = $state(false);
+
+  $effect(() => {
+    if (unifiedLoaded) return;
+    unifiedLoaded = true;
+    void quartzDispatch<GraphicsSettings>("graphics.settings_get")
+      .then((g) => { if (g && g.fsrPreset) gfx = { ...gfx, ...g }; })
+      .catch(() => {});
+    void quartzDispatch<InputSettings>("input.settings_get")
+      .then((x) => { if (x && typeof x.keyboardMouseEnabled === "boolean") inp = { ...inp, ...x }; })
+      .catch(() => {});
+  });
+
+  async function patchGfx(patch: Partial<GraphicsSettings>) {
+    gfx = { ...gfx, ...patch };
+    try {
+      const next = await quartzDispatch<GraphicsSettings>("graphics.settings_update", patch as Record<string, unknown>);
+      gfx = { ...gfx, ...next };
+    } catch (e) {
+      toast(`画质设置保存失败：${e}`, "err");
+    }
+  }
+
+  async function patchInput(patch: Partial<InputSettings>) {
+    inp = { ...inp, ...patch };
+    try {
+      const next = await quartzDispatch<InputSettings>("input.settings_update", patch as Record<string, unknown>);
+      inp = { ...inp, ...next };
+    } catch (e) {
+      toast(`外设设置保存失败：${e}`, "err");
+    }
+  }
+
   let isFullscreen = $state(!!document.fullscreenElement);
   async function toggleFullscreen() {
     try {
@@ -354,17 +425,196 @@
           <p class="hint">需要针对单个版本覆盖渲染器时，请前往「版本管理 → 设置 → 概览」。</p>
         </div>
 
-      <!-- 手柄分区 -->
+        <div class="card panel rise" style="--i:2">
+          <div class="card-title-row">
+            <Icon name="spark" />
+            <h3>FSR 1.0 超分与画质增强</h3>
+            <span class="badge badge-{gfx.fsrPreset === 'off' ? 'dim' : 'ok'}">
+              {gfx.fsrPreset === "off" ? "未开启" : `FSR ${Math.round(gfx.fsrScale * 100)}%`}
+            </span>
+          </div>
+          <p class="page-sub">Android（MobileGL / MobileGlues / Zink）与 iOS 统一生效，降低渲染负载同时保持画面清晰</p>
+          <div class="kv kv-row">
+            <span class="kv-key">FSR 1.0 超分档位</span>
+            <span class="kv-val">推荐「质量」或「平衡」，帧率提升明显</span>
+          </div>
+          <div class="chip-row">
+            {#each FSR_PRESETS as p (p.id)}
+              <button
+                class="chip"
+                class:active={gfx.fsrPreset === p.id}
+                onclick={() => void patchGfx({ fsrPreset: p.id })}
+              >{p.label}</button>
+            {/each}
+          </div>
+          <div class="kv kv-row" style="margin-top:10px">
+            <span class="kv-key">RCAS 锐化强度</span>
+            <span class="kv-val">{gfx.fsrRcas} / 6</span>
+            <input
+              type="range"
+              min="0"
+              max="6"
+              step="1"
+              value={gfx.fsrRcas}
+              onchange={(e) => void patchGfx({ fsrRcas: Number((e.target as HTMLInputElement).value) })}
+              style="width:140px"
+            />
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">基础分辨率缩放</span>
+            <span class="kv-val">{Math.round(gfx.resolutionScale * 100)}%</span>
+            <input
+              type="range"
+              min="0.25"
+              max="1"
+              step="0.05"
+              value={gfx.resolutionScale}
+              onchange={(e) => void patchGfx({ resolutionScale: Number((e.target as HTMLInputElement).value) })}
+              style="width:140px"
+            />
+          </div>
+          <div class="kv kv-row" style="margin-top:8px">
+            <span class="kv-key">MobileGL 后端</span>
+            <span class="kv-val">DirectVulkan 零回读延迟最低</span>
+          </div>
+          <div class="chip-row">
+            {#each MG_BACKENDS as b (b.id)}
+              <button
+                class="chip"
+                class:active={gfx.mobileglBackend === b.id}
+                onclick={() => void patchGfx({ mobileglBackend: b.id })}
+              >{b.label}</button>
+            {/each}
+          </div>
+          <div class="kv kv-row" style="margin-top:10px">
+            <span class="kv-key">垂直同步（VSync）</span>
+            <span class="kv-val">{gfx.vsync ? "已开启" : "已关闭"}</span>
+            <button
+              class="btn btn-sm {gfx.vsync ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchGfx({ vsync: !gfx.vsync })}
+            >{gfx.vsync ? "关闭" : "开启"}</button>
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">帧率上限</span>
+            <span class="kv-val">{gfx.maxFps === 0 ? "不限制" : `${gfx.maxFps} FPS`}</span>
+          </div>
+          <div class="chip-row">
+            {#each FPS_CAPS as fps (fps)}
+              <button
+                class="chip"
+                class:active={gfx.maxFps === fps}
+                onclick={() => void patchGfx({ maxFps: fps })}
+              >{fps === 0 ? "不限" : `${fps} FPS`}</button>
+            {/each}
+          </div>
+        </div>
+
+      <!-- 键鼠与手柄外设分区 -->
       {:else if sec === "gamepad"}
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
             <Icon name="console" />
-            <h3>手柄支持</h3>
-            <span class="badge badge-ok">即插即用</span>
+            <h3>实体键盘与鼠标</h3>
+            <span class="badge badge-{inp.keyboardMouseEnabled ? 'ok' : 'dim'}">
+              {inp.keyboardMouseEnabled ? "已启用" : "已关闭"}
+            </span>
           </div>
           <p class="page-sub">
-            支持蓝牙与 USB 物理手柄经 GLFW 直通接入，自定义按键映射与摇杆死区调节将随后续版本更新。
+            支持蓝牙 / OTG 实体键盘与鼠标直连游戏，纯 Rust 统一完成 Android KeyEvent 与 iOS USB HID → GLFW 键码映射。
           </p>
+          <div class="kv kv-row">
+            <span class="kv-key">启用实体键鼠</span>
+            <span class="kv-val">{inp.keyboardMouseEnabled ? "已开启" : "已关闭"}</span>
+            <button
+              class="btn btn-sm {inp.keyboardMouseEnabled ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchInput({ keyboardMouseEnabled: !inp.keyboardMouseEnabled })}
+            >{inp.keyboardMouseEnabled ? "关闭" : "开启"}</button>
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">键鼠接入自动隐藏触控键</span>
+            <span class="kv-val">{inp.autoHideTouchControls ? "自动隐藏（视野纯净）" : "始终显示触控键"}</span>
+            <button
+              class="btn btn-sm {inp.autoHideTouchControls ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchInput({ autoHideTouchControls: !inp.autoHideTouchControls })}
+            >{inp.autoHideTouchControls ? "关闭" : "开启"}</button>
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">原生指针捕获（360° 视角）</span>
+            <span class="kv-val">{inp.pointerCapture ? "已开启" : "已关闭"}</span>
+            <button
+              class="btn btn-sm {inp.pointerCapture ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchInput({ pointerCapture: !inp.pointerCapture })}
+            >{inp.pointerCapture ? "关闭" : "开启"}</button>
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">鼠标灵敏度</span>
+            <span class="kv-val">{inp.mouseSensitivity.toFixed(1)}x</span>
+            <input
+              type="range"
+              min="0.1"
+              max="5"
+              step="0.1"
+              value={inp.mouseSensitivity}
+              onchange={(e) => void patchInput({ mouseSensitivity: Number((e.target as HTMLInputElement).value) })}
+              style="width:140px"
+            />
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">滚轮切栏速度</span>
+            <span class="kv-val">{inp.scrollSpeed.toFixed(1)}x</span>
+            <input
+              type="range"
+              min="0.2"
+              max="4"
+              step="0.2"
+              value={inp.scrollSpeed}
+              onchange={(e) => void patchInput({ scrollSpeed: Number((e.target as HTMLInputElement).value) })}
+              style="width:140px"
+            />
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">反转滚轮方向</span>
+            <span class="kv-val">{inp.invertScroll ? "已反转" : "默认"}</span>
+            <button
+              class="btn btn-sm {inp.invertScroll ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchInput({ invertScroll: !inp.invertScroll })}
+            >{inp.invertScroll ? "关闭" : "开启"}</button>
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">鼠标侧键（Mouse4 / Mouse5）</span>
+            <span class="kv-val">{inp.enableSideButtons ? "已启用" : "已禁用"}</span>
+            <button
+              class="btn btn-sm {inp.enableSideButtons ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchInput({ enableSideButtons: !inp.enableSideButtons })}
+            >{inp.enableSideButtons ? "关闭" : "开启"}</button>
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">Command 映射为 Left Ctrl（iOS）</span>
+            <span class="kv-val">{inp.swapCmdCtrl ? "已互换（方便疾跑）" : "保持原键"}</span>
+            <button
+              class="btn btn-sm {inp.swapCmdCtrl ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchInput({ swapCmdCtrl: !inp.swapCmdCtrl })}
+            >{inp.swapCmdCtrl ? "关闭" : "开启"}</button>
+          </div>
+        </div>
+
+        <div class="card panel rise" style="--i:2">
+          <div class="card-title-row">
+            <Icon name="console" />
+            <h3>蓝牙 / USB 游戏手柄</h3>
+            <span class="badge badge-{inp.gamepadEnabled ? 'ok' : 'dim'}">{inp.gamepadEnabled ? "即插即用" : "已关闭"}</span>
+          </div>
+          <p class="page-sub">
+            支持 Xbox / PlayStation / MFi 物理手柄经 GLFW 桥直通接入。
+          </p>
+          <div class="kv kv-row">
+            <span class="kv-key">启用手柄直通</span>
+            <span class="kv-val">{inp.gamepadEnabled ? "已开启" : "已关闭"}</span>
+            <button
+              class="btn btn-sm {inp.gamepadEnabled ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchInput({ gamepadEnabled: !inp.gamepadEnabled })}
+            >{inp.gamepadEnabled ? "关闭" : "开启"}</button>
+          </div>
         </div>
 
       <!-- 启动器分区 -->

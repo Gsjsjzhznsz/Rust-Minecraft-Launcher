@@ -9,6 +9,12 @@
     mpDownloadCore,
     mpShareLogs,
   } from "../store.svelte";
+  import {
+    quartzDispatch,
+    type AutoMultiplayerSession,
+    type AutoMultiplayerStatus,
+    type LanPortProbe,
+  } from "../quartz-api";
 
   /* 多人联机页 = 参照实现 MultiplayerScreen 1:1（源码对照 b827540）：
      AnimatedRow[ TutorialMenu (weight .5) | MainMenu (weight .5) ]
@@ -76,6 +82,94 @@
     toast("EasyTier：开源 P2P 组网（easytier.top）——内核官方静态二进制 v2.6.4", "");
   }
 
+  /* ---- 零手动配置一键自动联机（纯 Rust 后端驱动） ---- */
+  let autoSession = $state<AutoMultiplayerSession | null>(null);
+  let lanProbe = $state<LanPortProbe | null>(null);
+  let joinCodeInput = $state("");
+  let autoBusy = $state(false);
+  let autoInit = $state(false);
+
+  $effect(() => {
+    if (autoInit) return;
+    autoInit = true;
+    void quartzDispatch<AutoMultiplayerStatus>("multiplayer.status")
+      .then((res) => { autoSession = res?.session ?? null; })
+      .catch(() => {});
+  });
+
+  async function probeLanPort() {
+    autoBusy = true;
+    try {
+      lanProbe = await quartzDispatch<LanPortProbe>("multiplayer.detect_lan_port");
+      if (lanProbe.detected && lanProbe.port) {
+        toast(`已自动检测到局域网端口 ${lanProbe.port}`, "ok");
+      } else {
+        toast(lanProbe.hint ?? "未检测到开放中的局域网世界", "");
+      }
+    } catch (e) {
+      toast(`端口检测失败：${e}`, "err");
+    } finally {
+      autoBusy = false;
+    }
+  }
+
+  async function createAutoRoom() {
+    autoBusy = true;
+    try {
+      const res = await quartzDispatch<{ session: AutoMultiplayerSession }>(
+        "multiplayer.create_room",
+        lanProbe?.port ? { port: lanProbe.port } : {},
+      );
+      autoSession = res.session;
+      toast(`房间已创建，邀请码：${res.session.inviteCode}`, "ok");
+    } catch (e) {
+      toast(`创建房间失败：${e}`, "err");
+    } finally {
+      autoBusy = false;
+    }
+  }
+
+  async function joinAutoRoom() {
+    const code = joinCodeInput.trim();
+    if (!code) {
+      toast("请先输入好友分享的邀请码（如 QZ-XXXX-XXXX）", "err");
+      return;
+    }
+    autoBusy = true;
+    try {
+      const res = await quartzDispatch<{ session: AutoMultiplayerSession }>(
+        "multiplayer.join_room",
+        { inviteCode: code },
+      );
+      autoSession = res.session;
+      toast(`已加入房间，游戏内直连 ${res.session.joinAddress}`, "ok");
+    } catch (e) {
+      toast(`加入房间失败：${e}`, "err");
+    } finally {
+      autoBusy = false;
+    }
+  }
+
+  async function leaveAutoRoom() {
+    autoBusy = true;
+    try {
+      await quartzDispatch("multiplayer.leave_room");
+      autoSession = null;
+      toast("已退出当前联机房间", "ok");
+    } finally {
+      autoBusy = false;
+    }
+  }
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard?.writeText(text);
+      toast(`已复制${label}：${text}`, "ok");
+    } catch {
+      toast(`${label}：${text}`, "");
+    }
+  }
+
   const st = $derived(mpState.status);
   const statusText = $derived.by(() => {
     if (mpState.downloading) return `下载内核 ${Math.round(mpState.downloadPercent)}%`;
@@ -136,12 +230,59 @@
       </div>
     </div>
 
-    <!-- MainMenu（参照实现 weight .5）：SettingsCardColumn -->
+    <!-- MainMenu（参照实现 weight .5）：一键自动联机优先 + 高级手动模式折叠 -->
     <div class="card panel mp-main">
       <div class="card-title-row">
-        <Icon name="settings" />
-        <h3>联机设置</h3>
+        <Icon name="spark" />
+        <h3>一键自动联机</h3>
+        <span class="badge badge-{autoSession ? 'ok' : 'dim'}">
+          {autoSession ? (autoSession.role === "host" ? "房主在线" : "已加入房间") : "免手动配置"}
+        </span>
       </div>
+      <p class="page-sub">
+        像主流启动器一样自动探测游戏内「对局域网开放」端口，房主一键生成邀请码、好友输入邀请码即可直连，无需手填 IP / 端口 / 密码。
+      </p>
+
+      {#if autoSession}
+        <div class="mp-form" style="padding:10px;border-radius:12px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.28)">
+          <div class="kv kv-row">
+            <span class="kv-key">房间邀请码</span>
+            <span class="kv-val" style="font-weight:700;letter-spacing:0.08em">{autoSession.inviteCode}</span>
+            <button class="btn btn-sm btn-primary" onclick={() => void copyText(autoSession!.inviteCode, "邀请码")}>复制邀请码</button>
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">游戏内直连地址</span>
+            <span class="kv-val">{autoSession.joinAddress}</span>
+            <button class="btn btn-sm btn-ghost" onclick={() => void copyText(autoSession!.joinAddress, "连接地址")}>复制地址</button>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:6px">
+            <button class="btn btn-sm btn-danger" disabled={autoBusy} onclick={leaveAutoRoom}>退出房间</button>
+          </div>
+        </div>
+      {:else}
+        <div class="mp-form">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-sm btn-primary" disabled={autoBusy} onclick={createAutoRoom}>房主一键开房</button>
+            <button class="btn btn-sm btn-ghost" disabled={autoBusy} onclick={probeLanPort}>自动检测局域网端口</button>
+            {#if lanProbe?.detected && lanProbe.port}
+              <span class="badge badge-ok">检测到端口 {lanProbe.port}</span>
+            {/if}
+          </div>
+          <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+            <input
+              style="flex:1"
+              placeholder="输入好友邀请码（例如 QZ-7K4M-9P2X）"
+              bind:value={joinCodeInput}
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button class="btn btn-sm btn-primary" disabled={autoBusy} onclick={joinAutoRoom}>一键加入</button>
+          </div>
+        </div>
+      {/if}
+
+      <details style="margin-top:12px">
+        <summary style="cursor:pointer;font-weight:600;opacity:0.85;padding:6px 0">高级手动模式（EasyTier 自定义节点与端口转发）</summary>
 
       <!-- 状态行（内核/进程/组网对端真实数据） -->
       <div class="mp-status">
@@ -176,7 +317,7 @@
           class="btn btn-sm mp-switch {mpState.enabled ? 'on' : ''}"
           class:busy={mpState.busy || mpState.downloading}
           onclick={mpToggle}
-          aria-label="切换多人联机开关"
+          aria-label="切换多人联机"
           aria-pressed={mpState.enabled}
           disabled={mpState.busy || mpState.downloading}
         ><span class="mp-knob"></span></button>
@@ -188,7 +329,7 @@
         <button
           class="btn btn-sm mp-switch {customNodes ? 'on' : ''}"
           onclick={() => (customNodes = !customNodes)}
-          aria-label="切换自定义 EasyTier 服务器节点"
+          aria-label="切换自定义服务器节点"
           aria-pressed={customNodes}
         ><span class="mp-knob"></span></button>
       </div>
@@ -265,6 +406,7 @@
         <span class="kv-val">底层 P2P 组网引擎（开源）</span>
         <button class="btn btn-sm btn-ghost" onclick={aboutEasyTier}>关于</button>
       </div>
+      </details>
     </div>
   </div>
 </section>

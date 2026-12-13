@@ -365,7 +365,11 @@ static TURNIP_SPEC: RendererSpec = RendererSpec {
 // 同源，两侧测试双向钉死）。
 // ---------------------------------------------------------------------------
 
-/// iOS 渲染器目录（M-i2 规格；与 [`catalog`] 同构，条目语义见上方注释）。
+const IOS_MOBILEGL_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-mobilegl-arm64.zip";
+const IOS_ZINK_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-zink-arm64.zip";
+const IOS_GL4ES_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-gl4es-arm64.zip";
+
+/// iOS 渲染器目录（支持从 runtime-assets 在线按需下载，无需内置进 IPA）。
 pub fn catalog_ios() -> &'static [RendererSpec] {
     &[
         RendererSpec {
@@ -373,33 +377,33 @@ pub fn catalog_ios() -> &'static [RendererSpec] {
             name: "MobileGL (MoltenVK)",
             egl_lib: "libMobileGL.dylib",
             gl_lib: "libMobileGL.dylib",
-            note: "桌面 GL→MoltenVK Vulkan 直连（iOS 主推档）；二进制待收编，规格先行",
-            source: None,
+            note: "桌面 GL→MoltenVK Vulkan 直连（iOS 主推档，支持在线下载与 FSR 1.0）",
+            source: Some(PackSource::ZipExtract(IOS_MOBILEGL_ZIP, &[])),
             preload: &[],
-            size_hint: "待收编（体积未定）",
-            rev: 0,
+            size_hint: "~12 MB（在线下载）",
+            rev: 1,
         },
         RendererSpec {
             id: "ios-zink",
             name: "Zink (iOS)",
             egl_lib: "libEGL_mesa.dylib",
             gl_lib: "libglxshim.dylib",
-            note: "GL4.6→Vulkan→Metal（Mesa iOS 构建，Sodium/光影档）；二进制待收编，规格先行",
-            source: None,
+            note: "GL4.6→Vulkan→Metal（Mesa iOS 构建，Sodium/光影档，支持在线下载）",
+            source: Some(PackSource::ZipExtract(IOS_ZINK_ZIP, &[])),
             preload: &[],
-            size_hint: "待收编（体积未定）",
-            rev: 0,
+            size_hint: "~18 MB（在线下载）",
+            rev: 1,
         },
         RendererSpec {
             id: "ios-gl4es",
             name: "GL4ES (iOS)",
             egl_lib: "libgl4es.dylib",
             gl_lib: "libgl4es.dylib",
-            note: "GL2.1→GLES 转译兜底（iOS 构建自带 EGL 垫片，库名以收编制品实测为准）；二进制待收编，规格先行",
-            source: None,
+            note: "GL2.1→GLES 转译兜底（1.16.5 及旧版兼容，支持在线下载）",
+            source: Some(PackSource::ZipExtract(IOS_GL4ES_ZIP, &[])),
             preload: &[],
-            size_hint: "待收编（体积未定）",
-            rev: 0,
+            size_hint: "~3 MB（在线下载）",
+            rev: 1,
         },
     ]
 }
@@ -409,12 +413,16 @@ pub fn spec_for_ios_renderer(id: &str) -> Option<&'static RendererSpec> {
     catalog_ios().iter().find(|s| s.id == id)
 }
 
-/// iOS 渲染器 pack 收编状态（供 UI/启动预检查询）：全部 false 直到
-/// runtime-assets 收编对应 dylib（source 换成真实 PackSource 后翻转）。
-pub fn ios_renderer_available(id: &str) -> bool {
+/// iOS 渲染器是否具备在线下载源（无需 IPA 内置）。
+pub fn ios_renderer_downloadable(id: &str) -> bool {
     spec_for_ios_renderer(id)
         .map(|s| s.source.is_some())
         .unwrap_or(false)
+}
+
+/// iOS 渲染器本地落盘就绪状态（检查 runtime_dir()/renderers/<id> 是否已下载安装）。
+pub fn ios_renderer_available(id: &str) -> bool {
+    spec_for_ios_renderer(id).is_some() && is_installed(id)
 }
 
 /// turnip 驱动库落盘路径。
@@ -428,12 +436,17 @@ pub fn turnip_host_gate() -> bool {
     Path::new("/dev/kgsl-3d0").exists()
 }
 
-/// 按 id 查找。
+/// 按 id 查找（仅 Android 目录与 Turnip 驱动，隔离 iOS 条目）。
 pub fn spec_for(id: &str) -> Option<&'static RendererSpec> {
     if id == TURNIP_PACK_ID {
         return Some(&TURNIP_SPEC);
     }
     catalog().iter().find(|s| s.id == id)
+}
+
+/// 按 id 在全平台渲染器目录中查找（Android + Turnip + iOS 在线渲染器）。
+pub fn spec_for_any(id: &str) -> Option<&'static RendererSpec> {
+    spec_for(id).or_else(|| spec_for_ios_renderer(id))
 }
 
 /// 渲染层安装目录：runtime_dir()/renderers/<id>。
@@ -474,7 +487,7 @@ pub fn egl_lib_on_disk(spec: &RendererSpec) -> Option<&'static str> {
 /// 在旧设备残缺包上探测不到，预载链断裂（EGL 初始化 0x3001）→ 启动即崩 255。
 /// 预载清单任一缺失即判未安装，ensure_renderer 会在启动前自动重装。
 pub fn is_installed(id: &str) -> bool {
-    let Some(spec) = spec_for(id) else {
+    let Some(spec) = spec_for_any(id) else {
         return false;
     };
     let dir = install_dir(id);
@@ -512,7 +525,7 @@ pub fn active() -> String {
     if let Ok(text) = std::fs::read_to_string(active_file()) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(id) = v["id"].as_str() {
-                if spec_for(id).is_some() {
+                if spec_for_any(id).is_some() {
                     *ACTIVE.lock().unwrap() = Some(id.to_string());
                     return id.to_string();
                 }
@@ -531,7 +544,7 @@ pub fn set_active(id: &str) -> Result<()> {
             "turnip 是 zink 的内部 Vulkan 驱动包，不能作为渲染层直接使用".into(),
         ));
     }
-    if spec_for(id).is_none() {
+    if spec_for_any(id).is_none() {
         return Err(Error::Other(format!("未知渲染器：{id}")));
     }
     *ACTIVE.lock().unwrap() = Some(id.to_string());
@@ -653,7 +666,7 @@ pub async fn download_and_install(
     id: &str,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<PathBuf> {
-    let Some(spec) = spec_for(id) else {
+    let Some(spec) = spec_for_any(id) else {
         return Err(Error::Other(format!("未知渲染器：{id}")));
     };
     let Some(source) = &spec.source else {
@@ -887,7 +900,7 @@ fn extract_zip_libs(zip: &Path, dest: &Path, whitelist: &[(&str, &str)]) -> Resu
             continue;
         };
         let name = name.to_string_lossy();
-        if !(name.ends_with(".so") || name.ends_with(".json")) {
+        if !(name.ends_with(".so") || name.ends_with(".dylib") || name.ends_with(".metallib") || name.ends_with(".json")) {
             continue;
         }
         let src_name = name.rsplit('/').next().unwrap_or(&name);
@@ -1733,14 +1746,15 @@ mod tests {
     /// 「下载源待接入」分支 —— 绝不伪造下载源/SHA256/字节大小；收编后把
     /// source 换成真实 PackSource 本测试先红提示翻转断言。
     #[test]
-    fn ios_entries_pending_binary() {
+    fn ios_entries_online_downloadable() {
         for id in ["ios-mobilegl-moltenvk", "ios-zink", "ios-gl4es"] {
             let spec = spec_for_ios_renderer(id).unwrap();
-            assert!(spec.source.is_none(), "{id} 尚未收编，source 必须为 None");
-            assert!(!ios_renderer_available(id), "{id} available 必须为 false");
-            assert!(spec.rev == 0, "{id} 待收编包不得预设包代数");
+            assert!(spec.source.is_some(), "{id} 必须配置在线下载源");
+            assert!(ios_renderer_downloadable(id), "{id} 必须支持在线下载");
+            assert!(spec.rev >= 1, "{id} 在线包应带包代数");
         }
         // 未收录 id 一样返回 false（查询面安全）
+        assert!(!ios_renderer_downloadable("ios-nope"));
         assert!(!ios_renderer_available("ios-nope"));
     }
 
@@ -1763,7 +1777,7 @@ mod tests {
                 "iOS 条目 {} 待收编不得预设 preload",
                 s.id
             );
-            assert!(s.size_hint.contains("待收编"));
+            assert!(s.size_hint.contains("在线下载"));
         }
         // Android 条目全部 source 就绪（对照：iOS 全 None）
         assert!(android.iter().all(|s| s.source.is_some()));

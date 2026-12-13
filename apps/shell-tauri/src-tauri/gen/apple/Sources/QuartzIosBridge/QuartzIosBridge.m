@@ -280,20 +280,51 @@ int quartz_ios_ensure_jit_ready(int timeout_seconds, char *out_buf, int out_len)
             return 1;
         }
         NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"com.quartz.launcher";
+        const char *enablerEnv = getenv("QUARTZ_IOS_JIT_ENABLER");
+        NSString *pref = enablerEnv ? [[NSString stringWithUTF8String:enablerEnv] lowercaseString] : @"auto";
+        const char *stripEnv = getenv("QUARTZ_IOS_STRIP_JIT26_SCRIPT");
+        BOOL stripJit26 = (stripEnv && strcmp(stripEnv, "1") == 0);
+        BOOL isIos26 = (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26);
+
         NSURL *url = nil;
-        NSString *enabler = @"";
-        if (quartz_is_trollstore_real()) {
-            enabler = @"apple-magnifier";
+        NSString *enabler = pref;
+        if ([pref isEqualToString:@"auto"] || pref.length == 0) {
+            if (quartz_is_trollstore_real()) {
+                enabler = @"trollstore";
+            } else if (@available(iOS 18.0, *)) {
+                enabler = @"stikdebug";
+            } else if (@available(iOS 17.4, *)) {
+                enabler = @"stikjit";
+            } else {
+                enabler = @"sidestore";
+            }
+        }
+
+        if ([enabler isEqualToString:@"trollstore"] || [enabler isEqualToString:@"apple-magnifier"]) {
             url = [NSURL URLWithString:[NSString stringWithFormat:
                 @"apple-magnifier://enable-jit?bundle-id=%@", bid]];
-        } else if (@available(iOS 17.4, *)) {
-            enabler = @"stikjit";
+        } else if ([enabler isEqualToString:@"stikdebug"]) {
+            if (isIos26 && !stripJit26) {
+                url = [NSURL URLWithString:[NSString stringWithFormat:
+                    @"stikdebug://enable-jit?bundle-id=%@&pid=%d&script=UniversalJIT26.js", bid, getpid()]];
+            } else {
+                url = [NSURL URLWithString:[NSString stringWithFormat:
+                    @"stikdebug://enable-jit?bundle-id=%@&pid=%d", bid, getpid()]];
+            }
+        } else if ([enabler isEqualToString:@"stikjit"]) {
             url = [NSURL URLWithString:[NSString stringWithFormat:
                 @"stikjit://enable-jit?bundle-id=%@&pid=%d", bid, getpid()]];
-        } else {
-            enabler = @"sidestore";
+        } else if ([enabler isEqualToString:@"stosdebug"]) {
+            url = [NSURL URLWithString:[NSString stringWithFormat:
+                @"stosdebug://enable-jit?bundle-id=%@&pid=%d", bid, getpid()]];
+        } else if ([enabler isEqualToString:@"jitstreamer"]) {
+            url = [NSURL URLWithString:[NSString stringWithFormat:
+                @"jitstreamer://enable?bundle-id=%@&pid=%d", bid, getpid()]];
+        } else if ([enabler isEqualToString:@"sidestore"]) {
             url = [NSURL URLWithString:[NSString stringWithFormat:
                 @"sidestore://sidejit-enable?pid=%d", getpid()]];
+        } else if ([enabler isEqualToString:@"manual"]) {
+            url = nil; // 手动附加调试器，不发深链直接进入有界等待
         }
         BOOL linkOk = url ? quartz_open_url_wait(url) : NO;
         NSLog(@"[QuartzJIT] enabler=%@ deep link -> %d", enabler, linkOk);

@@ -33,6 +33,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # 截图预览（read_screenshot_data 原图 base64 data URL）
 base64 = "0.22"
 quartz-core = { path = "../../../crates/quartz-core" }
+quartz-app = { path = "../../../crates/quartz-app" }
 
 # Android：JNI 解析真实可写存储目录（getExternalFilesDir / getFilesDir）
 [target.'cfg(target_os = "android")'.dependencies]

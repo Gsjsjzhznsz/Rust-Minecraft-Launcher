@@ -207,7 +207,7 @@ export type TaskFlow = {
   percent: number;
   done: boolean;
   error: string | null;
-  createdMs?: number;
+  createdMs: number;
   updatedMs: number;
 };
 export type FlowStep = {

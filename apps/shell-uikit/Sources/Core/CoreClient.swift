@@ -36,6 +36,54 @@ final class CoreClient {
         return value
     }
 
+    /// 跨平台统一 Rust 后端（quartz-app）同步命令调用，与 Android/Desktop 共享全部命令集。
+    func dispatch<T: Decodable>(cmd: String, args: [String: Any] = [:]) throws -> T {
+        let data = try JSONSerialization.data(withJSONObject: args)
+        let argsJSON = String(data: data, encoding: .utf8) ?? "{}"
+        return try cmd.withCString { cCmd in
+            try argsJSON.withCString { cArgs in
+                try decode(qz_uikit_dispatch(cCmd, cArgs))
+            }
+        }
+    }
+
+    /// 跨平台统一 Rust 后端（quartz-app）异步命令调用，实时接收事件流与终态结果。
+    func dispatchAsync(
+        cmd: String,
+        args: [String: Any] = [:],
+        onEvent: @escaping (_ event: String, _ payload: [String: Any]) -> Void,
+        completion: @escaping (Result<[String: Any], Error>) -> Void
+    ) {
+        let argsJSON: String
+        do {
+            let data = try JSONSerialization.data(withJSONObject: args)
+            argsJSON = String(data: data, encoding: .utf8) ?? "{}"
+        } catch {
+            completion(.failure(error))
+            return
+        }
+        let box = DispatchBox(onEvent: onEvent, completion: completion)
+        let ctx = Unmanaged.passRetained(box).toOpaque()
+        let cb: qz_progress_cb = { ptr, ctx in
+            guard let ptr, let ctx else { return }
+            let box = Unmanaged<DispatchBox>.fromOpaque(ctx).takeUnretainedValue()
+            let data = Data(String(cString: ptr).utf8)
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return
+            }
+            box.handle(obj)
+        }
+        let rc = cmd.withCString { cCmd in
+            argsJSON.withCString { cArgs in
+                qz_uikit_dispatch_async(cCmd, cArgs, cb, ctx)
+            }
+        }
+        if rc != 0 {
+            Unmanaged<DispatchBox>.fromOpaque(ctx).release()
+            completion(.failure(CoreError.ffi("异步命令启动失败：\(cmd)")))
+        }
+    }
+
     func initialize() throws -> EnvInfo {
         try decode(qz_uikit_init())
     }
@@ -115,6 +163,42 @@ final class CoreClient {
         if rc != 0 {
             Unmanaged<InstallBox>.fromOpaque(ctx).release()
             completion(.failure(CoreError.install("安装任务启动失败")))
+        }
+    }
+}
+
+private final class DispatchBox {
+    private let onEvent: (String, [String: Any]) -> Void
+    private let completion: (Result<[String: Any], Error>) -> Void
+    private var finished = false
+
+    init(
+        onEvent: @escaping (String, [String: Any]) -> Void,
+        completion: @escaping (Result<[String: Any], Error>) -> Void
+    ) {
+        self.onEvent = onEvent
+        self.completion = completion
+    }
+
+    func handle(_ obj: [String: Any]) {
+        if finished { return }
+        if (obj["done"] as? Bool) == true {
+            finished = true
+            let result: Result<[String: Any], Error>
+            if (obj["ok"] as? Bool) == true {
+                result = .success((obj["data"] as? [String: Any]) ?? [:])
+            } else {
+                result = .failure(CoreError.ffi((obj["error"] as? String) ?? "未知错误"))
+            }
+            DispatchQueue.main.async { [completion] in
+                completion(result)
+            }
+            Unmanaged.passUnretained(self).release()
+        } else if let event = obj["event"] as? String {
+            let payload = (obj["payload"] as? [String: Any]) ?? [:]
+            DispatchQueue.main.async { [onEvent] in
+                onEvent(event, payload)
+            }
         }
     }
 }

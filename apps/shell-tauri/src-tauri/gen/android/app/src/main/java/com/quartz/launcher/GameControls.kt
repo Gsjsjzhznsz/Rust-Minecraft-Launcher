@@ -558,33 +558,48 @@ class GameControls(
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun keyStyle(): GradientDrawable = GradientDrawable().apply {
-        setColor(0xB3141A26.toInt())
-        cornerRadius = dp(14).toFloat()
-        setStroke(dp(1), 0x66628895.toInt())
-    }
+    /** 现代毛玻璃质感按键样式（支持常态 / 按下高光 / 激活态切换）。 */
+    private fun keyStyle(pressed: Boolean = false, active: Boolean = false): GradientDrawable =
+        GradientDrawable().apply {
+            val fill = when {
+                active -> 0xCC0284C7.toInt()
+                pressed -> 0xD91E293B.toInt()
+                else -> 0xB8121824.toInt()
+            }
+            val stroke = when {
+                active -> 0xCC7DD3FC.toInt()
+                pressed -> 0xAA38BDF8.toInt()
+                else -> 0x52FFFFFF.toInt()
+            }
+            setColor(fill)
+            cornerRadius = dp(16).toFloat()
+            setStroke((1.2f * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
+        }
 
     private fun baseButton(label: String, wide: Boolean = false, small: Boolean = false): TextView {
         return TextView(context).apply {
             text = label
             gravity = Gravity.CENTER
-            textSize = if (small) 11f else 13f
-            setTextColor(0xFFE8EBF1.toInt())
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = if (small) 11.5f else 13f
+            letterSpacing = 0.02f
+            setTextColor(0xFFF8FAFC.toInt())
+            setShadowLayer(2f, 0f, 1f, 0x80000000.toInt())
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             background = keyStyle()
+            elevation = dp(2).toFloat()
             val w = when {
-                wide -> dp(96)
-                small -> dp(46)
-                else -> dp(56)
+                wide -> dp(100)
+                small -> dp(48)
+                else -> dp(58)
             }
-            val h = if (small) dp(40) else dp(50)
+            val h = if (small) dp(42) else dp(52)
             layoutParams = LinearLayout.LayoutParams(w, h).apply {
                 setMargins(dp(4), dp(4), dp(4), dp(4))
             }
         }
     }
 
-    /** 按下/抬起键的按钮（touch 事件即键事件，长按持续）。 */
+    /** 按下/抬起键的按钮（毛玻璃高光 + 丝滑按压缩放反馈，长按持续）。 */
     private fun button(
         label: String,
         keycode: Int,
@@ -597,12 +612,14 @@ class GameControls(
         view.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.alpha = 0.6f
+                    v.background = keyStyle(pressed = true)
+                    v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(65).start()
                     forwardKey(keycode, 1)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.alpha = 1f
+                    v.background = keyStyle(pressed = false)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
                     forwardKey(keycode, 0)
                     true
                 }
@@ -624,7 +641,8 @@ class GameControls(
     private fun toggleSprint(tv: TextView) {
         sprinting = !sprinting
         tv.text = if (sprinting) "疾跑中" else "疾跑"
-        tv.alpha = if (sprinting) 0.6f else 1f
+        tv.background = keyStyle(active = sprinting)
+        tv.animate().scaleX(if (sprinting) 0.96f else 1f).scaleY(if (sprinting) 0.96f else 1f).setDuration(80).start()
         forwardKey(KeyEvent.KEYCODE_CTRL_LEFT, if (sprinting) 1 else 0)
     }
 

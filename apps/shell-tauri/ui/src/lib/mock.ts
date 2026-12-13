@@ -1012,6 +1012,130 @@ const commands: Record<string, Cmd> = {
   ],
   read_log_tail: () =>
     "[12:00:01] [main/INFO]: Setting user: Steve\n[12:00:02] [Render thread/INFO]: Backend library: LWJGL",
+  quartz_dispatch: (a) => {
+    const cmd = String(a?.cmd ?? "");
+    const args = (a?.args as Record<string, unknown> | undefined) ?? {};
+    const store = (window as unknown as { __qzMock?: Record<string, unknown> });
+    if (!store.__qzMock) {
+      store.__qzMock = {
+        gfx: {
+          fsrPreset: "off",
+          fsrRcas: 2,
+          resolutionScale: 1.0,
+          mobileglBackend: "vulkan",
+          vsync: true,
+          maxFps: 0,
+          nativeRetina: true,
+          fsrScale: 1.0,
+          rcasSharpness: 0.33,
+        },
+        theme: {
+          presetStyle: "frosted_glass",
+          shape: "rounded",
+          cornerRadiusDp: 16,
+          opacity: 0.78,
+          bgColor: "#B8121824",
+          activeBgColor: "#CC0284C7",
+          borderColor: "#52FFFFFF",
+          textColor: "#F8FAFC",
+          borderWidthDp: 1.2,
+          pressScale: 0.93,
+          hapticFeedback: true,
+          showIcons: true,
+        },
+        input: {
+          keyboardMouseEnabled: true,
+          autoHideTouchControls: true,
+          pointerCapture: true,
+          mouseSensitivity: 1.0,
+          scrollSpeed: 1.0,
+          invertScroll: false,
+          swapCmdCtrl: false,
+          enableSideButtons: true,
+          gamepadEnabled: true,
+        },
+        mpSession: null,
+      };
+    }
+    const m = store.__qzMock as Record<string, Record<string, unknown> | null>;
+    if (cmd === "graphics.settings_get") return { ...(m.gfx as Record<string, unknown>) };
+    if (cmd === "graphics.settings_update") {
+      const next = { ...(m.gfx as Record<string, unknown>), ...args };
+      const scaleMap: Record<string, number> = {
+        off: 1.0,
+        ultra_quality: 0.77,
+        quality: 0.67,
+        balanced: 0.59,
+        performance: 0.5,
+      };
+      next.fsrScale = scaleMap[String(next.fsrPreset ?? "off")] ?? 1.0;
+      next.rcasSharpness = Math.round((Number(next.fsrRcas ?? 2) / 6) * 100) / 100;
+      m.gfx = next;
+      return { ...next };
+    }
+    if (cmd === "controls.theme_get") return { ...(m.theme as Record<string, unknown>) };
+    if (cmd === "controls.theme_update") {
+      m.theme = { ...(m.theme as Record<string, unknown>), ...args };
+      return { ...(m.theme as Record<string, unknown>) };
+    }
+    if (cmd === "controls.presets") {
+      return {
+        presets: [
+          { id: "modern_pro", name: "全能触控（推荐）", description: "左侧丝滑摇杆 + 快捷疾跑/潜行/背包/丢弃/视角/F3/聊天 + 右侧大触控动作区", recommendedStyle: "frosted_glass" },
+          { id: "pvp_claw", name: "四指 PvP", description: "左上连击/右上格挡四指操控 + 双击 W 疾跑 + 副手切换 + 防误触布局", recommendedStyle: "neon_edge" },
+          { id: "minimal_pad", name: "极简纯净", description: "低遮挡高透明摇杆与核心移动/跳跃/潜行键，视野最大化", recommendedStyle: "minimal_outline" },
+        ],
+      };
+    }
+    if (cmd === "controls.apply_preset") {
+      return { applied: true, id: String(args.name ?? args.presetId ?? "modern_pro"), presetId: String(args.presetId ?? "modern_pro") };
+    }
+    if (cmd === "input.settings_get") return { ...(m.input as Record<string, unknown>) };
+    if (cmd === "input.settings_update") {
+      m.input = { ...(m.input as Record<string, unknown>), ...args };
+      return { ...(m.input as Record<string, unknown>) };
+    }
+    if (cmd === "multiplayer.status") return { active: m.mpSession !== null, mode: "auto", session: m.mpSession };
+    if (cmd === "multiplayer.detect_lan_port") {
+      return { detected: true, port: 54321, reachable: true, sourceLog: "latest.log" };
+    }
+    if (cmd === "multiplayer.create_room") {
+      const port = Number(args.port ?? 54321);
+      const sess = {
+        role: "host",
+        inviteCode: "QZ-7K4M-9P2X",
+        roomName: String(args.roomName ?? "Quartz 联机房间"),
+        localPort: port,
+        relayEndpoint: "auto://quartz-relay",
+        joinAddress: `127.0.0.1:${port}`,
+        autoDetectedPort: true,
+        createdAt: Math.floor(Date.now() / 1000),
+      };
+      m.mpSession = sess;
+      return { created: true, shareLink: `quartz://join/${sess.inviteCode}`, session: sess };
+    }
+    if (cmd === "multiplayer.join_room") {
+      const code = String(args.inviteCode ?? "").trim().toUpperCase();
+      if (!code.startsWith("QZ-")) throw new Error("邀请码格式无效，应为 QZ-XXXX-XXXX");
+      const sess = {
+        role: "guest",
+        inviteCode: code,
+        roomName: `房间 #${code.slice(-4)}`,
+        localPort: 54321,
+        relayEndpoint: "auto://quartz-relay",
+        joinAddress: "127.0.0.1:54321",
+        autoDetectedPort: true,
+        createdAt: Math.floor(Date.now() / 1000),
+      };
+      m.mpSession = sess;
+      return { joined: true, quickPlayAddress: sess.joinAddress, session: sess };
+    }
+    if (cmd === "multiplayer.leave_room") {
+      m.mpSession = null;
+      return { left: true };
+    }
+    return {};
+  },
 };
 
 /* ============ 安装入口 ============ */
