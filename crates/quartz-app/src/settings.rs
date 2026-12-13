@@ -126,11 +126,14 @@ pub fn java_status(majors: &[u32]) -> Value {
     let list: Vec<Value> = majors
         .iter()
         .map(|&major| {
+            let online = runtime::spec_available(major);
             json!({
                 "major": major,
                 "installed": runtime::is_installed(major),
                 "version": runtime::installed_version(major),
-                "available": runtime::spec_available(major),
+                "available": online,
+                "onlineDownloadable": online,
+                "iosPresigned": cfg!(target_os = "ios") && matches!(major, 8 | 17 | 21 | 25),
                 "installDir": runtime::install_dir(major).to_string_lossy(),
             })
         })
@@ -186,6 +189,9 @@ pub fn renderers_list() -> Value {
                 "installed": installed,
                 "active": active == spec.id,
                 "downloadable": spec.source.is_some(),
+                "onlineDownloadable": spec.source.is_some(),
+                "installDir": renderers::install_dir(spec.id).to_string_lossy(),
+                "platform": if cfg!(target_os = "ios") { "ios" } else { "android" },
             })
         })
         .collect();

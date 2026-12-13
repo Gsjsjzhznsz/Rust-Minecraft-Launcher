@@ -526,6 +526,9 @@ pub async fn prepare(opts: &LaunchOptions, sink: &dyn EventSink) -> Result<Launc
 
     let jre_root = runtime::install_dir(java_major);
     let mut renderer_env = renderers::launch_env(&renderer);
+    // 跨平台 FSR 1.0 + RCAS + 分辨率缩放 + MobileGL 后端（Android & iOS 均生效）
+    let gfx_cfg = crate::graphics::load();
+    renderer_env.extend(crate::graphics::build_graphics_launch_env(&gfx_cfg, &renderer));
     if cfg!(target_os = "ios") {
         renderer_env.extend(crate::ios::build_ios_launch_env(&ios_cfg, &renderer));
     }

@@ -7,13 +7,17 @@
 //!   覆盖主流启动器（PCL2 / HMCL / FCL / Zalith / Modrinth）全部核心能力。
 
 pub mod accounts;
+pub mod controls;
 pub mod diagnostics;
 pub mod downloads;
 pub mod events;
+pub mod graphics;
+pub mod input;
 pub mod instances;
 pub mod ios;
 pub mod launch;
 pub mod modpacks;
+pub mod multiplayer;
 pub mod servers;
 pub mod settings;
 
@@ -124,6 +128,27 @@ pub const CAPABILITIES: &[&str] = &[
     "ios.settings_update",
     "ios.jit_plan",
     "ios.resolve_renderer",
+    // 跨平台 FSR 1.0 + RCAS 图形增强（Android & iOS 共享）
+    "graphics.settings_get",
+    "graphics.settings_update",
+    // 现代控件主题、预设与导入导出
+    "controls.presets",
+    "controls.apply_preset",
+    "controls.theme_get",
+    "controls.theme_update",
+    "controls.export",
+    "controls.import",
+    // 零手动配置自动联机
+    "multiplayer.status",
+    "multiplayer.detect_lan_port",
+    "multiplayer.create_room",
+    "multiplayer.join_room",
+    "multiplayer.leave_room",
+    // 实体键盘与鼠标外设支持
+    "input.settings_get",
+    "input.settings_update",
+    "input.map_hid_key",
+    "input.map_android_key",
 ];
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -372,7 +397,7 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
                         .collect()
                 })
                 .filter(|v: &Vec<u32>| !v.is_empty())
-                .unwrap_or_else(|| vec![8, 17, 21]);
+                .unwrap_or_else(|| vec![8, 17, 21, 25]);
             Ok(settings::java_status(&majors))
         }
         "java.download" => {
@@ -483,6 +508,65 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
                 "fsrPreset": cfg.fsr_preset,
                 "fsrScale": ios::fsr_scale_for(&cfg.fsr_preset),
                 "env": env,
+            }))
+        }
+
+        // ---- 跨平台 FSR 1.0 + RCAS 图形增强 ----
+        "graphics.settings_get" => Ok(graphics::get()),
+        "graphics.settings_update" => graphics::update(&args),
+
+        // ---- 现代控件主题、预设与导入导出 ----
+        "controls.presets" => Ok(controls::list_presets()),
+        "controls.apply_preset" => {
+            let preset_id = req_str(&args, "presetId")?;
+            let save_as = args.get("name").and_then(Value::as_str);
+            controls::apply_preset(preset_id, save_as)
+        }
+        "controls.theme_get" => Ok(controls::theme_get()),
+        "controls.theme_update" => controls::theme_update(&args),
+        "controls.export" => controls::export_layout(req_str(&args, "name")?),
+        "controls.import" => {
+            let name = req_str(&args, "name")?;
+            let payload = req_str(&args, "payload")?;
+            let activate = args.get("activate").and_then(Value::as_bool).unwrap_or(true);
+            controls::import_layout(name, payload, activate)
+        }
+
+        // ---- 零手动配置自动联机 ----
+        "multiplayer.status" => Ok(multiplayer::status()),
+        "multiplayer.detect_lan_port" => {
+            let inst = args.get("instanceId").and_then(Value::as_str);
+            Ok(multiplayer::detect_lan_port(inst))
+        }
+        "multiplayer.create_room" => multiplayer::create_room(&args),
+        "multiplayer.join_room" => multiplayer::join_room(req_str(&args, "inviteCode")?),
+        "multiplayer.leave_room" => Ok(multiplayer::leave_room()),
+
+        // ---- 实体键鼠外设支持 ----
+        "input.settings_get" => Ok(input::get()),
+        "input.settings_update" => input::update(&args),
+        "input.map_hid_key" => {
+            let usage = args
+                .get("usage")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "缺少必填参数：usage".to_string())? as u32;
+            let swap = args
+                .get("swapCmdCtrl")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| input::load().swap_cmd_ctrl);
+            Ok(json!({
+                "usage": usage,
+                "glfw": input::map_hid_usage_to_glfw(usage, swap),
+            }))
+        }
+        "input.map_android_key" => {
+            let keycode = args
+                .get("keycode")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "缺少必填参数：keycode".to_string())? as i32;
+            Ok(json!({
+                "keycode": keycode,
+                "glfw": input::map_android_keycode_to_glfw(keycode),
             }))
         }
 
@@ -828,5 +912,128 @@ inactivityFpsLimit:30
         assert_eq!(patched.matches("inactivityFpsLimit:260").count(), 1);
         assert_eq!(ios::patch_options_txt_afk_fps(&tmp).unwrap(), false);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn android_fsr_controls_multiplayer_and_input() {
+        let _g = test_lock();
+
+        // 1. 跨平台 FSR 1.0 + RCAS（Android mobilegl 与 iOS ios-mobilegl-moltenvk 共用）
+        let gfx = dispatch(
+            "graphics.settings_update",
+            json!({
+                "fsrPreset": "balanced",
+                "fsrRcas": 4,
+                "resolutionScale": 0.9,
+                "mobileglBackend": "vulkan",
+                "vsync": false,
+                "maxFps": 120
+            }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(gfx["fsrPreset"], "balanced");
+        assert_eq!(gfx["fsrRcas"], 4);
+        assert_eq!(gfx["maxFps"], 120);
+        let env_android = graphics::build_graphics_launch_env(&graphics::load(), "mobilegl");
+        assert!(env_android.iter().any(|(k, v)| k == "QUARTZ_FSR_ENABLED" && v == "1"));
+        assert!(env_android.iter().any(|(k, v)| k == "MG_FSR_ENABLE" && v == "1"));
+        assert!(env_android.iter().any(|(k, v)| k == "MOBILEGL_BACKEND_TYPE" && v == "DirectVulkan"));
+
+        // 2. 现代控件主题、预设与导入导出
+        let presets = dispatch("controls.presets", json!({}), &NoopSink).await.unwrap();
+        assert_eq!(presets["presets"].as_array().unwrap().len(), 3);
+        let theme = dispatch(
+            "controls.theme_update",
+            json!({ "presetStyle": "neon_edge", "shape": "pill", "pressScale": 0.92 }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(theme["presetStyle"], "neon_edge");
+        assert_eq!(theme["shape"], "pill");
+        let applied = dispatch(
+            "controls.apply_preset",
+            json!({ "presetId": "pvp_claw", "name": "my-pvp" }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied["applied"], true);
+        let exported = dispatch("controls.export", json!({ "name": "my-pvp" }), &NoopSink)
+            .await
+            .unwrap();
+        let payload = exported["payload"].as_str().unwrap();
+        let imported = dispatch(
+            "controls.import",
+            json!({ "name": "my-pvp-copy", "payload": payload, "activate": false }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported["imported"], true);
+
+        // 3. 零手动配置自动联机（日志端口自动解析 + 邀请码一键开房/加入）
+        let port = multiplayer::extract_lan_port_from_log(
+            "[12:00:01] [Render thread/INFO]: 本地游戏已在端口 54321 上开启\n",
+        );
+        assert_eq!(port, Some(54321));
+        let room = dispatch(
+            "multiplayer.create_room",
+            json!({ "port": 54321, "roomName": "好友生存" }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        let code = room["session"]["inviteCode"].as_str().unwrap().to_string();
+        assert!(code.starts_with("QZ-"));
+        let joined = dispatch(
+            "multiplayer.join_room",
+            json!({ "inviteCode": code }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(joined["joined"], true);
+        assert_eq!(joined["session"]["localPort"], 54321);
+        let left = dispatch("multiplayer.leave_room", json!({}), &NoopSink)
+            .await
+            .unwrap();
+        assert_eq!(left["left"], true);
+
+        // 4. 实体键鼠设置与 HID / Android 键码映射
+        let inp = dispatch(
+            "input.settings_update",
+            json!({
+                "keyboardMouseEnabled": true,
+                "autoHideTouchControls": true,
+                "pointerCapture": true,
+                "mouseSensitivity": 1.6,
+                "swapCmdCtrl": true
+            }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(inp["autoHideTouchControls"], true);
+        // HID 0x1A = W -> GLFW 87; HID 0xE3 (Left Cmd) with swapCmdCtrl=true -> GLFW 341 (Left Ctrl)
+        let hid_w = dispatch("input.map_hid_key", json!({ "usage": 0x1A }), &NoopSink)
+            .await
+            .unwrap();
+        assert_eq!(hid_w["glfw"], 87);
+        let hid_cmd = dispatch(
+            "input.map_hid_key",
+            json!({ "usage": 0xE3, "swapCmdCtrl": true }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(hid_cmd["glfw"], 341);
+        // Android KEYCODE_SPACE (62) -> GLFW 32
+        let and_space = dispatch("input.map_android_key", json!({ "keycode": 62 }), &NoopSink)
+            .await
+            .unwrap();
+        assert_eq!(and_space["glfw"], 32);
     }
 }
