@@ -365,7 +365,13 @@ pub async fn sunrise_native_stop() -> Result<serde_json::Value, String> {
                         .ok()?
                         .l()
                         .ok()?;
-                    env.call_static_method(cls, method, "()V", &[]).ok()?;
+                    env.call_static_method(
+                        jni::objects::JClass::from(cls),
+                        method,
+                        "()V",
+                        &[],
+                    )
+                    .ok()?;
                     Some(())
                 })();
                 if ok.is_some() {
