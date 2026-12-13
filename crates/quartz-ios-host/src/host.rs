@@ -324,6 +324,7 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
     }
     set_env("JAVA_HOME", &spec.jre_root.to_string_lossy());
     set_env("HACK_IGNORE_START_ON_FIRST_THREAD", "1");
+    set_env("QUARTZ_NATIVES_DIR", &spec.natives_dir.to_string_lossy());
     set_env("QUARTZ_GAME_CWD", &spec.working_dir.to_string_lossy());
     let path = format!(
         "{}/bin:/usr/bin:/bin:{}",
