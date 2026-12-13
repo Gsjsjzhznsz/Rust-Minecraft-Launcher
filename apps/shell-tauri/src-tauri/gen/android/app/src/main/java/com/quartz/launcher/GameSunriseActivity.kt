@@ -201,7 +201,7 @@ class GameSunriseActivity : Activity() {
         // GameControls 之下 —— 控件在边缘角落，日志窗居中顶部不遮）。
         logOverlay = TextView(this).apply {
             setTextColor(0xFFFFFFFF.toInt())
-            setBackgroundColor(0x88000000)
+            setBackgroundColor(0x88000000.toInt())
             textSize = 11f
             typeface = android.graphics.Typeface.MONOSPACE
             maxLines = 14
@@ -273,13 +273,14 @@ class GameSunriseActivity : Activity() {
 
     /** v0.2.81：sticky immersive（老 API，targetSdk 28 正路）。 */
     private fun enterImmersive() {
+        val v = android.view.View
         window.decorView.systemUiVisibility =
-            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
-                or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            v.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                v.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                v.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                v.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                v.SYSTEM_UI_FLAG_FULLSCREEN or
+                v.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
