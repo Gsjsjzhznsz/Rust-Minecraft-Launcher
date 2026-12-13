@@ -401,6 +401,15 @@ jobs:
             echo "[ci] 未指定 release_tag，跳过发布（仅上传 Artifact）"
             exit 0
           fi
+          # v0.2.81 教训（用户 MT 实锤：Quartz-v0.2.81.apk 包内 0.2.79/2079）：
+          # APK 文件名跟 release_tag 走，包内 versionName/versionCode 是 tauri.conf.json
+          # 静态字段——发版必须 tag 与包内 version 一致，否则中止。
+          CONF=$(python3 -c "import json;print(json.load(open('apps/shell-tauri/src-tauri/tauri.conf.json'))['version'])")
+          if [ "v$CONF" != "$TAG" ]; then
+            echo "[ci] ✗ 发版中止：release_tag=$TAG 与 tauri.conf.json 包内 version=$CONF 不一致 —— 先 bump tauri.conf.json version 再发版"
+            exit 1
+          fi
+          echo "[ci] 发版一致性校验通过：tag=$TAG = 包内 version=$CONF"
           cp /home/z/my-project/download/Quartz.apk "/tmp/Quartz-${TAG}.apk"
           NOTES="$REL_NOTES"
           if [ -z "$NOTES" ]; then
