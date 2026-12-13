@@ -2724,7 +2724,7 @@ async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
     // 若本地文件仍不存在则视为缺失并重新从皮肤站拉取。
     if let Some(ref mut spec) = acc.skin {
         if !spec.path.is_file() {
-            let current = skin::skin_file(&acc.uuid);
+            let current = quartz_core::skin::skin_file(&acc.uuid);
             if current.is_file() {
                 spec.path = current;
             }
@@ -2732,7 +2732,7 @@ async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
     }
     if let Some(ref cp) = acc.cape_path {
         if !Path::new(cp).is_file() {
-            let current = skin::cape_file(&acc.uuid);
+            let current = quartz_core::skin::cape_file(&acc.uuid);
             if current.is_file() {
                 acc.cape_path = Some(current.to_string_lossy().into_owned());
             }
