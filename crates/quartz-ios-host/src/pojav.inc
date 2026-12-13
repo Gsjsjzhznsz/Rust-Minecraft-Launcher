@@ -222,6 +222,29 @@ pub fn renderer_candidates(base_dir: &str, pack_id: &str, egl_lib: &str) -> Vec<
     out
 }
 
+/// Prisma2 的等价布局是单个 `Frameworks/`：渲染器 dylib 与 LWJGL 原生库
+/// 同目录。Quartz 的可写 native stage 就是该目录；优先直接从这里装载，
+/// 不依赖 `<game_root>/renderers` 软链是否被沙盒/重装破坏。
+pub fn native_renderer_candidates(pack_id: &str, egl_lib: &str) -> Vec<PathBuf> {
+    let Ok(dir) = std::env::var("QUARTZ_NATIVES_DIR") else {
+        return Vec::new();
+    };
+    if dir.trim().is_empty() {
+        return Vec::new();
+    }
+    let base = PathBuf::from(dir);
+    let mut out = vec![base.join(egl_lib)];
+    let full_name = format!(
+        "lib{}.dylib",
+        egl_lib.trim_start_matches("lib").trim_end_matches(".dylib")
+    );
+    if full_name != egl_lib {
+        out.push(base.join(&full_name));
+    }
+    out.push(base.join(pack_id).join(egl_lib));
+    out
+}
+
 /// 单个候选的装载尝试记录（诊断串拼装的载体）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum CandidateOutcome {
@@ -496,7 +519,12 @@ mod ios_impl {
             return Ok(()); // 幂等：已装载成功
         }
 
-        let candidates = renderer_candidates(base_dir, pack_id, egl_lib);
+        let mut candidates = renderer_candidates(base_dir, pack_id, egl_lib);
+        for p in native_renderer_candidates(pack_id, egl_lib) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
         let mut attempts: Vec<(String, CandidateOutcome)> = Vec::new();
         let mut handle: *mut c_void = std::ptr::null_mut();
         for path in &candidates {
