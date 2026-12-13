@@ -31,6 +31,7 @@ pub mod horizon;
 pub mod inputbus;
 pub mod instance;
 pub mod jvmops;
+pub mod lang;
 pub mod lwjgl;
 pub mod meta;
 pub mod mirror;
