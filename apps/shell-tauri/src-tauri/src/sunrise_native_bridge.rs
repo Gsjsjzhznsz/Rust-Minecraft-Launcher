@@ -46,6 +46,48 @@ fn prepared_root() -> Result<std::path::PathBuf, String> {
     Ok(root)
 }
 
+/// Android Locale 语言标签 → MC 语言代码（v0.2.81，用户报障「为什么 mc
+/// 不是默认跟随系统语言」）。引擎语义实锤：
+/// third_party/sunrise sunrise-client-render/src/settings.rs parse →
+/// `language: f.string("lang")`（options.txt 的 lang 键），缺省回退
+/// sunrise-game-data/src/lang.rs `pub const DEFAULT: &str = "en_us"`；
+/// 加载点 resource_load_client.rs `Language::load(&[...], &settings.language)`。
+/// 引擎不带系统 locale 探测 —— 跟随系统必须由启动器落 options.txt。
+/// 中文三码特判：MC 语言文件只有 zh_cn/zh_tw/zh_hk（zh_sg 简体归 zh_cn、
+/// zh_mo 粤语归 zh_hk）；其余语言 toLanguageTag 小写 + 首两段
+/// （zh-CN→zh_cn，en-US→en_us），引擎缺语言文件时自动回退英文，无害。
+#[cfg(target_os = "android")]
+fn mc_lang_code(tag: &str) -> String {
+    let t = tag.trim().to_ascii_lowercase().replace('-', "_");
+    match t.as_str() {
+        "zh" | "zh_cn" | "zh_sg" => "zh_cn".into(),
+        "zh_tw" => "zh_tw".into(),
+        "zh_hk" | "zh_mo" => "zh_hk".into(),
+        _ => t.split('_').take(2).collect::<Vec<&str>>().join("_"),
+    }
+}
+
+/// options.txt 缺 lang 行时按系统语言补一行（「默认跟随系统、用户选择
+/// 优先」：用户在游戏内改过语言后 options.txt 含 lang 行，此处不覆盖；
+/// 文件缺失/写失败静默 —— 语言跟随是体验增强，不得阻塞启动链）。
+#[cfg(target_os = "android")]
+fn ensure_options_lang(game_dir: &str, code: &str) {
+    if code.is_empty() {
+        return;
+    }
+    let path = std::path::Path::new(game_dir).join("options.txt");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.lines().any(|l| l.trim_start().starts_with("lang:")) {
+        return;
+    }
+    let mut out = text;
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!("lang:{code}\n"));
+    let _ = std::fs::write(&path, out);
+}
+
 /// 引擎状态 JSON 直读（filesDir/sunrise-engine-status.json；缺失 = 未启动）。
 #[cfg(target_os = "android")]
 fn engine_status_json() -> serde_json::Value {
@@ -111,6 +153,32 @@ fn android_launch(resources: &str, home: &str, game_dir: &str) -> Result<(), Str
         let mirror = std::path::Path::new(&files_dir).join("sunrise-launch.json");
         std::fs::write(&mirror, &body)
             .map_err(|e| format!("写入内部目录 {} 失败：{e}", mirror.display()))?;
+
+        // v0.2.81：MC 语言默认跟随系统（用户报障「为什么 mc 不是默认跟随
+        // 系统语言」）。JNI 取系统 Locale → toLanguageTag → MC 代码，写
+        // game_dir/options.txt 的 lang 行（仅缺行时写，用户游戏内选择优先；
+        // 任何失败静默 —— 增强不得阻塞启动链）。
+        let locale_tag: Option<String> = (|| -> Option<String> {
+            let loc = env
+                .call_static_method(
+                    "java/util/Locale",
+                    "getDefault",
+                    "()Ljava/util/Locale;",
+                    &[],
+                )
+                .ok()?
+                .l()
+                .ok()?;
+            let tag = env
+                .call_method(&loc, "toLanguageTag", "()Ljava/lang/String;", &[])
+                .ok()?
+                .l()
+                .ok()?;
+            env.get_string((&tag).into()).ok().map(|s| s.into())
+        })();
+        if let Some(tag) = locale_tag {
+            ensure_options_lang(game_dir, &mc_lang_code(&tag));
+        }
 
         // ② 应用自有类经 context ClassLoader 装载（新 attach 线程的
         //    FindClass 只查系统加载器 —— 实锤根因，见函数头注释）。

@@ -2,11 +2,15 @@ package com.quartz.launcher
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
 
 /**
  * :game 进程 Sunrise 引擎宿主（v0.2.78 宿主复用，用户裁定四步路线第二步：
@@ -131,6 +135,13 @@ class GameSunriseActivity : Activity() {
     private lateinit var gameView: SunriseGameView
     private var started = false
 
+    // v0.2.81：启动日志 overlay（用户报障「为什么不像 wasm-port 一样启动过程
+    // 显示日志」—— wasm-port 启动页实时滚动引擎日志，Rust 版此前启动期
+    // 纯黑屏无任何可视输出）。半透明 TextView 尾随 sunrise-engine.log，
+    // 引擎 running（画面已出）1.5s 后自动隐藏，failed 时保留供拍照反馈。
+    private lateinit var logOverlay: TextView
+    private var logThread: Thread? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         instance = this
@@ -142,6 +153,12 @@ class GameSunriseActivity : Activity() {
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         )
+        // v0.2.81：sticky immersive（状态栏+导航栏全藏，下滑临时呼出）。
+        // targetSdk 28 用 systemUiVisibility 老 API（Pojav/ZL2 同款；
+        // WindowInsetsController 是 API 30+）。主题 QuartzNativeTheme 已藏
+        // 状态栏，这里补导航栏与沉浸行为；焦点丢失（对话框/切走）恢复时
+        // 重设（onWindowFocusChanged）。
+        enterImmersive()
 
         // 底层：游戏 surface。
         val surfaceView = SurfaceView(this)
@@ -180,7 +197,25 @@ class GameSunriseActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        // v0.2.81：启动日志 overlay（贴顶部，surface/gameView 之上、
+        // GameControls 之下 —— 控件在边缘角落，日志窗居中顶部不遮）。
+        logOverlay = TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt())
+            setBackgroundColor(0x88000000)
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            maxLines = 14
+            setPadding(24, 16, 24, 16)
+            text = "Sunrise 26.3 启动中…"
+        }
+        frame.addView(
+            logOverlay,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL })
         setContentView(frame)
+        startLogOverlay()
 
         // 顶层：控件 overlay（原样复用；gameView=null —— 灵敏度面板落
         // ControlLayoutStore 兜底，GameSdlActivity 同款）。
@@ -236,6 +271,68 @@ class GameSunriseActivity : Activity() {
         finish()
     }
 
+    /** v0.2.81：sticky immersive（老 API，targetSdk 28 正路）。 */
+    private fun enterImmersive() {
+        window.decorView.systemUiVisibility =
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) enterImmersive()
+    }
+
+    /** v0.2.81：启动日志尾随线程（500ms 轮询 sunrise-engine.log 尾 14 行 +
+     *  sunrise-engine-status.json 状态）。running 连续 3 拍（画面已出 1.5s）
+     *  → 主线程隐藏 overlay；failed 保留（尾部即错误现场）；文件未生成
+     *  时显示等待文案（引擎首行日志写出前 sunrise-engine.log 不存在）。 */
+    private fun startLogOverlay() {
+        val logFile = java.io.File(filesDir, "sunrise-engine.log")
+        val statusFile = java.io.File(filesDir, "sunrise-engine-status.json")
+        val ui = Handler(Looper.getMainLooper())
+        var runningHits = 0
+        logThread = Thread {
+            while (!Thread.currentThread().isInterrupted) {
+                try {
+                    val state = runCatching {
+                        Regex("\"state\":\"([a-z_]+)\"").find(statusFile.readText())
+                            ?.groupValues?.get(1) ?: "stopped"
+                    }.getOrDefault("stopped")
+                    if (state == "running") {
+                        runningHits++
+                        if (runningHits >= 3) {
+                            ui.post { logOverlay.visibility = android.view.View.GONE }
+                            break
+                        }
+                    } else {
+                        runningHits = 0
+                        val tail = runCatching {
+                            logFile.readText().trimEnd().split('\n').takeLast(14)
+                                .joinToString("\n")
+                        }.getOrDefault("（等引擎首行日志…）")
+                        val head = when (state) {
+                            "failed" -> "引擎启动失败："
+                            "stopped" -> "Sunrise 26.3 启动中…"
+                            else -> "Sunrise 26.3 启动中（$state）…"
+                        }
+                        ui.post { logOverlay.text = "$head\n$tail" }
+                    }
+                } catch (_: Throwable) {
+                }
+                try {
+                    Thread.sleep(500)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }.also { it.isDaemon = true; it.start() }
+    }
+
     private fun stopEngine() {
         if (!started) return
         started = false
@@ -257,6 +354,8 @@ class GameSunriseActivity : Activity() {
 
     override fun onDestroy() {
         stopEngine()
+        logThread?.interrupt()
+        logThread = null
         GameIpc.sunriseDirect = false
         if (instance === this) {
             instance = null
