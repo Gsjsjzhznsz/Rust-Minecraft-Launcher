@@ -12,15 +12,6 @@ name: Pages（文档站 + UI 演示）
 # 站点地址：https://gsjsjzhznsz.github.io/Rust-Minecraft-Launcher/
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/docs/**"
-      - "apps/shell-tauri/ui/**"
-      - ".github/workflows/pages.yml"
-  schedule:
-    # 每日 UTC 21:17 = 北京时间 05:17
-    - cron: "17 21 * * *"
   workflow_dispatch:
 
 permissions:
