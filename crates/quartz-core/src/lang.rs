@@ -61,7 +61,15 @@ mod tests {
     /// 中文小写化。根 workspace cargo test 实跑。
     #[test]
     fn mc_lang_code_maps_all_zh_variants() {
-        for tag in ["zh", "zh-CN", "zh_CN", "zh-SG", "zh-Hans-CN", "zh-Hans", "zh-Hans-SG"] {
+        for tag in [
+            "zh",
+            "zh-CN",
+            "zh_CN",
+            "zh-SG",
+            "zh-Hans-CN",
+            "zh-Hans",
+            "zh-Hans-SG",
+        ] {
             assert_eq!(mc_lang_code(tag), "zh_cn", "tag={tag}");
         }
         for tag in ["zh-TW", "zh_TW", "zh-Hant-TW", "zh-Hant"] {
@@ -94,7 +102,10 @@ mod tests {
         std::fs::write(&path, "musicVolume:0.5\n").unwrap();
         ensure_options_lang(dir.to_str().unwrap(), "zh_cn");
         let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, "musicVolume:0.5\nlang:zh_cn\n", "缺 lang 行补写且原文保留");
+        assert_eq!(
+            text, "musicVolume:0.5\nlang:zh_cn\n",
+            "缺 lang 行补写且原文保留"
+        );
         ensure_options_lang(dir.to_str().unwrap(), "en_us");
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text, "musicVolume:0.5\nlang:zh_cn\n", "已有 lang 行不覆盖");
