@@ -2720,9 +2720,28 @@ async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
     };
     let mut acc = acc0.clone();
     let is_authlib = matches!(acc.kind, auth::AccountKind::Authlib);
-    let mut source = if acc.skin.is_some() { "local" } else { "none" };
+    // iOS 重装/更新后沙盒容器 UUID 会变化，旧绝对路径会失效；先按当前容器路径兜底修正，
+    // 若本地文件仍不存在则视为缺失并重新从皮肤站拉取。
+    if let Some(ref mut spec) = acc.skin {
+        if !spec.path.is_file() {
+            let current = skin::skin_file(&acc.uuid);
+            if current.is_file() {
+                spec.path = current;
+            }
+        }
+    }
+    if let Some(ref cp) = acc.cape_path {
+        if !Path::new(cp).is_file() {
+            let current = skin::cape_file(&acc.uuid);
+            if current.is_file() {
+                acc.cape_path = Some(current.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let has_valid_skin = acc.skin.as_ref().is_some_and(|s| s.path.is_file());
+    let mut source = if has_valid_skin { "local" } else { "none" };
     let mut note: Option<String> = None;
-    if is_authlib && acc.skin.is_none() {
+    if is_authlib && !has_valid_skin {
         match acc.authlib_server.as_deref().filter(|s| !s.is_empty()) {
             None => {
                 note = Some("账号缺少认证服务器地址，无法从皮肤站获取".into());
@@ -2845,7 +2864,7 @@ async fn proxy_icon(url: String) -> Result<Option<String>, String> {
     // CurseForge/Modrinth 页面画廊/作者头像等其它图源一律返回 None，叠加
     // CSP img-src 未放开导致实机“图片异常”；代理仅作直连失败兑底，
     // 限 2MB。内网/本地地址仅允许 http(s) 外部源，无任意内网探测风险提升。
-    if !url.starts_with("https://") {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
         return Ok(None);
     }
     let client = meta::http_client();
@@ -3177,6 +3196,10 @@ async fn authlib_login(
             quartz_core::eventlog::error("AUTH", &format!("外置登录失败：{server} —— {e}"));
             format!("外置登录失败：{e}")
         })?;
+    // 登录成功后尽力同步皮肤站皮肤与披风（失败不阻塞登录）
+    let account = auth::authlib::sync_account_skin(&client, &account)
+        .await
+        .unwrap_or(account);
     // injector jar 未就绪只警告不阻塞（v0.2.38 起 launch_game 启动前自动补下）
     auth::add_account(account.clone()).map_err(|e| e.to_string())?;
     quartz_core::eventlog::event(
@@ -5208,11 +5231,46 @@ fn ios_lwjgl_root() -> PathBuf {
 /// not permitted`（launch-1796926458 实机崩溃）。复制一次后后续启动只做
 /// 存在性/大小校验。
 #[cfg(target_os = "ios")]
-fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf, String> {
-    let src = ios_lwjgl_root().join("natives").join(version_id);
-    if !src.is_dir() {
-        return Err(format!("iOS LWJGL pack 缺少 natives/{version_id}：{}", src.display()));
+fn resolve_ios_lwjgl_natives_src(version_id: &str) -> Result<PathBuf, String> {
+    let natives_dir = ios_lwjgl_root().join("natives");
+    let exact = natives_dir.join(version_id);
+    if exact.is_dir() {
+        return Ok(exact);
     }
+    // 包内只内置一套通用 LWJGL3 arm64 natives（当前目录名为 26.2），
+    // 启动 1.20.4 / 1.21.x 等其他版本时自动回落到包内可用 natives 目录。
+    let preferred = natives_dir.join("26.2");
+    if preferred.is_dir() {
+        eprintln!(
+            "[quartz] iOS LWJGL: 无 natives/{version_id}，回落复用内置 {}",
+            preferred.display()
+        );
+        return Ok(preferred);
+    }
+    if let Ok(rd) = std::fs::read_dir(&natives_dir) {
+        let mut candidates: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        candidates.sort();
+        if let Some(fallback) = candidates.pop() {
+            eprintln!(
+                "[quartz] iOS LWJGL: 无 natives/{version_id}，回落复用内置 {}",
+                fallback.display()
+            );
+            return Ok(fallback);
+        }
+    }
+    Err(format!(
+        "iOS LWJGL pack 缺少 natives/{version_id} 且未找到可用回落目录：{}",
+        exact.display()
+    ))
+}
+
+#[cfg(target_os = "ios")]
+fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf, String> {
+    let src = resolve_ios_lwjgl_natives_src(version_id)?;
     let root = mc_dir.join("ios-lwjgl").join("natives");
     let dst = root.join(version_id);
     std::fs::create_dir_all(&dst)
@@ -5316,6 +5374,28 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
     if !renderer_dir.join("libMobileGL.dylib").exists() {
         let _ = std::fs::create_dir_all(&renderer_dir);
         let _ = std::fs::copy(src.join("libMobileGL.dylib"), renderer_dir.join("libMobileGL.dylib"));
+    }
+    // 同步把 ios-nggl4es 也软链到同一可写 native 目录（包内已含 libgl4eszl2.dylib + libEGL.dylib）。
+    let nggl4es_dir = game_root.join("renderers").join("ios-nggl4es");
+    if src.join("libgl4eszl2.dylib").is_file() {
+        if let Ok(meta) = std::fs::symlink_metadata(&nggl4es_dir) {
+            let ok = meta.file_type().is_symlink()
+                && std::fs::read_link(&nggl4es_dir).ok().as_deref() == Some(rel_target.as_path())
+                && nggl4es_dir.join("libgl4eszl2.dylib").exists();
+            if !ok {
+                if meta.is_dir() {
+                    let _ = std::fs::remove_dir_all(&nggl4es_dir);
+                } else {
+                    let _ = std::fs::remove_file(&nggl4es_dir);
+                }
+            }
+        }
+        if std::fs::symlink_metadata(&nggl4es_dir).is_err() {
+            #[cfg(unix)]
+            {
+                let _ = std::os::unix::fs::symlink(&rel_target, &nggl4es_dir);
+            }
+        }
     }
     Ok(root)
 }

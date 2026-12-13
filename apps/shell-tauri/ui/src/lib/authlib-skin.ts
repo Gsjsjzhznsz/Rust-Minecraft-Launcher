@@ -108,8 +108,9 @@ type YggTextures = {
 async function fetchAuthlibSkinInfo(uuid: string, server: string): Promise<SkinInfo | null> {
   const base = server.trim().replace(/\/+$/, "");
   if (!base || !uuid) return null;
+  const nd = uuid.replace(/-/g, "");
   const text = await httpGetText(
-    `${base}/sessionserver/session/minecraft/profile/${uuid}?unsigned=true`,
+    `${base}/sessionserver/session/minecraft/profile/${nd}?unsigned=true`,
   );
   if (!text) return null;
   let tex: YggTextures | null = null;

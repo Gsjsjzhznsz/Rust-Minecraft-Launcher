@@ -209,6 +209,7 @@ pub async fn login(
         return Err(Error::Other("登录失败：服务器未返回 accessToken".into()));
     }
 
+    let needs_profile_bind = parsed.selected_profile.is_none();
     let profile = if let Some(pref) = prefer_profile.map(str::trim).filter(|s| !s.is_empty()) {
         // 角色名优先：按名匹配（大小写不敏感），匹配不到直接报错列出可选。
         parsed
@@ -245,11 +246,28 @@ pub async fn login(
         )));
     };
 
+    // 多角色账号 authenticate 返回的 accessToken 未绑定角色（selectedProfile=null），
+    // 须立即通过 /authserver/refresh 携带 selectedProfile 绑定，否则启动刷新和进服都会报
+    // "The access token has no profile assigned, please select a profile."。
+    let access_token = if needs_profile_bind {
+        refresh_with_profile(
+            client,
+            &server,
+            &parsed.access_token,
+            &client_token,
+            Some((&profile.id, &profile.name)),
+        )
+        .await
+        .unwrap_or(parsed.access_token)
+    } else {
+        parsed.access_token
+    };
+
     Ok(Account {
         kind: AccountKind::Authlib,
         username: profile.name,
         uuid: super::microsoft::dashed_uuid(&profile.id),
-        access_token: parsed.access_token,
+        access_token,
         // v0.2.56：clientToken 落盘（refresh_token 字段复用）—— yggdrasil
         // /authserver/refresh 要求 clientToken 与登录时一致；旧版本不存
         // → 令牌过期后无法自动刷新（littleskin 令牌有效期 72h，过期即
@@ -350,33 +368,78 @@ pub async fn refresh(
     access_token: &str,
     client_token: &str,
 ) -> Result<String> {
+    refresh_with_profile(client, server_url, access_token, client_token, None).await
+}
+
+/// Yggdrasil refresh（支持未绑定角色的令牌自动附带 selectedProfile 重试）。
+pub async fn refresh_with_profile(
+    client: &reqwest::Client,
+    server_url: &str,
+    access_token: &str,
+    client_token: &str,
+    selected_profile: Option<(&str, &str)>,
+) -> Result<String> {
     let server = normalize_server(server_url)?;
+    let url = format!("{server}/authserver/refresh");
+
+    async fn send_refresh(
+        client: &reqwest::Client,
+        url: &str,
+        body: &serde_json::Value,
+    ) -> Result<std::result::Result<String, String>> {
+        let resp = client.post(url).json(body).send().await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        let parsed: YggAuthResp = serde_json::from_str(&text).map_err(|e| {
+            Error::Other(format!(
+                "认证服务器响应异常（HTTP {status}）：{e}；{:.120}",
+                text
+            ))
+        })?;
+        if !status.is_success() {
+            let msg = parsed
+                .error_message
+                .unwrap_or_else(|| parsed.error.unwrap_or_else(|| status.to_string()));
+            return Ok(Err(msg));
+        }
+        if parsed.access_token.is_empty() {
+            return Err(Error::Other(
+                "令牌刷新失败：服务器未返回新 accessToken".into(),
+            ));
+        }
+        Ok(Ok(parsed.access_token))
+    }
+
     let body = serde_json::json!({
         "accessToken": access_token,
         "clientToken": client_token,
     });
-    let url = format!("{server}/authserver/refresh");
-    let resp = client.post(&url).json(&body).send().await?;
-    let status = resp.status();
-    let text = resp.text().await?;
-    let parsed: YggAuthResp = serde_json::from_str(&text).map_err(|e| {
-        Error::Other(format!(
-            "认证服务器响应异常（HTTP {status}）：{e}；{:.120}",
-            text
-        ))
-    })?;
-    if !status.is_success() {
-        let msg = parsed
-            .error_message
-            .unwrap_or_else(|| parsed.error.unwrap_or_else(|| status.to_string()));
-        return Err(Error::Other(format!("令牌刷新失败：{msg}")));
+    match send_refresh(client, &url, &body).await? {
+        Ok(token) => Ok(token),
+        Err(msg) => {
+            let needs_profile = msg.contains("未绑定角色")
+                || msg.to_ascii_lowercase().contains("no profile")
+                || msg.to_ascii_lowercase().contains("select a profile");
+            if needs_profile {
+                if let Some((pid, pname)) = selected_profile {
+                    let nd = pid.replace('-', "");
+                    let body_with_profile = serde_json::json!({
+                        "accessToken": access_token,
+                        "clientToken": client_token,
+                        "selectedProfile": {
+                            "id": nd,
+                            "name": pname,
+                        },
+                    });
+                    return match send_refresh(client, &url, &body_with_profile).await? {
+                        Ok(token) => Ok(token),
+                        Err(msg2) => Err(Error::Other(format!("令牌刷新失败：{msg2}"))),
+                    };
+                }
+            }
+            Err(Error::Other(format!("令牌刷新失败：{msg}")))
+        }
     }
-    if parsed.access_token.is_empty() {
-        return Err(Error::Other(
-            "令牌刷新失败：服务器未返回新 accessToken".into(),
-        ));
-    }
-    Ok(parsed.access_token)
 }
 
 /// 启动前令牌轮换：有 clientToken → 无条件 refresh 换新令牌（返回更新后的
@@ -398,7 +461,7 @@ pub async fn ensure_fresh_token(client: &reqwest::Client, account: &Account) -> 
             "该账号为旧版本登录（未存 clientToken），无法自动刷新 —— 请在账户页重新登录（重登后游戏内皮肤即恢复）".into(),
         ));
     };
-    let new_token = refresh(client, server, &account.access_token, ct).await?;
+    let new_token = refresh_with_profile(client, server, &account.access_token, ct, Some((&account.uuid, &account.username))).await?;
     let mut out = account.clone();
     out.access_token = new_token;
     Ok(out)
