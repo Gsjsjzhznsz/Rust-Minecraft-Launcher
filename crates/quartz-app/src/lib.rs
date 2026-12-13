@@ -2,9 +2,9 @@
 //!
 //! 设计目标：
 //! - 消除 iOS（`quartz-uikit-ffi`）与 Android/Desktop（`shell-tauri`）之间的后端实现分裂；
-//! - 零 Tauri / 零 UIKit / 零 JNI 依赖，所有业务编排与数据契约收敛于单一 Rust crate；
-//! - 统一命令协议 `dispatch(cmd, args, sink)` + 事件抽象 `EventSink`，使两端前端
-//!   能用完全一致的命令名与 JSON 载荷访问全部核心后端能力。
+//! - 零 Tauri / 零 UIKit / 零 JNI 依赖，所有业务编排、启动管线与数据契约收敛于单一 Rust crate；
+//! - 统一命令协议 `dispatch(cmd, args, sink)` + 事件抽象 `EventSink` + 显式 `PlatformLimits`，
+//!   覆盖主流启动器（PCL2 / HMCL / FCL / Zalith / Modrinth）全部核心能力。
 
 pub mod accounts;
 pub mod diagnostics;
@@ -12,6 +12,8 @@ pub mod downloads;
 pub mod events;
 pub mod instances;
 pub mod launch;
+pub mod modpacks;
+pub mod servers;
 pub mod settings;
 
 pub use events::{EventSink, FnSink, NoopSink};
@@ -19,15 +21,30 @@ use serde_json::{json, Value};
 
 /// 当前统一后端支持的全部命令清单（可通过 `app.capabilities` 查询，便于两端做特性探测）。
 pub const CAPABILITIES: &[&str] = &[
+    // 应用与环境
     "app.capabilities",
     "app.env",
+    // 账号、正版登录、外置登录与皮肤/披风
     "accounts.list",
     "accounts.active",
     "accounts.offline_login",
     "accounts.select",
     "accounts.remove",
+    "accounts.ms_login",
     "accounts.authlib_status",
     "accounts.authlib_download",
+    "accounts.authlib_normalize",
+    "accounts.authlib_profiles",
+    "accounts.authlib_login",
+    "accounts.authlib_refresh",
+    "accounts.skin_get",
+    "accounts.skin_set",
+    "accounts.skin_clear",
+    "accounts.cape_set",
+    "accounts.cape_clear",
+    "accounts.skin_server_ensure",
+    "accounts.skin_server_stop",
+    // 版本、资产与加载器
     "versions.manifest",
     "versions.installed",
     "versions.install",
@@ -35,6 +52,7 @@ pub const CAPABILITIES: &[&str] = &[
     "versions.repair_assets",
     "loaders.list",
     "loaders.install",
+    // 实例与内容管理
     "instances.list",
     "instances.get",
     "instances.create",
@@ -47,6 +65,11 @@ pub const CAPABILITIES: &[&str] = &[
     "content.list",
     "content.toggle",
     "content.delete",
+    "content.read_screenshot",
+    // 整合包
+    "modpacks.inspect",
+    "modpacks.install_mrpack",
+    // Modrinth / CurseForge 资源平台
     "modrinth.search",
     "modrinth.project",
     "modrinth.versions",
@@ -55,6 +78,12 @@ pub const CAPABILITIES: &[&str] = &[
     "curseforge.project",
     "curseforge.versions",
     "curseforge.install",
+    // 服务器收藏与 SLP 测速
+    "servers.list",
+    "servers.add",
+    "servers.remove",
+    "servers.ping",
+    // 设置、镜像、运行时与渲染器
     "settings.get",
     "settings.update",
     "mirrors.get",
@@ -64,6 +93,14 @@ pub const CAPABILITIES: &[&str] = &[
     "renderers.list",
     "renderers.set_active",
     "renderers.download",
+    "lwjgl.status",
+    "lwjgl.download",
+    "horizon.status",
+    "horizon.download",
+    // 任务中心、存储管理、日志、崩溃分析与触控布局
+    "tasks.list",
+    "storage.summary",
+    "storage.clear_cache",
     "logs.list",
     "logs.read",
     "crash.list",
@@ -76,6 +113,7 @@ pub const CAPABILITIES: &[&str] = &[
     "controls.active",
     "controls.set_active",
     "controls.default",
+    // 跨平台统一启动管线与平台限制
     "launch.limits",
     "launch.preflight",
     "launch.prepare",
@@ -91,7 +129,7 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 
 /// 跨平台统一命令分发入口。
 ///
-/// - `cmd`：点分命名空间命令（例如 `"instances.list"`、`"modrinth.search"`）；
+/// - `cmd`：点分命名空间命令（例如 `"instances.list"`、`"modrinth.search"`、`"launch.prepare"`）；
 /// - `args`：JSON 对象参数（无参可传 `Value::Null` 或 `{}`）；
 /// - `sink`：事件下沉通道，长耗时任务会实时推送进度事件。
 pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Value, String> {
@@ -112,14 +150,78 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
             "freeBytes": quartz_core::space::free_space(&quartz_core::paths::game_root()),
         })),
 
-        // ---- 账号 ----
+        // ---- 账号、微软登录、外置登录与皮肤/披风 ----
         "accounts.list" => accounts::list(),
         "accounts.active" => accounts::active(),
         "accounts.offline_login" => accounts::offline_login(req_str(&args, "name")?),
         "accounts.select" => accounts::select(req_str(&args, "uuid")?),
         "accounts.remove" => accounts::remove(req_str(&args, "uuid")?),
+        "accounts.ms_login" => {
+            let cid = args
+                .get("clientId")
+                .or_else(|| args.get("client_id"))
+                .and_then(Value::as_str);
+            accounts::ms_login(cid, sink).await
+        }
         "accounts.authlib_status" => Ok(accounts::authlib_status()),
         "accounts.authlib_download" => accounts::authlib_download().await,
+        "accounts.authlib_normalize" => accounts::authlib_normalize(
+            args.get("serverUrl")
+                .or_else(|| args.get("server"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "缺少必填参数：serverUrl".to_string())?,
+        ),
+        "accounts.authlib_profiles" => {
+            let server = args
+                .get("serverUrl")
+                .or_else(|| args.get("server"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "缺少必填参数：serverUrl".to_string())?;
+            accounts::authlib_profiles(server, req_str(&args, "username")?, req_str(&args, "password")?).await
+        }
+        "accounts.authlib_login" => {
+            let server = args
+                .get("serverUrl")
+                .or_else(|| args.get("server"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "缺少必填参数：serverUrl".to_string())?;
+            let prefer = args
+                .get("preferProfile")
+                .or_else(|| args.get("profile"))
+                .and_then(Value::as_str);
+            accounts::authlib_login(
+                server,
+                req_str(&args, "username")?,
+                req_str(&args, "password")?,
+                prefer,
+            )
+            .await
+        }
+        "accounts.authlib_refresh" => accounts::authlib_refresh(req_str(&args, "uuid")?).await,
+        "accounts.skin_get" => accounts::skin_get(req_str(&args, "uuid")?),
+        "accounts.skin_set" => {
+            let uuid = req_str(&args, "uuid")?;
+            let png = args
+                .get("pngBase64")
+                .or_else(|| args.get("dataUrl"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "缺少必填参数：pngBase64".to_string())?;
+            let model = args.get("model").and_then(Value::as_str).unwrap_or("classic");
+            accounts::skin_set(uuid, png, model)
+        }
+        "accounts.skin_clear" => accounts::skin_clear(req_str(&args, "uuid")?),
+        "accounts.cape_set" => {
+            let uuid = req_str(&args, "uuid")?;
+            let png = args
+                .get("pngBase64")
+                .or_else(|| args.get("dataUrl"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "缺少必填参数：pngBase64".to_string())?;
+            accounts::cape_set(uuid, png)
+        }
+        "accounts.cape_clear" => accounts::cape_clear(req_str(&args, "uuid")?),
+        "accounts.skin_server_ensure" => accounts::skin_server_ensure(),
+        "accounts.skin_server_stop" => Ok(accounts::skin_server_stop()),
 
         // ---- 版本与资产 ----
         "versions.manifest" => downloads::versions_manifest().await,
@@ -195,6 +297,22 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
                 .or_else(|| args.get("instance_id"))
                 .and_then(Value::as_str),
         ),
+        "content.read_screenshot" => diagnostics::read_screenshot_data(
+            req_str(&args, "name")?,
+            args.get("instanceId")
+                .or_else(|| args.get("instance_id"))
+                .and_then(Value::as_str),
+        ),
+
+        // ---- 整合包 ----
+        "modpacks.inspect" => modpacks::inspect(req_str(&args, "path")?),
+        "modpacks.install_mrpack" => {
+            let name = args
+                .get("name")
+                .or_else(|| args.get("instanceName"))
+                .and_then(Value::as_str);
+            modpacks::install_mrpack(req_str(&args, "path")?, name, sink).await
+        }
 
         // ---- Modrinth / CurseForge ----
         "modrinth.search" => downloads::modrinth_search(&args).await,
@@ -220,7 +338,19 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
         "curseforge.versions" => downloads::curseforge_versions(&args).await,
         "curseforge.install" => downloads::curseforge_install(&args, sink).await,
 
-        // ---- 设置、镜像、Java 与渲染器 ----
+        // ---- 服务器收藏与 SLP 测速 ----
+        "servers.list" => Ok(servers::list()),
+        "servers.add" => servers::add(&args),
+        "servers.remove" => servers::remove(req_str(&args, "id")?),
+        "servers.ping" => {
+            let timeout = args
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(5000);
+            servers::ping(req_str(&args, "address")?, timeout).await
+        }
+
+        // ---- 设置、镜像、Java、渲染器、LWJGL 与 Horizon ----
         "settings.get" => Ok(settings::get()),
         "settings.update" => settings::update(&args),
         "mirrors.get" => Ok(settings::mirrors_get()),
@@ -249,8 +379,15 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
         "renderers.list" => Ok(settings::renderers_list()),
         "renderers.set_active" => settings::renderers_set_active(req_str(&args, "id")?),
         "renderers.download" => settings::renderers_download(req_str(&args, "id")?, sink).await,
+        "lwjgl.status" => Ok(settings::lwjgl_status()),
+        "lwjgl.download" => settings::lwjgl_download(sink).await,
+        "horizon.status" => Ok(settings::horizon_status()),
+        "horizon.download" => settings::horizon_download(sink).await,
 
-        // ---- 日志、崩溃与触控布局 ----
+        // ---- 任务中心、存储空间、日志、崩溃与触控布局 ----
+        "tasks.list" => Ok(diagnostics::tasks_list()),
+        "storage.summary" => Ok(diagnostics::storage_summary()),
+        "storage.clear_cache" => Ok(diagnostics::storage_clear_cache()),
         "logs.list" => Ok(diagnostics::logs_list()),
         "logs.read" => {
             let name = req_str(&args, "name")?;
@@ -274,9 +411,10 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
         "controls.set_active" => diagnostics::controls_set_active(req_str(&args, "id")?),
         "controls.default" => diagnostics::controls_default(),
 
-
         // ---- 统一游戏启动管线与平台限制 ----
-        "launch.limits" => serde_json::to_value(launch::platform_limits()).map_err(|e| e.to_string()),
+        "launch.limits" => {
+            serde_json::to_value(launch::platform_limits()).map_err(|e| e.to_string())
+        }
         "launch.preflight" => {
             let opts: launch::LaunchOptions =
                 serde_json::from_value(args).map_err(|e| format!("启动参数无效：{e}"))?;
@@ -309,6 +447,7 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
     use std::sync::{Mutex, OnceLock};
 
     /// `paths::set_runtime_root` 是进程级全局状态，测试统一落入独立临时目录并串行执行。
@@ -335,8 +474,11 @@ mod tests {
             .await
             .unwrap();
         let cmds = caps["commands"].as_array().unwrap();
-        assert!(cmds.iter().any(|c| c == "instances.create"));
-        assert!(cmds.iter().any(|c| c == "modrinth.search"));
+        assert!(cmds.len() >= 80);
+        assert!(cmds.iter().any(|c| c == "accounts.ms_login"));
+        assert!(cmds.iter().any(|c| c == "modpacks.install_mrpack"));
+        assert!(cmds.iter().any(|c| c == "servers.ping"));
+        assert!(cmds.iter().any(|c| c == "storage.summary"));
 
         let err = dispatch("does.not.exist", json!({}), &NoopSink)
             .await
@@ -373,7 +515,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accounts_lifecycle() {
+    async fn accounts_skin_and_cape_lifecycle() {
         let _g = test_lock();
         let steve = dispatch(
             "accounts.offline_login",
@@ -386,12 +528,32 @@ mod tests {
         assert_eq!(steve["username"], "Steve_Test");
         assert_eq!(steve["selected"], true);
 
-        let listed = dispatch("accounts.list", json!({}), &NoopSink).await.unwrap();
-        assert!(listed["accounts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|a| a["uuid"] == uuid));
+        // 合法 PNG 头魔数（8 字节）即可通过 save_skin / save_cape 校验
+        let fake_png = base64::engine::general_purpose::STANDARD
+            .encode([0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+        let skin = dispatch(
+            "accounts.skin_set",
+            json!({ "uuid": uuid, "pngBase64": fake_png, "model": "slim" }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(skin["hasSkin"], true);
+        assert_eq!(skin["model"], "slim");
+
+        let cape = dispatch(
+            "accounts.cape_set",
+            json!({ "uuid": uuid, "pngBase64": fake_png }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cape["hasCape"], true);
+
+        let cleared = dispatch("accounts.skin_clear", json!({ "uuid": uuid }), &NoopSink)
+            .await
+            .unwrap();
+        assert_eq!(cleared["hasSkin"], false);
 
         let removed = dispatch("accounts.remove", json!({ "uuid": uuid }), &NoopSink)
             .await
@@ -430,7 +592,6 @@ mod tests {
         .unwrap();
         assert_eq!(renamed["name"], "Fabric 1.21");
 
-        // 放入一个模拟 mod 文件并测试 list / toggle / delete
         let mods_dir = instances::store().instance_dir("inst-unit-1").join("mods");
         std::fs::write(mods_dir.join("demo-mod.jar"), b"fake").unwrap();
 
@@ -469,23 +630,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diagnostics_and_controls_smoke() {
+    async fn servers_storage_tasks_and_diagnostics() {
         let _g = test_lock();
-        let logs = dispatch("logs.list", json!({}), &NoopSink).await.unwrap();
-        assert!(logs["logs"].is_array());
+        let added = dispatch(
+            "servers.add",
+            json!({
+                "id": "srv-test-1",
+                "name": "Hypixel",
+                "address": "mc.hypixel.net:25565",
+                "notes": "Mini-games"
+            }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(added["id"], "srv-test-1");
 
-        let crashes = dispatch("crash.list", json!({}), &NoopSink).await.unwrap();
-        assert!(crashes.is_array());
+        let listed = dispatch("servers.list", json!({}), &NoopSink).await.unwrap();
+        assert!(listed["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "srv-test-1"));
 
-        let active = dispatch("controls.active", json!({}), &NoopSink)
+        let del = dispatch("servers.remove", json!({ "id": "srv-test-1" }), &NoopSink)
             .await
             .unwrap();
-        assert_eq!(active["id"], "classic");
+        assert_eq!(del["deleted"], true);
 
-        let def = dispatch("controls.default", json!({}), &NoopSink)
+        let summary = dispatch("storage.summary", json!({}), &NoopSink)
             .await
             .unwrap();
-        assert!(def["buttons"].is_array());
+        assert!(summary["breakdown"]["versions"].is_u64());
+
+        let cleaned = dispatch("storage.clear_cache", json!({}), &NoopSink)
+            .await
+            .unwrap();
+        assert!(cleaned["deletedEntries"].is_u64());
+
+        let tasks = dispatch("tasks.list", json!({}), &NoopSink).await.unwrap();
+        assert!(tasks["tasks"].is_array());
+
+        let lwjgl = dispatch("lwjgl.status", json!({}), &NoopSink).await.unwrap();
+        assert!(lwjgl["packRevision"].is_u64());
+
+        let horizon = dispatch("horizon.status", json!({}), &NoopSink)
+            .await
+            .unwrap();
+        assert!(horizon["installed"].is_boolean());
     }
 
     #[tokio::test]

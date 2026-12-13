@@ -219,3 +219,56 @@ pub async fn renderers_download(id: &str, sink: &dyn EventSink) -> Result<Value,
         "installDir": dir.to_string_lossy(),
     }))
 }
+
+pub fn lwjgl_status() -> Value {
+    json!({
+        "installed": quartz_core::lwjgl::is_installed(),
+        "packRevision": quartz_core::lwjgl::PACK_REVISION,
+        "classesJar": quartz_core::lwjgl::classes_jar().to_string_lossy(),
+        "nativesDir": quartz_core::lwjgl::natives_dir().to_string_lossy(),
+    })
+}
+
+pub async fn lwjgl_download(sink: &dyn EventSink) -> Result<Value, String> {
+    let client = quartz_core::meta::http_client();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
+    let task = tokio::spawn(async move {
+        quartz_core::lwjgl::download_and_install(&client, tx).await
+    });
+    while let Some(ev) = rx.recv().await {
+        if let Ok(v) = serde_json::to_value(&ev) {
+            sink.emit("lwjgl://progress", v);
+        }
+    }
+    let dir = task
+        .await
+        .map_err(|e| format!("LWJGL 下载异常中止：{e}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "installed": true,
+        "installDir": dir.to_string_lossy(),
+    }))
+}
+
+pub fn horizon_status() -> Value {
+    let st = quartz_core::horizon::status();
+    serde_json::to_value(st).unwrap_or_else(|_| json!({ "installed": false }))
+}
+
+pub async fn horizon_download(sink: &dyn EventSink) -> Result<Value, String> {
+    let client = quartz_core::meta::http_client();
+    quartz_core::horizon::download_bundle(&client, |done, total| {
+        let percent = if total > 0 {
+            (done as f64 / total as f64) * 100.0
+        } else {
+            0.0
+        };
+        sink.emit(
+            "horizon://progress",
+            json!({ "downloaded": done, "total": total, "percent": percent }),
+        );
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(horizon_status())
+}
