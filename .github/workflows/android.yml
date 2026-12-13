@@ -151,13 +151,21 @@ jobs:
       #    cdylib」步）：Android run #175/#176 实测该步 15m56s/16m08s（占
       #    整腿 72%），patch 重写 submodule 源文件 mtime 后 cargo 判缓存全
       #    过期是首要嫌疑；源码没变的轮次 exact hit + touch 直接免重编。
+      # v0.2.80 restore/save 分拆 + 键绑 sha（af420e3/#4 双 run 实锤治理）：
+      # ① 单动作 cache@v4 主键命中不回存（「Cache hit occurred on the primary
+      #    key, not saving cache」）—— 该缓存 fingerprint 自首次保存起从未刷新，
+      #    恢复后源码 mtime 全部新于记录值 → 必全量重编（12-16min 黑洞）。
+      #    分拆后 save 用 run 唯一键必回存，restore-keys 前缀回落最近一次。
+      # ② 键绑 github.sha：新提交 → 新键 miss 必回存（无 zombie）；同提交重跑
+      #    → 精确命中 + 源码 mtime 钉提交时间戳（见构建步）→ fingerprint 全新
+      #    → 秒级通过。旧 run 缓存由 LRU 自然驱逐，不无限膨胀。
       - name: 缓存·cargo（Sunrise 引擎 isolated workspace）
         id: sunrise-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/my-project/.qz-cargo-target/sunrise-native
-          key: cargo-sunrise-native-v3-android-${{ hashFiles('crates/sunrise-native/Cargo.lock', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-embed/src/**', 'crates/sunrise-native/src/**') }}
-          restore-keys: cargo-sunrise-native-v3-android-
+          key: cargo-sunrise-native-v4-android-${{ github.sha }}-${{ hashFiles('crates/sunrise-native/Cargo.lock', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-embed/src/**', 'crates/sunrise-native/src/**') }}
+          restore-keys: cargo-sunrise-native-v4-android-
 
       # 幂等安装 rust(aarch64-linux-android) / tauri-cli / SDK(platform36+build-tools36) / NDK27 / JDK21
       # 与本地 scripts/ensure-toolchain.sh 完全一致；缓存命中时全部跳过安装
@@ -273,15 +281,21 @@ jobs:
             exit 1
           fi
           cd /home/z/my-project
-          # v0.2.79 mtime 修正（iOS ios-sunrise-embed-v2 同款）：patch 重写
-          # third_party/sunrise 源文件 mtime；exact cache hit 时抬 target，
-          # 避免刚恢复的缓存产物被 cargo 按 mtime 全量判过期（#175/#176 该
-          # 步 15m56s/16m08s 黑洞，占 Android 腿 72%）。miss 时绝不 touch
-          # （会掩盖源码真变化，iOS v4 键注释同纪律）。
-          if [ "${{ steps.sunrise-cache.outputs.cache-hit }}" = "true" ] && [ -d "$CARGO_TARGET_DIR" ]; then
-            find "$CARGO_TARGET_DIR" -exec touch {} +
-            echo "[cache] exact hit：target mtime 已抬至 patch 之后（免 mtime 全量重编）"
-          fi
+          # v0.2.80 mtime 治理 v2（v0.2.79 target-touch 反向修复）：cargo 对
+          # path crate 的 freshness 是「源文件 mtime 新于 fingerprint 记录值
+          # 即重编」的单调判脏。af420e3（无 touch，仅 path crate 过期）实测
+          # 67 个重编；#4（exact hit + target touch）实测 223 个全量重编 ——
+          # touch 把 target 内 dep-info/fingerprint 的 mtime 抬到 now，与 tar
+          # 恢复保留的记录值失配，恰是全量重编制造者，故删除。
+          # 正解 = 源码 mtime 钉到 HEAD 提交时间戳：同提交跨 run 恒定 →
+          # fingerprint 记录值 == 当次戳 → 全新（秒级）；新提交戳单调递增 →
+          # 必脏（真变更不漏，无陈旧风险）；patch 变更由缓存键 hashFiles 覆盖
+          # （键变 → 冷建 → 回存）。stamp 必须盖 submodule+两 crate 全源树
+          # （git apply 会改 submodule 文件 mtime）。
+          SRCEPOCH=$(git log -1 --format=%ct)
+          find third_party/sunrise crates/sunrise-embed crates/sunrise-native \
+            -exec touch -d "@$SRCEPOCH" {} +
+          echo "[cache] 源码 mtime 已钉至 HEAD 提交时间戳 $SRCEPOCH"
           # sunrise-native 自带空 [workspace] 声明 —— manifest-path 直指本包，
           # 不经根 workspace（wgpu 24/30 双 [patch] 不共存，见其 Cargo.toml）。
           cargo build --target aarch64-linux-android --release \
@@ -296,6 +310,15 @@ jobs:
           cp "$OUT" "$JNI/libsunrise_native.so" || exit 1
           $NDKBIN/llvm-strip "$JNI/libsunrise_native.so"
           echo "[build] Sunrise 引擎就绪：$(ls -la "$JNI/libsunrise_native.so" | awk '{print $5}') 字节"
+
+      # v0.2.80：save 与 restore 分拆 —— run 唯一键（sha 前缀）必回存，根治
+      # 主键命中不回存 zombie；failure 也存（依赖编译产物对下一轮仍有价值）。
+      - name: 缓存·保存（Sunrise 引擎 target）
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/my-project/.qz-cargo-target/sunrise-native
+          key: cargo-sunrise-native-v4-android-${{ github.sha }}-${{ hashFiles('crates/sunrise-native/Cargo.lock', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-embed/src/**', 'crates/sunrise-native/src/**') }}
 
       # v0.2.66 移动端修补（2026-12-07 用户裁定 termux 方案）：设备端修补三件套
       # ① sunrise-prepare 官方修补二进制（aarch64-linux-android，纯 Rust +
