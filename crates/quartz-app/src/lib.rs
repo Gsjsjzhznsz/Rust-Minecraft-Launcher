@@ -11,6 +11,7 @@ pub mod diagnostics;
 pub mod downloads;
 pub mod events;
 pub mod instances;
+pub mod ios;
 pub mod launch;
 pub mod modpacks;
 pub mod servers;
@@ -118,6 +119,11 @@ pub const CAPABILITIES: &[&str] = &[
     "launch.preflight",
     "launch.prepare",
     "launch.analyze_exit",
+    // iOS 深度适配（Prisma 2 方案）
+    "ios.settings_get",
+    "ios.settings_update",
+    "ios.jit_plan",
+    "ios.resolve_renderer",
 ];
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -440,6 +446,46 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
             launch::analyze_exit(exit_code, version, log_file, sink)
         }
 
+
+        // ---- iOS 深度适配（Prisma 2 方案）----
+        "ios.settings_get" => Ok(ios::get()),
+        "ios.settings_update" => ios::update(&args),
+        "ios.jit_plan" => {
+            let cfg = ios::load();
+            let bid = args
+                .get("bundleId")
+                .or_else(|| args.get("bundle_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("com.quartz.launcher");
+            let pid = args.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let ios_major = args
+                .get("iosMajor")
+                .or_else(|| args.get("ios_major"))
+                .and_then(Value::as_u64)
+                .unwrap_or(18) as u32;
+            let is_ts = args
+                .get("isTrollStore")
+                .or_else(|| args.get("is_trollstore"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(ios::build_jit_plan(&cfg, bid, pid, ios_major, is_ts))
+        }
+        "ios.resolve_renderer" => {
+            let mc = req_str(&args, "mcVersion")
+                .or_else(|_| req_str(&args, "version"))?;
+            let cfg = ios::load();
+            let resolved = ios::resolve_auto_renderer(mc);
+            let env = ios::build_ios_launch_env(&cfg, resolved);
+            Ok(json!({
+                "mcVersion": mc,
+                "renderer": resolved,
+                "mobileglBackend": cfg.mobilegl_backend,
+                "fsrPreset": cfg.fsr_preset,
+                "fsrScale": ios::fsr_scale_for(&cfg.fsr_preset),
+                "env": env,
+            }))
+        }
+
         other => Err(format!("未知命令：{other}")),
     }
 }
@@ -708,5 +754,79 @@ mod tests {
         .await
         .unwrap();
         assert!(crash["renderedText"].is_string());
+    }
+
+    #[tokio::test]
+    async fn ios_prisma_deep_adaptations() {
+        let _g = test_lock();
+        let updated = dispatch(
+            "ios.settings_update",
+            json!({
+                "jitEnabler": "stikdebug",
+                "stripUniversalJit26Script": false,
+                "mobileglBackend": "vulkan",
+                "fsrPreset": "quality",
+                "fsrRcas": 4,
+                "nativeRetina": true,
+                "unlockAfkFps": true
+            }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated["jitEnabler"], "stikdebug");
+        assert_eq!(updated["fsrPreset"], "quality");
+        assert_eq!(updated["fsrRcas"], 4);
+
+        // iOS 26+ 携带 UniversalJIT26.js；开启剥离后不带脚本参数
+        let plan26 = dispatch(
+            "ios.jit_plan",
+            json!({ "bundleId": "com.quartz.app", "pid": 4242, "iosMajor": 26 }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan26["effectiveEnabler"], "stikdebug");
+        assert_eq!(plan26["useUniversalJit26Script"], true);
+        assert!(plan26["deepLinkUrl"]
+            .as_str()
+            .unwrap()
+            .contains("UniversalJIT26.js"));
+
+        // 1.17+ / 26.x 自动选 ios-mobilegl-moltenvk，1.12.2 自动选 ios-gl4es
+        let r_new = dispatch(
+            "ios.resolve_renderer",
+            json!({ "mcVersion": "26.3" }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r_new["renderer"], "ios-mobilegl-moltenvk");
+
+        let r_old = dispatch(
+            "ios.resolve_renderer",
+            json!({ "mcVersion": "1.12.2" }),
+            &NoopSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r_old["renderer"], "ios-gl4es");
+
+        // Jetsam 堆顶钳制与 options.txt AFK 解锁验证
+        let (clamped, warn) = ios::clamp_memory_for_jetsam(4096, Some(1800), true);
+        assert_eq!(clamped, 1800);
+        assert!(warn.is_some());
+
+        let tmp = std::env::temp_dir().join(format!("quartz-afk-test-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("options.txt"), "fov:0.5
+inactivityFpsLimit:10
+inactivityFpsLimit:30
+").unwrap();
+        assert_eq!(ios::patch_options_txt_afk_fps(&tmp).unwrap(), true);
+        let patched = std::fs::read_to_string(tmp.join("options.txt")).unwrap();
+        assert_eq!(patched.matches("inactivityFpsLimit:260").count(), 1);
+        assert_eq!(ios::patch_options_txt_afk_fps(&tmp).unwrap(), false);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

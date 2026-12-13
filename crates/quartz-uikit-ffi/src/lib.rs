@@ -163,12 +163,22 @@ fn launch_impl(version_id: &str, instance_id: Option<&str>) -> Result<Value, Str
         fn quartz_ios_ensure_jit_ready(timeout: i32, out: *mut c_char, len: i32) -> i32;
         fn quartz_ios_launch_game(plan: *const c_char, jre_root: *const c_char) -> i32;
         fn quartz_ios_last_error(out: *mut c_char, len: i32) -> i32;
+        fn quartz_ios_safe_heap_ceiling_mb() -> i32;
     }
+    let ios_cfg = quartz_app::ios::load();
+    let ceiling = unsafe { quartz_ios_safe_heap_ceiling_mb() };
+    let safe_heap_ceiling_mb = if ceiling > 0 {
+        Some(ceiling as u32)
+    } else {
+        None
+    };
+
     // 完全复用跨平台统一启动管线 quartz_app::launch::prepare（四步校验/模组扫描/
-    // 版本隔离/extra_jvm_args/渲染器环境变量与 Android 100% 同源）。
+    // 版本隔离/extra_jvm_args/渲染器环境变量/Jetsam 堆顶钳制/AFK 限帧解锁）。
     let opts = quartz_app::launch::LaunchOptions {
         version: version_id.to_string(),
         instance_id: instance_id.map(ToString::to_string),
+        safe_heap_ceiling_mb,
         ..Default::default()
     };
     let spec = rt().block_on(quartz_app::launch::prepare(&opts, &NoopSink))?;
@@ -176,9 +186,26 @@ fn launch_impl(version_id: &str, instance_id: Option<&str>) -> Result<Value, Str
     let jre_c =
         CString::new(spec.jre_root.to_string_lossy().to_string()).map_err(|e| e.to_string())?;
 
+    // 把纯 Rust 管理的 Prisma 7 选 1 JIT 策略同步到 iOS 桥接层
+    std::env::set_var("QUARTZ_IOS_JIT_ENABLER", &ios_cfg.jit_enabler);
+    std::env::set_var(
+        "QUARTZ_IOS_STRIP_JIT26_SCRIPT",
+        if ios_cfg.strip_universal_jit26_script {
+            "1"
+        } else {
+            "0"
+        },
+    );
+
     // iOS 系统限制边界：JIT 门控 + 同进程 JLI_Launch（由 PlatformLimits.requires_jit 声明）
     let mut jit = [0i8; 512];
-    let jit_rc = unsafe { quartz_ios_ensure_jit_ready(120, jit.as_mut_ptr(), jit.len() as i32) };
+    let jit_rc = unsafe {
+        quartz_ios_ensure_jit_ready(
+            ios_cfg.jit_timeout_secs as i32,
+            jit.as_mut_ptr(),
+            jit.len() as i32,
+        )
+    };
     if jit_rc <= 0 {
         return Err(format!(
             "JIT 未就绪：{}",

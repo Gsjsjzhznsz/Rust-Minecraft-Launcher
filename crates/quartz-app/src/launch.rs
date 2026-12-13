@@ -117,6 +117,9 @@ pub struct LaunchOptions {
     pub skin_server_url: Option<String>,
     #[serde(default, alias = "lwjgl_classes_jar")]
     pub lwjgl_classes_jar: Option<String>,
+    /// iOS Jetsam 权威安全堆顶（由 os_proc_available_memory 传入，启用 jetsamGuard 时自动钳制）。
+    #[serde(default, alias = "safe_heap_ceiling_mb")]
+    pub safe_heap_ceiling_mb: Option<u32>,
 }
 
 /// 启动前体检报告（不执行实际启动，供 UI 展示就绪状态与缺失项）。
@@ -375,9 +378,29 @@ pub async fn prepare(opts: &LaunchOptions, sink: &dyn EventSink) -> Result<Launc
     }
 
     // 解析实例 / 版本隔离目录 / 内存 / 渲染器
-    let (working_dir, memory_mb, renderer) =
+    let (working_dir, raw_memory_mb, raw_renderer) =
         resolve_runtime_context(version_id, opts.instance_id.as_deref())?;
     std::fs::create_dir_all(&working_dir).map_err(|e| e.to_string())?;
+
+    // iOS 深度适配（Prisma 2 方案）：自动渲染器解析、Jetsam 堆顶钳制与 AFK 限帧解锁
+    let ios_cfg = crate::ios::load();
+    let renderer = if cfg!(target_os = "ios") && (raw_renderer == "auto" || raw_renderer.is_empty())
+    {
+        crate::ios::resolve_auto_renderer(version_id).to_string()
+    } else {
+        raw_renderer
+    };
+    let (memory_mb, jetsam_warn) = crate::ios::clamp_memory_for_jetsam(
+        raw_memory_mb,
+        opts.safe_heap_ceiling_mb,
+        ios_cfg.jetsam_guard,
+    );
+    if let Some(w) = jetsam_warn {
+        warnings.push(w);
+    }
+    if cfg!(target_os = "ios") && ios_cfg.unlock_afk_fps {
+        let _ = crate::ios::patch_options_txt_afk_fps(&working_dir);
+    }
 
     // ② ScanMods
     let mod_step = launch_flow::scan_mods(&working_dir.join("mods"));
@@ -502,7 +525,10 @@ pub async fn prepare(opts: &LaunchOptions, sink: &dyn EventSink) -> Result<Launc
     }
 
     let jre_root = runtime::install_dir(java_major);
-    let renderer_env = renderers::launch_env(&renderer);
+    let mut renderer_env = renderers::launch_env(&renderer);
+    if cfg!(target_os = "ios") {
+        renderer_env.extend(crate::ios::build_ios_launch_env(&ios_cfg, &renderer));
+    }
     std::fs::create_dir_all(paths::logs_dir()).ok();
     let log_file = paths::logs_dir().join(format!(
         "launch-{}.log",
