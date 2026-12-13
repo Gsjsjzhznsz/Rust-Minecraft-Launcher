@@ -147,7 +147,7 @@ fn watcher_loop(status_path: std::path::PathBuf, gen: usize) {
             std::thread::sleep(std::time::Duration::from_millis(250));
             continue;
         }
-        *last_state = state;
+        last_state = state;
         last_write = std::time::Instant::now();
         let tmp = status_path.with_extension("json.tmp");
         if std::fs::write(&tmp, &text).is_ok() {
@@ -165,7 +165,7 @@ fn jstring_to_string(env: &mut jni::JNIEnv, s: jni::sys::jstring) -> String {
     if s.is_null() {
         return String::new();
     }
-    match env.get_string(unsafe { jni::objects::JString::from_raw(s) }) {
+    match env.get_string(unsafe { &jni::objects::JString::from_raw(s) }) {
         Ok(t) => t.to_string_lossy().into_owned(),
         Err(_) => String::new(),
     }
@@ -213,7 +213,7 @@ pub unsafe extern "system" fn Java_com_quartz_launcher_GameSunriseActivity_nativ
         unsafe { ANativeWindow_release(prev as *mut _) };
         *HOST_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = 0;
     }
-    let window = ANativeWindow_from_surface(env.get_raw(), surface);
+    let window = ANativeWindow_fromSurface(env.get_raw(), surface);
     if window.is_null() {
         return 2;
     }
