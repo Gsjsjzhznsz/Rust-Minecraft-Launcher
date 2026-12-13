@@ -50,6 +50,8 @@
   --accent: #6b79ff;
   --accent-hover: #5766f0;
   --accent-dim: rgba(107, 121, 255, 0.14);
+  --primary: var(--accent);
+  --primary-soft: var(--accent-dim);
   --accent-border: rgba(255, 255, 255, 0.8);
   --accent-2: #9b6bff;
   --accent-2-dim: rgba(155, 107, 255, 0.1);
@@ -733,7 +735,6 @@ button.v-row:last-child { border-bottom: none; }
 @media (max-width: 560px) {
   .topbar { gap: 4px; }
   .topbar-right { gap: 4px; padding-right: 8px; }
-  .topbar-task-pill { display: none; }
   .topbar-title { margin-left: 10px; }
   .topbar-pad { width: 8px; }
 }

@@ -207,6 +207,8 @@ export type TaskFlow = {
   percent: number;
   done: boolean;
   error: string | null;
+  createdMs?: number;
+  updatedMs: number;
 };
 export type FlowStep = {
   step: "verify_account" | "scan_mods" | "verify_and_repair" | "launch";
