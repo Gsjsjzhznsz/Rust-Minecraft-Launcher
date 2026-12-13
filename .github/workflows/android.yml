@@ -109,6 +109,8 @@ jobs:
       # ⑤ cargo registry/git（CI 提速⑤）：本腿此前从不缓存
       #    ~/.cargo/registry —— v0.2.76 发版 run 实测每轮 Updating
       #    crates.io index + 643 包重下载重解压（~1-2 分钟纯网络浪费）。
+      #    （真实 CARGO_HOME=setup-env.sh $TC/cargo —— 首版写 ~/.cargo
+      #    落空，Path Validation Error 存不进去，af420e3 实锤）；
       #    .crate 内嵌 mtime 跨 run 稳定，恢复不触发指纹重判；key 绑四把
       #    lock（根 / 壳层 / sunrise-native / sunrise-embed isolated），
       #    任一依赖面变化即新键冷建，restore-keys 回落最近一次。
@@ -116,8 +118,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            /home/z/my-project/.toolchain/cargo/registry
+            /home/z/my-project/.toolchain/cargo/git
           key: android-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock', 'crates/sunrise-native/Cargo.lock', 'crates/sunrise-embed/Cargo.lock') }}
           restore-keys: android-registry-v1-
       # ② cargo 编译产物（桥 + 壳层，aarch64-android 全量重编 ~15min → 增量秒级）
