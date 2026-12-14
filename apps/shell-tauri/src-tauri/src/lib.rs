@@ -1646,6 +1646,103 @@ fn read_log_tail(name: String) -> Result<String, String> {
     Ok(lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
 }
 
+fn read_tail_file(path: &std::path::Path, max_lines: usize) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<String> = text
+        .lines()
+        .rev()
+        .take(max_lines)
+        .map(|l| clamp_chars(l, 500))
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
+}
+
+fn newest_file_matching(dir: &std::path::Path, prefix: &str, suffix: &str) -> Option<std::path::PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(prefix) || !name.ends_with(suffix) {
+            continue;
+        }
+        let mtime = e
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+            best = Some((mtime, e.path()));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// 一键汇总排障包：环境信息 + 最新 launch-*.log + 最新 launcher-*.log +
+/// sunrise-engine.log + 最新崩溃日志 + 前端控制台尾部，同时落盘到 logs/quartz-diag-latest.txt。
+#[tauri::command]
+fn export_diagnostic_bundle(console_tail: Option<String>) -> Result<String, String> {
+    let hal = platform::default_hal();
+    let mut sections: Vec<String> = Vec::new();
+    let mut header = format!(
+        "=== Quartz 排障汇总 ===\n版本: {} | 系统: {} | 架构: {}\n目录: {}",
+        env!("CARGO_PKG_VERSION"),
+        hal.os().rule_name(),
+        host_arch(),
+        paths::game_root().display()
+    );
+    #[cfg(target_os = "ios")]
+    {
+        let info = ios_bridge::preflight_info();
+        header.push_str(&format!("\niOS 环境: {info}"));
+    }
+    sections.push(header);
+
+    if let Some(p) = newest_file_matching(&paths::game_root().join("logs"), "launch-", ".log") {
+        if let Some(body) = read_tail_file(&p, 150) {
+            sections.push(format!("=== 最新游戏启动日志 ({}) ===\n{body}", p.file_name().unwrap_or_default().to_string_lossy()));
+        }
+    }
+    if let Some(p) = newest_file_matching(&paths::logs_dir(), "launcher-", ".log") {
+        if let Some(body) = read_tail_file(&p, 100) {
+            sections.push(format!("=== 最新启动器日志 ({}) ===\n{body}", p.file_name().unwrap_or_default().to_string_lossy()));
+        }
+    }
+    for cand in [
+        paths::game_root().join("sunrise").join("sunrise-engine.log"),
+        paths::internal_files_root()
+            .map(|p| p.join("sunrise-engine.log"))
+            .unwrap_or_default(),
+    ] {
+        if !cand.as_os_str().is_empty() && cand.is_file() {
+            if let Some(body) = read_tail_file(&cand, 80) {
+                sections.push(format!("=== Sunrise 引擎日志 ===\n{body}"));
+                break;
+            }
+        }
+    }
+    if let Some(p) = newest_file_matching(&paths::game_root().join("crash"), "", "") {
+        if let Some(body) = read_tail_file(&p, 80) {
+            sections.push(format!("=== 原生崩溃记录 ({}) ===\n{body}", p.file_name().unwrap_or_default().to_string_lossy()));
+        }
+    } else if let Some(p) = CRASH_LOG.get() {
+        if let Some(body) = read_tail_file(p, 80) {
+            sections.push(format!("=== quartz-crash.log ===\n{body}"));
+        }
+    }
+    if let Some(ct) = console_tail.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        sections.push(format!("=== 实时控制台（最近输出） ===\n{ct}"));
+    }
+
+    let bundle = sections.join("\n\n");
+    let out_dir = paths::game_root().join("logs");
+    let _ = std::fs::create_dir_all(&out_dir);
+    let _ = std::fs::write(out_dir.join("quartz-diag-latest.txt"), &bundle);
+    Ok(bundle)
+}
+
 // ---------------------------------------------------------------------------
 // 应用信息
 // ---------------------------------------------------------------------------
@@ -6854,6 +6951,7 @@ pub fn run() {
             repair_assets,
             list_logs,
             read_log_tail,
+            export_diagnostic_bundle,
             log_event,
             log_diagnostics,
             list_loader_versions,

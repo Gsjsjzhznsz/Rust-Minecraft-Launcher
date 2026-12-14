@@ -379,13 +379,22 @@ pub fn launch_in_process(
     );
 
     let rc = unsafe { quartz_ios_launch_game(plan_c.as_ptr(), root_c.as_ptr()) };
-    // 诊断信息先读回（launch 失败时 last_error 有原文）
+    // 诊断信息先读回（launch 失败时 last_error 有原文），同步落盘到 launch-*.log 与 launcher-*.log
     let diag = last_error_text();
+    let diag_line = format!("[quartz] quartz_ios_launch_game rc={rc} diag={diag}");
+    if let Ok(mut guard) = log_file.lock() {
+        if let Some(f) = guard.as_mut() {
+            let _ = writeln!(f, "{jit_line}");
+            let _ = writeln!(f, "{diag_line}");
+            let _ = f.flush();
+        }
+    }
+    crate::launcher_log(&diag_line);
     let _ = app.emit(
         "launch://log",
         &LaunchLog {
             source: "quartz".into(),
-            line: format!("[quartz] quartz_ios_launch_game rc={rc} diag={diag}"),
+            line: diag_line,
         },
     );
 

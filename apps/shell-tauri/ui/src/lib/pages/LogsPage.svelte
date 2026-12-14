@@ -3,6 +3,9 @@
   import Icon from "../components/Icon.svelte";
   import ProgressCard from "../components/ProgressCard.svelte";
   import {
+    envState,
+    copyDiagnosticBundle,
+    uploadDiagnosticBundle,
     copyLogTail,
     uploadLogTail,
     logUpload,
@@ -46,16 +49,23 @@
 
   async function refreshRustEngines() {
     rustBusy = true;
+    const isIos =
+      envState.meta?.os === "ios" ||
+      (typeof navigator !== "undefined" &&
+        (/iphone|ipad|ipod|ios/i.test(navigator.userAgent) ||
+          (navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1)));
     try {
-      rustEngine = (await invoke("sunrise_native_state")) as typeof rustEngine;
-    } catch (e) {
-      rustEngine = { state: "unknown", secs: 0, error: String(e) };
+      rustEngine = (await invoke(
+        isIos ? "sunrise_embed_state" : "sunrise_native_state",
+      )) as typeof rustEngine;
+    } catch {
+      rustEngine = null;
     }
     try {
       const s = (await invoke("rustmc_status")) as { engine: typeof rustMcEngine };
       rustMcEngine = s.engine;
-    } catch (e) {
-      rustMcEngine = { state: "unknown", secs: 0, error: String(e) };
+    } catch {
+      rustMcEngine = null;
     }
     rustBusy = false;
   }
@@ -86,6 +96,13 @@
     void refreshLogDiag();
   });
 
+  // 自动选中最新一条日志文件，避免用户点按钮时 logSelect 为空
+  $effect(() => {
+    if (!logSelect && settingsState.logs.length > 0) {
+      logSelect = settingsState.logs[0].name;
+    }
+  });
+
   let consoleEl = $state<HTMLDivElement | null>(null);
   $effect(() => {
     void filteredLines.length;
@@ -98,7 +115,23 @@
 <section class="page">
   <div class="page-head rise" style="--i:0">
     <h2>日志与诊断</h2>
-    <p class="page-sub">查看游戏实时控制台、崩溃分析报告与历史日志文件，支持一键上传 mclo.gs 分享排障。</p>
+    <p class="page-sub">遇到卡死或闪退，直接点下方一键复制或生成链接发给开发者，无需手动翻文件。</p>
+  </div>
+
+  <!-- 0. 顶部一键排障条（单点汇总：环境 + 最新启动/启动器/引擎/崩溃日志 + 控制台） -->
+  <div class="card panel rise" style="--i:0;display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+    <button class="btn btn-primary" onclick={copyDiagnosticBundle}>一键复制全部排障日志</button>
+    <button class="btn btn-ghost" disabled={logUpload.busy} onclick={uploadDiagnosticBundle}>
+      {logUpload.busy ? "正在生成链接…" : "一键上传生成分享链接 (mclo.gs)"}
+    </button>
+    {#if logUpload.url}
+      <a href={logUpload.url} target="_blank" rel="noreferrer" style="font-size:12.5px;word-break:break-all">
+        已复制：{logUpload.url}
+      </a>
+    {/if}
+    {#if logUpload.error}
+      <span style="font-size:12.5px;color:var(--err)">{logUpload.error}</span>
+    {/if}
   </div>
 
   <!-- 1. 实时控制台置顶（主流启动器核心视图） -->
