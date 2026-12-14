@@ -20,6 +20,8 @@ use std::os::raw::{c_char, c_int, c_void};
 extern "C" {
     /// 主线程同步：建全屏 CAMetalLayer 画布视图，返回视图句柄；失败返回 NULL。
     fn quartz_sunrise_ui_start() -> *mut c_void;
+    /// 主线程同步：取画布视图的 backing CAMetalLayer 指针。
+    fn quartz_sunrise_ui_layer() -> *mut c_void;
     /// 主线程摘除画布视图；无可摘视图返回非 0。
     fn quartz_sunrise_ui_stop() -> c_int;
     /// 画布像素尺寸（contentsScale 已乘）：1=成功，0=无画布。
@@ -112,9 +114,14 @@ pub async fn sunrise_embed_launch(
     }
 
     // 画布先行：无 keyWindow / 无 Metal 设备直接报错，不进引擎。
-    let layer = unsafe { quartz_sunrise_ui_start() };
-    if layer.is_null() {
+    let view = unsafe { quartz_sunrise_ui_start() };
+    if view.is_null() {
         return Err("启动失败：无法创建 Metal 渲染层（检查设备 Metal 支持）".into());
+    }
+    let layer = unsafe { quartz_sunrise_ui_layer() };
+    if layer.is_null() {
+        let _ = unsafe { quartz_sunrise_ui_stop() };
+        return Err("启动失败：无法获取 CAMetalLayer 指针".into());
     }
     let (canvas_w, canvas_h) = {
         let mut w = 0f64;
