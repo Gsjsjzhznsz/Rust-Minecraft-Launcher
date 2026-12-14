@@ -154,6 +154,10 @@ class GameSunriseActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            java.io.File(filesDir, "quartz-active-activity.txt")
+                .writeText("${this::class.java.name}:${android.os.Process.myPid()}")
+        } catch (_: Throwable) {}
         ensureEngineLoaded(this)
         instance = this
         GameIpc.sunriseDirect = true
@@ -366,6 +370,7 @@ class GameSunriseActivity : Activity() {
     }
 
     override fun onDestroy() {
+        try { java.io.File(filesDir, "quartz-active-activity.txt").delete() } catch (_: Throwable) {}
         stopEngine()
         logThread?.interrupt()
         logThread = null

@@ -64,6 +64,10 @@ class GameSdlActivity : SDLActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            java.io.File(filesDir, "quartz-active-activity.txt")
+                .writeText("${this::class.java.name}:${android.os.Process.myPid()}")
+        } catch (_: Throwable) {}
         // 控件 overlay 全复用（GameControls 出口在 :game 进程走 GameIpc.sdlDirect）；
         // gameView=null：灵敏度面板落 ControlLayoutStore 兜底。
         try {
@@ -112,6 +116,11 @@ class GameSdlActivity : SDLActivity() {
 
     /** 返回键 = 停止游戏（GLFW 模式主进程返回键同语义）。 */
     @Deprecated("Deprecated in Java")
+    override fun onDestroy() {
+        try { java.io.File(filesDir, "quartz-active-activity.txt").delete() } catch (_: Throwable) {}
+        super.onDestroy()
+    }
+
     override fun onBackPressed() {
         GameIpc.stopGame()
     }

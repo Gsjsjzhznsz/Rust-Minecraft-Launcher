@@ -96,7 +96,7 @@ static long g_sunrise_touch_seq = 0;
                 [self.touchMeta setObject:[NSValue valueWithCGPoint:p] forKey:idNum];
             }
         }
-    } else if (p0.x * scale < self.bounds.size.width * 0.5f) {
+    } else if (p0.x < self.bounds.size.width * 0.5f) {
         // 左半屏 → 鼠标指针（菜单/界面/点击）。
         sunrise_embed_touch(px, py, phase, idNum.longValue);
     } else {

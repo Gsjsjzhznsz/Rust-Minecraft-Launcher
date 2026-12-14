@@ -85,6 +85,17 @@ class MainActivity : TauriActivity() {
      *  v0.2.38：退出游戏后解除横屏锁定（requestedOrientation 回 fullSensor）
      *  —— launcher 恢复自由方向（竖屏可用），游戏会话内仍锁横屏。 */
     @JvmStatic
+    fun minimizeGameSurfaceStatic() {
+      val act = instance ?: return
+      act.runOnUiThread {
+        act.gameView?.visibility = View.GONE
+        act.controls?.visibility = View.GONE
+        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        act.refreshResumeGamePill()
+      }
+    }
+
+    @JvmStatic
     fun hideGameSurfaceStatic() {
       val act = instance ?: return
       act.runOnUiThread {
@@ -238,9 +249,92 @@ class MainActivity : TauriActivity() {
     }.start()
   }
 
+  private var resumeGamePill: android.widget.TextView? = null
+
+  private fun activeExternalGameClass(): String? {
+    return try {
+      val f = java.io.File(filesDir, "quartz-active-activity.txt")
+      if (!f.isFile) return null
+      val parts = f.readText().trim().split(":")
+      if (parts.size != 2) return null
+      val pid = parts[1].toIntOrNull() ?: return null
+      if (!java.io.File("/proc/$pid").exists()) {
+        f.delete()
+        return null
+      }
+      parts[0]
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun refreshResumeGamePill() {
+    val root = window?.decorView as? ViewGroup ?: return
+    val inProcMinimized = GameHost.gameActive && gameView != null && gameView?.visibility != View.VISIBLE
+    val extClass = activeExternalGameClass()
+    val shouldShow = inProcMinimized || (extClass != null)
+    if (!shouldShow) {
+      resumeGamePill?.let { (it.parent as? ViewGroup)?.removeView(it) }
+      resumeGamePill = null
+      return
+    }
+    if (resumeGamePill != null) {
+      resumeGamePill?.visibility = View.VISIBLE
+      resumeGamePill?.bringToFront()
+      return
+    }
+    val d = resources.displayMetrics.density
+    val pill = android.widget.TextView(this).apply {
+      text = "▶ 回到游戏"
+      setTextColor(0xFFFFFFFF.toInt())
+      textSize = 13f
+      typeface = android.graphics.Typeface.DEFAULT_BOLD
+      setPadding((14 * d).toInt(), (9 * d).toInt(), (14 * d).toInt(), (9 * d).toInt())
+      background = android.graphics.drawable.GradientDrawable().apply {
+        setColor(0xE62563EB.toInt())
+        cornerRadius = 20 * d
+        setStroke((1 * d).toInt(), 0x66FFFFFF)
+      }
+      elevation = 16 * d
+      setOnClickListener {
+        if (GameHost.gameActive && gameView != null) {
+          requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+          gameView?.visibility = View.VISIBLE
+          controls?.visibility = View.VISIBLE
+          gameView?.bringToFront()
+          controls?.bringToFront()
+          refreshResumeGamePill()
+        } else {
+          val clsName = activeExternalGameClass()
+          if (clsName != null) {
+            try {
+              val intent = Intent(this@MainActivity, Class.forName(clsName)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+              }
+              startActivity(intent)
+            } catch (_: Throwable) {}
+          } else {
+            refreshResumeGamePill()
+          }
+        }
+      }
+    }
+    val lp = FrameLayout.LayoutParams(
+      ViewGroup.LayoutParams.WRAP_CONTENT,
+      ViewGroup.LayoutParams.WRAP_CONTENT,
+      android.view.Gravity.BOTTOM or android.view.Gravity.END
+    ).apply {
+      rightMargin = (18 * d).toInt()
+      bottomMargin = (24 * d).toInt()
+    }
+    root.addView(pill, lp)
+    resumeGamePill = pill
+  }
+
   override fun onResume() {
     super.onResume()
     instance = this
+    refreshResumeGamePill()
   }
 
   /**
