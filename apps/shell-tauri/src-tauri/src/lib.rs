@@ -3855,9 +3855,20 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
             );
         };
         let run = async {
+            let client = meta::http_client();
+            if cfg!(target_os = "android") && !quartz_core::sunrise::android_engine_installed() {
+                emit(
+                    "一键 0/3：在线下载 Sunrise 原生引擎（首次按需获取）",
+                    "sunrise-android-arm64.zip",
+                    None,
+                    false,
+                );
+                quartz_core::sunrise::ensure_android_engine(&client)
+                    .await
+                    .map_err(|e| format!("Sunrise 引擎下载失败：{e}"))?;
+            }
             // ① 资产全量下载（幂等；重跑续传）
             emit("一键 1/3：下载游戏与资产（已有自动跳过）", "", None, false);
-            let client = meta::http_client();
             let (tx, mut rx) =
                 tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
             let fwd_app = app2.clone();

@@ -240,6 +240,102 @@ pub fn java_runtime_dir() -> PathBuf {
 /// CI 的 sunrise-prepared 腿每次推送后用最新 store 重跑并以 --clobber 覆盖。
 pub const PREPARED_BUNDLE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-prepared-26.3.tar.xz";
 
+/// Android Sunrise 26.3 原生引擎包（libsunrise_native.so + libsunrise_prepare.so + libsunrise_kit.tar.xz）。
+/// 从 APK 中剥离以大幅瘦身，首次点击启动时由 runtime-assets 预发行版在线下载到 internal_files_root/sunrise-engine。
+pub const ANDROID_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-android-arm64.zip";
+
+/// Android 下载态 Sunrise 引擎目录（位于应用内部私有 filesDir/sunrise-engine，允许 dlopen/exec）。
+pub fn android_engine_dir() -> Option<PathBuf> {
+    crate::paths::internal_files_root().map(|p| p.join("sunrise-engine"))
+}
+
+/// 判断 Android Sunrise 原生引擎（内置 jniLibs 或在线下载）是否已就绪。
+pub fn android_engine_installed() -> bool {
+    if let Some(lib_dir) = crate::paths::native_lib_dir() {
+        if lib_dir.join("libsunrise_native.so").is_file() {
+            return true;
+        }
+    }
+    if let Some(eng_dir) = android_engine_dir() {
+        if eng_dir.join("libsunrise_native.so").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+/// 确保 Android Sunrise 原生引擎已就绪：优先复用随包内置，否则从 runtime-assets 在线下载解压。
+pub async fn ensure_android_engine(client: &reqwest::Client) -> Result<PathBuf> {
+    if let Some(lib_dir) = crate::paths::native_lib_dir() {
+        if lib_dir.join("libsunrise_native.so").is_file() {
+            return Ok(lib_dir);
+        }
+    }
+    let dst = android_engine_dir().ok_or_else(|| {
+        Error::Other("sunrise: 未注入 internal_files_root，无法定位引擎下载目录".into())
+    })?;
+    if dst.join("libsunrise_native.so").is_file() {
+        return Ok(dst);
+    }
+    std::fs::create_dir_all(&dst)?;
+    let bytes = crate::mirror::get_bytes(client, ANDROID_ENGINE_URL).await?;
+    extract_android_engine_zip(&bytes, &dst)?;
+    crate::eventlog::event(
+        "INST",
+        &format!("Sunrise Android 引擎已下载并解压至 {}", dst.display()),
+    );
+    Ok(dst)
+}
+
+fn extract_android_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {
+    use std::io::Read as _;
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|e| Error::Other(format!("Sunrise 引擎压缩包损坏：{e}")))?;
+    let mut got_native = false;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| Error::Other(format!("读取压缩包条目失败：{e}")))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(base) = Path::new(entry.name())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if !matches!(
+            base.as_str(),
+            "libsunrise_native.so" | "libsunrise_prepare.so" | "libsunrise_kit.tar.xz"
+        ) {
+            continue;
+        }
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf)?;
+        let out_path = dst.join(&base);
+        let tmp_path = dst.join(format!(".{base}.tmp"));
+        std::fs::write(&tmp_path, &buf)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755));
+        }
+        std::fs::rename(&tmp_path, &out_path)?;
+        if base == "libsunrise_native.so" {
+            got_native = true;
+        }
+    }
+    if !got_native {
+        return Err(Error::Other(
+            "Sunrise 引擎包中缺少 libsunrise_native.so".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// sunrise-prepare / sunrise-game 二进制的搜索目录。
 pub fn bin_dir() -> PathBuf {
     dir().join("bin")
@@ -361,18 +457,18 @@ pub fn ensure_prepare_kit() -> Result<()> {
     {
         use sha1::Sha1;
         use sha2::Digest as _;
-        let Some(lib_dir) = crate::paths::native_lib_dir() else {
+        let mut candidates = Vec::new();
+        if let Some(lib_dir) = crate::paths::native_lib_dir() {
+            candidates.push(lib_dir.join("libsunrise_kit.tar.xz"));
+        }
+        if let Some(eng_dir) = android_engine_dir() {
+            candidates.push(eng_dir.join("libsunrise_kit.tar.xz"));
+        }
+        let Some(kit) = candidates.into_iter().find(|p| p.is_file()) else {
             return Err(Error::Other(
-                "sunrise: 未注入 nativeLibraryDir（壳层启动注入缺失，修补材料不可达）".into(),
+                "sunrise: 修补材料包 libsunrise_kit.tar.xz 未就绪，请先点击一键配置在线下载 Sunrise 引擎包".into(),
             ));
         };
-        let kit = lib_dir.join("libsunrise_kit.tar.xz");
-        if !kit.is_file() {
-            return Err(Error::Other(format!(
-                "sunrise: APK 未携带修补材料包（{} 不存在）—— 该 APK 构建缺 sunrise-prepare kit",
-                kit.display()
-            )));
-        }
         // kit 内容随每次 APK 构建变化：以 kit 的 sha1 为 stamp，变更即重解包
         let data = std::fs::read(&kit)?;
         let want = hex::encode(Sha1::digest(&data));
@@ -803,10 +899,18 @@ pub fn find_prepare_bin(explicit: Option<&Path>) -> Option<PathBuf> {
     // sunrise-prepare 打进 APK jniLibs，安装后落位 nativeLibraryDir
     // （可 exec，targetSdk 28 与 JVM pack 同约束）。
     #[cfg(target_os = "android")]
-    if let Some(lib_dir) = crate::paths::native_lib_dir() {
-        let cand = lib_dir.join("libsunrise_prepare.so");
-        if cand.is_file() {
-            return Some(cand);
+    {
+        if let Some(lib_dir) = crate::paths::native_lib_dir() {
+            let cand = lib_dir.join("libsunrise_prepare.so");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        if let Some(eng_dir) = android_engine_dir() {
+            let cand = eng_dir.join("libsunrise_prepare.so");
+            if cand.is_file() {
+                return Some(cand);
+            }
         }
     }
     which_sunrise("sunrise-prepare")

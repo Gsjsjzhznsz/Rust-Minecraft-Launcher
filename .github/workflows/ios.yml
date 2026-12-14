@@ -135,11 +135,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # Sunrise 引擎 submodule（third_party/sunrise + 四 fork 子 submodule）：
-          # 阶段二引擎腿 libsunrise_embed.a 需 crates/sunrise-embed 的路径依赖
-          # 真实在位（docs/SUNRISE.md）。
-          # 仅在手动开启 build_sunrise 时拉取 Sunrise 子模块，Java MC 默认构建直接跳过（省 1-2 分钟）
-          submodules: ${{ inputs.build_sunrise && 'recursive' || false }}
+          submodules: false
+
+      # ---- Sunrise 引擎预编译拉取（build_sunrise=true 时优先从 runtime-assets 下载）----
+      - name: 拉取预编译 Sunrise 引擎（runtime-assets）
+        id: dl-sunrise
+        if: ${{ inputs.build_sunrise }}
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/${{ github.repository }}/releases/download/runtime-assets"
+          OUT="/tmp/sunrise-ios-arm64.zip"
+          HIT=false
+          for U in "$BASE/sunrise-ios-arm64.zip" "https://ghfast.top/$BASE/sunrise-ios-arm64.zip"; do
+            if curl -sSfL --retry 2 --connect-timeout 15 -o "$OUT" "$U"; then
+              mkdir -p apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+              unzip -qo "$OUT" libsunrise_embed.a -d apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/
+              rm -f "$OUT"
+              if [ -f apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a ]; then
+                ls -lh apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
+                HIT=true
+                break
+              fi
+            fi
+          done
+          echo "hit=$HIT" >> "$GITHUB_OUTPUT"
+          echo "[sunrise] prebuilt hit=$HIT"
 
       # ---- 极速通道：预编译 libapp.a 成品缓存 ----
       # libapp.a 包含 Rust 壳层 + 嵌入的 ui/dist。若仅改动 iOS 原生代码
@@ -154,7 +174,7 @@ jobs:
 
       # ---- 工具链 ----
       - name: Rust stable + iOS target
-        if: steps.libapp-cache.outputs.cache-hit != 'true' || inputs.build_sunrise
+        if: steps.libapp-cache.outputs.cache-hit != 'true' || (inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true')
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
@@ -214,7 +234,7 @@ jobs:
       # （ios-preview.yml）共享（同 lock，跨 workflow 可读），target 键按
       # triple 独立（v3 语义，与旧 ios-cargo-v2 键隔离避免布局混淆）。
       - name: 缓存·cargo registry/git（与 sim 腿共享）
-        if: steps.libapp-cache.outputs.cache-hit != 'true' || inputs.build_sunrise
+        if: steps.libapp-cache.outputs.cache-hit != 'true' || (inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true')
         uses: actions/cache@v4
         with:
           path: |
@@ -237,7 +257,7 @@ jobs:
       # + 引擎树（实测占整条 iOS 腿 15-25 分钟，是最大单项）。独立 target 缓存，
       # key 绑 lock + 上游补丁（patch 变更 = 引擎行为变更，必须失效重建）。
       - name: 缓存·cargo target（Sunrise 引擎 isolated workspace）
-        if: ${{ inputs.build_sunrise }}
+        if: ${{ inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true' }}
         id: sunrise-target-cache
         uses: actions/cache@v4
         with:
@@ -336,10 +356,11 @@ jobs:
             /tmp/quartz_sunrise_stub.o
           ls -la apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
 
-      # ---- Sunrise 引擎宿主（阶段二：libsunrise_embed.a 并列链接）----
-      - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios）
-        if: ${{ inputs.build_sunrise }}
+      # ---- Sunrise 引擎宿主（阶段二：runtime-assets 未命中时才本地回退编译）----
+      - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios，回退）
+        if: ${{ inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true' }}
         run: |
+          git submodule update --init --recursive third_party/sunrise
           # 上游补丁（scripts/sunrise-embed.patch：entry 显式传参 + SurfaceSource
           # 外部 surface + embed 钩子 + 移动端适配，docs/SUNRISE.md 阶段二）。
           # 幂等：已应用则跳过。
