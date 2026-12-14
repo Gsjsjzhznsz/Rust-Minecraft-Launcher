@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -871,6 +872,9 @@ static void *gQuartzPrimaryTouchId = NULL;
 @class QuartzGameSurfaceView;
 // 当前 GameSurfaceView（create/dispose 串行路径访问；呈现循环主线程）
 static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
+static atomic_int q6Touches;
+static BOOL q6TouchProbe;
+int quartz_q6_touches(void) { return atomic_load(&q6Touches); }
 
 // ---------------------------------------------------------------------------
 // GameSurfaceView：CALayer 承载 CAMetalLayer 的全屏视图
@@ -996,6 +1000,7 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (q6TouchProbe && self == gQuartzSurfaceView) { atomic_fetch_add(&q6Touches,1); return; }
     (void)event;
     for (UITouch *t in touches) {
         if (gQuartzPrimaryTouchId == NULL) {
@@ -1008,6 +1013,7 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (q6TouchProbe && self == gQuartzSurfaceView) { return; }
     (void)event;
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzPrimaryTouchId) {
@@ -1018,6 +1024,7 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (q6TouchProbe && self == gQuartzSurfaceView) { return; }
     (void)event;
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzPrimaryTouchId) {
@@ -1028,6 +1035,7 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (q6TouchProbe && self == gQuartzSurfaceView) { return; }
     // 取消与结束同语义（来电/手势系统抢占）：抬起 + 清主指，防按下悬挂
     [self touchesEnded:touches withEvent:event];
 }
@@ -1087,7 +1095,9 @@ CAMetalLayer *quartz_probe_game_begin(void) {
     int w = MAX(1,(int)(host.bounds.size.width*scale));
     int h = MAX(1,(int)(host.bounds.size.height*scale));
     if (!quartz_ios_surface_create(w,h)) return nil;
-    gQuartzSurfaceView.userInteractionEnabled = NO;
+    atomic_store(&q6Touches,0);
+    q6TouchProbe=YES;
+    gQuartzSurfaceView.userInteractionEnabled = YES;
     return (CAMetalLayer *)gQuartzSurfaceView.layer;
 }
 
@@ -1153,6 +1163,7 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
+        q6TouchProbe=NO;
         quartz_bridge_ios_clear_surface();
         [gQuartzSurfaceView removeFromSuperview];
         [gQuartzSurfaceView quartzStopDisplayLink];
@@ -1229,32 +1240,39 @@ static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6b-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6c-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
     NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6c-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
     NSString *native=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"liblwjgl.dylib"];
-    if(!core || !check){quartz_probe_event(@"Q6b jars missing");return;}
+    if(!core || !check){quartz_probe_event(@"Q6c jars missing");return;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
         [@"-Dorg.lwjgl.librarypath=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath]]];
     if (@available(iOS 26.0,*)) {
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
-        quartz_probe_event(@"Q6b mode=mirror");
-    } else quartz_probe_event(@"Q6b mode=default");
+        // The shipped OpenJDK 17 reads this fallback when the Amethyst
+        // DeviceHasTXM callback isn't linked. Restrict to the tested A20 model.
+        char model[64]={0};
+        size_t size=sizeof model;
+        BOOL known=sysctlbyname("hw.machine",model,&size,NULL,0)==0 && !strcmp(model,"iPhone19,7");
+        if(known && !getenv("XNU_HAS_TXM")) setenv("XNU_HAS_TXM","1",0);
+        quartz_probe_event([NSString stringWithFormat:@"Q6c mirror known_model=%d txm_setting=%s",
+            known,getenv("XNU_HAS_TXM") ?: "unset"]);
+    } else quartz_probe_event(@"Q6c mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
         @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check]};
     NSData *json=[NSJSONSerialization dataWithJSONObject:plan options:0 error:nil];
     NSString *str=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     if(!str.length) { quartz_probe_event(@"Q5 JSON error"); return; }
-    [@"\n--- Q6b JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"\n--- Q6c JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
     int rc=quartz_ios_launch_game(str.UTF8String,root.fileSystemRepresentation);
     quartz_probe_event([NSString stringWithFormat:@"Q5 launch returned=%d",rc]);
     char detail[2048]={0};
@@ -1315,13 +1333,13 @@ static void q5Prompt(int attempt) {
         else quartz_probe_event(@"Q5b UI unavailable");
         return;
     }
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6b · LWJGL"
-        message:@"请开启 JIT。已按系统版本选择参数。观察紫红色三角形，完成后可能退出。"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6c · LWJGL"
+        message:@"请开启 JIT。已按系统版本选择参数。出现三角形后点一下画面，观察背景是否变绿，完成后可能退出。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
     [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         quartz_probe_event(@"Q5 prepare runtime");
-        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6b" message:@"正在检查包内 Java 17…"
+        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6c" message:@"正在检查包内 Java 17…"
             preferredStyle:UIAlertControllerStyleAlert];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];

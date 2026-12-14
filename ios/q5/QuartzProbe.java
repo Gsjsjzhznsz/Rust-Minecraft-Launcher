@@ -4,20 +4,27 @@ import java.util.zip.ZipFile;
 public final class QuartzProbe {
     private static PrintWriter output;
     private static String[] files;
-    private static void checkGL(long address) {
+    private static java.lang.reflect.Method drawFrame;
+    private static boolean checkGL(long address,long color,long clear,long draw,int taps) {
         try {
-            net.kdt.pojavlaunch.PojavClassLoader loader =
-                (net.kdt.pojavlaunch.PojavClassLoader) ClassLoader.getSystemClassLoader();
-            output.println("Q6b CLASSLOADER " + loader.getClass().getName());
-            for (int i=4; i<=5; i++) loader.addURL(new File(files[i]).toURI().toURL());
-            Class<?> check = loader.loadClass("GLCheck");
-            if (check.getClassLoader()!=loader) throw new IllegalStateException("loader mismatch");
-            output.println("Q6b LWJGL_BEGIN");
-            String version = (String) check.getMethod("version", long.class).invoke(null, address);
-            output.println("Q6b LWJGL_GL_VERSION=" + version);
+            if (drawFrame == null) {
+                net.kdt.pojavlaunch.PojavClassLoader loader =
+                    (net.kdt.pojavlaunch.PojavClassLoader) ClassLoader.getSystemClassLoader();
+                output.println("Q6b CLASSLOADER " + loader.getClass().getName());
+                for (int i=4; i<=5; i++) loader.addURL(new File(files[i]).toURI().toURL());
+                Class<?> check = loader.loadClass("GLCheck");
+                if (check.getClassLoader()!=loader) throw new IllegalStateException("loader mismatch");
+                output.println("Q6b LWJGL_BEGIN");
+                String version = (String) check.getMethod("version", long.class).invoke(null, address);
+                output.println("Q6b LWJGL_GL_VERSION=" + version);
+                drawFrame = check.getMethod("draw",long.class,long.class,long.class,int.class);
+            }
+            drawFrame.invoke(null,color,clear,draw,taps);
+            return true;
         } catch (Throwable failure) {
             output.println("Q6b LWJGL_FAIL");
             failure.printStackTrace(output);
+            return false;
         }
     }
     private static native int bridgeMask();
@@ -52,7 +59,7 @@ public final class QuartzProbe {
                     new Thread(task, "Quartz-Render").start();
                     int result = task.get();
                     log.println("Q6 JNI_RENDER_RETURN=" + result);
-                    if (result == 75) log.println("Q6 GRAPHICS_OK");
+                    if (result == 150) log.println("Q6 GRAPHICS_OK");
                     Thread.sleep(1500);
                 }
                 log.println("Q6 MAIN_RETURN");

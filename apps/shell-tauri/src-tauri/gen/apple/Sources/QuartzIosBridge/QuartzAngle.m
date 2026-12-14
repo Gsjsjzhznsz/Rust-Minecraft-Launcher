@@ -15,7 +15,8 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 #define G(...) LOAD(g,__VA_ARGS__)
 #define CHECK(call) if (!(call)) { LOG(@"EGL fail %s error=%x",#call,eglGetError()); goto done; }
 
-typedef void (*QuartzGLCheck)(void *,void *);
+extern int quartz_q6_touches(void);
+typedef int (*QuartzGLCheck)(void *,void *,void *,void *,void *,int);
 static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void *user) {
     LOG(@"BEGIN %@ %@", desktop?@"GL32_CORE":@"ES3",layer?@"window":@"pbuffer");
     NSString *dir = NSBundle.mainBundle.privateFrameworksPath;
@@ -133,16 +134,24 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
     int loc=glGetUniformLocation(program,"a");
     glViewport(0,0,w,h);
     glClearColor(.04f,.08f,.2f,1);
-    for(;frames<(layer?75:2);frames++){
-        glClear(0x4000);
+    int lastTouch=-1;
+    for(;frames<(layer?150:2);frames++){
+        int taps=quartz_q6_touches();
         glUniform1f(loc,frames*.055f);
-        glDrawArrays(4,0,3);
-        if(frames==0||frames==(layer?74:1)){
+        if(!check || !check(user,(void *)glGetString,(void *)glClearColor,
+                            (void *)glClear,(void *)glDrawArrays,taps)){
+            LOG(@"Q6c LWJGL draw failed frame=%d",frames);
+            break;
+        }
+        BOOL edge=frames==0||frames==(layer?149:1);
+        if(edge || taps!=lastTouch){
             unsigned char p[4]={0},q[4]={0};
             glReadPixels(w/2,h/2,1,1,0x1908,0x1401,p);
             glReadPixels(1,1,1,1,0x1908,0x1401,q);
-            BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70;
-            if(valid) verified++;
+            BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70&&(taps?q[1]>105:q[1]<35);
+            if(valid && edge) verified++;
+            LOG(@"Q6c taps=%d",taps);
+            lastTouch=taps;
             LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
                 valid?@"OK":@"FAIL");
         }
@@ -152,9 +161,8 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
         CHECK(eglSwapBuffers(d,surface))
         usleep(30000);
     }
-    if (frames==75 && verified==2 && check) check(user,(void *)glGetString);
 done:
-    if(layer) LOG(@"SWAP %d/75",frames);
+    if(layer) LOG(@"SWAP %d/150",frames);
     else LOG(@"PBUFFER frames=%d/2",frames);
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);

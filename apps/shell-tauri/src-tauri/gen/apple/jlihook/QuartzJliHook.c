@@ -28,6 +28,7 @@
 
 #include <stdint.h>
 #include <unistd.h>
+#include <stdio.h>
 #include <stddef.h>
 
 // jni.h 在 iOS SDK 不存在；与 QuartzIosBridge.m 同款最小定义。
@@ -68,7 +69,6 @@ int main(int argc, char *argv[]) {
               "", "", "java", "java",
               (quartz_hook_jboolean)0, (quartz_hook_jboolean)0,
               (quartz_hook_jboolean)0, (quartz_hook_jint)0);
-    static const char leave[]="Q6 JLI hook returned\n";
-    write(2,leave,sizeof leave-1);
+    dprintf(2,"Q6 JLI hook returned rc=%d\n",result);
     return result;
 }
