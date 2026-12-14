@@ -523,7 +523,7 @@ static void quartz_crash_signal_handler(int sig) {
             snprintf(path, sizeof(path), "%s/signal-crash.log", g_quartz_crash_dir);
             int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
             if (fd >= 0) {
-                (void)write(fd, line, (size_t)n);
+                (void)write(fd, line, MIN((size_t)n, sizeof(line)-1));
                 close(fd);
             }
         }
@@ -577,7 +577,11 @@ static void quartz_stage_mark(int lfd, const char *stage) {
         localtime_r(&now, &tmv);
         int n = snprintf(line, sizeof(line),
             "[quartz-stage %02d:%02d:%02d] %s\n", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, stage);
-        if (n > 0) write(lfd, line, (size_t)n);
+        if (n > 0) {
+            size_t length = MIN((size_t)n, sizeof(line)-1);
+            line[length-1] = '\n';
+            write(lfd, line, length);
+        }
     }
     NSLog(@"[QuartzIosBridge] stage: %s", stage);
 }
@@ -673,15 +677,17 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         quartz_stage_mark(lfd, [[NSString stringWithFormat:@"dlopen: %@", jliPath] UTF8String]);
         quartz_probe_event(@"JLI LOAD_BEGIN");
         gQuartzJliHandle = dlopen(jliPath.fileSystemRepresentation, RTLD_GLOBAL | RTLD_NOW);
-        quartz_probe_event(gQuartzJliHandle ? @"JLI LOAD_OK" : @"JLI LOAD_FAIL");
         if (!gQuartzJliHandle) {
             const char *dl = dlerror();
-            quartz_stage_mark(lfd, [[NSString stringWithFormat:@"FAIL: dlopen libjli: %@", dl ? [NSString stringWithUTF8String:dl] : @"(no dlerror)"] UTF8String]);
-            quartz_set_last_error([NSString stringWithFormat:@"dlopen libjli 失败：%@",
-                dl ? [NSString stringWithUTF8String:dl] : @"(no dlerror)"]);
+            NSString *reason = dl ? [NSString stringWithUTF8String:dl] : @"(no dlerror)";
+            BOOL invalid = [reason containsString:@"code signature invalid"];
+            quartz_probe_event(invalid ? @"JLI LOAD_FAIL signature_invalid" : @"JLI LOAD_FAIL");
+            quartz_stage_mark(lfd, [[NSString stringWithFormat:@"FAIL: dlopen libjli: %@",reason] UTF8String]);
+            quartz_set_last_error([NSString stringWithFormat:@"dlopen libjli 失败：%@",reason]);
             return -4;
         }
     }
+    quartz_probe_event(@"JLI LOAD_OK");
     quartz_stage_mark(lfd, "dlsym: JLI_Launch");
     JLI_Launch_t jli = (JLI_Launch_t)dlsym(gQuartzJliHandle, "JLI_Launch");
     quartz_probe_event(jli ? @"JLI SYMBOL_OK" : @"JLI SYMBOL_FAIL");
@@ -1242,7 +1248,7 @@ int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
 }
 
 // Q5 diagnostic uses the same iOS plan entry as the game. UI stays on main.
-extern void quartz_q5_prepare_java(void);
+
 static UIAlertController *q5Progress;
 static UIViewController *q5Presenter(void) {
     UIViewController *vc=quartzGameWindow().rootViewController;
@@ -1269,20 +1275,32 @@ static void q5Run(NSString *root) {
     [@"\n--- Q5 JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
     int rc=quartz_ios_launch_game(str.UTF8String,root.fileSystemRepresentation);
     quartz_probe_event([NSString stringWithFormat:@"Q5 launch returned=%d",rc]);
+    char detail[2048]={0};
+    if(rc) quartz_ios_last_error(detail,sizeof detail);
+    NSString *note = strstr(detail,"code signature invalid") ?
+        @"iOS 拒绝了 libjli.dylib 的签名，JVM 未启动。请保留两份日志。" :
+        [NSString stringWithFormat:@"JLI 返回 %d。请检查 quartz-probe.log 中的 JAVA_DONE。",rc];
+    dispatch_async(dispatch_get_main_queue(),^{
+        UIAlertController *result=[UIAlertController alertControllerWithTitle:rc?@"Java 测试失败":@"Java 调用已返回"
+            message:note preferredStyle:UIAlertControllerStyleAlert];
+        [result addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        [q5Presenter() presentViewController:result animated:YES completion:nil];
+    });
 }
 
-void quartz_q5_java_ready(const char *path,const char *error) {
-    NSString *root=path?[NSString stringWithUTF8String:path]:nil;
-    NSString *reason=error?[NSString stringWithUTF8String:error]:nil;
+static void quartz_q5_prepare_java(void) {
+    NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"jres/jre17"];
     dispatch_async(dispatch_get_main_queue(),^{
-        if(!root.length){
-            quartz_probe_event(@"Q5 runtime install failed");
-            q5Progress.title=@"Java 17 安装失败";
-            q5Progress.message=reason ?: @"未找到运行库";
-            [q5Progress addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-            return;
+        for (NSString *file in @[@"lib/libjli.dylib",@"lib/server/libjvm.dylib",@"lib/modules"]) {
+            if (![NSFileManager.defaultManager isReadableFileAtPath:[root stringByAppendingPathComponent:file]]) {
+                quartz_probe_event([@"Q5b missing " stringByAppendingString:file]);
+                q5Progress.title=@"包内 Java 17 不完整";
+                q5Progress.message=file;
+                [q5Progress addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+                return;
+            }
         }
-        quartz_probe_event(@"Q5 runtime ready");
+        quartz_probe_event(@"Q5b runtime source=bundle jres/jre17");
         q5Progress.message=@"请开启 JIT，保持前台。检测到后自动测试 Java。";
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
             @autoreleasepool {
@@ -1295,7 +1313,12 @@ void quartz_q5_java_ready(const char *path,const char *error) {
                         if(ready) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
                             @autoreleasepool { q5Run(root); }
                         });
-                        else quartz_probe_event(@"Q5 JIT timeout");
+                        else {
+                            quartz_probe_event(@"Q5b JIT timeout");
+                            UIAlertController *timeout=[UIAlertController alertControllerWithTitle:@"JIT 检测超时" message:@"本次没有启动 Java。" preferredStyle:UIAlertControllerStyleAlert];
+                            [timeout addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleDefault handler:nil]];
+                            [q5Presenter() presentViewController:timeout animated:YES completion:nil];
+                        }
                     }];
                 });
             }
@@ -1305,18 +1328,18 @@ void quartz_q5_java_ready(const char *path,const char *error) {
 
 static void q5Prompt(int attempt) {
     UIViewController *vc=q5Presenter();
-    if(!vc.view.window || [vc isKindOfClass:UIAlertController.class] || !getenv("QUARTZ_JRE_ROOT")){
+    if(!vc.view.window || [vc isKindOfClass:UIAlertController.class]){
         if(attempt<20) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{q5Prompt(attempt+1);});
-        else quartz_probe_event(@"Q5 UI or runtime root unavailable");
+        else quartz_probe_event(@"Q5b UI unavailable");
         return;
     }
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q5 · Java 17"
-        message:@"缺少 Java 17 时将联网安装。请先开启 JIT。测试会占用本次 JVM，完成后可能退出应用。"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q5b · Java 17"
+        message:@"本次仅使用包内 Java 17。请先开启 JIT。测试会占用本次 JVM，完成后可能退出应用。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
     [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         quartz_probe_event(@"Q5 prepare runtime");
-        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q5" message:@"正在检查或下载 Java 17…"
+        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q5" message:@"正在检查包内 Java 17…"
             preferredStyle:UIAlertControllerStyleAlert];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];

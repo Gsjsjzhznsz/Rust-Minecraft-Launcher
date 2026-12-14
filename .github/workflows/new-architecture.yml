@@ -23,7 +23,7 @@ jobs:
 
       # ---- 工具链 ----
       - name: Test instructions
-        run: cat ios/q5/README.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat ios/q5/Q5b.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Java 17 and JNI on runner
         run: |
@@ -109,7 +109,7 @@ jobs:
           ls -la dist | head
 
       # ---- Rust staticlib（libquartz_shell_lib.a → libapp.a）----
-      - name: 构建 Rust（aarch64-apple-ios）
+      - name: 编译 Quartz 共享核心与 Tauri 宿主（Rust → iOS libapp.a）
         run: |
           cd apps/shell-tauri/src-tauri
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -137,7 +137,7 @@ jobs:
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
 
-      - name: Link disabled engine commands only
+      - name: 仅链接 Sunrise 禁用接口（不编译引擎）
         run: |
           DIR=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
           xcrun --sdk iphoneos clang -target arm64-apple-ios14.0 -c scripts/ios-tools/sunrise-disabled.c -o "$RUNNER_TEMP/disabled.o"
@@ -173,7 +173,7 @@ jobs:
           grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令！）"
 
       # ---- 打包 ipa / tipa ----
-      - name: Package Quartz IPA
+      - name: 打包 Quartz IPA（仅内置 JRE 17）
         run: |
           # v0.2.48：只认 Release-iphoneos 产品目录 —— project.yml configs 已
           # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
@@ -229,6 +229,7 @@ jobs:
           fi
 
           rm -rf "$APPDIR/jres"
+          bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
           cp "$RUNNER_TEMP/QuartzProbe.jar" "$APPDIR/"
@@ -264,15 +265,17 @@ jobs:
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -qr "$OUT" Payload
           unzip -tq "$OUT"
-            unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-            if grep -E '/(jres/|java_runtimes/|libjvm[.]dylib$|libjli[.]dylib$)' "$RUNNER_TEMP/ipa-files"; then
-              echo "::error::Unexpected bundled Java runtime"
-              exit 1
-            fi
+          unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
+          grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
+          if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
+            echo "::error::Unexpected extra runtime"
+            exit 1
+          fi
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q5-IPA
+          name: Quartz-Q5b-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0
