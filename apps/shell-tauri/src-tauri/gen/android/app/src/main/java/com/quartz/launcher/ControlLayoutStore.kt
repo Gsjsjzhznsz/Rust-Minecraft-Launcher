@@ -45,6 +45,8 @@ object ControlLayoutStore {
             if (!ptr.isFile) return null
             val id = JSONObject(ptr.readText()).optString("id")
             if (id.isNullOrEmpty() || id == "classic") return null
+            val resolved = File(dir, "$id.resolved.json")
+            if (resolved.isFile) return JSONObject(resolved.readText())
             val f = File(dir, "$id.json")
             if (!f.isFile) return null
             JSONObject(f.readText())

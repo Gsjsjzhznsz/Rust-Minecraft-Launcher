@@ -28,6 +28,54 @@ use serde_json::Value;
 const CANVAS_W: f64 = 1280.0;
 const CANVAS_H: f64 = 720.0;
 
+/// 目标视口规格（真实设备屏幕像素与安全区，缺省为 1280x720 编辑基准）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportSpec {
+    pub width: f64,
+    pub height: f64,
+    pub density: f64,
+    pub safe_left: f64,
+    pub safe_top: f64,
+    pub safe_right: f64,
+    pub safe_bottom: f64,
+}
+
+impl Default for ViewportSpec {
+    fn default() -> Self {
+        Self {
+            width: CANVAS_W,
+            height: CANVAS_H,
+            density: 1.35,
+            safe_left: 0.0,
+            safe_top: 0.0,
+            safe_right: 0.0,
+            safe_bottom: 0.0,
+        }
+    }
+}
+
+impl ViewportSpec {
+    pub fn sanitized(self) -> Self {
+        let w = if self.width.is_finite() && self.width >= 320.0 { self.width } else { CANVAS_W };
+        let h = if self.height.is_finite() && self.height >= 200.0 { self.height } else { CANVAS_H };
+        let d = if self.density.is_finite() && self.density >= 0.5 && self.density <= 6.0 { self.density } else { 1.35 };
+        let sl = if self.safe_left.is_finite() && self.safe_left >= 0.0 { self.safe_left.min(w * 0.25) } else { 0.0 };
+        let st = if self.safe_top.is_finite() && self.safe_top >= 0.0 { self.safe_top.min(h * 0.25) } else { 0.0 };
+        let sr = if self.safe_right.is_finite() && self.safe_right >= 0.0 { self.safe_right.min(w * 0.25) } else { 0.0 };
+        let sb = if self.safe_bottom.is_finite() && self.safe_bottom >= 0.0 { self.safe_bottom.min(h * 0.25) } else { 0.0 };
+        Self { width: w, height: h, density: d, safe_left: sl, safe_top: st, safe_right: sr, safe_bottom: sb }
+    }
+
+    pub fn usable_w(self) -> f64 {
+        (self.width - self.safe_left - self.safe_right).max(320.0)
+    }
+
+    pub fn usable_h(self) -> f64 {
+        (self.height - self.safe_top - self.safe_bottom).max(200.0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
@@ -43,12 +91,23 @@ pub struct ImportReport {
     pub theme: Option<Value>,
 }
 
-/// 自动识别并转换任意主流启动器控件 JSON。
+/// 自动识别并转换任意主流启动器控件 JSON（默认 1280x720 基准画布，并无损保留 rawPayload）。
 pub fn import_any_layout(
     raw_json: &str,
     id_override: Option<&str>,
     name_override: Option<&str>,
 ) -> Result<ImportReport, String> {
+    import_any_layout_for_viewport(raw_json, id_override, name_override, ViewportSpec::default())
+}
+
+/// 按指定视口尺寸与安全区实时求值解析任意主流启动器控件 JSON。
+pub fn import_any_layout_for_viewport(
+    raw_json: &str,
+    id_override: Option<&str>,
+    name_override: Option<&str>,
+    vp: ViewportSpec,
+) -> Result<ImportReport, String> {
+    let vp = vp.sanitized();
     let cleaned = strip_json_comments(raw_json);
     let root: Value =
         serde_json::from_str(&cleaned).map_err(|e| format!("导入内容不是合法 JSON：{e}"))?;
@@ -56,11 +115,17 @@ pub fn import_any_layout(
     let mut report = if is_quartz_v2(&root) {
         import_quartz_v2(&root)?
     } else if is_zl2(&root) {
-        import_zl2(&root)?
+        let mut rep = import_zl2(&root, vp)?;
+        rep.layout.raw_payload = Some(root.clone());
+        rep
     } else if is_fcl(&root) {
-        import_fcl(&root)?
+        let mut rep = import_fcl(&root, vp)?;
+        rep.layout.raw_payload = Some(root.clone());
+        rep
     } else if is_pojav(&root) {
-        import_pojav(&root)?
+        let mut rep = import_pojav(&root, vp)?;
+        rep.layout.raw_payload = Some(root.clone());
+        rep
     } else if is_quartz_native(&root) {
         import_quartz_native(&root)?
     } else {
@@ -88,7 +153,7 @@ pub fn import_any_layout(
     }
 
     report.layout.source_format = Some(report.format.clone());
-    normalize_layout(&mut report.layout);
+    normalize_layout(&mut report.layout, vp);
     validate(&report.layout)?;
     report.imported_buttons = report.layout.buttons.len();
     report.imported_layers = report.layout.layers.len();
@@ -216,7 +281,7 @@ fn is_ios_pojav(root: &Value) -> bool {
     false
 }
 
-fn import_pojav(root: &Value) -> Result<ImportReport, String> {
+fn import_pojav(root: &Value, vp: ViewportSpec) -> Result<ImportReport, String> {
     let mut buttons = Vec::new();
     let mut layers = Vec::new();
     let mut warnings = Vec::new();
@@ -234,7 +299,7 @@ fn import_pojav(root: &Value) -> Result<ImportReport, String> {
     if let Some(arr) = root.get("mControlDataList").and_then(Value::as_array) {
         for item in arr {
             idx += 1;
-            if let Some(btn) = convert_pojav_button(item, idx, None, global_scale, is_ios, &mut warnings) {
+            if let Some(btn) = convert_pojav_button(item, idx, None, global_scale, is_ios, vp, &mut warnings) {
                 buttons.push(btn);
             }
         }
@@ -262,7 +327,7 @@ fn import_pojav(root: &Value) -> Result<ImportReport, String> {
 
             // 抽屉主按钮
             idx += 1;
-            let (dx, dy, dw, dh) = pojav_rect(props, global_scale);
+            let (dx, dy, dw, dh) = pojav_rect(props, global_scale, vp);
             let mut drawer_btn = ControlButton {
                 id: format!("pojav_drawer_{idx}"),
                 kind: "drawer".into(),
@@ -288,7 +353,7 @@ fn import_pojav(root: &Value) -> Result<ImportReport, String> {
                 for (ci, child) in children.iter().enumerate() {
                     idx += 1;
                     if let Some(mut cbtn) =
-                        convert_pojav_button(child, idx, Some(&layer_id), global_scale, is_ios, &mut warnings)
+                        convert_pojav_button(child, idx, Some(&layer_id), global_scale, is_ios, vp, &mut warnings)
                     {
                         // Pojav 抽屉子按钮通常无独立坐标，按 orientation 相对抽屉主按钮自动排列
                         let has_dyn = child.get("dynamicX").and_then(Value::as_str).is_some()
@@ -306,13 +371,13 @@ fn import_pojav(root: &Value) -> Result<ImportReport, String> {
                                     cbtn.y = dy;
                                 }
                                 "RIGHT" => {
-                                    cbtn.x = (dx + step * (dw + gap)).min(CANVAS_W as i32 - cbtn.w);
+                                    cbtn.x = (dx + step * (dw + gap)).min((vp.width - vp.safe_right) as i32 - cbtn.w);
                                     cbtn.y = dy;
                                 }
                                 _ => {
                                     // DOWN / FREE
                                     cbtn.x = dx;
-                                    cbtn.y = (dy + step * (dh + gap)).min(CANVAS_H as i32 - cbtn.h);
+                                    cbtn.y = (dy + step * (dh + gap)).min((vp.height - vp.safe_bottom) as i32 - cbtn.h);
                                 }
                             }
                         }
@@ -327,7 +392,7 @@ fn import_pojav(root: &Value) -> Result<ImportReport, String> {
     if let Some(sticks) = root.get("mJoystickDataList").and_then(Value::as_array) {
         for stick in sticks {
             idx += 1;
-            let (x, y, w, h) = pojav_rect(stick, global_scale);
+            let (x, y, w, h) = pojav_rect(stick, global_scale, vp);
             let size = w.max(h).clamp(96, 300);
             let mut btn = ControlButton {
                 id: format!("pojav_stick_{idx}"),
@@ -364,9 +429,10 @@ fn import_pojav(root: &Value) -> Result<ImportReport, String> {
         layout: ControlLayout {
             id: "pojav-import".into(),
             name: "Pojav 导入布局".into(),
-            canvas: [CANVAS_W as u32, CANVAS_H as u32],
+            canvas: [vp.width.round() as u32, vp.height.round() as u32],
             layers,
             source_format: Some("pojav".into()),
+            raw_payload: None,
             buttons,
         },
         warnings,
@@ -380,6 +446,7 @@ fn convert_pojav_button(
     layer: Option<&str>,
     global_scale: f64,
     is_ios: bool,
+    vp: ViewportSpec,
     warnings: &mut Vec<String>,
 ) -> Option<ControlButton> {
     let name = item
@@ -388,7 +455,7 @@ fn convert_pojav_button(
         .unwrap_or("")
         .trim()
         .to_string();
-    let (x, y, w, h) = pojav_rect(item, global_scale);
+    let (x, y, w, h) = pojav_rect(item, global_scale, vp);
     let vis = pojav_visibility(item);
     let opacity = pojav_opacity(item);
     let toggle = item.get("isToggleable").and_then(Value::as_bool).filter(|&b| b);
@@ -541,45 +608,52 @@ fn convert_pojav_button(
     Some(btn)
 }
 
-fn pojav_rect(item: &Value, global_scale: f64) -> (i32, i32, i32, i32) {
-    // Pojav 默认 dp 尺寸按 1280x720 画布大致 1.35x 缩放
-    let dp_to_canvas = 1.35 * global_scale;
+fn pojav_rect(item: &Value, global_scale: f64, vp: ViewportSpec) -> (i32, i32, i32, i32) {
+    let dp_to_canvas = vp.density * global_scale;
+    let max_dim = (vp.usable_w().min(vp.usable_h()) * 0.65).max(360.0);
     let raw_w = item.get("width").and_then(Value::as_f64).unwrap_or(50.0);
     let raw_h = item.get("height").and_then(Value::as_f64).unwrap_or(50.0);
-    let w = (raw_w * dp_to_canvas).round().clamp(24.0, 360.0);
-    let h = (raw_h * dp_to_canvas).round().clamp(24.0, 360.0);
+    let w = (raw_w * dp_to_canvas).round().clamp(24.0, max_dim);
+    let h = (raw_h * dp_to_canvas).round().clamp(24.0, max_dim);
 
     let x = item
         .get("dynamicX")
         .and_then(Value::as_str)
-        .and_then(|expr| eval_pojav_expr(expr, w, h, global_scale))
-        .or_else(|| item.get("x").and_then(Value::as_f64).map(|v| v * dp_to_canvas))
-        .unwrap_or(100.0);
+        .and_then(|expr| eval_pojav_expr(expr, w, h, global_scale, vp))
+        .or_else(|| item.get("x").and_then(Value::as_f64).map(|v| vp.safe_left + v * dp_to_canvas))
+        .unwrap_or(vp.safe_left + 100.0);
     let y = item
         .get("dynamicY")
         .and_then(Value::as_str)
-        .and_then(|expr| eval_pojav_expr(expr, w, h, global_scale))
-        .or_else(|| item.get("y").and_then(Value::as_f64).map(|v| v * dp_to_canvas))
-        .unwrap_or(100.0);
+        .and_then(|expr| eval_pojav_expr(expr, w, h, global_scale, vp))
+        .or_else(|| item.get("y").and_then(Value::as_f64).map(|v| vp.safe_top + v * dp_to_canvas))
+        .unwrap_or(vp.safe_top + 100.0);
 
+    let min_x = vp.safe_left;
+    let max_x = (vp.width - vp.safe_right - w).max(min_x);
+    let min_y = vp.safe_top;
+    let max_y = (vp.height - vp.safe_bottom - h).max(min_y);
     (
-        x.round().clamp(0.0, (CANVAS_W - w).max(0.0)) as i32,
-        y.round().clamp(0.0, (CANVAS_H - h).max(0.0)) as i32,
+        x.round().clamp(min_x, max_x) as i32,
+        y.round().clamp(min_y, max_y) as i32,
         w as i32,
         h as i32,
     )
 }
 
 /// 轻量级递归下降表达式求值器：解析 Pojav `dynamicX` / `dynamicY` 表达式。
-fn eval_pojav_expr(expr: &str, w: f64, h: f64, scale: f64) -> Option<f64> {
+fn eval_pojav_expr(expr: &str, w: f64, h: f64, scale: f64, vp: ViewportSpec) -> Option<f64> {
+    let margin = (2.0 * vp.density).max(2.0);
+    let right = (vp.width - vp.safe_right - w).max(vp.safe_left);
+    let bottom = (vp.height - vp.safe_bottom - h).max(vp.safe_top);
     let replaced = expr
-        .replace("${screen_width}", &format!("{CANVAS_W}"))
-        .replace("${screen_height}", &format!("{CANVAS_H}"))
+        .replace("${screen_width}", &format!("{}", vp.width))
+        .replace("${screen_height}", &format!("{}", vp.height))
         .replace("${width}", &format!("{w}"))
         .replace("${height}", &format!("{h}"))
-        .replace("${margin}", "2.7")
-        .replace("${right}", &format!("{}", CANVAS_W - w))
-        .replace("${bottom}", &format!("{}", CANVAS_H - h))
+        .replace("${margin}", &format!("{margin}"))
+        .replace("${right}", &format!("{right}"))
+        .replace("${bottom}", &format!("{bottom}"))
         .replace("${preferred_scale}", &format!("{}", 100.0 * scale));
     let mut p = ExprParser::new(&replaced);
     let val = p.parse_expr()?;
@@ -628,7 +702,7 @@ fn apply_pojav_style(btn: &mut ControlButton, item: &Value) {
 // 3. Fold Craft Launcher (FCL)
 // ---------------------------------------------------------------------------
 
-fn import_fcl(root: &Value) -> Result<ImportReport, String> {
+fn import_fcl(root: &Value, vp: ViewportSpec) -> Result<ImportReport, String> {
     let mut buttons = Vec::new();
     let mut layers = Vec::new();
     let mut warnings = Vec::new();
@@ -689,11 +763,11 @@ fn import_fcl(root: &Value) -> Result<ImportReport, String> {
             });
 
             let vd = g.get("viewData").unwrap_or(g);
-            parse_fcl_view_data(vd, Some(&gid), vis, &style_map, &dir_style_map, &mut buttons, &mut idx, &mut warnings);
+            parse_fcl_view_data(vd, Some(&gid), vis, &style_map, &dir_style_map, vp, &mut buttons, &mut idx, &mut warnings);
         }
     } else {
         let vd = root.get("viewData").unwrap_or(root);
-        parse_fcl_view_data(vd, None, "both", &style_map, &dir_style_map, &mut buttons, &mut idx, &mut warnings);
+        parse_fcl_view_data(vd, None, "both", &style_map, &dir_style_map, vp, &mut buttons, &mut idx, &mut warnings);
     }
 
     if buttons.is_empty() {
@@ -708,9 +782,10 @@ fn import_fcl(root: &Value) -> Result<ImportReport, String> {
         layout: ControlLayout {
             id: "fcl-import".into(),
             name,
-            canvas: [CANVAS_W as u32, CANVAS_H as u32],
+            canvas: [vp.width.round() as u32, vp.height.round() as u32],
             layers,
             source_format: Some("fcl".into()),
+            raw_payload: None,
             buttons,
         },
         warnings,
@@ -724,6 +799,7 @@ fn parse_fcl_view_data(
     group_vis: &str,
     style_map: &std::collections::HashMap<String, &Value>,
     dir_style_map: &std::collections::HashMap<String, &Value>,
+    vp: ViewportSpec,
     buttons: &mut Vec<ControlButton>,
     idx: &mut usize,
     warnings: &mut Vec<String>,
@@ -731,7 +807,7 @@ fn parse_fcl_view_data(
     if let Some(arr) = vd.get("buttonList").and_then(Value::as_array) {
         for b in arr {
             *idx += 1;
-            if let Some(cb) = convert_fcl_button(b, *idx, layer_id, group_vis, style_map, warnings) {
+            if let Some(cb) = convert_fcl_button(b, *idx, layer_id, group_vis, style_map, vp, warnings) {
                 buttons.push(cb);
             }
         }
@@ -739,26 +815,33 @@ fn parse_fcl_view_data(
     if let Some(dirs) = vd.get("directionList").and_then(Value::as_array) {
         for d in dirs {
             *idx += 1;
-            convert_fcl_direction(d, *idx, layer_id, group_vis, dir_style_map, buttons);
+            convert_fcl_direction(d, *idx, layer_id, group_vis, dir_style_map, vp, buttons);
         }
     }
 }
 
-fn fcl_coord_x(v: f64) -> i32 {
+fn fcl_coord_x(v: f64, vp: ViewportSpec) -> i32 {
     // FCL 使用 0..1000 千分比坐标
-    ((v / 1000.0) * CANVAS_W).round().clamp(0.0, CANVAS_W - 24.0) as i32
+    let usable_w = vp.usable_w();
+    (vp.safe_left + (v / 1000.0) * usable_w)
+        .round()
+        .clamp(vp.safe_left, (vp.width - vp.safe_right - 24.0).max(vp.safe_left)) as i32
 }
 
-fn fcl_coord_y(v: f64) -> i32 {
-    ((v / 1000.0) * CANVAS_H).round().clamp(0.0, CANVAS_H - 24.0) as i32
+fn fcl_coord_y(v: f64, vp: ViewportSpec) -> i32 {
+    let usable_h = vp.usable_h();
+    (vp.safe_top + (v / 1000.0) * usable_h)
+        .round()
+        .clamp(vp.safe_top, (vp.height - vp.safe_bottom - 24.0).max(vp.safe_top)) as i32
 }
 
-fn fcl_size(size_type: &str, val: f64, axis_len: f64) -> i32 {
+fn fcl_size(size_type: &str, val: f64, axis_len: f64, vp: ViewportSpec) -> i32 {
+    let max_dim = (vp.usable_w().min(vp.usable_h()) * 0.65).max(360.0);
     let px = match size_type {
         "PERCENTAGE" => (val / 1000.0) * axis_len,
-        _ => val * 1.25, // ABSOLUTE (dp)
+        _ => val * (vp.density * 0.925), // ABSOLUTE (dp)
     };
-    px.round().clamp(24.0, 360.0) as i32
+    px.round().clamp(24.0, max_dim) as i32
 }
 
 fn convert_fcl_button(
@@ -767,6 +850,7 @@ fn convert_fcl_button(
     layer_id: Option<&str>,
     group_vis: &str,
     style_map: &std::collections::HashMap<String, &Value>,
+    vp: ViewportSpec,
     _warnings: &mut Vec<String>,
 ) -> Option<ControlButton> {
     let base = b.get("baseInfo").unwrap_or(b);
@@ -784,12 +868,12 @@ fn convert_fcl_button(
         .and_then(Value::as_str)
         .unwrap_or("PERCENTAGE");
     let w_axis = match base.get("percentageWidth").and_then(|p| p.get("reference")).and_then(Value::as_str) {
-        Some("SCREEN_HEIGHT") => CANVAS_H,
-        _ => CANVAS_W,
+        Some("SCREEN_HEIGHT") => vp.usable_h(),
+        _ => vp.usable_w(),
     };
     let h_axis = match base.get("percentageHeight").and_then(|p| p.get("reference")).and_then(Value::as_str) {
-        Some("SCREEN_WIDTH") => CANVAS_W,
-        _ => CANVAS_H,
+        Some("SCREEN_WIDTH") => vp.usable_w(),
+        _ => vp.usable_h(),
     };
     let w = fcl_size(
         size_type,
@@ -802,6 +886,7 @@ fn convert_fcl_button(
                 .unwrap_or(60.0)
         },
         w_axis,
+        vp,
     );
     let h = fcl_size(
         size_type,
@@ -814,9 +899,10 @@ fn convert_fcl_button(
                 .unwrap_or(80.0)
         },
         h_axis,
+        vp,
     );
-    let x = fcl_coord_x(x_pos).min((CANVAS_W as i32 - w).max(0));
-    let y = fcl_coord_y(y_pos).min((CANVAS_H as i32 - h).max(0));
+    let x = fcl_coord_x(x_pos, vp).min(((vp.width - vp.safe_right) as i32 - w).max(vp.safe_left as i32));
+    let y = fcl_coord_y(y_pos, vp).min(((vp.height - vp.safe_bottom) as i32 - h).max(vp.safe_top as i32));
 
     let vis = match base.get("visibilityType").and_then(Value::as_str) {
         Some("IN_GAME") => "game",
@@ -1037,22 +1123,25 @@ fn convert_fcl_direction(
     layer_id: Option<&str>,
     group_vis: &str,
     dir_style_map: &std::collections::HashMap<String, &Value>,
+    vp: ViewportSpec,
     buttons: &mut Vec<ControlButton>,
 ) {
     let base = d.get("baseInfo").unwrap_or(d);
     let x_pos = base.get("xPosition").and_then(Value::as_f64).unwrap_or(100.0);
     let y_pos = base.get("yPosition").and_then(Value::as_f64).unwrap_or(650.0);
+    let max_stick = (vp.usable_h() * 0.45).round().max(280.0) as i32;
     let size = fcl_size(
         base.get("sizeType").and_then(Value::as_str).unwrap_or("PERCENTAGE"),
         base.get("absoluteSize")
             .or_else(|| base.get("percentageSize").and_then(|p| p.get("size")))
             .and_then(Value::as_f64)
             .unwrap_or(200.0),
-        CANVAS_H,
+        vp.usable_h(),
+        vp,
     )
-    .clamp(110, 280);
-    let x = fcl_coord_x(x_pos).min((CANVAS_W as i32 - size).max(0));
-    let y = fcl_coord_y(y_pos).min((CANVAS_H as i32 - size).max(0));
+    .clamp(110, max_stick);
+    let x = fcl_coord_x(x_pos, vp).min(((vp.width - vp.safe_right) as i32 - size).max(vp.safe_left as i32));
+    let y = fcl_coord_y(y_pos, vp).min(((vp.height - vp.safe_bottom) as i32 - size).max(vp.safe_top as i32));
     let dir_style = d.get("style").and_then(|s| {
         if s.is_object() {
             Some(s)
@@ -1089,8 +1178,8 @@ fn convert_fcl_direction(
                 kind: "key".into(),
                 key: Some(code),
                 label: lbl.into(),
-                x: bx.clamp(0, CANVAS_W as i32 - cell),
-                y: by.clamp(0, CANVAS_H as i32 - cell),
+                x: bx.clamp(vp.safe_left as i32, (vp.width - vp.safe_right) as i32 - cell),
+                y: by.clamp(vp.safe_top as i32, (vp.height - vp.safe_bottom) as i32 - cell),
                 w: cell,
                 h: cell,
                 visibility: group_vis.into(),
@@ -1134,7 +1223,7 @@ fn convert_fcl_direction(
 // 4. Zalith Launcher 2 (ZL2)
 // ---------------------------------------------------------------------------
 
-fn import_zl2(root: &Value) -> Result<ImportReport, String> {
+fn import_zl2(root: &Value, vp: ViewportSpec) -> Result<ImportReport, String> {
     let mut buttons = Vec::new();
     let mut layers = Vec::new();
     let mut warnings = Vec::new();
@@ -1191,7 +1280,7 @@ fn import_zl2(root: &Value) -> Result<ImportReport, String> {
                 for b in arr {
                     idx += 1;
                     if let Some(cb) =
-                        convert_zl2_button(b, idx, &lid, vis, &style_map, &mut warnings)
+                        convert_zl2_button(b, idx, &lid, vis, &style_map, vp, &mut warnings)
                     {
                         buttons.push(cb);
                     }
@@ -1202,7 +1291,7 @@ fn import_zl2(root: &Value) -> Result<ImportReport, String> {
             if let Some(sticks) = layer.get("joysticks").and_then(Value::as_array) {
                 for s in sticks {
                     idx += 1;
-                    let (x, y, w, h) = zl2_rect(s, 140, 140);
+                    let (x, y, w, h) = zl2_rect(s, 140, 140, vp);
                     let size = w.max(h).clamp(96, 300);
                     buttons.push(ControlButton {
                         id: format!("zl2_stick_{idx}"),
@@ -1234,9 +1323,10 @@ fn import_zl2(root: &Value) -> Result<ImportReport, String> {
         layout: ControlLayout {
             id: "zl2-import".into(),
             name,
-            canvas: [CANVAS_W as u32, CANVAS_H as u32],
+            canvas: [vp.width.round() as u32, vp.height.round() as u32],
             layers,
             source_format: Some("zl2".into()),
+            raw_payload: None,
             buttons,
         },
         warnings,
@@ -1244,52 +1334,63 @@ fn import_zl2(root: &Value) -> Result<ImportReport, String> {
     })
 }
 
-fn zl2_rect(item: &Value, default_w: i32, default_h: i32) -> (i32, i32, i32, i32) {
+fn zl2_rect(item: &Value, default_w: i32, default_h: i32, vp: ViewportSpec) -> (i32, i32, i32, i32) {
     // ZL2 坐标为 0..10000 万分比
     let pos = item.get("position").unwrap_or(item);
     let px = pos.get("x").and_then(Value::as_f64).unwrap_or(5000.0);
     let py = pos.get("y").and_then(Value::as_f64).unwrap_or(5000.0);
+    let usable_w = vp.usable_w();
+    let usable_h = vp.usable_h();
 
     let size = item.get("buttonSize").or_else(|| item.get("size")).unwrap_or(item);
     let w_axis = match size.get("widthReference").and_then(Value::as_str) {
-        Some("screen_height") => CANVAS_H,
-        _ => CANVAS_W,
+        Some("screen_height") => usable_h,
+        _ => usable_w,
     };
     let h_axis = match size.get("heightReference").and_then(Value::as_str) {
-        Some("screen_width") => CANVAS_W,
-        _ => CANVAS_H,
+        Some("screen_width") => usable_w,
+        _ => usable_h,
     };
     let w = zl2_dim(
         size.get("widthMode").or_else(|| size.get("type")).and_then(Value::as_str),
         size.get("widthPercentage").or_else(|| size.get("widthDp")).or_else(|| size.get("width")).and_then(Value::as_f64),
         w_axis,
         default_w,
+        vp,
     );
     let h = zl2_dim(
         size.get("heightMode").or_else(|| size.get("type")).and_then(Value::as_str),
         size.get("heightPercentage").or_else(|| size.get("heightDp")).or_else(|| size.get("height")).and_then(Value::as_f64),
         h_axis,
         default_h,
+        vp,
     );
 
-    let x = ((px / 10000.0) * CANVAS_W)
+    let min_x = vp.safe_left;
+    let max_x = (vp.width - vp.safe_right - w as f64).max(min_x);
+    let min_y = vp.safe_top;
+    let max_y = (vp.height - vp.safe_bottom - h as f64).max(min_y);
+    let x = (vp.safe_left + (px / 10000.0) * usable_w)
         .round()
-        .clamp(0.0, (CANVAS_W - w as f64).max(0.0)) as i32;
-    let y = ((py / 10000.0) * CANVAS_H)
+        .clamp(min_x, max_x) as i32;
+    let y = (vp.safe_top + (py / 10000.0) * usable_h)
         .round()
-        .clamp(0.0, (CANVAS_H - h as f64).max(0.0)) as i32;
+        .clamp(min_y, max_y) as i32;
     (x, y, w, h)
 }
 
-fn zl2_dim(mode: Option<&str>, val: Option<f64>, axis: f64, fallback: i32) -> i32 {
-    let Some(v) = val else { return fallback };
+fn zl2_dim(mode: Option<&str>, val: Option<f64>, axis: f64, fallback: i32, vp: ViewportSpec) -> i32 {
+    let Some(v) = val else {
+        return ((fallback as f64) * (vp.density / 1.35)).round().max(24.0) as i32;
+    };
+    let max_dim = (vp.usable_w().min(vp.usable_h()) * 0.65).max(360.0);
     let px = match mode.map(str::to_ascii_lowercase).as_deref() {
-        Some("dp" | "absolute") => v * 1.35,
+        Some("dp" | "absolute") => v * vp.density,
         Some("percentage") => (v / 10000.0) * axis,
         _ if v > 300.0 => (v / 10000.0) * axis,
-        _ => v * 1.35,
+        _ => v * vp.density,
     };
-    px.round().clamp(24.0, 360.0) as i32
+    px.round().clamp(24.0, max_dim) as i32
 }
 
 fn convert_zl2_button(
@@ -1298,6 +1399,7 @@ fn convert_zl2_button(
     layer_id: &str,
     layer_vis: &str,
     style_map: &std::collections::HashMap<String, &Value>,
+    vp: ViewportSpec,
     warnings: &mut Vec<String>,
 ) -> Option<ControlButton> {
     let label = b
@@ -1308,7 +1410,7 @@ fn convert_zl2_button(
         .unwrap_or("键")
         .to_string();
 
-    let (x, y, w, h) = zl2_rect(b, 64, 52);
+    let (x, y, w, h) = zl2_rect(b, 64, 52, vp);
     let vis = match b.get("visibilityType").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
         Some("in_game") => "game",
         Some("in_menu") => "menu",
@@ -1673,12 +1775,16 @@ fn sanitize_id(s: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-fn normalize_layout(layout: &mut ControlLayout) {
+fn normalize_layout(layout: &mut ControlLayout, vp: ViewportSpec) {
     if layout.canvas[0] < 320 || layout.canvas[1] < 200 {
-        layout.canvas = [CANVAS_W as u32, CANVAS_H as u32];
+        layout.canvas = [vp.width.round() as u32, vp.height.round() as u32];
     }
     let cw = layout.canvas[0] as i32;
     let ch = layout.canvas[1] as i32;
+    let min_x = vp.safe_left.round() as i32;
+    let min_y = vp.safe_top.round() as i32;
+    let max_x_edge = (cw - vp.safe_right.round() as i32).max(min_x + 18);
+    let max_y_edge = (ch - vp.safe_bottom.round() as i32).max(min_y + 18);
     let mut seen = std::collections::HashSet::new();
     for (i, b) in layout.buttons.iter_mut().enumerate() {
         if b.id.trim().is_empty() || !seen.insert(b.id.clone()) {
@@ -1690,8 +1796,8 @@ fn normalize_layout(layout: &mut ControlLayout) {
         }
         b.w = b.w.clamp(if b.kind == "joystick" { 80 } else { 18 }, cw);
         b.h = b.h.clamp(if b.kind == "joystick" { 80 } else { 18 }, ch);
-        b.x = b.x.clamp(0, (cw - b.w).max(0));
-        b.y = b.y.clamp(0, (ch - b.h).max(0));
+        b.x = b.x.clamp(min_x, (max_x_edge - b.w).max(min_x));
+        b.y = b.y.clamp(min_y, (max_y_edge - b.h).max(min_y));
         if let Some(o) = b.opacity {
             b.opacity = Some(o.clamp(0.1, 1.0));
         }

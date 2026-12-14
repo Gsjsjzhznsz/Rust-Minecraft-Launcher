@@ -443,6 +443,13 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
         "controls.active" => Ok(diagnostics::controls_active()),
         "controls.set_active" => diagnostics::controls_set_active(req_str(&args, "id")?),
         "controls.default" => diagnostics::controls_default(),
+        "controls.resolve_for_screen" => {
+            let id = args.get("id").and_then(Value::as_str);
+            let vp: quartz_core::control_import::ViewportSpec =
+                serde_json::from_value(args.clone()).unwrap_or_default();
+            controls::resolve_for_screen(id, vp)
+        }
+        "controls.export_raw" => controls::export_raw(req_str(&args, "id")?),
 
         // ---- 统一游戏启动管线与平台限制 ----
         "launch.limits" => {

@@ -5086,6 +5086,77 @@ fn default_control_layout() -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
+/// 按真实视口尺寸与安全区实时求值指定布局（用于跨机型预览或运行前求值）。
+#[tauri::command]
+fn controls_resolve_for_screen(
+    id: Option<String>,
+    viewport: quartz_core::control_import::ViewportSpec,
+) -> Result<Option<quartz_core::controls::ControlLayout>, String> {
+    if let Some(lid) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let layout = quartz_core::controls::read_layout(lid)?;
+        Ok(Some(quartz_core::control_runtime::resolve_layout_for_viewport(&layout, viewport)))
+    } else {
+        quartz_core::control_runtime::resolve_active_layout_for_viewport(viewport)
+    }
+}
+
+/// 按真实视口尺寸预生成当前激活布局的 `<id>.resolved.json` 供 Android/iOS 原生游戏层零开销读取。
+#[tauri::command]
+fn controls_prepare_active_for_screen(
+    viewport: quartz_core::control_import::ViewportSpec,
+) -> Result<Option<String>, String> {
+    let p = quartz_core::control_runtime::prepare_resolved_active_for_viewport(viewport)?;
+    Ok(p.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// 导出控件的无损原始 JSON（若存在 rawPayload 则原样导出）。
+#[tauri::command]
+fn controls_export_raw(id: String) -> Result<String, String> {
+    quartz_core::control_runtime::export_raw_layout(&id)
+}
+
+/// iOS 原生悬浮层直调 FFI：按真实视口像素与安全区实时求值当前激活布局，返回 JSON 字符串。
+#[no_mangle]
+pub extern "C" fn quartz_controls_resolve_active_json(
+    width: f32,
+    height: f32,
+    density: f32,
+    safe_left: f32,
+    safe_top: f32,
+    safe_right: f32,
+    safe_bottom: f32,
+) -> *mut std::os::raw::c_char {
+    let vp = quartz_core::control_import::ViewportSpec {
+        width: width as f64,
+        height: height as f64,
+        density: density as f64,
+        safe_left: safe_left as f64,
+        safe_top: safe_top as f64,
+        safe_right: safe_right as f64,
+        safe_bottom: safe_bottom as f64,
+    };
+    let Ok(Some(layout)) = quartz_core::control_runtime::resolve_active_layout_for_viewport(vp) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(json) = serde_json::to_string(&layout) else {
+        return std::ptr::null_mut();
+    };
+    match std::ffi::CString::new(json) {
+        Ok(cs) => cs.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// 释放 `quartz_controls_resolve_active_json` 返回的字符串。
+#[no_mangle]
+pub extern "C" fn quartz_controls_free_string(ptr: *mut std::os::raw::c_char) {
+    if !ptr.is_null() {
+        unsafe {
+            let _ = std::ffi::CString::from_raw(ptr);
+        }
+    }
+}
+
 /// 通用第三方启动器控件导入（自动识别 Quartz / Pojav / Mojo / Amethyst / FCL / ZL2）。
 #[tauri::command]
 fn import_control_layout(
@@ -7023,6 +7094,9 @@ pub fn run() {
             active_control_layout,
             default_control_layout,
             import_control_layout,
+            controls_resolve_for_screen,
+            controls_prepare_active_for_screen,
+            controls_export_raw,
             list_remote_control_repos,
             download_remote_control,
             set_sensitivity_cmd,

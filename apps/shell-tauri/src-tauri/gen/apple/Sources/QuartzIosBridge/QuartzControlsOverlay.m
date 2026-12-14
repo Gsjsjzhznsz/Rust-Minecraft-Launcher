@@ -7,6 +7,8 @@ extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
 extern void quartz_bridge_send_key(int key, int scancode, int action, int mods);
 extern void quartz_bridge_send_char(int codepoint, int mods);
 extern void quartz_bridge_send_scroll(double dx, double dy);
+extern char *quartz_controls_resolve_active_json(float width, float height, float density, float safeLeft, float safeTop, float safeRight, float safeBottom);
+extern void quartz_controls_free_string(char *ptr);
 
 // ---------------------------------------------------------------------------
 // 路径与配置读写（Documents/quartz-game）
@@ -427,6 +429,9 @@ static NSDictionary *q_ios_default_layout(void) {
     UITextField *_hiddenInput;
     UIView *_menuPanel;
     BOOL _menuOpen;
+    BOOL _viewportExact;
+    CGSize _lastResolvedSize;
+    UIEdgeInsets _lastResolvedSafe;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -591,12 +596,44 @@ static NSDictionary *q_ios_default_layout(void) {
     [_layerVisible removeAllObjects];
     [_mouseToggleButtons removeAllObjects];
 
-    NSString *ctrlDir = [q_ios_game_root() stringByAppendingPathComponent:@"controls"];
-    NSDictionary *ptr = q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:@"active.json"]);
-    NSString *activeId = [ptr[@"id"] isKindOfClass:[NSString class]] ? ptr[@"id"] : nil;
     NSDictionary *loaded = nil;
-    if (activeId.length > 0 && ![activeId isEqualToString:@"classic"]) {
-        loaded = q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:[activeId stringByAppendingString:@".json"]]);
+    _viewportExact = NO;
+    CGFloat uiScale = [UIScreen mainScreen].scale;
+    if (uiScale < 1.0) uiScale = 2.0;
+    CGFloat bw = self.bounds.size.width * uiScale;
+    CGFloat bh = self.bounds.size.height * uiScale;
+    if (bw >= 320.0 && bh >= 200.0) {
+        UIEdgeInsets safe = UIEdgeInsetsZero;
+        if (@available(iOS 11.0, *)) {
+            safe = self.safeAreaInsets;
+        }
+        char *resolvedC = quartz_controls_resolve_active_json(
+            (float)bw, (float)bh, (float)uiScale,
+            (float)(safe.left * uiScale), (float)(safe.top * uiScale),
+            (float)(safe.right * uiScale), (float)(safe.bottom * uiScale)
+        );
+        if (resolvedC != NULL) {
+            NSData *data = [[NSString stringWithUTF8String:resolvedC] dataUsingEncoding:NSUTF8StringEncoding];
+            quartz_controls_free_string(resolvedC);
+            if (data) {
+                id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                if ([obj isKindOfClass:[NSDictionary class]]) {
+                    loaded = (NSDictionary *)obj;
+                    _viewportExact = YES;
+                    _lastResolvedSize = self.bounds.size;
+                    _lastResolvedSafe = safe;
+                }
+            }
+        }
+    }
+    if (!loaded) {
+        NSString *ctrlDir = [q_ios_game_root() stringByAppendingPathComponent:@"controls"];
+        NSDictionary *ptr = q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:@"active.json"]);
+        NSString *activeId = [ptr[@"id"] isKindOfClass:[NSString class]] ? ptr[@"id"] : nil;
+        if (activeId.length > 0 && ![activeId isEqualToString:@"classic"]) {
+            loaded = q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:[activeId stringByAppendingString:@".resolved.json"]])
+                  ?: q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:[activeId stringByAppendingString:@".json"]]);
+        }
     }
     _layout = loaded ?: q_ios_default_layout();
 
@@ -855,6 +892,34 @@ static NSDictionary *q_ios_default_layout(void) {
     if (@available(iOS 11.0, *)) {
         safe = self.safeAreaInsets;
     }
+    if (self.bounds.size.width >= 320.0 && self.bounds.size.height >= 200.0) {
+        BOOL sizeChanged = fabs(self.bounds.size.width - _lastResolvedSize.width) > 1.0
+            || fabs(self.bounds.size.height - _lastResolvedSize.height) > 1.0
+            || !UIEdgeInsetsEqualToEdgeInsets(safe, _lastResolvedSafe);
+        if (!_viewportExact || sizeChanged) {
+            [self reloadLayout];
+            return;
+        }
+    }
+
+    CGFloat uiScale = [UIScreen mainScreen].scale;
+    if (uiScale < 1.0) uiScale = 2.0;
+
+    if (_viewportExact) {
+        for (UIView *v in _items) {
+            NSDictionary *spec = [v isKindOfClass:[QuartzControlButtonView class]]
+                ? ((QuartzControlButtonView *)v).spec
+                : (NSDictionary *)[v.layer valueForKey:@"quartzSpec"];
+            if (!spec) continue;
+            CGFloat x = [spec[@"x"] doubleValue] / uiScale;
+            CGFloat y = [spec[@"y"] doubleValue] / uiScale;
+            CGFloat w = MAX(22.0, [spec[@"w"] doubleValue] / uiScale);
+            CGFloat h = MAX(22.0, [spec[@"h"] doubleValue] / uiScale);
+            v.frame = CGRectMake(x, y, w, h);
+        }
+        return;
+    }
+
     CGFloat contentX = safe.left;
     CGFloat contentY = safe.top;
     CGFloat contentW = MAX(1.0, self.bounds.size.width - safe.left - safe.right);

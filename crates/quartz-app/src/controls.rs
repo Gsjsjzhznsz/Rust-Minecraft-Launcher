@@ -315,6 +315,7 @@ pub fn build_preset_layout(preset_id: &str, target_id: &str) -> Result<ControlLa
             canvas: [1280, 720],
             layers: Vec::new(),
             source_format: None,
+            raw_payload: None,
             buttons: vec![
                 btn_joystick("joy_move", 56, 420, 210),
                 btn_special("sprint", "疾跑", "sprint", 118, 336, 86, 56),
@@ -341,6 +342,7 @@ pub fn build_preset_layout(preset_id: &str, target_id: &str) -> Result<ControlLa
                 canvas: [1280, 720],
                 layers: Vec::new(),
                 source_format: None,
+            raw_payload: None,
                 buttons: vec![
                     w_btn,
                     btn_key("a", "A", 65, 32, 474, 92, 82),
@@ -363,6 +365,7 @@ pub fn build_preset_layout(preset_id: &str, target_id: &str) -> Result<ControlLa
             canvas: [1280, 720],
             layers: Vec::new(),
             source_format: None,
+            raw_payload: None,
             buttons: vec![
                 btn_joystick("joy_min", 56, 440, 196),
                 btn_key("jump", "跳", 32, 1100, 500, 120, 116),
@@ -429,5 +432,30 @@ pub fn import_layout(id: &str, payload: &str, activate: bool) -> Result<Value, S
         "warnings": report.warnings,
         "activated": activate,
         "layout": report.layout,
+    }))
+}
+
+/// 按指定屏幕分辨率与安全区实时求值指定布局（或当前激活布局）。
+pub fn resolve_for_screen(
+    id: Option<&str>,
+    vp: quartz_core::control_import::ViewportSpec,
+) -> Result<Value, String> {
+    let layout = if let Some(lid) = id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(quartz_core::control_runtime::resolve_layout_for_viewport(
+            &read_layout(lid)?,
+            vp,
+        ))
+    } else {
+        quartz_core::control_runtime::resolve_active_layout_for_viewport(vp)?
+    };
+    serde_json::to_value(layout).map_err(|e| e.to_string())
+}
+
+/// 导出控件的无损原始 JSON（若存在 `rawPayload` 则原样导出）。
+pub fn export_raw(id: &str) -> Result<Value, String> {
+    let payload = quartz_core::control_runtime::export_raw_layout(id)?;
+    Ok(json!({
+        "id": id,
+        "payload": payload,
     }))
 }
