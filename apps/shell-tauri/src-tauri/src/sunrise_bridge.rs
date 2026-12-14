@@ -18,6 +18,7 @@ extern "C" {
     fn quartz_sunrise_ui_size(out_w: *mut f64, out_h: *mut f64) -> c_int;
     fn quartz_ios_install_crash_hooks(stage: *const c_char);
     fn quartz_ios_redirect_stderr(path: *const c_char);
+    fn quartz_ios_ensure_dyldlv(err_buf: *mut c_char, err_cap: c_int) -> c_int;
 }
 
 mod embed_ffi {
@@ -75,6 +76,16 @@ mod embed_ffi {
     pub fn load(dylib_path: &Path) -> Result<&'static SunriseEmbedApi, String> {
         if let Some(api) = API.get() {
             return Ok(api);
+        }
+        let mut err_buf = vec![0u8; 512];
+        let lv_rc = unsafe {
+            super::quartz_ios_ensure_dyldlv(err_buf.as_mut_ptr() as *mut c_char, err_buf.len() as c_int)
+        };
+        if lv_rc != 0 {
+            let msg = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) }
+                .to_string_lossy()
+                .into_owned();
+            return Err(format!("启动 Sunrise 前 DyldLVBypass 准备失败({lv_rc})：{msg}"));
         }
         let cpath = CString::new(dylib_path.to_string_lossy().as_bytes())
             .map_err(|_| "libsunrise_embed.dylib 路径含非法字节".to_string())?;
