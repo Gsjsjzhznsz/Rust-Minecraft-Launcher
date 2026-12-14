@@ -41,10 +41,6 @@ on:
         description: "同时构建 TrollStore TIPA（默认关闭）"
         type: boolean
         default: false
-      build_sunrise:
-        description: "构建 Sunrise 引擎（默认关闭；Java MC 测试不要开）"
-        type: boolean
-        default: false
       bundle_jres:
         description: "随包内置 JRE 8/17/21/25（默认关闭：改为运行期在线按需下载，大幅减小 IPA 体积）"
         type: boolean
@@ -69,63 +65,7 @@ env:
   RUST_VERSION: "1.100.1"
 
 jobs:
-  changes:
-    name: 改动触达面分流
-    # tag 推送不走 paths 分流（tag 无条件构建，见 build 的 if）
-    if: github.ref_type != 'tag'
-    runs-on: ubuntu-latest
-    outputs:
-      frontend: ${{ steps.filter.outputs.frontend }}
-      rust_backend: ${{ steps.filter.outputs.rust_backend }}
-      ios_native: ${{ steps.filter.outputs.ios_native }}
-      ios: ${{ steps.filter.outputs.ios }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            frontend:
-              - 'apps/shell-tauri/ui/**'
-              - 'apps/shell-tauri/src-tauri/tauri.conf.json'
-            rust_backend:
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'rust-toolchain.toml'
-              - 'crates/quartz-core/**'
-              - 'crates/quartz-app/**'
-              - 'crates/quartz-rustmc/**'
-              - 'crates/quartz-ios-host/**'
-              - 'crates/quartz-uikit-ffi/**'
-              - 'apps/shell-tauri/src-tauri/src/**'
-              - 'apps/shell-tauri/src-tauri/Cargo.toml'
-              - 'apps/shell-tauri/src-tauri/Cargo.lock'
-              - 'apps/shell-tauri/src-tauri/build.rs'
-            ios_native:
-              - 'apps/shell-tauri/src-tauri/gen/apple/**'
-              - 'scripts/ios-tools/**'
-            ios:
-              - '.github/workflows/ios.yml'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'rust-toolchain.toml'
-              - 'crates/quartz-core/**'
-              - 'crates/quartz-app/**'
-              - 'crates/quartz-rustmc/**'
-              - 'crates/quartz-ios-host/**'
-              - 'crates/quartz-uikit-ffi/**'
-              - 'apps/shell-tauri/**'
-              - '!apps/shell-tauri/src-tauri/gen/android/**'
-              - '!apps/shell-tauri/src-tauri/bridge/**'
-              - 'scripts/ios-tools/**'
-
   build:
-    needs: changes
-    if: |-
-      always() &&
-      (github.event_name == 'workflow_dispatch' ||
-       github.ref_type == 'tag' ||
-       needs.changes.outputs.ios == 'true')
     # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26 系列）；
     # macos-15-intel = x86_64 标准线：排队短（用户裁定），交叉编译到
     # aarch64-apple-ios 由 rustup/LLVM 原生支持，产物仍为 iOS 真机 arm64。
@@ -173,7 +113,7 @@ jobs:
 
       # ---- 工具链 ----
       - name: Rust stable + iOS target
-        if: steps.libapp-cache.outputs.cache-hit != 'true' || (inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true')
+        if: steps.libapp-cache.outputs.cache-hit != 'true'
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
@@ -233,7 +173,7 @@ jobs:
       # （ios-preview.yml）共享（同 lock，跨 workflow 可读），target 键按
       # triple 独立（v3 语义，与旧 ios-cargo-v2 键隔离避免布局混淆）。
       - name: 缓存·cargo registry/git（与 sim 腿共享）
-        if: steps.libapp-cache.outputs.cache-hit != 'true' || (inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true')
+        if: steps.libapp-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -251,20 +191,6 @@ jobs:
           # 源码变化必然 miss，避免把旧 target 的 mtime 抬新后误判 fresh。
           key: ios-cargo-v4-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('apps/shell-tauri/src-tauri/**/*.rs', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/Cargo.toml', 'Cargo.lock', 'crates/**/*.rs', 'crates/**/Cargo.toml') }}
           restore-keys: ios-cargo-v4-aarch64-apple-ios-
-      # v0.2.68 提速①：Sunrise 引擎宿主 isolated workspace（crates/sunrise-embed，
-      # wgpu 30 + 上游四 fork [patch]）此前从未缓存 —— 每轮全量重编 wgpu/naga
-      # + 引擎树（实测占整条 iOS 腿 15-25 分钟，是最大单项）。独立 target 缓存，
-      # key 绑 lock + 上游补丁（patch 变更 = 引擎行为变更，必须失效重建）。
-      - name: 缓存·cargo target（Sunrise 引擎 isolated workspace）
-        if: ${{ inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true' }}
-        id: sunrise-target-cache
-        uses: actions/cache@v4
-        with:
-          path: crates/sunrise-embed/target
-          # key 绑 Sunrise 源码内容 + 补丁；源码变更必须 miss，不能靠
-          # restore-keys 跨源码复用（cargo 主要按 mtime 判 fresh）。
-          key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
-          restore-keys: ios-sunrise-embed-v2-aarch64-apple-ios-
 
       # v0.2.80：target-touch 步已删（Android #4 双 run 实锤反向证据）——
       # cargo 的 freshness 按「源文件 mtime 新于 fingerprint 记录值即重编」
@@ -332,7 +258,7 @@ jobs:
       # libsunrise_embed.a，故用空实现满足链接；Tauri 的 Sunrise 命令保留但
       # 运行时会得到失败，不会影响 Java MC。
       - name: 构建 Sunrise stub（runtime-assets 未命中且未开启本地编译时回退）
-        if: ${{ !inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true' }}
+        if: ${{ steps.dl-sunrise.outputs.hit != 'true' }}
         run: |
           cat > /tmp/quartz_sunrise_stub.c <<'EOF'
           void sunrise_embed_start(void) {}
@@ -354,31 +280,6 @@ jobs:
             apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a \
             /tmp/quartz_sunrise_stub.o
           ls -la apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
-
-      # ---- Sunrise 引擎宿主（阶段二：runtime-assets 未命中时才本地回退编译）----
-      - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios，回退）
-        if: ${{ inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true' }}
-        run: |
-          git submodule update --init --recursive third_party/sunrise
-          # 上游补丁（scripts/sunrise-embed.patch：entry 显式传参 + SurfaceSource
-          # 外部 surface + embed 钩子 + 移动端适配，docs/SUNRISE.md 阶段二）。
-          # 幂等：已应用则跳过。
-          cd third_party/sunrise
-          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
-            && git apply ../../scripts/sunrise-embed.patch \
-            || echo "sunrise-embed.patch 已在位或冲突，继续"
-          cd ../../crates/sunrise-embed
-          # patch 会重写 third_party/sunrise 源文件 mtime；apply 后再次抬
-          # target，避免刚恢复的 677MB target 被 cargo 判定过期。
-          if [ "${{ steps.sunrise-target-cache.outputs.cache-hit }}" = "true" ] && [ -d target ]; then find target -exec touch {} +; fi
-          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
-          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
-          cargo build --workspace --target aarch64-apple-ios --release
-          LIB=target/aarch64-apple-ios/release/libsunrise_embed.a
-          test -f "$LIB" || { echo "libsunrise_embed.a 未产出"; exit 1; }
-          mkdir -p ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
-          cp "$LIB" ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
-          ls -la ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/
 
       # ---- Xcode 工程 + 构建 ----
       - name: xcodegen 生成工程
