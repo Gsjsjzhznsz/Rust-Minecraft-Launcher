@@ -647,6 +647,15 @@ fn import_fcl(root: &Value) -> Result<ImportReport, String> {
         .unwrap_or("FCL 导入布局")
         .to_string();
 
+    let mut style_map = std::collections::HashMap::<String, &Value>::new();
+    if let Some(styles) = root.get("buttonStyles").and_then(Value::as_array) {
+        for s in styles {
+            if let Some(sname) = s.get("name").and_then(Value::as_str) {
+                style_map.insert(sname.to_string(), s);
+            }
+        }
+    }
+
     // FCL v2: viewGroups 数组；或扁平 buttonList/directionList
     if let Some(groups) = root.get("viewGroups").and_then(Value::as_array) {
         for (gi, g) in groups.iter().enumerate() {
@@ -661,6 +670,10 @@ fn import_fcl(root: &Value) -> Result<ImportReport, String> {
                 .and_then(Value::as_str)
                 .unwrap_or("控件组")
                 .to_string();
+            let default_vis = match g.get("visibility").and_then(Value::as_str) {
+                Some("INVISIBLE") | Some("GONE") => false,
+                _ => true,
+            };
             let vis = match g.get("visibility").and_then(Value::as_i64).unwrap_or(0) {
                 1 => "game",
                 2 => "menu",
@@ -669,16 +682,16 @@ fn import_fcl(root: &Value) -> Result<ImportReport, String> {
             layers.push(ControlLayer {
                 id: gid.clone(),
                 name: gname,
-                default_visible: true,
+                default_visible: default_vis,
                 visibility: vis.into(),
             });
 
             let vd = g.get("viewData").unwrap_or(g);
-            parse_fcl_view_data(vd, Some(&gid), vis, &mut buttons, &mut idx, &mut warnings);
+            parse_fcl_view_data(vd, Some(&gid), vis, &style_map, &mut buttons, &mut idx, &mut warnings);
         }
     } else {
         let vd = root.get("viewData").unwrap_or(root);
-        parse_fcl_view_data(vd, None, "both", &mut buttons, &mut idx, &mut warnings);
+        parse_fcl_view_data(vd, None, "both", &style_map, &mut buttons, &mut idx, &mut warnings);
     }
 
     if buttons.is_empty() {
@@ -707,6 +720,7 @@ fn parse_fcl_view_data(
     vd: &Value,
     layer_id: Option<&str>,
     group_vis: &str,
+    style_map: &std::collections::HashMap<String, &Value>,
     buttons: &mut Vec<ControlButton>,
     idx: &mut usize,
     warnings: &mut Vec<String>,
@@ -714,7 +728,7 @@ fn parse_fcl_view_data(
     if let Some(arr) = vd.get("buttonList").and_then(Value::as_array) {
         for b in arr {
             *idx += 1;
-            if let Some(cb) = convert_fcl_button(b, *idx, layer_id, group_vis, warnings) {
+            if let Some(cb) = convert_fcl_button(b, *idx, layer_id, group_vis, style_map, warnings) {
                 buttons.push(cb);
             }
         }
@@ -749,6 +763,7 @@ fn convert_fcl_button(
     idx: usize,
     layer_id: Option<&str>,
     group_vis: &str,
+    style_map: &std::collections::HashMap<String, &Value>,
     _warnings: &mut Vec<String>,
 ) -> Option<ControlButton> {
     let base = b.get("baseInfo").unwrap_or(b);
@@ -844,17 +859,27 @@ fn convert_fcl_button(
         ..Default::default()
     };
 
-    // 颜色样式
-    if let Some(style) = b.get("style") {
+    // 颜色样式：支持内联对象或引用顶层 buttonStyles 名称
+    let resolved_style = b.get("style").and_then(|s| {
+        if s.is_object() {
+            Some(s)
+        } else if let Some(sname) = s.as_str() {
+            style_map.get(sname).copied()
+        } else {
+            None
+        }
+    });
+    if let Some(style) = resolved_style {
         if let Some(bg) = style.get("fillColor").and_then(Value::as_i64) {
-            if bg != 0 {
-                btn.bg_color = Some(argb_int_to_hex(bg));
-            }
+            btn.bg_color = Some(argb_int_to_hex(bg));
         }
         if let Some(sc) = style.get("strokeColor").and_then(Value::as_i64) {
             if sc != 0 {
                 btn.stroke_color = Some(argb_int_to_hex(sc));
             }
+        }
+        if let Some(sw) = style.get("strokeWidth").and_then(Value::as_f64) {
+            btn.stroke_width = Some(((sw / 10.0) as f32).clamp(0.0, 6.0));
         }
         if let Some(tc) = style.get("textColor").and_then(Value::as_i64) {
             if tc != 0 {
@@ -862,7 +887,7 @@ fn convert_fcl_button(
             }
         }
         if let Some(cr) = style.get("cornerRadius").and_then(Value::as_f64) {
-            btn.corner_radius = Some((cr as f32).clamp(0.0, 64.0));
+            btn.corner_radius = Some(((cr * 0.35) as f32).clamp(0.0, 48.0));
         }
     }
 
@@ -1265,11 +1290,18 @@ fn convert_zl2_button(
             if let Some(tc) = light.get("contentColor").and_then(zl2_color_to_hex) {
                 btn.text_color = Some(tc);
             }
-            if let Some(cr) = light
-                .get("borderRadius")
-                .and_then(|r| r.get("topStart").or(Some(r)))
-                .and_then(Value::as_f64)
-            {
+            if let Some(bw) = light.get("borderWidth").and_then(Value::as_f64) {
+                btn.stroke_width = Some((bw as f32).clamp(0.0, 6.0));
+            }
+            if let Some(r) = light.get("borderRadius") {
+                let cr = if r.is_object() {
+                    ["topStart", "topEnd", "bottomStart", "bottomEnd"]
+                        .iter()
+                        .filter_map(|k| r.get(*k).and_then(Value::as_f64))
+                        .fold(0.0_f64, f64::max)
+                } else {
+                    r.as_f64().unwrap_or(0.0)
+                };
                 btn.corner_radius = Some((cr as f32).clamp(0.0, 64.0));
             }
         }
