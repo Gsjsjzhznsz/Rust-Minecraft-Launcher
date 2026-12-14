@@ -13,7 +13,63 @@ import java.io.File
  */
 object ControlLayoutStore {
 
-    private const val TAG = "ControlLayoutStore"
+        private const val TAG = "ControlLayoutStore"
+
+    private var nativeReady = false
+    init {
+        nativeReady = try {
+            System.loadLibrary("quartz_shell_lib")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
+    private external fun nativeResolveActiveJson(
+        gameRoot: String,
+        width: Float,
+        height: Float,
+        density: Float,
+        safeLeft: Float,
+        safeTop: Float,
+        safeRight: Float,
+        safeBottom: Float,
+    ): String?
+
+    /** 按真机物理分辨率与安全区实时求值当前激活布局；返回 (layoutJson, viewportExact)。 */
+    fun loadActiveLayoutForViewport(
+        context: Context,
+        width: Int,
+        height: Int,
+        density: Float,
+        safeLeft: Int,
+        safeTop: Int,
+        safeRight: Int,
+        safeBottom: Int,
+    ): Pair<JSONObject, Boolean>? {
+        if (nativeReady && width >= 320 && height >= 200) {
+            try {
+                val raw = nativeResolveActiveJson(
+                    gameRoot(context).absolutePath,
+                    width.toFloat(),
+                    height.toFloat(),
+                    density.coerceAtLeast(1f),
+                    safeLeft.toFloat(),
+                    safeTop.toFloat(),
+                    safeRight.toFloat(),
+                    safeBottom.toFloat(),
+                )
+                if (!raw.isNullOrBlank()) {
+                    return Pair(JSONObject(raw), true)
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "nativeResolveActiveJson fallback: ${e.message}")
+            }
+        }
+        val fallback = loadActiveLayout(context) ?: return null
+        return Pair(fallback, false)
+    }
 
     private val SPECIAL_ACTIONS = setOf(
         "ime",

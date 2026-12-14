@@ -72,6 +72,11 @@ class GameControls(
     private var activeLayout: JSONObject? = null
     private var layoutCanvasW = 1280
     private var layoutCanvasH = 720
+    /** true 表示已通过 Rust 原协议运行时按真机物理像素+安全区精确求值，无需再二次缩放。 */
+    private var viewportExact = false
+    private var lastResolvedW = 0
+    private var lastResolvedH = 0
+    private var lastResolvedSafe = intArrayOf(0, 0, 0, 0)
     /** 图层 / 抽屉可见性表（layerId -> visible）。 */
     private val layerVisible = mutableMapOf<String, Boolean>()
     /** 一键隐藏全部控件开关（gui_toggle）。 */
@@ -420,6 +425,38 @@ class GameControls(
     // canvas（默认 1280x720）→ 内容区等比缩放，跨机型所见即所得）
     // =====================================================================
 
+    private fun resolveLayoutForCurrentViewport(): Boolean {
+        val w = width
+        val h = height
+        if (w < 320 || h < 200) return false
+        val safe = intArrayOf(paddingLeft, paddingTop, paddingRight, paddingBottom)
+        if (viewportExact && w == lastResolvedW && h == lastResolvedH && safe.contentEquals(lastResolvedSafe)) {
+            return false
+        }
+        val pair = ControlLayoutStore.loadActiveLayoutForViewport(
+            context, w, h, resources.displayMetrics.density,
+            paddingLeft, paddingTop, paddingRight, paddingBottom
+        ) ?: return false
+        val (layout, exact) = pair
+        val buttons = ControlLayoutStore.parseButtons(layout)
+        if (buttons.isEmpty()) return false
+        val canvas = layout.optJSONArray("canvas")
+        layoutCanvasW = canvas?.optInt(0, 1280)?.coerceAtLeast(320) ?: 1280
+        layoutCanvasH = canvas?.optInt(1, 720)?.coerceAtLeast(200) ?: 720
+        val oldLayerState = layerVisible.toMap()
+        layerVisible.clear()
+        layerVisible.putAll(ControlLayoutStore.parseLayerDefaults(layout))
+        for ((k, v) in oldLayerState) {
+            if (layerVisible.containsKey(k)) layerVisible[k] = v
+        }
+        activeLayout = layout
+        viewportExact = exact
+        lastResolvedW = w
+        lastResolvedH = h
+        lastResolvedSafe = safe
+        return true
+    }
+
     private fun tryApplyJsonLayout() {
         val layout = ControlLayoutStore.loadActiveLayout(context) ?: return
         val buttons = ControlLayoutStore.parseButtons(layout)
@@ -430,8 +467,12 @@ class GameControls(
         layerVisible.clear()
         layerVisible.putAll(ControlLayoutStore.parseLayerDefaults(layout))
         activeLayout = layout
+        viewportExact = false
         classicViews.forEach { removeView(it) }
-        post { renderLayoutButtons() }
+        post {
+            resolveLayoutForCurrentViewport()
+            renderLayoutButtons()
+        }
     }
 
     private fun layoutScale(): Float {
@@ -453,9 +494,16 @@ class GameControls(
             val view = entry.view
             val w = b.optInt("w", 56)
             val h = b.optInt("h", 50)
-            view.layoutParams = LayoutParams(scaledSize(w, scale), scaledSize(h, scale)).apply {
-                leftMargin = anchoredX(b.optInt("x", 0), w, scale, contentW)
-                topMargin = anchoredY(b.optInt("y", 0), h, scale, contentH)
+            view.layoutParams = if (viewportExact) {
+                LayoutParams(w.coerceAtLeast(dp(22)), h.coerceAtLeast(dp(22))).apply {
+                    leftMargin = (b.optInt("x", 0) - paddingLeft).coerceAtLeast(0)
+                    topMargin = (b.optInt("y", 0) - paddingTop).coerceAtLeast(0)
+                }
+            } else {
+                LayoutParams(scaledSize(w, scale), scaledSize(h, scale)).apply {
+                    leftMargin = anchoredX(b.optInt("x", 0), w, scale, contentW)
+                    topMargin = anchoredY(b.optInt("y", 0), h, scale, contentH)
+                }
             }
             view.alpha = b.optDouble("opacity", 1.0).toFloat().coerceIn(0.1f, 1.0f)
             view.elevation = dp(4).toFloat()
@@ -466,6 +514,10 @@ class GameControls(
     }
 
     private fun repositionLayoutButtons() {
+        if (resolveLayoutForCurrentViewport()) {
+            renderLayoutButtons()
+            return
+        }
         val scale = layoutScale()
         val buttons = ControlLayoutStore.parseButtons(activeLayout ?: return)
         if (buttons.size != layoutButtons.size) {
@@ -479,10 +531,17 @@ class GameControls(
             val lp = v.layoutParams as? LayoutParams ?: continue
             val w = b.optInt("w", 56)
             val h = b.optInt("h", 50)
-            lp.width = scaledSize(w, scale)
-            lp.height = scaledSize(h, scale)
-            lp.leftMargin = anchoredX(b.optInt("x", 0), w, scale, contentW)
-            lp.topMargin = anchoredY(b.optInt("y", 0), h, scale, contentH)
+            if (viewportExact) {
+                lp.width = w.coerceAtLeast(dp(22))
+                lp.height = h.coerceAtLeast(dp(22))
+                lp.leftMargin = (b.optInt("x", 0) - paddingLeft).coerceAtLeast(0)
+                lp.topMargin = (b.optInt("y", 0) - paddingTop).coerceAtLeast(0)
+            } else {
+                lp.width = scaledSize(w, scale)
+                lp.height = scaledSize(h, scale)
+                lp.leftMargin = anchoredX(b.optInt("x", 0), w, scale, contentW)
+                lp.topMargin = anchoredY(b.optInt("y", 0), h, scale, contentH)
+            }
             v.layoutParams = lp
         }
     }
@@ -596,6 +655,17 @@ class GameControls(
             return list
         }
 
+        val extraActions = b.optJSONArray("extraActions")
+        val longClickActions = b.optJSONArray("longClickActions")
+        val doubleClickActions = b.optJSONArray("doubleClickActions")
+        val fireExtra = { v: TextView -> executeActionList(extraActions, v) }
+        val fireLong = if (longClickActions != null && longClickActions.length() > 0) {
+            { v: TextView -> executeActionList(longClickActions, v) }
+        } else null
+        val fireDouble = if (doubleClickActions != null && doubleClickActions.length() > 0) {
+            { v: TextView -> executeActionList(doubleClickActions, v) }
+        } else null
+
         return when (b.optString("kind")) {
             "key" -> {
                 val codes = ControlLayoutStore.extractKeyCodes(b)
@@ -605,6 +675,7 @@ class GameControls(
                 val pressAll = {
                     view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(60).start()
                     for (k in codes) GameIpc.key(k, 0, 1, 0)
+                    fireExtra(view)
                 }
                 val releaseAll = {
                     view.animate().scaleX(1f).scaleY(1f).setDuration(80).start()
@@ -620,7 +691,13 @@ class GameControls(
                 } else if (b.optBoolean("doubleTapSprint", false) && codes.size == 1) {
                     view.setOnTouchListener(sprintKeyTouchListener(codes[0]))
                 } else {
-                    view.setOnTouchListener(advancedTouchListener(pressAll, releaseAll, passThrough, swipeable))
+                    view.setOnTouchListener(
+                        advancedTouchListener(
+                            pressAll, releaseAll, passThrough, swipeable,
+                            onLongClick = fireLong?.let { fn -> { fn(view) } },
+                            onDoubleClick = fireDouble?.let { fn -> { fn(view) } },
+                        )
+                    )
                 }
                 LayoutBtnEntry(view, vis, layer, false, swipeable, pressAll, releaseAll)
             }
@@ -645,7 +722,13 @@ class GameControls(
                         GameIpc.mouse(mb, if (on) 1 else 0, 0)
                     }
                 } else {
-                    view.setOnTouchListener(advancedTouchListener(pressM, releaseM, passThrough, swipeable))
+                    view.setOnTouchListener(
+                        advancedTouchListener(
+                            { pressM(); fireExtra(view) }, releaseM, passThrough, swipeable,
+                            onLongClick = fireLong?.let { fn -> { fn(view) } },
+                            onDoubleClick = fireDouble?.let { fn -> { fn(view) } },
+                        )
+                    )
                 }
                 LayoutBtnEntry(view, vis, layer, false, swipeable, pressM, releaseM)
             }
@@ -672,7 +755,7 @@ class GameControls(
                 val targets = extractTargetLayers()
                 val view = baseButton(label)
                 applyCustomLook(view)
-                view.setOnClickListener { toggleLayers(targets, view) }
+                view.setOnClickListener { toggleLayers(targets, view); fireExtra(view) }
                 LayoutBtnEntry(view, vis, layer, false, false, null, null)
             }
             "special" -> {
@@ -706,7 +789,7 @@ class GameControls(
                     }
                     "layer_toggle" -> {
                         val targets = extractTargetLayers()
-                        view.setOnClickListener { toggleLayers(targets, view) }
+                        view.setOnClickListener { toggleLayers(targets, view); fireExtra(view) }
                     }
                 }
                 LayoutBtnEntry(view, vis, layer, isGuiToggle, false, null, null)
@@ -755,20 +838,95 @@ class GameControls(
         return try { Color.parseColor(hex) } catch (_: Exception) { null }
     }
 
-    /** 统一高级触控监听器：支持触摸穿透（passThrough）+ 滑动连按（swipeable）。 */
+    /** 执行多事件/复合动作列表（FCL/ZL2 原生多事件无损执行器）。 */
+    private fun executeActionList(actions: org.json.JSONArray?, triggerView: TextView?) {
+        if (actions == null || actions.length() == 0) return
+        for (i in 0 until actions.length()) {
+            val a = actions.optJSONObject(i) ?: continue
+            when (a.optString("type")) {
+                "key" -> {
+                    val ks = a.optJSONArray("keys") ?: continue
+                    val list = mutableListOf<Int>()
+                    for (j in 0 until ks.length()) {
+                        val code = ks.optInt(j, -1)
+                        if (code in 32..348) list.add(code)
+                    }
+                    for (k in list) GameIpc.key(k, 0, 1, 0)
+                    postDelayed({
+                        for (k in list.reversed()) GameIpc.key(k, 0, 0, 0)
+                    }, 45)
+                }
+                "mouse" -> {
+                    val mb = a.optInt("button", 0)
+                    GameIpc.mouse(mb, 1, 0)
+                    postDelayed({ GameIpc.mouse(mb, 0, 0) }, 45)
+                }
+                "scroll" -> {
+                    GameIpc.scroll(0.0, a.optDouble("delta", 1.0))
+                }
+                "sendText" -> {
+                    sendQuickText(a.optString("text", ""), a.optBoolean("sendEnter", true))
+                }
+                "toggleLayers" -> {
+                    val arr = a.optJSONArray("layers") ?: continue
+                    val targets = mutableListOf<String>()
+                    for (j in 0 until arr.length()) {
+                        val id = arr.optString(j, "").trim()
+                        if (id.isNotEmpty()) targets.add(id)
+                    }
+                    if (targets.isNotEmpty()) {
+                        val next = !(layerVisible[targets[0]] ?: false)
+                        for (t in targets) layerVisible[t] = next
+                        refreshButtonVisibilities()
+                    }
+                }
+                "special" -> when (a.optString("action")) {
+                    "ime" -> toggleIme()
+                    "sensitivity" -> showSensPanel()
+                    "sprint" -> triggerView?.let { toggleSprint(it) }
+                    "pick" -> { GameIpc.mouse(2, 1, 0); GameIpc.mouse(2, 0, 0) }
+                    "mouse_toggle" -> toggleVirtualMouse()
+                    "menu" -> toggleMenuPanel()
+                    "gui_toggle" -> {
+                        guiHidden = !guiHidden
+                        refreshButtonVisibilities()
+                    }
+                }
+            }
+        }
+    }
+
+    /** 统一高级触控监听器：支持触摸穿透（passThrough）+ 滑动连按（swipeable）+ 长按（400ms）+ 双击（300ms）。 */
     private fun advancedTouchListener(
         onPress: () -> Unit,
         onRelease: () -> Unit,
         passThrough: Boolean,
         swipeable: Boolean,
+        onLongClick: (() -> Unit)? = null,
+        onDoubleClick: (() -> Unit)? = null,
     ): View.OnTouchListener {
         var lastRawX = 0f
         var lastRawY = 0f
+        var lastDownAt = 0L
+        var longRunnable: Runnable? = null
         return View.OnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     lastRawX = ev.rawX
                     lastRawY = ev.rawY
+                    val now = System.currentTimeMillis()
+                    if (onDoubleClick != null && now - lastDownAt in 1..300) {
+                        lastDownAt = 0L
+                        onDoubleClick()
+                    } else {
+                        lastDownAt = now
+                    }
+                    if (onLongClick != null) {
+                        longRunnable?.let { v.removeCallbacks(it) }
+                        val r = Runnable { onLongClick() }
+                        longRunnable = r
+                        v.postDelayed(r, 400)
+                    }
                     if (swipeable) {
                         val selfEntry = layoutButtons.find { it.view === v }
                         activeSwipeEntry = selfEntry
@@ -795,6 +953,8 @@ class GameControls(
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    longRunnable?.let { v.removeCallbacks(it) }
+                    longRunnable = null
                     if (swipeable && activeSwipeEntry != null) {
                         activeSwipeEntry?.onSwipeRelease?.invoke()
                         activeSwipeEntry = null

@@ -445,9 +445,9 @@
       {#if controlsState.loading}<span class="dim">加载中…</span>{/if}
     </div>
 
-    <!-- 全网启动器控件仓库（FCL / MCPE / Prisma iOS / Pojav / ZL2 在线下载与自动转换） -->
+    <!-- 全网启动器控件仓库（FCL / MCPE / Prisma iOS / Pojav / ZL2 原始协议直下原生运行） -->
     <div class="preset-head dim" style="display:flex;justify-content:space-between;align-items:center">
-      <span>全网启动器控件仓库（在线拉取并自动无损转换 · {filteredRepoItems.length} 项）</span>
+      <span>全网启动器控件仓库（原生协议直下运行 · {filteredRepoItems.length} 项）</span>
       <button class="btn btn-sm btn-ghost" disabled={repoLoading} onclick={() => void refreshRepoCatalog(true)}>
         {repoLoading ? "拉取中…" : "刷新仓库"}
       </button>
@@ -497,7 +497,7 @@
                   class="btn btn-sm btn-ghost"
                   disabled={downloadingId !== null}
                   onclick={() => void installRemoteItem(item, false)}
-                >{downloadingId === item.id ? "转换中…" : "下载转换"}</button>
+                >{downloadingId === item.id ? "下载中…" : "下载"}</button>
                 <button
                   class="btn btn-sm btn-primary"
                   disabled={downloadingId !== null}
@@ -530,7 +530,7 @@
     {#if showImport}
       <div class="layout-row" style="flex-direction:column;align-items:stretch;gap:8px">
         <div class="dim">
-          自动识别并转换：<b>PojavLauncher / Mojo / Amethyst</b>（含抽屉、动态坐标、特殊键码）、
+          原生直读运行（无损保留原 JSON，运行时按真机分辨率与安全区实时求值）：<b>PojavLauncher / Mojo / Amethyst</b>（含抽屉、动态坐标、特殊键码）、
           <b>Fold Craft Launcher (FCL)</b>（含控件组、摇杆、指令、自动保持）、
           <b>Zalith Launcher 2 (ZL2)</b>（含多图层、样式、摇杆、事件）及 <b>Quartz</b> 原生布局。
         </div>

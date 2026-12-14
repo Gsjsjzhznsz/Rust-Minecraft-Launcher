@@ -63,6 +63,35 @@ pub fn resolve_layout_for_viewport(layout: &ControlLayout, vp: ViewportSpec) -> 
     out
 }
 
+/// 从指定 `game_root` 目录读取当前激活布局并按真机视口实时求值（供 Android 独立进程 JNI 直调）。
+pub fn resolve_active_layout_in_root(
+    game_root: &std::path::Path,
+    vp: ViewportSpec,
+) -> Result<Option<ControlLayout>, String> {
+    let dir = game_root.join("controls");
+    let ptr_path = dir.join("active.json");
+    let Ok(ptr_text) = std::fs::read_to_string(&ptr_path) else {
+        return Ok(None);
+    };
+    let Ok(ptr_val) = serde_json::from_str::<serde_json::Value>(&ptr_text) else {
+        return Ok(None);
+    };
+    let id = ptr_val
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if id.is_empty() || id == CLASSIC_ID {
+        return Ok(None);
+    }
+    let layout_path = dir.join(format!("{id}.json"));
+    let text = std::fs::read_to_string(&layout_path)
+        .map_err(|e| format!("读取布局 {id} 失败：{e}"))?;
+    let layout: ControlLayout =
+        serde_json::from_str(&text).map_err(|e| format!("解析布局 {id} 失败：{e}"))?;
+    Ok(Some(resolve_layout_for_viewport(&layout, vp)))
+}
+
 /// 读取当前激活布局并按指定视口实时求值；若激活为 `classic` 则返回 `Ok(None)`。
 pub fn resolve_active_layout_for_viewport(
     vp: ViewportSpec,
