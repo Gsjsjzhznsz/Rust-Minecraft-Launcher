@@ -1059,26 +1059,65 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 
 @end
 
-// key window root view：iOS 15+ keyWindow 正统；iOS 14 走 foregroundActive
-// scene 首窗；legacy keyWindow 兜底（iPadOS 26 多窗口场景取活跃 scene）。
-static UIView *quartz_key_root_view(void) {
-    UIWindow *win = nil;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]]
-            && scene.activationState == UISceneActivationStateForegroundActive) {
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            if (@available(iOS 15.0, *)) {
-                win = ws.keyWindow ?: ws.windows.firstObject;
-            } else {
-                win = ws.windows.firstObject;
-            }
-            if (win) break;
+
+#define QWindowLog(...) quartz_probe_event([NSString stringWithFormat:__VA_ARGS__])
+static BOOL usableWindow(UIWindow *w) {
+    return w && !w.hidden && w.alpha>0 && w.rootViewController &&
+        !CGRectIsEmpty(w.bounds) && (!w.windowScene ||
+        w.windowScene.activationState==UISceneActivationStateForegroundActive);
+}
+
+static UIWindow *quartzGameWindow(void) {
+    UIApplication *app=UIApplication.sharedApplication;
+    UIWindow *fallback=nil;
+    for(UIScene *scene in app.connectedScenes){
+        if(![scene isKindOfClass:UIWindowScene.class]) continue;
+        for(UIWindow *w in ((UIWindowScene *)scene).windows){
+            if(!usableWindow(w)) continue;
+            if(w.isKeyWindow){QWindowLog(@"WINDOW scene key");return w;}
+            if(w.windowLevel==UIWindowLevelNormal) fallback=w;
         }
     }
-    if (!win) {
-        win = [UIApplication sharedApplication].keyWindow; // legacy 兜底
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if(usableWindow(app.keyWindow)){QWindowLog(@"WINDOW legacy key");return app.keyWindow;}
+    id<UIApplicationDelegate> delegate=app.delegate;
+    if([delegate respondsToSelector:@selector(window)] && usableWindow(delegate.window)){
+        QWindowLog(@"WINDOW delegate");return delegate.window;
     }
-    return win.rootViewController.view;
+    for(UIWindow *w in app.windows.reverseObjectEnumerator){
+        if(usableWindow(w) && w.windowLevel==UIWindowLevelNormal){
+            if(!fallback) fallback=w;
+            break;
+        }
+    }
+    QWindowLog(@"WINDOW scenes=%lu windows=%lu fallback=%d",(unsigned long)app.connectedScenes.count,
+        (unsigned long)app.windows.count,fallback!=nil);
+#pragma clang diagnostic pop
+    return fallback;
+}
+
+
+static UIView *quartz_key_root_view(void) {
+    return quartzGameWindow().rootViewController.view;
+}
+
+// The diagnostic may only acquire an idle game surface on the main thread.
+CAMetalLayer *quartz_probe_game_begin(void) {
+    if (![NSThread isMainThread] || gQuartzSurfaceView || gQuartzJvmUsed ||
+        quartz_ios_surface_ready()) return nil;
+    UIView *host = quartz_key_root_view();
+    if (!host.window || CGRectIsEmpty(host.bounds)) return nil;
+    CGFloat scale = MIN(host.window.screen.scale, 1280.0/MAX(host.bounds.size.width,host.bounds.size.height));
+    int w = MAX(1,(int)(host.bounds.size.width*scale));
+    int h = MAX(1,(int)(host.bounds.size.height*scale));
+    if (!quartz_ios_surface_create(w,h)) return nil;
+    gQuartzSurfaceView.userInteractionEnabled = NO;
+    return (CAMetalLayer *)gQuartzSurfaceView.layer;
+}
+
+void quartz_probe_game_end(CAMetalLayer *layer) {
+    if (layer && gQuartzSurfaceView.layer == layer) quartz_ios_surface_dispose();
 }
 
 int quartz_ios_surface_create(int width, int height) {

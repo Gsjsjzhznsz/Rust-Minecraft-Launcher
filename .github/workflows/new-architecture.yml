@@ -23,7 +23,7 @@ jobs:
 
       # ---- 工具链 ----
       - name: Test instructions
-        run: cat ios/q2/Q3.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat ios/Q4.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Rust stable + iOS target
         run: |
@@ -178,6 +178,13 @@ jobs:
           APPDIR=$(ls -d Payload/*.app | head -1)
           EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
           test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
+          xcrun dyld_info -exports "$APPDIR/$EXEC" > "$RUNNER_TEMP/quartz-exports"
+          echo '### Quartz iOS · dyld exports' >> "$GITHUB_STEP_SUMMARY"
+          while read -r sym; do
+            if grep -qw "$sym" "$RUNNER_TEMP/quartz-exports"; then state=visible; else state=missing; fi
+            echo "- $sym $state" >> "$GITHUB_STEP_SUMMARY"
+          done < apps/shell-tauri/src-tauri/gen/apple/exported_symbols.txt
+          echo '- _pojavRewindEvents absent in baseline Rust interface' >> "$GITHUB_STEP_SUMMARY"
           # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
           # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
           # 重入宿主 main 跑 JavaMain。dyld4 语义：主二进制有 trie 时只查 trie
@@ -245,7 +252,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q3-IPA
+          name: Quartz-Q4-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0

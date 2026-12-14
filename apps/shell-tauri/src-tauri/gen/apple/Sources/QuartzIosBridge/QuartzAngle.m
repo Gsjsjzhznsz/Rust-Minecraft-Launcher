@@ -4,11 +4,9 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
-@interface QuartzAngleView : UIView
-@end
-@implementation QuartzAngleView
-+ (Class)layerClass { return CAMetalLayer.class; }
-@end
+#import "QuartzIosBridge.h"
+extern CAMetalLayer *quartz_probe_game_begin(void);
+extern void quartz_probe_game_end(CAMetalLayer *layer);
 
 #define LOG(...) quartz_probe_event([NSString stringWithFormat:__VA_ARGS__])
 #define LOAD(lib, ret, fn, ...) ret (*fn)(__VA_ARGS__) = (void *)dlsym(lib,#fn); \
@@ -44,6 +42,12 @@ static void runAngle(CAMetalLayer *layer, BOOL desktop) {
     G(const unsigned char *,glGetString,unsigned)
     G(void,glGetIntegerv,unsigned,int *)
     G(void,glGenVertexArrays,int,unsigned *)
+    G(void,glGenBuffers,int,unsigned *)
+    G(void,glBindBuffer,unsigned,unsigned)
+    G(void,glBufferData,unsigned,ptrdiff_t,const void *,unsigned)
+    G(void,glEnableVertexAttribArray,unsigned)
+    G(void,glVertexAttribPointer,unsigned,int,unsigned,unsigned char,int,const void *)
+    G(void,glBindAttribLocation,unsigned,unsigned,const char *)
     G(void,glBindVertexArray,unsigned)
     G(unsigned,glGetError,void)
     G(unsigned,glCreateShader,unsigned)
@@ -90,19 +94,26 @@ static void runAngle(CAMetalLayer *layer, BOOL desktop) {
     CHECK(eglQuerySurface(d,surface,0x3056,&h))
     LOG(@"GL %dx%d vendor=%s renderer=%s version=%s",w,h,glGetString(0x1F00),glGetString(0x1F01),glGetString(0x1F02));
     const char *src[]={
-        "#version 300 es\nuniform float a;void main(){vec2 p=vec2[3](vec2(0,.85),vec2(-.74,-.43),vec2(.74,-.43))[gl_VertexID];float c=cos(a),s=sin(a);gl_Position=vec4(mat2(c,s,-s,c)*p,0,1);}",
+        "#version 300 es\nin vec2 p;uniform float a;void main(){float c=cos(a),s=sin(a);gl_Position=vec4(mat2(c,s,-s,c)*p,0,1);}",
         "#version 300 es\nprecision highp float;out vec4 color;void main(){color=vec4(0,1,1,1);}"};
     if(desktop){
         int mask=0;
         glGetIntegerv(0x9126,&mask);
         LOG(@"GL profile mask=%x",mask);
         if(!(mask&1)){LOG(@"Core profile unavailable");goto done;}
-        src[0]="#version 150\nuniform float a;void main(){vec2 p=vec2[3](vec2(0,.85),vec2(-.74,-.43),vec2(.74,-.43))[gl_VertexID];float c=cos(a),s=sin(a);gl_Position=vec4(mat2(c,s,-s,c)*p,0,1);}";
-        src[1]="#version 150\nout vec4 color;void main(){color=vec4(0,1,1,1);}";
+        src[0]="#version 150\nin vec2 p;uniform float a;void main(){float c=cos(a),s=sin(a);gl_Position=vec4(mat2(c,s,-s,c)*p,0,1);}";
+        src[1]="#version 150\nout vec4 color;void main(){color=vec4(1.0,0.0,1.0,1.0);}";
     }
     unsigned vao=0;
     glGenVertexArrays(1,&vao);
     glBindVertexArray(vao);
+    const float vertices[]={0,.85f,-.74f,-.43f,.74f,-.43f};
+    unsigned vbo=0;
+    glGenBuffers(1,&vbo);
+    glBindBuffer(0x8892,vbo);
+    glBufferData(0x8892,sizeof vertices,vertices,0x88E4);
+    glVertexAttribPointer(0,2,0x1406,0,0,NULL);
+    glEnableVertexAttribArray(0);
     char info[512]={0};
     unsigned program=glCreateProgram();
     for(int i=0;i<2;i++){
@@ -113,6 +124,7 @@ static void runAngle(CAMetalLayer *layer, BOOL desktop) {
         if(!ok){glGetShaderInfoLog(shader,sizeof info,NULL,info);LOG(@"compile %d %s",i,info);goto done;}
         glAttachShader(program,shader);
     }
+    glBindAttribLocation(program,0,"p");
     glLinkProgram(program);
     glGetProgramiv(program,0x8B82,&ok);
     if(!ok){glGetProgramInfoLog(program,sizeof info,NULL,info);LOG(@"link %s",info);goto done;}
@@ -120,16 +132,16 @@ static void runAngle(CAMetalLayer *layer, BOOL desktop) {
     int loc=glGetUniformLocation(program,"a");
     glViewport(0,0,w,h);
     glClearColor(.04f,.08f,.2f,1);
-    for(;frames<(layer?150:2);frames++){
+    for(;frames<(layer?75:2);frames++){
         glClear(0x4000);
         glUniform1f(loc,frames*.055f);
         glDrawArrays(4,0,3);
-        if(frames==0||frames==(layer?149:1)){
+        if(frames==0||frames==(layer?74:1)){
             unsigned char p[4]={0},q[4]={0};
             glReadPixels(w/2,h/2,1,1,0x1908,0x1401,p);
             glReadPixels(1,1,1,1,0x1908,0x1401,q);
             LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
-                p[0]<10&&p[1]>245&&p[2]>245&&q[2]>35&&q[2]<70?@"OK":@"FAIL");
+                (desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70?@"OK":@"FAIL");
         }
         unsigned err=glGetError();
         if(err){LOG(@"GL error=%x",err);break;}
@@ -138,7 +150,7 @@ static void runAngle(CAMetalLayer *layer, BOOL desktop) {
         usleep(30000);
     }
 done:
-    if(layer) LOG(@"SWAP %d/150",frames);
+    if(layer) LOG(@"SWAP %d/75",frames);
     else LOG(@"PBUFFER frames=%d/2",frames);
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);
@@ -150,78 +162,26 @@ done:
     LOG(@"ANGLE end");
 }
 
-static BOOL usableWindow(UIWindow *w) {
-    return w && !w.hidden && w.alpha>0 && w.rootViewController &&
-        !CGRectIsEmpty(w.bounds) && (!w.windowScene ||
-        w.windowScene.activationState==UISceneActivationStateForegroundActive);
-}
-
-static UIWindow *probeWindow(void) {
-    UIApplication *app=UIApplication.sharedApplication;
-    UIWindow *fallback=nil;
-    for(UIScene *scene in app.connectedScenes){
-        if(![scene isKindOfClass:UIWindowScene.class]) continue;
-        for(UIWindow *w in ((UIWindowScene *)scene).windows){
-            if(!usableWindow(w)) continue;
-            if(w.isKeyWindow){LOG(@"WINDOW scene key");return w;}
-            if(w.windowLevel==UIWindowLevelNormal) fallback=w;
-        }
-    }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if(usableWindow(app.keyWindow)){LOG(@"WINDOW legacy key");return app.keyWindow;}
-    id<UIApplicationDelegate> delegate=app.delegate;
-    if([delegate respondsToSelector:@selector(window)] && usableWindow(delegate.window)){
-        LOG(@"WINDOW delegate");return delegate.window;
-    }
-    for(UIWindow *w in app.windows.reverseObjectEnumerator){
-        if(usableWindow(w) && w.windowLevel==UIWindowLevelNormal){
-            if(!fallback) fallback=w;
-            break;
-        }
-    }
-    LOG(@"WINDOW scenes=%lu windows=%lu fallback=%d",(unsigned long)app.connectedScenes.count,
-        (unsigned long)app.windows.count,fallback!=nil);
-#pragma clang diagnostic pop
-    return fallback;
-}
-
-static void attachAngle(int attempt) {
-    UIWindow *window=probeWindow();
-    if(!window){
-        if(attempt<12) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),
-            dispatch_get_main_queue(),^{attachAngle(attempt+1);});
-        else LOG(@"WINDOW timeout");
+// Exercise the same UIKit view and Rust registration used by Quartz iOS.
+static void attachAngle(int attempt, BOOL desktop) {
+    CAMetalLayer *layer=quartz_probe_game_begin();
+    if(!layer){
+        if(attempt<8) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),
+            dispatch_get_main_queue(),^{attachAngle(attempt+1,desktop);});
+        else LOG(@"GAME surface unavailable");
         return;
     }
-    UIView *panel=[[UIView alloc] initWithFrame:CGRectMake(0,0,232,266)];
-    panel.center=CGPointMake(CGRectGetMidX(window.bounds),CGRectGetMidY(window.bounds));
-    panel.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleRightMargin|
-        UIViewAutoresizingFlexibleTopMargin|UIViewAutoresizingFlexibleBottomMargin;
-    panel.userInteractionEnabled=NO;
-    panel.backgroundColor=UIColor.systemOrangeColor;
-    UILabel *title=[[UILabel alloc] initWithFrame:CGRectMake(0,0,232,34)];
-    title.text=@"Quartz Q3 · ANGLE";
-    title.textColor=UIColor.blackColor;
-    title.textAlignment=NSTextAlignmentCenter;
-    [panel addSubview:title];
-    QuartzAngleView *view=[[QuartzAngleView alloc] initWithFrame:CGRectMake(6,34,220,220)];
-    [panel addSubview:view];
-    [window addSubview:panel];
-    CAMetalLayer *layer=(CAMetalLayer *)view.layer;
-    layer.contentsScale=window.screen.scale;
-    layer.drawableSize=CGSizeMake(220*layer.contentsScale,220*layer.contentsScale);
-    LOG(@"WINDOW attached=%d attempt=%d layer=%.0fx%.0f",view.window==window,attempt,
-        layer.drawableSize.width,layer.drawableSize.height);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),
+    LOG(@"GAME %@ ready=%d size=%.0fx%.0f",desktop?@"core":@"es",
+        quartz_ios_surface_ready(),layer.drawableSize.width,layer.drawableSize.height);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),
         dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        @autoreleasepool {runAngle(layer,NO);}
+        @autoreleasepool {runAngle(layer,desktop);}
         dispatch_async(dispatch_get_main_queue(),^{
-            title.text=@"Quartz Q3 · END";
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
-                [panel removeFromSuperview];
-                LOG(@"WINDOW removed");
-            });
+            quartz_probe_game_end(layer);
+            LOG(@"GAME after dispose ready=%d",quartz_ios_surface_ready());
+            if(!desktop) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),
+                dispatch_get_main_queue(),^{attachAngle(0,YES);});
+            else LOG(@"Q4 end");
         });
     });
 }
@@ -233,6 +193,6 @@ void quartz_angle_start(void) {
             runAngle(nil,YES);
         }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),
-            dispatch_get_main_queue(),^{attachAngle(0);});
+            dispatch_get_main_queue(),^{attachAngle(0,NO);});
     });
 }
