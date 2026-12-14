@@ -36,5 +36,12 @@ export default defineConfig({
   build: {
     target: "es2021",
     outDir: process.env.VITE_OUT_DIR || "dist",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("vendor/skinview3d")) return "skinview3d";
+        },
+      },
+    },
   },
 });
