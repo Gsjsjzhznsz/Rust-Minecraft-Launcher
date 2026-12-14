@@ -624,9 +624,12 @@ int quartz_dyldlv_prepare(void) {
             firstObject];
         if (baseScript && docsExport) {
             NSString *dest = [docsExport stringByAppendingPathComponent:@"UniversalJIT26.js"];
-            if (![NSFileManager.defaultManager fileExistsAtPath:dest]) {
-                [NSFileManager.defaultManager copyItemAtPath:baseScript toPath:dest error:nil];
-                NSLog(@"[QuartzDyldLV] UniversalJIT26.js exported to Documents (for StikDebug manual assignment)");
+            NSData *srcData = [NSData dataWithContentsOfFile:baseScript];
+            NSData *dstData = [NSData dataWithContentsOfFile:dest];
+            if (srcData.length > 0 && ![srcData isEqualToData:dstData]) {
+                if ([srcData writeToFile:dest atomically:YES]) {
+                    NSLog(@"[QuartzDyldLV] UniversalJIT26.js synced to Documents (for StikDebug manual assignment)");
+                }
             }
         }
 
@@ -635,7 +638,6 @@ int quartz_dyldlv_prepare(void) {
             // JIT26PrepareRegionForPatching 执行 brk #0xf00d，必须由
             // UniversalJIT26Extension（随 UniversalJIT26 基础脚本加载）应答；
             // 若首探后即 detach，后续 brk #0xf00d 直接致死。
-            qClearStaleDebuggerPorts();
             void *result = qCreateRegionWithWatchdog();
             if (!result) {
                 NSLog(@"[QuartzDyldLV] JIT26 debugger not servicing brk -- aborting handshake gracefully (status 2)");
