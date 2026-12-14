@@ -108,6 +108,12 @@ targets:
         # 游戏/WebView 全屏；不设 UIRequiresFullScreen（iPadOS 26 多任务窗口可用，
         # Prisma 已验证画面分裂真因是 EGL 常量与 px/pt 语义，与窗口模式无关）。
         UIStatusBarHidden: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: QuartzSceneDelegate
         # 联机（局域网自动直连/TouchController UDP 回落）在 iOS 上需要本地网络授权
         # 描述；不声明则系统静默拒绝所有组播/本机流量。
         NSLocalNetworkUsageDescription: "Quartz 需要访问本地网络以支持局域网联机与游戏输入回落通道。"

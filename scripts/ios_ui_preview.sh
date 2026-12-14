@@ -52,7 +52,7 @@ if [[ -z "$APP" || ! -d "$APP" ]]; then
   exit 1
 fi
 echo "APP=$APP"
-plutil -p "$APP/Info.plist" 2>/dev/null | grep -E 'CFBundleIdentifier|CFBundleShortVersion' || true
+plutil -p "$APP/Info.plist" 2>/dev/null | grep -E 'CFBundleIdentifier|CFBundleShortVersion|UIApplicationSupportsMultipleScenes|QuartzSceneDelegate' || true
 
 # ---- 选机（Prisma 判例同款三级回落：已 booted → iPhone Max → 任意 iPhone）----
 device="$(xcrun simctl list devices booted 2>/dev/null | grep -oE '[0-9A-F-]{36}' | head -1 || true)"
@@ -118,6 +118,34 @@ grep -aiE "exit|kill|crash|terminat|launch|bootstrapp|runningboard|tauri|webview
 
 kill "$CONSOLE_PID" 2>/dev/null || true
 xcrun simctl terminate "$device" "$BUNDLE_ID" 2>/dev/null || true
+
+# ---- iPadOS 多任务/多窗口冒烟（验证 UIApplicationSceneManifest + UISceneDelegate 在 iPad 上正常启动渲染）----
+ipad_device="$(xcrun simctl list devices available 2>/dev/null | grep -i 'iPad' | grep -oE '[0-9A-F-]{36}' | head -1 || true)"
+if [[ -n "$ipad_device" ]]; then
+  echo "IPAD_SIM=$ipad_device"
+  xcrun simctl boot "$ipad_device" 2>/dev/null || true
+  xcrun simctl bootstatus "$ipad_device" -b
+  xcrun simctl terminate "$ipad_device" "$BUNDLE_ID" 2>/dev/null || true
+  xcrun simctl uninstall "$ipad_device" "$BUNDLE_ID" 2>/dev/null || true
+  if xcrun simctl install "$ipad_device" "$APP"; then
+    xcrun simctl launch --console-pty "$ipad_device" "$BUNDLE_ID" > "$OUT/ipad-console.log" 2>&1 &
+    IPAD_CONSOLE_PID=$!
+    sleep 12
+    xcrun simctl io "$ipad_device" screenshot "$OUT/quartz-ipad-ui-12s.png" >/dev/null 2>&1       || echo "⚠ iPad 12s 截图失败"
+    if pgrep -f "AngelAuraAmethyst" >/dev/null 2>&1        || xcrun simctl spawn "$ipad_device" launchctl list 2>/dev/null | grep -qi quartz; then
+      echo "✓ iPadOS app 进程存活（Multi-Scene 启动正常）"
+    else
+      echo "✗ iPadOS app 进程消失（SceneDelegate 兼容异常？）"
+      FAIL=1
+    fi
+    kill "$IPAD_CONSOLE_PID" 2>/dev/null || true
+    xcrun simctl terminate "$ipad_device" "$BUNDLE_ID" 2>/dev/null || true
+  else
+    echo "⚠ iPad 模拟器安装失败"
+  fi
+else
+  echo "⚠ 未找到可用 iPad 模拟器，跳过 iPadOS 冒烟"
+fi
 
 echo "== 预览产物 =="
 ls -la "$OUT" || true

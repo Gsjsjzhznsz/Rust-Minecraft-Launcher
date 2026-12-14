@@ -43,6 +43,10 @@ class GameControls(
     private val gameView: GameView?
 ) : FrameLayout(context) {
 
+    var onVirtualMouseChanged: ((Boolean) -> Unit)? = null
+    var onSensitivityChanged: ((Float, Float) -> Unit)? = null
+    private var virtualMouseOverride: Boolean? = null
+
     private val hiddenInput: EditText
     private var holdLeft = false
     private var sprinting = false
@@ -368,10 +372,15 @@ class GameControls(
 
     /** 切换虚拟鼠标（开=触控板相对拖动+轻点点击；关=直接触碰）并持久化。 */
     fun toggleVirtualMouse() {
-        val next = !(gameView?.virtualMouseEnabled ?: ControlLayoutStore.readVirtualMouseEnabled(context))
+        val current = gameView?.virtualMouseEnabled
+            ?: virtualMouseOverride
+            ?: ControlLayoutStore.readVirtualMouseEnabled(context)
+        val next = !current
+        virtualMouseOverride = next
         gameView?.virtualMouseEnabled = next
         ControlLayoutStore.writeVirtualMouseEnabled(context, next)
         syncVirtualMouseState(next)
+        onVirtualMouseChanged?.invoke(next)
     }
 
     private fun mouseToggleButton(label: String = "鼠标", small: Boolean = false): TextView {
@@ -1022,6 +1031,7 @@ class GameControls(
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                 lookVal = 0.2f + p / 280f * 2.8f
                 gv?.lookSensitivity = lookVal
+                onSensitivityChanged?.invoke(lookVal, cursorVal)
                 lookLabel.text = "视角灵敏度：%.2f".format(lookVal)
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -1040,6 +1050,7 @@ class GameControls(
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                 cursorVal = 0.2f + p / 280f * 2.8f
                 gv?.cursorSensitivity = cursorVal
+                onSensitivityChanged?.invoke(lookVal, cursorVal)
                 scrollLabel.text = "滚动灵敏度：%.2f".format(cursorVal)
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
