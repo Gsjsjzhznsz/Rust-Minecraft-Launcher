@@ -133,7 +133,7 @@ static NSDictionary *q_ios_read_json_file(NSString *path) {
 }
 
 static void q_ios_update_settings(void (^mutate)(NSMutableDictionary *dict)) {
-    NSString *cfgDir = [[q_ios_game_root() stringByAppendingPathComponent:@".minecraft"] stringByAppendingPathComponent:@"config"];
+    NSString *cfgDir = [[q_ios_game_root() stringByAppendingPathComponent:@"minecraft"] stringByAppendingPathComponent:@"config"];
     [[NSFileManager defaultManager] createDirectoryAtPath:cfgDir withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *path = [cfgDir stringByAppendingPathComponent:@"quartz-settings.json"];
     NSDictionary *existing = q_ios_read_json_file(path);

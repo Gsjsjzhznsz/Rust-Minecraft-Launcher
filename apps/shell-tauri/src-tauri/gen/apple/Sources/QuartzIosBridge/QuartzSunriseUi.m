@@ -156,7 +156,7 @@ static long g_sunrise_touch_seq = 0;
     NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
     NSString *cfgPath = [[[[docs stringByAppendingPathComponent:@"quartz-game"]
-                           stringByAppendingPathComponent:@".minecraft"]
+                           stringByAppendingPathComponent:@"minecraft"]
                           stringByAppendingPathComponent:@"config"]
                          stringByAppendingPathComponent:@"quartz-settings.json"];
     NSData *data = [NSData dataWithContentsOfFile:cfgPath];
