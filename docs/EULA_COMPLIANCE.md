@@ -70,8 +70,8 @@ client_id」模式不冒用他人凭据、方向合规，但注意新注册应�
 
 | # | 红线 | 实证 | 违反条款 |
 | --- | --- | --- | --- |
-| R1 | **horizon 资产包分发 vanilla 游戏文件**：启动器运行时整仓下载 `Gsjsjzhznsz/horizon-26-3-web`（codeload tarball）并解包到 `<game_root>/horizon/` | `crates/quartz-core/src/horizon.rs` BUNDLE_URL（L26-27）。实测该仓 `fs/boot.tar.gz`（15.25MB）共 **21,531 个条目，其中 21,493 个（99.85%）为 `assets/minecraft`、`data/minecraft` 路径**（blockstates/atlases 等游戏数据与资产清单）；同目录另有 `worldgen.tar.gz`（3.95MB）、`biome-parameters.tar.gz` | Usage Guidelines「Do NOT redistribute … game files」——第三方仓库承载 vanilla 提取物即再分发（无论引擎只消费其中字体） |
-| R2 | **CI 自动发布 sunrise 修补产物（派生资源）401MB**：每次推送后 `ci.yml` `sunrise-prepared` 腿（L92-147）自动跑 sunrise-prepare，把 `.local/sunrise-client/26.3` 打包并以 --clobber 覆盖上传到 runtime-assets Release | `sunrise-prepared-26.3.tar.xz` **401,328,396 字节**，github-actions[bot] 上传（2026-12-11 00:50 UTC 实查）；launcher 端 `crates/quartz-core/src/sunrise.rs` `PREPARED_BUNDLE_URL`（L241）运行时下载解包 | 同上——sunrise-prepare 产物是 vanilla jar 的 alteration（上游明文 "never commit or share them"）；自建渠道分发同样在禁止之列 |
+| R1（✅ 已整改） | **horizon 资产包分发 vanilla 游戏文件**（已移除 `horizon.rs` `BUNDLE_URL` 与 `horizon_download` 命令）：启动器运行时整仓下载 `Gsjsjzhznsz/horizon-26-3-web`（codeload tarball）并解包到 `<game_root>/horizon/` | `crates/quartz-core/src/horizon.rs` BUNDLE_URL（L26-27）。实测该仓 `fs/boot.tar.gz`（15.25MB）共 **21,531 个条目，其中 21,493 个（99.85%）为 `assets/minecraft`、`data/minecraft` 路径**（blockstates/atlases 等游戏数据与资产清单）；同目录另有 `worldgen.tar.gz`（3.95MB）、`biome-parameters.tar.gz` | Usage Guidelines「Do NOT redistribute … game files」——第三方仓库承载 vanilla 提取物即再分发（无论引擎只消费其中字体） |
+| R2（✅ 已整改） | **CI 自动发布 sunrise 修补产物（派生资源）401MB**（已从 `runtime-assets` 删除 `sunrise-prepared-26.3.tar.xz`，并移除 `PREPARED_BUNDLE_URL` 与 `sunrise_fetch_prepared`）：每次推送后 `ci.yml` `sunrise-prepared` 腿（L92-147）自动跑 sunrise-prepare，把 `.local/sunrise-client/26.3` 打包并以 --clobber 覆盖上传到 runtime-assets Release | `sunrise-prepared-26.3.tar.xz` **401,328,396 字节**，github-actions[bot] 上传（2026-12-11 00:50 UTC 实查）；launcher 端 `crates/quartz-core/src/sunrise.rs` `PREPARED_BUNDLE_URL`（L241）运行时下载解包 | 同上——sunrise-prepare 产物是 vanilla jar 的 alteration（上游明文 "never commit or share them"）；自建渠道分发同样在禁止之列 |
 
 ### 4.2 合规项
 

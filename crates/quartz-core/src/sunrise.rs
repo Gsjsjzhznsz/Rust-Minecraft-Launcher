@@ -234,11 +234,9 @@ pub fn java_runtime_dir() -> PathBuf {
     dir().join("java").join(JAVA_COMPONENT)
 }
 
-/// 官方 CI 预修补产物（tar.xz，含 .local/sunrise-client/26.3）：移动端
-/// 「一键获取修补产物」的下载源 —— GitHub release runtime-assets，下载链
-/// 自动走 mirror::candidates 的 ghfast/gh-proxy 镜像回退。
-/// CI 的 sunrise-prepared 腿每次推送后用最新 store 重跑并以 --clobber 覆盖。
-pub const PREPARED_BUNDLE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-prepared-26.3.tar.xz";
+/// 注：为遵守 Mojang EULA / Usage Guidelines，已移除预修补 Mojang 资产包
+/// （`sunrise-prepared-26.3.tar.xz`）的在线分发链路；所有游戏资源均由用户设备
+/// 从 Mojang 官方端点直连下载并在本地完成 prepare（或由用户自行本地导入）。
 
 /// Android Sunrise 26.3 原生引擎包（libsunrise_native.so + libsunrise_prepare.so + libsunrise_kit.tar.xz）。
 /// 从 APK 中剥离以大幅瘦身，首次点击启动时由 runtime-assets 预发行版在线下载到 internal_files_root/sunrise-engine。
