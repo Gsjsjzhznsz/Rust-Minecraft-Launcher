@@ -1551,11 +1551,13 @@ mod ios_impl {
         dispatch_event(IosEvent::ints(EVENT_TYPE_WINDOW_SIZE, w, h, 0, 0));
     }
 
-    /// 触屏无 grab 语义：恒返 0（Android 壳层虚拟按键消费该值，iOS 保持
-    /// 签名兼容）。
+    static QUARTZ_IOS_GRABBED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// 返回游戏当前是否处于第一人称鼠标抓取态（1=游戏内 / 0=菜单UI）。
     #[no_mangle]
     pub extern "C" fn quartz_bridge_is_grabbed() -> c_int {
-        0
+        if QUARTZ_IOS_GRABBED.load(std::sync::atomic::Ordering::Acquire) { 1 } else { 0 }
     }
 
     #[no_mangle]
@@ -1848,8 +1850,10 @@ mod ios_jni {
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbing(
-        _env: Env, _class: Class, _grab: JBoolean,
-    ) {}
+        _env: Env, _class: Class, grab: JBoolean,
+    ) {
+        QUARTZ_IOS_GRABBED.store(grab != 0, std::sync::atomic::Ordering::Release);
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeSetModifiers(

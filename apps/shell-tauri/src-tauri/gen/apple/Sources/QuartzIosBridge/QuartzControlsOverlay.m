@@ -1,0 +1,937 @@
+#import "QuartzControlsOverlay.h"
+#import "QuartzIosBridge.h"
+#import <QuartzCore/QuartzCore.h>
+
+extern void quartz_bridge_send_cursor_pos(float x, float y);
+extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
+extern void quartz_bridge_send_key(int key, int scancode, int action, int mods);
+extern void quartz_bridge_send_char(int codepoint, int mods);
+extern void quartz_bridge_send_scroll(double dx, double dy);
+
+// ---------------------------------------------------------------------------
+// 路径与配置读写（Documents/quartz-game）
+// ---------------------------------------------------------------------------
+
+static NSString *q_ios_game_root(void) {
+    NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
+    return [docs stringByAppendingPathComponent:@"quartz-game"];
+}
+
+static NSDictionary *q_ios_read_json_file(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
+}
+
+static void q_ios_update_settings(void (^mutate)(NSMutableDictionary *dict)) {
+    NSString *cfgDir = [[q_ios_game_root() stringByAppendingPathComponent:@".minecraft"] stringByAppendingPathComponent:@"config"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:cfgDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [cfgDir stringByAppendingPathComponent:@"quartz-settings.json"];
+    NSDictionary *existing = q_ios_read_json_file(path);
+    NSMutableDictionary *mut = existing ? [existing mutableCopy] : [NSMutableDictionary dictionary];
+    mutate(mut);
+    NSData *out = [NSJSONSerialization dataWithJSONObject:mut options:NSJSONWritingPrettyPrinted error:nil];
+    if (out) [out writeToFile:path atomically:YES];
+}
+
+static UIColor * _Nullable q_ios_color_from_hex(NSString * _Nullable hex) {
+    if (![hex isKindOfClass:[NSString class]]) return nil;
+    NSString *s = [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![s hasPrefix:@"#"]) return nil;
+    s = [s substringFromIndex:1];
+    unsigned long long val = 0;
+    if (![[NSScanner scannerWithString:s] scanHexLongLong:&val]) return nil;
+    if (s.length == 6) {
+        CGFloat r = ((val >> 16) & 0xFF) / 255.0;
+        CGFloat g = ((val >> 8) & 0xFF) / 255.0;
+        CGFloat b = (val & 0xFF) / 255.0;
+        return [UIColor colorWithRed:r green:g blue:b alpha:1.0];
+    } else if (s.length == 8) {
+        CGFloat a = ((val >> 24) & 0xFF) / 255.0;
+        CGFloat r = ((val >> 16) & 0xFF) / 255.0;
+        CGFloat g = ((val >> 8) & 0xFF) / 255.0;
+        CGFloat b = (val & 0xFF) / 255.0;
+        return [UIColor colorWithRed:r green:g blue:b alpha:a];
+    }
+    return nil;
+}
+
+static NSDictionary *q_ios_default_layout(void) {
+    return @{
+        @"id": @"default",
+        @"name": @"默认布局（摇杆版）",
+        @"canvas": @[@1280, @720],
+        @"buttons": @[
+            @{ @"id": @"esc",   @"kind": @"key", @"key": @256, @"label": @"Esc",  @"x": @1226, @"y": @10,  @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"bag",   @"kind": @"key", @"key": @69,  @"label": @"背包", @"x": @1172, @"y": @10,  @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"chat",  @"kind": @"key", @"key": @84,  @"label": @"聊天", @"x": @1118, @"y": @10,  @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"ime",   @"kind": @"special", @"action": @"ime", @"label": @"键盘", @"x": @1064, @"y": @10, @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"mouse", @"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @1010, @"y": @10, @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"sens",  @"kind": @"special", @"action": @"sensitivity", @"label": @"灵敏度", @"x": @956, @"y": @10, @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"sprint",@"kind": @"special", @"action": @"sprint", @"label": @"疾跑", @"x": @8, @"y": @10, @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"debug", @"kind": @"key", @"key": @292, @"label": @"调试", @"x": @8, @"y": @56,  @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"persp", @"kind": @"key", @"key": @294, @"label": @"视角", @"x": @8, @"y": @102, @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"pick",  @"kind": @"special", @"action": @"pick", @"label": @"取方", @"x": @8, @"y": @148, @"w": @46, @"h": @40, @"visibility": @"both" },
+            @{ @"id": @"stick", @"kind": @"joystick", @"label": @"摇杆", @"x": @18, @"y": @528, @"w": @132, @"h": @132, @"visibility": @"game", @"forwardLock": @YES },
+            @{ @"id": @"jump",  @"kind": @"key", @"key": @32,  @"label": @"跳跃", @"x": @1096, @"y": @516, @"w": @96, @"h": @50, @"visibility": @"game", @"passThrough": @YES },
+            @{ @"id": @"sneak", @"kind": @"key", @"key": @340, @"label": @"潜行", @"x": @1096, @"y": @572, @"w": @96, @"h": @50, @"visibility": @"game", @"toggle": @YES },
+            @{ @"id": @"drop",  @"kind": @"key", @"key": @81,  @"label": @"丢弃", @"x": @1096, @"y": @628, @"w": @46, @"h": @40, @"visibility": @"game" },
+            @{ @"id": @"offh",  @"kind": @"key", @"key": @70,  @"label": @"副手", @"x": @1150, @"y": @628, @"w": @46, @"h": @40, @"visibility": @"game" },
+            @{ @"id": @"atk",   @"kind": @"mouse", @"mouseButton": @0, @"hold": @YES, @"label": @"攻击", @"x": @1096, @"y": @672, @"w": @96, @"h": @40, @"visibility": @"game" },
+            @{ @"id": @"whu",   @"kind": @"scroll", @"scrollDelta": @1, @"label": @"▲", @"x": @369, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game" },
+            @{ @"id": @"h1",    @"kind": @"key", @"key": @49, @"label": @"1", @"x": @421, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"h2",    @"kind": @"key", @"key": @50, @"label": @"2", @"x": @471, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"h3",    @"kind": @"key", @"key": @51, @"label": @"3", @"x": @521, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"h4",    @"kind": @"key", @"key": @52, @"label": @"4", @"x": @571, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"h5",    @"kind": @"key", @"key": @53, @"label": @"5", @"x": @621, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"h6",    @"kind": @"key", @"key": @54, @"label": @"6", @"x": @671, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"h7",    @"kind": @"key", @"key": @55, @"label": @"7", @"x": @721, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"h8",    @"kind": @"key", @"key": @56, @"label": @"8", @"x": @771, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"h9",    @"kind": @"key", @"key": @57, @"label": @"9", @"x": @821, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
+            @{ @"id": @"whd",   @"kind": @"scroll", @"scrollDelta": @(-1), @"label": @"▼", @"x": @871, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game" },
+        ]
+    };
+}
+
+// ---------------------------------------------------------------------------
+// 虚拟摇杆视图（W/A/S/D 合成 + forwardLock 自动疾跑）
+// ---------------------------------------------------------------------------
+
+@interface QuartzJoystickView : UIView
+@property (nonatomic, assign) BOOL forwardLockEnabled;
+@end
+
+@implementation QuartzJoystickView {
+    CGPoint _thumbOffset;
+    NSMutableSet<NSNumber *> *_pressedKeys;
+    BOOL _forwardLocked;
+    void *_activeTouchId;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        _pressedKeys = [NSMutableSet set];
+        _forwardLockEnabled = YES;
+    }
+    return self;
+}
+
+- (void)drawRect:(CGRect)rect {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGFloat cx = rect.size.width * 0.5;
+    CGFloat cy = rect.size.height * 0.5;
+    CGFloat r = MIN(cx, cy) * 0.86;
+
+    // 外圈背景 + 边框
+    CGRect ringRect = CGRectMake(cx - r, cy - r, r * 2, r * 2);
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.12 green:0.16 blue:0.24 alpha:0.60].CGColor);
+    CGContextFillEllipseInRect(ctx, ringRect);
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.40].CGColor);
+    CGContextSetLineWidth(ctx, 1.5);
+    CGContextStrokeEllipseInRect(ctx, ringRect);
+
+    // 四向提示点
+    CGFloat dotR = 2.5;
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.45].CGColor);
+    CGPoint dots[4] = {
+        {cx, cy - r * 0.72}, {cx, cy + r * 0.72},
+        {cx - r * 0.72, cy}, {cx + r * 0.72, cy}
+    };
+    for (int i = 0; i < 4; i++) {
+        CGContextFillEllipseInRect(ctx, CGRectMake(dots[i].x - dotR, dots[i].y - dotR, dotR * 2, dotR * 2));
+    }
+
+    // 拇指圆点
+    CGFloat tr = r * 0.40;
+    CGFloat tx = cx + _thumbOffset.x;
+    CGFloat ty = cy + _thumbOffset.y;
+    UIColor *thumbCol = _forwardLocked
+        ? [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.88]
+        : [UIColor colorWithRed:0.62 green:0.76 blue:0.84 alpha:0.82];
+    CGContextSetFillColorWithColor(ctx, thumbCol.CGColor);
+    CGContextFillEllipseInRect(ctx, CGRectMake(tx - tr, ty - tr, tr * 2, tr * 2));
+}
+
+- (void)setKey:(int)glfw on:(BOOL)on {
+    NSNumber *num = @(glfw);
+    BOOL has = [_pressedKeys containsObject:num];
+    if (on && !has) {
+        [_pressedKeys addObject:num];
+        quartz_bridge_send_key(glfw, 0, 1, 0);
+    } else if (!on && has) {
+        [_pressedKeys removeObject:num];
+        quartz_bridge_send_key(glfw, 0, 0, 0);
+    }
+}
+
+- (void)updateWithPoint:(CGPoint)pt {
+    CGFloat cx = self.bounds.size.width * 0.5;
+    CGFloat cy = self.bounds.size.height * 0.5;
+    CGFloat r = MAX(1.0, MIN(cx, cy) * 0.86);
+    CGFloat dx = pt.x - cx;
+    CGFloat dy = pt.y - cy;
+    CGFloat dist = hypot(dx, dy);
+    if (dist > r) {
+        dx = dx / dist * r;
+        dy = dy / dist * r;
+    }
+    _thumbOffset = CGPointMake(dx, dy);
+    CGFloat nx = dx / r;
+    CGFloat ny = dy / r;
+    CGFloat th = 0.35;
+    [self setKey:87 on:(ny < -th)]; // W
+    [self setKey:83 on:(ny > th)];  // S
+    [self setKey:65 on:(nx < -th)]; // A
+    [self setKey:68 on:(nx > th)];  // D
+    [self setNeedsDisplay];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_activeTouchId != NULL) return;
+    UITouch *t = touches.anyObject;
+    if (!t) return;
+    _activeTouchId = (__bridge void *)t;
+    if (_forwardLocked) {
+        _forwardLocked = NO;
+        [self setKey:341 on:NO]; // Ctrl
+    }
+    [self updateWithPoint:[t locationInView:self]];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == _activeTouchId) {
+            [self updateWithPoint:[t locationInView:self]];
+            break;
+        }
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == _activeTouchId) {
+            _activeTouchId = NULL;
+            CGFloat cx = self.bounds.size.width * 0.5;
+            CGFloat cy = self.bounds.size.height * 0.5;
+            CGFloat r = MAX(1.0, MIN(cx, cy) * 0.86);
+            CGFloat ny = _thumbOffset.y / r;
+            CGFloat nx = _thumbOffset.x / r;
+            if (_forwardLockEnabled && ny < -0.88 && fabs(nx) < 0.45) {
+                _forwardLocked = YES;
+                _thumbOffset = CGPointMake(0, -r * 0.85);
+                [self setKey:87 on:YES];
+                [self setKey:341 on:YES];
+                [self setKey:83 on:NO];
+                [self setKey:65 on:NO];
+                [self setKey:68 on:NO];
+            } else {
+                _forwardLocked = NO;
+                _thumbOffset = CGPointZero;
+                for (NSNumber *k in [_pressedKeys allObjects]) {
+                    quartz_bridge_send_key(k.intValue, 0, 0, 0);
+                }
+                [_pressedKeys removeAllObjects];
+            }
+            [self setNeedsDisplay];
+            break;
+        }
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesEnded:touches withEvent:event];
+}
+
+@end
+
+// ---------------------------------------------------------------------------
+// 高级控件按钮项（支持组合键、切换锁定、触摸穿透、滑动连按、自定义颜色）
+// ---------------------------------------------------------------------------
+
+@class QuartzControlButtonView;
+
+@protocol QuartzButtonTouchDelegate <NSObject>
+- (void)buttonDidSwipeMove:(QuartzControlButtonView *)btn windowPoint:(CGPoint)winPt deltaX:(CGFloat)dx deltaY:(CGFloat)dy;
+- (void)buttonDidSwipeEnd:(QuartzControlButtonView *)btn;
+@end
+
+@interface QuartzControlButtonView : UILabel
+@property (nonatomic, copy) NSDictionary *spec;
+@property (nonatomic, copy) NSString *btnId;
+@property (nonatomic, copy) NSString *visMode;
+@property (nonatomic, copy, nullable) NSString *layerId;
+@property (nonatomic, assign) BOOL isGuiToggle;
+@property (nonatomic, assign) BOOL swipeable;
+@property (nonatomic, assign) BOOL passThrough;
+@property (nonatomic, assign) BOOL toggleMode;
+@property (nonatomic, assign) BOOL toggleActive;
+@property (nonatomic, copy, nullable) void (^onPressBlock)(void);
+@property (nonatomic, copy, nullable) void (^onReleaseBlock)(void);
+@property (nonatomic, copy, nullable) void (^onClickBlock)(void);
+@property (nonatomic, weak, nullable) id<QuartzButtonTouchDelegate> touchDelegate;
+@end
+
+@implementation QuartzControlButtonView {
+    void *_touchId;
+    CGPoint _lastWinPt;
+    UIColor *_normalBg;
+    UIColor *_activeBg;
+    UIColor *_normalBorder;
+}
+
+- (instancetype)initWithSpec:(NSDictionary *)spec {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        _spec = [spec copy];
+        _btnId = [spec[@"id"] isKindOfClass:[NSString class]] ? spec[@"id"] : @"btn";
+        _visMode = [spec[@"visibility"] isKindOfClass:[NSString class]] ? spec[@"visibility"] : @"both";
+        _layerId = [spec[@"layer"] isKindOfClass:[NSString class]] && [spec[@"layer"] length] > 0 ? spec[@"layer"] : nil;
+        _swipeable = [spec[@"swipeable"] boolValue];
+        _passThrough = [spec[@"passThrough"] boolValue];
+        _toggleMode = [spec[@"toggle"] boolValue] || [spec[@"hold"] boolValue];
+
+        self.userInteractionEnabled = YES;
+        self.text = [spec[@"label"] isKindOfClass:[NSString class]] ? spec[@"label"] : @"?";
+        self.textAlignment = NSTextAlignmentCenter;
+        self.font = [UIFont boldSystemFontOfSize:12.0];
+        self.adjustsFontSizeToFitWidth = YES;
+        self.minimumScaleFactor = 0.65;
+        self.numberOfLines = 1;
+        self.clipsToBounds = YES;
+
+        _normalBg = q_ios_color_from_hex(spec[@"bgColor"]) ?: [UIColor colorWithRed:0.07 green:0.09 blue:0.14 alpha:0.72];
+        _activeBg = [UIColor colorWithRed:0.01 green:0.52 blue:0.78 alpha:0.84];
+        _normalBorder = q_ios_color_from_hex(spec[@"strokeColor"]) ?: [UIColor colorWithWhite:1.0 alpha:0.32];
+        UIColor *txtCol = q_ios_color_from_hex(spec[@"textColor"]) ?: [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
+
+        self.textColor = txtCol;
+        self.backgroundColor = _normalBg;
+        self.layer.borderColor = _normalBorder.CGColor;
+        CGFloat cr = [spec[@"cornerRadius"] isKindOfClass:[NSNumber class]] ? [spec[@"cornerRadius"] doubleValue] : 12.0;
+        CGFloat sw = [spec[@"strokeWidth"] isKindOfClass:[NSNumber class]] ? [spec[@"strokeWidth"] doubleValue] : 1.1;
+        self.layer.cornerRadius = MAX(0.0, MIN(32.0, cr));
+        self.layer.borderWidth = MAX(0.0, MIN(6.0, sw));
+        if ([spec[@"opacity"] isKindOfClass:[NSNumber class]]) {
+            self.alpha = MAX(0.1, MIN(1.0, [spec[@"opacity"] doubleValue]));
+        }
+    }
+    return self;
+}
+
+- (void)applyVisualActive:(BOOL)active {
+    self.backgroundColor = active ? _activeBg : _normalBg;
+    self.transform = active ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_touchId != NULL) return;
+    UITouch *t = touches.anyObject;
+    if (!t) return;
+    _touchId = (__bridge void *)t;
+    _lastWinPt = [t locationInView:nil];
+    if (_onClickBlock) {
+        [self applyVisualActive:YES];
+        _onClickBlock();
+    } else if (_onPressBlock) {
+        [self applyVisualActive:YES];
+        _onPressBlock();
+    }
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == _touchId) {
+            CGPoint winPt = [t locationInView:nil];
+            CGFloat dx = winPt.x - _lastWinPt.x;
+            CGFloat dy = winPt.y - _lastWinPt.y;
+            _lastWinPt = winPt;
+            if (_passThrough || _swipeable) {
+                [self.touchDelegate buttonDidSwipeMove:self windowPoint:winPt deltaX:dx deltaY:dy];
+            }
+            break;
+        }
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == _touchId) {
+            _touchId = NULL;
+            if (_onClickBlock) {
+                if (!_toggleMode) {
+                    [self applyVisualActive:NO];
+                }
+            } else {
+                if (_swipeable) {
+                    [self.touchDelegate buttonDidSwipeEnd:self];
+                } else {
+                    [self applyVisualActive:NO];
+                    if (_onReleaseBlock) _onReleaseBlock();
+                }
+            }
+            break;
+        }
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesEnded:touches withEvent:event];
+}
+
+@end
+
+// ---------------------------------------------------------------------------
+// QuartzControlsOverlay 主容器
+// ---------------------------------------------------------------------------
+
+@interface QuartzControlsOverlay () <QuartzButtonTouchDelegate, UITextFieldDelegate>
+@end
+
+@implementation QuartzControlsOverlay {
+    NSDictionary *_layout;
+    CGFloat _canvasW;
+    CGFloat _canvasH;
+    NSMutableArray<UIView *> *_items;
+    NSMutableDictionary<NSString *, NSNumber *> *_layerVisible;
+    BOOL _guiHidden;
+    BOOL _sprinting;
+    NSTimeInterval _lastWDownAt;
+    NSMutableArray<QuartzControlButtonView *> *_mouseToggleButtons;
+    __weak QuartzControlButtonView *_activeSwipeBtn;
+    UITextField *_hiddenInput;
+    UIView *_menuPanel;
+    BOOL _menuOpen;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        self.multipleTouchEnabled = YES;
+        _items = [NSMutableArray array];
+        _layerVisible = [NSMutableDictionary dictionary];
+        _mouseToggleButtons = [NSMutableArray array];
+        [self setupHiddenInput];
+        [self setupMenuPanel];
+        [self reloadLayout];
+    }
+    return self;
+}
+
+/// 空白区域不拦截触摸，透传给底层 QuartzGameSurfaceView 移动视角 / 虚拟鼠标！
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return (hit == self) ? nil : hit;
+}
+
+- (void)setupHiddenInput {
+    _hiddenInput = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+    _hiddenInput.alpha = 0.01;
+    _hiddenInput.autocorrectionType = UITextAutocorrectionTypeNo;
+    _hiddenInput.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _hiddenInput.returnKeyType = UIReturnKeySend;
+    _hiddenInput.delegate = self;
+    [self addSubview:_hiddenInput];
+}
+
+- (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
+    (void)textField;
+    (void)range;
+    if (string.length == 0) {
+        quartz_bridge_send_key(259, 0, 1, 0); // Backspace
+        quartz_bridge_send_key(259, 0, 0, 0);
+    } else {
+        for (NSUInteger i = 0; i < string.length; i++) {
+            unichar ch = [string characterAtIndex:i];
+            quartz_bridge_send_char((int)ch, 0);
+        }
+    }
+    return NO;
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    quartz_bridge_send_key(257, 0, 1, 0); // Enter
+    quartz_bridge_send_key(257, 0, 0, 0);
+    [textField resignFirstResponder];
+    return NO;
+}
+
+- (void)setupMenuPanel {
+    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 168, 226)];
+    _menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.92];
+    _menuPanel.layer.cornerRadius = 14;
+    _menuPanel.layer.borderWidth = 1.0;
+    _menuPanel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+    _menuPanel.hidden = YES;
+
+    NSArray<NSArray *> *rows = @[
+        @[@"虚拟鼠标开关", @"toggleMouse"],
+        @[@"触控灵敏度", @"openSens"],
+        @[@"唤起软键盘", @"openIme"],
+        @[@"MC 截图 (F2)", @"screenshot"],
+        @[@"收起菜单", @"closeMenu"]
+    ];
+    CGFloat y = 10;
+    for (NSArray *row in rows) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.frame = CGRectMake(10, y, 148, 36);
+        b.backgroundColor = [UIColor colorWithRed:0.14 green:0.19 blue:0.27 alpha:0.9];
+        b.layer.cornerRadius = 9;
+        b.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+        [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [b setTitle:row[0] forState:UIControlStateNormal];
+        SEL sel = NSSelectorFromString(row[1]);
+        [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+        [_menuPanel addSubview:b];
+        y += 42;
+    }
+    [self addSubview:_menuPanel];
+}
+
+- (void)toggleMouse {
+    BOOL next = ![self.surfaceDelegate quartzIsVirtualMouseEnabled];
+    [self.surfaceDelegate quartzSetVirtualMouseEnabled:next];
+    q_ios_update_settings(^(NSMutableDictionary *d) {
+        d[@"virtualMouseEnabled"] = @(next);
+    });
+    [self syncVirtualMouseBadge:next];
+}
+
+- (void)openIme {
+    if ([_hiddenInput isFirstResponder]) {
+        [_hiddenInput resignFirstResponder];
+    } else {
+        [_hiddenInput becomeFirstResponder];
+    }
+}
+
+- (void)screenshot {
+    quartz_bridge_send_key(291, 0, 1, 0);
+    quartz_bridge_send_key(291, 0, 0, 0);
+}
+
+- (void)closeMenu {
+    _menuOpen = NO;
+    _menuPanel.hidden = YES;
+}
+
+- (void)toggleMenu {
+    _menuOpen = !_menuOpen;
+    _menuPanel.hidden = !_menuOpen;
+    if (_menuOpen) {
+        _menuPanel.center = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
+        [self bringSubviewToFront:_menuPanel];
+    }
+}
+
+- (void)openSens {
+    [self closeMenu];
+    UIViewController *vc = self.window.rootViewController;
+    if (!vc) return;
+    float look = [self.surfaceDelegate quartzLookSensitivity];
+    float cur = [self.surfaceDelegate quartzCursorSensitivity];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"触控灵敏度"
+                                                                   message:[NSString stringWithFormat:@"当前：视角 %.2f · 鼠标 %.2f\n选择预设倍率：", look, cur]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    NSArray<NSNumber *> *presets = @[@0.6f, @1.0f, @1.4f, @2.0f];
+    for (NSNumber *p in presets) {
+        float val = p.floatValue;
+        [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%.1fx", val]
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction * _Nonnull action) {
+            (void)action;
+            [self.surfaceDelegate quartzSetLookSensitivity:val];
+            [self.surfaceDelegate quartzSetCursorSensitivity:val];
+            q_ios_update_settings(^(NSMutableDictionary *d) {
+                d[@"lookSensitivity"] = @(val);
+                d[@"cursorSensitivity"] = @(val);
+            });
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [vc presentViewController:alert animated:YES completion:nil];
+}
+
+// ---------------------------------------------------------------------------
+// 加载与渲染控件布局
+// ---------------------------------------------------------------------------
+
+- (void)reloadLayout {
+    for (UIView *v in _items) {
+        [v removeFromSuperview];
+    }
+    [_items removeAllObjects];
+    [_layerVisible removeAllObjects];
+    [_mouseToggleButtons removeAllObjects];
+
+    NSString *ctrlDir = [q_ios_game_root() stringByAppendingPathComponent:@"controls"];
+    NSDictionary *ptr = q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:@"active.json"]);
+    NSString *activeId = [ptr[@"id"] isKindOfClass:[NSString class]] ? ptr[@"id"] : nil;
+    NSDictionary *loaded = nil;
+    if (activeId.length > 0 && ![activeId isEqualToString:@"classic"]) {
+        loaded = q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:[activeId stringByAppendingString:@".json"]]);
+    }
+    _layout = loaded ?: q_ios_default_layout();
+
+    NSArray *canvas = [_layout[@"canvas"] isKindOfClass:[NSArray class]] ? _layout[@"canvas"] : nil;
+    _canvasW = (canvas.count >= 2) ? MAX(320.0, [canvas[0] doubleValue]) : 1280.0;
+    _canvasH = (canvas.count >= 2) ? MAX(200.0, [canvas[1] doubleValue]) : 720.0;
+
+    NSArray *layers = [_layout[@"layers"] isKindOfClass:[NSArray class]] ? _layout[@"layers"] : nil;
+    for (id obj in layers) {
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        NSString *lid = obj[@"id"];
+        if ([lid isKindOfClass:[NSString class]] && lid.length > 0) {
+            BOOL defVis = obj[@"defaultVisible"] ? [obj[@"defaultVisible"] boolValue] : YES;
+            _layerVisible[lid] = @(defVis);
+        }
+    }
+
+    NSArray *buttons = [_layout[@"buttons"] isKindOfClass:[NSArray class]] ? _layout[@"buttons"] : nil;
+    for (id obj in buttons) {
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        UIView *v = [self buildItemFromSpec:obj];
+        if (v) {
+            [self addSubview:v];
+            [_items addObject:v];
+        }
+    }
+    [self bringSubviewToFront:_menuPanel];
+    [self setNeedsLayout];
+    [self refreshVisibility];
+}
+
+- (UIView * _Nullable)buildItemFromSpec:(NSDictionary *)b {
+    NSString *kind = [b[@"kind"] isKindOfClass:[NSString class]] ? b[@"kind"] : @"";
+    if ([kind isEqualToString:@"joystick"]) {
+        QuartzJoystickView *stick = [[QuartzJoystickView alloc] initWithFrame:CGRectZero];
+        stick.forwardLockEnabled = b[@"forwardLock"] ? [b[@"forwardLock"] boolValue] : YES;
+        stick.tag = 1; // 标识为 spec 载体
+        // 将 spec 存在 layer value 中，避免依赖 objc/runtime 头文件
+        [stick.layer setValue:b forKey:@"quartzSpec"];
+        [stick.layer setValue:([b[@"visibility"] isKindOfClass:[NSString class]] ? b[@"visibility"] : @"game") forKey:@"quartzVis"];
+        [stick.layer setValue:b[@"layer"] forKey:@"quartzLayer"];
+        return stick;
+    }
+
+    QuartzControlButtonView *btn = [[QuartzControlButtonView alloc] initWithSpec:b];
+    btn.touchDelegate = self;
+
+    if ([kind isEqualToString:@"key"]) {
+        NSMutableArray<NSNumber *> *codes = [NSMutableArray array];
+        if ([b[@"keys"] isKindOfClass:[NSArray class]]) {
+            for (id k in b[@"keys"]) {
+                if ([k isKindOfClass:[NSNumber class]] && [k intValue] >= 32 && [k intValue] <= 348) {
+                    [codes addObject:k];
+                }
+            }
+        }
+        if (codes.count == 0 && [b[@"key"] isKindOfClass:[NSNumber class]]) {
+            int k = [b[@"key"] intValue];
+            if (k >= 32 && k <= 348) [codes addObject:@(k)];
+        }
+        if (codes.count == 0) return nil;
+
+        BOOL dblSprint = [b[@"doubleTapSprint"] boolValue] && codes.count == 1;
+        __weak QuartzControlButtonView *wBtn = btn;
+        __weak QuartzControlsOverlay *wSelf = self;
+
+        void (^pressAll)(void) = ^{
+            if (dblSprint) {
+                NSTimeInterval now = CACurrentMediaTime();
+                QuartzControlsOverlay *s = wSelf;
+                if (s && !s->_sprinting && (now - s->_lastWDownAt) < 0.30) {
+                    s->_sprinting = YES;
+                    quartz_bridge_send_key(341, 0, 1, 0);
+                }
+                if (s) s->_lastWDownAt = now;
+            }
+            for (NSNumber *c in codes) quartz_bridge_send_key(c.intValue, 0, 1, 0);
+        };
+        void (^releaseAll)(void) = ^{
+            for (NSNumber *c in [codes reverseObjectEnumerator]) quartz_bridge_send_key(c.intValue, 0, 0, 0);
+            QuartzControlsOverlay *s = wSelf;
+            if (dblSprint && s && s->_sprinting) {
+                s->_sprinting = NO;
+                quartz_bridge_send_key(341, 0, 0, 0);
+            }
+        };
+
+        if (btn.toggleMode) {
+            btn.onClickBlock = ^{
+                QuartzControlButtonView *sb = wBtn;
+                if (!sb) return;
+                sb.toggleActive = !sb.toggleActive;
+                [sb applyVisualActive:sb.toggleActive];
+                if (sb.toggleActive) pressAll(); else releaseAll();
+            };
+        } else {
+            btn.onPressBlock = pressAll;
+            btn.onReleaseBlock = releaseAll;
+        }
+        return btn;
+    }
+
+    if ([kind isEqualToString:@"mouse"]) {
+        int mb = [b[@"mouseButton"] isKindOfClass:[NSNumber class]] ? [b[@"mouseButton"] intValue] : 0;
+        NSString *baseLabel = btn.text;
+        __weak QuartzControlButtonView *wBtn = btn;
+        if (btn.toggleMode) {
+            btn.onClickBlock = ^{
+                QuartzControlButtonView *sb = wBtn;
+                if (!sb) return;
+                sb.toggleActive = !sb.toggleActive;
+                sb.text = sb.toggleActive ? [baseLabel stringByAppendingString:@"·开"] : baseLabel;
+                [sb applyVisualActive:sb.toggleActive];
+                quartz_bridge_send_mouse_button(mb, sb.toggleActive ? 1 : 0, 0);
+            };
+        } else {
+            btn.onPressBlock = ^{ quartz_bridge_send_mouse_button(mb, 1, 0); };
+            btn.onReleaseBlock = ^{ quartz_bridge_send_mouse_button(mb, 0, 0); };
+        }
+        return btn;
+    }
+
+    if ([kind isEqualToString:@"scroll"]) {
+        double delta = [b[@"scrollDelta"] isKindOfClass:[NSNumber class]] ? [b[@"scrollDelta"] doubleValue] : 1.0;
+        btn.onClickBlock = ^{ quartz_bridge_send_scroll(0.0, delta); };
+        return btn;
+    }
+
+    if ([kind isEqualToString:@"drawer"]) {
+        NSString *target = [b[@"targetLayer"] isKindOfClass:[NSString class]] ? b[@"targetLayer"] : @"";
+        __weak QuartzControlsOverlay *wSelf = self;
+        __weak QuartzControlButtonView *wBtn = btn;
+        btn.onClickBlock = ^{
+            QuartzControlsOverlay *s = wSelf;
+            if (!s || target.length == 0) return;
+            BOOL next = ![s->_layerVisible[target] boolValue];
+            s->_layerVisible[target] = @(next);
+            wBtn.toggleActive = next;
+            [wBtn applyVisualActive:next];
+            [s refreshVisibility];
+        };
+        return btn;
+    }
+
+    if ([kind isEqualToString:@"special"]) {
+        NSString *act = [b[@"action"] isKindOfClass:[NSString class]] ? b[@"action"] : @"";
+        __weak QuartzControlsOverlay *wSelf = self;
+        __weak QuartzControlButtonView *wBtn = btn;
+        if ([act isEqualToString:@"mouse_toggle"]) {
+            [_mouseToggleButtons addObject:btn];
+            BOOL vmOn = self.surfaceDelegate ? [self.surfaceDelegate quartzIsVirtualMouseEnabled] : YES;
+            btn.toggleActive = vmOn;
+            btn.text = vmOn ? [btn.text stringByAppendingString:@"·开"] : [btn.text stringByAppendingString:@"·关"];
+            [btn applyVisualActive:vmOn];
+            btn.onClickBlock = ^{ [wSelf toggleMouse]; };
+        } else if ([act isEqualToString:@"ime"]) {
+            btn.onClickBlock = ^{ [wSelf openIme]; };
+        } else if ([act isEqualToString:@"sensitivity"]) {
+            btn.onClickBlock = ^{ [wSelf openSens]; };
+        } else if ([act isEqualToString:@"menu"]) {
+            btn.onClickBlock = ^{ [wSelf toggleMenu]; };
+        } else if ([act isEqualToString:@"pick"]) {
+            btn.onClickBlock = ^{
+                quartz_bridge_send_mouse_button(2, 1, 0);
+                quartz_bridge_send_mouse_button(2, 0, 0);
+            };
+        } else if ([act isEqualToString:@"sprint"]) {
+            btn.onClickBlock = ^{
+                QuartzControlsOverlay *s = wSelf;
+                QuartzControlButtonView *sb = wBtn;
+                if (!s || !sb) return;
+                s->_sprinting = !s->_sprinting;
+                sb.toggleActive = s->_sprinting;
+                sb.text = s->_sprinting ? @"疾跑中" : @"疾跑";
+                [sb applyVisualActive:s->_sprinting];
+                quartz_bridge_send_key(341, 0, s->_sprinting ? 1 : 0, 0);
+            };
+        } else if ([act isEqualToString:@"gui_toggle"]) {
+            btn.isGuiToggle = YES;
+            btn.onClickBlock = ^{
+                QuartzControlsOverlay *s = wSelf;
+                QuartzControlButtonView *sb = wBtn;
+                if (!s || !sb) return;
+                s->_guiHidden = !s->_guiHidden;
+                sb.toggleActive = s->_guiHidden;
+                [sb applyVisualActive:s->_guiHidden];
+                [s refreshVisibility];
+            };
+        } else if ([act isEqualToString:@"send_text"]) {
+            NSString *txt = [b[@"text"] isKindOfClass:[NSString class]] ? b[@"text"] : @"";
+            BOOL enter = b[@"sendEnter"] ? [b[@"sendEnter"] boolValue] : YES;
+            btn.onClickBlock = ^{ [wSelf sendQuickText:txt sendEnter:enter]; };
+        } else if ([act isEqualToString:@"layer_toggle"]) {
+            NSString *target = [b[@"targetLayer"] isKindOfClass:[NSString class]] ? b[@"targetLayer"] : @"";
+            btn.onClickBlock = ^{
+                QuartzControlsOverlay *s = wSelf;
+                if (!s || target.length == 0) return;
+                BOOL next = ![s->_layerVisible[target] boolValue];
+                s->_layerVisible[target] = @(next);
+                wBtn.toggleActive = next;
+                [wBtn applyVisualActive:next];
+                [s refreshVisibility];
+            };
+        }
+        return btn;
+    }
+
+    return nil;
+}
+
+- (void)sendQuickText:(NSString *)text sendEnter:(BOOL)sendEnter {
+    if (text.length == 0) return;
+    void (^sendChars)(void) = ^{
+        for (NSUInteger i = 0; i < text.length; i++) {
+            quartz_bridge_send_char((int)[text characterAtIndex:i], 0);
+        }
+        if (sendEnter) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                quartz_bridge_send_key(257, 0, 1, 0);
+                quartz_bridge_send_key(257, 0, 0, 0);
+            });
+        }
+    };
+    if (_isGrabbed) {
+        quartz_bridge_send_key(84, 0, 1, 0);
+        quartz_bridge_send_key(84, 0, 0, 0);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(75 * NSEC_PER_MSEC)), dispatch_get_main_queue(), sendChars);
+    } else {
+        sendChars();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 布局三区锚定（与 Android GameControls.kt 1:1 对齐）
+// ---------------------------------------------------------------------------
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        safe = self.safeAreaInsets;
+    }
+    CGFloat contentX = safe.left;
+    CGFloat contentY = safe.top;
+    CGFloat contentW = MAX(1.0, self.bounds.size.width - safe.left - safe.right);
+    CGFloat contentH = MAX(1.0, self.bounds.size.height - safe.top - safe.bottom);
+    CGFloat scale = MIN(contentW / _canvasW, contentH / _canvasH);
+    CGFloat hOffset = MAX(0.0, (contentW - _canvasW * scale) * 0.5);
+
+    for (UIView *v in _items) {
+        NSDictionary *spec = [v isKindOfClass:[QuartzControlButtonView class]]
+            ? ((QuartzControlButtonView *)v).spec
+            : (NSDictionary *)[v.layer valueForKey:@"quartzSpec"];
+        if (!spec) continue;
+        CGFloat x = [spec[@"x"] doubleValue];
+        CGFloat y = [spec[@"y"] doubleValue];
+        CGFloat w = MAX(22.0, [spec[@"w"] doubleValue]);
+        CGFloat h = MAX(22.0, [spec[@"h"] doubleValue]);
+
+        CGFloat sw = MAX(26.0, w * scale);
+        CGFloat sh = MAX(26.0, h * scale);
+        CGFloat center = x + w * 0.5;
+        CGFloat px;
+        if (center < _canvasW * 0.25) {
+            px = x * scale;
+        } else if (center > _canvasW * 0.75) {
+            px = MAX(0.0, MIN(contentW - sw, contentW - (_canvasW - x) * scale));
+        } else {
+            px = hOffset + x * scale;
+        }
+        CGFloat py = (y + h >= _canvasH * 0.85)
+            ? MAX(0.0, MIN(contentH - sh, contentH - (_canvasH - y) * scale))
+            : MAX(0.0, y * scale);
+
+        v.frame = CGRectMake(contentX + px, contentY + py, sw, sh);
+    }
+}
+
+- (void)setGrabbed:(BOOL)grabbed {
+    if (_isGrabbed == grabbed) return;
+    _isGrabbed = grabbed;
+    [self refreshVisibility];
+}
+
+- (void)syncVirtualMouseBadge:(BOOL)enabled {
+    for (QuartzControlButtonView *btn in _mouseToggleButtons) {
+        NSString *base = [btn.spec[@"label"] isKindOfClass:[NSString class]] ? btn.spec[@"label"] : @"鼠标";
+        btn.toggleActive = enabled;
+        btn.text = enabled ? [base stringByAppendingString:@"·开"] : [base stringByAppendingString:@"·关"];
+        [btn applyVisualActive:enabled];
+    }
+}
+
+- (void)refreshVisibility {
+    for (UIView *v in _items) {
+        NSString *vis = @"both";
+        NSString *lid = nil;
+        BOOL isGuiToggle = NO;
+        if ([v isKindOfClass:[QuartzControlButtonView class]]) {
+            QuartzControlButtonView *b = (QuartzControlButtonView *)v;
+            vis = b.visMode;
+            lid = b.layerId;
+            isGuiToggle = b.isGuiToggle;
+        } else {
+            vis = [v.layer valueForKey:@"quartzVis"] ?: @"game";
+            lid = [v.layer valueForKey:@"quartzLayer"];
+        }
+        if (_guiHidden && !isGuiToggle) {
+            v.hidden = YES;
+            continue;
+        }
+        BOOL layerOk = (lid == nil) || (_layerVisible[lid] ? [_layerVisible[lid] boolValue] : YES);
+        BOOL modeOk = [vis isEqualToString:@"menu"] ? !_isGrabbed : ([vis isEqualToString:@"game"] ? _isGrabbed : YES);
+        v.hidden = !(layerOk && modeOk);
+    }
+}
+
+#pragma mark - QuartzButtonTouchDelegate
+
+- (void)buttonDidSwipeMove:(QuartzControlButtonView *)btn windowPoint:(CGPoint)winPt deltaX:(CGFloat)dx deltaY:(CGFloat)dy {
+    if (btn.passThrough && (dx != 0 || dy != 0)) {
+        [self.surfaceDelegate quartzDispatchPassThroughDeltaX:dx deltaY:dy];
+    }
+    if (btn.swipeable) {
+        if (!_activeSwipeBtn) _activeSwipeBtn = btn;
+        for (UIView *v in _items) {
+            if (![v isKindOfClass:[QuartzControlButtonView class]] || v.hidden) continue;
+            QuartzControlButtonView *cand = (QuartzControlButtonView *)v;
+            if (!cand.swipeable) continue;
+            CGPoint local = [cand convertPoint:winPt fromView:nil];
+            if (CGRectContainsPoint(cand.bounds, local)) {
+                if (cand != _activeSwipeBtn) {
+                    [_activeSwipeBtn applyVisualActive:NO];
+                    if (_activeSwipeBtn.onReleaseBlock) _activeSwipeBtn.onReleaseBlock();
+                    _activeSwipeBtn = cand;
+                    [cand applyVisualActive:YES];
+                    if (cand.onPressBlock) cand.onPressBlock();
+                }
+                break;
+            }
+        }
+    }
+}
+
+- (void)buttonDidSwipeEnd:(QuartzControlButtonView *)btn {
+    QuartzControlButtonView *target = _activeSwipeBtn ?: btn;
+    [target applyVisualActive:NO];
+    if (target.onReleaseBlock) target.onReleaseBlock();
+    _activeSwipeBtn = nil;
+}
+
+@end
