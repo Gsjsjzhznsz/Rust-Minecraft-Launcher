@@ -23,7 +23,7 @@ jobs:
 
       # ---- 工具链 ----
       - name: Test instructions
-        run: cat ios/q6b/Q6c.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat ios/q6d/README.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore JRE 17 and ANGLE archives
         id: assets
@@ -41,6 +41,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/quartz-assets
           key: ${{ steps.assets.outputs.cache-primary-key }}
+
+      - name: Verify iOS launch readiness decisions
+        run: |
+          clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/q6d/gate_test.c -o "$RUNNER_TEMP/gate_test"
+          "$RUNNER_TEMP/gate_test"
 
       - name: Verify Java 17 and JNI on runner
         run: |
@@ -303,7 +308,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6c-IPA
+          name: Quartz-Q6d-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0

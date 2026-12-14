@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
+#include "QuartzLaunchGate.h"
 #include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
@@ -145,6 +146,33 @@ static BOOL quartz_jit_enabled(void) {
         return (flags & QUARTZ_CS_DEBUGGED) != 0;
     }
     return NO;
+}
+
+// Only the tested A20 runtime path requires a sustained debugger session.
+static BOOL quartzNeedsSession(void) {
+    if (@available(iOS 26.0,*)) {
+        char model[64]={0};
+        size_t size=sizeof model;
+        return sysctlbyname("hw.machine",model,&size,NULL,0)==0 && !strcmp(model,"iPhone19,7");
+    }
+    return NO;
+}
+
+static QuartzGate quartzLaunchStatus(void) {
+    BOOL needs=quartzNeedsSession();
+    int connected=-1;
+    if(needs) {
+        int query[]={CTL_KERN,KERN_PROC,KERN_PROC_PID,getpid()};
+        struct kinfo_proc info={0};
+        size_t size=sizeof info;
+        if(sysctl(query,4,&info,&size,NULL,0)==0 && size==sizeof info)
+            connected=(info.kp_proc.p_flag & P_TRACED)!=0;
+    }
+    BOOL jit=quartz_jit_enabled();
+    QuartzGate gate=quartz_gate(needs,jit,connected);
+    quartz_probe_event([NSString stringWithFormat:@"Q6d gate session_required=%d jit=%d attached=%d state=%d",
+        needs,jit,connected,gate]);
+    return gate;
 }
 
 // ---- v0.2.55：PT_TRACE_ME 自开 JIT 轨判定面（Prisma main.m isJITEnabled(true)
@@ -713,6 +741,12 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         argv[i] = argvList[i].UTF8String;
     }
 
+    if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
+        free(argv);
+        quartz_set_last_error(@"Java 启动前调试连接已断开");
+        quartz_probe_event(@"Q6d stopped before JLI");
+        return -1;
+    }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
     gQuartzJvmUsed = YES;
     // v0.2.63：指针先于首次调用就位（apple_main 在 jli() 内部 spawn，
@@ -1236,48 +1270,50 @@ static UIViewController *q5Presenter(void) {
 }
 
 
+static void q5Prompt(int attempt);
 static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6c-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6d-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
     NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6c-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6d-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
     NSString *native=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"liblwjgl.dylib"];
-    if(!core || !check){quartz_probe_event(@"Q6c jars missing");return;}
+    if(!core || !check){quartz_probe_event(@"Q6d jars missing");return;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
         [@"-Dorg.lwjgl.librarypath=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath]]];
     if (@available(iOS 26.0,*)) {
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
-        // The shipped OpenJDK 17 reads this fallback when the Amethyst
-        // DeviceHasTXM callback isn't linked. Restrict to the tested A20 model.
-        char model[64]={0};
-        size_t size=sizeof model;
-        BOOL known=sysctlbyname("hw.machine",model,&size,NULL,0)==0 && !strcmp(model,"iPhone19,7");
-        if(known && !getenv("XNU_HAS_TXM")) setenv("XNU_HAS_TXM","1",0);
-        quartz_probe_event([NSString stringWithFormat:@"Q6c mirror known_model=%d txm_setting=%s",
-            known,getenv("XNU_HAS_TXM") ?: "unset"]);
-    } else quartz_probe_event(@"Q6c mode=default");
+        if(quartzNeedsSession()){
+            if(quartzLaunchStatus()!=QReady){
+                quartz_probe_event(@"Q6d connection changed before plan");
+                dispatch_async(dispatch_get_main_queue(),^{q5Prompt(0);});
+                return;
+            }
+            setenv("XNU_HAS_TXM","1",0);
+        }
+        quartz_probe_event(@"Q6d mode=mirror");
+    } else quartz_probe_event(@"Q6d mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
         @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check]};
     NSData *json=[NSJSONSerialization dataWithJSONObject:plan options:0 error:nil];
     NSString *str=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     if(!str.length) { quartz_probe_event(@"Q5 JSON error"); return; }
-    [@"\n--- Q6c JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
     int rc=quartz_ios_launch_game(str.UTF8String,root.fileSystemRepresentation);
     quartz_probe_event([NSString stringWithFormat:@"Q5 launch returned=%d",rc]);
     char detail[2048]={0};
     if(rc) quartz_ios_last_error(detail,sizeof detail);
-    NSString *note = strstr(detail,"code signature invalid") ?
+    NSString *note = rc==-1 ? @"调试连接已断开，请重新连接后再试。" : strstr(detail,"code signature invalid") ?
         @"iOS 拒绝了 libjli.dylib 的签名，JVM 未启动。请保留两份日志。" :
         [NSString stringWithFormat:@"JLI 返回 %d。请检查 quartz-probe.log 中的 JAVA_DONE。",rc];
     dispatch_async(dispatch_get_main_queue(),^{
@@ -1288,6 +1324,7 @@ static void q5Run(NSString *root) {
     });
 }
 
+static void q5Begin(void);
 static void quartz_q5_prepare_java(void) {
     NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"jres/jre17"];
     dispatch_async(dispatch_get_main_queue(),^{
@@ -1301,29 +1338,34 @@ static void quartz_q5_prepare_java(void) {
             }
         }
         quartz_probe_event(@"Q5b runtime source=bundle jres/jre17");
-        q5Progress.message=@"请开启 JIT，保持前台。检测到后自动测试 Java。";
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-            @autoreleasepool {
-                for(int i=0;i<90 && !quartz_jit_enabled();i++) sleep(1);
-                BOOL ready=quartz_jit_enabled();
-                quartz_probe_event([NSString stringWithFormat:@"Q5 Quartz JIT check=%d",ready]);
-                dispatch_async(dispatch_get_main_queue(),^{
-                    [q5Progress dismissViewControllerAnimated:NO completion:^{
-                        q5Progress=nil;
-                        if(ready) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-                            @autoreleasepool { q5Run(root); }
-                        });
-                        else {
-                            quartz_probe_event(@"Q5b JIT timeout");
-                            UIAlertController *timeout=[UIAlertController alertControllerWithTitle:@"JIT 检测超时" message:@"本次没有启动 Java。" preferredStyle:UIAlertControllerStyleAlert];
-                            [timeout addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleDefault handler:nil]];
-                            [q5Presenter() presentViewController:timeout animated:YES completion:nil];
-                        }
-                    }];
-                });
-            }
-        });
+        QuartzGate state=quartzLaunchStatus();
+        if(state!=QReady) {
+            q5Progress.title=@"Java 尚未启动";
+            q5Progress.message=state==QUnknown ? @"无法确认当前调试连接。请保留探针日志。" :
+                state==QDisconnected ? @"没有持续的调试连接。请保持 StikDebug 会话连接，返回后点重新检测。" :
+                @"请开启 JIT 后重新检测。";
+            [q5Progress addAction:[UIAlertAction actionWithTitle:@"重新检测" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{q5Begin();});
+            }]];
+            [q5Progress addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+            return;
+        }
+        [q5Progress dismissViewControllerAnimated:NO completion:^{
+            q5Progress=nil;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+                @autoreleasepool { q5Run(root); }
+            });
+        }];
     });
+}
+
+static void q5Begin(void) {
+    NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    [@"--- Q6d prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6d-jvm.log"]
+        atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6d" message:@"正在检查 Java 17 和调试连接…"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];
 }
 
 static void q5Prompt(int attempt) {
@@ -1333,17 +1375,12 @@ static void q5Prompt(int attempt) {
         else quartz_probe_event(@"Q5b UI unavailable");
         return;
     }
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6c · LWJGL"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6d · LWJGL"
         message:@"请开启 JIT。已按系统版本选择参数。出现三角形后点一下画面，观察背景是否变绿，完成后可能退出。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
     [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        quartz_probe_event(@"Q5 prepare runtime");
-        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6c" message:@"正在检查包内 Java 17…"
-            preferredStyle:UIAlertControllerStyleAlert];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-            [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];
-        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{q5Begin();});
     }]];
     [vc presentViewController:ask animated:YES completion:nil];
     quartz_probe_event(@"Q5 prompt");

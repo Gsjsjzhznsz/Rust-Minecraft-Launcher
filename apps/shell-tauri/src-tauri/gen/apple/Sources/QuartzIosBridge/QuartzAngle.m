@@ -140,7 +140,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
         glUniform1f(loc,frames*.055f);
         if(!check || !check(user,(void *)glGetString,(void *)glClearColor,
                             (void *)glClear,(void *)glDrawArrays,taps)){
-            LOG(@"Q6c LWJGL draw failed frame=%d",frames);
+            LOG(@"Q6d LWJGL draw failed frame=%d",frames);
             break;
         }
         BOOL edge=frames==0||frames==(layer?149:1);
@@ -150,7 +150,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
             glReadPixels(1,1,1,1,0x1908,0x1401,q);
             BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70&&(taps?q[1]>105:q[1]<35);
             if(valid && edge) verified++;
-            LOG(@"Q6c taps=%d",taps);
+            LOG(@"Q6d taps=%d",taps);
             lastTouch=taps;
             LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
                 valid?@"OK":@"FAIL");
