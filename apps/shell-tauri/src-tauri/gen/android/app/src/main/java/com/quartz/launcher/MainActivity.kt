@@ -89,7 +89,7 @@ class MainActivity : TauriActivity() {
       val act = instance ?: return
       act.runOnUiThread {
         act.gameView?.visibility = View.GONE
-        act.controls?.visibility = View.GONE
+        act.gameControls?.visibility = View.GONE
         act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         act.refreshResumeGamePill()
       }
@@ -300,9 +300,9 @@ class MainActivity : TauriActivity() {
         if (GameHost.gameActive && gameView != null) {
           requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
           gameView?.visibility = View.VISIBLE
-          controls?.visibility = View.VISIBLE
+          gameControls?.visibility = View.VISIBLE
           gameView?.bringToFront()
-          controls?.bringToFront()
+          gameControls?.bringToFront()
           refreshResumeGamePill()
         } else {
           val clsName = activeExternalGameClass()
