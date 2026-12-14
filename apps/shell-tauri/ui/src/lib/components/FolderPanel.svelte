@@ -1,12 +1,10 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
+  import { fade, fly } from "svelte/transition";
+  import { cubicOut } from "svelte/easing";
   import Icon from "./Icon.svelte";
   import { closeFolderPanel, envState, folderState, toast } from "../store.svelte";
+  import { motionMs } from "../motion";
 
-  /* 顶栏文件夹快捷面板（参照实现 TopBar 文件夹图标同位）：
-     打开游戏目录的常用子目录清单（参照实现 版本概览「快捷操作」同款列表：
-     版本 / 存档 / 资源包 / 光影包 / 模组 / 屏幕截图 / 日志 / 崩溃报告）。
-     点击 = 复制完整路径（文件管理器完整界面为原生层后续接入项）。 */
   const folders: { name: string; sub: string; icon: string }[] = [
     { name: "游戏目录", sub: "", icon: "folder" },
     { name: "版本", sub: "versions", icon: "grid" },
@@ -19,16 +17,24 @@
     { name: "崩溃报告", sub: "crash-reports", icon: "note" },
   ];
 
+  let copiedName = $state<string | null>(null);
+  let copiedTimer: number | undefined;
+
   function fullPath(sub: string) {
     const base = String(envState.gameDir ?? "");
     if (!base || base === "读取中…" || base.startsWith("获取失败")) return base || "…";
     return sub ? `${base.replace(/\/+$/, "")}/${sub}` : base;
   }
 
-  async function copyPath(sub: string) {
+  async function copyPath(name: string, sub: string) {
     const path = fullPath(sub);
     try {
       await navigator.clipboard.writeText(path);
+      copiedName = name;
+      window.clearTimeout(copiedTimer);
+      copiedTimer = window.setTimeout(() => {
+        copiedName = null;
+      }, 1500);
       toast(`已复制：${path}`, "ok");
     } catch {
       toast(path);
@@ -37,8 +43,17 @@
 </script>
 
 {#if folderState.open}
-  <button class="folder-scrim" aria-label="关闭文件夹面板" onclick={closeFolderPanel}></button>
-  <div class="folder-panel" transition:fade={{ duration: 140 }} role="menu">
+  <button
+    class="folder-scrim"
+    aria-label="关闭文件夹面板"
+    transition:fade={{ duration: motionMs(140) }}
+    onclick={closeFolderPanel}
+  ></button>
+  <div
+    class="folder-panel"
+    transition:fly={{ y: -10, duration: motionMs(190), easing: cubicOut }}
+    role="menu"
+  >
     <div class="folder-head">
       <Icon name="folder" />
       <span class="folder-title">游戏目录</span>
@@ -48,14 +63,18 @@
     <div class="folder-path-line">{fullPath("")}</div>
     <div class="folder-list">
       {#each folders as f (f.name)}
-        <button class="folder-item" onclick={() => copyPath(f.sub)}>
+        <button
+          class="folder-item"
+          class:copied={copiedName === f.name}
+          onclick={() => copyPath(f.name, f.sub)}
+        >
           <Icon name={f.icon} />
           <span class="folder-name">{f.name}</span>
-          <span class="folder-hint">复制路径</span>
+          <span class="folder-hint">{copiedName === f.name ? "已复制 ✓" : "复制路径"}</span>
         </button>
       {/each}
     </div>
-    <p class="folder-note">完整文件管理器为原生层接入项，当前提供快捷目录入口。</p>
+    <p class="folder-note">点击任意子目录可直接复制完整路径。</p>
   </div>
 {/if}
 
@@ -72,7 +91,7 @@
     position: absolute;
     top: 8px;
     right: 8px;
-    width: min(360px, 82%);
+    width: min(360px, 86%);
     max-height: calc(100% - 16px);
     overflow-y: auto;
     z-index: 59;
@@ -119,8 +138,19 @@
     color: var(--text-dim);
     cursor: pointer;
     min-width: 0;
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      border-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
   }
   .folder-item:hover { background: var(--bg-hover); color: var(--text); border-color: var(--border-dim); }
+  .folder-item:active { transform: scale(0.97); }
+  .folder-item.copied {
+    background: var(--ok-dim);
+    border-color: var(--ok);
+    color: var(--ok);
+  }
   .folder-item :global(.icon) { width: 18px; height: 18px; flex: none; }
   .folder-name { font-size: 13px; font-weight: 600; white-space: nowrap; }
   .folder-hint {
@@ -129,5 +159,6 @@
     color: var(--text-faint);
     white-space: nowrap;
   }
+  .folder-item.copied .folder-hint { color: var(--ok); font-weight: 700; }
   .folder-note { font-size: 11px; color: var(--text-faint); line-height: 1.4; }
 </style>

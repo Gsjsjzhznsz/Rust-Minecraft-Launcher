@@ -1,19 +1,26 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
+  import { fade, fly } from "svelte/transition";
+  import { cubicOut } from "svelte/easing";
+  import { motionMs } from "../motion";
   import Icon from "./Icon.svelte";
   import TaskMenu from "./TaskMenu.svelte";
   import LaunchOverlay from "./LaunchOverlay.svelte";
   import FolderPanel from "./FolderPanel.svelte";
   import {
     showPage,
+    goBack,
+    canGoBack,
     session,
     permBanners,
     requestPermission,
     envState,
     toggleTaskMenu,
+    closeTaskMenu,
     taskState,
     refreshTasks,
     toggleFolderPanel,
+    closeFolderPanel,
+    folderState,
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
   import { IS_DEMO } from "../demo";
@@ -55,14 +62,45 @@
 
   const runningCount = $derived(taskState.list.filter((t) => !t.done && !t.error).length);
 
+  const navOrder = ["home", "versions", "download", "multiplayer", "rustmc", "logs", "settings", "accounts"];
+  let navDir = $state(1);
+  let lastPage = $state<string>("home");
+
+  $effect(() => {
+    const cur = session.page;
+    if (cur !== lastPage) {
+      const prevIdx = navOrder.indexOf(lastPage);
+      const nextIdx = navOrder.indexOf(cur);
+      navDir = prevIdx >= 0 && nextIdx >= 0 ? (nextIdx >= prevIdx ? 1 : -1) : 1;
+      lastPage = cur;
+    }
+  });
+
   function goNav(page: string) {
     if (session.page === page) return;
     showPage(page as never);
     if (page === "multiplayer" || page === "logs") void refreshTasks();
   }
 
-  function goHome() {
-    showPage("home");
+  function handleBack() {
+    goBack();
+  }
+
+  function onGlobalKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    if (folderState.open) {
+      closeFolderPanel();
+      return;
+    }
+    if (taskState.open) {
+      closeTaskMenu();
+      return;
+    }
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (session.page !== "home") {
+      goBack();
+    }
   }
 
   let contentEl = $state<HTMLElement | null>(null);
@@ -72,12 +110,19 @@
   });
 </script>
 
+<svelte:window onkeydown={onGlobalKeydown} />
+
 <section class="screen app-shell">
   <header class="topbar">
     <div class="topbar-left">
       {#if session.page !== "home"}
         <span class="topbar-pad"></span>
-        <button class="topbar-rail-btn" aria-label="返回主页" title="返回主页" onclick={goHome}>
+        <button
+          class="topbar-rail-btn"
+          aria-label={canGoBack() ? "返回上一页" : "返回主页"}
+          title={canGoBack() ? "返回上一页 (Esc)" : "返回主页 (Esc)"}
+          onclick={handleBack}
+        >
           <Icon name="arrow-back" />
         </button>
       {/if}
@@ -138,7 +183,7 @@
     {/if}
 
     {#key session.page}
-      <div class="page-wrap" in:fade={{ duration: 180 }}>
+      <div class="page-wrap" in:fly={{ x: navDir * 12, y: 4, duration: motionMs(210), easing: cubicOut }}>
         {#if session.page === "home"}
           <HomePage />
         {:else if session.page === "versions"}
@@ -398,9 +443,20 @@
   .bn-item:hover { color: var(--text); }
   .bn-item:hover .bn-indicator { background: var(--bg-hover); }
   .bn-item.active { color: var(--accent); font-weight: 700; }
+  .bn-item:active .bn-indicator {
+    transform: scale(0.9);
+  }
   .bn-item.active .bn-indicator {
     background: var(--accent-dim);
-    transform: translateY(-1px);
+    transform: translateY(-1px) scale(1.04);
+    transition:
+      background-color var(--motion-nav) var(--ease-standard),
+      transform var(--motion-nav) var(--ease-emphasized);
+  }
+  .topbar-rail-btn:active,
+  .topbar-account-pill:active,
+  .topbar-task-pill:active {
+    transform: scale(0.94);
   }
 
   @media (max-height: 480px) and (orientation: portrait) {

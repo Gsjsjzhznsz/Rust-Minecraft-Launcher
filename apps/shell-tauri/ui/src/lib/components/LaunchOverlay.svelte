@@ -1,21 +1,33 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
-  import { launchPhase, launchOverallPercent, showPage } from "../store.svelte";
+  import { fly } from "svelte/transition";
+  import { cubicOut } from "svelte/easing";
+  import { launch, launchPhase, launchOverallPercent, showPage } from "../store.svelte";
+  import { motionMs } from "../motion";
 
   const overall = $derived(launchOverallPercent());
 
   function openLogs() {
     showPage("logs");
   }
+
+  function retryLaunch() {
+    void launch();
+  }
 </script>
 
 {#if launchPhase.active}
-  <div class="launch-overlay" transition:fade={{ duration: 160 }}>
-    <div class="lo-card card panel">
+  <div
+    class="launch-overlay"
+    transition:fly={{ y: 20, duration: motionMs(240), easing: cubicOut }}
+  >
+    <div class="lo-card card panel" class:is-err={launchPhase.failed}>
       <div class="lo-head">
         <span class="lo-spin" class:err={launchPhase.failed} aria-hidden="true"></span>
         <strong>{launchPhase.failed ? "启动失败" : "正在启动"}</strong>
         <span class="lo-stage">{launchPhase.label || "准备中…"}</span>
+        {#if launchPhase.failed}
+          <button class="btn btn-sm btn-primary lo-retry" onclick={retryLaunch}>重试</button>
+        {/if}
         <button
           class="btn btn-sm btn-ghost lo-close"
           aria-label="收起启动进度"
@@ -25,7 +37,12 @@
         </button>
       </div>
       <div class="lo-bar" aria-hidden="true">
-        <div class="lo-fill" class:err={launchPhase.failed} style="width: {overall}%"></div>
+        <div
+          class="lo-fill"
+          class:err={launchPhase.failed}
+          class:shimmer={!launchPhase.failed}
+          style="width: {Math.max(4, overall)}%"
+        ></div>
       </div>
       <div class="lo-detail">
         <span>
@@ -41,7 +58,7 @@
   .launch-overlay {
     position: fixed;
     left: 50%;
-    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(84px + var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)));
     transform: translateX(-50%);
     z-index: 90;
     width: min(520px, calc(100% - 24px));
@@ -51,6 +68,10 @@
     padding: 12px 16px;
     box-shadow: var(--shadow-pop);
     pointer-events: auto;
+    transition: border-color var(--motion-status) var(--ease-out);
+  }
+  .lo-card.is-err {
+    border-color: var(--err);
   }
   .lo-head {
     display: flex;
@@ -65,11 +86,12 @@
     border-radius: 50%;
     border: 2px solid var(--accent);
     border-top-color: transparent;
-    animation: lo-rot 0.9s linear infinite;
+    animation: lo-rot 0.85s linear infinite;
   }
   .lo-spin.err {
     border-color: var(--err);
-    border-top-color: transparent;
+    border-top-color: var(--err);
+    background: var(--err);
     animation: none;
   }
   @keyframes lo-rot {
@@ -94,10 +116,24 @@
     margin-top: 8px;
   }
   .lo-fill {
+    position: relative;
     height: 100%;
     border-radius: var(--r-pill);
     background: linear-gradient(90deg, var(--accent), var(--info));
-    transition: width 0.25s ease;
+    transition: width var(--motion-surface) var(--ease-out);
+    overflow: hidden;
+  }
+  .lo-fill.shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.42) 50%,
+      transparent 100%
+    );
+    animation: qz-shimmer 1.35s var(--ease-standard) infinite;
   }
   .lo-fill.err {
     background: var(--err);
@@ -110,6 +146,7 @@
     font-size: 11.5px;
     color: var(--text-faint);
     margin-top: 7px;
+    font-variant-numeric: tabular-nums;
   }
   .lo-detail span:first-child {
     min-width: 0;
@@ -126,11 +163,14 @@
     font-size: 11.5px;
     font-weight: 700;
     cursor: pointer;
-    padding: 0;
+    padding: 2px 4px;
+    border-radius: 6px;
+    transition: background-color var(--motion-fast) var(--ease-out);
   }
   .lo-log-btn:hover {
-    text-decoration: underline;
+    background: var(--accent-dim);
   }
+  .lo-retry,
   .lo-close {
     flex: none;
   }

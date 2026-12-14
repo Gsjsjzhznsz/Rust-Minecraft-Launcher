@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
+  import { fade, fly } from "svelte/transition";
+  import { cubicOut } from "svelte/easing";
   import Icon from "./Icon.svelte";
   import { closeTaskMenu, taskState } from "../store.svelte";
+  import { motionMs } from "../motion";
 
   const kindIcon: Record<string, string> = {
     download: "download",
@@ -21,8 +23,16 @@
 </script>
 
 {#if taskState.open}
-  <button class="task-scrim" aria-label="关闭任务菜单" onclick={closeTaskMenu}></button>
-  <aside class="task-panel" transition:fade={{ duration: 150 }}>
+  <button
+    class="task-scrim"
+    aria-label="关闭任务菜单"
+    transition:fade={{ duration: motionMs(160) }}
+    onclick={closeTaskMenu}
+  ></button>
+  <aside
+    class="task-panel"
+    transition:fly={{ x: 28, duration: motionMs(240), easing: cubicOut }}
+  >
     <div class="card-title-row">
       <Icon name="assignment" />
       <h3>任务列表</h3>
@@ -52,7 +62,7 @@
             <div class="task-stage">{f.error ?? f.stage}</div>
             {#if !f.done && !f.error}
               <div class="task-bar">
-                <div class="task-bar-fill" style="width: {f.percent}%"></div>
+                <div class="task-bar-fill" style="width: {Math.max(4, f.percent)}%"></div>
               </div>
             {/if}
           </div>
@@ -66,7 +76,7 @@
   .task-scrim {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.2);
+    background: rgba(0, 0, 0, 0.22);
     border: 0;
     z-index: 60;
   }
@@ -100,6 +110,7 @@
     background: var(--bg-panel);
     backdrop-filter: var(--panel-blur, none);
     -webkit-backdrop-filter: var(--panel-blur, none);
+    transition: border-color var(--motion-fast) var(--ease-out);
   }
   .task-card.task-err {
     border-color: var(--err, #b3261e);
@@ -136,9 +147,23 @@
     overflow: hidden;
   }
   .task-bar-fill {
+    position: relative;
     height: 100%;
     background: var(--accent);
     border-radius: var(--r-pill);
-    transition: width var(--motion-fast) var(--ease-out);
+    transition: width var(--motion-surface) var(--ease-out);
+    overflow: hidden;
+  }
+  .task-bar-fill::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.36) 50%,
+      transparent 100%
+    );
+    animation: qz-shimmer 1.4s var(--ease-standard) infinite;
   }
 </style>
