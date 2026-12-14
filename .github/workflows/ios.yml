@@ -17,6 +17,24 @@ name: iOS IPA CI
 #   jre8/25 仍走运行期下载（仅 TrollStore 渠道可加载，普通侧载用内置 17/21）。
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ios.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'crates/quartz-core/**'
+      - 'crates/quartz-app/**'
+      - 'crates/quartz-rustmc/**'
+      - 'crates/quartz-ios-host/**'
+      - 'crates/quartz-uikit-ffi/**'
+      - 'apps/shell-tauri/**'
+      - '!apps/shell-tauri/src-tauri/gen/android/**'
+      - '!apps/shell-tauri/src-tauri/bridge/**'
+      - 'scripts/ios-tools/**'
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       build_tipa:
@@ -57,6 +75,9 @@ jobs:
     if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      rust_backend: ${{ steps.filter.outputs.rust_backend }}
+      ios_native: ${{ steps.filter.outputs.ios_native }}
       ios: ${{ steps.filter.outputs.ios }}
     steps:
       - uses: actions/checkout@v4
@@ -64,15 +85,39 @@ jobs:
         id: filter
         with:
           filters: |
-            ios:
-              - '.github/workflows/ios.yml'
-              - 'crates/**'
+            frontend:
+              - 'apps/shell-tauri/ui/**'
+              - 'apps/shell-tauri/src-tauri/tauri.conf.json'
+            rust_backend:
               - 'Cargo.toml'
               - 'Cargo.lock'
-              - 'apps/shell-tauri/**'
+              - 'rust-toolchain.toml'
+              - 'crates/quartz-core/**'
+              - 'crates/quartz-app/**'
+              - 'crates/quartz-rustmc/**'
+              - 'crates/quartz-ios-host/**'
+              - 'crates/quartz-uikit-ffi/**'
+              - 'apps/shell-tauri/src-tauri/src/**'
+              - 'apps/shell-tauri/src-tauri/Cargo.toml'
+              - 'apps/shell-tauri/src-tauri/Cargo.lock'
+              - 'apps/shell-tauri/src-tauri/build.rs'
+            ios_native:
+              - 'apps/shell-tauri/src-tauri/gen/apple/**'
               - 'scripts/ios-tools/**'
-              - 'scripts/sunrise-embed.patch'
-              - 'third_party/sunrise'
+            ios:
+              - '.github/workflows/ios.yml'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'crates/quartz-core/**'
+              - 'crates/quartz-app/**'
+              - 'crates/quartz-rustmc/**'
+              - 'crates/quartz-ios-host/**'
+              - 'crates/quartz-uikit-ffi/**'
+              - 'apps/shell-tauri/**'
+              - '!apps/shell-tauri/src-tauri/gen/android/**'
+              - '!apps/shell-tauri/src-tauri/bridge/**'
+              - 'scripts/ios-tools/**'
 
   build:
     needs: changes
@@ -93,10 +138,23 @@ jobs:
           # Sunrise 引擎 submodule（third_party/sunrise + 四 fork 子 submodule）：
           # 阶段二引擎腿 libsunrise_embed.a 需 crates/sunrise-embed 的路径依赖
           # 真实在位（docs/SUNRISE.md）。
-          submodules: recursive
+          # 仅在手动开启 build_sunrise 时拉取 Sunrise 子模块，Java MC 默认构建直接跳过（省 1-2 分钟）
+          submodules: ${{ inputs.build_sunrise && 'recursive' || false }}
+
+      # ---- 极速通道：预编译 libapp.a 成品缓存 ----
+      # libapp.a 包含 Rust 壳层 + 嵌入的 ui/dist。若仅改动 iOS 原生代码
+      # （gen/apple/**、ObjC/Swift/plist/JITScripts），key 100% 命中，直接跳过
+      # Rust 工具链安装、Node/UI 构建与 cargo build，直奔 xcodegen + xcodebuild（2-3 分钟出包）。
+      - name: 缓存·预编译 libapp.a（iOS 原生单改极速跳过 Rust+UI）
+        id: libapp-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          key: ios-libapp-v1-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/quartz-core/**', 'crates/quartz-app/**', 'crates/quartz-rustmc/**', 'crates/quartz-ios-host/**', 'apps/shell-tauri/src-tauri/src/**', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/Cargo.lock', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/src-tauri/tauri.conf.json', 'apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package.json', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json') }}
 
       # ---- 工具链 ----
       - name: Rust stable + iOS target
+        if: steps.libapp-cache.outputs.cache-hit != 'true' || inputs.build_sunrise
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
@@ -131,7 +189,16 @@ jobs:
           xcodegen --version
           ldid -V 2>/dev/null || ldid -v 2>/dev/null || true
 
+      - name: 缓存·UI 产物（ui/dist）
+        if: steps.libapp-cache.outputs.cache-hit != 'true'
+        id: ui-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/ui/dist
+          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
       - name: Node 20
+        if: steps.libapp-cache.outputs.cache-hit != 'true' && steps.ui-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -147,6 +214,7 @@ jobs:
       # （ios-preview.yml）共享（同 lock，跨 workflow 可读），target 键按
       # triple 独立（v3 语义，与旧 ios-cargo-v2 键隔离避免布局混淆）。
       - name: 缓存·cargo registry/git（与 sim 腿共享）
+        if: steps.libapp-cache.outputs.cache-hit != 'true' || inputs.build_sunrise
         uses: actions/cache@v4
         with:
           path: |
@@ -155,6 +223,7 @@ jobs:
           key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: cargo-registry-v1-
       - name: 缓存·cargo target（aarch64-apple-ios）
+        if: steps.libapp-cache.outputs.cache-hit != 'true'
         id: cargo-target-cache
         uses: actions/cache@v4
         with:
@@ -184,12 +253,7 @@ jobs:
       # 一致；touch 把 target 内全部文件 mtime 抬到 now 恰恰制造全量失配
       # （Android #4：exact hit + touch = 223 个全量重编，无 touch = 67）。
       # 源码 mtime 钉提交时间戳治理见 android.yml 构建步。
-      - name: 缓存·UI 产物（ui/dist）
-        id: ui-cache
-        uses: actions/cache@v4
-        with:
-          path: apps/shell-tauri/ui/dist
-          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
 
       # v0.2.68 提速②：JRE 全量 stage 缓存（.jres-stage）。内置 JRE 四包的
       # 下载（4×~150MB 经镜像候选）+ xz 解包 + 161 个 Mach-O ldid 伪签 +
@@ -207,7 +271,7 @@ jobs:
 
       # ---- UI 构建（frontendDist，必须先于 cargo build）----
       - name: 构建 UI（ui/dist）
-        if: steps.ui-cache.outputs.cache-hit != 'true'
+        if: steps.libapp-cache.outputs.cache-hit != 'true' && steps.ui-cache.outputs.cache-hit != 'true'
         run: |
           cd apps/shell-tauri/ui
           npm ci
@@ -216,6 +280,7 @@ jobs:
 
       # ---- Rust staticlib（libquartz_shell_lib.a → libapp.a）----
       - name: 构建 Rust（aarch64-apple-ios）
+        if: steps.libapp-cache.outputs.cache-hit != 'true'
         run: |
           cd apps/shell-tauri/src-tauri
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
