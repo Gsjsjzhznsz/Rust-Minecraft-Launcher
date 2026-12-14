@@ -30,17 +30,25 @@
 
 // 引擎宿主导出（crates/sunrise-embed lib.rs，#[no_mangle] pub extern "C"）。
 // phase 口径 0=Began 1=Moved 2=Ended 3=Cancelled 4=Hover；坐标为物理像素。
-extern void sunrise_embed_touch(float x, float y, int phase, long pointer_id);
-extern void sunrise_embed_scroll(float x, float y, float steps);
-extern void sunrise_embed_turn(float dyaw, float dpitch);
-extern void sunrise_embed_key(const char *name, int pressed);
+static void quartz_sunrise_send_touch(float x, float y, int phase, long pointer_id) {
+    typedef void (*fn_t)(float, float, int, long);
+    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_touch");
+    if (fn) fn(x, y, phase, pointer_id);
+}
+static void quartz_sunrise_send_scroll(float x, float y, float steps) {
+    typedef void (*fn_t)(float, float, float);
+    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_scroll");
+    if (fn) fn(x, y, steps);
+}
+static void quartz_sunrise_send_turn(float dyaw, float dpitch) {
+    typedef void (*fn_t)(float, float);
+    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_turn");
+    if (fn) fn(dyaw, dpitch);
+}
 static void quartz_sunrise_send_mouse(int button, int pressed) {
     typedef void (*fn_t)(int, int);
     static fn_t fn = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
-    });
+    if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
     if (fn) fn(button, pressed);
 }
 
@@ -105,7 +113,7 @@ static long g_sunrise_touch_seq = 0;
     _virtualMouseEnabled = enabled;
     if (_vmDoubleTapDragging) {
         CGFloat scale = [self displayScale];
-        sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 2 /* PHASE_ENDED */, 1);
+        quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 2 /* PHASE_ENDED */, 1);
         _vmDoubleTapDragging = NO;
     }
     _vmPrimaryTouchId = NULL;
@@ -142,12 +150,12 @@ static long g_sunrise_touch_seq = 0;
         _vmCursorPt.y = MIN(MAX(0.0, _vmCursorPt.y + dy * _cursorSensitivity), MAX(1.0, self.bounds.size.height));
         [self updateCursorVisual];
         CGFloat scale = [self displayScale];
-        sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
+        quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
     } else {
         float tx = (float)(dx * _lookSensitivity * 0.5);
         float ty = (float)(-dy * _lookSensitivity * 0.5);
         if (tx != 0.0f || ty != 0.0f) {
-            sunrise_embed_turn(tx, ty);
+            quartz_sunrise_send_turn(tx, ty);
         }
     }
 }
@@ -235,11 +243,11 @@ static long g_sunrise_touch_seq = 0;
             _vmMoved = NO;
             _vmDoubleTapDragging = NO;
             [self updateCursorVisual];
-            sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
+            quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
             NSTimeInterval now = CACurrentMediaTime();
             if (_vmLastTapUpAt > 0 && (now - _vmLastTapUpAt) <= 0.26) {
                 _vmDoubleTapDragging = YES;
-                sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 0 /* PHASE_BEGAN */, 1);
+                quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 0 /* PHASE_BEGAN */, 1);
             }
         } else if (_vmSecondTouchId == NULL) {
             _vmSecondTouchId = (__bridge void *)t;
@@ -259,7 +267,7 @@ static long g_sunrise_touch_seq = 0;
             }
             float steps = (float)((_vmSecondLastY - y) / 48.0);
             if (fabsf(steps) >= 0.25f) {
-                sunrise_embed_scroll((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), steps);
+                quartz_sunrise_send_scroll((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), steps);
                 _vmSecondLastY = y;
             }
         } else if ((__bridge void *)t == _vmPrimaryTouchId) {
@@ -274,7 +282,7 @@ static long g_sunrise_touch_seq = 0;
             _vmCursorPt.y = MIN(MAX(0.0, _vmCursorPt.y + dy), MAX(1.0, self.bounds.size.height));
             [self updateCursorVisual];
             int phase = _vmDoubleTapDragging ? 1 /* PHASE_MOVED */ : 4 /* PHASE_HOVER */;
-            sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), phase, 1);
+            quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), phase, 1);
         }
     }
 }
@@ -284,21 +292,21 @@ static long g_sunrise_touch_seq = 0;
     for (UITouch *t in touches) {
         if ((__bridge void *)t == _vmSecondTouchId) {
             if (!_vmSecondMoved && !_vmMoved) {
-                sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
+                quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
                 quartz_sunrise_send_mouse(1, 1);
                 quartz_sunrise_send_mouse(1, 0);
             }
             _vmSecondTouchId = NULL;
         } else if ((__bridge void *)t == _vmPrimaryTouchId) {
             if (_vmDoubleTapDragging) {
-                sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 2 /* PHASE_ENDED */, 1);
+                quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 2 /* PHASE_ENDED */, 1);
                 _vmDoubleTapDragging = NO;
                 _vmLastTapUpAt = 0;
             } else if (!_vmMoved && _vmSecondTouchId == NULL) {
                 float cx = (float)(_vmCursorPt.x * scale);
                 float cy = (float)(_vmCursorPt.y * scale);
-                sunrise_embed_touch(cx, cy, 0 /* PHASE_BEGAN */, 1);
-                sunrise_embed_touch(cx, cy, 2 /* PHASE_ENDED */, 1);
+                quartz_sunrise_send_touch(cx, cy, 0 /* PHASE_BEGAN */, 1);
+                quartz_sunrise_send_touch(cx, cy, 2 /* PHASE_ENDED */, 1);
                 _vmLastTapUpAt = CACurrentMediaTime();
             }
             _vmPrimaryTouchId = NULL;
@@ -343,18 +351,18 @@ static long g_sunrise_touch_seq = 0;
         if (phase == 1) {
             float steps = (float)((p0.y - p.y) / 48.0);
             if (fabsf(steps) >= 0.25f) {
-                sunrise_embed_scroll(px, py, steps);
+                quartz_sunrise_send_scroll(px, py, steps);
                 [self.touchMeta setObject:[NSValue valueWithCGPoint:p] forKey:idNum];
             }
         }
     } else if (p0.x < self.bounds.size.width * 0.5f) {
-        sunrise_embed_touch(px, py, phase, idNum.longValue);
+        quartz_sunrise_send_touch(px, py, phase, idNum.longValue);
     } else {
         if (phase == 1) {
             float dx = (float)(p.x - p0.x) * _lookSensitivity;
             float dy = (float)(p.y - p0.y) * _lookSensitivity;
             if (dx != 0.0f || dy != 0.0f) {
-                sunrise_embed_turn(dx * 0.5f, -dy * 0.5f);
+                quartz_sunrise_send_turn(dx * 0.5f, -dy * 0.5f);
                 [self.touchMeta setObject:[NSValue valueWithCGPoint:p] forKey:idNum];
             }
         }

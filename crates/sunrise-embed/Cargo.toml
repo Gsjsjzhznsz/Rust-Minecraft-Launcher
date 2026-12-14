@@ -16,7 +16,7 @@ description = "Sunrise 26.3 引擎进程内宿主（阶段二）：无窗口、�
 
 [lib]
 # staticlib：iOS 直接链进 App（与 libapp.a 并列）；rlib：本地/CI cargo check。
-crate-type = ["staticlib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 # 仅链接上游 submodule（third_party/sunrise，补丁应用后）。features 只开
 # `client`：无 audio（cpal 无移动端 host）、无 sunrise-extras —— 与 CI 移动端

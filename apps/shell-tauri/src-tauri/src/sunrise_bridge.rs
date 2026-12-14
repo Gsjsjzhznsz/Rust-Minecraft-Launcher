@@ -1,68 +1,118 @@
 //! Sunrise 26.3 引擎进程内桥（阶段二，docs/SUNRISE.md）：iOS 专属。
 //!
-//! 链接拓扑：本模块只经 ObjC 包装（QuartzSunriseUi.m，libapp.a 同链接单元）
-//! 与引擎宿主 C ABI（libsunrise_embed.a，独立 cargo workspace + 上游补丁，
-//! project.yml 并列链接）交互——**不**把 sunrise 依赖引进 src-tauri 的 Rust
-//! 依赖图（wgpu 24/30 与 naga 24/30 无法在同一 workspace 的 [patch] 下共存）。
-//! 启动链：quartz_sunrise_ui_start（CAMetalLayer 画布）→ sunrise_embed_start
-//! （引擎线程：--headless 同步路径 → 上游 embed 钩子停靠 ClientGame → 引擎
-//! 自循环渲染到宿主 surface）。修补产物（.local/sunrise-client/26.3）由桌面/
-//! CI 修补后经文件夹导入同步（sunrise_import_prepared），JDK 25 无 Mojang
-//! 移动端分发，设备端不跑 exporter。
+//! 动态加载拓扑：引擎产物 `libsunrise_embed.dylib` 从 `runtime-assets` 在线下载到
+//! `<game_root>/sunrise/engine/libsunrise_embed.dylib`，运行期由本模块经 `dlopen`
+//! （`RTLD_NOW | RTLD_GLOBAL`）载入并解析 `sunrise_embed_*` C ABI（ObjC 侧通过
+//! `dlsym(RTLD_DEFAULT, ...)` 共享同一份全局符号表），与 `libapp.a` 解耦，无需静态链接。
 #![cfg(target_os = "ios")]
 
 use serde_json::json;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 
-// ObjC 包装（gen/apple/Sources/QuartzIosBridge/QuartzSunriseUi.m 导出，
-// libapp.a 同链接单元，链接期符号解析 —— 与 rustmc_bridge 的 ObjC 声明同款）。
+// ObjC 包装（gen/apple/Sources/QuartzIosBridge/QuartzSunriseUi.m / QuartzIosBridge.m 导出）。
 extern "C" {
-    /// 主线程同步：建全屏 CAMetalLayer 画布视图，返回视图句柄；失败返回 NULL。
     fn quartz_sunrise_ui_start() -> *mut c_void;
-    /// 主线程同步：取画布视图的 backing CAMetalLayer 指针。
     fn quartz_sunrise_ui_layer() -> *mut c_void;
-    /// 主线程摘除画布视图；无可摘视图返回非 0。
     fn quartz_sunrise_ui_stop() -> c_int;
-    /// 画布像素尺寸（contentsScale 已乘）：1=成功，0=无画布。
     fn quartz_sunrise_ui_size(out_w: *mut f64, out_h: *mut f64) -> c_int;
     fn quartz_ios_install_crash_hooks(stage: *const c_char);
     fn quartz_ios_redirect_stderr(path: *const c_char);
 }
 
-// 引擎宿主 C ABI（libsunrise_embed.a 导出；最终二进制链接期解析）。
-// v0.2.65 CI 根修：声明收进私有 embed_ffi 模块 —— 顶层 `extern fn
-// sunrise_embed_key/turn/scroll/focus` 与下方 #[tauri::command] 同名函数
-// 同属本模块值命名空间（E0428），且 generate_handler![sunrise_commands::*]
-// 经 `use sunrise_bridge as sunrise_commands` 解析时命中私有 extern 声明
-// （E0603 private / E0277 *const i8: CommandArg / E0061 arity），iOS sim /
-// IPA / 真机三腿全红（run #69 实锤）。收进子模块后同名消解，FFI 调用点全部
-// 改 embed_ffi:: 限定。
 mod embed_ffi {
+    use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_int, c_void};
+    use std::path::Path;
+    use std::sync::OnceLock;
 
-    extern "C" {
-        pub fn sunrise_embed_start(
-            resources: *const c_char,
-            home: *const c_char,
-            game_dir: *const c_char,
-            surface_kind: c_int,
-            surface_ptr: *mut c_void,
-            width: u32,
-            height: u32,
-            out_err: *mut c_char,
-            out_err_len: c_int,
-        ) -> c_int;
-        pub fn sunrise_embed_stop() -> c_int;
-        pub fn sunrise_embed_status(out_json: *mut c_char, out_len: c_int) -> c_int;
-        pub fn sunrise_embed_key(name: *const c_char, pressed: c_int);
-        pub fn sunrise_embed_turn(dyaw: f32, dpitch: f32);
-        pub fn sunrise_embed_scroll(x: f32, y: f32, steps: f32);
-        pub fn sunrise_embed_resize(width: u32, height: u32);
-        pub fn sunrise_embed_focus(focused: c_int);
-        /// v0.2.79：引擎日志落盘口（Android 两条路径用 Rust 直调 set_file，
-        /// iOS 跨 libsunrise_embed.a 只能用 C ABI）—— 日志页可见性的前置。
-        pub fn sunrise_embed_set_log_file(path: *const c_char) -> c_int;
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlerror() -> *const c_char;
+    }
+    const RTLD_NOW: c_int = 2;
+    const RTLD_GLOBAL: c_int = 8;
+
+    pub type FnStart = unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        c_int,
+        *mut c_void,
+        u32,
+        u32,
+        *mut c_char,
+        c_int,
+    ) -> c_int;
+    pub type FnStop = unsafe extern "C" fn() -> c_int;
+    pub type FnStatus = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
+    pub type FnKey = unsafe extern "C" fn(*const c_char, c_int);
+    pub type FnTurn = unsafe extern "C" fn(f32, f32);
+    pub type FnScroll = unsafe extern "C" fn(f32, f32, f32);
+    pub type FnResize = unsafe extern "C" fn(u32, u32);
+    pub type FnFocus = unsafe extern "C" fn(c_int);
+    pub type FnSetLogFile = unsafe extern "C" fn(*const c_char) -> c_int;
+
+    pub struct SunriseEmbedApi {
+        pub start: FnStart,
+        pub stop: FnStop,
+        pub status: FnStatus,
+        pub key: FnKey,
+        pub turn: FnTurn,
+        pub scroll: FnScroll,
+        pub resize: FnResize,
+        pub focus: FnFocus,
+        pub set_log_file: FnSetLogFile,
+    }
+
+    static API: OnceLock<SunriseEmbedApi> = OnceLock::new();
+
+    pub fn loaded() -> Option<&'static SunriseEmbedApi> {
+        API.get()
+    }
+
+    pub fn load(dylib_path: &Path) -> Result<&'static SunriseEmbedApi, String> {
+        if let Some(api) = API.get() {
+            return Ok(api);
+        }
+        let cpath = CString::new(dylib_path.to_string_lossy().as_bytes())
+            .map_err(|_| "libsunrise_embed.dylib 路径含非法字节".to_string())?;
+        let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+        if handle.is_null() {
+            let err = unsafe {
+                let p = dlerror();
+                if p.is_null() {
+                    "unknown dlopen error".to_string()
+                } else {
+                    CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            return Err(format!("dlopen {} 失败：{err}", dylib_path.display()));
+        }
+        macro_rules! sym {
+            ($name:literal) => {{
+                let cname = CString::new($name).unwrap();
+                let p = unsafe { dlsym(handle, cname.as_ptr()) };
+                if p.is_null() {
+                    return Err(format!("libsunrise_embed.dylib 缺少符号：{}", $name));
+                }
+                unsafe { std::mem::transmute::<*mut c_void, _>(p) }
+            }};
+        }
+        let api = SunriseEmbedApi {
+            start: sym!("sunrise_embed_start"),
+            stop: sym!("sunrise_embed_stop"),
+            status: sym!("sunrise_embed_status"),
+            key: sym!("sunrise_embed_key"),
+            turn: sym!("sunrise_embed_turn"),
+            scroll: sym!("sunrise_embed_scroll"),
+            resize: sym!("sunrise_embed_resize"),
+            focus: sym!("sunrise_embed_focus"),
+            set_log_file: sym!("sunrise_embed_set_log_file"),
+        };
+        let _ = API.set(api);
+        Ok(API.get().unwrap())
     }
 }
 
@@ -72,12 +122,13 @@ fn cstr(value: &str) -> Result<CString, String> {
     CString::new(value).map_err(|e| format!("路径含非法字节：{e}"))
 }
 
-/// 引擎状态 JSON（state: starting|running|exited|failed|orphaned）。
+/// 引擎状态 JSON（state: starting|running|exited|failed|orphaned|stopped）。
 fn engine_status_json() -> serde_json::Value {
-    let mut buf = vec![0i8; 2048];
-    let rc = unsafe {
-        embed_ffi::sunrise_embed_status(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int)
+    let Some(api) = embed_ffi::loaded() else {
+        return json!({ "state": "stopped", "secs": 0.0 });
     };
+    let mut buf = vec![0i8; 2048];
+    let rc = unsafe { (api.status)(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
     if rc != 0 {
         return json!({ "state": "unknown", "secs": 0.0, "error": "status 调用失败" });
     }
@@ -115,6 +166,13 @@ pub async fn sunrise_embed_launch(
         return Err("另一项 Sunrise 任务进行中".into());
     }
 
+    // 在线按需获取 libsunrise_embed.dylib（已落盘则直接复用）
+    let engine_dir = quartz_core::sunrise::ensure_ios_engine(&quartz_core::meta::http_client())
+        .await
+        .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
+    let dylib_path = engine_dir.join("libsunrise_embed.dylib");
+    let api = embed_ffi::load(&dylib_path)?;
+
     // 画布先行：无 keyWindow / 无 Metal 设备直接报错，不进引擎。
     let view = unsafe { quartz_sunrise_ui_start() };
     if view.is_null() {
@@ -142,10 +200,6 @@ pub async fn sunrise_embed_launch(
     let resources_c = cstr(&resources.to_string_lossy())?;
     let home_c = cstr(&home.to_string_lossy())?;
     let game_dir_c = cstr(&game_dir.to_string_lossy())?;
-    // v0.2.79：引擎日志落盘（<game_root>/sunrise/sunrise-engine.log，追加）。
-    // 安装时机先于 sunrise_embed_start（logger::install 在 start 内部执行，
-    // set_file 只建单例不装 logger，顺序无关但放在 start 前确保首行就落盘）。
-    // 落盘失败不阻塞启动（环缓冲仍可用，watchdog 终态照样带尾部）。
     let engine_log = quartz_core::paths::logs_dir().join("sunrise-engine.log");
     if let Some(parent) = engine_log.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -158,7 +212,8 @@ pub async fn sunrise_embed_launch(
         unsafe { quartz_ios_redirect_stderr(stderr_c.as_ptr()) };
     }
     crate::launcher_log(&format!(
-        "[SUNRISE-iOS] start resources={} home={} game_dir={} layer={:p} size={}x{}",
+        "[SUNRISE-iOS] start dylib={} resources={} home={} game_dir={} layer={:p} size={}x{}",
+        dylib_path.display(),
         resources.display(),
         home.display(),
         game_dir.display(),
@@ -167,11 +222,11 @@ pub async fn sunrise_embed_launch(
         canvas_h as u32
     ));
     if let Ok(log_c) = cstr(&engine_log.to_string_lossy()) {
-        let _ = unsafe { embed_ffi::sunrise_embed_set_log_file(log_c.as_ptr()) };
+        let _ = unsafe { (api.set_log_file)(log_c.as_ptr()) };
     }
     let mut err_buf = vec![0i8; 1024];
     let rc = unsafe {
-        embed_ffi::sunrise_embed_start(
+        (api.start)(
             resources_c.as_ptr(),
             home_c.as_ptr(),
             game_dir_c.as_ptr(),
@@ -192,7 +247,6 @@ pub async fn sunrise_embed_launch(
             format!("引擎启动失败：{err}")
         });
     }
-    // 引擎线程异步走完整启动链（秒级）：立刻回报 starting，UI 轮询状态。
     Ok(engine_status_json())
 }
 
@@ -205,7 +259,11 @@ pub fn sunrise_embed_state() -> Result<serde_json::Value, String> {
 /// 停止引擎（关单保存，有界等待 10 s）并摘除画布。
 #[tauri::command]
 pub async fn sunrise_embed_stop_cmd() -> Result<serde_json::Value, String> {
-    let rc = unsafe { embed_ffi::sunrise_embed_stop() };
+    let rc = if let Some(api) = embed_ffi::loaded() {
+        unsafe { (api.stop)() }
+    } else {
+        0
+    };
     let status = engine_status_json();
     let _ = unsafe { quartz_sunrise_ui_stop() };
     if rc == 2 {
@@ -220,29 +278,37 @@ pub fn sunrise_embed_key(name: String, pressed: bool) -> Result<(), String> {
     if name.is_empty() {
         return Err("按键名为空".into());
     }
-    let name_c = cstr(&name.to_ascii_lowercase())?;
-    unsafe { embed_ffi::sunrise_embed_key(name_c.as_ptr(), pressed as c_int) };
+    if let Some(api) = embed_ffi::loaded() {
+        let name_c = cstr(&name.to_ascii_lowercase())?;
+        unsafe { (api.key)(name_c.as_ptr(), pressed as c_int) };
+    }
     Ok(())
 }
 
 /// 视角增量（度）：右半屏拖动由 ObjC 直投，此命令留给 UI 手势/外设。
 #[tauri::command]
 pub fn sunrise_embed_turn(dyaw: f32, dpitch: f32) -> Result<(), String> {
-    unsafe { embed_ffi::sunrise_embed_turn(dyaw, dpitch) };
+    if let Some(api) = embed_ffi::loaded() {
+        unsafe { (api.turn)(dyaw, dpitch) };
+    }
     Ok(())
 }
 
 /// 滚轮（steps 行，正为向上）。
 #[tauri::command]
 pub fn sunrise_embed_scroll(steps: f32) -> Result<(), String> {
-    unsafe { embed_ffi::sunrise_embed_scroll(0.0, 0.0, steps) };
+    if let Some(api) = embed_ffi::loaded() {
+        unsafe { (api.scroll)(0.0, 0.0, steps) };
+    }
     Ok(())
 }
 
 /// 前后台切换（锁屏/切后台时由 shell 调用）。
 #[tauri::command]
 pub fn sunrise_embed_focus(focused: bool) -> Result<(), String> {
-    unsafe { embed_ffi::sunrise_embed_focus(focused as c_int) };
+    if let Some(api) = embed_ffi::loaded() {
+        unsafe { (api.focus)(focused as c_int) };
+    }
     Ok(())
 }
 

@@ -285,6 +285,80 @@ pub async fn ensure_android_engine(client: &reqwest::Client) -> Result<PathBuf> 
     Ok(dst)
 }
 
+/// iOS Sunrise 26.3 原生引擎包（libsunrise_embed.dylib）。
+/// 从 IPA 中剥离，首次点击启动时由 runtime-assets 预发行版在线下载到 `<game_root>/sunrise/engine`。
+pub const IOS_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-ios-arm64.zip";
+
+/// iOS 下载态 Sunrise 引擎目录（`<game_root>/sunrise/engine`）。
+pub fn ios_engine_dir() -> PathBuf {
+    dir().join("engine")
+}
+
+/// 判断 iOS Sunrise 动态引擎（libsunrise_embed.dylib）是否已下载就绪。
+pub fn ios_engine_installed() -> bool {
+    ios_engine_dir().join("libsunrise_embed.dylib").is_file()
+}
+
+/// 确保 iOS Sunrise 动态引擎已下载解压至 `<game_root>/sunrise/engine/libsunrise_embed.dylib`。
+pub async fn ensure_ios_engine(client: &reqwest::Client) -> Result<PathBuf> {
+    let dst = ios_engine_dir();
+    if dst.join("libsunrise_embed.dylib").is_file() {
+        return Ok(dst);
+    }
+    std::fs::create_dir_all(&dst)?;
+    let bytes = crate::mirror::get_bytes(client, IOS_ENGINE_URL).await?;
+    extract_ios_engine_zip(&bytes, &dst)?;
+    crate::eventlog::event(
+        "INST",
+        &format!("Sunrise iOS 引擎已下载并解压至 {}", dst.display()),
+    );
+    Ok(dst)
+}
+
+fn extract_ios_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {
+    use std::io::Read as _;
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|e| Error::Other(format!("Sunrise iOS 引擎压缩包损坏：{e}")))?;
+    let mut got_dylib = false;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| Error::Other(format!("读取压缩包条目失败：{e}")))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(base) = Path::new(entry.name())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if base != "libsunrise_embed.dylib" {
+            continue;
+        }
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf)?;
+        let out_path = dst.join(&base);
+        let tmp_path = dst.join(format!(".{base}.tmp"));
+        std::fs::write(&tmp_path, &buf)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755));
+        }
+        std::fs::rename(&tmp_path, &out_path)?;
+        got_dylib = true;
+    }
+    if !got_dylib {
+        return Err(Error::Other(
+            "Sunrise iOS 引擎包中缺少 libsunrise_embed.dylib".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn extract_android_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {
     use std::io::Read as _;
     let cursor = std::io::Cursor::new(bytes);

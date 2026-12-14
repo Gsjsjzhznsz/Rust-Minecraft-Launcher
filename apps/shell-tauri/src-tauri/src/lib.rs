@@ -3984,6 +3984,17 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
                     .await
                     .map_err(|e| format!("Sunrise 引擎下载失败：{e}"))?;
             }
+            if cfg!(target_os = "ios") && !quartz_core::sunrise::ios_engine_installed() {
+                emit(
+                    "一键 0/3：在线下载 Sunrise iOS 引擎（首次按需获取）",
+                    "sunrise-ios-arm64.zip",
+                    None,
+                    false,
+                );
+                quartz_core::sunrise::ensure_ios_engine(&client)
+                    .await
+                    .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
+            }
             // ① 资产全量下载（幂等；重跑续传）
             emit("一键 1/3：下载游戏与资产（已有自动跳过）", "", None, false);
             let (tx, mut rx) =

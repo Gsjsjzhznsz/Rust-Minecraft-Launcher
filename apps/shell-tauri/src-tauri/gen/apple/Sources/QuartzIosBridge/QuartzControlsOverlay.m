@@ -8,8 +8,16 @@ extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
 extern void quartz_bridge_send_key(int key, int scancode, int action, int mods);
 extern void quartz_bridge_send_char(int codepoint, int mods);
 extern void quartz_bridge_send_scroll(double dx, double dy);
-extern void sunrise_embed_key(const char *name, int pressed);
-extern void sunrise_embed_scroll(float x, float y, float steps);
+static void q_ios_sunrise_send_key_dyn(const char *name, int pressed) {
+    typedef void (*fn_t)(const char *, int);
+    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_key");
+    if (fn && name) fn(name, pressed);
+}
+static void q_ios_sunrise_send_scroll_dyn(float x, float y, float steps) {
+    typedef void (*fn_t)(float, float, float);
+    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_scroll");
+    if (fn) fn(x, y, steps);
+}
 extern char *quartz_controls_resolve_active_json(float width, float height, float density, float safeLeft, float safeTop, float safeRight, float safeBottom);
 extern void quartz_controls_free_string(char *ptr);
 extern void quartz_ios_minimize_game_to_launcher(void);
@@ -83,17 +91,14 @@ static const char * _Nullable q_ios_glfw_to_sunrise_name(int glfw) {
 static void q_ios_sunrise_send_mouse_dyn(int button, int pressed) {
     typedef void (*fn_t)(int, int);
     static fn_t fn = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
-    });
+    if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
     if (fn) fn(button, pressed);
 }
 
 static void q_ios_send_key(BOOL sunriseMode, int key, int action) {
     if (sunriseMode) {
         const char *name = q_ios_glfw_to_sunrise_name(key);
-        if (name) sunrise_embed_key(name, action ? 1 : 0);
+        if (name) q_ios_sunrise_send_key_dyn(name, action ? 1 : 0);
     } else {
         quartz_bridge_send_key(key, 0, action, 0);
     }
@@ -109,7 +114,7 @@ static void q_ios_send_mouse(BOOL sunriseMode, int button, int action) {
 
 static void q_ios_send_scroll(BOOL sunriseMode, double dx, double dy) {
     if (sunriseMode) {
-        sunrise_embed_scroll(0.0f, 0.0f, (float)dy);
+        q_ios_sunrise_send_scroll_dyn(0.0f, 0.0f, (float)dy);
     } else {
         quartz_bridge_send_scroll(dx, dy);
     }
