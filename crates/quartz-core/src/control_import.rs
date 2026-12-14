@@ -749,7 +749,7 @@ fn convert_fcl_button(
     idx: usize,
     layer_id: Option<&str>,
     group_vis: &str,
-    warnings: &mut Vec<String>,
+    _warnings: &mut Vec<String>,
 ) -> Option<ControlButton> {
     let base = b.get("baseInfo").unwrap_or(b);
     let label = base
@@ -765,21 +765,37 @@ fn convert_fcl_button(
         .get("sizeType")
         .and_then(Value::as_str)
         .unwrap_or("PERCENTAGE");
+    let w_axis = match base.get("percentageWidth").and_then(|p| p.get("reference")).and_then(Value::as_str) {
+        Some("SCREEN_HEIGHT") => CANVAS_H,
+        _ => CANVAS_W,
+    };
+    let h_axis = match base.get("percentageHeight").and_then(|p| p.get("reference")).and_then(Value::as_str) {
+        Some("SCREEN_WIDTH") => CANVAS_W,
+        _ => CANVAS_H,
+    };
     let w = fcl_size(
         size_type,
-        base.get("absoluteWidth")
-            .or_else(|| base.get("percentageWidth").and_then(|p| p.get("size")))
-            .and_then(Value::as_f64)
-            .unwrap_or(60.0),
-        CANVAS_W,
+        if size_type == "ABSOLUTE" {
+            base.get("absoluteWidth").and_then(Value::as_f64).unwrap_or(60.0)
+        } else {
+            base.get("percentageWidth").and_then(|p| p.get("size"))
+                .or_else(|| base.get("absoluteWidth"))
+                .and_then(Value::as_f64)
+                .unwrap_or(60.0)
+        },
+        w_axis,
     );
     let h = fcl_size(
         size_type,
-        base.get("absoluteHeight")
-            .or_else(|| base.get("percentageHeight").and_then(|p| p.get("size")))
-            .and_then(Value::as_f64)
-            .unwrap_or(80.0),
-        CANVAS_H,
+        if size_type == "ABSOLUTE" {
+            base.get("absoluteHeight").and_then(Value::as_f64).unwrap_or(80.0)
+        } else {
+            base.get("percentageHeight").and_then(|p| p.get("size"))
+                .or_else(|| base.get("absoluteHeight"))
+                .and_then(Value::as_f64)
+                .unwrap_or(80.0)
+        },
+        h_axis,
     );
     let x = fcl_coord_x(x_pos).min((CANVAS_W as i32 - w).max(0));
     let y = fcl_coord_y(y_pos).min((CANVAS_H as i32 - h).max(0));
@@ -792,7 +808,20 @@ fn convert_fcl_button(
     };
 
     let event = b.get("event").unwrap_or(b);
-    let press = event.get("pressEvent").unwrap_or(event);
+    let has_action = |ev: &Value| -> bool {
+        ev.get("openMenu").and_then(Value::as_bool) == Some(true)
+            || ev.get("switchTouchMode").and_then(Value::as_bool) == Some(true)
+            || ev.get("input").and_then(Value::as_bool) == Some(true)
+            || ev.get("outputText").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+            || ev.get("bindViewGroup").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+            || ev.get("outputKeycodes").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+    };
+    let press = ["pressEvent", "clickEvent", "longPressEvent", "doubleClickEvent"]
+        .iter()
+        .filter_map(|k| event.get(*k))
+        .find(|ev| has_action(ev))
+        .or_else(|| event.get("pressEvent"))
+        .unwrap_or(event);
     let toggle = press.get("autoKeep").and_then(Value::as_bool).filter(|&v| v);
     let pass_through = event
         .get("pointerFollow")
@@ -928,7 +957,6 @@ fn convert_fcl_button(
         .collect();
 
     if mapped.is_empty() {
-        warnings.push(format!("FCL 按钮「{}」未绑定有效键码，已跳过", btn.label));
         return None;
     }
 
@@ -1053,9 +1081,9 @@ fn import_zl2(root: &Value) -> Result<ImportReport, String> {
                 .unwrap_or("图层")
                 .to_string();
             let hidden = layer.get("hide").and_then(Value::as_bool).unwrap_or(false);
-            let vis = match layer.get("visibilityType").and_then(Value::as_str) {
-                Some("IN_GAME") => "game",
-                Some("IN_MENU") => "menu",
+            let vis = match layer.get("visibilityType").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+                Some("in_game") => "game",
+                Some("in_menu") => "menu",
                 _ => "both",
             };
 
@@ -1131,16 +1159,24 @@ fn zl2_rect(item: &Value, default_w: i32, default_h: i32) -> (i32, i32, i32, i32
     let py = pos.get("y").and_then(Value::as_f64).unwrap_or(5000.0);
 
     let size = item.get("buttonSize").or_else(|| item.get("size")).unwrap_or(item);
+    let w_axis = match size.get("widthReference").and_then(Value::as_str) {
+        Some("screen_height") => CANVAS_H,
+        _ => CANVAS_W,
+    };
+    let h_axis = match size.get("heightReference").and_then(Value::as_str) {
+        Some("screen_width") => CANVAS_W,
+        _ => CANVAS_H,
+    };
     let w = zl2_dim(
         size.get("widthMode").or_else(|| size.get("type")).and_then(Value::as_str),
         size.get("widthPercentage").or_else(|| size.get("widthDp")).or_else(|| size.get("width")).and_then(Value::as_f64),
-        CANVAS_W,
+        w_axis,
         default_w,
     );
     let h = zl2_dim(
         size.get("heightMode").or_else(|| size.get("type")).and_then(Value::as_str),
         size.get("heightPercentage").or_else(|| size.get("heightDp")).or_else(|| size.get("height")).and_then(Value::as_f64),
-        CANVAS_H,
+        h_axis,
         default_h,
     );
 
@@ -1155,9 +1191,9 @@ fn zl2_rect(item: &Value, default_w: i32, default_h: i32) -> (i32, i32, i32, i32
 
 fn zl2_dim(mode: Option<&str>, val: Option<f64>, axis: f64, fallback: i32) -> i32 {
     let Some(v) = val else { return fallback };
-    let px = match mode {
-        Some("Dp" | "DP" | "Absolute") => v * 1.35,
-        Some("Percentage" | "PERCENTAGE") => (v / 10000.0) * axis,
+    let px = match mode.map(str::to_ascii_lowercase).as_deref() {
+        Some("dp" | "absolute") => v * 1.35,
+        Some("percentage") => (v / 10000.0) * axis,
         _ if v > 300.0 => (v / 10000.0) * axis,
         _ => v * 1.35,
     };
@@ -1181,17 +1217,22 @@ fn convert_zl2_button(
         .to_string();
 
     let (x, y, w, h) = zl2_rect(b, 64, 52);
-    let vis = match b.get("visibilityType").and_then(Value::as_str) {
-        Some("IN_GAME") => "game",
-        Some("IN_MENU") => "menu",
-        Some("ALWAYS") => "both",
+    let vis = match b.get("visibilityType").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+        Some("in_game") => "game",
+        Some("in_menu") => "menu",
+        Some("always") => "both",
         _ => layer_vis,
     };
 
     let toggle = b.get("isToggleable").and_then(Value::as_bool).filter(|&v| v);
-    let swipeable = b.get("isSwipeable").and_then(Value::as_bool).filter(|&v| v);
+    let swipeable = b
+        .get("isSwipeable")
+        .or_else(|| b.get("isSwipple"))
+        .and_then(Value::as_bool)
+        .filter(|&v| v);
     let pass_through = b
         .get("isPassThrough")
+        .or_else(|| b.get("isPenetrable"))
         .or_else(|| b.get("passThrough"))
         .and_then(Value::as_bool)
         .filter(|&v| v);
@@ -1212,7 +1253,7 @@ fn convert_zl2_button(
     };
 
     // 应用 ZL2 style
-    if let Some(sid) = b.get("style").and_then(Value::as_str) {
+    if let Some(sid) = b.get("style").or_else(|| b.get("buttonStyle")).and_then(Value::as_str) {
         if let Some(st) = style_map.get(sid) {
             let light = st.get("lightStyle").or_else(|| st.get("darkStyle")).unwrap_or(st);
             if let Some(bg) = light.get("backgroundColor").and_then(zl2_color_to_hex) {
@@ -1245,8 +1286,8 @@ fn convert_zl2_button(
     for ev in &events {
         let ev_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
         let key_str = ev.get("key").and_then(Value::as_str).unwrap_or("");
-        match ev_type {
-            "Key" | "KEY" => {
+        match ev_type.to_ascii_lowercase().as_str() {
+            "key" => {
                 if let Some(mb) = zl2_mouse_name_to_button(key_str) {
                     btn.kind = "mouse".into();
                     btn.mouse_button = Some(mb);
@@ -1257,7 +1298,7 @@ fn convert_zl2_button(
                     glfw_keys.push(code);
                 }
             }
-            "LauncherEvent" | "LAUNCHER_EVENT" => match key_str {
+            "launcherevent" | "launcher_event" => match key_str {
                 "SwitchIme" | "SWITCH_IME" => {
                     btn.kind = "special".into();
                     btn.action = Some("ime".into());
@@ -1290,7 +1331,7 @@ fn convert_zl2_button(
                 }
                 _ => {}
             },
-            "SendText" | "SEND_TEXT" => {
+            "sendtext" | "send_text" => {
                 if !key_str.trim().is_empty() {
                     btn.kind = "special".into();
                     btn.action = Some("send_text".into());
@@ -1299,7 +1340,7 @@ fn convert_zl2_button(
                     return Some(btn);
                 }
             }
-            "SwitchLayer" | "SWITCH_LAYER" => {
+            "switchlayer" | "switch_layer" => {
                 let target = sanitize_id(key_str);
                 if !target.is_empty() {
                     btn.kind = "special".into();
