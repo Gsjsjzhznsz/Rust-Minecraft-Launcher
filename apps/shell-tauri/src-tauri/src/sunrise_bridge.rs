@@ -137,7 +137,10 @@ pub async fn sunrise_embed_launch(
     // 安装时机先于 sunrise_embed_start（logger::install 在 start 内部执行，
     // set_file 只建单例不装 logger，顺序无关但放在 start 前确保首行就落盘）。
     // 落盘失败不阻塞启动（环缓冲仍可用，watchdog 终态照样带尾部）。
-    let engine_log = quartz_core::sunrise::dir().join("sunrise-engine.log");
+    let engine_log = quartz_core::paths::logs_dir().join("sunrise-engine.log");
+    if let Some(parent) = engine_log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     if let Ok(log_c) = cstr(&engine_log.to_string_lossy()) {
         let _ = unsafe { embed_ffi::sunrise_embed_set_log_file(log_c.as_ptr()) };
     }

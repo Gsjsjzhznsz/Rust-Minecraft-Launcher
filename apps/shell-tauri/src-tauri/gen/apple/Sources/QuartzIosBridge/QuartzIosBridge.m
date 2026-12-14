@@ -744,7 +744,7 @@ static void quartz_crash_hooks_install(void) {
     dispatch_once(&once, ^{
         NSString *docs = NSSearchPathForDirectoriesInDomains(
             NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        NSString *dir = [docs stringByAppendingPathComponent:@"quartz-game/crash"];
+        NSString *dir = [docs stringByAppendingPathComponent:@"quartz-game/logs"];
         [[NSFileManager defaultManager] createDirectoryAtPath:dir
                                   withIntermediateDirectories:YES
                                                    attributes:nil
