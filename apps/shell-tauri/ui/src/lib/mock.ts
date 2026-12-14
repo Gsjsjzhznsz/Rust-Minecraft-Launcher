@@ -1006,6 +1006,109 @@ const commands: Record<string, Cmd> = {
   }),
   get_diagnostics: () => ({ lastCrash: null, lastLaunchTail: null, freeBytes: 21_000_000_000 }),
   get_window_label: () => "main",
+  list_control_layouts: () => {
+    const g = window as unknown as { __qzCtlLayouts?: Array<Record<string, unknown>> };
+    return g.__qzCtlLayouts ?? [];
+  },
+  active_control_layout: () => {
+    const g = window as unknown as { __qzCtlActive?: string | null };
+    return g.__qzCtlActive ?? null;
+  },
+  default_control_layout: () => ({
+    id: "default-demo",
+    name: "新建默认布局",
+    canvas: [1280, 720],
+    layers: [],
+    buttons: [
+      { id: "joy", kind: "joystick", label: "摇杆", x: 56, y: 420, w: 200, h: 200, visibility: "game", forwardLock: true },
+      { id: "jump", kind: "key", key: 32, label: "跳", x: 1100, y: 500, w: 110, h: 100, visibility: "game" },
+      { id: "esc", kind: "key", key: 256, label: "Esc", x: 1160, y: 20, w: 96, h: 52, visibility: "both" },
+    ],
+  }),
+  write_control_layout: (a) => {
+    const g = window as unknown as { __qzCtlLayouts?: Array<Record<string, unknown>> };
+    if (!g.__qzCtlLayouts) g.__qzCtlLayouts = [];
+    const layout = a?.layout as Record<string, unknown> | undefined;
+    if (layout?.id) {
+      const idx = g.__qzCtlLayouts.findIndex((x) => x.id === layout.id);
+      if (idx >= 0) g.__qzCtlLayouts[idx] = layout;
+      else g.__qzCtlLayouts.push(layout);
+    }
+    return null;
+  },
+  delete_control_layout: (a) => {
+    const g = window as unknown as { __qzCtlLayouts?: Array<Record<string, unknown>>; __qzCtlActive?: string | null };
+    const id = String(a?.id ?? "");
+    g.__qzCtlLayouts = (g.__qzCtlLayouts ?? []).filter((x) => x.id !== id);
+    if (g.__qzCtlActive === id) g.__qzCtlActive = null;
+    return null;
+  },
+  set_active_control_layout: (a) => {
+    const g = window as unknown as { __qzCtlActive?: string | null };
+    const id = String(a?.id ?? "classic");
+    g.__qzCtlActive = id === "classic" ? null : id;
+    return null;
+  },
+  import_control_layout: (a) => {
+    const g = window as unknown as { __qzCtlLayouts?: Array<Record<string, unknown>>; __qzCtlActive?: string | null };
+    if (!g.__qzCtlLayouts) g.__qzCtlLayouts = [];
+    const layout = {
+      id: String(a?.id ?? `import-${Date.now().toString(36)}`),
+      name: String(a?.name ?? "导入布局（演示）"),
+      canvas: [1280, 720],
+      layers: [],
+      sourceFormat: "pojav",
+      buttons: [
+        { id: "joy", kind: "joystick", label: "摇杆", x: 60, y: 430, w: 190, h: 190, visibility: "game" },
+        { id: "jump", kind: "key", key: 32, label: "跳", x: 1110, y: 500, w: 110, h: 100, visibility: "game" },
+      ],
+    };
+    g.__qzCtlLayouts.push(layout);
+    if (a?.activate) g.__qzCtlActive = layout.id;
+    return { format: "pojav", formatLabel: "Pojav / Prisma iOS", layout, importedButtons: 2, importedLayers: 0, warnings: [] };
+  },
+  list_remote_control_repos: (a) => {
+    const src = String(a?.source ?? "all").toLowerCase();
+    const all = [
+      { id: "prisma-builtin-custom", source: "prisma", sourceLabel: "Prisma iOS", name: "Prisma iOS 内置完整控件（摇杆 + 5 抽屉）", author: "Prisma Team", description: "110 键完整布局，含毛玻璃无边框样式与 5 组折叠抽屉。", tags: ["iOS", "官方内置", "摇杆", "抽屉"] },
+      { id: "prisma-classic", source: "prisma", sourceLabel: "Prisma iOS", name: "经典布局 / Classic", author: "Prisma Team", description: "Prisma 仓库官方经典控件：左摇杆 + 16 核心按钮 + 右侧抽屉。", tags: ["iOS", "Prisma 仓库"] },
+      { id: "prisma-minimal-fps", source: "prisma", sourceLabel: "Prisma iOS", name: "极简 FPS / Minimal FPS", author: "Prisma Team", description: "去掉抽屉、按钮半透明，视野最大化。", tags: ["iOS", "Prisma 仓库"] },
+      { id: "fcl-a90a5e03", source: "fcl", sourceLabel: "FCL 官方仓库", name: "MBE键位（基岩版触控）", author: "不想取名的阿peng", description: "仿照 MCBE UI 制作的键位，还原基岩版触控体验和外观。", tags: ["中文", "手机", "类基岩/触控"] },
+      { id: "fcl-353f2ee2", source: "fcl", sourceLabel: "FCL 官方仓库", name: "MBE-UM控件", author: "FCL 社区", description: "MBE 衍生触控方案，含自定义 HUD 面板与多组按钮样式。", tags: ["中文", "手机", "类基岩/触控"] },
+      { id: "fcl-00000000", source: "fcl", sourceLabel: "FCL 官方仓库", name: "FCL 官方默认控件（Default）", author: "FCL Team", description: "Fold Craft Launcher 官方内置默认控制器。", tags: ["官方默认", "通用"] },
+      { id: "pojav-android-default", source: "pojav", sourceLabel: "PojavLauncher", name: "PojavLauncher Android 官方默认控件", author: "PojavLauncherTeam", description: "官方经典双排功能键 + WASD 布局。", tags: ["Android", "官方默认"] },
+      { id: "zl2-official-default", source: "zl2", sourceLabel: "Zalith Launcher 2", name: "Zalith Launcher 2 官方默认控件", author: "ZalithLauncher", description: "ZL2 Compose 风格默认布局，含分层与独立圆角描边。", tags: ["Android", "官方默认", "分层"] },
+    ];
+    return !src || src === "all" ? all : all.filter((x) => x.source === src);
+  },
+  download_remote_control: (a) => {
+    const g = window as unknown as { __qzCtlLayouts?: Array<Record<string, unknown>>; __qzCtlActive?: string | null };
+    if (!g.__qzCtlLayouts) g.__qzCtlLayouts = [];
+    const item = (a?.item as Record<string, unknown>) ?? {};
+    const id = String(a?.id ?? item.id ?? `remote-${Date.now().toString(36)}`);
+    const name = String(a?.name ?? item.name ?? "远端控件");
+    const source = String(item.source ?? "fcl");
+    const layout = {
+      id,
+      name,
+      canvas: [1280, 720],
+      layers: [],
+      sourceFormat: source,
+      buttons: [
+        { id: "joy", kind: "joystick", label: "摇杆", x: 56, y: 420, w: 200, h: 200, visibility: "game" },
+        { id: "jump", kind: "key", key: 32, label: "跳", x: 1100, y: 500, w: 110, h: 100, visibility: "game" },
+      ],
+    };
+    const idx = g.__qzCtlLayouts.findIndex((x) => x.id === id);
+    if (idx >= 0) g.__qzCtlLayouts[idx] = layout;
+    else g.__qzCtlLayouts.push(layout);
+    if (a?.activate) g.__qzCtlActive = id;
+    return {
+      item,
+      rawBytes: 12480,
+      report: { format: source, formatLabel: String(item.sourceLabel ?? source), layout, importedButtons: 2, importedLayers: 0, warnings: [] },
+    };
+  },
   list_logs: () => [
     { name: "latest.log", size: 128_000, modifiedMs: now - 3600_000 },
     { name: "debug.log", size: 512_000, modifiedMs: now - 7200_000 },

@@ -517,24 +517,68 @@ class GameControls(
         val swipeable = b.optBoolean("swipeable", false)
         val toggle = b.optBoolean("toggle", false)
 
+        fun makeCustomDrawable(fill: Int, stroke: Int, widthPx: Int, cr: Double, radiiArr: org.json.JSONArray?): android.graphics.drawable.GradientDrawable {
+            return android.graphics.drawable.GradientDrawable().apply {
+                setColor(fill)
+                if (radiiArr != null && radiiArr.length() == 4) {
+                    val dens = resources.displayMetrics.density
+                    val tl = (radiiArr.optDouble(0, 0.0).toFloat() * dens).coerceAtLeast(0f)
+                    val tr = (radiiArr.optDouble(1, 0.0).toFloat() * dens).coerceAtLeast(0f)
+                    val br = (radiiArr.optDouble(2, 0.0).toFloat() * dens).coerceAtLeast(0f)
+                    val bl = (radiiArr.optDouble(3, 0.0).toFloat() * dens).coerceAtLeast(0f)
+                    cornerRadii = floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
+                } else {
+                    cornerRadius = if (cr >= 0.0) (cr.toFloat() * resources.displayMetrics.density) else dp(16).toFloat()
+                }
+                if (widthPx > 0) setStroke(widthPx, stroke)
+            }
+        }
+
         fun applyCustomLook(v: TextView) {
             val bgHex = b.optString("bgColor", "").trim()
             val strokeHex = b.optString("strokeColor", "").trim()
             val textHex = b.optString("textColor", "").trim()
+            val pBgHex = b.optString("pressedBgColor", "").trim()
+            val pStrokeHex = b.optString("pressedStrokeColor", "").trim()
             val cr = b.optDouble("cornerRadius", -1.0)
+            val radiiArr = b.optJSONArray("cornerRadii")
             val sw = b.optDouble("strokeWidth", -1.0)
-            if (bgHex.isNotEmpty() || strokeHex.isNotEmpty() || cr >= 0.0 || sw >= 0.0) {
+            val ts = b.optDouble("textSize", -1.0)
+            if (bgHex.isNotEmpty() || strokeHex.isNotEmpty() || pBgHex.isNotEmpty() || cr >= 0.0 || radiiArr != null || sw >= 0.0) {
                 val fill = parseHexColor(bgHex) ?: 0xB8121824.toInt()
                 val stroke = parseHexColor(strokeHex) ?: 0x52FFFFFF.toInt()
-                val radius = if (cr >= 0.0) dp(cr.toInt()).toFloat() else dp(16).toFloat()
                 val widthPx = if (sw >= 0.0) (sw.toFloat() * resources.displayMetrics.density).toInt() else dp(1)
-                v.background = GradientDrawable().apply {
-                    setColor(fill)
-                    cornerRadius = radius
-                    if (widthPx > 0) setStroke(widthPx, stroke)
+                val normal = makeCustomDrawable(fill, stroke, widthPx, cr, radiiArr)
+                if (pBgHex.isNotEmpty() || pStrokeHex.isNotEmpty()) {
+                    val pFill = parseHexColor(pBgHex) ?: fill
+                    val pStroke = parseHexColor(pStrokeHex) ?: stroke
+                    val pressed = makeCustomDrawable(pFill, pStroke, widthPx, cr, radiiArr)
+                    v.background = android.graphics.drawable.StateListDrawable().apply {
+                        addState(intArrayOf(android.R.attr.state_pressed), pressed)
+                        addState(intArrayOf(), normal)
+                    }
+                } else {
+                    v.background = normal
                 }
             }
             parseHexColor(textHex)?.let { v.setTextColor(it) }
+            if (ts > 0.0) {
+                v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, ts.toFloat().coerceIn(7f, 28f))
+            }
+        }
+
+        fun extractTargetLayers(): List<String> {
+            val list = mutableListOf<String>()
+            val arr = b.optJSONArray("targetLayers")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotEmpty()) list.add(s)
+                }
+            }
+            val single = b.optString("targetLayer", "").trim()
+            if (single.isNotEmpty() && !list.contains(single)) list.add(single)
+            return list
         }
 
         return when (b.optString("kind")) {
@@ -602,11 +646,18 @@ class GameControls(
                 stick.forwardLockEnabled = b.optBoolean("forwardLock", true)
                 LayoutBtnEntry(stick, vis, layer, false, false, null, null)
             }
-            "drawer" -> {
-                val target = b.optString("targetLayer", "")
+            "label" -> {
                 val view = baseButton(label)
                 applyCustomLook(view)
-                view.setOnClickListener { toggleLayer(target, view) }
+                view.isClickable = false
+                view.isFocusable = false
+                LayoutBtnEntry(view, vis, layer, false, false, null, null)
+            }
+            "drawer" -> {
+                val targets = extractTargetLayers()
+                val view = baseButton(label)
+                applyCustomLook(view)
+                view.setOnClickListener { toggleLayers(targets, view) }
                 LayoutBtnEntry(view, vis, layer, false, false, null, null)
             }
             "special" -> {
@@ -639,8 +690,8 @@ class GameControls(
                         view.setOnClickListener { sendQuickText(txt, enter) }
                     }
                     "layer_toggle" -> {
-                        val target = b.optString("targetLayer", "")
-                        view.setOnClickListener { toggleLayer(target, view) }
+                        val targets = extractTargetLayers()
+                        view.setOnClickListener { toggleLayers(targets, view) }
                     }
                 }
                 LayoutBtnEntry(view, vis, layer, isGuiToggle, false, null, null)
@@ -649,11 +700,13 @@ class GameControls(
         }
     }
 
-    /** 切换指定图层/抽屉可见性。 */
-    private fun toggleLayer(targetLayer: String, triggerView: TextView) {
-        if (targetLayer.isBlank()) return
-        val next = !(layerVisible[targetLayer] ?: false)
-        layerVisible[targetLayer] = next
+    /** 切换指定图层/抽屉可见性（支持多图层）。 */
+    private fun toggleLayers(targets: List<String>, triggerView: TextView) {
+        if (targets.isEmpty()) return
+        val next = !(layerVisible[targets[0]] ?: false)
+        for (t in targets) {
+            layerVisible[t] = next
+        }
         triggerView.background = keyStyle(active = next)
         refreshButtonVisibilities()
     }

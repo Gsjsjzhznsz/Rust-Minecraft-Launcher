@@ -14,9 +14,11 @@
     removeControlLayout,
     activateControlLayout,
     importControlLayout,
+    listRemoteControlRepos,
+    downloadRemoteControl,
     toast,
   } from "../store.svelte";
-  import type { ControlButton, ControlLayout } from "../types";
+  import type { ControlButton, ControlLayout, RemoteControlItem } from "../types";
 
   const KIND_LABEL: Record<string, string> = {
     key: "按键",
@@ -25,6 +27,7 @@
     special: "功能",
     joystick: "摇杆",
     drawer: "抽屉",
+    label: "装饰面板",
   };
   const VIS_LABEL: Record<string, string> = { menu: "菜单", game: "游戏内", both: "常显" };
   const SPECIAL_ACTIONS = [
@@ -60,11 +63,63 @@
 
   let importText = $state("");
   let showImport = $state(false);
+  let repoItems = $state<RemoteControlItem[]>([]);
+  let repoLoading = $state(false);
+  let repoLoaded = $state(false);
+  let repoSource = $state<"all" | "fcl" | "prisma" | "pojav" | "zl2">("all");
+  let repoQuery = $state("");
+  let repoLimit = $state(30);
+  let downloadingId = $state<string | null>(null);
+
+  const REPO_SOURCES = [
+    { id: "all", label: "全部仓库" },
+    { id: "fcl", label: "FCL 仓库 (含 MCPE)" },
+    { id: "prisma", label: "Prisma iOS" },
+    { id: "pojav", label: "PojavLauncher" },
+    { id: "zl2", label: "Zalith Launcher 2" },
+  ] as const;
+
+  const filteredRepoItems = $derived.by(() => {
+    const q = repoQuery.trim().toLowerCase();
+    return repoItems.filter((it) => {
+      if (repoSource !== "all" && it.source !== repoSource) return false;
+      if (!q) return true;
+      return (
+        it.name.toLowerCase().includes(q) ||
+        it.description.toLowerCase().includes(q) ||
+        (it.author ?? "").toLowerCase().includes(q) ||
+        it.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  });
+
+  async function refreshRepoCatalog(force = false) {
+    if (repoLoading) return;
+    if (repoLoaded && !force) return;
+    repoLoading = true;
+    try {
+      repoItems = await listRemoteControlRepos("all");
+      repoLoaded = true;
+    } finally {
+      repoLoading = false;
+    }
+  }
+
+  async function installRemoteItem(item: RemoteControlItem, activate: boolean) {
+    if (downloadingId) return;
+    downloadingId = item.id;
+    try {
+      await downloadRemoteControl(item, { activate });
+    } finally {
+      downloadingId = null;
+    }
+  }
   let dragId = $state<string | null>(null);
   let canvasEl = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     void loadControlLayouts();
+    void refreshRepoCatalog(false);
   });
 
   const editing = $derived(controlsState.editing);
@@ -390,6 +445,76 @@
       {#if controlsState.loading}<span class="dim">加载中…</span>{/if}
     </div>
 
+    <!-- 全网启动器控件仓库（FCL / MCPE / Prisma iOS / Pojav / ZL2 在线下载与自动转换） -->
+    <div class="preset-head dim" style="display:flex;justify-content:space-between;align-items:center">
+      <span>全网启动器控件仓库（在线拉取并自动无损转换 · {filteredRepoItems.length} 项）</span>
+      <button class="btn btn-sm btn-ghost" disabled={repoLoading} onclick={() => void refreshRepoCatalog(true)}>
+        {repoLoading ? "拉取中…" : "刷新仓库"}
+      </button>
+    </div>
+    <div class="layout-row" style="flex-direction:column;align-items:stretch;gap:8px">
+      <div class="chip-row">
+        {#each REPO_SOURCES as src (src.id)}
+          <button
+            class="chip"
+            class:active={repoSource === src.id}
+            onclick={() => { repoSource = src.id; repoLimit = 30; }}
+          >{src.label}</button>
+        {/each}
+      </div>
+      <input
+        class="name-input"
+        bind:value={repoQuery}
+        placeholder="搜索控件名称、MCPE、摇杆、作者或标签…"
+      />
+      {#if repoLoading && repoItems.length === 0}
+        <div class="dim">正在同步 FCL / Prisma iOS / Pojav / ZL2 控件仓库…</div>
+      {:else if filteredRepoItems.length === 0}
+        <div class="dim">没有匹配的远端控件，可尝试更换关键词或点「刷新仓库」。</div>
+      {:else}
+        <div class="repo-list">
+          {#each filteredRepoItems.slice(0, repoLimit) as item (item.id)}
+            <div class="repo-item">
+              <div class="layout-info">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <b>{item.name}</b>
+                  <span class="repo-badge">{item.sourceLabel}</span>
+                  {#if item.author}<span class="dim">by {item.author}</span>{/if}
+                </div>
+                {#if item.description}
+                  <span class="dim">{item.description}</span>
+                {/if}
+                {#if item.tags.length > 0}
+                  <div class="repo-tags">
+                    {#each item.tags.slice(0, 5) as tag}
+                      <span class="repo-tag">{tag}</span>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+              <div class="layout-ops">
+                <button
+                  class="btn btn-sm btn-ghost"
+                  disabled={downloadingId !== null}
+                  onclick={() => void installRemoteItem(item, false)}
+                >{downloadingId === item.id ? "转换中…" : "下载转换"}</button>
+                <button
+                  class="btn btn-sm btn-primary"
+                  disabled={downloadingId !== null}
+                  onclick={() => void installRemoteItem(item, true)}
+                >下载并启用</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+        {#if filteredRepoItems.length > repoLimit}
+          <button class="btn btn-sm btn-ghost" onclick={() => (repoLimit += 40)}>
+            显示更多（还有 {filteredRepoItems.length - repoLimit} 个控件）
+          </button>
+        {/if}
+      {/if}
+    </div>
+
     <!-- v0.2.42 预设库：Pojav / FCL / ZL2 默认控件模板 -->
     <div class="preset-head dim">预设库（三大启动器默认控件模板，点「添加」入布局库）</div>
     {#each CONTROL_PRESETS as p (p.id)}
@@ -468,6 +593,12 @@
             style:width="{(b.w / editing.canvas[0]) * 100}%"
             style:height="{(b.h / editing.canvas[1]) * 100}%"
             style:opacity={b.opacity ?? 1}
+            style:background={b.bgColor ? `#${b.bgColor.replace("#","").slice(-6)}` : undefined}
+            style:border-color={b.strokeColor ? `#${b.strokeColor.replace("#","").slice(-6)}` : undefined}
+            style:border-width={b.strokeWidth !== undefined && b.strokeWidth !== null ? `${b.strokeWidth}px` : undefined}
+            style:color={b.textColor ? `#${b.textColor.replace("#","").slice(-6)}` : undefined}
+            style:border-radius={b.cornerRadii ? `${b.cornerRadii[0]}px ${b.cornerRadii[1]}px ${b.cornerRadii[2]}px ${b.cornerRadii[3]}px` : (b.cornerRadius !== undefined && b.cornerRadius !== null ? `${b.cornerRadius}px` : undefined)}
+            style:font-size={b.textSize ? `${Math.max(8, Math.min(18, b.textSize * 0.65))}px` : undefined}
             onpointerdown={(e) => pointerDown(e, i)}
           >
             {#if b.visibility === "menu"}<span class="corner">菜</span>{/if}
@@ -490,6 +621,7 @@
               <option value="scroll">滚轮</option>
               <option value="special">高级功能</option>
               <option value="drawer">折叠抽屉</option>
+              <option value="label">装饰 / HUD 面板</option>
             </select>
           </div>
           {#if sel.kind === "key"}
@@ -625,4 +757,9 @@
   .kv-key { flex: 0 0 56px; font-size: 12px; color: var(--dim, #8b93a3); }
   .prop-input { font-size: 12px; background: var(--bg-deep, #0d1117); color: var(--text, #e8ebf1); border: 1px solid var(--border, #2a3442); border-radius: 6px; padding: 4px 6px; max-width: 140px; }
   .chk { font-size: 12px; color: var(--text, #e8ebf1); display: flex; gap: 6px; align-items: center; }
+  .repo-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; }
+  .repo-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--border, #2a3442); border-radius: 8px; padding: 8px; background: rgba(13, 17, 23, 0.45); }
+  .repo-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(98, 136, 149, 0.22); color: #93c5fd; border: 1px solid rgba(98, 136, 149, 0.4); }
+  .repo-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+  .repo-tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); color: var(--dim, #8b93a3); }
 </style>

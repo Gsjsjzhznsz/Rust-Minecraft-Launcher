@@ -32,6 +32,8 @@ import {
   type Diagnostics,
   type ControlLayout,
   type ControlImportReport,
+  type RemoteControlItem,
+  type RemoteControlDownloadResult,
   type MsPrompt,
   type MsResult,
   type Page,
@@ -944,6 +946,41 @@ export async function importControlLayout(
     return rep;
   } catch (e) {
     toast(`导入控件失败：${e}`, "err");
+    return null;
+  }
+}
+
+export async function listRemoteControlRepos(source?: string): Promise<RemoteControlItem[]> {
+  try {
+    return await invoke<RemoteControlItem[]>("list_remote_control_repos", {
+      source: source && source !== "all" ? source : null,
+    });
+  } catch (e) {
+    toast(`拉取控件仓库失败：${e}`, "err");
+    return [];
+  }
+}
+
+export async function downloadRemoteControl(
+  item: RemoteControlItem,
+  opts?: { id?: string; name?: string; activate?: boolean },
+): Promise<RemoteControlDownloadResult | null> {
+  try {
+    const res = await invoke<RemoteControlDownloadResult>("download_remote_control", {
+      item,
+      id: opts?.id ?? null,
+      name: opts?.name ?? null,
+      activate: opts?.activate ?? false,
+    });
+    await loadControlLayouts();
+    const warnNote = res.report.warnings?.length ? `（${res.report.warnings.length} 条兼容提示）` : "";
+    toast(
+      `已下载并转换「${res.report.layout.name}」（${res.report.formatLabel} · ${res.report.importedButtons} 键 / ${res.report.importedLayers} 图层）${warnNote}`,
+      "ok",
+    );
+    return res;
+  } catch (e) {
+    toast(`下载转换控件失败：${e}`, "err");
     return null;
   }
 }

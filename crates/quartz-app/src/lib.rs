@@ -138,6 +138,8 @@ pub const CAPABILITIES: &[&str] = &[
     "controls.theme_update",
     "controls.export",
     "controls.import",
+    "controls.repo_list",
+    "controls.repo_download",
     // 零手动配置自动联机
     "multiplayer.status",
     "multiplayer.detect_lan_port",
@@ -530,6 +532,27 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
             let payload = req_str(&args, "payload")?;
             let activate = args.get("activate").and_then(Value::as_bool).unwrap_or(true);
             controls::import_layout(name, payload, activate)
+        }
+        "controls.repo_list" => {
+            let source = args.get("source").and_then(Value::as_str);
+            let items = quartz_core::control_repo::fetch_repo_catalog(source).await?;
+            Ok(json!({ "items": items }))
+        }
+        "controls.repo_download" => {
+            let item_val = args
+                .get("item")
+                .cloned()
+                .ok_or_else(|| "缺少参数 item".to_string())?;
+            let item: quartz_core::control_repo::RemoteControlItem =
+                serde_json::from_value(item_val).map_err(|e| format!("无效 item：{e}"))?;
+            let id = args.get("id").and_then(Value::as_str);
+            let name = args.get("name").and_then(Value::as_str);
+            let activate = args.get("activate").and_then(Value::as_bool).unwrap_or(false);
+            let res = quartz_core::control_repo::download_and_import_remote_control(
+                &item, id, name, activate,
+            )
+            .await?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
         }
 
         // ---- 零手动配置自动联机 ----

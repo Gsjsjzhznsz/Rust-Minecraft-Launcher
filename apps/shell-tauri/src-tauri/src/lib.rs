@@ -5095,6 +5095,31 @@ fn import_control_layout(
     Ok(report)
 }
 
+/// 拉取全网主流启动器控件仓库目录（FCL / Prisma iOS / Pojav / ZL2）。
+#[tauri::command]
+async fn list_remote_control_repos(
+    source: Option<String>,
+) -> Result<Vec<quartz_core::control_repo::RemoteControlItem>, String> {
+    quartz_core::control_repo::fetch_repo_catalog(source.as_deref()).await
+}
+
+/// 下载并无损转换一个远端控件条目到本地控件库。
+#[tauri::command]
+async fn download_remote_control(
+    item: quartz_core::control_repo::RemoteControlItem,
+    id: Option<String>,
+    name: Option<String>,
+    activate: Option<bool>,
+) -> Result<quartz_core::control_repo::RemoteControlDownloadResult, String> {
+    quartz_core::control_repo::download_and_import_remote_control(
+        &item,
+        id.as_deref(),
+        name.as_deref(),
+        activate.unwrap_or(false),
+    )
+    .await
+}
+
 /// 灵敏度（视角/滚动）写回 quartz-settings.json（Kotlin GameView 启动读）。
 #[tauri::command]
 fn set_sensitivity_cmd(look: Option<f32>, cursor: Option<f32>) -> Result<(), String> {
@@ -6987,6 +7012,8 @@ pub fn run() {
             active_control_layout,
             default_control_layout,
             import_control_layout,
+            list_remote_control_repos,
+            download_remote_control,
             set_sensitivity_cmd,
             // v0.2.59：Rust 原生 MC（quartz-rustmc 引擎，rustmc_bridge.rs）
             rustmc_bridge::rustmc_status,
