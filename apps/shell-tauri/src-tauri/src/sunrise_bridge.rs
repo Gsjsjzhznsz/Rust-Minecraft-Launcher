@@ -26,6 +26,8 @@ extern "C" {
     fn quartz_sunrise_ui_stop() -> c_int;
     /// 画布像素尺寸（contentsScale 已乘）：1=成功，0=无画布。
     fn quartz_sunrise_ui_size(out_w: *mut f64, out_h: *mut f64) -> c_int;
+    fn quartz_ios_install_crash_hooks(stage: *const c_char);
+    fn quartz_ios_redirect_stderr(path: *const c_char);
 }
 
 // 引擎宿主 C ABI（libsunrise_embed.a 导出；最终二进制链接期解析）。
@@ -148,6 +150,22 @@ pub async fn sunrise_embed_launch(
     if let Some(parent) = engine_log.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    if let Ok(stage_c) = cstr("sunrise-launch") {
+        unsafe { quartz_ios_install_crash_hooks(stage_c.as_ptr()) };
+    }
+    let stderr_log = quartz_core::paths::logs_dir().join("sunrise-stderr.log");
+    if let Ok(stderr_c) = cstr(&stderr_log.to_string_lossy()) {
+        unsafe { quartz_ios_redirect_stderr(stderr_c.as_ptr()) };
+    }
+    crate::launcher_log(&format!(
+        "[SUNRISE-iOS] start resources={} home={} game_dir={} layer={:p} size={}x{}",
+        resources.display(),
+        home.display(),
+        game_dir.display(),
+        layer,
+        canvas_w as u32,
+        canvas_h as u32
+    ));
     if let Ok(log_c) = cstr(&engine_log.to_string_lossy()) {
         let _ = unsafe { embed_ffi::sunrise_embed_set_log_file(log_c.as_ptr()) };
     }
