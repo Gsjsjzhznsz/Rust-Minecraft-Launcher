@@ -1042,6 +1042,42 @@ extern void quartz_ios_host_appkit_install(void);
 
 int quartz_ios_surface_create(int width, int height);
 
+int quartz_ios_ensure_dyldlv(char *err_buf, int err_cap) {
+    @autoreleasepool {
+        int qdlv = quartz_dyldlv_prepare();
+        if (qdlv == 1 || qdlv == 2) {
+            QLOG(@"[QuartzIosBridge] quartz_dyldlv_prepare returned %d -- attempting one StikDebug script-data reattach", qdlv);
+            if (quartz_request_jit26_script_reattach(30)) {
+                qdlv = quartz_dyldlv_prepare();
+            }
+        }
+        if (qdlv != 0) {
+            NSString *qdlvMsg = nil;
+            switch (qdlv) {
+                case 1:
+                    qdlvMsg = @"检测到 legacy JIT 脚本：已自动写入 Universal 脚本（LiveContainer 需重启 LC / StikDebug 需重新指派 UniversalJIT26.js，已导出到 Documents）后重试";
+                    break;
+                case 2:
+                    qdlvMsg = @"JIT26 调试器未应答 brk（未附加/已死）：请勿手动开无脚本 JIT，直接点启动让 StikDebug 自动加载 UniversalJIT26.js，或在 StikDebug 指派 Documents/UniversalJIT26.js 后重试";
+                    break;
+                case 3:
+                    qdlvMsg = @"包内缺 UniversalJIT26(.Extension).js 资源（构建问题，请更新 IPA）";
+                    break;
+                default:
+                    qdlvMsg = @"dyld 补丁未完成（详见启动日志 [DyldLVBypass]），请重启 app 重试";
+                    break;
+            }
+            NSString *full = [NSString stringWithFormat:@"DyldLVBypass 未就绪(%d)：%@", qdlv, qdlvMsg];
+            quartz_set_last_error(full);
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, (size_t)err_cap, "%s", full.UTF8String ?: "DyldLVBypass failed");
+            }
+            return qdlv;
+        }
+        return 0;
+    }
+}
+
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
     quartz_bridge_ios_jni_keepalive();
     quartz_ios_host_appkit_install();
@@ -1077,31 +1113,24 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
         //（此前先盖黑屏再握手，若提前开 JIT 未带脚本，握手阻塞期间界面停在旧画面/黑屏）。
         // 若首次握手报 1/2（常见于用户提前在 StikDebug 开了普通 JIT 未带 UniversalJIT26.js），
         // 自动携带 script-data=<base64> 拉起 StikDebug 重新挂载一次并重试握手。
-        int qdlv = quartz_dyldlv_prepare();
-        if (qdlv == 1 || qdlv == 2) {
-            QLOG(@"[QuartzIosBridge] quartz_dyldlv_prepare returned %d -- attempting one StikDebug script-data reattach", qdlv);
-            if (quartz_request_jit26_script_reattach(30)) {
-                qdlv = quartz_dyldlv_prepare();
-            }
-        }
-        if (qdlv != 0) {
-            NSString *qdlvMsg = nil;
-            switch (qdlv) {
-                case 1:
-                    qdlvMsg = @"检测到 legacy JIT 脚本：已自动写入 Universal 脚本（LiveContainer 需重启 LC / StikDebug 需重新指派 UniversalJIT26.js，已导出到 Documents）后重试";
-                    break;
-                case 2:
-                    qdlvMsg = @"JIT26 调试器未应答 brk（未附加/已死）：请勿手动开无脚本 JIT，直接点启动让 StikDebug 自动加载 UniversalJIT26.js，或在 StikDebug 指派 Documents/UniversalJIT26.js 后重试";
-                    break;
-                case 3:
-                    qdlvMsg = @"包内缺 UniversalJIT26(.Extension).js 资源（构建问题，请更新 IPA）";
-                    break;
-                default:
-                    qdlvMsg = @"dyld 补丁未完成（详见启动日志 [DyldLVBypass]），请重启 app 重试";
-                    break;
-            }
-            quartz_set_last_error([NSString stringWithFormat:@"DyldLVBypass 未就绪(%d)：%@", qdlv, qdlvMsg]);
+        if (quartz_ios_ensure_dyldlv(NULL, 0) != 0) {
             return -1;
+        }
+        // 预加载 *_impl.dylib（libopenal / spvc / shaderc 包装库通过 @rpath 重导出它们）
+        NSString *nativesDirStr = [planDict[@"natives_dir"] isKindOfClass:[NSString class]] ? planDict[@"natives_dir"] : nil;
+        if (nativesDirStr.length > 0) {
+            NSArray<NSString *> *implLibs = @[
+                @"libopenal_impl.dylib",
+                @"libspirv-cross-c-shared.0.impl.dylib",
+                @"libshaderc_impl.dylib",
+            ];
+            for (NSString *libName in implLibs) {
+                NSString *libPath = [nativesDirStr stringByAppendingPathComponent:libName];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:libPath]) {
+                    void *h = dlopen(libPath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+                    QLOG(@"[QuartzIosBridge] preload %@ -> %s", libName, h ? "OK" : (dlerror() ?: "FAIL"));
+                }
+            }
         }
         // DyldLVBypass 就绪后按屏幕像素建 CAMetalLayer 并注册给 Rust 桥，再进入 JLI。
         @autoreleasepool {

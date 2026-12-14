@@ -5843,7 +5843,12 @@ fn build_plan_for(
         let nd = plan.natives_dir.display().to_string();
         plan.jvm_args.push(format!("-Djava.library.path={nd}"));
         plan.jvm_args.push(format!("-Djna.boot.library.path={nd}"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.openal.libname={nd}/libopenal.dylib"));
+        let openal_lib = if plan.natives_dir.join("libopenal_impl.dylib").is_file() {
+            "libopenal_impl.dylib"
+        } else {
+            "libopenal.dylib"
+        };
+        plan.jvm_args.push(format!("-Dorg.lwjgl.openal.libname={nd}/{openal_lib}"));
         let ios_pack = std::env::var("POJAV_RENDERER")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -5854,7 +5859,12 @@ fn build_plan_for(
         plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/{ios_egl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/{ios_gl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/libspirv-cross-c-shared.0.dylib"));
+        let spvc_lib = if plan.natives_dir.join("libspirv-cross-c-shared.0.impl.dylib").is_file() {
+            "libspirv-cross-c-shared.0.impl.dylib"
+        } else {
+            "libspirv-cross-c-shared.0.dylib"
+        };
+        plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/{spvc_lib}"));
         plan.jvm_args.push("-Dorg.lwjgl.system.allocator=system".into());
         // Prisma GLFW 叠层的 <clinit> 直接读这两个属性；Quartz 直接 JLI
         // 启动 Main（不经 PojavLauncher 包装），必须自己补，否则 GLFW 类
