@@ -20,7 +20,7 @@
 //!      `isToggleable`、`isSwipeable`、Compose Color 颜色与图层显隐
 
 use crate::controls::{
-    validate, ControlButton, ControlLayer, ControlLayout, GLFW_KEY_MAX, GLFW_KEY_MIN,
+    validate, ControlAction, ControlButton, ControlLayer, ControlLayout, GLFW_KEY_MAX, GLFW_KEY_MIN,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1000,35 +1000,93 @@ fn convert_fcl_button(
         }
     }
 
-    // 1) 特殊事件：打开菜单 / 切换触控模式(虚拟鼠标) / 键盘 / 切换图层 / 发送文本
-    if press.get("openMenu").and_then(Value::as_bool) == Some(true) {
-        btn.kind = "special".into();
-        btn.action = Some("menu".into());
+    // 完整保留 FCL 多事件槽（pressEvent / clickEvent / longPressEvent / doubleClickEvent）
+    let press_actions = event
+        .get("pressEvent")
+        .map(extract_fcl_event_actions)
+        .unwrap_or_default();
+    let click_actions = event
+        .get("clickEvent")
+        .map(extract_fcl_event_actions)
+        .unwrap_or_default();
+    let long_actions = event
+        .get("longPressEvent")
+        .or_else(|| event.get("longClickEvent"))
+        .map(extract_fcl_event_actions)
+        .unwrap_or_default();
+    let double_actions = event
+        .get("doubleClickEvent")
+        .map(extract_fcl_event_actions)
+        .unwrap_or_default();
+
+    let mut primary_actions = press_actions;
+    for a in click_actions {
+        if !primary_actions.contains(&a) {
+            primary_actions.push(a);
+        }
+    }
+    if primary_actions.is_empty() && event.get("pressEvent").is_none() && event.get("clickEvent").is_none() {
+        primary_actions = extract_fcl_event_actions(event);
+    }
+
+    let mut used_long_as_primary = false;
+    let mut used_double_as_primary = false;
+    if primary_actions.is_empty() && !long_actions.is_empty() {
+        primary_actions = long_actions.clone();
+        used_long_as_primary = true;
+    } else if primary_actions.is_empty() && !double_actions.is_empty() {
+        primary_actions = double_actions.clone();
+        used_double_as_primary = true;
+    }
+
+    if !used_long_as_primary && !long_actions.is_empty() {
+        btn.long_click_actions = Some(long_actions);
+    }
+    if !used_double_as_primary && !double_actions.is_empty() {
+        btn.double_click_actions = Some(double_actions);
+    }
+
+    if apply_primary_and_extra_actions(&mut btn, primary_actions, toggle) {
         return Some(btn);
     }
-    if press.get("switchTouchMode").and_then(Value::as_bool) == Some(true) {
-        btn.kind = "special".into();
-        btn.action = Some("mouse_toggle".into());
+
+    // FCL MCPE 常使用无事件按钮作为装饰性 UI 面板 / 标题文字 / 分隔框
+    let has_visual = btn.bg_color.as_deref().is_some_and(|c| !c.starts_with("#00"))
+        || btn.stroke_width.is_some_and(|w| w > 0.0)
+        || base.get("text").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
+    if has_visual {
+        if base.get("text").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+            btn.label.clear();
+        }
+        btn.kind = "label".into();
         return Some(btn);
     }
-    if press.get("input").and_then(Value::as_bool) == Some(true) {
-        btn.kind = "special".into();
-        btn.action = Some("ime".into());
-        return Some(btn);
+    None
+}
+
+fn extract_fcl_event_actions(ev: &Value) -> Vec<ControlAction> {
+    let mut actions = Vec::new();
+    if ev.get("openMenu").and_then(Value::as_bool) == Some(true) {
+        actions.push(ControlAction::Special { action: "menu".into() });
     }
-    if let Some(text) = press
+    if ev.get("switchTouchMode").and_then(Value::as_bool) == Some(true) {
+        actions.push(ControlAction::Special { action: "mouse_toggle".into() });
+    }
+    if ev.get("input").and_then(Value::as_bool) == Some(true) {
+        actions.push(ControlAction::Special { action: "ime".into() });
+    }
+    if let Some(text) = ev
         .get("outputText")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        btn.kind = "special".into();
-        btn.action = Some("send_text".into());
-        btn.text = Some(text.to_string());
-        btn.send_enter = Some(true);
-        return Some(btn);
+        actions.push(ControlAction::SendText {
+            text: text.to_string(),
+            send_enter: true,
+        });
     }
-    if let Some(arr) = press.get("bindViewGroup").and_then(Value::as_array) {
+    if let Some(arr) = ev.get("bindViewGroup").and_then(Value::as_array) {
         let targets: Vec<String> = arr
             .iter()
             .filter_map(Value::as_str)
@@ -1036,86 +1094,93 @@ fn convert_fcl_button(
             .filter(|s| !s.is_empty())
             .collect();
         if !targets.is_empty() {
-            btn.kind = "special".into();
-            btn.action = Some("layer_toggle".into());
-            btn.target_layer = Some(targets[0].clone());
-            if targets.len() > 1 {
-                btn.target_layers = Some(targets);
-            }
-            return Some(btn);
+            actions.push(ControlAction::ToggleLayers { layers: targets });
         }
     }
-
-    // 2) 键码输出（outputKeycodes）
-    let raw_codes: Vec<i64> = press
+    let raw_codes: Vec<i64> = ev
         .get("outputKeycodes")
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_i64).collect())
         .unwrap_or_default();
-
-    // 检查 FCL 鼠标 / 滚轮编码
+    let mut glfw_keys = Vec::new();
     for &c in &raw_codes {
         match c {
-            1000 | -1 => {
-                btn.kind = "mouse".into();
-                btn.mouse_button = Some(0);
-                btn.hold = toggle;
-                return Some(btn);
+            1000 | -1 => actions.push(ControlAction::Mouse { button: 0 }),
+            1001 | -2 => actions.push(ControlAction::Mouse { button: 2 }),
+            1002 | -3 => actions.push(ControlAction::Mouse { button: 1 }),
+            1003 | -4 => actions.push(ControlAction::Scroll { delta: 1.0 }),
+            1004 | -5 => actions.push(ControlAction::Scroll { delta: -1.0 }),
+            _ => {
+                if let Some(k) = fcl_keycode_to_glfw(c) {
+                    if !glfw_keys.contains(&k) && glfw_keys.len() < 4 {
+                        glfw_keys.push(k);
+                    }
+                }
             }
-            1001 | -2 => {
-                btn.kind = "mouse".into();
-                btn.mouse_button = Some(2);
-                btn.hold = toggle;
-                return Some(btn);
-            }
-            1002 | -3 => {
-                btn.kind = "mouse".into();
-                btn.mouse_button = Some(1);
-                btn.hold = toggle;
-                return Some(btn);
-            }
-            1003 | -4 => {
-                btn.kind = "scroll".into();
-                btn.scroll_delta = Some(1.0);
-                return Some(btn);
-            }
-            1004 | -5 => {
-                btn.kind = "scroll".into();
-                btn.scroll_delta = Some(-1.0);
-                return Some(btn);
-            }
-            _ => {}
         }
     }
-
-    let mapped: Vec<u16> = raw_codes
-        .iter()
-        .filter_map(|&c| fcl_keycode_to_glfw(c))
-        .take(4)
-        .collect();
-
-    if mapped.is_empty() {
-        // FCL MCPE 常使用无事件按钮作为装饰性 UI 面板 / 标题文字 / 分隔框
-        let has_visual = btn.bg_color.as_deref().is_some_and(|c| !c.starts_with("#00"))
-            || btn.stroke_width.is_some_and(|w| w > 0.0)
-            || b.get("text").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
-        if has_visual {
-            if b.get("text").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
-                btn.label.clear();
-            }
-            btn.kind = "label".into();
-            return Some(btn);
-        }
-        return None;
+    if !glfw_keys.is_empty() {
+        actions.push(ControlAction::Key { keys: glfw_keys });
     }
-
-    btn.kind = "key".into();
-    btn.key = Some(mapped[0]);
-    if mapped.len() > 1 {
-        btn.keys = Some(mapped);
-    }
-    Some(btn)
+    actions
 }
+
+/// 将有序动作列表填入按钮主字段，其余所有并发动作无损保留在 `extra_actions`。
+fn apply_primary_and_extra_actions(
+    btn: &mut ControlButton,
+    mut actions: Vec<ControlAction>,
+    toggle: Option<bool>,
+) -> bool {
+    if actions.is_empty() {
+        return false;
+    }
+    let primary_idx = actions
+        .iter()
+        .position(|a| matches!(a, ControlAction::Key { .. } | ControlAction::Mouse { .. }))
+        .unwrap_or(0);
+    let primary = actions.remove(primary_idx);
+    match primary {
+        ControlAction::Key { keys } => {
+            btn.kind = "key".into();
+            btn.key = keys.first().copied();
+            if keys.len() > 1 {
+                btn.keys = Some(keys);
+            }
+        }
+        ControlAction::Mouse { button } => {
+            btn.kind = "mouse".into();
+            btn.mouse_button = Some(button);
+            btn.hold = toggle;
+        }
+        ControlAction::Scroll { delta } => {
+            btn.kind = "scroll".into();
+            btn.scroll_delta = Some(delta);
+        }
+        ControlAction::SendText { text, send_enter } => {
+            btn.kind = "special".into();
+            btn.action = Some("send_text".into());
+            btn.text = Some(text);
+            btn.send_enter = Some(send_enter);
+        }
+        ControlAction::ToggleLayers { layers } => {
+            btn.kind = "special".into();
+            btn.action = Some("layer_toggle".into());
+            btn.target_layer = layers.first().cloned();
+            if layers.len() > 1 {
+                btn.target_layers = Some(layers);
+            }
+        }
+        ControlAction::Special { action } => {
+            btn.kind = "special".into();
+            btn.action = Some(action);
+        }
+    }
+    if !actions.is_empty() {
+        btn.extra_actions = Some(actions);
+    }
+    true
+}
+
 
 fn convert_fcl_direction(
     d: &Value,
@@ -1487,96 +1552,87 @@ fn convert_zl2_button(
         }
     }
 
-    // 解析 clickEvents
+    // 完整保留 ZL2 全部 clickEvents（按键 + 多图层切换 + 发文本 + 系统事件并发执行）
     let events = b
         .get("clickEvents")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
 
+    let mut actions = Vec::new();
     let mut glfw_keys = Vec::new();
+    let mut switch_layers = Vec::new();
     for ev in &events {
         let ev_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
         let key_str = ev.get("key").and_then(Value::as_str).unwrap_or("");
         match ev_type.to_ascii_lowercase().as_str() {
             "key" => {
                 if let Some(mb) = zl2_mouse_name_to_button(key_str) {
-                    btn.kind = "mouse".into();
-                    btn.mouse_button = Some(mb);
-                    btn.hold = toggle;
-                    return Some(btn);
-                }
-                if let Some(code) = glfw_name_to_code(key_str) {
-                    glfw_keys.push(code);
+                    actions.push(ControlAction::Mouse { button: mb });
+                } else if let Some(code) = glfw_name_to_code(key_str) {
+                    if !glfw_keys.contains(&code) && glfw_keys.len() < 4 {
+                        glfw_keys.push(code);
+                    }
                 }
             }
             "launcherevent" | "launcher_event" => match key_str {
                 "SwitchIme" | "SWITCH_IME" => {
-                    btn.kind = "special".into();
-                    btn.action = Some("ime".into());
-                    return Some(btn);
+                    actions.push(ControlAction::Special { action: "ime".into() });
                 }
                 "SwitchMenu" | "SWITCH_MENU" => {
-                    btn.kind = "special".into();
-                    btn.action = Some("menu".into());
-                    return Some(btn);
+                    actions.push(ControlAction::Special { action: "menu".into() });
                 }
                 "SwitchMouse" | "SWITCH_MOUSE" | "MouseToggle" => {
-                    btn.kind = "special".into();
-                    btn.action = Some("mouse_toggle".into());
-                    return Some(btn);
+                    actions.push(ControlAction::Special { action: "mouse_toggle".into() });
                 }
                 "MouseScrollUp" | "SCROLL_UP" => {
-                    btn.kind = "scroll".into();
-                    btn.scroll_delta = Some(1.0);
-                    return Some(btn);
+                    actions.push(ControlAction::Scroll { delta: 1.0 });
                 }
                 "MouseScrollDown" | "SCROLL_DOWN" => {
-                    btn.kind = "scroll".into();
-                    btn.scroll_delta = Some(-1.0);
-                    return Some(btn);
+                    actions.push(ControlAction::Scroll { delta: -1.0 });
                 }
                 "HideLayer" | "ToggleControls" => {
-                    btn.kind = "special".into();
-                    btn.action = Some("gui_toggle".into());
-                    return Some(btn);
+                    actions.push(ControlAction::Special { action: "gui_toggle".into() });
                 }
                 _ => {}
             },
             "sendtext" | "send_text" => {
                 if !key_str.trim().is_empty() {
-                    btn.kind = "special".into();
-                    btn.action = Some("send_text".into());
-                    btn.text = Some(key_str.to_string());
-                    btn.send_enter = Some(true);
-                    return Some(btn);
+                    actions.push(ControlAction::SendText {
+                        text: key_str.to_string(),
+                        send_enter: true,
+                    });
                 }
             }
             "switchlayer" | "switch_layer" => {
                 let target = sanitize_id(key_str);
-                if !target.is_empty() {
-                    btn.kind = "special".into();
-                    btn.action = Some("layer_toggle".into());
-                    btn.target_layer = Some(target);
-                    return Some(btn);
+                if !target.is_empty() && !switch_layers.contains(&target) {
+                    switch_layers.push(target);
                 }
             }
             _ => {}
         }
     }
-
-    if glfw_keys.is_empty() {
-        warnings.push(format!("ZL2 按钮「{}」未绑定有效事件，已跳过", btn.label));
-        return None;
+    if !glfw_keys.is_empty() {
+        actions.insert(0, ControlAction::Key { keys: glfw_keys });
+    }
+    if !switch_layers.is_empty() {
+        actions.push(ControlAction::ToggleLayers { layers: switch_layers });
     }
 
-    glfw_keys.truncate(4);
-    btn.kind = "key".into();
-    btn.key = Some(glfw_keys[0]);
-    if glfw_keys.len() > 1 {
-        btn.keys = Some(glfw_keys);
+    if apply_primary_and_extra_actions(&mut btn, actions, toggle) {
+        return Some(btn);
     }
-    Some(btn)
+
+    let has_visual = btn.bg_color.is_some()
+        || btn.stroke_width.is_some_and(|w| w > 0.0)
+        || !btn.label.trim().is_empty();
+    if has_visual {
+        btn.kind = "label".into();
+        return Some(btn);
+    }
+    warnings.push(format!("ZL2 按钮「{}」未绑定有效事件，已跳过", btn.label));
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -2101,6 +2157,91 @@ mod tests {
         assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("send_text") && b.text.as_deref() == Some("/gamemode creative")));
         assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("mouse_toggle")));
         assert!(rep.layout.buttons.iter().any(|b| b.kind == "joystick"));
+    }
+
+    #[test]
+    fn fcl_preserves_compound_and_long_double_events() {
+        let fcl_json = r#"{
+            "viewGroups": [
+                {
+                    "id": "main",
+                    "name": "主层",
+                    "visibility": "VISIBLE",
+                    "viewData": {
+                        "buttonList": [
+                            {
+                                "baseInfo": {
+                                    "text": "背包",
+                                    "xPosition": 800,
+                                    "yPosition": 100,
+                                    "sizeType": "ABSOLUTE",
+                                    "absoluteWidth": 60,
+                                    "absoluteHeight": 60,
+                                    "visibilityType": "ALWAYS"
+                                },
+                                "event": {
+                                    "pressEvent": {
+                                        "outputKeycodes": [18],
+                                        "bindViewGroup": ["bag_group"]
+                                    },
+                                    "longPressEvent": {
+                                        "openMenu": true
+                                    },
+                                    "doubleClickEvent": {
+                                        "outputText": "/home"
+                                    }
+                                }
+                            }
+                        ],
+                        "directionList": []
+                    }
+                }
+            ]
+        }"#;
+        let rep = import_any_layout(fcl_json, Some("fcl_multi"), None).unwrap();
+        let b = &rep.layout.buttons[0];
+        assert_eq!(b.kind, "key");
+        assert_eq!(b.key, Some(69)); // E
+        let extra = b.extra_actions.as_ref().expect("extra_actions must keep bindViewGroup");
+        assert!(extra.iter().any(|a| matches!(a, ControlAction::ToggleLayers { layers } if layers == &vec!["bag_group".to_string()])));
+        let long_a = b.long_click_actions.as_ref().expect("long_click_actions must keep openMenu");
+        assert!(long_a.iter().any(|a| matches!(a, ControlAction::Special { action } if action == "menu")));
+        let dbl_a = b.double_click_actions.as_ref().expect("double_click_actions must keep outputText");
+        assert!(dbl_a.iter().any(|a| matches!(a, ControlAction::SendText { text, .. } if text == "/home")));
+    }
+
+    #[test]
+    fn zl2_preserves_all_compound_click_events() {
+        let zl2_json = r#"{
+            "editorVersion": 1,
+            "layers": [
+                {
+                    "name": "默认",
+                    "uuid": "layer-1",
+                    "hide": false,
+                    "visibilityType": "ALWAYS",
+                    "normalButtons": [
+                        {
+                            "text": "快捷背包",
+                            "position": { "x": 8000, "y": 1000 },
+                            "buttonSize": { "type": "Dp", "widthDp": 50, "heightDp": 50 },
+                            "clickEvents": [
+                                { "type": "Key", "key": "GLFW_KEY_E" },
+                                { "type": "SwitchLayer", "key": "bag_layer" },
+                                { "type": "SendText", "key": "/craft" }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let rep = import_any_layout(zl2_json, Some("zl2_multi"), None).unwrap();
+        let b = &rep.layout.buttons[0];
+        assert_eq!(b.kind, "key");
+        assert_eq!(b.key, Some(69)); // E
+        let extra = b.extra_actions.as_ref().expect("extra_actions must keep SwitchLayer + SendText");
+        assert!(extra.iter().any(|a| matches!(a, ControlAction::ToggleLayers { layers } if layers == &vec!["bag_layer".to_string()])));
+        assert!(extra.iter().any(|a| matches!(a, ControlAction::SendText { text, .. } if text == "/craft")));
     }
 
     #[test]

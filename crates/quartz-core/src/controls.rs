@@ -64,6 +64,32 @@ impl Default for ControlLayer {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ControlAction {
+    /// 发送单键或组合键（GLFW 键码列表）。
+    Key { keys: Vec<u16> },
+    /// 发送鼠标按键（0=左 1=右 2=中）。
+    Mouse { button: u8 },
+    /// 发送滚轮偏移（±1）。
+    Scroll { delta: f64 },
+    /// 发送文本/指令。
+    #[serde(rename_all = "camelCase")]
+    SendText {
+        text: String,
+        #[serde(default = "default_true")]
+        send_enter: bool,
+    },
+    /// 切换一个或多个图层/控件组。
+    ToggleLayers { layers: Vec<String> },
+    /// 特殊系统动作（ime / menu / mouse_toggle / gui_toggle / sensitivity / sprint / pick）。
+    Special { action: String },
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ControlButton {
@@ -159,6 +185,15 @@ pub struct ControlButton {
     /// 字体大小（pt/sp）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_size: Option<f32>,
+    /// 同一次点击/按压并发执行的附加动作（FCL/ZL2 复合事件无损保留）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_actions: Option<Vec<ControlAction>>,
+    /// 长按触发动作列表（FCL longPressEvent / longClickEvent，400ms 触发）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_click_actions: Option<Vec<ControlAction>>,
+    /// 双击触发动作列表（FCL doubleClickEvent，300ms 窗口触发）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub double_click_actions: Option<Vec<ControlAction>>,
 }
 
 impl Default for ControlButton {
@@ -199,6 +234,9 @@ impl Default for ControlButton {
             pressed_text_color: None,
             corner_radii: None,
             text_size: None,
+            extra_actions: None,
+            long_click_actions: None,
+            double_click_actions: None,
         }
     }
 }

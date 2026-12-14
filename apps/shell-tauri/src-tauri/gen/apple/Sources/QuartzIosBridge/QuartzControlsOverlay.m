@@ -390,6 +390,9 @@ static NSDictionary *q_ios_default_layout(void) {
 @property (nonatomic, copy, nullable) void (^onPressBlock)(void);
 @property (nonatomic, copy, nullable) void (^onReleaseBlock)(void);
 @property (nonatomic, copy, nullable) void (^onClickBlock)(void);
+@property (nonatomic, copy, nullable) void (^onExtraBlock)(void);
+@property (nonatomic, copy, nullable) void (^onLongClickBlock)(void);
+@property (nonatomic, copy, nullable) void (^onDoubleClickBlock)(void);
 @property (nonatomic, weak, nullable) id<QuartzButtonTouchDelegate> touchDelegate;
 @end
 
@@ -399,6 +402,11 @@ static NSDictionary *q_ios_default_layout(void) {
     UIColor *_normalBg;
     UIColor *_activeBg;
     UIColor *_normalBorder;
+    UIColor *_activeBorder;
+    UIColor *_normalText;
+    UIColor *_activeText;
+    NSTimeInterval _lastDownTs;
+    NSUInteger _longToken;
 }
 
 - (instancetype)initWithSpec:(NSDictionary *)spec {
@@ -425,9 +433,11 @@ static NSDictionary *q_ios_default_layout(void) {
         _normalBg = q_ios_color_from_hex(spec[@"bgColor"]) ?: [UIColor colorWithRed:0.07 green:0.09 blue:0.14 alpha:0.72];
         _activeBg = q_ios_color_from_hex(spec[@"pressedBgColor"]) ?: [UIColor colorWithRed:0.01 green:0.52 blue:0.78 alpha:0.84];
         _normalBorder = q_ios_color_from_hex(spec[@"strokeColor"]) ?: [UIColor colorWithWhite:1.0 alpha:0.32];
-        UIColor *txtCol = q_ios_color_from_hex(spec[@"textColor"]) ?: [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
+        _activeBorder = q_ios_color_from_hex(spec[@"pressedStrokeColor"]) ?: _normalBorder;
+        _normalText = q_ios_color_from_hex(spec[@"textColor"]) ?: [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
+        _activeText = q_ios_color_from_hex(spec[@"pressedTextColor"]) ?: _normalText;
 
-        self.textColor = txtCol;
+        self.textColor = _normalText;
         self.backgroundColor = _normalBg;
         self.layer.borderColor = _normalBorder.CGColor;
         CGFloat cr = [spec[@"cornerRadius"] isKindOfClass:[NSNumber class]] ? [spec[@"cornerRadius"] doubleValue] : 12.0;
@@ -456,6 +466,8 @@ static NSDictionary *q_ios_default_layout(void) {
 
 - (void)applyVisualActive:(BOOL)active {
     self.backgroundColor = active ? _activeBg : _normalBg;
+    self.layer.borderColor = (active ? _activeBorder : _normalBorder).CGColor;
+    self.textColor = active ? _activeText : _normalText;
     self.transform = active ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
 }
 
@@ -466,12 +478,37 @@ static NSDictionary *q_ios_default_layout(void) {
     if (!t) return;
     _touchId = (__bridge void *)t;
     _lastWinPt = [t locationInView:nil];
+
+    NSTimeInterval now = CACurrentMediaTime();
+    if (_onDoubleClickBlock && (now - _lastDownTs) > 0.0 && (now - _lastDownTs) < 0.30) {
+        _lastDownTs = 0.0;
+        _onDoubleClickBlock();
+    } else {
+        _lastDownTs = now;
+    }
+
+    if (_onLongClickBlock) {
+        NSUInteger tok = ++_longToken;
+        __weak QuartzControlButtonView *wSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            QuartzControlButtonView *s = wSelf;
+            if (s && s->_touchId != NULL && s->_longToken == tok && s->_onLongClickBlock) {
+                s->_onLongClickBlock();
+            }
+        });
+    }
+
     if (_onClickBlock) {
         [self applyVisualActive:YES];
         _onClickBlock();
+        if (_onExtraBlock) _onExtraBlock();
     } else if (_onPressBlock) {
         [self applyVisualActive:YES];
         _onPressBlock();
+        if (_onExtraBlock) _onExtraBlock();
+    } else if (_onExtraBlock) {
+        [self applyVisualActive:YES];
+        _onExtraBlock();
     }
 }
 
@@ -496,6 +533,7 @@ static NSDictionary *q_ios_default_layout(void) {
     for (UITouch *t in touches) {
         if ((__bridge void *)t == _touchId) {
             _touchId = NULL;
+            _longToken++;
             if (_onClickBlock) {
                 if (!_toggleMode) {
                     [self applyVisualActive:NO];
@@ -851,6 +889,22 @@ static NSDictionary *q_ios_default_layout(void) {
 
     QuartzControlButtonView *btn = [[QuartzControlButtonView alloc] initWithSpec:b];
     btn.touchDelegate = self;
+    NSArray *extraActions = [b[@"extraActions"] isKindOfClass:[NSArray class]] ? b[@"extraActions"] : nil;
+    NSArray *longActions = [b[@"longClickActions"] isKindOfClass:[NSArray class]] ? b[@"longClickActions"] : nil;
+    NSArray *doubleActions = [b[@"doubleClickActions"] isKindOfClass:[NSArray class]] ? b[@"doubleClickActions"] : nil;
+    if (extraActions.count > 0 || longActions.count > 0 || doubleActions.count > 0) {
+        __weak QuartzControlsOverlay *wOverlay = self;
+        __weak QuartzControlButtonView *wB = btn;
+        if (extraActions.count > 0) {
+            btn.onExtraBlock = ^{ [wOverlay executeActionList:extraActions triggerButton:wB]; };
+        }
+        if (longActions.count > 0) {
+            btn.onLongClickBlock = ^{ [wOverlay executeActionList:longActions triggerButton:wB]; };
+        }
+        if (doubleActions.count > 0) {
+            btn.onDoubleClickBlock = ^{ [wOverlay executeActionList:doubleActions triggerButton:wB]; };
+        }
+    }
 
     if ([kind isEqualToString:@"key"]) {
         NSMutableArray<NSNumber *> *codes = [NSMutableArray array];
@@ -1036,6 +1090,77 @@ static NSDictionary *q_ios_default_layout(void) {
     }
 
     return nil;
+}
+
+- (void)executeActionList:(NSArray *)actions triggerButton:(QuartzControlButtonView *)btn {
+    if (![actions isKindOfClass:[NSArray class]] || actions.count == 0) return;
+    for (id item in actions) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *a = (NSDictionary *)item;
+        NSString *type = [a[@"type"] isKindOfClass:[NSString class]] ? a[@"type"] : @"";
+        if ([type isEqualToString:@"key"]) {
+            NSArray *ks = [a[@"keys"] isKindOfClass:[NSArray class]] ? a[@"keys"] : nil;
+            if (ks.count == 0) continue;
+            BOOL sr = _sunriseMode;
+            for (id k in ks) {
+                if ([k isKindOfClass:[NSNumber class]]) q_ios_send_key(sr, [k intValue], 1);
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                for (NSInteger i = (NSInteger)ks.count - 1; i >= 0; i--) {
+                    id k = ks[i];
+                    if ([k isKindOfClass:[NSNumber class]]) q_ios_send_key(sr, [k intValue], 0);
+                }
+            });
+        } else if ([type isEqualToString:@"mouse"]) {
+            int mb = [a[@"button"] isKindOfClass:[NSNumber class]] ? [a[@"button"] intValue] : 0;
+            BOOL sr = _sunriseMode;
+            q_ios_send_mouse(sr, mb, 1);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                q_ios_send_mouse(sr, mb, 0);
+            });
+        } else if ([type isEqualToString:@"scroll"]) {
+            double delta = [a[@"delta"] isKindOfClass:[NSNumber class]] ? [a[@"delta"] doubleValue] : 1.0;
+            q_ios_send_scroll(_sunriseMode, 0.0, delta);
+        } else if ([type isEqualToString:@"sendText"]) {
+            NSString *txt = [a[@"text"] isKindOfClass:[NSString class]] ? a[@"text"] : @"";
+            BOOL enter = a[@"sendEnter"] ? [a[@"sendEnter"] boolValue] : YES;
+            [self sendQuickText:txt sendEnter:enter];
+        } else if ([type isEqualToString:@"toggleLayers"]) {
+            NSArray *layers = [a[@"layers"] isKindOfClass:[NSArray class]] ? a[@"layers"] : nil;
+            if (layers.count > 0) {
+                NSString *first = [layers[0] isKindOfClass:[NSString class]] ? layers[0] : @"";
+                if (first.length > 0) {
+                    BOOL next = ![_layerVisible[first] boolValue];
+                    for (id lid in layers) {
+                        if ([lid isKindOfClass:[NSString class]] && [(NSString *)lid length] > 0) {
+                            _layerVisible[(NSString *)lid] = @(next);
+                        }
+                    }
+                    [self refreshVisibility];
+                }
+            }
+        } else if ([type isEqualToString:@"special"]) {
+            NSString *act = [a[@"action"] isKindOfClass:[NSString class]] ? a[@"action"] : @"";
+            if ([act isEqualToString:@"ime"]) [self openIme];
+            else if ([act isEqualToString:@"sensitivity"]) [self openSens];
+            else if ([act isEqualToString:@"menu"]) [self toggleMenu];
+            else if ([act isEqualToString:@"mouse_toggle"]) [self toggleMouse];
+            else if ([act isEqualToString:@"pick"]) {
+                q_ios_send_mouse(_sunriseMode, 2, 1);
+                q_ios_send_mouse(_sunriseMode, 2, 0);
+            } else if ([act isEqualToString:@"sprint"]) {
+                _sprinting = !_sprinting;
+                if (btn) {
+                    btn.toggleActive = _sprinting;
+                    [btn applyVisualActive:_sprinting];
+                }
+                q_ios_send_key(_sunriseMode, 341, _sprinting ? 1 : 0);
+            } else if ([act isEqualToString:@"gui_toggle"]) {
+                _guiHidden = !_guiHidden;
+                [self refreshVisibility];
+            }
+        }
+    }
 }
 
 - (void)sendQuickText:(NSString *)text sendEnter:(BOOL)sendEnter {

@@ -5234,6 +5234,46 @@ pub extern "C" fn quartz_controls_resolve_active_json(
     }
 }
 
+/// Android 端原生悬浮层直调 JNI：按真机物理像素与安全区实时求值当前激活布局，返回 JSON 字符串。
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_quartz_launcher_ControlLayoutStore_nativeResolveActiveJson(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    game_root: jni::objects::JString,
+    width: jni::sys::jfloat,
+    height: jni::sys::jfloat,
+    density: jni::sys::jfloat,
+    safe_left: jni::sys::jfloat,
+    safe_top: jni::sys::jfloat,
+    safe_right: jni::sys::jfloat,
+    safe_bottom: jni::sys::jfloat,
+) -> jni::sys::jstring {
+    let Ok(root_str) = env.get_string(&game_root) else {
+        return std::ptr::null_mut();
+    };
+    let root_path = std::path::PathBuf::from(root_str.to_string_lossy().as_ref());
+    let vp = quartz_core::control_import::ViewportSpec {
+        width: width as f64,
+        height: height as f64,
+        density: density as f64,
+        safe_left: safe_left as f64,
+        safe_top: safe_top as f64,
+        safe_right: safe_right as f64,
+        safe_bottom: safe_bottom as f64,
+    };
+    let Ok(Some(layout)) = quartz_core::control_runtime::resolve_active_layout_in_root(&root_path, vp) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(json) = serde_json::to_string(&layout) else {
+        return std::ptr::null_mut();
+    };
+    match env.new_string(json) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// 释放 `quartz_controls_resolve_active_json` 返回的字符串。
 #[no_mangle]
 pub extern "C" fn quartz_controls_free_string(ptr: *mut std::os::raw::c_char) {
