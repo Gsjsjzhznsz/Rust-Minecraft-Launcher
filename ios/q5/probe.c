@@ -11,3 +11,8 @@ JNIEXPORT jint JNICALL Java_QuartzProbe_bridgeMask(JNIEnv *env, jclass type) {
         if (dlsym(RTLD_DEFAULT, names[i])) mask |= 1 << i;
     return mask;
 }
+
+JNIEXPORT jint JNICALL Java_QuartzProbe_render(JNIEnv *env, jclass type) {
+    int (*draw)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "quartz_q6_render");
+    return draw ? draw() : -10;
+}

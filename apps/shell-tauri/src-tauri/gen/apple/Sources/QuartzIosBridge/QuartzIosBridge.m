@@ -1111,7 +1111,7 @@ static UIView *quartz_key_root_view(void) {
 
 // The diagnostic may only acquire an idle game surface on the main thread.
 CAMetalLayer *quartz_probe_game_begin(void) {
-    if (![NSThread isMainThread] || gQuartzSurfaceView || gQuartzJvmUsed ||
+    if (![NSThread isMainThread] || gQuartzSurfaceView || !gQuartzJvmUsed ||
         quartz_ios_surface_ready()) return nil;
     UIView *host = quartz_key_root_view();
     if (!host.window || CGRectIsEmpty(host.bounds)) return nil;
@@ -1256,23 +1256,28 @@ static UIViewController *q5Presenter(void) {
     return vc;
 }
 
+static BOOL q6Interpreter;
 static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q5-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
+    NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
+        @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6-hs-err-%p.log"]],
+        [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
+    if(q6Interpreter) [options addObject:@"-Xint"];
+    quartz_probe_event(q6Interpreter ? @"Q6 mode=interpreter" : @"Q6 mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
-        @"working_dir":docs,@"log_file":log,
-        @"jvm_args":@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
-                      [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]],
-        @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni]};
+        @"working_dir":docs,@"log_file":log,@"jvm_args":options,
+        @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios"]};
     NSData *json=[NSJSONSerialization dataWithJSONObject:plan options:0 error:nil];
     NSString *str=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     if(!str.length) { quartz_probe_event(@"Q5 JSON error"); return; }
-    [@"\n--- Q5 JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"\n--- Q6 JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
     int rc=quartz_ios_launch_game(str.UTF8String,root.fileSystemRepresentation);
     quartz_probe_event([NSString stringWithFormat:@"Q5 launch returned=%d",rc]);
     char detail[2048]={0};
@@ -1333,18 +1338,21 @@ static void q5Prompt(int attempt) {
         else quartz_probe_event(@"Q5b UI unavailable");
         return;
     }
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q5b · Java 17"
-        message:@"本次仅使用包内 Java 17。请先开启 JIT。测试会占用本次 JVM，完成后可能退出应用。"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6 · Java → GL"
+        message:@"请开启 JIT。iPad 选标准，iPhone 选解释模式。观察紫红色三角形，完成后可能退出。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
-    [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    for (NSNumber *mode in @[@NO,@YES]) {
+    [ask addAction:[UIAlertAction actionWithTitle:mode.boolValue?@"解释模式":@"标准模式" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        q6Interpreter=mode.boolValue;
         quartz_probe_event(@"Q5 prepare runtime");
-        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q5" message:@"正在检查包内 Java 17…"
+        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6" message:@"正在检查包内 Java 17…"
             preferredStyle:UIAlertControllerStyleAlert];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];
         });
     }]];
+    }
     [vc presentViewController:ask animated:YES completion:nil];
     quartz_probe_event(@"Q5 prompt");
 }

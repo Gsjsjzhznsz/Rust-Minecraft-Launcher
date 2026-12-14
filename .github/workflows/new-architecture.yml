@@ -23,7 +23,7 @@ jobs:
 
       # ---- 工具链 ----
       - name: Test instructions
-        run: cat ios/q5/Q5b.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat ios/q5/Q6.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Java 17 and JNI on runner
         run: |
@@ -35,6 +35,7 @@ jobs:
           "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar" QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
+          grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
 
       - name: Rust stable + iOS target
         run: |
@@ -190,6 +191,7 @@ jobs:
           EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
           test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
           xcrun dyld_info -exports "$APPDIR/$EXEC" > "$RUNNER_TEMP/quartz-exports"
+          grep -w _quartz_q6_render "$RUNNER_TEMP/quartz-exports"
           echo '### Quartz iOS · dyld exports' >> "$GITHUB_STEP_SUMMARY"
           while read -r sym; do
             if grep -qw "$sym" "$RUNNER_TEMP/quartz-exports"; then state=visible; else state=missing; fi
@@ -241,6 +243,7 @@ jobs:
           ldid -S "$JNI"
           xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
           grep -w _Java_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
+          grep -w _Java_QuartzProbe_render "$RUNNER_TEMP/q5.exports"
           manifest="$PWD/ios/q2/angle.sha256"
           (
             cd "$APPDIR/Frameworks"
@@ -275,7 +278,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q5b-IPA
+          name: Quartz-Q6-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0

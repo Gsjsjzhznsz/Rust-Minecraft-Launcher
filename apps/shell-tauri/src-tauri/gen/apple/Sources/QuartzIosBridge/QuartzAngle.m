@@ -10,19 +10,19 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 
 #define LOG(...) quartz_probe_event([NSString stringWithFormat:__VA_ARGS__])
 #define LOAD(lib, ret, fn, ...) ret (*fn)(__VA_ARGS__) = (void *)dlsym(lib,#fn); \
-    if (!fn) { LOG(@"ANGLE missing %s",#fn); return; }
+    if (!fn) { LOG(@"ANGLE missing %s",#fn); return -1; }
 #define E(...) LOAD(e,__VA_ARGS__)
 #define G(...) LOAD(g,__VA_ARGS__)
 #define CHECK(call) if (!(call)) { LOG(@"EGL fail %s error=%x",#call,eglGetError()); goto done; }
 
-static void runAngle(CAMetalLayer *layer, BOOL desktop) {
+static int runAngle(CAMetalLayer *layer, BOOL desktop) {
     LOG(@"BEGIN %@ %@", desktop?@"GL32_CORE":@"ES3",layer?@"window":@"pbuffer");
     NSString *dir = NSBundle.mainBundle.privateFrameworksPath;
     // Retain image handles for process lifetime. Do not publish GL names globally.
     void *g = dlopen([[dir stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"] fileSystemRepresentation], RTLD_NOW|RTLD_LOCAL);
-    if (!g) { LOG(@"GLES load failed %s",dlerror()); return; }
+    if (!g) { LOG(@"GLES load failed %s",dlerror()); return -1; }
     void *e = dlopen([[dir stringByAppendingPathComponent:@"libEGL.framework/libEGL"] fileSystemRepresentation], RTLD_NOW|RTLD_LOCAL);
-    if (!e) { LOG(@"EGL load failed %s",dlerror()); return; }
+    if (!e) { LOG(@"EGL load failed %s",dlerror()); return -1; }
     E(void *,eglGetDisplay,void *)
     E(unsigned,eglInitialize,void *,int *,int *)
     E(unsigned,eglBindAPI,unsigned)
@@ -68,7 +68,7 @@ static void runAngle(CAMetalLayer *layer, BOOL desktop) {
     G(void,glReadPixels,int,int,int,int,unsigned,unsigned,void *)
     G(int,glGetUniformLocation,unsigned,const char *)
     G(void,glUniform1f,int,float)
-    int major=0,minor=0,n=0,w=0,h=0,ok=0,frames=0;
+    int major=0,minor=0,n=0,w=0,h=0,ok=0,frames=0,verified=0;
     void *cfg=NULL,*surface=NULL,*ctx=NULL;
     const int attrs[]={0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3025,24,
                        0x3033,layer?4:1,0x3040,desktop?8:64,0x3038};
@@ -140,8 +140,10 @@ static void runAngle(CAMetalLayer *layer, BOOL desktop) {
             unsigned char p[4]={0},q[4]={0};
             glReadPixels(w/2,h/2,1,1,0x1908,0x1401,p);
             glReadPixels(1,1,1,1,0x1908,0x1401,q);
+            BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70;
+            if(valid) verified++;
             LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
-                (desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70?@"OK":@"FAIL");
+                valid?@"OK":@"FAIL");
         }
         unsigned err=glGetError();
         if(err){LOG(@"GL error=%x",err);break;}
@@ -160,39 +162,37 @@ done:
     }
     eglReleaseThread();
     LOG(@"ANGLE end");
+    return verified==2 ? frames : -2;
 }
 
-// Exercise the same UIKit view and Rust registration used by Quartz iOS.
-static void attachAngle(int attempt, BOOL desktop) {
-    CAMetalLayer *layer=quartz_probe_game_begin();
-    if(!layer){
-        if(attempt<8) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),
-            dispatch_get_main_queue(),^{attachAngle(attempt+1,desktop);});
-        else LOG(@"GAME surface unavailable");
-        return;
-    }
-    LOG(@"GAME %@ ready=%d size=%.0fx%.0f",desktop?@"core":@"es",
-        quartz_ios_surface_ready(),layer.drawableSize.width,layer.drawableSize.height);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),
-        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        @autoreleasepool {runAngle(layer,desktop);}
-        dispatch_async(dispatch_get_main_queue(),^{
-            quartz_probe_game_end(layer);
-            LOG(@"GAME after dispose ready=%d",quartz_ios_surface_ready());
-            if(!desktop) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),
-                dispatch_get_main_queue(),^{attachAngle(0,YES);});
-            else LOG(@"Q4 end");
+
+// JNI calls from a Java worker. Only UIKit operations go to the main queue.
+__attribute__((visibility("default"),used))
+int quartz_q6_render(void) {
+    @autoreleasepool {
+        if (NSThread.isMainThread) return -11;
+        LOG(@"Q6 Java thread requesting surface");
+        dispatch_semaphore_t ready=dispatch_semaphore_create(0);
+        __block CAMetalLayer *layer=nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            layer=quartz_probe_game_begin();
+            dispatch_semaphore_signal(ready);
         });
-    });
-}
-
-void quartz_angle_start(void) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        @autoreleasepool {
-            runAngle(nil,NO);
-            runAngle(nil,YES);
+        if(dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))){
+            dispatch_async(dispatch_get_main_queue(), ^{quartz_probe_game_end(layer);});
+            LOG(@"Q6 UIKit timeout");
+            return -12;
         }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),
-            dispatch_get_main_queue(),^{attachAngle(0,NO);});
-    });
+        if(!layer) return -13;
+        usleep(250000);
+        int result=runAngle(layer,YES);
+        dispatch_semaphore_t finished=dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            quartz_probe_game_end(layer);
+            LOG(@"Q6 disposed ready=%d",quartz_ios_surface_ready());
+            dispatch_semaphore_signal(finished);
+        });
+        if(dispatch_semaphore_wait(finished,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))) return -14;
+        return quartz_ios_surface_ready() ? -15 : result;
+    }
 }
