@@ -767,6 +767,46 @@ static void quartz_crash_hooks_install(void) {
     });
 }
 
+static void quartz_sunrise_atexit_handler(void) {
+    if (strncmp(g_quartz_crash_stage, "sunrise", 7) == 0 && g_quartz_crash_dir[0]) {
+        char path[384];
+        char line[256];
+        int n = snprintf(line, sizeof(line),
+            "Quartz iOS atexit during stage: %s\n", g_quartz_crash_stage);
+        if (n > 0) {
+            snprintf(path, sizeof(path), "%s/signal-crash.log", g_quartz_crash_dir);
+            int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd >= 0) {
+                (void)write(fd, line, (size_t)n);
+                void *frames[32];
+                int nframes = backtrace(frames, 32);
+                if (nframes > 0) backtrace_symbols_fd(frames, nframes, fd);
+                close(fd);
+            }
+        }
+    }
+}
+
+void quartz_ios_install_crash_hooks(const char *stage) {
+    quartz_crash_hooks_install();
+    if (stage && stage[0]) {
+        snprintf(g_quartz_crash_stage, sizeof(g_quartz_crash_stage), "%s", stage);
+    }
+    static dispatch_once_t atexitOnce;
+    dispatch_once(&atexitOnce, ^{
+        atexit(quartz_sunrise_atexit_handler);
+    });
+}
+
+void quartz_ios_redirect_stderr(const char *path) {
+    if (!path || !path[0]) return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        dup2(fd, STDERR_FILENO);
+        close(fd);
+    }
+}
+
 // 阶段标记：写入当前阶段（崩溃时进 crash log）+ 追加到启动日志 fd。
 static void quartz_stage_mark(int lfd, const char *stage) {
     snprintf(g_quartz_crash_stage, sizeof(g_quartz_crash_stage), "%s", stage);
@@ -1064,6 +1104,9 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             int src = quartz_ios_surface_create(pw, ph);
             QLOG(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
         }
+        BOOL hasTxm = DeviceHasTXM();
+        setenv("XNU_HAS_TXM", hasTxm ? "1" : "0", 1);
+        QLOG(@"[QuartzIosBridge] pre-JLI DeviceHasTXM=%d XNU_HAS_TXM=%s", hasTxm, getenv("XNU_HAS_TXM") ?: "(null)");
         gQuartzJvmUsed = YES;
         char host_err[512] = {0};
         int rc = quartz_ios_host_launch(

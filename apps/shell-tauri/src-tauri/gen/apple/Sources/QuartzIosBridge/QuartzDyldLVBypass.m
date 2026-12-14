@@ -559,6 +559,13 @@ int quartz_ios_needs_mirrored_codecache(void) {
     return qDeviceHasJITFlags(QJIT_FLAG_FORCE_MIRRORED) ? 1 : 0;
 }
 
+// OpenJDK iOS 26 JIT26 patch looks up dlsym(RTLD_DEFAULT, "DeviceHasTXM") first,
+// then falls back to getenv("XNU_HAS_TXM"). Export the exact symbol and set the env var.
+__attribute__((visibility("default"), used))
+BOOL DeviceHasTXM(void) {
+    return qDeviceHasJITFlags(QJIT_FLAG_HAS_TXM);
+}
+
 #pragma mark - ③ 握手编排（JavaLauncher.m Task301/302/342 同源）
 
 // Task302：死调试器残留异常端口清除 —— StikDebug 会话中途被杀后，其登记的
@@ -655,7 +662,9 @@ int quartz_dyldlv_prepare(void) {
         // requiresTXMWorkaround（Prisma 口径 = FORCE_MIRRORED 与 HAS_TXM 同时
         // 成立）：RX 映射被 TXM 拦截 → dyld 补丁与 JIT 区域都要走调试器通道
         BOOL txmWorkaround = qDeviceHasJITFlags(QJIT_FLAG_FORCE_MIRRORED | QJIT_FLAG_HAS_TXM);
-        QLOG(@"[QuartzDyldLV] prepare: txmWorkaround=%d", txmWorkaround);
+        BOOL hasTxm = qDeviceHasJITFlags(QJIT_FLAG_HAS_TXM);
+        setenv("XNU_HAS_TXM", hasTxm ? "1" : "0", 1);
+        QLOG(@"[QuartzDyldLV] prepare: txmWorkaround=%d hasTxm=%d (XNU_HAS_TXM=%s)", txmWorkaround, hasTxm, hasTxm ? "1" : "0");
 
         // UniversalJIT26.js 导出 Documents（StikDebug「Assign Script」手动指派
         // 的取证源；Prisma 每次启动导出同款，幂等覆盖）

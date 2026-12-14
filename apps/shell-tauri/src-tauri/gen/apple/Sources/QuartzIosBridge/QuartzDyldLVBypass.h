@@ -52,5 +52,6 @@ void quartz_ios_set_log_file(const char *_Nullable path);
 void quartz_ios_log_line(NSString *msg);
 int quartz_dyldlv_prepare(void);
 int quartz_ios_needs_mirrored_codecache(void);
+BOOL DeviceHasTXM(void);
 
 NS_ASSUME_NONNULL_END
