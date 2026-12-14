@@ -140,11 +140,18 @@ export type CrashSummary = {
   category: string;
   headline: string;
 };
-export type ControlButtonKind = "key" | "mouse" | "scroll" | "special" | "joystick";
+export type ControlButtonKind = "key" | "mouse" | "scroll" | "special" | "joystick" | "drawer";
+export type ControlLayer = {
+  id: string;
+  name: string;
+  defaultVisible: boolean;
+  visibility: "menu" | "game" | "both";
+};
 export type ControlButton = {
   id: string;
   kind: ControlButtonKind;
   key?: number | null;
+  keys?: number[] | null;
   mouseButton?: number | null;
   hold?: boolean | null;
   scrollDelta?: number | null;
@@ -157,12 +164,35 @@ export type ControlButton = {
   visibility: "menu" | "game" | "both";
   opacity?: number | null;
   doubleTapSprint?: boolean | null;
+  toggle?: boolean | null;
+  passThrough?: boolean | null;
+  swipeable?: boolean | null;
+  layer?: string | null;
+  targetLayer?: string | null;
+  text?: string | null;
+  sendEnter?: boolean | null;
+  forwardLock?: boolean | null;
+  bgColor?: string | null;
+  strokeColor?: string | null;
+  textColor?: string | null;
+  cornerRadius?: number | null;
+  strokeWidth?: number | null;
 };
 export type ControlLayout = {
   id: string;
   name: string;
   canvas: [number, number];
+  layers?: ControlLayer[];
+  sourceFormat?: string | null;
   buttons: ControlButton[];
+};
+export type ControlImportReport = {
+  format: string;
+  formatLabel: string;
+  layout: ControlLayout;
+  importedButtons: number;
+  importedLayers: number;
+  warnings: string[];
 };
 
 export type MsPrompt = { userCode: string; verificationUri: string; message?: string | null };

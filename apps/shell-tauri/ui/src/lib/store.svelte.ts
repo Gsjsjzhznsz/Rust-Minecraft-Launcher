@@ -31,6 +31,7 @@ import {
   type CrashSummary,
   type Diagnostics,
   type ControlLayout,
+  type ControlImportReport,
   type MsPrompt,
   type MsResult,
   type Page,
@@ -920,6 +921,30 @@ export async function removeControlLayout(id: string) {
     toast("布局已删除", "ok");
   } catch (e) {
     toast(String(e), "err");
+  }
+}
+
+export async function importControlLayout(
+  payload: string,
+  opts?: { id?: string; name?: string; activate?: boolean },
+): Promise<ControlImportReport | null> {
+  try {
+    const rep = await invoke<ControlImportReport>("import_control_layout", {
+      payload,
+      id: opts?.id ?? null,
+      name: opts?.name ?? null,
+      activate: opts?.activate ?? false,
+    });
+    await loadControlLayouts();
+    const warnNote = rep.warnings?.length ? `（${rep.warnings.length} 条兼容提示）` : "";
+    toast(
+      `已导入「${rep.layout.name}」（识别为 ${rep.formatLabel}，${rep.importedButtons} 键 / ${rep.importedLayers} 图层）${warnNote}`,
+      "ok",
+    );
+    return rep;
+  } catch (e) {
+    toast(`导入控件失败：${e}`, "err");
+    return null;
   }
 }
 

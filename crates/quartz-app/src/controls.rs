@@ -313,6 +313,8 @@ pub fn build_preset_layout(preset_id: &str, target_id: &str) -> Result<ControlLa
             id: clean_id.into(),
             name: "全能触控".into(),
             canvas: [1280, 720],
+            layers: Vec::new(),
+            source_format: None,
             buttons: vec![
                 btn_joystick("joy_move", 56, 420, 210),
                 btn_special("sprint", "疾跑", "sprint", 118, 336, 86, 56),
@@ -337,6 +339,8 @@ pub fn build_preset_layout(preset_id: &str, target_id: &str) -> Result<ControlLa
                 id: clean_id.into(),
                 name: "四指 PvP".into(),
                 canvas: [1280, 720],
+                layers: Vec::new(),
+                source_format: None,
                 buttons: vec![
                     w_btn,
                     btn_key("a", "A", 65, 32, 474, 92, 82),
@@ -357,6 +361,8 @@ pub fn build_preset_layout(preset_id: &str, target_id: &str) -> Result<ControlLa
             id: clean_id.into(),
             name: "极简纯净".into(),
             canvas: [1280, 720],
+            layers: Vec::new(),
+            source_format: None,
             buttons: vec![
                 btn_joystick("joy_min", 56, 440, 196),
                 btn_key("jump", "跳", 32, 1100, 500, 120, 116),
@@ -402,35 +408,26 @@ pub fn export_layout(id: &str) -> Result<Value, String> {
     }))
 }
 
-/// 导入 JSON 布局包（同时支持 v2 含主题包与纯 `ControlLayout` JSON）。
+/// 通用导入任意主流启动器控件布局（Quartz / Pojav / Mojo / Amethyst / FCL / Zalith Launcher 2）。
 pub fn import_layout(id: &str, payload: &str, activate: bool) -> Result<Value, String> {
-    let trimmed = id.trim();
-    if trimmed.is_empty() {
-        return Err("布局 ID 不能为空".into());
+    let id_opt = Some(id.trim()).filter(|s| !s.is_empty());
+    let report = quartz_core::control_import::import_any_layout(payload, id_opt, None)?;
+    if let Some(theme_val) = &report.theme {
+        let _ = theme_update(theme_val);
     }
-    let parsed: Value =
-        serde_json::from_str(payload).map_err(|e| format!("导入内容不是合法 JSON：{e}"))?;
-    let mut layout: ControlLayout =
-        if parsed.get("format").and_then(Value::as_str) == Some("quartz-controls-v2") {
-            if let Some(theme_val) = parsed.get("theme") {
-                let _ = theme_update(theme_val);
-            }
-            let inner = parsed
-                .get("layout")
-                .cloned()
-                .ok_or_else(|| "v2 布局包缺少 layout 字段".to_string())?;
-            serde_json::from_value(inner).map_err(|e| format!("布局结构无效：{e}"))?
-        } else {
-            serde_json::from_value(parsed).map_err(|e| format!("布局结构无效：{e}"))?
-        };
-    layout.id = trimmed.to_string();
-    write_layout(&layout)?;
+    write_layout(&report.layout)?;
     if activate {
-        set_active_layout(trimmed)?;
+        set_active_layout(&report.layout.id)?;
     }
     Ok(json!({
         "imported": true,
-        "id": trimmed,
+        "id": report.layout.id,
+        "format": report.format,
+        "formatLabel": report.format_label,
+        "importedButtons": report.imported_buttons,
+        "importedLayers": report.imported_layers,
+        "warnings": report.warnings,
         "activated": activate,
+        "layout": report.layout,
     }))
 }

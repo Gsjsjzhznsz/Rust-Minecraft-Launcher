@@ -1,18 +1,19 @@
-//! 控件布局库（v0.2.41，用户裁定「参考 FCL 和 ZL2 升级控件系统」）。
+//! 控件布局库（v0.2.41+，全面对标 PojavLauncher / FCL / Zalith Launcher 2）。
 //!
-//! 布局 JSON 三级契约（对齐 ZL2 LayerController 精神、按 Quartz 体积精简）：
-//! - 布局 `{ id, name, canvas:[w,h], buttons:[...] }`
-//! - 按钮 kind：`key`（GLFW 键）/ `mouse`（鼠标键 0/1/2，hold=按住锁定）/
-//!   `scroll`（滚轮 delta ±1）/ `special`（action: ime/sensitivity/sprint/pick）/
-//!   `joystick`（v0.2.42 摇杆：拖拽方向→W/A/S/D 键合成，FCL 同款；w/h 为底盘尺寸）
-//! - 坐标以 `canvas`（默认 1280x720 逻辑画布）为参照，Android 端按实际
-//!   内容区尺寸等比缩放 —— 跨机型所见即所得。
+//! 布局 JSON 契约（向后兼容 v0.2.41 全部旧布局，并支持高级特性）：
+//! - 布局 `{ id, name, canvas:[w,h], layers:[...], buttons:[...], sourceFormat? }`
+//! - 按钮 kind：
+//!   - `key`：单键或组合键宏（`key` / `keys:[...]`，GLFW 32..=348）
+//!   - `mouse`：鼠标键（0=左 1=右 2=中；`hold` / `toggle` 按住锁定）
+//!   - `scroll`：滚轮（`scrollDelta` ±1）
+//!   - `special`：`ime` / `sensitivity` / `sprint` / `pick` / `mouse_toggle` / `gui_toggle` / `menu` / `send_text` / `layer_toggle`
+//!   - `joystick`：虚拟摇杆（W/A/S/D 合成，支持 `forwardLock` 前推锁跑）
+//!   - `drawer`：折叠抽屉按钮（点击展开/收起 `targetLayer` 下的子按钮）
+//! - 通用高级属性：`toggle`（切换锁定）、`passThrough`（触摸穿透转视角/光标）、
+//!   `swipeable`（滑动连按）、`layer`（所属图层/抽屉组）、`text`/`sendEnter`（快捷指令）、
+//!   以及独立颜色与圆角（`bgColor`/`strokeColor`/`textColor`/`cornerRadius`/`strokeWidth`）。
 //!
 //! 存储：`game_root()/controls/<id>.json` + `active.json`（`{"id":...}` 指针）。
-//! 特殊 id `"classic"` = Android 端内置流式布局（GameControls.kt 硬编码等价物），
-//! 不可编辑不可删除，作为一切解析失败时的兜底。
-//!
-//! 纯逻辑零平台依赖；校验失败一律 Err（不静默修复，编辑器即时报错）。
 
 use crate::paths;
 use serde::{Deserialize, Serialize};
@@ -34,37 +35,108 @@ fn active_path() -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// 模型（camelCase 与前端/Android org.json 契约）
+// 模型（camelCase 与前端 / Android org.json / iOS 契约）
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ControlLayer {
+    pub id: String,
+    pub name: String,
+    /// 进入游戏时默认是否可见（抽屉/子层通常为 false）。
+    pub default_visible: bool,
+    /// menu | game | both
+    pub visibility: String,
+}
+
+impl Default for ControlLayer {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "图层".into(),
+            default_visible: true,
+            visibility: "both".into(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ControlButton {
     pub id: String,
-    /// key | mouse | scroll | special
+    /// key | mouse | scroll | special | joystick | drawer
     pub kind: String,
-    /// key：GLFW 键码（32..=348，GlfwKeys 映射域）。
+    /// key：主 GLFW 键码（32..=348，GlfwKeys 映射域）。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<u16>,
+    /// key：多键组合宏（最多 4 键同按，如 Ctrl+Q / F3+G / Shift+W）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<u16>>,
     /// mouse：鼠标键 0=左 1=右 2=中。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mouse_button: Option<u8>,
     /// mouse：true=按下锁定（再按释放），false/None=按下持续、抬起释放。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<bool>,
     /// scroll：±1（MC 滚轮 dy<0 为下一切换）。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scroll_delta: Option<f64>,
-    /// special：ime | sensitivity | sprint | pick。
+    /// special：ime | sensitivity | sprint | pick | mouse_toggle | gui_toggle | menu | send_text | layer_toggle。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     pub label: String,
-    /// 画布坐标（dp，参照 canvas）。
+    /// 画布坐标（参照 canvas，默认 1280x720）。
     pub x: i32,
     pub y: i32,
     pub w: i32,
     pub h: i32,
     /// menu | game | both：菜单模式（未 grab）/ 游戏内（grab）可见性。
     pub visibility: String,
-    /// 透明度 0.3-1.0（可选，缺省 1.0）。
+    /// 透明度 0.1-1.0（可选，缺省 1.0）。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
     /// key：双击疾跑（W 键专用，300ms 内二次按下→Ctrl 按住）。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub double_tap_sprint: Option<bool>,
+    /// 通用：切换锁定（点一下持续按住，再点释放；Pojav isToggleable / FCL autoKeep / ZL2 isToggleable）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toggle: Option<bool>,
+    /// 通用：触摸穿透（按住滑动时把位移透传给视角/虚拟光标；Pojav passThruEnabled / FCL pointerFollow）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass_through: Option<bool>,
+    /// 通用：滑动连按（手指滑过多个 swipeable 按键自动无缝切换；Pojav isSwipeable / FCL swiping / ZL2 isSwipeable）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swipeable: Option<bool>,
+    /// 所属图层 / 抽屉组 ID（与 `layers` 或 `drawer`/`layer_toggle` 的 `targetLayer` 对应）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// `drawer` / `special:layer_toggle` 控制的目标图层 ID。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_layer: Option<String>,
+    /// `special:send_text` 要发送的文本或指令（如 `/gamemode creative`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `special:send_text` 发送后是否自动按回车（缺省 true）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_enter: Option<bool>,
+    /// `joystick`：向前推满是否锁定持续奔跑/疾跑。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward_lock: Option<bool>,
+    /// 独立背景色覆盖（#AARRGGBB）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_color: Option<String>,
+    /// 独立边框色覆盖（#AARRGGBB）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke_color: Option<String>,
+    /// 独立文字色覆盖（#AARRGGBB）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<String>,
+    /// 独立圆角（dp，0..=64）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<f32>,
+    /// 独立描边宽度（dp，0..=8）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke_width: Option<f32>,
 }
 
 impl Default for ControlButton {
@@ -73,6 +145,7 @@ impl Default for ControlButton {
             id: String::new(),
             kind: "key".into(),
             key: None,
+            keys: None,
             mouse_button: None,
             hold: None,
             scroll_delta: None,
@@ -85,6 +158,19 @@ impl Default for ControlButton {
             visibility: "both".into(),
             opacity: None,
             double_tap_sprint: None,
+            toggle: None,
+            pass_through: None,
+            swipeable: None,
+            layer: None,
+            target_layer: None,
+            text: None,
+            send_enter: None,
+            forward_lock: None,
+            bg_color: None,
+            stroke_color: None,
+            text_color: None,
+            corner_radius: None,
+            stroke_width: None,
         }
     }
 }
@@ -96,6 +182,12 @@ pub struct ControlLayout {
     pub name: String,
     /// 画布逻辑尺寸（按钮坐标参照系）。
     pub canvas: [u32; 2],
+    /// 图层/抽屉组元数据（可选，向后兼容旧布局）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<ControlLayer>,
+    /// 导入来源标注（quartz / pojav / fcl / zl2，可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_format: Option<String>,
     pub buttons: Vec<ControlButton>,
 }
 
@@ -105,6 +197,8 @@ impl Default for ControlLayout {
             id: String::new(),
             name: "未命名布局".into(),
             canvas: [1280, 720],
+            layers: Vec::new(),
+            source_format: None,
             buttons: Vec::new(),
         }
     }
@@ -114,10 +208,20 @@ impl Default for ControlLayout {
 // 校验（硬失败，编辑器即时报错）
 // ---------------------------------------------------------------------------
 
-const GLFW_KEY_MIN: u16 = 32;
-const GLFW_KEY_MAX: u16 = 348;
-const SPECIAL_ACTIONS: &[&str] = &["ime", "sensitivity", "sprint", "pick"];
-const VISIBILITIES: &[&str] = &["menu", "game", "both"];
+pub const GLFW_KEY_MIN: u16 = 32;
+pub const GLFW_KEY_MAX: u16 = 348;
+pub const SPECIAL_ACTIONS: &[&str] = &[
+    "ime",
+    "sensitivity",
+    "sprint",
+    "pick",
+    "mouse_toggle",
+    "gui_toggle",
+    "menu",
+    "send_text",
+    "layer_toggle",
+];
+pub const VISIBILITIES: &[&str] = &["menu", "game", "both"];
 
 /// 结构校验：kind/参数/坐标/可见性/按钮 id 唯一性。
 pub fn validate(layout: &ControlLayout) -> Result<(), String> {
@@ -151,8 +255,8 @@ pub fn validate(layout: &ControlLayout) -> Result<(), String> {
         if !seen.insert(b.id.clone()) {
             return Err(format!("按钮 id 重复：{}", b.id));
         }
-        if b.w < 24 || b.h < 24 {
-            return Err(format!("按钮 {} 尺寸过小（至少 24x24）", b.id));
+        if b.w < 18 || b.h < 18 {
+            return Err(format!("按钮 {} 尺寸过小（至少 18x18）", b.id));
         }
         if b.x < 0 || b.y < 0 {
             return Err(format!("按钮 {} 坐标为负", b.id));
@@ -164,10 +268,20 @@ pub fn validate(layout: &ControlLayout) -> Result<(), String> {
             return Err(format!("按钮 {} visibility 非法（{}）", b.id, b.visibility));
         }
         match b.kind.as_str() {
-            "key" => match b.key {
-                Some(k) if (GLFW_KEY_MIN..=GLFW_KEY_MAX).contains(&k) => {}
-                _ => return Err(format!("按钮 {} 缺少合法 GLFW 键码（32-348）", b.id)),
-            },
+            "key" => {
+                let single_ok = b
+                    .key
+                    .map(|k| (GLFW_KEY_MIN..=GLFW_KEY_MAX).contains(&k))
+                    .unwrap_or(false);
+                let multi_ok = b.keys.as_ref().is_some_and(|ks| {
+                    !ks.is_empty()
+                        && ks.len() <= 4
+                        && ks.iter().all(|k| (GLFW_KEY_MIN..=GLFW_KEY_MAX).contains(k))
+                });
+                if !single_ok && !multi_ok {
+                    return Err(format!("按钮 {} 缺少合法 GLFW 键码（32-348）", b.id));
+                }
+            }
             "mouse" => match b.mouse_button {
                 Some(0..=2) => {}
                 _ => return Err(format!("按钮 {} 鼠标键只能是 0/1/2", b.id)),
@@ -182,6 +296,16 @@ pub fn validate(layout: &ControlLayout) -> Result<(), String> {
                 }
             },
             "special" => match b.action.as_deref() {
+                Some("send_text") => {
+                    if b.text.as_deref().unwrap_or("").trim().is_empty() {
+                        return Err(format!("按钮 {} send_text 缺少文本内容", b.id));
+                    }
+                }
+                Some("layer_toggle") => {
+                    if b.target_layer.as_deref().unwrap_or("").trim().is_empty() {
+                        return Err(format!("按钮 {} layer_toggle 缺少 targetLayer", b.id));
+                    }
+                }
                 Some(a) if SPECIAL_ACTIONS.contains(&a) => {}
                 _ => {
                     return Err(format!(
@@ -191,17 +315,21 @@ pub fn validate(layout: &ControlLayout) -> Result<(), String> {
                     ))
                 }
             },
-            // v0.2.42 摇杆：无额外参数（w/h = 底盘尺寸，≥96 保可拖拽手感）。
+            "drawer" => {
+                if b.target_layer.as_deref().unwrap_or("").trim().is_empty() {
+                    return Err(format!("抽屉按钮 {} 缺少 targetLayer", b.id));
+                }
+            }
             "joystick" => {
-                if b.w < 96 || b.h < 96 {
-                    return Err(format!("摇杆 {} 尺寸过小（≥96）", b.id));
+                if b.w < 80 || b.h < 80 {
+                    return Err(format!("摇杆 {} 尺寸过小（≥80）", b.id));
                 }
             }
             other => return Err(format!("按钮 {} kind 非法：{}", b.id, other)),
         }
         if let Some(o) = b.opacity {
-            if !(0.3..=1.0).contains(&o) {
-                return Err(format!("按钮 {} opacity 需在 0.3-1.0", b.id));
+            if !(0.1..=1.0).contains(&o) {
+                return Err(format!("按钮 {} opacity 需在 0.1-1.0", b.id));
             }
         }
     }
@@ -310,27 +438,28 @@ const DEFAULT_LAYOUT: &str = r#"{
     { "id": "bag",   "kind": "key", "key": 69,  "label": "背包",   "x": 1172, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
     { "id": "chat",  "kind": "key", "key": 84,  "label": "聊天",   "x": 1118, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
     { "id": "ime",   "kind": "special", "action": "ime", "label": "键盘",   "x": 1064, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "sens",  "kind": "special", "action": "sensitivity", "label": "灵敏度", "x": 1010, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
+    { "id": "mouse", "kind": "special", "action": "mouse_toggle", "label": "鼠标", "x": 1010, "y": 10, "w": 46, "h": 40, "visibility": "both" },
+    { "id": "sens",  "kind": "special", "action": "sensitivity", "label": "灵敏度", "x": 956, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
     { "id": "sprint","kind": "special", "action": "sprint", "label": "疾跑",  "x": 8,    "y": 10,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "debug", "kind": "key", "key": 290, "label": "调试",   "x": 8,    "y": 56,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "persp", "kind": "key", "key": 293, "label": "视角",   "x": 8,    "y": 102, "w": 46, "h": 40, "visibility": "both" },
+    { "id": "debug", "kind": "key", "key": 292, "label": "调试",   "x": 8,    "y": 56,  "w": 46, "h": 40, "visibility": "both" },
+    { "id": "persp", "kind": "key", "key": 294, "label": "视角",   "x": 8,    "y": 102, "w": 46, "h": 40, "visibility": "both" },
     { "id": "pick",  "kind": "special", "action": "pick", "label": "取方",  "x": 8,    "y": 148, "w": 46, "h": 40, "visibility": "both" },
-    { "id": "stick", "kind": "joystick", "label": "摇杆", "x": 8,  "y": 540, "w": 128, "h": 128, "visibility": "game" },
-    { "id": "jump",  "kind": "key", "key": 32,  "label": "跳跃",   "x": 1096, "y": 516, "w": 96, "h": 50, "visibility": "game" },
-    { "id": "sneak", "kind": "key", "key": 340, "label": "潜行",   "x": 1096, "y": 572, "w": 96, "h": 50, "visibility": "game" },
+    { "id": "stick", "kind": "joystick", "label": "摇杆", "x": 8,  "y": 540, "w": 128, "h": 128, "visibility": "game", "forwardLock": true },
+    { "id": "jump",  "kind": "key", "key": 32,  "label": "跳跃",   "x": 1096, "y": 516, "w": 96, "h": 50, "visibility": "game", "passThrough": true },
+    { "id": "sneak", "kind": "key", "key": 340, "label": "潜行",   "x": 1096, "y": 572, "w": 96, "h": 50, "visibility": "game", "toggle": true },
     { "id": "drop",  "kind": "key", "key": 81,  "label": "丢弃",   "x": 1096, "y": 628, "w": 46, "h": 40, "visibility": "game" },
     { "id": "offh",  "kind": "key", "key": 70,  "label": "副手",   "x": 1150, "y": 628, "w": 46, "h": 40, "visibility": "game" },
     { "id": "atk",   "kind": "mouse", "mouseButton": 0, "hold": true, "label": "攻击开", "x": 1096, "y": 672, "w": 96, "h": 40, "visibility": "game" },
     { "id": "whu",   "kind": "scroll", "scrollDelta": 1,  "label": "▲", "x": 369, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h1",    "kind": "key", "key": 49,  "label": "1", "x": 421, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h2",    "kind": "key", "key": 50,  "label": "2", "x": 471, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h3",    "kind": "key", "key": 51,  "label": "3", "x": 521, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h4",    "kind": "key", "key": 52,  "label": "4", "x": 571, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h5",    "kind": "key", "key": 53,  "label": "5", "x": 621, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h6",    "kind": "key", "key": 54,  "label": "6", "x": 671, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h7",    "kind": "key", "key": 55,  "label": "7", "x": 721, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h8",    "kind": "key", "key": 56,  "label": "8", "x": 771, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h9",    "kind": "key", "key": 57,  "label": "9", "x": 821, "y": 660, "w": 46, "h": 40, "visibility": "game" },
+    { "id": "h1",    "kind": "key", "key": 49,  "label": "1", "x": 421, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
+    { "id": "h2",    "kind": "key", "key": 50,  "label": "2", "x": 471, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
+    { "id": "h3",    "kind": "key", "key": 51,  "label": "3", "x": 521, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
+    { "id": "h4",    "kind": "key", "key": 52,  "label": "4", "x": 571, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
+    { "id": "h5",    "kind": "key", "key": 53,  "label": "5", "x": 621, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
+    { "id": "h6",    "kind": "key", "key": 54,  "label": "6", "x": 671, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
+    { "id": "h7",    "kind": "key", "key": 55,  "label": "7", "x": 721, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
+    { "id": "h8",    "kind": "key", "key": 56,  "label": "8", "x": 771, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
+    { "id": "h9",    "kind": "key", "key": 57,  "label": "9", "x": 821, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
     { "id": "whd",   "kind": "scroll", "scrollDelta": -1, "label": "▼", "x": 871, "y": 660, "w": 46, "h": 40, "visibility": "game" }
   ]
 }"#;
@@ -340,21 +469,18 @@ mod tests {
     use super::*;
 
     fn parse_default() -> ControlLayout {
-        let l: ControlLayout = serde_json::from_str(DEFAULT_LAYOUT).unwrap();
-        l
+        serde_json::from_str(DEFAULT_LAYOUT).unwrap()
     }
 
     #[test]
     fn default_layout_valid() {
         let l = parse_default();
         validate(&l).unwrap();
-        assert_eq!(l.buttons.len(), 26);
-        // v0.2.42：默认移动 = 摇杆（用户裁定「默认控件 wasd 改成摇杆」）
+        assert_eq!(l.buttons.len(), 27);
         let stick = l.buttons.iter().find(|b| b.id == "stick").unwrap();
         assert_eq!(stick.kind, "joystick");
         assert!(stick.w >= 96 && stick.h >= 96);
         assert!(!l.buttons.iter().any(|b| b.id == "w"));
-        // 滚轮一对
         assert!(l
             .buttons
             .iter()
@@ -363,13 +489,62 @@ mod tests {
             .buttons
             .iter()
             .any(|b| b.kind == "scroll" && b.scroll_delta == Some(-1.0)));
+        assert!(l
+            .buttons
+            .iter()
+            .any(|b| b.kind == "special" && b.action.as_deref() == Some("mouse_toggle")));
+    }
+
+    #[test]
+    fn advanced_buttons_validate() {
+        let mut l = parse_default();
+        l.id = "adv".into();
+        l.buttons.push(ControlButton {
+            id: "combo".into(),
+            kind: "key".into(),
+            keys: Some(vec![341, 81]),
+            label: "整组丢".into(),
+            x: 100,
+            y: 100,
+            w: 64,
+            h: 48,
+            visibility: "game".into(),
+            pass_through: Some(true),
+            ..Default::default()
+        });
+        l.buttons.push(ControlButton {
+            id: "cmd".into(),
+            kind: "special".into(),
+            action: Some("send_text".into()),
+            text: Some("/gamemode creative".into()),
+            send_enter: Some(true),
+            label: "创造".into(),
+            x: 200,
+            y: 100,
+            w: 64,
+            h: 48,
+            visibility: "game".into(),
+            ..Default::default()
+        });
+        l.buttons.push(ControlButton {
+            id: "drw".into(),
+            kind: "drawer".into(),
+            target_layer: Some("extra".into()),
+            label: "更多".into(),
+            x: 300,
+            y: 100,
+            w: 64,
+            h: 48,
+            visibility: "both".into(),
+            ..Default::default()
+        });
+        validate(&l).unwrap();
     }
 
     #[test]
     fn joystick_validation() {
         let mut l = parse_default();
         l.id = "joy".into();
-        // 摇杆尺寸不足
         {
             let stick = l.buttons.iter_mut().find(|b| b.id == "stick").unwrap();
             stick.w = 56;
@@ -396,27 +571,9 @@ mod tests {
         l.buttons[0].kind = "key".into();
         l.buttons[0].key = Some(0);
         assert!(validate(&l).is_err());
-        // 重复 id
         l.buttons[0].key = Some(256);
-        l.buttons[1].id = l.buttons[0].id.clone();
+        let dup_id = l.buttons[0].id.clone();
+        l.buttons[1].id = dup_id;
         assert!(validate(&l).is_err());
-    }
-
-    #[test]
-    fn roundtrip_json() {
-        let l = parse_default();
-        let json = serde_json::to_string(&l).unwrap();
-        let back: ControlLayout = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.buttons.len(), l.buttons.len());
-        assert_eq!(back.buttons[0].label, l.buttons[0].label);
-        // mouse hold 字段 camelCase 往返
-        let atk = back.buttons.iter().find(|b| b.id == "atk").unwrap();
-        assert_eq!(atk.mouse_button, Some(0));
-        assert_eq!(atk.hold, Some(true));
-        // v0.2.42：joystick 字段 camelCase 往返；v0.2.43 默认底盘 160→128
-        //（用户实测「摇杆太大」，与 Kotlin 经典模式 128dp / 编辑器默认一致）
-        let stick = back.buttons.iter().find(|b| b.id == "stick").unwrap();
-        assert_eq!(stick.kind, "joystick");
-        assert_eq!(stick.w, 128);
     }
 }

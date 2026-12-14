@@ -986,10 +986,19 @@ extern void quartz_bridge_send_screen_size(int w, int h);
 static const int kQuartzGlfwPress = 1;
 static const int kQuartzGlfwRelease = 0;
 static const int kQuartzGlfwMouseButtonLeft = 0;
+static const int kQuartzGlfwMouseButtonRight = 1;
 
-// 主指 identity（UITouch 指针值，仅比较不持有；见 QuartzGameSurfaceView
-// touches 注释）。先于类定义声明：touches* 在 @implementation 内引用。
+// 主指 identity（UITouch 指针值，仅比较不持有）
 static void *gQuartzPrimaryTouchId = NULL;
+// 虚拟鼠标模式（默认 YES：相对拖动移动光标 + 轻点点击 + 双击拖拽；NO：直接触碰）
+static BOOL gQuartzVirtualMouseEnabled = YES;
+static CGPoint gQuartzCursorPt = {0, 0};
+static BOOL gQuartzCursorInit = NO;
+static CGPoint gQuartzDownPt = {0, 0};
+static CGPoint gQuartzLastPt = {0, 0};
+static BOOL gQuartzMoved = NO;
+static BOOL gQuartzDoubleTapDragging = NO;
+static NSTimeInterval gQuartzLastTapUpAt = 0;
 // 前向声明：static 变量先于 @interface 引用该类型（create/dispose 持引用）
 @class QuartzGameSurfaceView;
 // 当前 GameSurfaceView（create/dispose 串行路径访问；呈现循环主线程）
@@ -1114,44 +1123,167 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 // 由 GameControls 布局复用接入，本版不实现 —— 计划 M-i2 第 3 条输入范围）。
 // ---------------------------------------------------------------------------
 
-- (CGPoint)quartzPixelPointForTouch:(UITouch *)touch {
-    CGPoint loc = [touch locationInView:self]; // 点坐标（左上原点）
-    CGFloat scale = 1.0;
+- (CGFloat)quartzDisplayScale {
     if (self.window && self.window.screen) {
-        scale = self.window.screen.scale ?: 1.0;
-    } else {
-        scale = [UIScreen mainScreen].scale ?: 1.0;
+        return self.window.screen.scale ?: 1.0;
     }
-    return CGPointMake(loc.x * scale, loc.y * scale); // 像素（左上原点，无需翻转）
+    return [UIScreen mainScreen].scale ?: 1.0;
+}
+
+- (CGPoint)quartzPixelPointForTouch:(UITouch *)touch {
+    CGPoint loc = [touch locationInView:self];
+    CGFloat scale = [self quartzDisplayScale];
+    return CGPointMake(loc.x * scale, loc.y * scale);
+}
+
+- (CAShapeLayer *)quartzEnsureCursorLayer {
+    CAShapeLayer *cursor = (CAShapeLayer *)[self.layer valueForKey:@"quartzCursorLayer"];
+    if (!cursor) {
+        cursor = [CAShapeLayer layer];
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(0, 0)];
+        [path addLineToPoint:CGPointMake(0, 18)];
+        [path addLineToPoint:CGPointMake(5, 13.5)];
+        [path addLineToPoint:CGPointMake(9.5, 22)];
+        [path addLineToPoint:CGPointMake(12.5, 20.5)];
+        [path addLineToPoint:CGPointMake(8, 12)];
+        [path addLineToPoint:CGPointMake(14.5, 11.5)];
+        [path closePath];
+        cursor.path = path.CGPath;
+        cursor.fillColor = [UIColor whiteColor].CGColor;
+        cursor.strokeColor = [UIColor blackColor].CGColor;
+        cursor.lineWidth = 1.5;
+        cursor.zPosition = 9999;
+        [self.layer addSublayer:cursor];
+        [self.layer setValue:cursor forKey:@"quartzCursorLayer"];
+    }
+    if (![self viewWithTag:90991]) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.tag = 90991;
+        btn.frame = CGRectMake(MAX(12, self.bounds.size.width - 96), 14, 82, 30);
+        btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+        btn.layer.cornerRadius = 12;
+        btn.layer.borderWidth = 1.0;
+        btn.layer.borderColor = [[UIColor colorWithWhite:1.0 alpha:0.35] CGColor];
+        btn.backgroundColor = [UIColor colorWithRed:0.08 green:0.12 blue:0.18 alpha:0.78];
+        btn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [btn setTitle:gQuartzVirtualMouseEnabled ? @"鼠标·开" : @"鼠标·关" forState:UIControlStateNormal];
+        [btn addTarget:self action:@selector(quartzToggleVirtualMouse:) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:btn];
+    }
+    return cursor;
+}
+
+- (void)quartzToggleVirtualMouse:(UIButton *)sender {
+    gQuartzVirtualMouseEnabled = !gQuartzVirtualMouseEnabled;
+    [sender setTitle:gQuartzVirtualMouseEnabled ? @"鼠标·开" : @"鼠标·关" forState:UIControlStateNormal];
+    CAShapeLayer *cursor = [self quartzEnsureCursorLayer];
+    cursor.hidden = !gQuartzVirtualMouseEnabled;
+    if (gQuartzDoubleTapDragging) {
+        quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+        gQuartzDoubleTapDragging = NO;
+    }
+}
+
+- (void)quartzUpdateCursorVisual {
+    CAShapeLayer *cursor = [self quartzEnsureCursorLayer];
+    cursor.hidden = !gQuartzVirtualMouseEnabled;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    cursor.position = gQuartzCursorPt;
+    [CATransaction commit];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
+    if (!gQuartzCursorInit) {
+        gQuartzCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
+        gQuartzCursorInit = YES;
+        [self quartzUpdateCursorVisual];
+    }
+    // 虚拟鼠标模式下双指轻点 = 右键单击
+    if (gQuartzVirtualMouseEnabled && event.allTouches.count >= 2) {
+        CGFloat scale = [self quartzDisplayScale];
+        quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
+        quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonRight, kQuartzGlfwPress, 0);
+        quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonRight, kQuartzGlfwRelease, 0);
+        return;
+    }
     for (UITouch *t in touches) {
         if (gQuartzPrimaryTouchId == NULL) {
-            gQuartzPrimaryTouchId = (__bridge void *)t; // identity（不持有）
-            CGPoint p = [self quartzPixelPointForTouch:t];
-            quartz_bridge_send_cursor_pos((float)p.x, (float)p.y);
-            quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
+            gQuartzPrimaryTouchId = (__bridge void *)t;
+            CGPoint loc = [t locationInView:self];
+            gQuartzDownPt = loc;
+            gQuartzLastPt = loc;
+            gQuartzMoved = NO;
+            gQuartzDoubleTapDragging = NO;
+            CGFloat scale = [self quartzDisplayScale];
+            if (gQuartzVirtualMouseEnabled) {
+                // 虚拟鼠标开启：相对拖动模式，按下不跳光标、不立即按左键；双击按住拖动 = 左键拖拽
+                [self quartzUpdateCursorVisual];
+                quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
+                NSTimeInterval now = CACurrentMediaTime();
+                if (gQuartzLastTapUpAt > 0 && (now - gQuartzLastTapUpAt) <= 0.26) {
+                    gQuartzDoubleTapDragging = YES;
+                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
+                }
+            } else {
+                // 关闭虚拟鼠标：直接触碰
+                gQuartzCursorPt = loc;
+                [self quartzUpdateCursorVisual];
+                quartz_bridge_send_cursor_pos((float)(loc.x * scale), (float)(loc.y * scale));
+                quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
+            }
         }
     }
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    CGFloat scale = [self quartzDisplayScale];
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzPrimaryTouchId) {
-            CGPoint p = [self quartzPixelPointForTouch:t];
-            quartz_bridge_send_cursor_pos((float)p.x, (float)p.y);
+            CGPoint loc = [t locationInView:self];
+            if (fabs(loc.x - gQuartzDownPt.x) > 8.0 || fabs(loc.y - gQuartzDownPt.y) > 8.0) {
+                gQuartzMoved = YES;
+            }
+            if (gQuartzVirtualMouseEnabled) {
+                CGFloat dx = loc.x - gQuartzLastPt.x;
+                CGFloat dy = loc.y - gQuartzLastPt.y;
+                gQuartzLastPt = loc;
+                gQuartzCursorPt.x = MIN(MAX(0.0, gQuartzCursorPt.x + dx), MAX(1.0, self.bounds.size.width));
+                gQuartzCursorPt.y = MIN(MAX(0.0, gQuartzCursorPt.y + dy), MAX(1.0, self.bounds.size.height));
+                [self quartzUpdateCursorVisual];
+                quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
+            } else {
+                gQuartzLastPt = loc;
+                gQuartzCursorPt = loc;
+                quartz_bridge_send_cursor_pos((float)(loc.x * scale), (float)(loc.y * scale));
+            }
         }
     }
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    CGFloat scale = [self quartzDisplayScale];
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzPrimaryTouchId) {
-            quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+            if (gQuartzVirtualMouseEnabled) {
+                if (gQuartzDoubleTapDragging) {
+                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+                    gQuartzDoubleTapDragging = NO;
+                    gQuartzLastTapUpAt = 0;
+                } else if (!gQuartzMoved) {
+                    // 单指轻点 = 当前光标位置左键单击
+                    quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
+                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
+                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+                    gQuartzLastTapUpAt = CACurrentMediaTime();
+                }
+            } else {
+                quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+            }
             gQuartzPrimaryTouchId = NULL;
         }
     }
