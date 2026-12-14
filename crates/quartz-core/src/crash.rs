@@ -412,6 +412,22 @@ const RULES: &[CrashRule] = &[
         suggestion: "直接重新启动该版本 —— 启动器将自动重新下载对应 Java 运行时（约 25-38MB）；若反复出现请检查网络或换镜像源。",
         confidence: 97,
     },
+    // iOS DyldLVBypass / JIT26 / Rust host 启动失败原文透出（避免 rc=-1 落成「未知错误」）
+    CrashRule {
+        id: "ios-launch-diag",
+        title: "iOS 启动失败（JIT / 动态库签名 / 宿主装载报错，见下方原因）",
+        category: Category::Launcher,
+        severity: Severity::Fatal,
+        needles: &[
+            "dyldlvbypass 未就绪",
+            "jit26 调试器未应答",
+            "rust host launch 失败",
+            "quartz_ios_launch_game rc=-",
+        ],
+        detail: "iOS 同进程 JVM 启动前检查或装载失败（JIT26 脚本握手 / DyldLVBypass / libjli 加载），下方原文行即具体原因。",
+        suggestion: "按原文处理：若为 JIT26 脚本未应答，请勿提前开无脚本 JIT，直接点启动让 StikDebug 自动加载脚本；或到日志页点「一键复制全部排障日志」反馈。",
+        confidence: 97,
+    },
     // v0.2.44：252 原文提取（用户实机反馈「252 不知道是什么」——此前的规则
     // 只覆盖特定特征串，未命中的 252 一律「未知错误：:game 启动失败」盲盒。
     // :game 的所有启动失败都带固定前缀「[quartz] 游戏启动失败：<原因>」，
