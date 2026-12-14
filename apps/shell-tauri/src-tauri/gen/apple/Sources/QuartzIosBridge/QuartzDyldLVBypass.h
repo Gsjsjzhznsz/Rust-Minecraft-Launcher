@@ -48,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 // 非 0 时调用方应优雅中止启动并透出 quartz_ios_last_error（继续只会以
 // dlopen code signature invalid 收场，徒增误诊）。
 // ---------------------------------------------------------------------------
+void quartz_ios_set_log_file(const char *_Nullable path);
+void quartz_ios_log_line(NSString *msg);
 int quartz_dyldlv_prepare(void);
 
 NS_ASSUME_NONNULL_END

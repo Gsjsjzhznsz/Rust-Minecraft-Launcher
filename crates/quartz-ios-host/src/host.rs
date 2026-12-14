@@ -185,9 +185,31 @@ fn append_log(path: Option<&std::path::Path>, line: &str) {
     }
 }
 
+fn redact_game_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut redact_next = false;
+    for a in args {
+        if redact_next {
+            out.push("<redacted>".to_string());
+            redact_next = false;
+        } else {
+            if a == "--accessToken" {
+                redact_next = true;
+            }
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
 fn log_plan(path: Option<&std::path::Path>, plan: &PlanDto) {
+    append_log(path, &format!("[host] main_class={}", plan.main_class));
     append_log(path, &format!("[host] working_dir={}", plan.working_dir));
     append_log(path, &format!("[host] natives_dir={}", plan.natives_dir));
+    append_log(
+        path,
+        &format!("[host] classpath_count={}", plan.classpath.len()),
+    );
     for p in &plan.classpath {
         let exists = std::path::Path::new(p).is_file();
         if plan.verbose || !exists {
@@ -200,10 +222,11 @@ fn log_plan(path: Option<&std::path::Path>, plan: &PlanDto) {
             );
         }
     }
-    if plan.verbose {
-        append_log(path, &format!("[host] jvm_args={:?}", plan.jvm_args));
-        append_log(path, &format!("[host] game_args={:?}", plan.game_args));
-    }
+    append_log(path, &format!("[host] jvm_args={:?}", plan.jvm_args));
+    append_log(
+        path,
+        &format!("[host] game_args={:?}", redact_game_args(&plan.game_args)),
+    );
 }
 
 /// Rust-owned launch entry.  Surface must already be registered by ObjC;
@@ -320,6 +343,7 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
     JLI_PTR.store(launcher.fn_ptr(), Ordering::Release);
     install_jlihook(&spec.bundle_path, launcher.fn_ptr());
     for (k, v) in spec.environment() {
+        append_log(spec.log_file(), &format!("[host] env {k}={v}"));
         set_env(&k, &v);
     }
     set_env("JAVA_HOME", &spec.jre_root.to_string_lossy());
@@ -333,25 +357,34 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
     );
     set_env("PATH", &path);
     redirect_stdio(spec.log_file());
+    unsafe {
+        libc::fflush(std::ptr::null_mut());
+    }
     if let Ok(cwd) = CString::new(spec.working_dir.to_string_lossy().as_bytes()) {
         unsafe {
             libc::chdir(cwd.as_ptr());
         }
     }
-    if plan_verbose {
-        if let Ok(argv) = spec.argv() {
-            append_log(
-                spec.log_file(),
-                &format!("[host] JLI argc={} argv={:?}", argv.len(), argv),
-            );
-        }
+    if let Ok(argv) = spec.argv() {
+        append_log(
+            spec.log_file(),
+            &format!(
+                "[host] JLI argc={} argv={:?}",
+                argv.len(),
+                redact_game_args(&argv)
+            ),
+        );
     }
-    std::thread::spawn(move || match launcher.launch(&spec) {
-        Ok(rc) if rc != 0 => {
-            append_log(spec.log_file(), &format!("[host] JLI_Launch returned {rc}"));
+    append_log(spec.log_file(), "[host] spawning JLI_Launch thread...");
+    std::thread::spawn(move || {
+        append_log(spec.log_file(), "[host] JLI_Launch thread entered");
+        match launcher.launch(&spec) {
+            Ok(rc) if rc != 0 => {
+                append_log(spec.log_file(), &format!("[host] JLI_Launch returned {rc}"));
+            }
+            Ok(_) => append_log(spec.log_file(), "[host] JLI_Launch returned 0"),
+            Err(e) => append_log(spec.log_file(), &format!("[host] JLI launch error: {e}")),
         }
-        Ok(_) => append_log(spec.log_file(), "[host] JLI_Launch returned 0"),
-        Err(e) => append_log(spec.log_file(), &format!("[host] JLI launch error: {e}")),
     });
     0
 }

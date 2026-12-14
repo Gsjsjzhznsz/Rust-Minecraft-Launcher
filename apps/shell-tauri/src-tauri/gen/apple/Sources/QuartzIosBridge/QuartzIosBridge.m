@@ -13,6 +13,7 @@
 
 #import "QuartzIosBridge.h"
 #import "QuartzDyldLVBypass.h"
+#define QLOG(fmt, ...) quartz_ios_log_line([NSString stringWithFormat:(fmt), ##__VA_ARGS__])
 #import "QuartzControlsOverlay.h"
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -67,7 +68,7 @@ static void quartz_set_last_error(NSString *msg) {
     if (!msg) return;
     // 调用方均在 launch_game 串行路径上，无并发写风险；直接拷贝。
     strlcpy(gQuartzLastError, msg.UTF8String, sizeof(gQuartzLastError));
-    NSLog(@"[QuartzIosBridge] error: %@", msg);
+    QLOG(@"[QuartzIosBridge] error: %@", msg);
 }
 
 // ---------------------------------------------------------------------------
@@ -235,26 +236,26 @@ static BOOL quartz_jit_wait_bounded(double timeout_seconds) {
     NSDate *lastIter = [NSDate date];
     int cs0 = 0;
     csops(getpid(), CS_OPS_STATUS, &cs0, sizeof(cs0));
-    NSLog(@"[QuartzJIT] wait begin: csdbg=%d troll=%d",
+    QLOG(@"[QuartzJIT] wait begin: csdbg=%d troll=%d",
           (cs0 & QUARTZ_CS_DEBUGGED) != 0, quartz_is_trollstore_real());
     for (;;) {
         if (quartz_jit_enabled()) {
-            NSLog(@"[QuartzJIT] condition satisfied after %.1fs", -[start timeIntervalSinceNow]);
+            QLOG(@"[QuartzJIT] condition satisfied after %.1fs", -[start timeIntervalSinceNow]);
             return YES;
         }
         NSTimeInterval gap = -[lastIter timeIntervalSinceNow];
         if (gap > 2.0) {
-            NSLog(@"[QuartzJIT] suspension gap of %.0fs excluded from timeout budget", gap);
+            QLOG(@"[QuartzJIT] suspension gap of %.0fs excluded from timeout budget", gap);
             start = [start dateByAddingTimeInterval:gap];
         }
         lastIter = [NSDate date];
         double waited = -[start timeIntervalSinceNow];
         if (waited >= timeout_seconds) {
-            NSLog(@"[QuartzJIT] wait TIMED OUT after %.0fs", waited);
+            QLOG(@"[QuartzJIT] wait TIMED OUT after %.0fs", waited);
             return NO;
         }
         if (fmod(waited, 10.0) < 0.2) {
-            NSLog(@"[QuartzJIT] still waiting after %.0fs", waited);
+            QLOG(@"[QuartzJIT] still waiting after %.0fs", waited);
         }
         usleep(1000 * 200);
     }
@@ -278,12 +279,12 @@ static void quartz_write_json_out(NSDictionary *info, char *out_buf, int out_len
 static NSString *quartz_sync_and_read_universal_jit26_b64(void) {
     NSString *baseScript = [NSBundle.mainBundle pathForResource:@"UniversalJIT26" ofType:@"js"];
     if (baseScript.length == 0) {
-        NSLog(@"[QuartzJIT] UniversalJIT26.js not found in mainBundle");
+        QLOG(@"[QuartzJIT] UniversalJIT26.js not found in mainBundle");
         return nil;
     }
     NSData *srcData = [NSData dataWithContentsOfFile:baseScript];
     if (srcData.length == 0) {
-        NSLog(@"[QuartzJIT] UniversalJIT26.js unreadable at %@", baseScript);
+        QLOG(@"[QuartzJIT] UniversalJIT26.js unreadable at %@", baseScript);
         return nil;
     }
     NSString *docsExport = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)
@@ -293,7 +294,7 @@ static NSString *quartz_sync_and_read_universal_jit26_b64(void) {
         NSData *dstData = [NSData dataWithContentsOfFile:dest];
         if (![srcData isEqualToData:dstData]) {
             if ([srcData writeToFile:dest atomically:YES]) {
-                NSLog(@"[QuartzJIT] UniversalJIT26.js synced to Documents before StikDebug launch");
+                QLOG(@"[QuartzJIT] UniversalJIT26.js synced to Documents before StikDebug launch");
             }
         }
     }
@@ -342,10 +343,10 @@ static NSURL *quartz_build_stikdebug_url(NSString *bid, BOOL isIos26, BOOL strip
         NSString *b64 = quartz_sync_and_read_universal_jit26_b64();
         if (b64.length > 0) {
             [items addObject:[NSURLQueryItem queryItemWithName:@"script-data" value:b64]];
-            NSLog(@"[QuartzJIT] StikDebug URL attached script-data (%lu b64 chars)", (unsigned long)b64.length);
+            QLOG(@"[QuartzJIT] StikDebug URL attached script-data (%lu b64 chars)", (unsigned long)b64.length);
         } else {
             [items addObject:[NSURLQueryItem queryItemWithName:@"script-name" value:@"universal.js"]];
-            NSLog(@"[QuartzJIT] StikDebug URL fallback to script-name=universal.js");
+            QLOG(@"[QuartzJIT] StikDebug URL fallback to script-name=universal.js");
         }
     }
     comp.queryItems = items;
@@ -395,7 +396,7 @@ static BOOL quartz_request_jit26_script_reattach(int timeout_seconds) {
 
     quartz_jit_bg_task_begin();
     BOOL ok = quartz_open_url_wait(url);
-    NSLog(@"[QuartzJIT] auto-reattach StikDebug with script-data -> openURL=%d", ok);
+    QLOG(@"[QuartzJIT] auto-reattach StikDebug with script-data -> openURL=%d", ok);
     if (ok) {
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_seconds * NSEC_PER_SEC));
         // 回到前台后给调试器极短窗口完成 attach 稳定
@@ -448,7 +449,7 @@ int quartz_ios_ensure_jit_ready(int timeout_seconds, char *out_buf, int out_len)
         if (bid.length == 0) {
             bid = NSBundle.mainBundle.bundleIdentifier ?: @"com.quartz.launcher";
         }
-        NSLog(@"[QuartzJIT] target bundle-id=%@ (mainBundle=%@)",
+        QLOG(@"[QuartzJIT] target bundle-id=%@ (mainBundle=%@)",
               bid, NSBundle.mainBundle.bundleIdentifier);
         const char *enablerEnv = getenv("QUARTZ_IOS_JIT_ENABLER");
         NSString *pref = enablerEnv ? [[NSString stringWithUTF8String:enablerEnv] lowercaseString] : @"auto";
@@ -491,7 +492,7 @@ int quartz_ios_ensure_jit_ready(int timeout_seconds, char *out_buf, int out_len)
             url = nil; // 手动附加调试器，不发深链直接进入有界等待
         }
         BOOL linkOk = url ? quartz_open_url_wait(url) : NO;
-        NSLog(@"[QuartzJIT] enabler=%@ deep link -> %d", enabler, linkOk);
+        QLOG(@"[QuartzJIT] enabler=%@ deep link -> %d", enabler, linkOk);
         quartz_jit_bg_task_begin();
         BOOL ready = quartz_jit_wait_bounded((double)timeout_seconds);
         quartz_jit_bg_task_end();
@@ -533,18 +534,18 @@ int quartz_ios_safe_heap_ceiling_mb(void) {
         if (footMB >= 0) {
             int limitMB = availMB + (int)footMB;
             ceiling = limitMB - 1200;
-            NSLog(@"[QuartzMem] safe heap ceiling: jetsam limit=%dMB (avail=%dMB + footprint=%lldMB) -> %dMB",
+            QLOG(@"[QuartzMem] safe heap ceiling: jetsam limit=%dMB (avail=%dMB + footprint=%lldMB) -> %dMB",
                   limitMB, availMB, footMB, ceiling);
         } else {
             ceiling = availMB - 1200;
-            NSLog(@"[QuartzMem] safe heap ceiling: available=%dMB -> %dMB (task_info unavailable)",
+            QLOG(@"[QuartzMem] safe heap ceiling: available=%dMB -> %dMB (task_info unavailable)",
                   availMB, ceiling);
         }
     }
     if (ceiling <= 0) {
         ceiling = (int)(quartz_ios_physical_memory_mb() * 0.6);
         if (ceiling < 1024) ceiling = 1024;
-        NSLog(@"[QuartzMem] safe heap ceiling fallback: 60%% of physical = %dMB", ceiling);
+        QLOG(@"[QuartzMem] safe heap ceiling fallback: 60%% of physical = %dMB", ceiling);
     }
     cached = ceiling;
     return ceiling;
@@ -555,7 +556,7 @@ int quartz_ios_safe_heap_ceiling_mb(void) {
 int quartz_ios_raise_jetsam_limit(int limit_mb) {
     int rc = memorystatus_control(MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK,
                                   getpid(), (uint32_t)limit_mb, NULL, 0);
-    NSLog(@"[QuartzMem] jetsam limit -> %dMB rc=%d (memorystatus entitlement required)",
+    QLOG(@"[QuartzMem] jetsam limit -> %dMB rc=%d (memorystatus entitlement required)",
           limit_mb, rc);
     return rc;
 }
@@ -695,7 +696,7 @@ static void quartz_crash_write_log(NSString *reason) {
         NSData *d = [body dataUsingEncoding:NSUTF8StringEncoding];
         write(fd, d.bytes, d.length);
         close(fd);
-        NSLog(@"[QuartzIosBridge] crash log: %@", path);
+        QLOG(@"[QuartzIosBridge] crash log: %@", path);
     }
 }
 
@@ -757,7 +758,7 @@ static void quartz_crash_hooks_install(void) {
         signal(SIGILL, quartz_crash_signal_handler);
         signal(SIGFPE, quartz_crash_signal_handler);
         signal(SIGTRAP, quartz_crash_signal_handler);
-        NSLog(@"[QuartzIosBridge] crash hooks installed (dir: %@)", dir);
+        QLOG(@"[QuartzIosBridge] crash hooks installed (dir: %@)", dir);
     });
 }
 
@@ -773,7 +774,7 @@ static void quartz_stage_mark(int lfd, const char *stage) {
             "[quartz-stage %02d:%02d:%02d] %s\n", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, stage);
         if (n > 0) write(lfd, line, (size_t)n);
     }
-    NSLog(@"[QuartzIosBridge] stage: %s", stage);
+    QLOG(@"[QuartzIosBridge] stage: %s", stage);
 }
 
 // ---------------------------------------------------------------------------
@@ -841,7 +842,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
             quartz_stage_mark(lfd, "env: JAVA_HOME/LD_LIBRARY_PATH/PATH set");
             dup2(lfd, STDOUT_FILENO);
             dup2(lfd, STDERR_FILENO);
-            NSLog(@"[QuartzIosBridge] stdout/stderr -> %@", logFile);
+            QLOG(@"[QuartzIosBridge] stdout/stderr -> %@", logFile);
         }
     }
 
@@ -890,14 +891,14 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
             if (gQuartzJliHookHandle) {
                 void (*hookSet)(void *) = (void (*)(void *))dlsym(gQuartzJliHookHandle, "quartz_jlihook_set");
                 if (hookSet) hookSet((void *)jli);
-                NSLog(@"[QuartzIosBridge] jlihook loaded: %@ (set=%d)", hookPath, hookSet != NULL);
+                QLOG(@"[QuartzIosBridge] jlihook loaded: %@ (set=%d)", hookPath, hookSet != NULL);
             } else {
                 const char *dl = dlerror();
-                NSLog(@"[QuartzIosBridge] jlihook dlopen 失败（继续主二进制导出兜底）: %@",
+                QLOG(@"[QuartzIosBridge] jlihook dlopen 失败（继续主二进制导出兜底）: %@",
                       dl ? [NSString stringWithUTF8String:dl] : @"(no dlerror)");
             }
         } else {
-            NSLog(@"[QuartzIosBridge] jlihook dylib 不在包内（旧包/重签丢失？继续主二进制导出兜底）");
+            QLOG(@"[QuartzIosBridge] jlihook dylib 不在包内（旧包/重签丢失？继续主二进制导出兜底）");
         }
     }
 
@@ -921,7 +922,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         argv[i] = argvList[i].UTF8String;
     }
 
-    NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
+    QLOG(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
     gQuartzJvmUsed = YES;
     // v0.2.63：指针先于首次调用就位（apple_main 在 jli() 内部 spawn，
     // 重入 main 时 quartz_jvm_reentry_active() 必须已可读真）。
@@ -1011,6 +1012,12 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             quartz_set_last_error([NSString stringWithFormat:@"plan_json 解析失败：%@", err.localizedDescription ?: @"非对象"]);
             return -100;
         }
+        NSDictionary *planDict = (NSDictionary *)obj;
+        NSString *logPathStr = [planDict[@"log_file"] isKindOfClass:[NSString class]] ? planDict[@"log_file"] : nil;
+        if (logPathStr.length > 0) {
+            quartz_ios_set_log_file(logPathStr.fileSystemRepresentation);
+            QLOG(@"[QuartzIosBridge] log_file bound: %@", logPathStr);
+        }
         quartz_crash_hooks_install();
         // v0.2.84+：先完成 TXM/UniversalJIT26 握手 + DyldLVBypass，再建全屏黑底 Metal Surface
         //（此前先盖黑屏再握手，若提前开 JIT 未带脚本，握手阻塞期间界面停在旧画面/黑屏）。
@@ -1018,7 +1025,7 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
         // 自动携带 script-data=<base64> 拉起 StikDebug 重新挂载一次并重试握手。
         int qdlv = quartz_dyldlv_prepare();
         if (qdlv == 1 || qdlv == 2) {
-            NSLog(@"[QuartzIosBridge] quartz_dyldlv_prepare returned %d -- attempting one StikDebug script-data reattach", qdlv);
+            QLOG(@"[QuartzIosBridge] quartz_dyldlv_prepare returned %d -- attempting one StikDebug script-data reattach", qdlv);
             if (quartz_request_jit26_script_reattach(30)) {
                 qdlv = quartz_dyldlv_prepare();
             }
@@ -1050,7 +1057,7 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             int ph = (int)lround(points.height * scale);
             if (pw < 1 || ph < 1) { pw = 1280; ph = 720; }
             int src = quartz_ios_surface_create(pw, ph);
-            NSLog(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
+            QLOG(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
         }
         gQuartzJvmUsed = YES;
         char host_err[512] = {0};
@@ -1732,7 +1739,7 @@ int quartz_ios_surface_create(int width, int height) {
             return 0;
         }
         quartz_bridge_send_screen_size(width, height);
-        NSLog(@"[QuartzIosBridge] surface created %@x%@ px (scale %.1f)",
+        QLOG(@"[QuartzIosBridge] surface created %@x%@ px (scale %.1f)",
               @(width), @(height), scale);
         return 1;
     }
@@ -1755,7 +1762,7 @@ void quartz_ios_surface_dispose(void) {
         gQuartzPrimaryTouchId = NULL;
         gQuartzSecondaryTouchId = NULL;
         gQuartzGrabbed = NO;
-        NSLog(@"[QuartzIosBridge] surface disposed");
+        QLOG(@"[QuartzIosBridge] surface disposed");
     }
 }
 
@@ -1781,7 +1788,7 @@ int quartz_ios_surface_resize(int width, int height) {
         // 换绑 EGLSurface（安全换绑在渲染线程 EGL 锁内，同 Android surfaceChanged）
         int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
         quartz_bridge_send_screen_size(width, height);
-        NSLog(@"[QuartzIosBridge] surface resized %@x%@ px (rc=%d)", @(width), @(height), rc);
+        QLOG(@"[QuartzIosBridge] surface resized %@x%@ px (rc=%d)", @(width), @(height), rc);
         return rc;
     }
 }
@@ -1805,10 +1812,10 @@ int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
         // 下载态渲染器的失败由 LOAD_DIAG 逐候选诊断透出。
         int qdlv = quartz_dyldlv_prepare();
         if (qdlv != 0) {
-            NSLog(@"[QuartzIosBridge] DyldLVBypass 未就绪(%d) —— 下载态渲染器 dlopen 可能报 code signature invalid（详见 [QuartzDyldLV]/[DyldLVBypass] 日志）", qdlv);
+            QLOG(@"[QuartzIosBridge] DyldLVBypass 未就绪(%d) —— 下载态渲染器 dlopen 可能报 code signature invalid（详见 [QuartzDyldLV]/[DyldLVBypass] 日志）", qdlv);
         }
         int rc = quartz_bridge_ios_load_renderer(base_dir, pack_id);
-        NSLog(@"[QuartzIosBridge] renderer load %@ rc=%d",
+        QLOG(@"[QuartzIosBridge] renderer load %@ rc=%d",
               pack_id ? [NSString stringWithUTF8String:pack_id] : @"(nil)", rc);
         if (rc != 1) {
             // 失败诊断 = Rust LOAD_DIAG 逐候选串（缺失/拒载/符号缺失可区分，
