@@ -13,6 +13,7 @@
 
 #import "QuartzIosBridge.h"
 #import "QuartzDyldLVBypass.h"
+#import "QuartzControlsOverlay.h"
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
@@ -981,6 +982,7 @@ extern int quartz_bridge_ios_load_diag(char *out_buf, int out_len);
 extern void quartz_bridge_send_cursor_pos(float x, float y);
 extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
 extern void quartz_bridge_send_screen_size(int w, int h);
+extern int quartz_bridge_is_grabbed(void);
 
 // GLFW 输入动作码（Rust ios_bridge.rs 真值，桥内测试钉死；UIKit 主指映射左键）
 static const int kQuartzGlfwPress = 1;
@@ -988,12 +990,17 @@ static const int kQuartzGlfwRelease = 0;
 static const int kQuartzGlfwMouseButtonLeft = 0;
 static const int kQuartzGlfwMouseButtonRight = 1;
 
-// 主指 identity（UITouch 指针值，仅比较不持有）
+// 主指/副指 identity（UITouch 指针值，仅比较不持有）
 static void *gQuartzPrimaryTouchId = NULL;
+static void *gQuartzSecondaryTouchId = NULL;
 // 虚拟鼠标模式（默认 YES：相对拖动移动光标 + 轻点点击 + 双击拖拽；NO：直接触碰）
 static BOOL gQuartzVirtualMouseEnabled = YES;
+static BOOL gQuartzGrabbed = NO;
 static CGPoint gQuartzCursorPt = {0, 0};
 static BOOL gQuartzCursorInit = NO;
+static CGPoint gQuartzVirtualXY = {0, 0};
+static float gQuartzLookSensitivity = 1.0f;
+static float gQuartzCursorSensitivity = 1.0f;
 static CGPoint gQuartzDownPt = {0, 0};
 static CGPoint gQuartzLastPt = {0, 0};
 static BOOL gQuartzMoved = NO;
@@ -1004,13 +1011,39 @@ static NSTimeInterval gQuartzLastTapUpAt = 0;
 // 当前 GameSurfaceView（create/dispose 串行路径访问；呈现循环主线程）
 static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 
+static void quartz_load_touch_settings(void) {
+    NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
+    NSString *cfgPath = [[[[docs stringByAppendingPathComponent:@"quartz-game"]
+                           stringByAppendingPathComponent:@".minecraft"]
+                          stringByAppendingPathComponent:@"config"]
+                         stringByAppendingPathComponent:@"quartz-settings.json"];
+    NSData *data = [NSData dataWithContentsOfFile:cfgPath];
+    if (!data) return;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *dict = (NSDictionary *)obj;
+    if ([dict[@"virtualMouseEnabled"] isKindOfClass:[NSNumber class]]) {
+        gQuartzVirtualMouseEnabled = [dict[@"virtualMouseEnabled"] boolValue];
+    }
+    if ([dict[@"lookSensitivity"] isKindOfClass:[NSNumber class]]) {
+        float v = [dict[@"lookSensitivity"] floatValue];
+        gQuartzLookSensitivity = fminf(4.0f, fmaxf(0.2f, v));
+    }
+    if ([dict[@"cursorSensitivity"] isKindOfClass:[NSNumber class]]) {
+        float v = [dict[@"cursorSensitivity"] floatValue];
+        gQuartzCursorSensitivity = fminf(4.0f, fmaxf(0.2f, v));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // GameSurfaceView：CALayer 承载 CAMetalLayer 的全屏视图
 //（Prisma GameSurfaceView 同构：CALayer + IOSurface / CAMetalLayer，§2.3）
 // ---------------------------------------------------------------------------
 
-@interface QuartzGameSurfaceView : UIView
+@interface QuartzGameSurfaceView : UIView <QuartzControlsSurfaceDelegate>
 @property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic, strong) QuartzControlsOverlay *controlsOverlay;
 - (void)quartzStartDisplayLink;
 - (void)quartzStopDisplayLink;
 - (void)quartzOnFrameTick:(CADisplayLink *)link;
@@ -1065,9 +1098,70 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
                                                  selector:@selector(quartzAppDidBecomeActive:)
                                                      name:UIApplicationDidBecomeActiveNotification
                                                    object:nil];
+
+        quartz_load_touch_settings();
+        gQuartzGrabbed = (quartz_bridge_is_grabbed() != 0);
+        QuartzControlsOverlay *overlay = [[QuartzControlsOverlay alloc] initWithFrame:self.bounds];
+        overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        overlay.surfaceDelegate = self;
+        [self addSubview:overlay];
+        self.controlsOverlay = overlay;
+        [overlay syncVirtualMouseBadge:gQuartzVirtualMouseEnabled];
+        [overlay setGrabbed:gQuartzGrabbed];
+        [self quartzUpdateCursorVisual];
+
         [self quartzStartDisplayLink];
     }
     return self;
+}
+
+#pragma mark - QuartzControlsSurfaceDelegate
+
+- (BOOL)quartzIsVirtualMouseEnabled {
+    return gQuartzVirtualMouseEnabled;
+}
+
+- (void)quartzSetVirtualMouseEnabled:(BOOL)enabled {
+    gQuartzVirtualMouseEnabled = enabled;
+    [self quartzUpdateCursorVisual];
+    if (gQuartzDoubleTapDragging) {
+        quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+        gQuartzDoubleTapDragging = NO;
+    }
+}
+
+- (float)quartzLookSensitivity {
+    return gQuartzLookSensitivity;
+}
+
+- (void)quartzSetLookSensitivity:(float)val {
+    gQuartzLookSensitivity = fminf(4.0f, fmaxf(0.2f, val));
+}
+
+- (float)quartzCursorSensitivity {
+    return gQuartzCursorSensitivity;
+}
+
+- (void)quartzSetCursorSensitivity:(float)val {
+    gQuartzCursorSensitivity = fminf(4.0f, fmaxf(0.2f, val));
+}
+
+- (void)quartzDispatchPassThroughDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
+    if (gQuartzGrabbed) {
+        gQuartzVirtualXY.x += dx * 1.45 * gQuartzLookSensitivity;
+        gQuartzVirtualXY.y += dy * 1.45 * gQuartzLookSensitivity;
+        quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
+    } else if (gQuartzVirtualMouseEnabled) {
+        if (!gQuartzCursorInit) {
+            gQuartzCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
+            gQuartzCursorInit = YES;
+        }
+        gQuartzCursorPt.x = MIN(MAX(0.0, gQuartzCursorPt.x + dx * gQuartzCursorSensitivity), MAX(1.0, self.bounds.size.width));
+        gQuartzCursorPt.y = MIN(MAX(0.0, gQuartzCursorPt.y + dy * gQuartzCursorSensitivity), MAX(1.0, self.bounds.size.height));
+        [self quartzUpdateCursorVisual];
+        CGFloat scale = [self quartzDisplayScale];
+        quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
+    }
 }
 
 - (void)quartzStartDisplayLink {
@@ -1092,6 +1186,16 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 // 呈现层活性与前后台节拍（pause/resume 见下方通知回调）。
 - (void)quartzOnFrameTick:(CADisplayLink *)link {
     if (link.paused) return;
+    BOOL grabbed = (quartz_bridge_is_grabbed() != 0);
+    if (grabbed != gQuartzGrabbed) {
+        gQuartzGrabbed = grabbed;
+        [self.controlsOverlay setGrabbed:grabbed];
+        [self quartzUpdateCursorVisual];
+        if (grabbed && gQuartzDoubleTapDragging) {
+            quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+            gQuartzDoubleTapDragging = NO;
+        }
+    }
     quartz_ios_surface_present();
 }
 
@@ -1157,38 +1261,12 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
         [self.layer addSublayer:cursor];
         [self.layer setValue:cursor forKey:@"quartzCursorLayer"];
     }
-    if (![self viewWithTag:90991]) {
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        btn.tag = 90991;
-        btn.frame = CGRectMake(MAX(12, self.bounds.size.width - 96), 14, 82, 30);
-        btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-        btn.layer.cornerRadius = 12;
-        btn.layer.borderWidth = 1.0;
-        btn.layer.borderColor = [[UIColor colorWithWhite:1.0 alpha:0.35] CGColor];
-        btn.backgroundColor = [UIColor colorWithRed:0.08 green:0.12 blue:0.18 alpha:0.78];
-        btn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [btn setTitle:gQuartzVirtualMouseEnabled ? @"鼠标·开" : @"鼠标·关" forState:UIControlStateNormal];
-        [btn addTarget:self action:@selector(quartzToggleVirtualMouse:) forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:btn];
-    }
     return cursor;
-}
-
-- (void)quartzToggleVirtualMouse:(UIButton *)sender {
-    gQuartzVirtualMouseEnabled = !gQuartzVirtualMouseEnabled;
-    [sender setTitle:gQuartzVirtualMouseEnabled ? @"鼠标·开" : @"鼠标·关" forState:UIControlStateNormal];
-    CAShapeLayer *cursor = [self quartzEnsureCursorLayer];
-    cursor.hidden = !gQuartzVirtualMouseEnabled;
-    if (gQuartzDoubleTapDragging) {
-        quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
-        gQuartzDoubleTapDragging = NO;
-    }
 }
 
 - (void)quartzUpdateCursorVisual {
     CAShapeLayer *cursor = [self quartzEnsureCursorLayer];
-    cursor.hidden = !gQuartzVirtualMouseEnabled;
+    cursor.hidden = gQuartzGrabbed || !gQuartzVirtualMouseEnabled;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     cursor.position = gQuartzCursorPt;
@@ -1201,7 +1279,25 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
         gQuartzCursorInit = YES;
         [self quartzUpdateCursorVisual];
     }
-    // 虚拟鼠标模式下双指轻点 = 右键单击
+
+    if (gQuartzGrabbed) {
+        // 第一人称视角模式（grabbed == YES）：单指滑动旋转视角，轻点左键攻击，第二指按住右键使用/放置
+        for (UITouch *t in touches) {
+            if (gQuartzPrimaryTouchId == NULL) {
+                gQuartzPrimaryTouchId = (__bridge void *)t;
+                CGPoint loc = [t locationInView:self];
+                gQuartzDownPt = loc;
+                gQuartzLastPt = loc;
+                gQuartzMoved = NO;
+            } else if (gQuartzSecondaryTouchId == NULL) {
+                gQuartzSecondaryTouchId = (__bridge void *)t;
+                quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonRight, kQuartzGlfwPress, 0);
+            }
+        }
+        return;
+    }
+
+    // 菜单/背包模式（grabbed == NO）：虚拟鼠标模式下双指轻点 = 右键单击
     if (gQuartzVirtualMouseEnabled && event.allTouches.count >= 2) {
         CGFloat scale = [self quartzDisplayScale];
         quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
@@ -1247,9 +1343,16 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
             if (fabs(loc.x - gQuartzDownPt.x) > 8.0 || fabs(loc.y - gQuartzDownPt.y) > 8.0) {
                 gQuartzMoved = YES;
             }
-            if (gQuartzVirtualMouseEnabled) {
+            if (gQuartzGrabbed) {
                 CGFloat dx = loc.x - gQuartzLastPt.x;
                 CGFloat dy = loc.y - gQuartzLastPt.y;
+                gQuartzLastPt = loc;
+                gQuartzVirtualXY.x += dx * 1.45 * gQuartzLookSensitivity;
+                gQuartzVirtualXY.y += dy * 1.45 * gQuartzLookSensitivity;
+                quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
+            } else if (gQuartzVirtualMouseEnabled) {
+                CGFloat dx = (loc.x - gQuartzLastPt.x) * gQuartzCursorSensitivity;
+                CGFloat dy = (loc.y - gQuartzLastPt.y) * gQuartzCursorSensitivity;
                 gQuartzLastPt = loc;
                 gQuartzCursorPt.x = MIN(MAX(0.0, gQuartzCursorPt.x + dx), MAX(1.0, self.bounds.size.width));
                 gQuartzCursorPt.y = MIN(MAX(0.0, gQuartzCursorPt.y + dy), MAX(1.0, self.bounds.size.height));
@@ -1268,8 +1371,16 @@ static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
     (void)event;
     CGFloat scale = [self quartzDisplayScale];
     for (UITouch *t in touches) {
-        if ((__bridge void *)t == gQuartzPrimaryTouchId) {
-            if (gQuartzVirtualMouseEnabled) {
+        if ((__bridge void *)t == gQuartzSecondaryTouchId) {
+            quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonRight, kQuartzGlfwRelease, 0);
+            gQuartzSecondaryTouchId = NULL;
+        } else if ((__bridge void *)t == gQuartzPrimaryTouchId) {
+            if (gQuartzGrabbed) {
+                if (!gQuartzMoved) {
+                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
+                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+                }
+            } else if (gQuartzVirtualMouseEnabled) {
                 if (gQuartzDoubleTapDragging) {
                     quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
                     gQuartzDoubleTapDragging = NO;
@@ -1380,6 +1491,8 @@ void quartz_ios_surface_dispose(void) {
         [gQuartzSurfaceView quartzStopDisplayLink];
         gQuartzSurfaceView = nil;
         gQuartzPrimaryTouchId = NULL;
+        gQuartzSecondaryTouchId = NULL;
+        gQuartzGrabbed = NO;
         NSLog(@"[QuartzIosBridge] surface disposed");
     }
 }
