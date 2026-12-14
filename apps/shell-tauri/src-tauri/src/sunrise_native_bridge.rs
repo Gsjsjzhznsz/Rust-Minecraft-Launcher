@@ -228,6 +228,12 @@ fn android_launch(resources: &str, home: &str, game_dir: &str) -> Result<(), Str
 pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
+        if !quartz_core::sunrise::android_engine_installed() {
+            let client = quartz_core::meta::http_client();
+            quartz_core::sunrise::ensure_android_engine(&client)
+                .await
+                .map_err(|e| format!("Sunrise 原生引擎下载失败：{e}"))?;
+        }
         let resources = prepared_root()?;
         let home = quartz_core::sunrise::dir().join("home");
         let game_dir = quartz_core::sunrise::dir().join("game");

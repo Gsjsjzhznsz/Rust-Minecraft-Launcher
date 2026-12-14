@@ -98,10 +98,19 @@ class GameSunriseActivity : Activity() {
             instance?.nativeTouch(x, y, phase, pointerId)
         }
 
-        init {
-            // 与 NativeActivity 路径同一 so（crates/sunrise-native cdylib）；
-            // System.loadLibrary 一次，JNI 符号按名绑定。
-            System.loadLibrary("sunrise_native")
+        @Volatile
+        private var libLoaded = false
+
+        @Synchronized
+        fun ensureEngineLoaded(ctx: android.content.Context) {
+            if (libLoaded) return
+            val downloaded = java.io.File(ctx.filesDir, "sunrise-engine/libsunrise_native.so")
+            if (downloaded.isFile) {
+                System.load(downloaded.absolutePath)
+            } else {
+                System.loadLibrary("sunrise_native")
+            }
+            libLoaded = true
         }
     }
 
@@ -145,6 +154,7 @@ class GameSunriseActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ensureEngineLoaded(this)
         instance = this
         GameIpc.sunriseDirect = true
 
