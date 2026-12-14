@@ -3703,6 +3703,15 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
     let busy = state.downloading.clone();
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
+        struct BusyReset(Arc<Mutex<bool>>);
+        impl Drop for BusyReset {
+            fn drop(&mut self) {
+                if let Ok(mut b) = self.0.lock() {
+                    *b = false;
+                }
+            }
+        }
+        let busy_guard = BusyReset(busy);
         let emit = |stage: &str, file: &str, error: Option<&str>, done: bool| {
             let _ = app2.emit(
                 "sunrise://progress",
@@ -3801,12 +3810,12 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
             }
             Ok("一键完成（设备端修补）")
         };
-        match run.await {
+        let outcome = run.await;
+        // 先释放下载锁再发送终态事件，避免前端收到终态后立即重试时撞锁。
+        drop(busy_guard);
+        match outcome {
             Ok(msg) => emit(msg, "", None, true),
-            Err(e) => emit("一键失败", "", Some(e.as_str()), false),
-        }
-        if let Ok(mut b) = busy.lock() {
-            *b = false;
+            Err(e) => emit("一键失败", "", Some(e.as_str()), true),
         }
     });
     Ok(())
@@ -3815,16 +3824,34 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
 /// 启动 sunrise-game（官方 Launch API v0.1.1；桌面 spawn 独立进程）。
 #[tauri::command]
 fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String> {
-    let opts = quartz_core::sunrise::LaunchOptions {
-        width: width.unwrap_or(1280),
-        height: height.unwrap_or(720),
-        ..Default::default()
-    };
-    let mut cmd = quartz_core::sunrise::launch_command(&opts).map_err(|e| e.to_string())?;
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("sunrise-game 启动失败：{e}"))?;
-    Ok(child.id())
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (width, height);
+        return Err(
+            "iOS 端不支持桌面独立进程 sunrise-game，请改用进程内引擎 sunrise_embed_launch"
+                .to_string(),
+        );
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (width, height);
+        return Err(
+            "Android 端不支持桌面独立进程 sunrise-game，请改用 sunrise_native_launch".to_string(),
+        );
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let opts = quartz_core::sunrise::LaunchOptions {
+            width: width.unwrap_or(1280),
+            height: height.unwrap_or(720),
+            ..Default::default()
+        };
+        let mut cmd = quartz_core::sunrise::launch_command(&opts).map_err(|e| e.to_string())?;
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("sunrise-game 启动失败：{e}"))?;
+        Ok(child.id())
+    }
 }
 
 // ---- Modrinth 整合包导入 ----
@@ -6613,14 +6640,24 @@ async fn launch_game(
         ));
         let log_file: Arc<Mutex<Option<std::fs::File>>> =
             Arc::new(Mutex::new(std::fs::File::create(&log_path).ok()));
-        ios_bridge::launch_in_process(
-            version_id.clone(),
-            plan,
-            major,
-            app.clone(),
-            log_file,
-            &log_path,
-        )?;
+        // 让出调度并留出短暂刷新窗口，确保前端先收到 launch://progress 更新
+        // 再进入阻塞式 ObjC/JIT 握手，避免界面视觉停留在 2%「装配启动计划」。
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let version_id_for_ios = version_id.clone();
+        let app_for_ios = app.clone();
+        let log_path_for_ios = log_path.clone();
+        tokio::task::spawn_blocking(move || {
+            ios_bridge::launch_in_process(
+                version_id_for_ios,
+                plan,
+                major,
+                app_for_ios,
+                log_file,
+                &log_path_for_ios,
+            )
+        })
+        .await
+        .map_err(|e| format!("iOS 启动线程异常：{e}"))??;
         return Ok(());
     }
 

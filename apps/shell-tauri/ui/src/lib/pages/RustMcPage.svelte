@@ -22,7 +22,7 @@
        桌面引擎窗口自带关闭）。 */
 
   import { invoke } from "@tauri-apps/api/core";
-  import { setSubTitle, toast, appendLog } from "../store.svelte";
+  import { envState, setSubTitle, toast, appendLog } from "../store.svelte";
 
   type EngineStateT = { state: string; secs: number; error: string | null };
 
@@ -38,12 +38,23 @@
     void invoke("log_event", { cat: "RUST", msg: `[Rust 26.3] ${line}` }).catch(() => {});
   }
 
-  /* ---- 运行平台（UA 判定）：Tauri 安卓壳 = WebView UA 带 Android；iOS 壳 =
-     WKWebView UA 带 iPhone/iPad/iOS；桌面都不带。 ---- */
-  const uaPlatform = navigator.userAgent;
-  const isAndroid = /android/i.test(uaPlatform);
-  const isIos = /iphone|ipad|ipod|ios/i.test(uaPlatform);
-  const isMobile = isAndroid || isIos;
+  /* ---- 运行平台判定：优先消费后端 app_meta.os（Rust std::env::consts::OS），
+     兜底 UA + iPadOS 13+ 桌面模式 UA（Macintosh + maxTouchPoints > 1），
+     避免 iPad WKWebView 报 MacIntel 被误判为桌面独立进程。 ---- */
+  const uaPlatform = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isIpadDesktopUa =
+    typeof navigator !== "undefined" &&
+    navigator.platform === "MacIntel" &&
+    (navigator.maxTouchPoints ?? 0) > 1;
+  const isAndroid = $derived(
+    envState.meta?.os === "android" || /android/i.test(uaPlatform),
+  );
+  const isIos = $derived(
+    envState.meta?.os === "ios" ||
+      /iphone|ipad|ipod|ios/i.test(uaPlatform) ||
+      isIpadDesktopUa,
+  );
+  const isMobile = $derived(isAndroid || isIos);
 
   /* ---- 页面状态机：idle → configuring → starting → running ⇄ stopping ---- */
   let phase = $state<"idle" | "configuring" | "starting" | "running" | "stopping">("idle");
@@ -55,6 +66,10 @@
   let engine = $state<EngineStateT | null>(null);
   let enginePoll: ReturnType<typeof setInterval> | null = null;
   let unlistenProgress: (() => void) | null = null;
+  let oneClickWaiter: {
+    resolve: () => void;
+    reject: (err: Error) => void;
+  } | null = null;
 
   const ENGINE_LABELS: Record<string, string> = {
     starting: "引擎启动中",
@@ -93,10 +108,16 @@
     progTotal = 0;
     rustLog("quartz", "一键配置开始（下载游戏与修补产物，已有部分自动跳过）");
     try {
-      // ① 一键配置（后端幂等编排：缺了就补，已就绪直接跳过 —— FCL/ZL2/
-      //    Pojav 实证模式；进度经 sunrise://progress 呈现）
+      // ① 一键配置（后端幂等编排：缺了就补，已就绪直接跳过 —— 后端在后台任务执行
+      //    下载与本地导出，必须等待 sunrise://progress 终态 done=true 才算完成，
+      //    否则会立即抢跑启动并导致下载锁未释放、后续重试全被拒）
+      const waitDone = new Promise<void>((resolve, reject) => {
+        oneClickWaiter = { resolve, reject };
+      });
       await invoke("sunrise_one_click", {});
+      await waitDone;
     } catch (e) {
+      oneClickWaiter = null;
       stageErr = String(e);
       rustLog("err", `一键配置失败：${String(e)}`);
       phase = "idle";
@@ -198,7 +219,17 @@
     stageFile = typeof p.file === "string" ? p.file : "";
     if (typeof p.current === "number") progCur = p.current;
     if (typeof p.total === "number") progTotal = p.total;
-    if (typeof p.error === "string" && p.error) stageErr = p.error;
+    const errText = typeof p.error === "string" && p.error ? p.error : "";
+    if (errText) stageErr = errText;
+    if (p.done === true && oneClickWaiter) {
+      const waiter = oneClickWaiter;
+      oneClickWaiter = null;
+      if (errText) {
+        waiter.reject(new Error(errText));
+      } else {
+        waiter.resolve();
+      }
+    }
   }
 
   $effect(() => {
@@ -222,6 +253,10 @@
     void listen();
     return () => {
       disposed = true;
+      if (oneClickWaiter) {
+        oneClickWaiter.reject(new Error("页面已离开，一键配置等待取消"));
+        oneClickWaiter = null;
+      }
       stopEnginePolling();
       if (unlistenProgress) {
         unlistenProgress();
