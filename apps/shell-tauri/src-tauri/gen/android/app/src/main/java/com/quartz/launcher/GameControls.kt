@@ -1159,7 +1159,23 @@ class GameControls(
             b.setOnClickListener { onClick() }
             panel.addView(b)
         }
-        addBtn("返回启动器") { GameIpc.stopGame() }
+        addBtn("返回启动器") {
+            panel.visibility = View.GONE
+            if (GameIpc.sdlDirect || GameIpc.sunriseDirect) {
+                try {
+                    val i = android.content.Intent(context, MainActivity::class.java).apply {
+                        addFlags(
+                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        )
+                    }
+                    context.startActivity(i)
+                } catch (_: Throwable) {}
+            } else {
+                MainActivity.minimizeGameSurfaceStatic()
+            }
+        }
+        addBtn("结束游戏") { GameIpc.stopGame() }
         val vmBtn = mouseToggleButton("虚拟鼠标")
         vmBtn.layoutParams = LinearLayout.LayoutParams(dp(96), dp(42)).apply {
             setMargins(dp(3), dp(3), dp(3), dp(3))

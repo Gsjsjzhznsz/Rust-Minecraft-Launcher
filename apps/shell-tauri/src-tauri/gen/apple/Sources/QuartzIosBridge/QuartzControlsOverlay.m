@@ -9,6 +9,8 @@ extern void quartz_bridge_send_char(int codepoint, int mods);
 extern void quartz_bridge_send_scroll(double dx, double dy);
 extern char *quartz_controls_resolve_active_json(float width, float height, float density, float safeLeft, float safeTop, float safeRight, float safeBottom);
 extern void quartz_controls_free_string(char *ptr);
+extern void quartz_ios_minimize_game_to_launcher(void);
+extern void quartz_ios_stop_active_game(void);
 
 // ---------------------------------------------------------------------------
 // 路径与配置读写（Documents/quartz-game）
@@ -489,7 +491,7 @@ static NSDictionary *q_ios_default_layout(void) {
 }
 
 - (void)setupMenuPanel {
-    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 168, 226)];
+    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 168, 310)];
     _menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.92];
     _menuPanel.layer.cornerRadius = 14;
     _menuPanel.layer.borderWidth = 1.0;
@@ -501,6 +503,8 @@ static NSDictionary *q_ios_default_layout(void) {
         @[@"触控灵敏度", @"openSens"],
         @[@"唤起软键盘", @"openIme"],
         @[@"MC 截图 (F2)", @"screenshot"],
+        @[@"切回启动器", @"minimizeToLauncher"],
+        @[@"结束游戏", @"stopGame"],
         @[@"收起菜单", @"closeMenu"]
     ];
     CGFloat y = 10;
@@ -540,6 +544,16 @@ static NSDictionary *q_ios_default_layout(void) {
 - (void)screenshot {
     quartz_bridge_send_key(291, 0, 1, 0);
     quartz_bridge_send_key(291, 0, 0, 0);
+}
+
+- (void)minimizeToLauncher {
+    [self closeMenu];
+    quartz_ios_minimize_game_to_launcher();
+}
+
+- (void)stopGame {
+    [self closeMenu];
+    quartz_ios_stop_active_game();
 }
 
 - (void)closeMenu {

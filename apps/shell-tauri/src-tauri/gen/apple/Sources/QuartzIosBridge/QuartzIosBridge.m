@@ -1409,7 +1409,10 @@ static void quartz_load_touch_settings(void) {
 
 // key window root view：iOS 15+ keyWindow 正统；iOS 14 走 foregroundActive
 // scene 首窗；legacy keyWindow 兜底（iPadOS 26 多窗口场景取活跃 scene）。
-static UIView *quartz_key_root_view(void) {
+extern int quartz_sunrise_ui_stop(void);
+extern int quartz_rustmc_ui_stop(void);
+
+static UIWindow *quartz_active_key_window(void) {
     UIWindow *win = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if ([scene isKindOfClass:[UIWindowScene class]]
@@ -1424,9 +1427,136 @@ static UIView *quartz_key_root_view(void) {
         }
     }
     if (!win) {
+        #pragma clang diagnostic push
+        #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         win = [UIApplication sharedApplication].keyWindow; // legacy 兜底
+        #pragma clang diagnostic pop
     }
-    return win.rootViewController.view;
+    return win;
+}
+
+static UIView *quartz_key_root_view(void) {
+    return quartz_active_key_window().rootViewController.view;
+}
+
+#define QUARTZ_RESUME_PILL_TAG 0x51524553 // "QRES"
+
+void quartz_ios_resume_game_from_launcher(void);
+
+@interface QuartzResumePillTarget : NSObject
++ (instancetype)shared;
+- (void)onResumeTap;
+@end
+
+@implementation QuartzResumePillTarget
++ (instancetype)shared {
+    static QuartzResumePillTarget *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[QuartzResumePillTarget alloc] init];
+    });
+    return inst;
+}
+- (void)onResumeTap {
+    quartz_ios_resume_game_from_launcher();
+}
+@end
+
+static UIView *quartz_find_active_game_view(void) {
+    if (gQuartzSurfaceView) return gQuartzSurfaceView;
+    UIWindow *win = quartz_active_key_window();
+    if (!win) return nil;
+    UIView *sunrise = [win viewWithTag:0x53554E52];
+    if (sunrise) return sunrise;
+    UIView *rustmc = [win viewWithTag:0x52555354];
+    if (rustmc) return rustmc;
+    return nil;
+}
+
+static void quartz_remove_resume_pill(void) {
+    UIView *root = quartz_key_root_view();
+    UIView *pill = [root viewWithTag:QUARTZ_RESUME_PILL_TAG];
+    if (pill) [pill removeFromSuperview];
+    UIWindow *win = quartz_active_key_window();
+    UIView *winPill = [win viewWithTag:QUARTZ_RESUME_PILL_TAG];
+    if (winPill) [winPill removeFromSuperview];
+}
+
+void quartz_ios_minimize_game_to_launcher(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            quartz_ios_minimize_game_to_launcher();
+        });
+        return;
+    }
+    UIView *gameView = quartz_find_active_game_view();
+    UIView *root = quartz_key_root_view();
+    if (!gameView || !root) return;
+
+    gameView.hidden = YES;
+    gameView.userInteractionEnabled = NO;
+    quartz_remove_resume_pill();
+
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        safe = root.safeAreaInsets;
+    }
+    CGFloat w = 114.0;
+    CGFloat h = 36.0;
+    CGFloat x = MAX(12.0, root.bounds.size.width - safe.right - w - 16.0);
+    CGFloat y = MAX(12.0, root.bounds.size.height - safe.bottom - h - 18.0);
+
+    UIButton *pill = [UIButton buttonWithType:UIButtonTypeSystem];
+    pill.tag = QUARTZ_RESUME_PILL_TAG;
+    pill.frame = CGRectMake(x, y, w, h);
+    pill.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    pill.backgroundColor = [UIColor colorWithRed:0.055 green:0.647 blue:0.914 alpha:0.95];
+    pill.layer.cornerRadius = 18.0;
+    pill.layer.borderWidth = 1.0;
+    pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    pill.titleLabel.font = [UIFont boldSystemFontOfSize:13.0];
+    [pill setTitle:@"▶ 回到游戏" forState:UIControlStateNormal];
+    [pill setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [pill addTarget:[QuartzResumePillTarget shared]
+             action:@selector(onResumeTap)
+   forControlEvents:UIControlEventTouchUpInside];
+    [root addSubview:pill];
+    [root bringSubviewToFront:pill];
+}
+
+void quartz_ios_resume_game_from_launcher(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            quartz_ios_resume_game_from_launcher();
+        });
+        return;
+    }
+    quartz_remove_resume_pill();
+    UIView *gameView = quartz_find_active_game_view();
+    if (!gameView) return;
+    gameView.hidden = NO;
+    gameView.userInteractionEnabled = YES;
+    [gameView.superview bringSubviewToFront:gameView];
+}
+
+void quartz_ios_stop_active_game(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            quartz_ios_stop_active_game();
+        });
+        return;
+    }
+    quartz_remove_resume_pill();
+    if (gQuartzSurfaceView) {
+        quartz_ios_surface_dispose();
+    }
+    UIWindow *win = quartz_active_key_window();
+    if (win && [win viewWithTag:0x53554E52]) {
+        quartz_sunrise_ui_stop();
+    }
+    if (win && [win viewWithTag:0x52555354]) {
+        quartz_rustmc_ui_stop();
+    }
 }
 
 int quartz_ios_surface_create(int width, int height) {
@@ -1439,6 +1569,7 @@ int quartz_ios_surface_create(int width, int height) {
             });
             return rc;
         }
+        quartz_remove_resume_pill();
         if (gQuartzSurfaceView) {
             quartz_ios_surface_dispose(); // 重入：先注销旧 surface
         }
@@ -1485,6 +1616,7 @@ void quartz_ios_surface_dispose(void) {
             });
             return;
         }
+        quartz_remove_resume_pill();
         if (!gQuartzSurfaceView) return;
         quartz_bridge_ios_clear_surface();
         [gQuartzSurfaceView removeFromSuperview];
