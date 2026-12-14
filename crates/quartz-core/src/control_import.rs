@@ -172,11 +172,56 @@ fn import_quartz_native(root: &Value) -> Result<ImportReport, String> {
 // 2. PojavLauncher / MojoLauncher / Amethyst / Zalith v1
 // ---------------------------------------------------------------------------
 
+fn is_ios_pojav(root: &Value) -> bool {
+    let has_px_or_ios_hint = |v: &Value| -> bool {
+        let dx = v.get("dynamicX").and_then(Value::as_str).unwrap_or("");
+        let dy = v.get("dynamicY").and_then(Value::as_str).unwrap_or("");
+        if dx.contains("px(") || dy.contains("px(") {
+            return true;
+        }
+        let name = v.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        let kc = v
+            .get("keycodes")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        (kc == -1 && (name.contains("输入法") || name.contains("keyboard") || name.contains("kbd")))
+            || (kc == -5 && (name.contains("鼠标") || name.contains("mouse")))
+            || (kc == -9 && (name.contains("菜单") || name.contains("menu")))
+    };
+    if root
+        .get("mControlDataList")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(has_px_or_ios_hint))
+    {
+        return true;
+    }
+    if root
+        .get("mDrawerDataList")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter().any(|dr| {
+                dr.get("orientation").and_then(Value::as_str) == Some("FREE")
+                    || dr.get("properties").is_some_and(has_px_or_ios_hint)
+                    || dr
+                        .get("buttonProperties")
+                        .and_then(Value::as_array)
+                        .is_some_and(|bp| bp.iter().any(has_px_or_ios_hint))
+            })
+        })
+    {
+        return true;
+    }
+    false
+}
+
 fn import_pojav(root: &Value) -> Result<ImportReport, String> {
     let mut buttons = Vec::new();
     let mut layers = Vec::new();
     let mut warnings = Vec::new();
     let mut idx = 0usize;
+    let is_ios = is_ios_pojav(root);
 
     let global_scale = root
         .get("scaledAt")
@@ -189,7 +234,7 @@ fn import_pojav(root: &Value) -> Result<ImportReport, String> {
     if let Some(arr) = root.get("mControlDataList").and_then(Value::as_array) {
         for item in arr {
             idx += 1;
-            if let Some(btn) = convert_pojav_button(item, idx, None, global_scale, &mut warnings) {
+            if let Some(btn) = convert_pojav_button(item, idx, None, global_scale, is_ios, &mut warnings) {
                 buttons.push(btn);
             }
         }
@@ -243,7 +288,7 @@ fn import_pojav(root: &Value) -> Result<ImportReport, String> {
                 for (ci, child) in children.iter().enumerate() {
                     idx += 1;
                     if let Some(mut cbtn) =
-                        convert_pojav_button(child, idx, Some(&layer_id), global_scale, &mut warnings)
+                        convert_pojav_button(child, idx, Some(&layer_id), global_scale, is_ios, &mut warnings)
                     {
                         // Pojav 抽屉子按钮通常无独立坐标，按 orientation 相对抽屉主按钮自动排列
                         let has_dyn = child.get("dynamicX").and_then(Value::as_str).is_some()
@@ -334,6 +379,7 @@ fn convert_pojav_button(
     idx: usize,
     layer: Option<&str>,
     global_scale: f64,
+    is_ios: bool,
     warnings: &mut Vec<String>,
 ) -> Option<ControlButton> {
     let name = item
@@ -375,53 +421,101 @@ fn convert_pojav_button(
     };
     apply_pojav_style(&mut btn, item);
 
-    // 先检查 Pojav 特殊负数键码
-    // -1: 鼠标左键, -2: 鼠标中键, -3: 鼠标右键, -4: 滚轮上, -5: 滚轮下,
-    // -6: 键盘(IME), -7: 菜单(GUI/Menu), -8: 隐藏/显示控件(TOGGLECTRL), -9: 虚拟鼠标开关(MOUSETOGGLE)
+    // 先检查 Pojav 特殊负数键码：
+    // Android Pojav: -1 左键, -2 中键, -3 右键, -4 滚轮上, -5 滚轮下, -6 键盘, -7 菜单, -8 隐藏控件, -9 虚拟鼠标
+    // iOS Pojav / Amethyst / Prisma: -1 键盘, -2 隐藏控件, -3 左键, -4 右键, -5 虚拟鼠标, -6 中键, -7 滚轮下, -8 滚轮上, -9 菜单
     if let Some(&special) = raw_codes.iter().find(|&&c| c < 0) {
-        match special {
-            -1 => {
-                btn.kind = "mouse".into();
-                btn.mouse_button = Some(0);
-                btn.hold = toggle;
+        if is_ios {
+            match special {
+                -1 => {
+                    btn.kind = "special".into();
+                    btn.action = Some("ime".into());
+                }
+                -2 => {
+                    btn.kind = "special".into();
+                    btn.action = Some("gui_toggle".into());
+                }
+                -3 => {
+                    btn.kind = "mouse".into();
+                    btn.mouse_button = Some(0);
+                    btn.hold = toggle;
+                }
+                -4 => {
+                    btn.kind = "mouse".into();
+                    btn.mouse_button = Some(1);
+                    btn.hold = toggle;
+                }
+                -5 => {
+                    btn.kind = "special".into();
+                    btn.action = Some("mouse_toggle".into());
+                }
+                -6 => {
+                    btn.kind = "mouse".into();
+                    btn.mouse_button = Some(2);
+                    btn.hold = toggle;
+                }
+                -7 => {
+                    btn.kind = "scroll".into();
+                    btn.scroll_delta = Some(-1.0);
+                }
+                -8 => {
+                    btn.kind = "scroll".into();
+                    btn.scroll_delta = Some(1.0);
+                }
+                -9 => {
+                    btn.kind = "special".into();
+                    btn.action = Some("menu".into());
+                }
+                other => {
+                    warnings.push(format!("Pojav iOS 按钮「{}」使用了未映射特殊键码 {other}，已跳过", btn.label));
+                    return None;
+                }
             }
-            -2 => {
-                btn.kind = "mouse".into();
-                btn.mouse_button = Some(2);
-                btn.hold = toggle;
-            }
-            -3 => {
-                btn.kind = "mouse".into();
-                btn.mouse_button = Some(1);
-                btn.hold = toggle;
-            }
-            -4 => {
-                btn.kind = "scroll".into();
-                btn.scroll_delta = Some(1.0);
-            }
-            -5 => {
-                btn.kind = "scroll".into();
-                btn.scroll_delta = Some(-1.0);
-            }
-            -6 => {
-                btn.kind = "special".into();
-                btn.action = Some("ime".into());
-            }
-            -7 => {
-                btn.kind = "special".into();
-                btn.action = Some("menu".into());
-            }
-            -8 => {
-                btn.kind = "special".into();
-                btn.action = Some("gui_toggle".into());
-            }
-            -9 => {
-                btn.kind = "special".into();
-                btn.action = Some("mouse_toggle".into());
-            }
-            other => {
-                warnings.push(format!("Pojav 按钮「{}」使用了未映射特殊键码 {other}，已跳过", btn.label));
-                return None;
+        } else {
+            match special {
+                -1 => {
+                    btn.kind = "mouse".into();
+                    btn.mouse_button = Some(0);
+                    btn.hold = toggle;
+                }
+                -2 => {
+                    btn.kind = "mouse".into();
+                    btn.mouse_button = Some(2);
+                    btn.hold = toggle;
+                }
+                -3 => {
+                    btn.kind = "mouse".into();
+                    btn.mouse_button = Some(1);
+                    btn.hold = toggle;
+                }
+                -4 => {
+                    btn.kind = "scroll".into();
+                    btn.scroll_delta = Some(1.0);
+                }
+                -5 => {
+                    btn.kind = "scroll".into();
+                    btn.scroll_delta = Some(-1.0);
+                }
+                -6 => {
+                    btn.kind = "special".into();
+                    btn.action = Some("ime".into());
+                }
+                -7 => {
+                    btn.kind = "special".into();
+                    btn.action = Some("menu".into());
+                }
+                -8 => {
+                    btn.kind = "special".into();
+                    btn.action = Some("gui_toggle".into());
+                }
+                -9 => {
+                    btn.kind = "special".into();
+                    btn.action = Some("mouse_toggle".into());
+                }
+                other => {
+                    warnings.push(format!("Pojav 按钮「{}」使用了未映射特殊键码 {other}，已跳过", btn.label));
+                    return None;
+                }
             }
         }
         return Some(btn);
@@ -483,10 +577,10 @@ fn eval_pojav_expr(expr: &str, w: f64, h: f64, scale: f64) -> Option<f64> {
         .replace("${screen_height}", &format!("{CANVAS_H}"))
         .replace("${width}", &format!("{w}"))
         .replace("${height}", &format!("{h}"))
-        .replace("${margin}", "4")
+        .replace("${margin}", "2.7")
         .replace("${right}", &format!("{}", CANVAS_W - w))
         .replace("${bottom}", &format!("{}", CANVAS_H - h))
-        .replace("${preferred_scale}", &format!("{scale}"));
+        .replace("${preferred_scale}", &format!("{}", 100.0 * scale));
     let mut p = ExprParser::new(&replaced);
     let val = p.parse_expr()?;
     if val.is_finite() {
@@ -1572,6 +1666,24 @@ impl<'a> ExprParser<'a> {
                 }
                 Some(v)
             }
+            b'p' if self.bytes[self.pos..].starts_with(b"px(") => {
+                self.pos += 3;
+                let v = self.parse_expr()?;
+                self.skip_ws();
+                if self.bytes.get(self.pos) == Some(&b')') {
+                    self.pos += 1;
+                }
+                Some(v * 1.35)
+            }
+            b'd' if self.bytes[self.pos..].starts_with(b"dp(") => {
+                self.pos += 3;
+                let v = self.parse_expr()?;
+                self.skip_ws();
+                if self.bytes.get(self.pos) == Some(&b')') {
+                    self.pos += 1;
+                }
+                Some(v / 1.35)
+            }
             _ => {
                 let start = self.pos;
                 while self.pos < self.bytes.len()
@@ -1649,6 +1761,49 @@ mod tests {
         assert!(rep.layout.buttons.iter().any(|b| b.kind == "drawer" && b.target_layer.as_deref() == Some("drawer_1")));
         assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("gui_toggle") && b.layer.as_deref() == Some("drawer_1")));
         assert!(rep.layout.buttons.iter().any(|b| b.kind == "joystick" && b.forward_lock == Some(true)));
+    }
+
+
+    #[test]
+    fn import_prisma_ios_px_and_specialbtn() {
+        let json = r#"{
+            "scaledAt": 101,
+            "version": 7,
+            "mControlDataList": [
+                {
+                    "name": "⚙\n主菜单",
+                    "keycodes": [-9, 0, 0, 0],
+                    "dynamicX": "0.99601203 * ${screen_width} - ${width}",
+                    "dynamicY": "0.0 * ${screen_height}",
+                    "width": 50.5,
+                    "height": 40.4
+                },
+                {
+                    "name": "✎\n输入法",
+                    "keycodes": [-1, 0, 0, 0],
+                    "dynamicX": "0.99601203 * ${screen_width} - (px(50.0) / 100.0 * ${preferred_scale}) - ${width} - ${margin}",
+                    "dynamicY": "0.0 * ${screen_height}",
+                    "width": 50.5,
+                    "height": 40.4
+                },
+                {
+                    "name": "左键",
+                    "keycodes": [-3, 0, 0, 0],
+                    "dynamicX": "0.8 * ${screen_width}",
+                    "dynamicY": "0.6 * ${screen_height}",
+                    "width": 60,
+                    "height": 60
+                }
+            ]
+        }"#;
+        let rep = import_any_layout(json, Some("prisma-test"), None).unwrap();
+        assert_eq!(rep.format, "pojav");
+        assert_eq!(rep.layout.buttons.len(), 3);
+        assert_eq!(rep.layout.buttons[0].action.as_deref(), Some("menu"));
+        assert_eq!(rep.layout.buttons[1].action.as_deref(), Some("ime"));
+        assert!(rep.layout.buttons[1].x > 1100, "px() expr should position near right edge, got {}", rep.layout.buttons[1].x);
+        assert_eq!(rep.layout.buttons[2].kind, "mouse");
+        assert_eq!(rep.layout.buttons[2].mouse_button, Some(0));
     }
 
     #[test]
