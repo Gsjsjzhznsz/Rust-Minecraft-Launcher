@@ -34,21 +34,31 @@ jobs:
           submodules: ${{ inputs.build_sunrise && 'recursive' || false }}
 
       # ---- 工具链 ----
+      - name: Test instructions
+        run: cat docs/IOS-Q1.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Rust stable + iOS target
         run: |
           rustup toolchain install stable --profile minimal
           rustup target add aarch64-apple-ios
           rustc --version && cargo --version
 
-      - name: 安装 xcodegen / ldid
-        env:
-          # 跳过 brew 自动更新（GH 镜像已预热 —— 自动 update 每次白耗 1-3 分钟）
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - name: Install pinned XcodeGen and ldid locally
         run: |
-          command -v xcodegen || brew install xcodegen
-          command -v ldid || brew install ldid
-          command -v xcodegen && command -v ldid
+          set -euo pipefail
+          tools="$RUNNER_TEMP/quartz-tools"
+          mkdir -p "$tools"
+          cd "$tools"
+          curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip
+          curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
+          echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          chmod +x xcodegen/bin/xcodegen ldid
+          echo "$tools/xcodegen/bin" >> "$GITHUB_PATH"
+          echo "$tools" >> "$GITHUB_PATH"
+          ./xcodegen/bin/xcodegen --version
+          file ./ldid
 
       - name: Node 20
         uses: actions/setup-node@v4

@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <errno.h>
+#include <dlfcn.h>
 
 // Low-frequency milestones only. Never emit argv, account data or absolute paths.
 void quartz_probe_event(NSString *event) {
@@ -69,9 +70,26 @@ static void probeMetal(void) {
     [cmd commit];
 }
 
+// Compare the running process with the ten names resolved by Amethyst GLFW.
+// A missing name is evidence for comparison, not a reason to abort Quartz.
+static void probeExports(void) {
+    NSArray<NSString *> *names = @[@"pojavInit", @"pojavCreateContext",
+        @"pojavGetCurrentContext", @"pojavMakeCurrent", @"pojavTerminate",
+        @"pojavSetWindowHint", @"pojavSwapBuffers", @"pojavSwapInterval",
+        @"pojavPumpEvents", @"pojavRewindEvents"];
+    NSMutableArray *missing = [NSMutableArray array];
+    for (NSString *name in names) {
+        if (!dlsym(RTLD_DEFAULT, name.UTF8String)) [missing addObject:name];
+        (void)dlerror();
+    }
+    quartz_probe_event([NSString stringWithFormat:@"GLFW visible=%lu/%lu missing=%@",
+        (unsigned long)(names.count - missing.count), (unsigned long)names.count,
+        [missing componentsJoinedByString:@","]]);
+}
+
 void quartz_probe_install(void) {
     @autoreleasepool {
-        quartz_probe_event([NSString stringWithFormat:@"SESSION Q1 base=2fc6d01 os=%@ bundled_jres=%d",
+        quartz_probe_event([NSString stringWithFormat:@"SESSION Q1b base=2fc6d01 os=%@ bundled_jres=%d",
             NSProcessInfo.processInfo.operatingSystemVersionString,
             [NSBundle.mainBundle pathForResource:@"jres" ofType:nil] != nil]);
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
@@ -79,7 +97,7 @@ void quartz_probe_install(void) {
                 static dispatch_once_t first;
                 dispatch_once(&first, ^{
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                        @autoreleasepool { probeMetal(); }
+                        @autoreleasepool { probeExports(); probeMetal(); }
                     });
                 });
             }];

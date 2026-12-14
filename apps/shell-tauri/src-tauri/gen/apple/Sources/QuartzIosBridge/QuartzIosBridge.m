@@ -594,6 +594,25 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     NSArray *gameArgs = plan[@"game_args"] ?: @[];
     NSString *workingDir = plan[@"working_dir"] ?: NSHomeDirectory();
 
+    NSFileManager *files = NSFileManager.defaultManager;
+    BOOL readableJLI = [files isReadableFileAtPath:[jreRoot stringByAppendingPathComponent:@"lib/libjli.dylib"]]
+        || [files isReadableFileAtPath:[jreRoot stringByAppendingPathComponent:@"lib/jli/libjli.dylib"]];
+    BOOL readableJVM = [files isReadableFileAtPath:[jreRoot stringByAppendingPathComponent:@"lib/server/libjvm.dylib"]]
+        || [files isReadableFileAtPath:[jreRoot stringByAppendingPathComponent:@"lib/libjvm.dylib"]];
+    NSUInteger missing = 0, cpFlags = 0;
+    for (id item in classpath) {
+        if (![item isKindOfClass:NSString.class] || ![files isReadableFileAtPath:item]) missing++;
+    }
+    for (id arg in jvmArgs) {
+        if (![arg isKindOfClass:NSString.class]) continue;
+        NSString *key = [[arg componentsSeparatedByString:@"="] firstObject];
+        if ([@[@"-cp", @"-classpath", @"--class-path"] containsObject:key]) cpFlags++;
+    }
+    quartz_probe_event([NSString stringWithFormat:
+        @"PLAN jli_readable=%d jvm_readable=%d main_present=%d cp_entries=%lu unreadable=%lu cp_flags_in=%lu",
+        readableJLI, readableJVM, mainClass.length > 0, (unsigned long)classpath.count,
+        (unsigned long)missing, (unsigned long)cpFlags]);
+
     if (mainClass.length == 0) {
         quartz_set_last_error(@"plan.main_class 为空");
         return -100;
@@ -617,7 +636,8 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     setenv("HACK_IGNORE_START_ON_FIRST_THREAD", "1", 1);
     // JVM 不吃 CWD 参数（jvmops 已把 -XX:ErrorFile 等写成绝对路径）；
     // chdir 到游戏目录供相对路径资源访问。
-    chdir(workingDir.fileSystemRepresentation);
+    int cwdResult = chdir(workingDir.fileSystemRepresentation);
+    quartz_probe_event(cwdResult == 0 ? @"CWD OK" : @"CWD FAIL");
     setenv("QUARTZ_GAME_CWD", workingDir.UTF8String, 1);
 
     // stdout/stderr → 启动日志文件（Rust 侧已建且 UI 可读的 logs/launch-*.log）。
@@ -686,6 +706,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
             if (gQuartzJliHookHandle) {
                 void (*hookSet)(void *) = (void (*)(void *))dlsym(gQuartzJliHookHandle, "quartz_jlihook_set");
                 if (hookSet) hookSet((void *)jli);
+                quartz_probe_event(hookSet ? @"JLI HOOK_READY" : @"JLI HOOK_SYMBOL_MISSING");
                 NSLog(@"[QuartzIosBridge] jlihook loaded: %@ (set=%d)", hookPath, hookSet != NULL);
             } else {
                 const char *dl = dlerror();
