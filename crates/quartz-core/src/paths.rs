@@ -178,11 +178,18 @@ pub fn internal_files_root() -> Option<PathBuf> {
 /// Android 内部私有目录（必定可写）兜底 —— 写入端失败即回退，读取端全扫。
 /// 「启动即落盘」从「应该会写对」变为「任何存储语义下都有处可写」。
 pub fn log_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![logs_dir()];
+    let mut dirs = vec![logs_dir(), minecraft_dir().join("logs")];
     if let Some(internal) = internal_files_root() {
+        dirs.push(internal.join("logs"));
         dirs.push(internal.join(".minecraft").join("logs"));
     }
-    dirs
+    let mut dedup = Vec::new();
+    for d in dirs {
+        if !dedup.contains(&d) {
+            dedup.push(d);
+        }
+    }
+    dedup
 }
 
 /// 清除 JVM pack 根目录注入（仅测试用：验证回退行为）。
@@ -330,8 +337,9 @@ pub fn shaderpacks_dir() -> PathBuf {
 pub fn config_dir() -> PathBuf {
     minecraft_dir().join("config")
 }
+/// 统一日志目录（`<game_root>/logs`）：launch-* / launcher-* / sunrise-engine / hs_err / crash 全部集中于此。
 pub fn logs_dir() -> PathBuf {
-    minecraft_dir().join("logs")
+    game_root().join("logs")
 }
 
 /// .minecraft/options.txt

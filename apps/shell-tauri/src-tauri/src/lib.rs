@@ -1547,8 +1547,70 @@ fn find_hs_err_logs() -> Vec<std::path::PathBuf> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
+fn copy_if_newer(src: &std::path::Path, dst: &std::path::Path) {
+    let Ok(s_meta) = std::fs::metadata(src) else {
+        return;
+    };
+    if !s_meta.is_file() {
+        return;
+    }
+    let s_mtime = s_meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+    let should_copy = match std::fs::metadata(dst) {
+        Ok(d_meta) => s_mtime > d_meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+        Err(_) => true,
+    };
+    if should_copy {
+        if let Some(parent) = dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::copy(src, dst);
+    }
+}
+
+/// 将历史或外部模块分散落盘的日志（.minecraft/logs/launcher-*、sunrise/sunrise-engine.log、
+/// crash/*、.minecraft/instances/**/hs_err_*）自动集中同步到 `<game_root>/logs/`。
+fn centralize_scattered_logs() {
+    let unified = paths::logs_dir();
+    let _ = std::fs::create_dir_all(&unified);
+
+    for old_dir in [
+        paths::minecraft_dir().join("logs"),
+        paths::game_root().join("crash"),
+    ] {
+        if let Ok(rd) = std::fs::read_dir(&old_dir) {
+            for e in rd.flatten() {
+                let path = e.path();
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    let is_quartz = (name.starts_with("launcher-") && name.ends_with(".log"))
+                        || (name.starts_with("launch-") && name.ends_with(".log"))
+                        || (name.starts_with("game-") && name.ends_with(".log"))
+                        || (name.starts_with("objc-crash-") && name.ends_with(".log"))
+                        || name == "signal-crash.log"
+                        || name == "quartz-crash.log";
+                    if is_quartz {
+                        copy_if_newer(&path, &unified.join(name));
+                    }
+                }
+            }
+        }
+    }
+
+    let old_sunrise = paths::game_root().join("sunrise").join("sunrise-engine.log");
+    copy_if_newer(&old_sunrise, &unified.join("sunrise-engine.log"));
+
+    for hp in find_hs_err_logs() {
+        if let Some(name) = hp.file_name() {
+            let dst = unified.join(name);
+            if hp != dst {
+                copy_if_newer(&hp, &dst);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 fn list_logs() -> Vec<LogEntry> {
+    centralize_scattered_logs();
     let mut out: Vec<LogEntry> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     // v0.2.72：加扫 Android 内部私有目录（paths::log_dirs 兜底位）——
@@ -1563,6 +1625,8 @@ fn list_logs() -> Vec<LogEntry> {
                     && !(name.starts_with("game-") && name.ends_with(".log"))
                     && !(name.starts_with("launcher-") && name.ends_with(".log"))
                     && !(name.starts_with("hs_err_") && name.ends_with(".log"))
+                    && !(name.starts_with("objc-crash-") && name.ends_with(".log"))
+                    && name != "signal-crash.log"
                     && name != "quartz-crash.log"
                 {
                     continue;
@@ -1594,6 +1658,7 @@ fn list_logs() -> Vec<LogEntry> {
     // mtime 新者入列（同名单条）。
     {
         let candidates = [
+            Some(paths::logs_dir().join("sunrise-engine.log")),
             paths::internal_files_root().map(|p| p.join("sunrise-engine.log")),
             Some(paths::game_root().join("sunrise").join("sunrise-engine.log")),
         ];
@@ -1678,6 +1743,7 @@ fn read_log_tail(name: String) -> Result<String, String> {
         // v0.2.79：Rust 引擎日志双候选（Android filesDir 根 / iOS
         // <game_root>/sunrise/），与 list_logs 同口径。
         let candidates = [
+            Some(paths::logs_dir().join("sunrise-engine.log")),
             paths::internal_files_root().map(|p| p.join("sunrise-engine.log")),
             Some(paths::game_root().join("sunrise").join("sunrise-engine.log")),
         ];
@@ -1770,7 +1836,9 @@ fn export_diagnostic_bundle(console_tail: Option<String>) -> Result<String, Stri
             sections.push(format!("=== 最新启动器日志 ({}) ===\n{body}", p.file_name().unwrap_or_default().to_string_lossy()));
         }
     }
+    centralize_scattered_logs();
     for cand in [
+        paths::logs_dir().join("sunrise-engine.log"),
         paths::game_root().join("sunrise").join("sunrise-engine.log"),
         paths::internal_files_root()
             .map(|p| p.join("sunrise-engine.log"))
@@ -1799,7 +1867,10 @@ fn export_diagnostic_bundle(console_tail: Option<String>) -> Result<String, Stri
             }
         }
     }
-    if let Some(p) = newest_file_matching(&paths::game_root().join("crash"), "", "") {
+    if let Some(p) = newest_file_matching(&paths::logs_dir(), "objc-crash-", ".log")
+        .or_else(|| newest_file_matching(&paths::logs_dir(), "signal-crash", ".log"))
+        .or_else(|| newest_file_matching(&paths::game_root().join("crash"), "", ""))
+    {
         if let Some(body) = read_tail_file(&p, 80) {
             sections.push(format!("=== 原生崩溃记录 ({}) ===\n{body}", p.file_name().unwrap_or_default().to_string_lossy()));
         }
