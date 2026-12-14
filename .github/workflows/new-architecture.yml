@@ -23,7 +23,7 @@ jobs:
 
       # ---- 工具链 ----
       - name: Test instructions
-        run: cat ios/q2/README.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat ios/q2/Q3.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Rust stable + iOS target
         run: |
@@ -245,7 +245,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q2-IPA
+          name: Quartz-Q3-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0
