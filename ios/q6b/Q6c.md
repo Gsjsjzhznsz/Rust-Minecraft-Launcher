@@ -17,3 +17,7 @@
 3. 各发文件 App → Quartz 的 quartz-probe.log 最新 SESSION Q6c 段、quartz-q6c-jvm.log。若有本次 q6c-hs-err-*.log 或 .ips，附脱敏文件。写明是否出图、点按变色和退出时间，A20 附 StikDebug 中实际选用的脚本名称（未指定也可）。再次打开选跳过。
 
 判读看 LWJGL_GL_VERSION、taps、DRAW、SWAP 150/150、GRAPHICS_OK、JAVA_SHUTDOWN、JLI hook returned rc。GRAPHICS_OK 只确认首尾读回和交换，点按通过需另见 taps 增加和绿色背景。A20 未进 Java 时关注 Q6c mirror、JVM 最后阶段及错误帧。
+
+## Q6c-02 构建修订
+
+Q6c-01 在打包返回 6，未产出可测 IPA。此次将 JRE 和 ANGLE 获取、重试、缓存、哈希校验提前，打包只用本地文件。应用源码和两机测试方法保持不变。

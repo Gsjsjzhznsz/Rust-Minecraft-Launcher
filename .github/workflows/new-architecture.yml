@@ -25,6 +25,23 @@ jobs:
       - name: Test instructions
         run: cat ios/q6b/Q6c.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Restore JRE 17 and ANGLE archives
+        id: assets
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/quartz-assets
+          key: quartz-ios-assets-${{ hashFiles('ios/q6b/assets.sh', 'ios/q2/angle.sha256') }}
+
+      - name: Fetch and verify JRE 17 and ANGLE before compilation
+        run: bash ios/q6b/assets.sh
+
+      - name: Cache verified runtime files
+        if: steps.assets.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/quartz-assets
+          key: ${{ steps.assets.outputs.cache-primary-key }}
+
       - name: Verify Java 17 and JNI on runner
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
@@ -183,6 +200,7 @@ jobs:
           # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
           # 配置名不匹配），此处立即报错而非把 debug 包（devUrl + 空资产）
           # 悄悄打包上架（v0.2.47 真机事故根因）。
+          trap 'echo "::error::IPA packaging line $LINENO failed ($?)"' ERR
           PROD=apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/Release-iphoneos
           test -d "$PROD" || { echo "未找到 Release-iphoneos 产品目录（配置回落 debug？）"; ls apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/; exit 1; }
           APP=$(find "$PROD" -type d -name "*.app" | head -1)
@@ -255,10 +273,9 @@ jobs:
           manifest="$PWD/ios/q2/angle.sha256"
           (
             cd "$APPDIR/Frameworks"
-            base=https://raw.githubusercontent.com/AngelAuraMC/Amethyst-iOS/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/resources/Frameworks
             while read -r hash path; do
               mkdir -p "$(dirname "$path")"
-              curl -fsSL --retry 3 "$base/$path" -o "$path"
+              cp "$RUNNER_TEMP/quartz-assets/$path" "$path"
             done < "$manifest"
             shasum -a 256 -c "$manifest"
             for lib in libEGL libGLESv2; do

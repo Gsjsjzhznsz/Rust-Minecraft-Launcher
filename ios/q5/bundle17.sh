@@ -1,8 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 root="${1:?missing app directory}/jres/jre17"
-archive="$RUNNER_TEMP/jre17-ios-arm64-20260708-release.tar.xz"
-curl -fsSL --retry 3 "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/${archive##*/}" -o "$archive"
+archive="$RUNNER_TEMP/quartz-assets/jre17-ios-arm64-20260708-release.tar.xz"
 echo "cf1b841740e7aa3bc1d15f31dbd074d45571442a2c117e9540ffffc265005807  $archive" | shasum -a 256 -c -
 mkdir -p "$root"
 tar -xJf "$archive" -C "$root"
