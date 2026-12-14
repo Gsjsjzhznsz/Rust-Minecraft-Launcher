@@ -2860,16 +2860,27 @@ fn save_version_isolation(on: bool) -> Result<(), String> {
 /// 后端 reqwest 走与下载一致的候选/重试策略更可靠。
 #[tauri::command]
 async fn proxy_icon(url: String) -> Result<Option<String>, String> {
-    // v0.2.43：放宽为任意 https 图源 —— 此前仅 5 个 CDN 域在白名单内，
-    // CurseForge/Modrinth 页面画廊/作者头像等其它图源一律返回 None，叠加
-    // CSP img-src 未放开导致实机“图片异常”；代理仅作直连失败兑底，
-    // 限 2MB。内网/本地地址仅允许 http(s) 外部源，无任意内网探测风险提升。
+    // v0.2.43：放宽为任意 http(s) 图源，限 2MB；新增有界内存缓存（最多 128 条、
+    // 单条 ≤ 512KB）与 HTTP 2xx 校验，避免列表回滚重复拉图及 404 HTML 伪装成损坏图片。
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Ok(None);
     }
+    static ICON_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    let cache = ICON_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&url) {
+            return Ok(Some(hit.clone()));
+        }
+    }
     let client = meta::http_client();
-    match client.get(&url).send().await {
-        Ok(resp) => {
+    match client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
             // v0.2.43：透传 Content-Type（此前固定 image/png，jpg/webp 图标会花）。
             let mime = resp
                 .headers()
@@ -2881,12 +2892,21 @@ async fn proxy_icon(url: String) -> Result<Option<String>, String> {
                 if !bytes.is_empty() && bytes.len() < 2 * 1024 * 1024 {
                     let b64s = base64::engine::general_purpose::STANDARD.encode(&bytes);
                     let mime = mime.unwrap_or_else(|| "image/png".into());
-                    return Ok(Some(format!("data:{mime};base64,{b64s}")));
+                    let data_url = format!("data:{mime};base64,{b64s}");
+                    if bytes.len() <= 512 * 1024 {
+                        if let Ok(mut guard) = cache.lock() {
+                            if guard.len() >= 128 {
+                                guard.clear();
+                            }
+                            guard.insert(url, data_url.clone());
+                        }
+                    }
+                    return Ok(Some(data_url));
                 }
             }
             Ok(None)
         }
-        Err(_) => Ok(None),
+        _ => Ok(None),
     }
 }
 
@@ -3087,12 +3107,19 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
 /// 请求可无限挂起且 UI 无任何反馈（用户实测「完全使用不了」的一环）。
 /// 总超时 30s 保证任何失败都变成可见的报错。
 fn auth_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent("Quartz/0.1.0 (Rust Minecraft Launcher)")
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .expect("failed to build auth client")
+    static SHARED_AUTH_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    SHARED_AUTH_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("Quartz/0.1.0 (Rust Minecraft Launcher)")
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(30))
+                .pool_idle_timeout(std::time::Duration::from_secs(60))
+                .tcp_nodelay(true)
+                .build()
+                .expect("failed to build auth client")
+        })
+        .clone()
 }
 
 /// v0.2.43：外置登录角色列表（两步式第一步）—— authenticate 拿
@@ -3136,18 +3163,19 @@ async fn authlib_detect_server(input: String) -> Result<serde_json::Value, Strin
     if !base.starts_with("http://") && !base.starts_with("https://") {
         base = format!("https://{base}");
     }
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(8))
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = auth_client();
     let candidates: Vec<String> = if base.ends_with("/api/yggdrasil") {
         vec![base.clone()]
     } else {
         vec![base.clone(), format!("{base}/api/yggdrasil")]
     };
     for url in &candidates {
-        let Ok(resp) = client.get(url).send().await else {
+        let Ok(resp) = client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(12))
+            .send()
+            .await
+        else {
             continue;
         };
         let Ok(text) = resp.text().await else {

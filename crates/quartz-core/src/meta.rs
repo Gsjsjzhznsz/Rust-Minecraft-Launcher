@@ -21,15 +21,22 @@ pub const LIBRARIES_BASE: &str = "https://libraries.minecraft.net/";
 /// v0.2.66 数百并发调优：连接池上限、TCP_NODELAY、keepalive —— 高并发
 /// 小文件（assets）复用连接、避免 Nagle 延迟与半开连接拖慢窗口轮转。
 pub fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent("Quartz/0.1.0 (Rust Minecraft Launcher; offline)")
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .pool_max_idle_per_host(256)
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .tcp_nodelay(true)
-        .tcp_keepalive(std::time::Duration::from_secs(60))
-        .build()
-        .expect("failed to build http client")
+    // 全局单例连接池（reqwest::Client 内部为 Arc，clone 零成本）：
+    // 避免每次命令调用重建 rustls 根证书库与连接池，跨请求复用 TCP/TLS/HTTP2 连接。
+    static SHARED_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    SHARED_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("Quartz/0.1.0 (Rust Minecraft Launcher; offline)")
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .pool_max_idle_per_host(256)
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .tcp_nodelay(true)
+                .tcp_keepalive(std::time::Duration::from_secs(60))
+                .build()
+                .expect("failed to build http client")
+        })
+        .clone()
 }
 
 pub async fn fetch_version_manifest(client: &reqwest::Client) -> Result<VersionManifest> {

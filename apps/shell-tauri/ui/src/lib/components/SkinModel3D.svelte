@@ -39,16 +39,11 @@
    */
   import { onMount, onDestroy } from "svelte";
   import Icon from "./Icon.svelte";
-  import {
+  import type {
     SkinViewer,
     IdleAnimation,
-    WalkingAnimation,
-    RunningAnimation,
-    FlyingAnimation,
-    SwimAnimation,
-    CrouchAnimation,
-    WaveAnimation,
   } from "../vendor/skinview3d.esm";
+  type SkinView3DMod = typeof import("../vendor/skinview3d.esm");
 
   let {
     dataUrl = null,
@@ -70,19 +65,21 @@
   let paused = $state(false);
   let autoRotate = $state(true);
 
-  // 渲染器（非响应式；skinview3d 内部持有 rAF 循环）
+  // 渲染器（非响应式；skinview3d 按需动态加载，避免拖慢启动器首屏解析）
   let viewer: SkinViewer | null = null;
+  let skinMod: SkinView3DMod | null = null;
   let ro: ResizeObserver | null = null;
+  let destroyed = false;
 
   /** 7 种动画清单（make 惰性实例化；全部为 vendor 实际导出的动画类）。 */
-  const ANIMS: { key: string; label: string; make: () => IdleAnimation }[] = [
-    { key: "idle", label: "站立", make: () => new IdleAnimation() },
-    { key: "walk", label: "行走", make: () => new WalkingAnimation() },
-    { key: "run", label: "奔跑", make: () => new RunningAnimation() },
-    { key: "fly", label: "飞行", make: () => new FlyingAnimation() },
-    { key: "swim", label: "游泳", make: () => new SwimAnimation() },
-    { key: "crouch", label: "潜行", make: () => new CrouchAnimation() },
-    { key: "wave", label: "挥手", make: () => new WaveAnimation() },
+  const ANIMS: { key: string; label: string; make: (m: SkinView3DMod) => IdleAnimation }[] = [
+    { key: "idle", label: "站立", make: (m) => new m.IdleAnimation() },
+    { key: "walk", label: "行走", make: (m) => new m.WalkingAnimation() },
+    { key: "run", label: "奔跑", make: (m) => new m.RunningAnimation() },
+    { key: "fly", label: "飞行", make: (m) => new m.FlyingAnimation() },
+    { key: "swim", label: "游泳", make: (m) => new m.SwimAnimation() },
+    { key: "crouch", label: "潜行", make: (m) => new m.CrouchAnimation() },
+    { key: "wave", label: "挥手", make: (m) => new m.WaveAnimation() },
   ];
 
   /** 披风装载（mountViewer 初装 + capeUrl 热更新共用）。loadCape(null) 走
@@ -99,12 +96,15 @@
     }
   }
 
-  function mountViewer(): void {
+  async function mountViewer(): Promise<void> {
     if (!canvas) return;
     try {
+      const mod = await import("../vendor/skinview3d.esm");
+      if (destroyed || !canvas) return;
+      skinMod = mod;
       const wCss = canvas.clientWidth || 220;
       const hCss = canvas.clientHeight || height;
-      viewer = new SkinViewer({
+      viewer = new mod.SkinViewer({
         canvas,
         width: wCss,
         height: hCss,
@@ -114,7 +114,7 @@
         zoom: 0.9,
         preserveDrawingBuffer: true, // parity 像素断言依赖（无它 readPixels 恒空）
       });
-      viewer.animation = new IdleAnimation(); // 站立摆手（皮肤站同款 idle）
+      viewer.animation = new mod.IdleAnimation(); // 站立摆手（皮肤站同款 idle）
       viewer.autoRotate = true; // 待机自转；用户拖拽时 OrbitControls 会接管
       viewer.autoRotateSpeed = 1.2;
       applyCape(capeUrl); // 披风初装：走统一入口，失败可 catch（构造器 cape 选项的 promise 无法捕获）
@@ -148,12 +148,12 @@
   function setAnim(key: string): void {
     animKey = key;
     paused = false; // 新动画实例从 paused=false 起播，按钮态同步
-    if (!viewer) return;
+    if (!viewer || !skinMod) return;
     const a = ANIMS.find((x) => x.key === key);
     if (!a) return;
     try {
       // animation setter 内部会 resetJoints + 复位姿态，切动画无残留
-      viewer.animation = a.make();
+      viewer.animation = a.make(skinMod);
     } catch (e) {
       console.error("[skin3d] 动画切换失败", e);
     }
@@ -232,10 +232,11 @@
       failed = true;
       return;
     }
-    mountViewer();
+    void mountViewer();
   });
 
   onDestroy(() => {
+    destroyed = true;
     ro?.disconnect();
     ro = null;
     viewer?.dispose();
