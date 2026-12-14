@@ -4,14 +4,21 @@ name: Pages（文档站 + UI 演示）
 #   /        ← Astro + Starlight（starlight-theme-md3）文档站（apps/docs）
 #   /demo/   ← Svelte 5 UI 网页演示（apps/shell-tauri/ui，VITE_DEMO=1 内置模拟后端）
 #
-# 触发：
-#   - push main（文档 / UI / 本工作流变更）
-#   - 每日定时重建（跟随 main 最新状态 —— scheduled workflow 只在默认分支运行）
-#   - 手动触发
+# 动态识别 + 缓存加速：
+#   - 仅当 apps/shell-tauri/ui/**、apps/docs/**、tauri.conf.json 或本工作流变动时触发
+#   - 后端 Rust / iOS / Android 改动零触发（不烧 runner）
+#   - UI 演示与文档站产物分别按源哈希缓存：改前端跳过文档站编译，改文档跳过前端编译
 #
 # 站点地址：https://gsjsjzhznsz.github.io/Rust-Minecraft-Launcher/
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/shell-tauri/ui/**'
+      - 'apps/shell-tauri/src-tauri/tauri.conf.json'
+      - 'apps/docs/**'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -29,7 +36,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: 缓存·UI 演示产物（demo dist）
+        id: ui-demo-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/ui/dist
+          key: pages-ui-demo-v1-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package.json', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
+      - name: 缓存·文档站产物（docs dist）
+        id: docs-dist-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/docs/dist
+          key: pages-docs-dist-v1-${{ hashFiles('apps/docs/**') }}
+
+      - name: Node 24
+        if: steps.ui-demo-cache.outputs.cache-hit != 'true' || steps.docs-dist-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
@@ -38,8 +61,9 @@ jobs:
             apps/docs/package-lock.json
 
       # UI 演示构建：VITE_DEMO=1 注入模拟后端 + 演示徽标；
-      # VITE_BASE 对齐 Pages 项目站路径。APK 构建不经过此脚本，不受影响。
+      # VITE_BASE 对齐 Pages 项目站路径。APK/IPA 构建不经过此脚本，不受影响。
       - name: 构建 UI 演示（模拟后端，仅供网页预览）
+        if: steps.ui-demo-cache.outputs.cache-hit != 'true'
         working-directory: apps/shell-tauri/ui
         env:
           VITE_BASE: /Rust-Minecraft-Launcher/demo/
@@ -49,6 +73,7 @@ jobs:
 
       # 文档站：Astro 7 + Starlight 0.43 + starlight-theme-md3，base=/Rust-Minecraft-Launcher
       - name: 构建文档站（Astro + Starlight）
+        if: steps.docs-dist-cache.outputs.cache-hit != 'true'
         working-directory: apps/docs
         run: |
           npm ci
@@ -60,7 +85,7 @@ jobs:
           mkdir -p site/demo
           cp -r apps/docs/dist/* site/
           cp -r apps/shell-tauri/ui/dist/* site/demo/
-          echo "站点结构："
+          echo "站点结构（UI 缓存命中=${{ steps.ui-demo-cache.outputs.cache-hit == 'true' }}，文档缓存命中=${{ steps.docs-dist-cache.outputs.cache-hit == 'true' }}）："
           ls site
           test -f site/index.html && test -f site/demo/index.html
 

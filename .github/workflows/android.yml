@@ -17,6 +17,31 @@ name: Android APK CI
 #   构建脚本 / keystore；纯文档推送不烧 runner），tag/dispatch 无条件构建。
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'crates/quartz-core/**'
+      - 'crates/quartz-app/**'
+      - 'crates/quartz-rustmc/**'
+      - 'crates/quartz-bridge/**'
+      - 'crates/rustmc-native/**'
+      - 'crates/sunrise-embed/**'
+      - 'crates/sunrise-native/**'
+      - 'apps/shell-tauri/**'
+      - '!apps/shell-tauri/src-tauri/gen/apple/**'
+      - 'scripts/ensure-toolchain.sh'
+      - 'scripts/setup-env.sh'
+      - 'scripts/build-android.sh'
+      - 'scripts/finalize_apk.sh'
+      - 'scripts/sunrise-embed.patch'
+      - 'third_party/sunrise'
+      - 'keystore/**'
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -37,7 +62,7 @@ concurrency:
   # 「push 挤掉发布 run」（同 ref 同组 + 无条件 cancel-in-progress）。
   # dispatch 按 release_tag 细分：不同 tag 互不影响，同 tag 重发取消旧 run；
   # push 仍保留同 ref 互斥取消。
-  group: android-${{ github.event_name == 'workflow_dispatch' && format('rel-{0}', inputs.release_tag) || format('ci-{0}', github.ref) }}
+  group: android-${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('rel-{0}', inputs.release_tag) || format('ci-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:
@@ -47,6 +72,10 @@ jobs:
     if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      rust_backend: ${{ steps.filter.outputs.rust_backend }}
+      android_native: ${{ steps.filter.outputs.android_native }}
+      sunrise: ${{ steps.filter.outputs.sunrise }}
       apk: ${{ steps.filter.outputs.apk }}
     steps:
       - uses: actions/checkout@v4
@@ -54,12 +83,47 @@ jobs:
         id: filter
         with:
           filters: |
-            apk:
-              - '.github/workflows/android.yml'
-              - 'crates/**'
+            frontend:
+              - 'apps/shell-tauri/ui/**'
+              - 'apps/shell-tauri/src-tauri/tauri.conf.json'
+            rust_backend:
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'crates/quartz-core/**'
+              - 'crates/quartz-app/**'
+              - 'crates/quartz-rustmc/**'
+              - 'crates/quartz-bridge/**'
+              - 'crates/rustmc-native/**'
+              - 'apps/shell-tauri/src-tauri/src/**'
+              - 'apps/shell-tauri/src-tauri/Cargo.toml'
+              - 'apps/shell-tauri/src-tauri/Cargo.lock'
+              - 'apps/shell-tauri/src-tauri/build.rs'
+            android_native:
+              - 'apps/shell-tauri/src-tauri/gen/android/**'
+              - 'apps/shell-tauri/src-tauri/bridge/**'
+              - 'scripts/build-android.sh'
+              - 'scripts/finalize_apk.sh'
+              - 'keystore/**'
+            sunrise:
+              - 'crates/sunrise-embed/**'
+              - 'crates/sunrise-native/**'
+              - 'scripts/sunrise-embed.patch'
+              - 'third_party/sunrise'
+            apk:
+              - '.github/workflows/android.yml'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'crates/quartz-core/**'
+              - 'crates/quartz-app/**'
+              - 'crates/quartz-rustmc/**'
+              - 'crates/quartz-bridge/**'
+              - 'crates/rustmc-native/**'
+              - 'crates/sunrise-embed/**'
+              - 'crates/sunrise-native/**'
               - 'apps/shell-tauri/**'
+              - '!apps/shell-tauri/src-tauri/gen/apple/**'
               - 'scripts/ensure-toolchain.sh'
               - 'scripts/setup-env.sh'
               - 'scripts/build-android.sh'
@@ -80,10 +144,44 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # 仅读取 git tree 中的 submodule commit SHA（<1s，无需拉取庞大的 submodule 源码）
+      - name: 读取 Sunrise submodule 指针
+        id: sunrise-meta
+        run: |
+          SHA=$(git ls-tree HEAD third_party/sunrise | awk '{print $3}')
+          echo "sha=${SHA:-none}" >> "$GITHUB_OUTPUT"
+          echo "[cache] third_party/sunrise commit=$SHA"
+
+      # ---- 极速成品缓存：Sunrise（12-16min→秒级）/ RustMC / 内置三渲染器 ----
+      - name: 缓存·Sunrise 预编译产物（so + prepare + kit）
+        id: sunrise-bundle-cache
+        uses: actions/cache@v4
         with:
-          # Sunrise 引擎 submodule：阶段二引擎检查腿（aarch64 交叉 check，
-          # 运行时接线后续轮次）需 submodule + 其四 fork 在位（docs/SUNRISE.md）。
-          submodules: recursive
+          path: |
+            apps/shell-tauri/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libsunrise_native.so
+            apps/shell-tauri/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libsunrise_prepare.so
+            apps/shell-tauri/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libsunrise_kit.tar.xz
+          key: android-sunrise-bundle-v1-${{ steps.sunrise-meta.outputs.sha }}-${{ hashFiles('crates/sunrise-native/**', 'crates/sunrise-embed/**', 'scripts/sunrise-embed.patch') }}
+
+      - name: 缓存·Rust MC 引擎预编译产物（librustmc.so）
+        id: rustmc-so-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/librustmc.so
+          key: android-rustmc-so-v1-${{ hashFiles('crates/rustmc-native/**', 'crates/quartz-rustmc/**', 'Cargo.toml', 'Cargo.lock') }}
+
+      - name: 缓存·内置三渲染器（MobileGL / Zink / NGGL4ES）
+        id: renderers-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/gen/android/app/src/main/assets/bundled-renderers
+          key: android-bundled-renderers-v1
+
+      # 仅当 Sunrise 成品缓存未命中时才初始化 third_party/sunrise 子模块
+      - name: 初始化 Sunrise 子模块（按需）
+        if: steps.sunrise-bundle-cache.outputs.cache-hit != 'true'
+        run: git submodule update --init --recursive third_party/sunrise
 
       # 构建脚本硬编码 /home/z/my-project 与 /tmp/my-project，
       # CI 上用符号链接对齐，避免改动所有脚本（本地行为不变）
@@ -160,6 +258,7 @@ jobs:
       #    → 精确命中 + 源码 mtime 钉提交时间戳（见构建步）→ fingerprint 全新
       #    → 秒级通过。旧 run 缓存由 LRU 自然驱逐，不无限膨胀。
       - name: 缓存·cargo（Sunrise 引擎 isolated workspace）
+        if: steps.sunrise-bundle-cache.outputs.cache-hit != 'true'
         id: sunrise-cache
         uses: actions/cache/restore@v4
         with:
@@ -185,6 +284,7 @@ jobs:
           key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
 
       - name: npm 缓存定位
+        if: steps.ui-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -214,6 +314,7 @@ jobs:
       # aarch64-linux-android/release/（build-android.sh 同款 NDK 环境，
       # cc-rs/ring 需要）。
       - name: 构建 Rust MC 引擎（NativeActivity cdylib）
+        if: steps.rustmc-so-cache.outputs.cache-hit != 'true'
         run: |
           . /home/z/my-project/scripts/setup-env.sh
           export TMPDIR=/tmp/my-project/.qz-tmp
@@ -253,6 +354,7 @@ jobs:
       # sunrise-embed.patch（幂等，ios.yml 同款）。
       # 缓存：上方「缓存·cargo（Sunrise 引擎 isolated workspace）」专键。
       - name: 构建 Sunrise 引擎 cdylib（NativeActivity 装载入口）
+        if: steps.sunrise-bundle-cache.outputs.cache-hit != 'true'
         run: |
           . /home/z/my-project/scripts/setup-env.sh
           export TMPDIR=/tmp/my-project/.qz-tmp
@@ -314,7 +416,7 @@ jobs:
       # v0.2.80：save 与 restore 分拆 —— run 唯一键（sha 前缀）必回存，根治
       # 主键命中不回存 zombie；failure 也存（依赖编译产物对下一轮仍有价值）。
       - name: 缓存·保存（Sunrise 引擎 target）
-        if: always()
+        if: always() && steps.sunrise-bundle-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: /tmp/my-project/.qz-cargo-target/sunrise-native
@@ -329,6 +431,7 @@ jobs:
       #    sunrise/）；JDK 25 由设备端运行时下载 Termux openjdk-25 deb（含 javac，
       #    exporter bundle 缺失时设备上也能编译）。
       - name: 构建 sunrise-prepare（Android aarch64）+ 修补材料包
+        if: steps.sunrise-bundle-cache.outputs.cache-hit != 'true'
         run: |
           . /home/z/my-project/scripts/setup-env.sh
           export TMPDIR=/tmp/my-project/.qz-tmp
@@ -363,6 +466,7 @@ jobs:
       # ② 退出捕获 hook jar（javac --release 17）
       # ③ tauri android build --apk --debug --target aarch64
       - name: 内置主力三渲染器（MobileGL / Zink / NGGL4ES；其余走在线下载）
+        if: steps.renderers-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           OUT="apps/shell-tauri/src-tauri/gen/android/app/src/main/assets/bundled-renderers"
