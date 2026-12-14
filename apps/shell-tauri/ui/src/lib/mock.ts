@@ -1043,6 +1043,9 @@ const commands: Record<string, Cmd> = {
     if (g.__qzCtlActive === id) g.__qzCtlActive = null;
     return null;
   },
+  controls_prepare_active_for_screen: () => null,
+  controls_resolve_for_screen: () => null,
+  controls_export_raw: () => "{}",
   set_active_control_layout: (a) => {
     const g = window as unknown as { __qzCtlActive?: string | null };
     const id = String(a?.id ?? "classic");

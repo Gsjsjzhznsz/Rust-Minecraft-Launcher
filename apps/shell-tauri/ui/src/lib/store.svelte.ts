@@ -988,6 +988,24 @@ export async function downloadRemoteControl(
 export async function activateControlLayout(id: string) {
   try {
     await invoke("set_active_control_layout", { id });
+    if (id !== "classic" && typeof window !== "undefined") {
+      const dpr = Math.max(1, window.devicePixelRatio || 2);
+      const w0 = window.screen?.width || window.innerWidth || 1280;
+      const h0 = window.screen?.height || window.innerHeight || 720;
+      const sw = Math.max(w0, h0) * dpr;
+      const sh = Math.min(w0, h0) * dpr;
+      invoke("controls_prepare_active_for_screen", {
+        viewport: {
+          width: sw,
+          height: sh,
+          density: dpr,
+          safeLeft: 0,
+          safeTop: 0,
+          safeRight: 0,
+          safeBottom: 0,
+        },
+      }).catch(() => {});
+    }
     controlsState.activeId = id === "classic" ? null : id;
     toast(id === "classic" ? "已切回经典布局（下次启动游戏生效）" : `已启用「${id}」（下次启动游戏生效）`, "ok");
     await loadControlLayouts();

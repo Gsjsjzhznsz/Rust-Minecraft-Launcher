@@ -30,6 +30,10 @@ fn layout_path(id: &str) -> PathBuf {
     layouts_dir().join(format!("{id}.json"))
 }
 
+pub fn resolved_layout_path(id: &str) -> PathBuf {
+    layouts_dir().join(format!("{id}.resolved.json"))
+}
+
 fn active_path() -> PathBuf {
     layouts_dir().join("active.json")
 }
@@ -212,6 +216,9 @@ pub struct ControlLayout {
     /// 导入来源标注（quartz / pojav / fcl / zl2，可选）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_format: Option<String>,
+    /// 原始第三方布局 JSON（无损直存，运行时按真机分辨率与安全区实时求值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_payload: Option<serde_json::Value>,
     pub buttons: Vec<ControlButton>,
 }
 
@@ -223,6 +230,7 @@ impl Default for ControlLayout {
             canvas: [1280, 720],
             layers: Vec::new(),
             source_format: None,
+            raw_payload: None,
             buttons: Vec::new(),
         }
     }
