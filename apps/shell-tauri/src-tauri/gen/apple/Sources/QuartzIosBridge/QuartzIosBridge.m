@@ -719,6 +719,11 @@ static void quartz_crash_signal_handler(int sig) {
             int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
             if (fd >= 0) {
                 (void)write(fd, line, (size_t)n);
+                void *frames[64];
+                int nframes = backtrace(frames, 64);
+                if (nframes > 0) {
+                    backtrace_symbols_fd(frames, nframes, fd);
+                }
                 close(fd);
             }
         }

@@ -40,6 +40,7 @@ extern "C" {
     fn quartz_ios_raise_jetsam_limit(limit_mb: c_int) -> c_int;
     // v0.2.55：连续 VA 预检（Prisma validateVirtualMemorySpace 同款，ObjC 侧实现）
     fn quartz_ios_validate_va_space(mb: c_int) -> c_int;
+    fn quartz_ios_needs_mirrored_codecache() -> c_int;
 }
 
 /// ObjC 桥探测结果（quartz_ios_probe_environment 的 JSON）。
@@ -445,6 +446,38 @@ pub fn launch_in_process(
             let _ = writeln!(f, "{jit_line}");
             let _ = f.flush();
         }
+    }
+
+    let logs_dir = quartz_core::paths::logs_dir();
+    let _ = std::fs::create_dir_all(&logs_dir);
+    if !plan.jvm_args.iter().any(|a| a.starts_with("-XX:ErrorFile=")) {
+        plan.jvm_args.push(format!(
+            "-XX:ErrorFile={}",
+            logs_dir.join("hs_err_%p.log").display()
+        ));
+    }
+    if plan.java_major >= 17
+        && unsafe { quartz_ios_needs_mirrored_codecache() } != 0
+        && !plan
+            .jvm_args
+            .iter()
+            .any(|a| a.contains("MirrorMappedCodeCache"))
+    {
+        plan.jvm_args.push("-XX:+MirrorMappedCodeCache".to_string());
+        let mirror_line = "[quartz-ios] iOS 26+ FORCE_MIRRORED: 已注入 -XX:+MirrorMappedCodeCache";
+        if let Ok(mut guard) = log_file.lock() {
+            if let Some(f) = guard.as_mut() {
+                let _ = writeln!(f, "{mirror_line}");
+                let _ = f.flush();
+            }
+        }
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: mirror_line.into(),
+            },
+        );
     }
 
     // plan_json（ObjC 桥 NSJSONSerialization 解析口径）；log_file 供桥 dup2

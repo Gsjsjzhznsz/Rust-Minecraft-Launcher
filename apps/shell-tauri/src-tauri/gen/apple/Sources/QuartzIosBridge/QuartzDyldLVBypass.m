@@ -555,6 +555,10 @@ static BOOL qDeviceHasJITFlags(int flags) {
     return (qDeviceGetJITFlags(NO) & flags) == flags;
 }
 
+int quartz_ios_needs_mirrored_codecache(void) {
+    return qDeviceHasJITFlags(QJIT_FLAG_FORCE_MIRRORED) ? 1 : 0;
+}
+
 #pragma mark - ③ 握手编排（JavaLauncher.m Task301/302/342 同源）
 
 // Task302：死调试器残留异常端口清除 —— StikDebug 会话中途被杀后，其登记的
