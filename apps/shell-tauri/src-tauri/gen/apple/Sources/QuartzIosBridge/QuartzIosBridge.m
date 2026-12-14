@@ -733,7 +733,8 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     for (NSString *a in gameArgs) { if (a.length) [argvList addObject:a]; }
 
     int argc = (int)argvList.count;
-    const char **argv = (const char **)malloc(sizeof(char *) * argc);
+    const char **argv = (const char **)calloc((size_t)argc + 1, sizeof(*argv));
+    if (!argv) { quartz_set_last_error(@"JLI argv allocation failed"); return -100; }
     for (int i = 0; i < argc; i++) {
         argv[i] = argvList[i].UTF8String;
     }
@@ -1238,4 +1239,92 @@ int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
         }
         return rc;
     }
+}
+
+// Q5 diagnostic uses the same iOS plan entry as the game. UI stays on main.
+extern void quartz_q5_prepare_java(void);
+static UIAlertController *q5Progress;
+static UIViewController *q5Presenter(void) {
+    UIViewController *vc=quartzGameWindow().rootViewController;
+    while (vc.presentedViewController) vc=vc.presentedViewController;
+    return vc;
+}
+
+static void q5Run(NSString *root) {
+    NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
+    NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q5-jvm.log"];
+    if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
+    quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
+        [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
+    NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
+        @"working_dir":docs,@"log_file":log,
+        @"jvm_args":@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
+                      [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]],
+        @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni]};
+    NSData *json=[NSJSONSerialization dataWithJSONObject:plan options:0 error:nil];
+    NSString *str=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    if(!str.length) { quartz_probe_event(@"Q5 JSON error"); return; }
+    [@"\n--- Q5 JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    int rc=quartz_ios_launch_game(str.UTF8String,root.fileSystemRepresentation);
+    quartz_probe_event([NSString stringWithFormat:@"Q5 launch returned=%d",rc]);
+}
+
+void quartz_q5_java_ready(const char *path,const char *error) {
+    NSString *root=path?[NSString stringWithUTF8String:path]:nil;
+    NSString *reason=error?[NSString stringWithUTF8String:error]:nil;
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(!root.length){
+            quartz_probe_event(@"Q5 runtime install failed");
+            q5Progress.title=@"Java 17 安装失败";
+            q5Progress.message=reason ?: @"未找到运行库";
+            [q5Progress addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+            return;
+        }
+        quartz_probe_event(@"Q5 runtime ready");
+        q5Progress.message=@"请开启 JIT，保持前台。检测到后自动测试 Java。";
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            @autoreleasepool {
+                for(int i=0;i<90 && !quartz_jit_enabled();i++) sleep(1);
+                BOOL ready=quartz_jit_enabled();
+                quartz_probe_event([NSString stringWithFormat:@"Q5 Quartz JIT check=%d",ready]);
+                dispatch_async(dispatch_get_main_queue(),^{
+                    [q5Progress dismissViewControllerAnimated:NO completion:^{
+                        q5Progress=nil;
+                        if(ready) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+                            @autoreleasepool { q5Run(root); }
+                        });
+                        else quartz_probe_event(@"Q5 JIT timeout");
+                    }];
+                });
+            }
+        });
+    });
+}
+
+static void q5Prompt(int attempt) {
+    UIViewController *vc=q5Presenter();
+    if(!vc.view.window || [vc isKindOfClass:UIAlertController.class] || !getenv("QUARTZ_JRE_ROOT")){
+        if(attempt<20) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{q5Prompt(attempt+1);});
+        else quartz_probe_event(@"Q5 UI or runtime root unavailable");
+        return;
+    }
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q5 · Java 17"
+        message:@"缺少 Java 17 时将联网安装。请先开启 JIT。测试会占用本次 JVM，完成后可能退出应用。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
+    [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        quartz_probe_event(@"Q5 prepare runtime");
+        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q5" message:@"正在检查或下载 Java 17…"
+            preferredStyle:UIAlertControllerStyleAlert];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];
+        });
+    }]];
+    [vc presentViewController:ask animated:YES completion:nil];
+    quartz_probe_event(@"Q5 prompt");
+}
+void quartz_q5_start(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{q5Prompt(0);});
 }

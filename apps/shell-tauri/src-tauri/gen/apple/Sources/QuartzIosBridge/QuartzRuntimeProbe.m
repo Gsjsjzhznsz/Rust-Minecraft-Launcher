@@ -87,17 +87,17 @@ static void probeExports(void) {
         [missing componentsJoinedByString:@","]]);
 }
 
-void quartz_angle_start(void);
+void quartz_q5_start(void);
 void quartz_probe_install(void) {
     @autoreleasepool {
-        quartz_probe_event([NSString stringWithFormat:@"SESSION Q4 base=2fc6d01 os=%@ bundled_jres=%d",
+        quartz_probe_event([NSString stringWithFormat:@"SESSION Q5 base=2fc6d01 os=%@ bundled_jres=%d",
             NSProcessInfo.processInfo.operatingSystemVersionString,
             [NSBundle.mainBundle pathForResource:@"jres" ofType:nil] != nil]);
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
                 static dispatch_once_t first;
                 dispatch_once(&first, ^{
-                    if ([NSBundle.mainBundle pathForResource:@"ANGLE-LICENSE" ofType:@"txt"]) quartz_angle_start();
+                    if ([NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"]) quartz_q5_start();
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                         @autoreleasepool { probeExports(); probeMetal(); }
                     });

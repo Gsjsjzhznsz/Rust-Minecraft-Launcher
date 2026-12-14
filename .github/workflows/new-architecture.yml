@@ -23,7 +23,18 @@ jobs:
 
       # ---- 工具链 ----
       - name: Test instructions
-        run: cat ios/Q4.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat ios/q5/README.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Java 17 and JNI on runner
+        run: |
+          JDK=$(/usr/libexec/java_home -v 17)
+          mkdir -p "$RUNNER_TEMP/q5"
+          "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java
+          "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" .
+          clang -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" ios/q5/probe.c -o "$RUNNER_TEMP/host.dylib"
+          "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar" QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
+          cat "$RUNNER_TEMP/q5.log"
+          grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
 
       - name: Rust stable + iOS target
         run: |
@@ -220,6 +231,15 @@ jobs:
           rm -rf "$APPDIR/jres"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" "$APPDIR/"
+          JDK=$(/usr/libexec/java_home -v 17)
+          JNI="$APPDIR/Frameworks/libQuartzProbe.dylib"
+          xcrun clang -target arm64-apple-ios14.0 -dynamiclib -isysroot "$SDK" \
+            -I"$JDK/include" -I"$JDK/include/darwin" -install_name @rpath/libQuartzProbe.dylib \
+            ios/q5/probe.c -o "$JNI"
+          ldid -S "$JNI"
+          xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
+          grep -w _Java_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
           manifest="$PWD/ios/q2/angle.sha256"
           (
             cd "$APPDIR/Frameworks"
@@ -252,7 +272,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q4-IPA
+          name: Quartz-Q5-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0

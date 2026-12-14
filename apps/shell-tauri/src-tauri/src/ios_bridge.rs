@@ -516,3 +516,37 @@ pub extern "C" fn quartz_shell_ios_bridge_anchor() {
         b::quartz_bridge_window_ready as usize,
     ]);
 }
+
+// Q5 only. Resolve the same Java 17 root as launch_game and reuse Quartz's
+// iOS pack selection, download checks and installer. Never bundle a runtime.
+#[no_mangle]
+pub extern "C" fn quartz_q5_prepare_java() {
+    extern "C" {
+        fn quartz_q5_java_ready(root: *const c_char, error: *const c_char);
+    }
+    tauri::async_runtime::spawn(async move {
+        let result: Result<_, String> = async {
+            if !runtime::is_installed(17) {
+                crate::check_download_floor(&crate::paths::runtime_dir())?;
+                let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                runtime::download_and_install(&crate::meta::http_client(), 17, crate::host_arch(), tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            if !runtime::is_installed(17) {
+                return Err("Java 17 incomplete".into());
+            }
+            CString::new(jre_root_for(17).to_string_lossy().as_bytes()).map_err(|e| e.to_string())
+        }
+        .await;
+        // Callback copies either string synchronously before dispatching.
+        match result {
+            Ok(path) => unsafe { quartz_q5_java_ready(path.as_ptr(), std::ptr::null()) },
+            Err(msg) => {
+                let error = CString::new(msg.replace('\0', " ")).unwrap_or_default();
+                unsafe { quartz_q5_java_ready(std::ptr::null(), error.as_ptr()) };
+            }
+        }
+    });
+}
