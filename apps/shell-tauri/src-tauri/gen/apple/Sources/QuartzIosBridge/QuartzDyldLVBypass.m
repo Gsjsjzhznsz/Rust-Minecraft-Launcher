@@ -587,15 +587,15 @@ static void *qCreateRegionWithWatchdog(void) {
         region = qJIT26CreateRegionLegacySafe(getpagesize());
         dispatch_semaphore_signal(done);
     });
-    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)20 * NSEC_PER_SEC)) == 0) {
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)4 * NSEC_PER_SEC)) == 0) {
         return region;
     }
-    NSLog(@"[QuartzDyldLV] brk handshake stalled >20s (dead debugger?) -- 90s grace before declaring failure");
-    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)90 * NSEC_PER_SEC)) == 0) {
+    NSLog(@"[QuartzDyldLV] brk handshake stalled >4s (no UniversalJIT26 script / dead debugger?) -- 4s grace before fast fail");
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)4 * NSEC_PER_SEC)) == 0) {
         NSLog(@"[QuartzDyldLV] stalled brk thread got serviced in grace window -- resuming");
         return region;
     }
-    NSLog(@"[QuartzDyldLV] brk handshake did not complete in 110s total -- declaring debugger-not-servicing");
+    NSLog(@"[QuartzDyldLV] brk handshake did not complete in 8s total -- declaring debugger-not-servicing");
     return NULL;
 }
 

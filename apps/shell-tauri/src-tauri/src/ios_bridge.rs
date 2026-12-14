@@ -278,6 +278,16 @@ pub fn launch_in_process(
         return Err(format!("RUNTIME_MISSING:{major}"));
     }
 
+    let _ = app.emit(
+        "launch://progress",
+        &serde_json::json!({
+            "stage": "launch",
+            "label": "正在检测内存与 JIT 状态…",
+            "percent": 25.0,
+            "detail": version_id,
+        }),
+    );
+
     // ---- v0.2.53 内存解除（-Xmx 与 jetsam 限额同源，错配 = 启动即 SIGKILL）----
     let resolved_mem = resolve_memory_ios(plan.memory_mb, &app);
     // v0.2.56：resolved_mem 已在 resolve_memory_ios 尾部叠加动态堆上限
@@ -286,8 +296,28 @@ pub fn launch_in_process(
     // 替换/插入语义与既有 -Xmx 处理逻辑对齐，动态值即最终值。
     set_xmx_arg(&mut plan.jvm_args, resolved_mem);
 
+    let _ = app.emit(
+        "launch://progress",
+        &serde_json::json!({
+            "stage": "launch",
+            "label": "正在请求 JIT 与调试脚本…",
+            "percent": 45.0,
+            "detail": version_id,
+        }),
+    );
+
     // ---- v0.2.53 JIT 门禁（同进程 JVM 无 JIT 必败，硬前提）----
     ensure_jit_ios(&app)?;
+
+    let _ = app.emit(
+        "launch://progress",
+        &serde_json::json!({
+            "stage": "launch",
+            "label": "正在握手 JIT26 与装载 JVM…",
+            "percent": 75.0,
+            "detail": version_id,
+        }),
+    );
 
     // ---- v0.2.56 JIT 门禁最终快照（Prisma 实测口径：JVM dlsym pJLI_Launch
     // 同进程启动，必须在 JLI_Launch 前探测并告警；csops 只读 CS_DEBUGGED，

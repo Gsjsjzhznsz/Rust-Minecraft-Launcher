@@ -273,6 +273,142 @@ static void quartz_write_json_out(NSDictionary *info, char *out_buf, int out_len
 ///（TrollStore 代开）；iOS >= 17.4 → stikjit://（带 pid，外部工具按 pid 附加
 /// 进程）；16.7-17.3.1 → sidestore://sidejit-enable。随后后台断言 + 有界等待。
 /// 返回 1 = 就绪；0 = 超时/失败。结果 JSON：ready/waited_ms/enabler/deep_link_ok。
+// 同步 UniversalJIT26.js 到 Documents（供 StikDebug 手动指派）并返回其 Base64 内容
+//（供 stikdebug://enable-jit?...&script-data=<base64> 官方参数直接传递，无需手动导入）。
+static NSString *quartz_sync_and_read_universal_jit26_b64(void) {
+    NSString *baseScript = [NSBundle.mainBundle pathForResource:@"UniversalJIT26" ofType:@"js"];
+    if (baseScript.length == 0) {
+        NSLog(@"[QuartzJIT] UniversalJIT26.js not found in mainBundle");
+        return nil;
+    }
+    NSData *srcData = [NSData dataWithContentsOfFile:baseScript];
+    if (srcData.length == 0) {
+        NSLog(@"[QuartzJIT] UniversalJIT26.js unreadable at %@", baseScript);
+        return nil;
+    }
+    NSString *docsExport = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)
+        firstObject];
+    if (docsExport.length > 0) {
+        NSString *dest = [docsExport stringByAppendingPathComponent:@"UniversalJIT26.js"];
+        NSData *dstData = [NSData dataWithContentsOfFile:dest];
+        if (![srcData isEqualToData:dstData]) {
+            if ([srcData writeToFile:dest atomically:YES]) {
+                NSLog(@"[QuartzJIT] UniversalJIT26.js synced to Documents before StikDebug launch");
+            }
+        }
+    }
+    return [srcData base64EncodedStringWithOptions:0];
+}
+
+// 解析真实 SpringBoard 宿主 Bundle ID（LiveContainer 下读宿主 .app/Info.plist）。
+static NSString *quartz_resolve_host_bundle_id(void) {
+    NSString *bid = nil;
+    uint32_t sz = 0;
+    _NSGetExecutablePath(NULL, &sz);
+    if (sz > 0) {
+        char *buf = (char *)malloc(sz + 1);
+        if (buf) {
+            if (_NSGetExecutablePath(buf, &sz) == 0) {
+                NSString *exePath = [NSString stringWithUTF8String:buf];
+                NSString *appDir = [exePath stringByDeletingLastPathComponent];
+                NSString *plistPath = [appDir stringByAppendingPathComponent:@"Info.plist"];
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+                NSString *hostBid = info[@"CFBundleIdentifier"];
+                if ([hostBid isKindOfClass:[NSString class]] && hostBid.length > 0) {
+                    bid = hostBid;
+                }
+            }
+            free(buf);
+        }
+    }
+    if (bid.length == 0) {
+        bid = NSBundle.mainBundle.bundleIdentifier ?: @"com.quartz.launcher";
+    }
+    return bid;
+}
+
+// 构造符合 StikDebug/StikJIT INTEGRATION.md 规范的深链：
+//   stikdebug://enable-jit?bundle-id=<id>&pid=<pid>&script-data=<base64>
+// （旧版使用 script=UniversalJIT26.js 为无效参数名，StikDebug 会忽略且不加载脚本）。
+static NSURL *quartz_build_stikdebug_url(NSString *bid, BOOL isIos26, BOOL stripJit26) {
+    NSURLComponents *comp = [[NSURLComponents alloc] init];
+    comp.scheme = @"stikdebug";
+    comp.host = @"enable-jit";
+    NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray arrayWithObjects:
+        [NSURLQueryItem queryItemWithName:@"bundle-id" value:bid],
+        [NSURLQueryItem queryItemWithName:@"pid" value:[NSString stringWithFormat:@"%d", getpid()]],
+        nil];
+    if (isIos26 && !stripJit26) {
+        NSString *b64 = quartz_sync_and_read_universal_jit26_b64();
+        if (b64.length > 0) {
+            [items addObject:[NSURLQueryItem queryItemWithName:@"script-data" value:b64]];
+            NSLog(@"[QuartzJIT] StikDebug URL attached script-data (%lu b64 chars)", (unsigned long)b64.length);
+        } else {
+            [items addObject:[NSURLQueryItem queryItemWithName:@"script-name" value:@"universal.js"]];
+            NSLog(@"[QuartzJIT] StikDebug URL fallback to script-name=universal.js");
+        }
+    }
+    comp.queryItems = items;
+    return comp.URL;
+}
+
+// 当用户提前在 StikDebug 打开了 JIT（CS_DEBUGGED 已置位）但未挂载 UniversalJIT26.js 时，
+// 主动拉起一次 StikDebug 并携带 script-data=<base64>，等待应用切回前台后重试握手。
+static BOOL quartz_request_jit26_script_reattach(int timeout_seconds) {
+    const char *enablerEnv = getenv("QUARTZ_IOS_JIT_ENABLER");
+    NSString *pref = enablerEnv ? [[NSString stringWithUTF8String:enablerEnv] lowercaseString] : @"auto";
+    if ([pref isEqualToString:@"manual"] || [pref isEqualToString:@"trollstore"] ||
+        [pref isEqualToString:@"apple-magnifier"]) {
+        return NO;
+    }
+    const char *stripEnv = getenv("QUARTZ_IOS_STRIP_JIT26_SCRIPT");
+    BOOL stripJit26 = (stripEnv && strcmp(stripEnv, "1") == 0);
+    BOOL isIos26 = (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26);
+    if (!isIos26 || stripJit26) {
+        return NO;
+    }
+    NSString *bid = quartz_resolve_host_bundle_id();
+    NSURL *url = quartz_build_stikdebug_url(bid, YES, NO);
+    if (!url) return NO;
+
+    __block BOOL sawInactive = NO;
+    __block BOOL returnedActive = NO;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    id obsResign = [nc addObserverForName:UIApplicationWillResignActiveNotification
+                                   object:nil
+                                    queue:nil
+                               usingBlock:^(NSNotification *note) {
+        (void)note;
+        sawInactive = YES;
+    }];
+    id obsActive = [nc addObserverForName:UIApplicationDidBecomeActiveNotification
+                                   object:nil
+                                    queue:nil
+                               usingBlock:^(NSNotification *note) {
+        (void)note;
+        if (sawInactive) {
+            returnedActive = YES;
+            dispatch_semaphore_signal(sem);
+        }
+    }];
+
+    quartz_jit_bg_task_begin();
+    BOOL ok = quartz_open_url_wait(url);
+    NSLog(@"[QuartzJIT] auto-reattach StikDebug with script-data -> openURL=%d", ok);
+    if (ok) {
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_seconds * NSEC_PER_SEC));
+        // 回到前台后给调试器极短窗口完成 attach 稳定
+        if (returnedActive) {
+            usleep(1000 * 300);
+        }
+    }
+    quartz_jit_bg_task_end();
+    [nc removeObserver:obsResign];
+    [nc removeObserver:obsActive];
+    return ok && returnedActive;
+}
+
 int quartz_ios_ensure_jit_ready(int timeout_seconds, char *out_buf, int out_len) {
     @autoreleasepool {
         NSDate *t0 = [NSDate date];
@@ -338,13 +474,7 @@ int quartz_ios_ensure_jit_ready(int timeout_seconds, char *out_buf, int out_len)
             url = [NSURL URLWithString:[NSString stringWithFormat:
                 @"apple-magnifier://enable-jit?bundle-id=%@", bid]];
         } else if ([enabler isEqualToString:@"stikdebug"]) {
-            if (isIos26 && !stripJit26) {
-                url = [NSURL URLWithString:[NSString stringWithFormat:
-                    @"stikdebug://enable-jit?bundle-id=%@&pid=%d&script=UniversalJIT26.js", bid, getpid()]];
-            } else {
-                url = [NSURL URLWithString:[NSString stringWithFormat:
-                    @"stikdebug://enable-jit?bundle-id=%@&pid=%d", bid, getpid()]];
-            }
+            url = quartz_build_stikdebug_url(bid, isIos26, stripJit26);
         } else if ([enabler isEqualToString:@"stikjit"]) {
             url = [NSURL URLWithString:[NSString stringWithFormat:
                 @"stikjit://enable-jit?bundle-id=%@&pid=%d", bid, getpid()]];
@@ -881,27 +1011,18 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             quartz_set_last_error([NSString stringWithFormat:@"plan_json 解析失败：%@", err.localizedDescription ?: @"非对象"]);
             return -100;
         }
-        // Prisma 的 GameSurfaceView 在 JavaLauncher 启动 JVM 前创建；
-        // Quartz 之前漏了这一步，pojavInit 等 8s 后以无窗口模式继续，
-        // glfwCreateWindow 必失败。这里按屏幕像素先建 CAMetalLayer 并注册
-        // 给 Rust 桥，再进入 JLI。
-        @autoreleasepool {
-            CGFloat scale = UIScreen.mainScreen.scale ?: 1.0;
-            CGSize points = UIScreen.mainScreen.bounds.size;
-            int pw = (int)lround(points.width * scale);
-            int ph = (int)lround(points.height * scale);
-            if (pw < 1 || ph < 1) { pw = 1280; ph = 720; }
-            int src = quartz_ios_surface_create(pw, ph);
-            NSLog(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
-        }
         quartz_crash_hooks_install();
-        // v0.2.84：TXM/UniversalJIT26 握手 + DyldLVBypass（幂等）—— 本进程
-        // 首个在线下载 dylib（libjli）dlopen 之前必须就位，否则报 code
-        // signature invalid (errno=1)。病历与机制见 QuartzDyldLVBypass.m 头注；
-        // 返回非 0 = 握手/补丁未就绪，继续只会以同一签名错误收场 —— 按
-        // 契约错误码 -1（JIT 未启用/legacy 脚本需重启）优雅中止，诊断串
-        // 分状态透出。
+        // v0.2.84+：先完成 TXM/UniversalJIT26 握手 + DyldLVBypass，再建全屏黑底 Metal Surface
+        //（此前先盖黑屏再握手，若提前开 JIT 未带脚本，握手阻塞期间界面停在旧画面/黑屏）。
+        // 若首次握手报 1/2（常见于用户提前在 StikDebug 开了普通 JIT 未带 UniversalJIT26.js），
+        // 自动携带 script-data=<base64> 拉起 StikDebug 重新挂载一次并重试握手。
         int qdlv = quartz_dyldlv_prepare();
+        if (qdlv == 1 || qdlv == 2) {
+            NSLog(@"[QuartzIosBridge] quartz_dyldlv_prepare returned %d -- attempting one StikDebug script-data reattach", qdlv);
+            if (quartz_request_jit26_script_reattach(30)) {
+                qdlv = quartz_dyldlv_prepare();
+            }
+        }
         if (qdlv != 0) {
             NSString *qdlvMsg = nil;
             switch (qdlv) {
@@ -909,7 +1030,7 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
                     qdlvMsg = @"检测到 legacy JIT 脚本：已自动写入 Universal 脚本（LiveContainer 需重启 LC / StikDebug 需重新指派 UniversalJIT26.js，已导出到 Documents）后重试";
                     break;
                 case 2:
-                    qdlvMsg = @"JIT26 调试器未应答 brk（未附加/已死）：请先在 StikDebug 附加本应用（或重新开启 JIT）再启动";
+                    qdlvMsg = @"JIT26 调试器未应答 brk（未附加/已死）：请勿手动开无脚本 JIT，直接点启动让 StikDebug 自动加载 UniversalJIT26.js，或在 StikDebug 指派 Documents/UniversalJIT26.js 后重试";
                     break;
                 case 3:
                     qdlvMsg = @"包内缺 UniversalJIT26(.Extension).js 资源（构建问题，请更新 IPA）";
@@ -918,9 +1039,18 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
                     qdlvMsg = @"dyld 补丁未完成（详见启动日志 [DyldLVBypass]），请重启 app 重试";
                     break;
             }
-            quartz_ios_surface_dispose();
             quartz_set_last_error([NSString stringWithFormat:@"DyldLVBypass 未就绪(%d)：%@", qdlv, qdlvMsg]);
             return -1;
+        }
+        // DyldLVBypass 就绪后按屏幕像素建 CAMetalLayer 并注册给 Rust 桥，再进入 JLI。
+        @autoreleasepool {
+            CGFloat scale = UIScreen.mainScreen.scale ?: 1.0;
+            CGSize points = UIScreen.mainScreen.bounds.size;
+            int pw = (int)lround(points.width * scale);
+            int ph = (int)lround(points.height * scale);
+            if (pw < 1 || ph < 1) { pw = 1280; ph = 720; }
+            int src = quartz_ios_surface_create(pw, ph);
+            NSLog(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
         }
         gQuartzJvmUsed = YES;
         char host_err[512] = {0};
