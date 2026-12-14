@@ -6772,7 +6772,7 @@ async fn launch_game(
         let _ = lwjgl::upgrade_in_place();
         ensure_lwjgl_pack(&app).await?;
     }
-    let (version, plan, major) = build_plan_for(
+    let (version, mut plan, major) = build_plan_for(
         &version_id,
         instance_id.as_deref(),
         quick_play_server
