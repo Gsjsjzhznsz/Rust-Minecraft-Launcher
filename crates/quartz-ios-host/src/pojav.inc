@@ -52,6 +52,7 @@ pub const EGL_NO_SURFACE: EglSurface = std::ptr::null_mut();
 pub const EGL_NO_CONTEXT: EglContext = std::ptr::null_mut();
 pub const EGL_DEFAULT_DISPLAY: *mut std::ffi::c_void = std::ptr::null_mut();
 pub const EGL_OPENGL_ES_API: u32 = 0x30A0;
+pub const EGL_OPENGL_API: u32 = 0x30A2;
 pub const EGL_SURFACE_TYPE: i32 = 0x3033;
 pub const EGL_WINDOW_BIT: i32 = 0x0004;
 pub const EGL_PBUFFER_BIT: i32 = 0x0001;
@@ -62,11 +63,16 @@ pub const EGL_ALPHA_SIZE: i32 = 0x3021;
 pub const EGL_DEPTH_SIZE: i32 = 0x3025;
 pub const EGL_RENDERABLE_TYPE: i32 = 0x3040;
 pub const EGL_OPENGL_ES2_BIT: i32 = 0x0004;
+pub const EGL_OPENGL_BIT: i32 = 0x0008;
 pub const EGL_OPENGL_ES3_BIT: i32 = 0x0040;
 // 终止符（Khronos：EGL_NONE=0x3038；0x3053 是 EGL_MATCH_NATIVE_PIXMAP ——
 // Android v0.2.25 曾误用致属性表不终止 → Mesa 越界解析 → 崩溃）
 pub const EGL_NONE: i32 = 0x3038;
 pub const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+pub const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098;
+pub const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB;
+pub const EGL_CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD;
+pub const EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT: i32 = 0x0001;
 pub const EGL_BAD_SURFACE: i32 = 0x300D;
 pub const EGL_WIDTH: i32 = 0x3057;
 pub const EGL_HEIGHT: i32 = 0x3056;
@@ -476,8 +482,8 @@ mod ios_impl {
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn dlerror() -> *const c_char;
     }
-    const RTLD_LAZY: c_int = 1;
-    const RTLD_LOCAL: c_int = 0;
+    const RTLD_NOW: c_int = 2;
+    const RTLD_GLOBAL: c_int = 8;
 
     /// 取 dlerror 原文（安全封装，空串兑底；game_bridge.rs last_dlerror 同款）。
     unsafe fn last_dlerror() -> String {
@@ -492,7 +498,15 @@ mod ios_impl {
     /// OnceLock<Option> —— v0.2.50 旧坑语义：失败不占坑，重落位/重下载后
     /// 重试可成功；成功后命中缓存零开销）。
     static RENDERER_API: OnceLock<IosEglApi> = OnceLock::new();
+    static IS_DESKTOP_GL: AtomicBool = AtomicBool::new(false);
     static EGL_DISPLAY: Mutex<Option<usize>> = Mutex::new(None);
+
+    fn is_desktop_gl_pack(pack_id: &str, egl_lib: &str) -> bool {
+        matches!(
+            pack_id,
+            "ios-mobilegl-moltenvk" | "ios-mobilegl-gles" | "ios-mithril"
+        ) || matches!(egl_lib, "libMobileGL.dylib" | "libmithril.dylib")
+    }
 
     /// 最近一次装载失败的逐候选诊断（成功后清空；Mutex<Option> 与
     /// game_bridge.rs LOAD_DIAG 同款 —— OnceLock 一次性语义不适配多次尝试）。
@@ -545,7 +559,7 @@ mod ios_impl {
                     continue;
                 }
             };
-            let h = unsafe { dlopen(cpath.as_ptr(), RTLD_LAZY | RTLD_LOCAL) };
+            let h = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
             if h.is_null() {
                 let err = unsafe { last_dlerror() };
                 log(&format!("渲染器 dlopen 失败：{shown}（{err}）"));
@@ -601,6 +615,7 @@ mod ios_impl {
             get_error: sym!("eglGetError"),
         };
         // 并发装载竞态：后到者落败（首次成功者占坑即语义正确）
+        IS_DESKTOP_GL.store(is_desktop_gl_pack(pack_id, egl_lib), Ordering::Release);
         let _ = RENDERER_API.set(api);
         if let Ok(mut g) = LOAD_DIAG.lock() {
             *g = None;
@@ -744,59 +759,60 @@ mod ios_impl {
                 attrs: [i32; 16],
                 es_bit: i32,
             }
+            let desktop_gl = IS_DESKTOP_GL.load(Ordering::Acquire);
+            const A_GL: i32 = EGL_OPENGL_BIT;
             const A_ES2: i32 = EGL_OPENGL_ES2_BIT;
             const A_ES3: i32 = EGL_OPENGL_ES3_BIT;
-            let ladders = [
-                // #0 ES2 完整：RGBA8888 + 深度 24 + WINDOW|PBUFFER
-                Ladder {
-                    attrs: [
-                        EGL_BLUE_SIZE,
-                        8,
-                        EGL_GREEN_SIZE,
-                        8,
-                        EGL_RED_SIZE,
-                        8,
-                        EGL_ALPHA_SIZE,
-                        8,
-                        EGL_DEPTH_SIZE,
-                        24,
-                        EGL_SURFACE_TYPE,
-                        EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-                        EGL_RENDERABLE_TYPE,
-                        A_ES2,
-                        EGL_NONE,
-                        0,
-                    ],
-                    es_bit: A_ES2,
-                },
-                // #1 ES3 完整（MobileGL/zink 系主路径）
-                Ladder {
-                    attrs: [
-                        EGL_BLUE_SIZE,
-                        8,
-                        EGL_GREEN_SIZE,
-                        8,
-                        EGL_RED_SIZE,
-                        8,
-                        EGL_ALPHA_SIZE,
-                        8,
-                        EGL_DEPTH_SIZE,
-                        24,
-                        EGL_SURFACE_TYPE,
-                        EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-                        EGL_RENDERABLE_TYPE,
-                        A_ES3,
-                        EGL_NONE,
-                        0,
-                    ],
-                    es_bit: A_ES3,
-                },
-                // #2 空属性（spec 合规形态，任何实现必须接受；实机全拒时的最后正经档）
-                Ladder {
-                    attrs: [EGL_NONE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    es_bit: A_ES3,
-                },
-            ];
+            let make_ladder = |bit: i32| Ladder {
+                attrs: [
+                    EGL_BLUE_SIZE,
+                    8,
+                    EGL_GREEN_SIZE,
+                    8,
+                    EGL_RED_SIZE,
+                    8,
+                    EGL_ALPHA_SIZE,
+                    8,
+                    EGL_DEPTH_SIZE,
+                    24,
+                    EGL_SURFACE_TYPE,
+                    EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+                    EGL_RENDERABLE_TYPE,
+                    bit,
+                    EGL_NONE,
+                    0,
+                ],
+                es_bit: bit,
+            };
+            let ladders = if desktop_gl {
+                [
+                    // #0 Desktop GL 3.3 Core（MobileGL / Mithril 主路径，对齐 Prisma gl_init_context）
+                    make_ladder(A_GL),
+                    // #1 ES3 回退
+                    make_ladder(A_ES3),
+                    // #2 ES2 回退
+                    make_ladder(A_ES2),
+                    // #3 空属性兜底
+                    Ladder {
+                        attrs: [EGL_NONE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                        es_bit: A_GL,
+                    },
+                ]
+            } else {
+                [
+                    // #0 ES2 完整：RGBA8888 + 深度 24 + WINDOW|PBUFFER
+                    make_ladder(A_ES2),
+                    // #1 ES3 完整
+                    make_ladder(A_ES3),
+                    // #2 ES3 再兜底
+                    make_ladder(A_ES3),
+                    // #3 空属性（spec 合规形态，任何实现必须接受）
+                    Ladder {
+                        attrs: [EGL_NONE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                        es_bit: A_ES3,
+                    },
+                ]
+            };
             let mut config: EglConfig = std::ptr::null_mut();
             let mut matched_es_bit: i32 = 0;
             let mut matched_tier: i32 = -1;
@@ -864,7 +880,12 @@ mod ios_impl {
                                 &mut surface_bits,
                             );
                         }
-                        if renderable & (EGL_OPENGL_ES3_BIT | EGL_OPENGL_ES2_BIT) != 0
+                        let wanted_bits = if desktop_gl {
+                            EGL_OPENGL_BIT | EGL_OPENGL_ES3_BIT | EGL_OPENGL_ES2_BIT
+                        } else {
+                            EGL_OPENGL_ES3_BIT | EGL_OPENGL_ES2_BIT
+                        };
+                        if renderable & wanted_bits != 0
                             && surface_bits & EGL_WINDOW_BIT != 0
                         {
                             config = *cfg;
@@ -883,7 +904,14 @@ mod ios_impl {
                 return;
             }
 
-            unsafe { (a.bind_api)(EGL_OPENGL_ES_API) };
+            let use_desktop_api = desktop_gl && (matched_es_bit & EGL_OPENGL_BIT != 0);
+            unsafe {
+                (a.bind_api)(if use_desktop_api {
+                    EGL_OPENGL_API
+                } else {
+                    EGL_OPENGL_ES_API
+                })
+            };
 
             // 共享上下文（share 句柄查表，同 Android）
             let share_ctx = if share.is_null() {
@@ -905,13 +933,27 @@ mod ios_impl {
                 } else {
                     2
                 });
-            let ctx_attrs = [EGL_CONTEXT_CLIENT_VERSION, es, EGL_NONE];
+            let desktop_ctx_attrs = [
+                EGL_CONTEXT_MAJOR_VERSION,
+                3,
+                EGL_CONTEXT_MINOR_VERSION,
+                3,
+                EGL_CONTEXT_OPENGL_PROFILE_MASK,
+                EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+                EGL_NONE,
+            ];
+            let es_ctx_attrs = [EGL_CONTEXT_CLIENT_VERSION, es, EGL_NONE, 0, 0, 0, 0];
+            let ctx_attrs_ptr = if use_desktop_api {
+                desktop_ctx_attrs.as_ptr()
+            } else {
+                es_ctx_attrs.as_ptr()
+            };
             let context =
-                unsafe { (a.create_context)(display, config, share_ctx, ctx_attrs.as_ptr()) };
+                unsafe { (a.create_context)(display, config, share_ctx, ctx_attrs_ptr) };
             if context == EGL_NO_CONTEXT {
                 let err = unsafe { (a.get_error)() };
                 log(&format!(
-                    "eglCreateContext 失败：{err:#06x}（client_version={es}）"
+                    "eglCreateContext 失败：{err:#06x}（desktop={use_desktop_api} client_version={es}）"
                 ));
                 return;
             }
@@ -925,8 +967,13 @@ mod ios_impl {
             });
             let handle = Arc::as_ptr(&bundle) as usize;
             s.windows.lock().unwrap().insert(handle, bundle);
+            let api_label = if use_desktop_api {
+                "DesktopGL3.3".to_string()
+            } else {
+                format!("GLES{es}")
+            };
             log(&format!(
-                "pojavCreateContext：窗口 {handle:#x}（GLES{es}，阶梯#{matched_tier}，renderable={matched_es_bit:#06x}）"
+                "pojavCreateContext：窗口 {handle:#x}（{api_label}，阶梯#{matched_tier}，renderable={matched_es_bit:#06x}）"
             ));
             result = handle as *mut c_void;
         });

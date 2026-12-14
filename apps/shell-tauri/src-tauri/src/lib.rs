@@ -5793,8 +5793,15 @@ fn build_plan_for(
         plan.jvm_args.push(format!("-Djava.library.path={nd}"));
         plan.jvm_args.push(format!("-Djna.boot.library.path={nd}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.openal.libname={nd}/libopenal.dylib"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/libEGL.dylib"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/libGLESv2.dylib"));
+        let ios_pack = std::env::var("POJAV_RENDERER")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "ios-mobilegl-moltenvk".to_string());
+        let ios_spec = renderers::spec_for_ios_renderer(&ios_pack);
+        let ios_egl = ios_spec.map(|s| s.egl_lib).unwrap_or("libMobileGL.dylib");
+        let ios_gl = ios_spec.map(|s| s.gl_lib).unwrap_or("libMobileGL.dylib");
+        plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/{ios_egl}"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/{ios_gl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/libspirv-cross-c-shared.0.dylib"));
         plan.jvm_args.push("-Dorg.lwjgl.system.allocator=system".into());
