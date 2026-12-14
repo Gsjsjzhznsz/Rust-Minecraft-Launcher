@@ -26,6 +26,14 @@ name: iOS UI Preview（模拟器渲染冒烟）
 
 on:
   workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ios-preview.yml'
+      - 'scripts/ios_ui_preview.sh'
+      - 'apps/shell-tauri/src-tauri/gen/apple/project.yml'
+      - 'apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge/QuartzSceneDelegate.m'
+      - 'apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge/QuartzSunriseUi.m'
 
 permissions:
   contents: read

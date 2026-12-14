@@ -38,6 +38,7 @@ const PHASE_BEGAN: c_int = 0;
 const PHASE_MOVED: c_int = 1;
 const PHASE_ENDED: c_int = 2;
 const PHASE_CANCELLED: c_int = 3;
+const PHASE_HOVER: c_int = 4;
 
 /// 宿主递入的原始目标类型：0 = iOS CAMetalLayer 指针；1 = Android ANativeWindow 指针。
 #[cfg(target_vendor = "apple")]
@@ -277,6 +278,9 @@ impl PointerRouter {
                     self.second_last_y = None;
                 }
             }
+            PHASE_HOVER => {
+                game.pointer_move(x, y);
+            }
             _ => {}
         }
     }
@@ -498,7 +502,7 @@ pub extern "C" fn sunrise_embed_start(
 /// 主指针驱动鼠标（按下即点击、拖动即移动指针）；第二指纵向拖动为滚轮。
 #[no_mangle]
 pub extern "C" fn sunrise_embed_touch(x: f32, y: f32, phase: c_int, pointer_id: i64) {
-    if !(PHASE_BEGAN..=PHASE_CANCELLED).contains(&phase) {
+    if !(PHASE_BEGAN..=PHASE_HOVER).contains(&phase) {
         return;
     }
     push_input(InputEvent::Pointer {

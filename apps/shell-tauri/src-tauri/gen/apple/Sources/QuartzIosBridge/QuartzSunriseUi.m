@@ -1,9 +1,8 @@
 /* Quartz Sunrise 26.3 iOS UI 胶水（阶段二：引擎进程内接线，docs/SUNRISE.md）。
  *
  * 与 QuartzRustMcUi.m（Rust MC 体素引擎）平行、互不共享状态。引擎宿主
- * libsunrise_embed.a（crates/sunrise-embed，独立 cargo workspace + 上游补丁，
- * 见 scripts/sunrise-embed.patch）静态链入同一二进制：本文件把 CAMetalLayer
- * 与触摸交给它，渲染/事件循环全在引擎（无 winit、无窗口、无 JIT）。
+ * libsunrise_embed.a（crates/sunrise-embed）静态链入同一二进制：本文件把
+ * CAMetalLayer 与触摸交给它，渲染/事件循环全在引擎。
  *
  *   1. quartz_sunrise_ui_start：主线程同步建全屏 UIView（layerClass =
  *      CAMetalLayer），盖在 keyWindow 之上；返回视图句柄。
@@ -11,16 +10,15 @@
  *   3. quartz_sunrise_ui_size：画布像素尺寸（contentsScale 已乘）。
  *   4. quartz_sunrise_ui_layer：backing CAMetalLayer 指针（启动时取一次）。
  *   5. quartz_sunrise_ui_active：前台活跃探测（1=Active）。
- *   6. 触摸路由（QuartzSunriseView）：
- *      - 左半屏起点 → 鼠标指针：sunrise_embed_touch（Began=按下点击，
- *        Moved=移动指针，Ended=抬起）——菜单/界面交互，与桌面鼠标一致；
- *      - 右半屏起点拖动 → 视角：sunrise_embed_turn（dx/2 度、-dy/2 度，
- *        走引擎 apply_player_turn 的桌面灵敏度口径）；
- *      - 第二根手指纵向拖动 → 滚轮：sunrise_embed_scroll（每 48px 一行）。
+ *   6. 触摸路由（QuartzSunriseView，对齐 Java 版虚拟鼠标与直触双模式）：
+ *      - virtualMouseEnabled == YES（默认，读取 quartz-settings.json）：
+ *        全屏作为触控板相对拖动虚拟鼠标光标（PHASE_HOVER=4，按下不瞬移/不按左键），
+ *        单指轻点左键单击、双击按住拖拽、双指轻点右键、双指纵向拖动滚轮；
+ *      - virtualMouseEnabled == NO：
+ *        左半屏起点直接触碰鼠标（sunrise_embed_touch），右半屏拖动转视角
+ *        （sunrise_embed_turn），第二指纵向拖动触发滚轮（sunrise_embed_scroll）。
  *
- * 失败语义与 QuartzRustMcUi 相同：start 无 keyWindow / 无 Metal 设备 /
- * 已在运行 → NULL；stop 无可摘视图 → -1；size 无画布 → 0。
- * 视图 tag 0x53554E52（"SUNR"）：stop 兜底找回。
+ * 视图 tag 0x53554E52（"SUNR"）：stop 与切回启动器兜底找回。
  */
 
 #import <UIKit/UIKit.h>
@@ -29,34 +27,209 @@
 #include <math.h>
 
 // 引擎宿主导出（crates/sunrise-embed lib.rs，#[no_mangle] pub extern "C"）。
-// phase 口径 0=Began 1=Moved 2=Ended 3=Cancelled；坐标为物理像素。
+// phase 口径 0=Began 1=Moved 2=Ended 3=Cancelled 4=Hover；坐标为物理像素。
 extern void sunrise_embed_touch(float x, float y, int phase, long pointer_id);
 extern void sunrise_embed_scroll(float x, float y, float steps);
 extern void sunrise_embed_turn(float dyaw, float dpitch);
 extern void sunrise_embed_key(const char *name, int pressed);
+extern void sunrise_embed_mouse(int button, int pressed);
 
-// 触摸序号发生器（触摸事件仅主线程回调 → 无竞态）。
 static long g_sunrise_touch_seq = 0;
 
 @interface QuartzSunriseView : UIView
 @property (nonatomic, strong) NSMapTable<UITouch *, NSNumber *> *touchIds;
-// 每指针的起点横坐标（判断左/右分区角色）与上一纵坐标（滚轮累计）。
 @property (nonatomic, strong) NSMapTable<NSNumber *, NSValue *> *touchMeta; // id → {x0,y0}
+@property (nonatomic, assign) BOOL virtualMouseEnabled;
+@property (nonatomic, assign) float lookSensitivity;
+@property (nonatomic, assign) float cursorSensitivity;
 @end
 
-@implementation QuartzSunriseView
+@implementation QuartzSunriseView {
+    void *_vmPrimaryTouchId;
+    CGPoint _vmCursorPt;
+    BOOL _vmCursorInit;
+    CGPoint _vmDownPt;
+    CGPoint _vmLastPt;
+    BOOL _vmMoved;
+    BOOL _vmDoubleTapDragging;
+    NSTimeInterval _vmLastTapUpAt;
+    void *_vmSecondTouchId;
+    CGFloat _vmSecondLastY;
+    BOOL _vmSecondMoved;
+}
+
 + (Class)layerClass {
     return [CAMetalLayer class];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (self = [super initWithFrame:frame]) {
-        self.touchIds = [NSMapTable strongToStrongObjectsMapTable]; // 不 copy key（v0.2.61 教训）
+        self.touchIds = [NSMapTable strongToStrongObjectsMapTable];
         self.touchMeta = [NSMapTable strongToStrongObjectsMapTable];
         self.multipleTouchEnabled = YES;
+        _virtualMouseEnabled = YES;
+        _lookSensitivity = 1.0f;
+        _cursorSensitivity = 1.0f;
+        [self loadTouchSettings];
     }
     return self;
 }
+
+- (void)loadTouchSettings {
+    NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
+    NSString *cfgPath = [[[[docs stringByAppendingPathComponent:@"quartz-game"]
+                           stringByAppendingPathComponent:@".minecraft"]
+                          stringByAppendingPathComponent:@"config"]
+                         stringByAppendingPathComponent:@"quartz-settings.json"];
+    NSData *data = [NSData dataWithContentsOfFile:cfgPath];
+    if (!data) return;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *dict = (NSDictionary *)obj;
+    if ([dict[@"virtualMouseEnabled"] isKindOfClass:[NSNumber class]]) {
+        _virtualMouseEnabled = [dict[@"virtualMouseEnabled"] boolValue];
+    }
+    if ([dict[@"lookSensitivity"] isKindOfClass:[NSNumber class]]) {
+        float v = [dict[@"lookSensitivity"] floatValue];
+        _lookSensitivity = fminf(4.0f, fmaxf(0.2f, v));
+    }
+    if ([dict[@"cursorSensitivity"] isKindOfClass:[NSNumber class]]) {
+        float v = [dict[@"cursorSensitivity"] floatValue];
+        _cursorSensitivity = fminf(4.0f, fmaxf(0.2f, v));
+    }
+}
+
+- (CGFloat)displayScale {
+    return self.layer.contentsScale ?: [UIScreen mainScreen].scale ?: 1.0;
+}
+
+- (CAShapeLayer *)ensureCursorLayer {
+    CAShapeLayer *cursor = (CAShapeLayer *)[self.layer valueForKey:@"quartzSunriseCursorLayer"];
+    if (!cursor) {
+        cursor = [CAShapeLayer layer];
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(0, 0)];
+        [path addLineToPoint:CGPointMake(0, 18)];
+        [path addLineToPoint:CGPointMake(5, 13.5)];
+        [path addLineToPoint:CGPointMake(9.5, 22)];
+        [path addLineToPoint:CGPointMake(12.5, 20.5)];
+        [path addLineToPoint:CGPointMake(8, 12)];
+        [path addLineToPoint:CGPointMake(14.5, 11.5)];
+        [path closePath];
+        cursor.path = path.CGPath;
+        cursor.fillColor = [UIColor whiteColor].CGColor;
+        cursor.strokeColor = [UIColor blackColor].CGColor;
+        cursor.lineWidth = 1.5;
+        cursor.zPosition = 9999;
+        [self.layer addSublayer:cursor];
+        [self.layer setValue:cursor forKey:@"quartzSunriseCursorLayer"];
+    }
+    return cursor;
+}
+
+- (void)updateCursorVisual {
+    CAShapeLayer *cursor = [self ensureCursorLayer];
+    cursor.hidden = !_virtualMouseEnabled;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    cursor.position = _vmCursorPt;
+    [CATransaction commit];
+}
+
+// ---------------------------------------------------------------------------
+// 模式 A：虚拟鼠标开启（对齐 Java 版触控板相对拖动 + 轻点点击）
+// ---------------------------------------------------------------------------
+
+- (void)handleVirtualMouseBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (!_vmCursorInit) {
+        _vmCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
+        _vmCursorInit = YES;
+        [self updateCursorVisual];
+    }
+    CGFloat scale = [self displayScale];
+    for (UITouch *t in touches) {
+        if (_vmPrimaryTouchId == NULL) {
+            _vmPrimaryTouchId = (__bridge void *)t;
+            CGPoint loc = [t locationInView:self];
+            _vmDownPt = loc;
+            _vmLastPt = loc;
+            _vmMoved = NO;
+            _vmDoubleTapDragging = NO;
+            [self updateCursorVisual];
+            sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
+            NSTimeInterval now = CACurrentMediaTime();
+            if (_vmLastTapUpAt > 0 && (now - _vmLastTapUpAt) <= 0.26) {
+                _vmDoubleTapDragging = YES;
+                sunrise_embed_mouse(0, 1);
+            }
+        } else if (_vmSecondTouchId == NULL) {
+            _vmSecondTouchId = (__bridge void *)t;
+            _vmSecondLastY = [t locationInView:self].y;
+            _vmSecondMoved = NO;
+        }
+    }
+}
+
+- (void)handleVirtualMouseMoved:(NSSet<UITouch *> *)touches {
+    CGFloat scale = [self displayScale];
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == _vmSecondTouchId) {
+            CGFloat y = [t locationInView:self].y;
+            if (fabs(y - _vmSecondLastY) > 6.0) {
+                _vmSecondMoved = YES;
+            }
+            float steps = (float)((_vmSecondLastY - y) / 48.0);
+            if (fabsf(steps) >= 0.25f) {
+                sunrise_embed_scroll((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), steps);
+                _vmSecondLastY = y;
+            }
+        } else if ((__bridge void *)t == _vmPrimaryTouchId) {
+            CGPoint loc = [t locationInView:self];
+            if (fabs(loc.x - _vmDownPt.x) > 8.0 || fabs(loc.y - _vmDownPt.y) > 8.0) {
+                _vmMoved = YES;
+            }
+            CGFloat dx = (loc.x - _vmLastPt.x) * _cursorSensitivity;
+            CGFloat dy = (loc.y - _vmLastPt.y) * _cursorSensitivity;
+            _vmLastPt = loc;
+            _vmCursorPt.x = MIN(MAX(0.0, _vmCursorPt.x + dx), MAX(1.0, self.bounds.size.width));
+            _vmCursorPt.y = MIN(MAX(0.0, _vmCursorPt.y + dy), MAX(1.0, self.bounds.size.height));
+            [self updateCursorVisual];
+            sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
+        }
+    }
+}
+
+- (void)handleVirtualMouseEnded:(NSSet<UITouch *> *)touches {
+    CGFloat scale = [self displayScale];
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == _vmSecondTouchId) {
+            if (!_vmSecondMoved && !_vmMoved) {
+                sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
+                sunrise_embed_mouse(1, 1);
+                sunrise_embed_mouse(1, 0);
+            }
+            _vmSecondTouchId = NULL;
+        } else if ((__bridge void *)t == _vmPrimaryTouchId) {
+            if (_vmDoubleTapDragging) {
+                sunrise_embed_mouse(0, 0);
+                _vmDoubleTapDragging = NO;
+                _vmLastTapUpAt = 0;
+            } else if (!_vmMoved && _vmSecondTouchId == NULL) {
+                sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
+                sunrise_embed_mouse(0, 1);
+                sunrise_embed_mouse(0, 0);
+                _vmLastTapUpAt = CACurrentMediaTime();
+            }
+            _vmPrimaryTouchId = NULL;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 模式 B：直触 + 视角模式（virtualMouseEnabled == NO）
+// ---------------------------------------------------------------------------
 
 // 单指针路由。左半 = 鼠标；右半 = 视角拖动；第二指 = 滚轮。
 - (void)routeTouch:(UITouch *)touch phase:(int)phase {
@@ -64,7 +237,7 @@ static long g_sunrise_touch_seq = 0;
     if (!idNum && phase == 0) {
         g_sunrise_touch_seq += 1;
         idNum = @(g_sunrise_touch_seq);
-        [self.touchIds setObject:idNum forKey:touch]; // MapTable：不 copy key
+        [self.touchIds setObject:idNum forKey:touch];
         CGPoint p0 = [touch locationInView:self];
         NSValue *meta = [NSValue valueWithCGPoint:p0];
         [self.touchMeta setObject:meta forKey:idNum];
@@ -73,7 +246,7 @@ static long g_sunrise_touch_seq = 0;
         return;
     }
     CGPoint p = [touch locationInView:self];
-    CGFloat scale = self.layer.contentsScale ?: [UIScreen mainScreen].scale ?: 1.0;
+    CGFloat scale = [self displayScale];
     float px = (float)(p.x * scale);
     float py = (float)(p.y * scale);
 
@@ -81,14 +254,13 @@ static long g_sunrise_touch_seq = 0;
     NSValue *meta = [self.touchMeta objectForKey:idNum];
     if (meta) p0 = meta.CGPointValue;
 
-    BOOL isPrimary = idNum.longValue == 1; // 首个落下的指针（序号 1）
+    BOOL isPrimary = idNum.longValue == 1;
     BOOL secondFinger = !isPrimary;
     if (phase == 0) {
         secondFinger = [self.touchIds count] > 1;
     }
 
     if (secondFinger) {
-        // 第二指：纵向拖动 → 滚轮（向上拖 = 向上滚，48px 一行）。
         if (phase == 1) {
             float steps = (float)((p0.y - p.y) / 48.0);
             if (fabsf(steps) >= 0.25f) {
@@ -97,13 +269,11 @@ static long g_sunrise_touch_seq = 0;
             }
         }
     } else if (p0.x < self.bounds.size.width * 0.5f) {
-        // 左半屏 → 鼠标指针（菜单/界面/点击）。
         sunrise_embed_touch(px, py, phase, idNum.longValue);
     } else {
-        // 右半屏拖动 → 视角（度）：引擎 apply_player_turn 的桌面口径。
         if (phase == 1) {
-            float dx = (float)(p.x - p0.x);
-            float dy = (float)(p.y - p0.y);
+            float dx = (float)(p.x - p0.x) * _lookSensitivity;
+            float dy = (float)(p.y - p0.y) * _lookSensitivity;
             if (dx != 0.0f || dy != 0.0f) {
                 sunrise_embed_turn(dx * 0.5f, -dy * 0.5f);
                 [self.touchMeta setObject:[NSValue valueWithCGPoint:p] forKey:idNum];
@@ -118,18 +288,37 @@ static long g_sunrise_touch_seq = 0;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_virtualMouseEnabled) {
+        [self handleVirtualMouseBegan:touches withEvent:event];
+        return;
+    }
     for (UITouch *t in touches) [self routeTouch:t phase:0];
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_virtualMouseEnabled) {
+        [self handleVirtualMouseMoved:touches];
+        return;
+    }
     for (UITouch *t in touches) [self routeTouch:t phase:1];
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_virtualMouseEnabled) {
+        [self handleVirtualMouseEnded:touches];
+        return;
+    }
     for (UITouch *t in touches) [self routeTouch:t phase:2];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_virtualMouseEnabled) {
+        [self handleVirtualMouseEnded:touches];
+        return;
+    }
     for (UITouch *t in touches) [self routeTouch:t phase:3];
 }
 
