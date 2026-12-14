@@ -609,9 +609,7 @@ fn pojav_opacity(item: &Value) -> Option<f32> {
 
 fn apply_pojav_style(btn: &mut ControlButton, item: &Value) {
     if let Some(bg) = item.get("bgColor").and_then(Value::as_i64) {
-        if bg != 0 {
-            btn.bg_color = Some(argb_int_to_hex(bg));
-        }
+        btn.bg_color = Some(argb_int_to_hex(bg));
     }
     if let Some(sc) = item.get("strokeColor").and_then(Value::as_i64) {
         if sc != 0 {
@@ -619,14 +617,10 @@ fn apply_pojav_style(btn: &mut ControlButton, item: &Value) {
         }
     }
     if let Some(cr) = item.get("cornerRadius").and_then(Value::as_f64) {
-        if cr > 0.0 {
-            btn.corner_radius = Some((cr as f32).clamp(0.0, 64.0));
-        }
+        btn.corner_radius = Some((cr as f32).clamp(0.0, 64.0));
     }
     if let Some(sw) = item.get("strokeWidth").and_then(Value::as_f64) {
-        if sw > 0.0 {
-            btn.stroke_width = Some((sw as f32).clamp(0.0, 8.0));
-        }
+        btn.stroke_width = Some((sw as f32).clamp(0.0, 8.0));
     }
 }
 
@@ -652,6 +646,14 @@ fn import_fcl(root: &Value) -> Result<ImportReport, String> {
         for s in styles {
             if let Some(sname) = s.get("name").and_then(Value::as_str) {
                 style_map.insert(sname.to_string(), s);
+            }
+        }
+    }
+    let mut dir_style_map = std::collections::HashMap::<String, &Value>::new();
+    if let Some(dstyles) = root.get("directionStyles").and_then(Value::as_array) {
+        for s in dstyles {
+            if let Some(sname) = s.get("name").and_then(Value::as_str) {
+                dir_style_map.insert(sname.to_string(), s);
             }
         }
     }
@@ -687,11 +689,11 @@ fn import_fcl(root: &Value) -> Result<ImportReport, String> {
             });
 
             let vd = g.get("viewData").unwrap_or(g);
-            parse_fcl_view_data(vd, Some(&gid), vis, &style_map, &mut buttons, &mut idx, &mut warnings);
+            parse_fcl_view_data(vd, Some(&gid), vis, &style_map, &dir_style_map, &mut buttons, &mut idx, &mut warnings);
         }
     } else {
         let vd = root.get("viewData").unwrap_or(root);
-        parse_fcl_view_data(vd, None, "both", &style_map, &mut buttons, &mut idx, &mut warnings);
+        parse_fcl_view_data(vd, None, "both", &style_map, &dir_style_map, &mut buttons, &mut idx, &mut warnings);
     }
 
     if buttons.is_empty() {
@@ -721,6 +723,7 @@ fn parse_fcl_view_data(
     layer_id: Option<&str>,
     group_vis: &str,
     style_map: &std::collections::HashMap<String, &Value>,
+    dir_style_map: &std::collections::HashMap<String, &Value>,
     buttons: &mut Vec<ControlButton>,
     idx: &mut usize,
     warnings: &mut Vec<String>,
@@ -736,7 +739,7 @@ fn parse_fcl_view_data(
     if let Some(dirs) = vd.get("directionList").and_then(Value::as_array) {
         for d in dirs {
             *idx += 1;
-            convert_fcl_direction(d, *idx, layer_id, group_vis, buttons);
+            convert_fcl_direction(d, *idx, layer_id, group_vis, dir_style_map, buttons);
         }
     }
 }
@@ -889,6 +892,26 @@ fn convert_fcl_button(
         if let Some(cr) = style.get("cornerRadius").and_then(Value::as_f64) {
             btn.corner_radius = Some(((cr * 0.35) as f32).clamp(0.0, 48.0));
         }
+        if let Some(ts) = style.get("textSize").and_then(Value::as_f64) {
+            if ts > 0.0 {
+                btn.text_size = Some((ts as f32).clamp(8.0, 42.0));
+            }
+        }
+        if let Some(pbg) = style.get("fillColorPressed").and_then(Value::as_i64) {
+            if pbg != 0 {
+                btn.pressed_bg_color = Some(argb_int_to_hex(pbg));
+            }
+        }
+        if let Some(psc) = style.get("strokeColorPressed").and_then(Value::as_i64) {
+            if psc != 0 {
+                btn.pressed_stroke_color = Some(argb_int_to_hex(psc));
+            }
+        }
+        if let Some(ptc) = style.get("textColorPressed").and_then(Value::as_i64) {
+            if ptc != 0 {
+                btn.pressed_text_color = Some(argb_int_to_hex(ptc));
+            }
+        }
     }
 
     // 1) 特殊事件：打开菜单 / 切换触控模式(虚拟鼠标) / 键盘 / 切换图层 / 发送文本
@@ -919,18 +942,22 @@ fn convert_fcl_button(
         btn.send_enter = Some(true);
         return Some(btn);
     }
-    if let Some(target_vg) = press
-        .get("bindViewGroup")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-        .map(sanitize_id)
-        .filter(|s| !s.is_empty())
-    {
-        btn.kind = "special".into();
-        btn.action = Some("layer_toggle".into());
-        btn.target_layer = Some(target_vg);
-        return Some(btn);
+    if let Some(arr) = press.get("bindViewGroup").and_then(Value::as_array) {
+        let targets: Vec<String> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(sanitize_id)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !targets.is_empty() {
+            btn.kind = "special".into();
+            btn.action = Some("layer_toggle".into());
+            btn.target_layer = Some(targets[0].clone());
+            if targets.len() > 1 {
+                btn.target_layers = Some(targets);
+            }
+            return Some(btn);
+        }
     }
 
     // 2) 键码输出（outputKeycodes）
@@ -982,6 +1009,17 @@ fn convert_fcl_button(
         .collect();
 
     if mapped.is_empty() {
+        // FCL MCPE 常使用无事件按钮作为装饰性 UI 面板 / 标题文字 / 分隔框
+        let has_visual = btn.bg_color.as_deref().is_some_and(|c| !c.starts_with("#00"))
+            || btn.stroke_width.is_some_and(|w| w > 0.0)
+            || b.get("text").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
+        if has_visual {
+            if b.get("text").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+                btn.label.clear();
+            }
+            btn.kind = "label".into();
+            return Some(btn);
+        }
         return None;
     }
 
@@ -998,6 +1036,7 @@ fn convert_fcl_direction(
     idx: usize,
     layer_id: Option<&str>,
     group_vis: &str,
+    dir_style_map: &std::collections::HashMap<String, &Value>,
     buttons: &mut Vec<ControlButton>,
 ) {
     let base = d.get("baseInfo").unwrap_or(d);
@@ -1014,8 +1053,16 @@ fn convert_fcl_direction(
     .clamp(110, 280);
     let x = fcl_coord_x(x_pos).min((CANVAS_W as i32 - size).max(0));
     let y = fcl_coord_y(y_pos).min((CANVAS_H as i32 - size).max(0));
-    let style_type = d
-        .get("style")
+    let dir_style = d.get("style").and_then(|s| {
+        if s.is_object() {
+            Some(s)
+        } else if let Some(sname) = s.as_str() {
+            dir_style_map.get(sname).copied()
+        } else {
+            None
+        }
+    });
+    let style_type = dir_style
         .and_then(|s| s.get("styleType"))
         .and_then(Value::as_str)
         .unwrap_or("ROCKER");
@@ -1029,6 +1076,13 @@ fn convert_fcl_direction(
             ("s", "S", 83u16, x + cell, y + cell * 2),
             ("d", "D", 68u16, x + cell * 2, y + cell),
         ];
+        let bs = dir_style.and_then(|s| s.get("buttonStyle"));
+        let bg_c = bs.and_then(|s| s.get("fillColor")).and_then(Value::as_i64).map(argb_int_to_hex);
+        let sc_c = bs.and_then(|s| s.get("strokeColor")).and_then(Value::as_i64).filter(|&v| v != 0).map(argb_int_to_hex);
+        let tc_c = bs.and_then(|s| s.get("textColor")).and_then(Value::as_i64).filter(|&v| v != 0).map(argb_int_to_hex);
+        let sw_v = bs.and_then(|s| s.get("strokeWidth")).and_then(Value::as_f64).map(|w| ((w / 10.0) as f32).clamp(0.0, 6.0));
+        let cr_v = bs.and_then(|s| s.get("cornerRadius")).and_then(Value::as_f64).map(|r| ((r * 0.35) as f32).clamp(0.0, 48.0));
+        let pbg_c = bs.and_then(|s| s.get("fillColorPressed")).and_then(Value::as_i64).filter(|&v| v != 0).map(argb_int_to_hex);
         for (suffix, lbl, code, bx, by) in defs {
             buttons.push(ControlButton {
                 id: format!("fcl_dir_{idx}_{suffix}"),
@@ -1043,10 +1097,20 @@ fn convert_fcl_direction(
                 swipeable: Some(true),
                 double_tap_sprint: if code == 87 { Some(true) } else { None },
                 layer: layer_id.map(str::to_string),
+                bg_color: bg_c.clone(),
+                stroke_color: sc_c.clone(),
+                text_color: tc_c.clone(),
+                stroke_width: sw_v,
+                corner_radius: cr_v,
+                pressed_bg_color: pbg_c.clone(),
                 ..Default::default()
             });
         }
     } else {
+        let rs = dir_style.and_then(|s| s.get("rockerStyle"));
+        let bg_c = rs.and_then(|s| s.get("bgFillColor")).and_then(Value::as_i64).map(argb_int_to_hex);
+        let sc_c = rs.and_then(|s| s.get("bgStrokeColor")).and_then(Value::as_i64).filter(|&v| v != 0).map(argb_int_to_hex);
+        let sw_v = rs.and_then(|s| s.get("bgStrokeWidth")).and_then(Value::as_f64).map(|w| ((w / 10.0) as f32).clamp(0.0, 6.0));
         buttons.push(ControlButton {
             id: format!("fcl_rocker_{idx}"),
             kind: "joystick".into(),
@@ -1058,6 +1122,9 @@ fn convert_fcl_direction(
             visibility: "game".into(),
             forward_lock: Some(true),
             layer: layer_id.map(str::to_string),
+            bg_color: bg_c,
+            stroke_color: sc_c,
+            stroke_width: sw_v,
             ..Default::default()
         });
     }
@@ -1293,16 +1360,27 @@ fn convert_zl2_button(
             if let Some(bw) = light.get("borderWidth").and_then(Value::as_f64) {
                 btn.stroke_width = Some((bw as f32).clamp(0.0, 6.0));
             }
+            if let Some(pbg) = light.get("pressedBackgroundColor").and_then(zl2_color_to_hex) {
+                btn.pressed_bg_color = Some(pbg);
+            }
+            if let Some(psc) = light.get("pressedBorderColor").and_then(zl2_color_to_hex) {
+                btn.pressed_stroke_color = Some(psc);
+            }
+            if let Some(ptc) = light.get("pressedContentColor").and_then(zl2_color_to_hex) {
+                btn.pressed_text_color = Some(ptc);
+            }
             if let Some(r) = light.get("borderRadius") {
-                let cr = if r.is_object() {
-                    ["topStart", "topEnd", "bottomStart", "bottomEnd"]
-                        .iter()
-                        .filter_map(|k| r.get(*k).and_then(Value::as_f64))
-                        .fold(0.0_f64, f64::max)
+                if r.is_object() {
+                    let tl = r.get("topStart").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let tr = r.get("topEnd").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let br = r.get("bottomEnd").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let bl = r.get("bottomStart").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    btn.corner_radii = Some([tl.clamp(0.0, 64.0), tr.clamp(0.0, 64.0), br.clamp(0.0, 64.0), bl.clamp(0.0, 64.0)]);
+                    btn.corner_radius = Some(tl.max(tr).max(br).max(bl).clamp(0.0, 64.0));
                 } else {
-                    r.as_f64().unwrap_or(0.0)
-                };
-                btn.corner_radius = Some((cr as f32).clamp(0.0, 64.0));
+                    let cr = r.as_f64().unwrap_or(0.0) as f32;
+                    btn.corner_radius = Some(cr.clamp(0.0, 64.0));
+                }
             }
         }
     }

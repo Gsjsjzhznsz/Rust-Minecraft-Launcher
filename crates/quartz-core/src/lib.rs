@@ -21,6 +21,7 @@
 pub mod auth;
 pub mod content;
 pub mod control_import;
+pub mod control_repo;
 pub mod controls;
 pub mod crash;
 pub mod curseforge;

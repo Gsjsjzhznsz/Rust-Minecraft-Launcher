@@ -302,14 +302,15 @@ static NSDictionary *q_ios_default_layout(void) {
         self.userInteractionEnabled = YES;
         self.text = [spec[@"label"] isKindOfClass:[NSString class]] ? spec[@"label"] : @"?";
         self.textAlignment = NSTextAlignmentCenter;
-        self.font = [UIFont boldSystemFontOfSize:12.0];
+        CGFloat ts = [spec[@"textSize"] isKindOfClass:[NSNumber class]] ? [spec[@"textSize"] doubleValue] : 12.0;
+        self.font = [UIFont boldSystemFontOfSize:MAX(7.0, MIN(28.0, ts))];
         self.adjustsFontSizeToFitWidth = YES;
         self.minimumScaleFactor = 0.65;
         self.numberOfLines = 1;
         self.clipsToBounds = YES;
 
         _normalBg = q_ios_color_from_hex(spec[@"bgColor"]) ?: [UIColor colorWithRed:0.07 green:0.09 blue:0.14 alpha:0.72];
-        _activeBg = [UIColor colorWithRed:0.01 green:0.52 blue:0.78 alpha:0.84];
+        _activeBg = q_ios_color_from_hex(spec[@"pressedBgColor"]) ?: [UIColor colorWithRed:0.01 green:0.52 blue:0.78 alpha:0.84];
         _normalBorder = q_ios_color_from_hex(spec[@"strokeColor"]) ?: [UIColor colorWithWhite:1.0 alpha:0.32];
         UIColor *txtCol = q_ios_color_from_hex(spec[@"textColor"]) ?: [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
 
@@ -317,6 +318,19 @@ static NSDictionary *q_ios_default_layout(void) {
         self.backgroundColor = _normalBg;
         self.layer.borderColor = _normalBorder.CGColor;
         CGFloat cr = [spec[@"cornerRadius"] isKindOfClass:[NSNumber class]] ? [spec[@"cornerRadius"] doubleValue] : 12.0;
+        if ([spec[@"cornerRadii"] isKindOfClass:[NSArray class]] && [(NSArray *)spec[@"cornerRadii"] count] == 4) {
+            NSArray *radii = (NSArray *)spec[@"cornerRadii"];
+            CGFloat maxR = 0.0;
+            CACornerMask mask = 0;
+            CGFloat tl = [radii[0] doubleValue], tr = [radii[1] doubleValue], br = [radii[2] doubleValue], bl = [radii[3] doubleValue];
+            maxR = MAX(MAX(tl, tr), MAX(br, bl));
+            if (tl > 0.1) mask |= kCALayerMinXMinYCorner;
+            if (tr > 0.1) mask |= kCALayerMaxXMinYCorner;
+            if (br > 0.1) mask |= kCALayerMaxXMaxYCorner;
+            if (bl > 0.1) mask |= kCALayerMinXMaxYCorner;
+            cr = maxR;
+            if (mask != 0) self.layer.maskedCorners = mask;
+        }
         CGFloat sw = [spec[@"strokeWidth"] isKindOfClass:[NSNumber class]] ? [spec[@"strokeWidth"] doubleValue] : 1.1;
         self.layer.cornerRadius = MAX(0.0, MIN(32.0, cr));
         self.layer.borderWidth = MAX(0.0, MIN(6.0, sw));
@@ -711,15 +725,32 @@ static NSDictionary *q_ios_default_layout(void) {
         return btn;
     }
 
+    if ([kind isEqualToString:@"label"]) {
+        btn.userInteractionEnabled = NO;
+        return btn;
+    }
+
+    NSMutableArray<NSString *> *targets = [NSMutableArray array];
+    if ([b[@"targetLayers"] isKindOfClass:[NSArray class]]) {
+        for (id t in (NSArray *)b[@"targetLayers"]) {
+            if ([t isKindOfClass:[NSString class]] && [(NSString *)t length] > 0) {
+                [targets addObject:(NSString *)t];
+            }
+        }
+    }
+    NSString *singleTarget = [b[@"targetLayer"] isKindOfClass:[NSString class]] ? b[@"targetLayer"] : @"";
+    if (singleTarget.length > 0 && ![targets containsObject:singleTarget]) {
+        [targets addObject:singleTarget];
+    }
+
     if ([kind isEqualToString:@"drawer"]) {
-        NSString *target = [b[@"targetLayer"] isKindOfClass:[NSString class]] ? b[@"targetLayer"] : @"";
         __weak QuartzControlsOverlay *wSelf = self;
         __weak QuartzControlButtonView *wBtn = btn;
         btn.onClickBlock = ^{
             QuartzControlsOverlay *s = wSelf;
-            if (!s || target.length == 0) return;
-            BOOL next = ![s->_layerVisible[target] boolValue];
-            s->_layerVisible[target] = @(next);
+            if (!s || targets.count == 0) return;
+            BOOL next = ![s->_layerVisible[targets[0]] boolValue];
+            for (NSString *t in targets) { s->_layerVisible[t] = @(next); }
             wBtn.toggleActive = next;
             [wBtn applyVisualActive:next];
             [s refreshVisibility];
@@ -776,12 +807,11 @@ static NSDictionary *q_ios_default_layout(void) {
             BOOL enter = b[@"sendEnter"] ? [b[@"sendEnter"] boolValue] : YES;
             btn.onClickBlock = ^{ [wSelf sendQuickText:txt sendEnter:enter]; };
         } else if ([act isEqualToString:@"layer_toggle"]) {
-            NSString *target = [b[@"targetLayer"] isKindOfClass:[NSString class]] ? b[@"targetLayer"] : @"";
             btn.onClickBlock = ^{
                 QuartzControlsOverlay *s = wSelf;
-                if (!s || target.length == 0) return;
-                BOOL next = ![s->_layerVisible[target] boolValue];
-                s->_layerVisible[target] = @(next);
+                if (!s || targets.count == 0) return;
+                BOOL next = ![s->_layerVisible[targets[0]] boolValue];
+                for (NSString *t in targets) { s->_layerVisible[t] = @(next); }
                 wBtn.toggleActive = next;
                 [wBtn applyVisualActive:next];
                 [s refreshVisibility];

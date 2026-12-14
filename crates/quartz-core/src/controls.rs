@@ -137,6 +137,24 @@ pub struct ControlButton {
     /// 独立描边宽度（dp，0..=8）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stroke_width: Option<f32>,
+    /// 多图层切换目标（FCL bindViewGroup / ZL2 多 switch_layer）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_layers: Option<Vec<String>>,
+    /// 按下态背景色（#AARRGGBB）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressed_bg_color: Option<String>,
+    /// 按下态边框色（#AARRGGBB）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressed_stroke_color: Option<String>,
+    /// 按下态文字色（#AARRGGBB）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressed_text_color: Option<String>,
+    /// 四角独立圆角 [左上, 右上, 右下, 左下]（ZL2 borderRadius）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_radii: Option<[f32; 4]>,
+    /// 字体大小（pt/sp）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_size: Option<f32>,
 }
 
 impl Default for ControlButton {
@@ -171,6 +189,12 @@ impl Default for ControlButton {
             text_color: None,
             corner_radius: None,
             stroke_width: None,
+            target_layers: None,
+            pressed_bg_color: None,
+            pressed_stroke_color: None,
+            pressed_text_color: None,
+            corner_radii: None,
+            text_size: None,
         }
     }
 }
@@ -302,7 +326,9 @@ pub fn validate(layout: &ControlLayout) -> Result<(), String> {
                     }
                 }
                 Some("layer_toggle") => {
-                    if b.target_layer.as_deref().unwrap_or("").trim().is_empty() {
+                    let has_single = !b.target_layer.as_deref().unwrap_or("").trim().is_empty();
+                    let has_multi = b.target_layers.as_ref().is_some_and(|v| !v.is_empty());
+                    if !has_single && !has_multi {
                         return Err(format!("按钮 {} layer_toggle 缺少 targetLayer", b.id));
                     }
                 }
@@ -320,6 +346,7 @@ pub fn validate(layout: &ControlLayout) -> Result<(), String> {
                     return Err(format!("抽屉按钮 {} 缺少 targetLayer", b.id));
                 }
             }
+            "label" => {}
             "joystick" => {
                 if b.w < 80 || b.h < 80 {
                     return Err(format!("摇杆 {} 尺寸过小（≥80）", b.id));

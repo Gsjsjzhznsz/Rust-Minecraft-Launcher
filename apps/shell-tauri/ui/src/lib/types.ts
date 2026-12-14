@@ -140,7 +140,7 @@ export type CrashSummary = {
   category: string;
   headline: string;
 };
-export type ControlButtonKind = "key" | "mouse" | "scroll" | "special" | "joystick" | "drawer";
+export type ControlButtonKind = "key" | "mouse" | "scroll" | "special" | "joystick" | "drawer" | "label";
 export type ControlLayer = {
   id: string;
   name: string;
@@ -169,14 +169,20 @@ export type ControlButton = {
   swipeable?: boolean | null;
   layer?: string | null;
   targetLayer?: string | null;
+  targetLayers?: string[] | null;
   text?: string | null;
   sendEnter?: boolean | null;
   forwardLock?: boolean | null;
   bgColor?: string | null;
   strokeColor?: string | null;
   textColor?: string | null;
+  pressedBgColor?: string | null;
+  pressedStrokeColor?: string | null;
+  pressedTextColor?: string | null;
   cornerRadius?: number | null;
+  cornerRadii?: [number, number, number, number] | null;
   strokeWidth?: number | null;
+  textSize?: number | null;
 };
 export type ControlLayout = {
   id: string;
@@ -193,6 +199,23 @@ export type ControlImportReport = {
   importedButtons: number;
   importedLayers: number;
   warnings: string[];
+};
+export type RemoteControlItem = {
+  id: string;
+  source: string;
+  sourceLabel: string;
+  name: string;
+  author?: string | null;
+  description: string;
+  tags: string[];
+  downloadUrl?: string | null;
+  versionJsonUrl?: string | null;
+  repoId?: string | null;
+};
+export type RemoteControlDownloadResult = {
+  item: RemoteControlItem;
+  report: ControlImportReport;
+  rawBytes: number;
 };
 
 export type MsPrompt = { userCode: string; verificationUri: string; message?: string | null };
