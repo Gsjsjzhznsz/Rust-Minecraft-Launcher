@@ -62,69 +62,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changes:
-    name: 改动触达面分流
-    # tag 推送不走 paths 分流（tag 无条件构建，见 build 的 if）
-    if: github.ref_type != 'tag'
-    runs-on: ubuntu-latest
-    outputs:
-      frontend: ${{ steps.filter.outputs.frontend }}
-      rust_backend: ${{ steps.filter.outputs.rust_backend }}
-      android_native: ${{ steps.filter.outputs.android_native }}
-      apk: ${{ steps.filter.outputs.apk }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            frontend:
-              - 'apps/shell-tauri/ui/**'
-              - 'apps/shell-tauri/src-tauri/tauri.conf.json'
-            rust_backend:
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'rust-toolchain.toml'
-              - 'crates/quartz-core/**'
-              - 'crates/quartz-app/**'
-              - 'crates/quartz-rustmc/**'
-              - 'crates/quartz-bridge/**'
-              - 'crates/rustmc-native/**'
-              - 'apps/shell-tauri/src-tauri/src/**'
-              - 'apps/shell-tauri/src-tauri/Cargo.toml'
-              - 'apps/shell-tauri/src-tauri/Cargo.lock'
-              - 'apps/shell-tauri/src-tauri/build.rs'
-            android_native:
-              - 'apps/shell-tauri/src-tauri/gen/android/**'
-              - 'apps/shell-tauri/src-tauri/bridge/**'
-              - 'scripts/build-android.sh'
-              - 'scripts/finalize_apk.sh'
-              - 'keystore/**'
-            apk:
-              - '.github/workflows/android.yml'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'rust-toolchain.toml'
-              - 'crates/quartz-core/**'
-              - 'crates/quartz-app/**'
-              - 'crates/quartz-rustmc/**'
-              - 'crates/quartz-bridge/**'
-              - 'crates/rustmc-native/**'
-              - 'apps/shell-tauri/**'
-              - '!apps/shell-tauri/src-tauri/gen/apple/**'
-              - 'scripts/ensure-toolchain.sh'
-              - 'scripts/setup-env.sh'
-              - 'scripts/build-android.sh'
-              - 'scripts/finalize_apk.sh'
-              - 'keystore/**'
-
   build:
-    needs: changes
-    if: |-
-      always() &&
-      (github.event_name == 'workflow_dispatch' ||
-       github.ref_type == 'tag' ||
-       needs.changes.outputs.apk == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:

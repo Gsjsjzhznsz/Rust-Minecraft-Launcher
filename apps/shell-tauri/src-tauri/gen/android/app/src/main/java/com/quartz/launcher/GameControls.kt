@@ -327,18 +327,24 @@ class GameControls(
         cursorView.translationY = (height - cursorView.layoutParams.height) / 2f - paddingTop
     }
 
+    /** 当前控件层生效的 grab 状态（Java 版跟随 GameHost.grabbed；Sunrise 版随虚拟鼠标开关同步）。 */
+    private var isGrabbedState: Boolean = false
+
     /** grab 状态切换：菜单模式显示光标，游戏内反之。
      *  v0.2.41：JSON 布局模式下按每个按钮的 visibility（menu/game/both）显隐；
      *  经典模式维持原三组容器开关。 */
     fun setGrabbed(grabbed: Boolean) {
-        val vmOn = gameView?.virtualMouseEnabled ?: ControlLayoutStore.readVirtualMouseEnabled(context)
+        isGrabbedState = grabbed
+        val vmOn = gameView?.virtualMouseEnabled
+            ?: virtualMouseOverride
+            ?: ControlLayoutStore.readVirtualMouseEnabled(context)
         cursorView.visibility = if (!grabbed && vmOn) View.VISIBLE else View.GONE
         refreshButtonVisibilities(grabbed)
         alpha = if (grabbed) 1f else 0.85f
     }
 
     /** 刷新所有控件显隐（综合 grab 状态、图层/抽屉状态、guiHidden 开关）。 */
-    private fun refreshButtonVisibilities(grabbed: Boolean = GameHost.grabbed) {
+    private fun refreshButtonVisibilities(grabbed: Boolean = isGrabbedState) {
         if (layoutButtons.isNotEmpty()) {
             for (entry in layoutButtons) {
                 if (guiHidden && !entry.isGuiToggle) {
@@ -362,7 +368,7 @@ class GameControls(
 
     /** 同步虚拟鼠标开/关状态到光标与所有开关按钮。 */
     fun syncVirtualMouseState(enabled: Boolean) {
-        cursorView.visibility = if (!GameHost.grabbed && enabled) View.VISIBLE else View.GONE
+        cursorView.visibility = if (!isGrabbedState && enabled) View.VISIBLE else View.GONE
         for (tv in mouseToggleViews) {
             val base = (tv.tag as? String) ?: "鼠标"
             tv.text = if (enabled) "$base·开" else "$base·关"
@@ -403,7 +409,7 @@ class GameControls(
      * clipChildren 裁剪 = 指针消失）。扣除 padding 后坐标 1:1 对齐触摸点。
      */
     fun moveCursor(x: Float, y: Float) {
-        if (GameHost.grabbed) return
+        if (isGrabbedState) return
         cursorFollowed = true
         cursorView.translationX = x - dp(28) / 2f - paddingLeft
         cursorView.translationY = y - dp(2) - paddingTop
@@ -456,7 +462,7 @@ class GameControls(
             addView(view)
             layoutButtons.add(entry)
         }
-        setGrabbed(GameHost.grabbed)
+        setGrabbed(if (GameIpc.sunriseDirect) isGrabbedState else GameHost.grabbed)
     }
 
     private fun repositionLayoutButtons() {

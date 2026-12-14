@@ -19,6 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface QuartzControlsOverlay : UIView
 
 @property (nonatomic, weak, nullable) id<QuartzControlsSurfaceDelegate> surfaceDelegate;
+@property (nonatomic, assign) BOOL sunriseMode;
 @property (nonatomic, assign, readonly) BOOL isGrabbed;
 
 - (void)reloadLayout;

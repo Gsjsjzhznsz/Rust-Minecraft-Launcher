@@ -52,7 +52,7 @@ jobs:
           # 符号必须在链接期满足，libsunrise_embed.a（sim 切片）由下方
           # 引擎宿主构建腿产出（v0.2.65 run #72 实锤 ld: library
           # 'sunrise_embed' not found）。
-          submodules: recursive
+          submodules: false
 
       - name: Rust stable + iOS sim target
         run: |
@@ -134,31 +134,30 @@ jobs:
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
 
-      # ---- Sunrise 引擎宿主（aarch64-apple-ios-sim：sim 同链接 libsunrise_embed.a）----
-      # 缓存键绑补丁内容 + lock：补丁变更 → 新键冷建（正确失效）。
-      - name: 缓存·sunrise-embed target（aarch64-apple-ios-sim）
-        uses: actions/cache@v4
-        with:
-          path: crates/sunrise-embed/target
-          key: sunrise-embed-sim-v1-${{ hashFiles('crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch') }}
-          restore-keys: sunrise-embed-sim-v1-
-
-      - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios-sim）
+      # ---- Sunrise 模拟器链接桩（UI 渲染冒烟无需重编 Sunrise 引擎，秒级生成）----
+      - name: 生成 Sunrise 模拟器链接桩（libsunrise_embed.a）
         run: |
-          # 上游补丁（scripts/sunrise-embed.patch，与 ios.yml 同款，幂等应用）。
-          cd third_party/sunrise
-          git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null \
-            && git apply ../../scripts/sunrise-embed.patch \
-            || echo "sunrise-embed.patch 已在位或冲突，继续"
-          cd ../../crates/sunrise-embed
-          export SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          export CFLAGS_aarch64_apple_ios_sim="-isysroot ${SDKROOT}"
-          cargo build --workspace --target aarch64-apple-ios-sim --release
-          LIB=target/aarch64-apple-ios-sim/release/libsunrise_embed.a
-          test -f "$LIB" || { echo "libsunrise_embed.a（sim）未产出"; exit 1; }
-          mkdir -p ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
-          cp "$LIB" ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
-          ls -la ../../apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/
+          cat > /tmp/quartz_sunrise_stub.c <<'EOF'
+          void sunrise_embed_start(void) {}
+          void sunrise_embed_stop(void) {}
+          int  sunrise_embed_status(void) { return 1; }
+          void sunrise_embed_key(void) {}
+          void sunrise_embed_turn(void) {}
+          void sunrise_embed_scroll(void) {}
+          void sunrise_embed_resize(void) {}
+          void sunrise_embed_focus(void) {}
+          void sunrise_embed_touch(void) {}
+          void sunrise_embed_mouse(void) {}
+          int  sunrise_embed_set_log_file(void) { return 0; }
+          EOF
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0-simulator -isysroot "$SDK" \
+            -c /tmp/quartz_sunrise_stub.c -o /tmp/quartz_sunrise_stub.o
+          mkdir -p apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+          xcrun libtool -static -o \
+            apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a \
+            /tmp/quartz_sunrise_stub.o
+          ls -la apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
 
       - name: xcodegen 生成工程
         run: |

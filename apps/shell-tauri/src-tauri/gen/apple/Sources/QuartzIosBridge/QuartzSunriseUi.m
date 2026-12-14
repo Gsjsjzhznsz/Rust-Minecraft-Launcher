@@ -24,6 +24,7 @@
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import "QuartzControlsOverlay.h"
 #include <dlfcn.h>
 #include <math.h>
 
@@ -45,9 +46,10 @@ static void quartz_sunrise_send_mouse(int button, int pressed) {
 
 static long g_sunrise_touch_seq = 0;
 
-@interface QuartzSunriseView : UIView
+@interface QuartzSunriseView : UIView <QuartzControlsSurfaceDelegate>
 @property (nonatomic, strong) NSMapTable<UITouch *, NSNumber *> *touchIds;
 @property (nonatomic, strong) NSMapTable<NSNumber *, NSValue *> *touchMeta; // id → {x0,y0}
+@property (nonatomic, strong) QuartzControlsOverlay *controlsOverlay;
 @property (nonatomic, assign) BOOL virtualMouseEnabled;
 @property (nonatomic, assign) float lookSensitivity;
 @property (nonatomic, assign) float cursorSensitivity;
@@ -80,8 +82,74 @@ static long g_sunrise_touch_seq = 0;
         _lookSensitivity = 1.0f;
         _cursorSensitivity = 1.0f;
         [self loadTouchSettings];
+        QuartzControlsOverlay *overlay = [[QuartzControlsOverlay alloc] initWithFrame:self.bounds];
+        overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        overlay.sunriseMode = YES;
+        overlay.surfaceDelegate = self;
+        [self addSubview:overlay];
+        self.controlsOverlay = overlay;
+        [overlay syncVirtualMouseBadge:_virtualMouseEnabled];
+        [overlay setGrabbed:!_virtualMouseEnabled];
+        [self updateCursorVisual];
     }
     return self;
+}
+
+#pragma mark - QuartzControlsSurfaceDelegate
+
+- (BOOL)quartzIsVirtualMouseEnabled {
+    return _virtualMouseEnabled;
+}
+
+- (void)quartzSetVirtualMouseEnabled:(BOOL)enabled {
+    _virtualMouseEnabled = enabled;
+    if (_vmDoubleTapDragging) {
+        CGFloat scale = [self displayScale];
+        sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 2 /* PHASE_ENDED */, 1);
+        _vmDoubleTapDragging = NO;
+    }
+    _vmPrimaryTouchId = NULL;
+    _vmSecondTouchId = NULL;
+    [self.touchIds removeAllObjects];
+    [self.touchMeta removeAllObjects];
+    [self updateCursorVisual];
+    [self.controlsOverlay setGrabbed:!enabled];
+}
+
+- (float)quartzLookSensitivity {
+    return _lookSensitivity;
+}
+
+- (void)quartzSetLookSensitivity:(float)val {
+    _lookSensitivity = fminf(4.0f, fmaxf(0.2f, val));
+}
+
+- (float)quartzCursorSensitivity {
+    return _cursorSensitivity;
+}
+
+- (void)quartzSetCursorSensitivity:(float)val {
+    _cursorSensitivity = fminf(4.0f, fmaxf(0.2f, val));
+}
+
+- (void)quartzDispatchPassThroughDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
+    if (_virtualMouseEnabled) {
+        if (!_vmCursorInit) {
+            _vmCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
+            _vmCursorInit = YES;
+        }
+        _vmCursorPt.x = MIN(MAX(0.0, _vmCursorPt.x + dx * _cursorSensitivity), MAX(1.0, self.bounds.size.width));
+        _vmCursorPt.y = MIN(MAX(0.0, _vmCursorPt.y + dy * _cursorSensitivity), MAX(1.0, self.bounds.size.height));
+        [self updateCursorVisual];
+        CGFloat scale = [self displayScale];
+        sunrise_embed_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
+    } else {
+        float tx = (float)(dx * _lookSensitivity * 0.5);
+        float ty = (float)(-dy * _lookSensitivity * 0.5);
+        if (tx != 0.0f || ty != 0.0f) {
+            sunrise_embed_turn(tx, ty);
+        }
+    }
 }
 
 - (void)loadTouchSettings {

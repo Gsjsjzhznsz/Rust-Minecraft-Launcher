@@ -1,16 +1,119 @@
 #import "QuartzControlsOverlay.h"
 #import "QuartzIosBridge.h"
 #import <QuartzCore/QuartzCore.h>
+#include <dlfcn.h>
 
 extern void quartz_bridge_send_cursor_pos(float x, float y);
 extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
 extern void quartz_bridge_send_key(int key, int scancode, int action, int mods);
 extern void quartz_bridge_send_char(int codepoint, int mods);
 extern void quartz_bridge_send_scroll(double dx, double dy);
+extern void sunrise_embed_key(const char *name, int pressed);
+extern void sunrise_embed_scroll(float x, float y, float steps);
 extern char *quartz_controls_resolve_active_json(float width, float height, float density, float safeLeft, float safeTop, float safeRight, float safeBottom);
 extern void quartz_controls_free_string(char *ptr);
 extern void quartz_ios_minimize_game_to_launcher(void);
 extern void quartz_ios_stop_active_game(void);
+
+static const char * _Nullable q_ios_glfw_to_sunrise_name(int glfw) {
+    if (glfw >= 65 && glfw <= 90) {
+        static const char *letters[26] = {
+            "key.keyboard.a","key.keyboard.b","key.keyboard.c","key.keyboard.d",
+            "key.keyboard.e","key.keyboard.f","key.keyboard.g","key.keyboard.h",
+            "key.keyboard.i","key.keyboard.j","key.keyboard.k","key.keyboard.l",
+            "key.keyboard.m","key.keyboard.n","key.keyboard.o","key.keyboard.p",
+            "key.keyboard.q","key.keyboard.r","key.keyboard.s","key.keyboard.t",
+            "key.keyboard.u","key.keyboard.v","key.keyboard.w","key.keyboard.x",
+            "key.keyboard.y","key.keyboard.z"
+        };
+        return letters[glfw - 65];
+    }
+    if (glfw >= 48 && glfw <= 57) {
+        static const char *digits[10] = {
+            "key.keyboard.0","key.keyboard.1","key.keyboard.2","key.keyboard.3",
+            "key.keyboard.4","key.keyboard.5","key.keyboard.6","key.keyboard.7",
+            "key.keyboard.8","key.keyboard.9"
+        };
+        return digits[glfw - 48];
+    }
+    if (glfw >= 290 && glfw <= 301) {
+        static const char *fkeys[12] = {
+            "key.keyboard.f1","key.keyboard.f2","key.keyboard.f3","key.keyboard.f4",
+            "key.keyboard.f5","key.keyboard.f6","key.keyboard.f7","key.keyboard.f8",
+            "key.keyboard.f9","key.keyboard.f10","key.keyboard.f11","key.keyboard.f12"
+        };
+        return fkeys[glfw - 290];
+    }
+    switch (glfw) {
+        case 32:  return "key.keyboard.space";
+        case 257: return "key.keyboard.enter";
+        case 256: return "key.keyboard.escape";
+        case 259: return "key.keyboard.backspace";
+        case 261: return "key.keyboard.delete";
+        case 258: return "key.keyboard.tab";
+        case 340: return "key.keyboard.left.shift";
+        case 344: return "key.keyboard.right.shift";
+        case 341: return "key.keyboard.left.control";
+        case 345: return "key.keyboard.right.control";
+        case 342: return "key.keyboard.left.alt";
+        case 346: return "key.keyboard.right.alt";
+        case 265: return "key.keyboard.up";
+        case 264: return "key.keyboard.down";
+        case 263: return "key.keyboard.left";
+        case 262: return "key.keyboard.right";
+        case 280: return "key.keyboard.page.up";
+        case 281: return "key.keyboard.page.down";
+        case 268: return "key.keyboard.home";
+        case 269: return "key.keyboard.end";
+        case 45:  return "key.keyboard.minus";
+        case 61:  return "key.keyboard.equal";
+        case 44:  return "key.keyboard.comma";
+        case 46:  return "key.keyboard.period";
+        case 47:  return "key.keyboard.slash";
+        case 59:  return "key.keyboard.semicolon";
+        case 39:  return "key.keyboard.apostrophe";
+        case 92:  return "key.keyboard.backslash";
+        case 96:  return "key.keyboard.grave.accent";
+        case 91:  return "key.keyboard.left.bracket";
+        case 93:  return "key.keyboard.right.bracket";
+        default:  return NULL;
+    }
+}
+
+static void q_ios_sunrise_send_mouse_dyn(int button, int pressed) {
+    typedef void (*fn_t)(int, int);
+    static fn_t fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
+    });
+    if (fn) fn(button, pressed);
+}
+
+static void q_ios_send_key(BOOL sunriseMode, int key, int action) {
+    if (sunriseMode) {
+        const char *name = q_ios_glfw_to_sunrise_name(key);
+        if (name) sunrise_embed_key(name, action ? 1 : 0);
+    } else {
+        quartz_bridge_send_key(key, 0, action, 0);
+    }
+}
+
+static void q_ios_send_mouse(BOOL sunriseMode, int button, int action) {
+    if (sunriseMode) {
+        q_ios_sunrise_send_mouse_dyn(button, action ? 1 : 0);
+    } else {
+        quartz_bridge_send_mouse_button(button, action, 0);
+    }
+}
+
+static void q_ios_send_scroll(BOOL sunriseMode, double dx, double dy) {
+    if (sunriseMode) {
+        sunrise_embed_scroll(0.0f, 0.0f, (float)dy);
+    } else {
+        quartz_bridge_send_scroll(dx, dy);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 路径与配置读写（Documents/quartz-game）
@@ -105,6 +208,7 @@ static NSDictionary *q_ios_default_layout(void) {
 
 @interface QuartzJoystickView : UIView
 @property (nonatomic, assign) BOOL forwardLockEnabled;
+@property (nonatomic, assign) BOOL sunriseMode;
 @end
 
 @implementation QuartzJoystickView {
@@ -167,10 +271,10 @@ static NSDictionary *q_ios_default_layout(void) {
     BOOL has = [_pressedKeys containsObject:num];
     if (on && !has) {
         [_pressedKeys addObject:num];
-        quartz_bridge_send_key(glfw, 0, 1, 0);
+        q_ios_send_key(_sunriseMode, glfw, 1);
     } else if (!on && has) {
         [_pressedKeys removeObject:num];
-        quartz_bridge_send_key(glfw, 0, 0, 0);
+        q_ios_send_key(_sunriseMode, glfw, 0);
     }
 }
 
@@ -241,7 +345,7 @@ static NSDictionary *q_ios_default_layout(void) {
                 _forwardLocked = NO;
                 _thumbOffset = CGPointZero;
                 for (NSNumber *k in [_pressedKeys allObjects]) {
-                    quartz_bridge_send_key(k.intValue, 0, 0, 0);
+                    q_ios_send_key(_sunriseMode, k.intValue, 0);
                 }
                 [_pressedKeys removeAllObjects];
             }
@@ -430,6 +534,8 @@ static NSDictionary *q_ios_default_layout(void) {
     __weak QuartzControlButtonView *_activeSwipeBtn;
     UITextField *_hiddenInput;
     UIView *_menuPanel;
+    UIButton *_menuBall;
+    BOOL _menuBallMoved;
     BOOL _menuOpen;
     BOOL _viewportExact;
     CGSize _lastResolvedSize;
@@ -447,6 +553,7 @@ static NSDictionary *q_ios_default_layout(void) {
         _mouseToggleButtons = [NSMutableArray array];
         [self setupHiddenInput];
         [self setupMenuPanel];
+        [self setupMenuBall];
         [self reloadLayout];
     }
     return self;
@@ -472,9 +579,9 @@ static NSDictionary *q_ios_default_layout(void) {
     (void)textField;
     (void)range;
     if (string.length == 0) {
-        quartz_bridge_send_key(259, 0, 1, 0); // Backspace
-        quartz_bridge_send_key(259, 0, 0, 0);
-    } else {
+        q_ios_send_key(_sunriseMode, 259, 1); // Backspace
+        q_ios_send_key(_sunriseMode, 259, 0);
+    } else if (!_sunriseMode) {
         for (NSUInteger i = 0; i < string.length; i++) {
             unichar ch = [string characterAtIndex:i];
             quartz_bridge_send_char((int)ch, 0);
@@ -484,8 +591,8 @@ static NSDictionary *q_ios_default_layout(void) {
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    quartz_bridge_send_key(257, 0, 1, 0); // Enter
-    quartz_bridge_send_key(257, 0, 0, 0);
+    q_ios_send_key(_sunriseMode, 257, 1); // Enter
+    q_ios_send_key(_sunriseMode, 257, 0);
     [textField resignFirstResponder];
     return NO;
 }
@@ -524,6 +631,49 @@ static NSDictionary *q_ios_default_layout(void) {
     [self addSubview:_menuPanel];
 }
 
+- (void)setupMenuBall {
+    _menuBall = [UIButton buttonWithType:UIButtonTypeSystem];
+    _menuBall.frame = CGRectMake(0, 0, 40, 40);
+    _menuBall.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.84];
+    _menuBall.layer.cornerRadius = 20.0;
+    _menuBall.layer.borderWidth = 1.2;
+    _menuBall.layer.borderColor = [UIColor colorWithRed:0.38 green:0.53 blue:0.58 alpha:0.65].CGColor;
+    _menuBall.titleLabel.font = [UIFont boldSystemFontOfSize:17.0];
+    [_menuBall setTitle:@"☰" forState:UIControlStateNormal];
+    [_menuBall setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_menuBall addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMenuBallPan:)];
+    [_menuBall addGestureRecognizer:pan];
+    [self addSubview:_menuBall];
+}
+
+- (void)onMenuBallPan:(UIPanGestureRecognizer *)pan {
+    CGPoint delta = [pan translationInView:self];
+    [pan setTranslation:CGPointZero inView:self];
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        safe = self.safeAreaInsets;
+    }
+    CGFloat minX = safe.left + 24.0;
+    CGFloat maxX = MAX(minX, self.bounds.size.width - safe.right - 24.0);
+    CGFloat minY = safe.top + 24.0;
+    CGFloat maxY = MAX(minY, self.bounds.size.height - safe.bottom - 24.0);
+    CGPoint c = _menuBall.center;
+    c.x = MIN(MAX(minX, c.x + delta.x), maxX);
+    c.y = MIN(MAX(minY, c.y + delta.y), maxY);
+    _menuBall.center = c;
+    _menuBallMoved = YES;
+}
+
+- (void)setSunriseMode:(BOOL)sunriseMode {
+    _sunriseMode = sunriseMode;
+    for (UIView *v in _items) {
+        if ([v isKindOfClass:[QuartzJoystickView class]]) {
+            ((QuartzJoystickView *)v).sunriseMode = sunriseMode;
+        }
+    }
+}
+
 - (void)toggleMouse {
     BOOL next = ![self.surfaceDelegate quartzIsVirtualMouseEnabled];
     [self.surfaceDelegate quartzSetVirtualMouseEnabled:next];
@@ -542,8 +692,8 @@ static NSDictionary *q_ios_default_layout(void) {
 }
 
 - (void)screenshot {
-    quartz_bridge_send_key(291, 0, 1, 0);
-    quartz_bridge_send_key(291, 0, 0, 0);
+    q_ios_send_key(_sunriseMode, 291, 1);
+    q_ios_send_key(_sunriseMode, 291, 0);
 }
 
 - (void)minimizeToLauncher {
@@ -566,7 +716,8 @@ static NSDictionary *q_ios_default_layout(void) {
     _menuPanel.hidden = !_menuOpen;
     if (_menuOpen) {
         _menuPanel.center = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
-        [self bringSubviewToFront:_menuPanel];
+        [self bringSubviewToFront:_menuBall];
+    [self bringSubviewToFront:_menuPanel];
     }
 }
 
@@ -684,6 +835,7 @@ static NSDictionary *q_ios_default_layout(void) {
     if ([kind isEqualToString:@"joystick"]) {
         QuartzJoystickView *stick = [[QuartzJoystickView alloc] initWithFrame:CGRectZero];
         stick.forwardLockEnabled = b[@"forwardLock"] ? [b[@"forwardLock"] boolValue] : YES;
+        stick.sunriseMode = _sunriseMode;
         stick.tag = 1; // 标识为 spec 载体
         // 将 spec 存在 layer value 中，避免依赖 objc/runtime 头文件
         [stick.layer setValue:b forKey:@"quartzSpec"];
@@ -715,23 +867,25 @@ static NSDictionary *q_ios_default_layout(void) {
         __weak QuartzControlsOverlay *wSelf = self;
 
         void (^pressAll)(void) = ^{
+            QuartzControlsOverlay *s = wSelf;
+            BOOL sr = s ? s->_sunriseMode : NO;
             if (dblSprint) {
                 NSTimeInterval now = CACurrentMediaTime();
-                QuartzControlsOverlay *s = wSelf;
                 if (s && !s->_sprinting && (now - s->_lastWDownAt) < 0.30) {
                     s->_sprinting = YES;
-                    quartz_bridge_send_key(341, 0, 1, 0);
+                    q_ios_send_key(sr, 341, 1);
                 }
                 if (s) s->_lastWDownAt = now;
             }
-            for (NSNumber *c in codes) quartz_bridge_send_key(c.intValue, 0, 1, 0);
+            for (NSNumber *c in codes) q_ios_send_key(sr, c.intValue, 1);
         };
         void (^releaseAll)(void) = ^{
-            for (NSNumber *c in [codes reverseObjectEnumerator]) quartz_bridge_send_key(c.intValue, 0, 0, 0);
             QuartzControlsOverlay *s = wSelf;
+            BOOL sr = s ? s->_sunriseMode : NO;
+            for (NSNumber *c in [codes reverseObjectEnumerator]) q_ios_send_key(sr, c.intValue, 0);
             if (dblSprint && s && s->_sprinting) {
                 s->_sprinting = NO;
-                quartz_bridge_send_key(341, 0, 0, 0);
+                q_ios_send_key(sr, 341, 0);
             }
         };
 
@@ -754,25 +908,28 @@ static NSDictionary *q_ios_default_layout(void) {
         int mb = [b[@"mouseButton"] isKindOfClass:[NSNumber class]] ? [b[@"mouseButton"] intValue] : 0;
         NSString *baseLabel = btn.text;
         __weak QuartzControlButtonView *wBtn = btn;
+        __weak QuartzControlsOverlay *wSelf = self;
         if (btn.toggleMode) {
             btn.onClickBlock = ^{
                 QuartzControlButtonView *sb = wBtn;
+                QuartzControlsOverlay *s = wSelf;
                 if (!sb) return;
                 sb.toggleActive = !sb.toggleActive;
                 sb.text = sb.toggleActive ? [baseLabel stringByAppendingString:@"·开"] : baseLabel;
                 [sb applyVisualActive:sb.toggleActive];
-                quartz_bridge_send_mouse_button(mb, sb.toggleActive ? 1 : 0, 0);
+                q_ios_send_mouse(s ? s->_sunriseMode : NO, mb, sb.toggleActive ? 1 : 0);
             };
         } else {
-            btn.onPressBlock = ^{ quartz_bridge_send_mouse_button(mb, 1, 0); };
-            btn.onReleaseBlock = ^{ quartz_bridge_send_mouse_button(mb, 0, 0); };
+            btn.onPressBlock = ^{ QuartzControlsOverlay *s = wSelf; q_ios_send_mouse(s ? s->_sunriseMode : NO, mb, 1); };
+            btn.onReleaseBlock = ^{ QuartzControlsOverlay *s = wSelf; q_ios_send_mouse(s ? s->_sunriseMode : NO, mb, 0); };
         }
         return btn;
     }
 
     if ([kind isEqualToString:@"scroll"]) {
         double delta = [b[@"scrollDelta"] isKindOfClass:[NSNumber class]] ? [b[@"scrollDelta"] doubleValue] : 1.0;
-        btn.onClickBlock = ^{ quartz_bridge_send_scroll(0.0, delta); };
+        __weak QuartzControlsOverlay *wSelf = self;
+        btn.onClickBlock = ^{ QuartzControlsOverlay *s = wSelf; q_ios_send_scroll(s ? s->_sunriseMode : NO, 0.0, delta); };
         return btn;
     }
 
@@ -828,8 +985,10 @@ static NSDictionary *q_ios_default_layout(void) {
             btn.onClickBlock = ^{ [wSelf toggleMenu]; };
         } else if ([act isEqualToString:@"pick"]) {
             btn.onClickBlock = ^{
-                quartz_bridge_send_mouse_button(2, 1, 0);
-                quartz_bridge_send_mouse_button(2, 0, 0);
+                QuartzControlsOverlay *s = wSelf;
+                BOOL sr = s ? s->_sunriseMode : NO;
+                q_ios_send_mouse(sr, 2, 1);
+                q_ios_send_mouse(sr, 2, 0);
             };
         } else if ([act isEqualToString:@"sprint"]) {
             btn.onClickBlock = ^{
@@ -840,7 +999,7 @@ static NSDictionary *q_ios_default_layout(void) {
                 sb.toggleActive = s->_sprinting;
                 sb.text = s->_sprinting ? @"疾跑中" : @"疾跑";
                 [sb applyVisualActive:s->_sprinting];
-                quartz_bridge_send_key(341, 0, s->_sprinting ? 1 : 0, 0);
+                q_ios_send_key(s->_sunriseMode, 341, s->_sprinting ? 1 : 0);
             };
         } else if ([act isEqualToString:@"gui_toggle"]) {
             btn.isGuiToggle = YES;
@@ -905,6 +1064,11 @@ static NSDictionary *q_ios_default_layout(void) {
     UIEdgeInsets safe = UIEdgeInsetsZero;
     if (@available(iOS 11.0, *)) {
         safe = self.safeAreaInsets;
+    }
+    if (_menuBall && !_menuBallMoved && self.bounds.size.width > 80.0 && self.bounds.size.height > 80.0) {
+        CGFloat bx = MAX(safe.left + 24.0, self.bounds.size.width - safe.right - 28.0);
+        CGFloat by = self.bounds.size.height * 0.5;
+        _menuBall.center = CGPointMake(bx, by);
     }
     if (self.bounds.size.width >= 320.0 && self.bounds.size.height >= 200.0) {
         BOOL sizeChanged = fabs(self.bounds.size.width - _lastResolvedSize.width) > 1.0

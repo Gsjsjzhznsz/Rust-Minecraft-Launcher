@@ -87,6 +87,7 @@ class SunriseGameView(context: Context) : View(context) {
 
     fun attachControls(c: GameControls) {
         controls = c
+        c.setGrabbed(!virtualMouseEnabled)
         c.syncVirtualMouseState(virtualMouseEnabled)
         c.onVirtualMouseChanged = { enabled ->
             setVirtualMouseEnabled(enabled)
@@ -120,6 +121,7 @@ class SunriseGameView(context: Context) : View(context) {
         roles.clear()
         lastX.clear()
         lastY.clear()
+        controls?.setGrabbed(!enabled)
         controls?.syncVirtualMouseState(enabled)
         if (enabled) {
             ensureCursorInitialized()
