@@ -488,9 +488,6 @@ pub fn launch_in_process(
     for (k, v) in quartz_app::ios::build_ios_launch_env(&quartz_app::ios::load(), &ios_pack) {
         env_map.insert(k, v);
     }
-    for (k, v) in &plan.env {
-        env_map.insert(k.clone(), v.clone());
-    }
     env_map.entry("POJAV_RENDERER".to_string()).or_insert(ios_pack);
     for (k, v) in &env_map {
         std::env::set_var(k, v);
