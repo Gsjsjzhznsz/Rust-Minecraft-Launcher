@@ -415,6 +415,82 @@ pub fn import_prepared(source: &std::path::Path) -> std::result::Result<ImportRe
     })
 }
 
+/// 设备端纯 Rust 无 JIT 全量导出（MIT 许可 `hzr-device` + `hzr-export-*`）：
+/// 直接读取用户设备从 Mojang 官方下载的 `client.jar` 与 `assets/`，在进程内
+/// 生成全部 28 张原版派生表（方块状态/行为/碰撞箱/遮挡/实体模型/渲染管线/
+/// 世界生成等），并写出 Sunrise 26.3 所需的 `sunrise-resources.json` 与
+/// `sunrise-prepare.json`（无需 JDK、无需 `exec`、零 JIT，iOS/Android/桌面通用）。
+pub fn prepare_device_no_jit<F: Fn(usize, usize)>(on_progress: F) -> Result<()> {
+    let client_jar = client_jar_path();
+    if !client_jar.is_file() {
+        return Err(Error::Other(format!(
+            "sunrise: 找不到官方 client.jar（{}），请先完成官方资产下载",
+            client_jar.display()
+        )));
+    }
+    let assets_root = assets_dir();
+    let index_path = resolve_asset_index_path(&assets_root)?;
+    let out = resources_dir();
+    hzr_device::assemble_from_jar_clean_with_progress(
+        &client_jar,
+        &index_path,
+        &assets_root,
+        &out,
+        &on_progress,
+    )
+    .map_err(|e| Error::Other(format!("设备端无 JIT 导出失败：{e}")))?;
+
+    // 补齐 Sunrise 26.3 清单与 stamp（与 sunrise-core prepared_profile::SCHEMA=7 / OUTPUT_VERSION=9 对齐）
+    let manifest = serde_json::json!({
+        "profile": "full",
+        "schema": 7,
+        "minecraft": VANILLA_VERSION,
+        "data_version": 5023,
+        "device_no_jit": true,
+    });
+    std::fs::write(
+        out.join("sunrise-resources.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|e| Error::Other(e.to_string()))?,
+    )?;
+    let stamp = serde_json::json!({ "output_version": 9 });
+    std::fs::write(
+        out.join("sunrise-prepare.json"),
+        serde_json::to_vec_pretty(&stamp).map_err(|e| Error::Other(e.to_string()))?,
+    )?;
+    Ok(())
+}
+
+fn resolve_asset_index_path(assets_root: &Path) -> Result<PathBuf> {
+    let ver_json = version_json_path();
+    if let Ok(text) = std::fs::read_to_string(&ver_json) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(id) = v
+                .get("assetIndex")
+                .and_then(|a| a.get("id"))
+                .and_then(|s| s.as_str())
+            {
+                let p = assets_root.join("indexes").join(format!("{id}.json"));
+                if p.is_file() {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+    let indexes = assets_root.join("indexes");
+    if let Ok(rd) = std::fs::read_dir(&indexes) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                return Ok(p);
+            }
+        }
+    }
+    Err(Error::Other(format!(
+        "sunrise: 找不到 Mojang 资源索引 JSON（{}）",
+        indexes.display()
+    )))
+}
+
 /// 导入结果报告。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ImportReport {

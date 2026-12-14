@@ -140,7 +140,6 @@ jobs:
       # ---- Sunrise 引擎预编译拉取（build_sunrise=true 时优先从 runtime-assets 下载）----
       - name: 拉取预编译 Sunrise 引擎（runtime-assets）
         id: dl-sunrise
-        if: ${{ inputs.build_sunrise }}
         run: |
           set -euo pipefail
           BASE="https://github.com/${{ github.repository }}/releases/download/runtime-assets"
@@ -332,8 +331,8 @@ jobs:
       # Sunrise 编译占整条腿约 85%；Java MC 路径完全不碰它。Xcode 仍会链接
       # libsunrise_embed.a，故用空实现满足链接；Tauri 的 Sunrise 命令保留但
       # 运行时会得到失败，不会影响 Java MC。
-      - name: 构建 Sunrise stub（Java MC 模式）
-        if: ${{ !inputs.build_sunrise }}
+      - name: 构建 Sunrise stub（runtime-assets 未命中且未开启本地编译时回退）
+        if: ${{ !inputs.build_sunrise && steps.dl-sunrise.outputs.hit != 'true' }}
         run: |
           cat > /tmp/quartz_sunrise_stub.c <<'EOF'
           void sunrise_embed_start(void) {}
