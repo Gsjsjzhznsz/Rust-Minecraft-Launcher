@@ -134,31 +134,6 @@ jobs:
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
 
-      # ---- Sunrise 模拟器链接桩（UI 渲染冒烟无需重编 Sunrise 引擎，秒级生成）----
-      - name: 生成 Sunrise 模拟器链接桩（libsunrise_embed.a）
-        run: |
-          cat > /tmp/quartz_sunrise_stub.c <<'EOF'
-          void sunrise_embed_start(void) {}
-          void sunrise_embed_stop(void) {}
-          int  sunrise_embed_status(void) { return 1; }
-          void sunrise_embed_key(void) {}
-          void sunrise_embed_turn(void) {}
-          void sunrise_embed_scroll(void) {}
-          void sunrise_embed_resize(void) {}
-          void sunrise_embed_focus(void) {}
-          void sunrise_embed_touch(void) {}
-          void sunrise_embed_mouse(void) {}
-          int  sunrise_embed_set_log_file(void) { return 0; }
-          EOF
-          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
-          xcrun clang -arch arm64 -target arm64-apple-ios14.0-simulator -isysroot "$SDK" \
-            -c /tmp/quartz_sunrise_stub.c -o /tmp/quartz_sunrise_stub.o
-          mkdir -p apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
-          xcrun libtool -static -o \
-            apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a \
-            /tmp/quartz_sunrise_stub.o
-          ls -la apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
-
       - name: xcodegen 生成工程
         run: |
           cd apps/shell-tauri/src-tauri/gen/apple

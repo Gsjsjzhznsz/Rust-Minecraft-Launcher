@@ -77,29 +77,6 @@ jobs:
         with:
           submodules: false
 
-      # ---- Sunrise 引擎预编译拉取（build_sunrise=true 时优先从 runtime-assets 下载）----
-      - name: 拉取预编译 Sunrise 引擎（runtime-assets）
-        id: dl-sunrise
-        run: |
-          set -euo pipefail
-          BASE="https://github.com/${{ github.repository }}/releases/download/runtime-assets"
-          OUT="/tmp/sunrise-ios-arm64.zip"
-          HIT=false
-          for U in "$BASE/sunrise-ios-arm64.zip" "https://ghfast.top/$BASE/sunrise-ios-arm64.zip"; do
-            if curl -sSfL --retry 2 --connect-timeout 15 -o "$OUT" "$U"; then
-              mkdir -p apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
-              unzip -qo "$OUT" libsunrise_embed.a -d apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/
-              rm -f "$OUT"
-              if [ -f apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a ]; then
-                ls -lh apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
-                HIT=true
-                break
-              fi
-            fi
-          done
-          echo "hit=$HIT" >> "$GITHUB_OUTPUT"
-          echo "[sunrise] prebuilt hit=$HIT"
-
       # ---- 极速通道：预编译 libapp.a 成品缓存 ----
       # libapp.a 包含 Rust 壳层 + 嵌入的 ui/dist。若仅改动 iOS 原生代码
       # （gen/apple/**、ObjC/Swift/plist/JITScripts），key 100% 命中，直接跳过
@@ -252,34 +229,6 @@ jobs:
           mkdir -p gen/apple/Externals/arm64/Release
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
-
-      # ---- Java MC 测试：不编译 Sunrise，提供同名 C ABI stub ----
-      # Sunrise 编译占整条腿约 85%；Java MC 路径完全不碰它。Xcode 仍会链接
-      # libsunrise_embed.a，故用空实现满足链接；Tauri 的 Sunrise 命令保留但
-      # 运行时会得到失败，不会影响 Java MC。
-      - name: 构建 Sunrise stub（runtime-assets 未命中且未开启本地编译时回退）
-        if: ${{ steps.dl-sunrise.outputs.hit != 'true' }}
-        run: |
-          cat > /tmp/quartz_sunrise_stub.c <<'EOF'
-          void sunrise_embed_start(void) {}
-          void sunrise_embed_stop(void) {}
-          int  sunrise_embed_status(void) { return 1; }
-          void sunrise_embed_key(void) {}
-          void sunrise_embed_turn(void) {}
-          void sunrise_embed_scroll(void) {}
-          void sunrise_embed_resize(void) {}
-          void sunrise_embed_focus(void) {}
-          void sunrise_embed_touch(void) {}
-          int  sunrise_embed_set_log_file(void) { return 0; }
-          EOF
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -isysroot "$SDK" \
-            -c /tmp/quartz_sunrise_stub.c -o /tmp/quartz_sunrise_stub.o
-          mkdir -p apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
-          xcrun libtool -static -o \
-            apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a \
-            /tmp/quartz_sunrise_stub.o
-          ls -la apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libsunrise_embed.a
 
       # ---- Xcode 工程 + 构建 ----
       - name: xcodegen 生成工程
