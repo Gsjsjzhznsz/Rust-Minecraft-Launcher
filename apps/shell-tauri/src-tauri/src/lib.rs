@@ -3565,6 +3565,64 @@ async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn quartz_swift_sunrise_prepare(
+        client_jar: *const std::os::raw::c_char,
+        server_jar: *const std::os::raw::c_char,
+        assets_dir: *const std::os::raw::c_char,
+        version_json: *const std::os::raw::c_char,
+        output_dir: *const std::os::raw::c_char,
+        err_buf: *mut std::os::raw::c_char,
+        err_cap: usize,
+    ) -> i32;
+}
+
+#[cfg(target_os = "ios")]
+async fn run_ios_swift_prepare() -> Result<(), String> {
+    tokio::task::spawn_blocking(|| {
+        let to_c = |p: std::path::PathBuf| -> Result<std::ffi::CString, String> {
+            std::ffi::CString::new(p.to_string_lossy().as_bytes())
+                .map_err(|e| format!("路径含非法 NUL 字节：{e}"))
+        };
+        let client_jar = to_c(quartz_core::sunrise::client_jar_path())?;
+        let server_jar = to_c(quartz_core::sunrise::server_jar_path())?;
+        let assets_dir = to_c(quartz_core::sunrise::assets_dir())?;
+        let version_json = to_c(quartz_core::sunrise::version_json_path())?;
+        let output_dir = to_c(quartz_core::sunrise::resources_dir())?;
+        let mut err_buf = vec![0u8; 1024];
+        let rc = unsafe {
+            quartz_swift_sunrise_prepare(
+                client_jar.as_ptr(),
+                server_jar.as_ptr(),
+                assets_dir.as_ptr(),
+                version_json.as_ptr(),
+                output_dir.as_ptr(),
+                err_buf.as_mut_ptr() as *mut std::os::raw::c_char,
+                err_buf.len(),
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            let nul = err_buf.iter().position(|&b| b == 0).unwrap_or(err_buf.len());
+            let msg = String::from_utf8_lossy(&err_buf[..nul]).trim().to_string();
+            Err(if msg.is_empty() {
+                format!("Swift 无 JIT 导出器失败（rc={rc}）")
+            } else {
+                msg
+            })
+        }
+    })
+    .await
+    .map_err(|e| format!("Swift 导出任务调度失败：{e}"))?
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn run_ios_swift_prepare() -> Result<(), String> {
+    Err("仅 iOS 平台使用 Swift 无 JIT 导出器".to_string())
+}
+
 /// 设备端修补（sunrise_prepare_run 与一键完成的回退路线共用）：
 /// iOS 明确引导 → 缺 JDK 自动补装（Android=Termux openjdk-25 deb；
 /// 桌面=Mojang java-runtime-epsilon）→ 修补材料包就位 → 官方
@@ -3585,12 +3643,19 @@ async fn run_prepare_with_auto_jdk(
         );
     };
     if quartz_core::platform::host_os() == quartz_core::platform::HostOs::Ios {
-        return Err(
-            "iOS 沙盒禁 exec（无法运行 JDK 与 sunrise-prepare）—— 用「一键完成」的 \
-             CI 预构建产物路线，或桌面修补后「导入修补产物」；设备端 Rust exporter \
-             （参考 NCLR hzr-export）为后续方向"
-                .into(),
-        );
+        emit("iOS Swift 无 JIT 本地导出中…", None, false);
+        run_ios_swift_prepare().await?;
+        let st = quartz_core::sunrise::status();
+        return Ok(quartz_core::sunrise::PrepareReport {
+            prepared: st.prepared,
+            sounds_ok: true,
+            extras_ok: true,
+            data_file_ok: true,
+            check_ok: st.prepared,
+            failed_step: None,
+            error: None,
+            ..Default::default()
+        });
     }
     // 缺 JDK 自动补装（Android=Termux deb，桌面=Mojang 官方运行时）
     if !quartz_core::sunrise::java_runtime_dir().is_dir() {
@@ -3757,12 +3822,11 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
             if quartz_core::sunrise::status().prepared {
                 return Ok("一键完成（修补产物已就绪）");
             }
-            // ③ 设备端本地修补（合规路线：不下载任何第三方预修补资产）
+            // ③ 设备端本地修补（合规路线：Android 走本地 JDK + sunrise-prepare，iOS 走纯 Swift 无 JIT 导出）
             if quartz_core::platform::host_os() == quartz_core::platform::HostOs::Ios {
-                return Err(
-                    "Mojang 官方资产已下载就绪。因 iOS 沙盒禁 exec 无法运行 JDK，                     请在桌面端或 Android 本地生成修补产物后，经「导入修补产物」同步到本机。"
-                        .to_string(),
-                );
+                emit("一键 2/2：iOS Swift 无 JIT 本地导出", "", None, false);
+                run_ios_swift_prepare().await?;
+                return Ok("一键完成（iOS Swift 无 JIT 本地导出）");
             }
             emit("一键 2/2：设备端本地修补（自动补装 JDK）", "", None, false);
             let report = run_prepare_with_auto_jdk(&app2, true).await?;
