@@ -100,7 +100,7 @@ jobs:
               - 'scripts/build-android.sh'
               - 'scripts/finalize_apk.sh'
               - 'keystore/**'
-                                            apk:
+            apk:
               - '.github/workflows/android.yml'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -110,13 +110,13 @@ jobs:
               - 'crates/quartz-rustmc/**'
               - 'crates/quartz-bridge/**'
               - 'crates/rustmc-native/**'
-                              - 'apps/shell-tauri/**'
+              - 'apps/shell-tauri/**'
               - '!apps/shell-tauri/src-tauri/gen/apple/**'
               - 'scripts/ensure-toolchain.sh'
               - 'scripts/setup-env.sh'
               - 'scripts/build-android.sh'
               - 'scripts/finalize_apk.sh'
-                              - 'keystore/**'
+              - 'keystore/**'
 
   build:
     needs: changes

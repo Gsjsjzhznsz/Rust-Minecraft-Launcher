@@ -1551,7 +1551,7 @@ mod ios_impl {
         dispatch_event(IosEvent::ints(EVENT_TYPE_WINDOW_SIZE, w, h, 0, 0));
     }
 
-    static QUARTZ_IOS_GRABBED: std::sync::atomic::AtomicBool =
+    pub(crate) static QUARTZ_IOS_GRABBED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
     /// 返回游戏当前是否处于第一人称鼠标抓取态（1=游戏内 / 0=菜单UI）。
@@ -1852,7 +1852,7 @@ mod ios_jni {
     pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbing(
         _env: Env, _class: Class, grab: JBoolean,
     ) {
-        QUARTZ_IOS_GRABBED.store(grab != 0, std::sync::atomic::Ordering::Release);
+        crate::pojav::ios_impl::QUARTZ_IOS_GRABBED.store(grab != 0, std::sync::atomic::Ordering::Release);
     }
 
     #[no_mangle]
