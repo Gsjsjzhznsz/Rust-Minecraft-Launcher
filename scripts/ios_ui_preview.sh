@@ -131,7 +131,9 @@ if [[ -n "$ipad_device" ]]; then
     xcrun simctl launch --console-pty "$ipad_device" "$BUNDLE_ID" > "$OUT/ipad-console.log" 2>&1 &
     IPAD_CONSOLE_PID=$!
     sleep 12
-    xcrun simctl io "$ipad_device" screenshot "$OUT/quartz-ipad-ui-12s.png" >/dev/null 2>&1       || echo "⚠ iPad 12s 截图失败"
+    xcrun simctl io "$ipad_device" screenshot "$OUT/quartz-ipad-ui-12s.png" >/dev/null 2>&1 || echo "⚠ iPad 12s 截图失败"
+    sleep 23
+    xcrun simctl io "$ipad_device" screenshot "$OUT/quartz-ipad-ui-35s.png" >/dev/null 2>&1 || echo "⚠ iPad 35s 截图失败"
     if pgrep -f "AngelAuraAmethyst" >/dev/null 2>&1        || xcrun simctl spawn "$ipad_device" launchctl list 2>/dev/null | grep -qi quartz; then
       echo "✓ iPadOS app 进程存活（Multi-Scene 启动正常）"
     else
