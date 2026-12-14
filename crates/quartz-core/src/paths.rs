@@ -260,9 +260,16 @@ pub fn game_root() -> PathBuf {
     }
 }
 
-/// 标准 .minecraft 目录。
+/// 游戏数据目录（iOS 使用无前导点的 `minecraft`，避免被苹果「文件」App 当成隐藏目录屏蔽；其余平台沿用 `.minecraft`）。
 pub fn minecraft_dir() -> PathBuf {
-    game_root().join(".minecraft")
+    #[cfg(target_os = "ios")]
+    {
+        game_root().join("minecraft")
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        game_root().join(".minecraft")
+    }
 }
 
 /// versions/<v>/
@@ -358,7 +365,51 @@ pub fn jres_dir() -> PathBuf {
 }
 
 /// 首次运行：创建全部标准目录并放置空 options.txt（幂等）。
+#[cfg(target_os = "ios")]
+fn merge_dir_move(src: &std::path::Path, dst: &std::path::Path) {
+    let Ok(rd) = fs::read_dir(src) else {
+        return;
+    };
+    let _ = fs::create_dir_all(dst);
+    for e in rd.flatten() {
+        let sp = e.path();
+        let dp = dst.join(e.file_name());
+        if sp.is_dir() {
+            if !dp.exists() {
+                if fs::rename(&sp, &dp).is_err() {
+                    merge_dir_move(&sp, &dp);
+                }
+            } else {
+                merge_dir_move(&sp, &dp);
+            }
+        } else if !dp.exists() {
+            if fs::rename(&sp, &dp).is_err() {
+                let _ = fs::copy(&sp, &dp);
+                let _ = fs::remove_file(&sp);
+            }
+        }
+    }
+    let _ = fs::remove_dir(src);
+}
+
+#[cfg(target_os = "ios")]
+fn migrate_ios_hidden_minecraft_dir() {
+    let legacy = game_root().join(".minecraft");
+    let target = minecraft_dir();
+    if !legacy.exists() || legacy == target {
+        return;
+    }
+    if !target.exists() {
+        if fs::rename(&legacy, &target).is_ok() {
+            return;
+        }
+    }
+    merge_dir_move(&legacy, &target);
+}
+
 pub fn ensure_layout() -> std::io::Result<()> {
+    #[cfg(target_os = "ios")]
+    migrate_ios_hidden_minecraft_dir();
     let dirs = [
         minecraft_dir(),
         versions_dir(),
