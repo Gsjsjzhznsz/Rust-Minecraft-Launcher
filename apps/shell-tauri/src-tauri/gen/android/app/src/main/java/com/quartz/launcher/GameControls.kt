@@ -54,13 +54,31 @@ class GameControls(
     // 布局库 JSON（Rust quartz_core::controls 唯一权威）成功加载后整体切换
     // 为绝对定位渲染，坐标按 1280x720 逻辑画布等比缩放。
     private val classicViews = mutableListOf<View>()
-    /** JSON 布局按钮（view to visibility）——非空即 JSON 模式。 */
-    private val layoutButtons = mutableListOf<Pair<View, String>>()
+    private data class LayoutBtnEntry(
+        val view: View,
+        val visibility: String,
+        val layer: String?,
+        val isGuiToggle: Boolean,
+        val swipeable: Boolean,
+        val onSwipePress: (() -> Unit)?,
+        val onSwipeRelease: (() -> Unit)?,
+    )
+    /** JSON 布局按钮表——非空即 JSON 模式。 */
+    private val layoutButtons = mutableListOf<LayoutBtnEntry>()
     private var activeLayout: JSONObject? = null
     private var layoutCanvasW = 1280
     private var layoutCanvasH = 720
-    /** mouse hold 锁定状态（button -> on）。 */
+    /** 图层 / 抽屉可见性表（layerId -> visible）。 */
+    private val layerVisible = mutableMapOf<String, Boolean>()
+    /** 一键隐藏全部控件开关（gui_toggle）。 */
+    private var guiHidden = false
+    /** 虚拟鼠标开关按钮引用集合（同步刷新文案与高亮态）。 */
+    private val mouseToggleViews = mutableListOf<TextView>()
+    /** 当前 swipeable 滑动连按激活项。 */
+    private var activeSwipeEntry: LayoutBtnEntry? = null
+    /** mouse hold / key toggle 锁定状态。 */
     private val holdStates = mutableMapOf<Int, Boolean>()
+    private val toggleKeyStates = mutableMapOf<String, Boolean>()
 
     /** 虚拟光标视图（未 grab 菜单模式显示）。 */
     private val cursorView: View
@@ -150,6 +168,7 @@ class GameControls(
         topRow.addView(button("背包", KeyEvent.KEYCODE_E, small = true))
         topRow.addView(button("聊天", KeyEvent.KEYCODE_T, small = true))
         topRow.addView(imeButton(small = true))
+        topRow.addView(mouseToggleButton(small = true))
         topRow.addView(sensButton())
         addView(topRow)
         classicViews.add(topRow)
@@ -308,25 +327,65 @@ class GameControls(
      *  v0.2.41：JSON 布局模式下按每个按钮的 visibility（menu/game/both）显隐；
      *  经典模式维持原三组容器开关。 */
     fun setGrabbed(grabbed: Boolean) {
-        cursorView.visibility = if (grabbed) View.GONE else View.VISIBLE
-        if (layoutButtons.isNotEmpty()) {
-            for ((v, vis) in layoutButtons) {
-                v.visibility = when (vis) {
-                    "menu" -> if (grabbed) View.GONE else View.VISIBLE
-                    "game" -> if (grabbed) View.VISIBLE else View.GONE
-                    else -> View.VISIBLE
-                }
-            }
-        } else {
-            hotbarRow.visibility = if (grabbed) View.VISIBLE else View.GONE
-            dpad.visibility = if (grabbed) View.VISIBLE else View.GONE
-            actions.visibility = if (grabbed) View.VISIBLE else View.GONE
-        }
+        val vmOn = gameView?.virtualMouseEnabled ?: ControlLayoutStore.readVirtualMouseEnabled(context)
+        cursorView.visibility = if (!grabbed && vmOn) View.VISIBLE else View.GONE
+        refreshButtonVisibilities(grabbed)
         alpha = if (grabbed) 1f else 0.85f
     }
 
+    /** 刷新所有控件显隐（综合 grab 状态、图层/抽屉状态、guiHidden 开关）。 */
+    private fun refreshButtonVisibilities(grabbed: Boolean = GameHost.grabbed) {
+        if (layoutButtons.isNotEmpty()) {
+            for (entry in layoutButtons) {
+                if (guiHidden && !entry.isGuiToggle) {
+                    entry.view.visibility = View.GONE
+                    continue
+                }
+                val layerOk = entry.layer == null || (layerVisible[entry.layer] ?: true)
+                val modeOk = when (entry.visibility) {
+                    "menu" -> !grabbed
+                    "game" -> grabbed
+                    else -> true
+                }
+                entry.view.visibility = if (layerOk && modeOk) View.VISIBLE else View.GONE
+            }
+        } else {
+            hotbarRow.visibility = if (!guiHidden && grabbed) View.VISIBLE else View.GONE
+            dpad.visibility = if (!guiHidden && grabbed) View.VISIBLE else View.GONE
+            actions.visibility = if (!guiHidden && grabbed) View.VISIBLE else View.GONE
+        }
+    }
+
+    /** 同步虚拟鼠标开/关状态到光标与所有开关按钮。 */
+    fun syncVirtualMouseState(enabled: Boolean) {
+        cursorView.visibility = if (!GameHost.grabbed && enabled) View.VISIBLE else View.GONE
+        for (tv in mouseToggleViews) {
+            val base = (tv.tag as? String) ?: "鼠标"
+            tv.text = if (enabled) "$base·开" else "$base·关"
+            tv.background = keyStyle(active = enabled)
+        }
+    }
+
+    /** 切换虚拟鼠标（开=触控板相对拖动+轻点点击；关=直接触碰）并持久化。 */
+    fun toggleVirtualMouse() {
+        val next = !(gameView?.virtualMouseEnabled ?: ControlLayoutStore.readVirtualMouseEnabled(context))
+        gameView?.virtualMouseEnabled = next
+        ControlLayoutStore.writeVirtualMouseEnabled(context, next)
+        syncVirtualMouseState(next)
+    }
+
+    private fun mouseToggleButton(label: String = "鼠标", small: Boolean = false): TextView {
+        val enabled = gameView?.virtualMouseEnabled ?: ControlLayoutStore.readVirtualMouseEnabled(context)
+        val view = baseButton(if (enabled) "$label·开" else "$label·关", small = small)
+        view.tag = label
+        view.background = keyStyle(active = enabled)
+        view.setOnClickListener { toggleVirtualMouse() }
+        mouseToggleViews.add(view)
+        return view
+    }
+
     /**
-     * GameView 未 grab 触摸 -> 光标位置（触摸即指针）。
+     * GameView 未 grab 触摸 -> 光标位置（虚拟鼠标模式相对拖动 / 关闭时隐藏）。
      *
      * v0.2.9 修复（实机：下半屏/右缘光标消失）：x/y 是 GameView 全屏坐标，
      * 而 cursorView 挂在本容器的 insets padding 内容区 —— FrameLayout 子视图
@@ -353,9 +412,9 @@ class GameControls(
         val canvas = layout.optJSONArray("canvas")
         layoutCanvasW = canvas?.optInt(0, 1280)?.coerceAtLeast(320) ?: 1280
         layoutCanvasH = canvas?.optInt(1, 720)?.coerceAtLeast(200) ?: 720
+        layerVisible.clear()
+        layerVisible.putAll(ControlLayoutStore.parseLayerDefaults(layout))
         activeLayout = layout
-        // 经典视图整体退场（JSON 解析失败不会走到这里；active 指针指向
-        // classic 时 loadActiveLayout 直接返回 null，经典布局原地服务）
         classicViews.forEach { removeView(it) }
         post { renderLayoutButtons() }
     }
@@ -369,25 +428,24 @@ class GameControls(
     private fun renderLayoutButtons() {
         val layout = activeLayout ?: return
         val buttons = ControlLayoutStore.parseButtons(layout)
-        layoutButtons.forEach { (v, _) -> removeView(v) }
+        layoutButtons.forEach { removeView(it.view) }
         layoutButtons.clear()
         val scale = layoutScale()
         val contentW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         val contentH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
         for (b in buttons) {
-            val view = makeLayoutButton(b) ?: continue
-            val vis = b.optString("visibility", "both")
+            val entry = makeLayoutButton(b) ?: continue
+            val view = entry.view
             val w = b.optInt("w", 56)
             val h = b.optInt("h", 50)
             view.layoutParams = LayoutParams(scaledSize(w, scale), scaledSize(h, scale)).apply {
-                // FrameLayout 子视图位置 = padding + margin（insets 避让自动叠加）
                 leftMargin = anchoredX(b.optInt("x", 0), w, scale, contentW)
                 topMargin = anchoredY(b.optInt("y", 0), h, scale, contentH)
             }
-            view.alpha = b.optDouble("opacity", 1.0).toFloat().coerceIn(0.3f, 1.0f)
+            view.alpha = b.optDouble("opacity", 1.0).toFloat().coerceIn(0.1f, 1.0f)
             view.elevation = dp(4).toFloat()
             addView(view)
-            layoutButtons.add(view to vis)
+            layoutButtons.add(entry)
         }
         setGrabbed(GameHost.grabbed)
     }
@@ -402,7 +460,7 @@ class GameControls(
         val contentW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         val contentH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
         for ((i, b) in buttons.withIndex()) {
-            val (v, _) = layoutButtons[i]
+            val v = layoutButtons[i].view
             val lp = v.layoutParams as? LayoutParams ?: continue
             val w = b.optInt("w", 56)
             val h = b.optInt("h", 50)
@@ -449,76 +507,251 @@ class GameControls(
         }
     }
 
-    /** JSON 按钮 → View（kind 分流；未知 kind 返回 null 跳过）。 */
-    private fun makeLayoutButton(b: JSONObject): View? {
+    /** JSON 按钮 → LayoutBtnEntry（支持组合键、切换锁定、触摸穿透、滑动连按、抽屉/图层、快捷指令、自定义外观）。 */
+    private fun makeLayoutButton(b: JSONObject): LayoutBtnEntry? {
+        val id = b.optString("id", "btn")
         val label = b.optString("label", "?")
+        val vis = b.optString("visibility", "both")
+        val layer = b.optString("layer", "").ifBlank { null }
+        val passThrough = b.optBoolean("passThrough", false)
+        val swipeable = b.optBoolean("swipeable", false)
+        val toggle = b.optBoolean("toggle", false)
+
+        fun applyCustomLook(v: TextView) {
+            val bgHex = b.optString("bgColor", "").trim()
+            val strokeHex = b.optString("strokeColor", "").trim()
+            val textHex = b.optString("textColor", "").trim()
+            val cr = b.optDouble("cornerRadius", -1.0)
+            val sw = b.optDouble("strokeWidth", -1.0)
+            if (bgHex.isNotEmpty() || strokeHex.isNotEmpty() || cr >= 0.0 || sw >= 0.0) {
+                val fill = parseHexColor(bgHex) ?: 0xB8121824.toInt()
+                val stroke = parseHexColor(strokeHex) ?: 0x52FFFFFF.toInt()
+                val radius = if (cr >= 0.0) dp(cr.toInt()).toFloat() else dp(16).toFloat()
+                val widthPx = if (sw >= 0.0) (sw.toFloat() * resources.displayMetrics.density).toInt() else dp(1)
+                v.background = GradientDrawable().apply {
+                    setColor(fill)
+                    cornerRadius = radius
+                    if (widthPx > 0) setStroke(widthPx, stroke)
+                }
+            }
+            parseHexColor(textHex)?.let { v.setTextColor(it) }
+        }
+
         return when (b.optString("kind")) {
             "key" -> {
-                val glfw = b.optInt("key", 0)
+                val codes = ControlLayoutStore.extractKeyCodes(b)
+                if (codes.isEmpty()) return null
                 val view = baseButton(label)
-                view.setOnTouchListener(
-                    if (b.optBoolean("doubleTapSprint", false)) {
-                        sprintKeyTouchListener(glfw)
-                    } else {
-                        keyTouchListener(glfw)
+                applyCustomLook(view)
+                val pressAll = {
+                    view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(60).start()
+                    for (k in codes) GameIpc.key(k, 0, 1, 0)
+                }
+                val releaseAll = {
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(80).start()
+                    for (k in codes.reversed()) GameIpc.key(k, 0, 0, 0)
+                }
+                if (toggle) {
+                    view.setOnClickListener {
+                        val on = !(toggleKeyStates[id] ?: false)
+                        toggleKeyStates[id] = on
+                        view.background = keyStyle(active = on)
+                        if (on) pressAll() else releaseAll()
                     }
-                )
-                view
+                } else if (b.optBoolean("doubleTapSprint", false) && codes.size == 1) {
+                    view.setOnTouchListener(sprintKeyTouchListener(codes[0]))
+                } else {
+                    view.setOnTouchListener(advancedTouchListener(pressAll, releaseAll, passThrough, swipeable))
+                }
+                LayoutBtnEntry(view, vis, layer, false, swipeable, pressAll, releaseAll)
             }
             "mouse" -> {
                 val mb = b.optInt("mouseButton", 0)
                 val view = baseButton(label)
-                if (b.optBoolean("hold", false)) {
-                    // 按住锁定（攻击开关语义：点击 toggle，持续按住）
+                applyCustomLook(view)
+                val pressM = {
+                    view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(60).start()
+                    GameIpc.mouse(mb, 1, 0)
+                }
+                val releaseM = {
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(80).start()
+                    GameIpc.mouse(mb, 0, 0)
+                }
+                if (b.optBoolean("hold", false) || toggle) {
                     view.setOnClickListener {
                         val on = !(holdStates[mb] ?: false)
                         holdStates[mb] = on
-                        (view as TextView).text = if (on) "$label·开" else label
-                        view.alpha = if (on) 0.6f else 1f
+                        view.text = if (on) "$label·开" else label
+                        view.background = keyStyle(active = on)
                         GameIpc.mouse(mb, if (on) 1 else 0, 0)
                     }
                 } else {
-                    view.setOnTouchListener { v, ev ->
-                        when (ev.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> { v.alpha = 0.6f; GameIpc.mouse(mb, 1, 0); true }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.alpha = 1f; GameIpc.mouse(mb, 0, 0); true }
-                            else -> false
-                        }
-                    }
+                    view.setOnTouchListener(advancedTouchListener(pressM, releaseM, passThrough, swipeable))
                 }
-                view
+                LayoutBtnEntry(view, vis, layer, false, swipeable, pressM, releaseM)
             }
             "scroll" -> {
                 val d = b.optDouble("scrollDelta", 1.0)
                 val view = baseButton(label)
+                applyCustomLook(view)
                 view.setOnClickListener { GameIpc.scroll(0.0, d) }
-                view
+                LayoutBtnEntry(view, vis, layer, false, false, null, null)
             }
-            // v0.2.42 摇杆（FCL/ZL2 同款）：拖拽方向 → W/A/S/D 键合成。
-            "joystick" -> JoystickView(context)
-            "special" -> {
+            "joystick" -> {
+                val stick = JoystickView(context)
+                stick.forwardLockEnabled = b.optBoolean("forwardLock", true)
+                LayoutBtnEntry(stick, vis, layer, false, false, null, null)
+            }
+            "drawer" -> {
+                val target = b.optString("targetLayer", "")
                 val view = baseButton(label)
-                when (b.optString("action")) {
+                applyCustomLook(view)
+                view.setOnClickListener { toggleLayer(target, view) }
+                LayoutBtnEntry(view, vis, layer, false, false, null, null)
+            }
+            "special" -> {
+                val act = b.optString("action")
+                if (act == "mouse_toggle") {
+                    val view = mouseToggleButton(label)
+                    applyCustomLook(view)
+                    return LayoutBtnEntry(view, vis, layer, false, false, null, null)
+                }
+                val view = baseButton(label)
+                applyCustomLook(view)
+                var isGuiToggle = false
+                when (act) {
                     "ime" -> view.setOnClickListener { toggleIme() }
                     "sensitivity" -> view.setOnClickListener { showSensPanel() }
-                    "sprint" -> view.setOnClickListener { toggleSprint(view as TextView) }
+                    "sprint" -> view.setOnClickListener { toggleSprint(view) }
                     "pick" -> view.setOnClickListener { GameIpc.mouse(2, 1, 0); GameIpc.mouse(2, 0, 0) }
+                    "menu" -> view.setOnClickListener { toggleMenuPanel() }
+                    "gui_toggle" -> {
+                        isGuiToggle = true
+                        view.setOnClickListener {
+                            guiHidden = !guiHidden
+                            view.background = keyStyle(active = guiHidden)
+                            refreshButtonVisibilities()
+                        }
+                    }
+                    "send_text" -> {
+                        val txt = b.optString("text", "")
+                        val enter = b.optBoolean("sendEnter", true)
+                        view.setOnClickListener { sendQuickText(txt, enter) }
+                    }
+                    "layer_toggle" -> {
+                        val target = b.optString("targetLayer", "")
+                        view.setOnClickListener { toggleLayer(target, view) }
+                    }
                 }
-                view
+                LayoutBtnEntry(view, vis, layer, isGuiToggle, false, null, null)
             }
             else -> null
         }
     }
 
-    /** 键键触感（按下/抬起即键事件；与经典 button() 同语义）。 */
-    private fun keyTouchListener(glfw: Int): View.OnTouchListener {
+    /** 切换指定图层/抽屉可见性。 */
+    private fun toggleLayer(targetLayer: String, triggerView: TextView) {
+        if (targetLayer.isBlank()) return
+        val next = !(layerVisible[targetLayer] ?: false)
+        layerVisible[targetLayer] = next
+        triggerView.background = keyStyle(active = next)
+        refreshButtonVisibilities()
+    }
+
+    /** 快捷发送文本/指令（游戏内自动开聊天栏输入并可选自动回车）。 */
+    private fun sendQuickText(text: String, sendEnter: Boolean) {
+        if (text.isEmpty()) return
+        val sendChars = {
+            for (ch in text) {
+                GameIpc.char(ch.code, 0)
+            }
+            if (sendEnter) {
+                postDelayed({
+                    GameIpc.key(257, 0, 1, 0) // GLFW_KEY_ENTER
+                    GameIpc.key(257, 0, 0, 0)
+                }, 40)
+            }
+        }
+        if (GameHost.grabbed) {
+            // 先发 T 键（84）打开聊天栏，等待一帧后再逐字输入
+            GameIpc.key(84, 0, 1, 0)
+            GameIpc.key(84, 0, 0, 0)
+            postDelayed(sendChars, 75)
+        } else {
+            sendChars()
+        }
+    }
+
+    private fun parseHexColor(hex: String): Int? {
+        if (!hex.startsWith("#") || (hex.length != 7 && hex.length != 9)) return null
+        return try { Color.parseColor(hex) } catch (_: Exception) { null }
+    }
+
+    /** 统一高级触控监听器：支持触摸穿透（passThrough）+ 滑动连按（swipeable）。 */
+    private fun advancedTouchListener(
+        onPress: () -> Unit,
+        onRelease: () -> Unit,
+        passThrough: Boolean,
+        swipeable: Boolean,
+    ): View.OnTouchListener {
+        var lastRawX = 0f
+        var lastRawY = 0f
         return View.OnTouchListener { v, ev ->
             when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { v.alpha = 0.6f; GameIpc.key(glfw, 0, 1, 0); true }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.alpha = 1f; GameIpc.key(glfw, 0, 0, 0); true }
+                MotionEvent.ACTION_DOWN -> {
+                    lastRawX = ev.rawX
+                    lastRawY = ev.rawY
+                    if (swipeable) {
+                        val selfEntry = layoutButtons.find { it.view === v }
+                        activeSwipeEntry = selfEntry
+                    }
+                    onPress()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - lastRawX
+                    val dy = ev.rawY - lastRawY
+                    lastRawX = ev.rawX
+                    lastRawY = ev.rawY
+                    if (passThrough && (dx != 0f || dy != 0f)) {
+                        gameView?.dispatchPassThroughDelta(dx, dy)
+                    }
+                    if (swipeable) {
+                        val hit = findSwipeTarget(ev.rawX, ev.rawY)
+                        if (hit != null && hit !== activeSwipeEntry) {
+                            activeSwipeEntry?.onSwipeRelease?.invoke()
+                            activeSwipeEntry = hit
+                            hit.onSwipePress?.invoke()
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (swipeable && activeSwipeEntry != null) {
+                        activeSwipeEntry?.onSwipeRelease?.invoke()
+                        activeSwipeEntry = null
+                    } else {
+                        onRelease()
+                    }
+                    true
+                }
                 else -> false
             }
         }
+    }
+
+    private fun findSwipeTarget(rawX: Float, rawY: Float): LayoutBtnEntry? {
+        val loc = IntArray(2)
+        for (entry in layoutButtons) {
+            if (!entry.swipeable || entry.view.visibility != View.VISIBLE) continue
+            entry.view.getLocationOnScreen(loc)
+            val l = loc[0].toFloat()
+            val t = loc[1].toFloat()
+            if (rawX >= l && rawX <= l + entry.view.width && rawY >= t && rawY <= t + entry.view.height) {
+                return entry
+            }
+        }
+        return null
     }
 
     /** 双击疾跑键（W 键 300ms 内二次按下 → Ctrl 按住）。 */
@@ -874,9 +1107,14 @@ class GameControls(
             panel.addView(b)
         }
         addBtn("返回启动器") { GameIpc.stopGame() }
+        val vmBtn = mouseToggleButton("虚拟鼠标")
+        vmBtn.layoutParams = LinearLayout.LayoutParams(dp(96), dp(42)).apply {
+            setMargins(dp(3), dp(3), dp(3), dp(3))
+        }
+        panel.addView(vmBtn)
         addBtn("键盘") { toggleIme() }
-        // GLFW_KEY_F2 = 290（GlfwKeys F1..F12 同段），MC 截图键
-        addBtn("截图") { GameIpc.key(290, 0, 1, 0); GameIpc.key(290, 0, 0, 0) }
+        // GLFW_KEY_F2 = 291，MC 截图键
+        addBtn("截图") { GameIpc.key(291, 0, 1, 0); GameIpc.key(291, 0, 0, 0) }
         addBtn("灵敏度") { showSensPanel() }
         addBtn("联机") { showMpPanel() }
         addBtn("收起") { panel.visibility = View.GONE }
@@ -965,6 +1203,9 @@ class JoystickView(context: Context) : View(context) {
     private val pressed = mutableSetOf<Int>() // GLFW 键码
     /** 方向触发阈值（归一化半径比例）。 */
     private val threshold = 0.35f
+    /** 向前推满自动锁定奔跑（Pojav/FCL/ZL2 同款）。 */
+    var forwardLockEnabled = true
+    private var forwardLocked = false
 
     init {
         elevation = 6f
@@ -1020,6 +1261,10 @@ class JoystickView(context: Context) : View(context) {
         val r = (minOf(cx, cy) * 0.86f).coerceAtLeast(1f)
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN && forwardLocked) {
+                    forwardLocked = false
+                    setKey(341, false)
+                }
                 val parent = parent as? ViewGroup
                 parent?.requestDisallowInterceptTouchEvent(true)
                 var dx = ev.x - cx
@@ -1041,10 +1286,24 @@ class JoystickView(context: Context) : View(context) {
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                thumbX = 0f
-                thumbY = 0f
-                for (k in pressed.toList()) GameIpc.key(k, 0, 0, 0)
-                pressed.clear()
+                val ny = thumbY / r
+                if (ev.actionMasked == MotionEvent.ACTION_UP && forwardLockEnabled && ny < -0.88f && kotlin.math.abs(thumbX / r) < 0.45f) {
+                    // 前推满松手 → 锁定 W + Ctrl 自动疾跑，再次轻触摇杆解除
+                    forwardLocked = true
+                    thumbX = 0f
+                    thumbY = -r * 0.85f
+                    setKey(87, true)
+                    setKey(341, true)
+                    setKey(83, false)
+                    setKey(65, false)
+                    setKey(68, false)
+                } else {
+                    forwardLocked = false
+                    thumbX = 0f
+                    thumbY = 0f
+                    for (k in pressed.toList()) GameIpc.key(k, 0, 0, 0)
+                    pressed.clear()
+                }
                 invalidate()
                 return true
             }

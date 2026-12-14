@@ -1,0 +1,1734 @@
+//! 通用第三方启动器控件导入转换引擎（纯 Rust，零外部依赖）。
+//!
+//! 自动识别并无损转换主流移动端 Minecraft 启动器的控件 JSON 布局：
+//! 1. **Quartz 原生**（`ControlLayout` 或 `quartz-controls-v2` 含主题导出包）
+//! 2. **PojavLauncher / MojoLauncher / Amethyst / Zalith v1**
+//!    - 支持 `mControlDataList`、`mDrawerDataList`（抽屉展开/收起图层）、`mJoystickDataList`
+//!    - 完整解析 `dynamicX` / `dynamicY` 动态坐标表达式（`${screen_width}`/`${screen_height}`/
+//!      `${width}`/`${height}`/`${margin}`/`${right}`/`${bottom}`/`${preferred_scale}` + 四则运算）
+//!    - 完整映射多键组合 `keycodes[0..4]` 及特殊负数键码（左/中/右键、滚轮、键盘、菜单、隐藏控件、虚拟鼠标开关）
+//!    - 完整保留 `isToggleable`、`passThruEnabled`、`isSwipeable`、可见性、透明度、颜色与圆角
+//! 3. **Fold Craft Launcher (FCL)**
+//!    - 支持 `viewGroups`、`viewData`、`buttonList`、`directionList`（摇杆 `ROCKER` / 方向键 `BUTTON`）
+//!    - 0..1000 千分比坐标与 `ABSOLUTE`/`PERCENTAGE` 尺寸自动映射到 `1280x720`
+//!    - 完整映射 FCL 整数键码（100+ 键 + 鼠标 + 滚轮）、`outputKeycodes`、`outputText`、
+//!      `autoKeep`、`pointerFollow`、`switchTouchMode`、`openMenu`、`input`、`bindViewGroup`
+//! 4. **Zalith Launcher 2 (ZL2)**
+//!    - 支持 `editorVersion`、`layers`、`normalButtons`、`textBoxes`、`joysticks`、`styles`
+//!    - 0..10000 万分比坐标与 `Percentage`/`Dp`/`WrapContent` 尺寸自动映射
+//!    - 完整映射 `GLFW_KEY_*` / `GLFW_MOUSE_*` 字符串键名、`clickEvents`（Key/LauncherEvent/SendText/SwitchLayer）、
+//!      `isToggleable`、`isSwipeable`、Compose Color 颜色与图层显隐
+
+use crate::controls::{
+    validate, ControlButton, ControlLayer, ControlLayout, GLFW_KEY_MAX, GLFW_KEY_MIN,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const CANVAS_W: f64 = 1280.0;
+const CANVAS_H: f64 = 720.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    /// 识别出的源格式：`quartz` | `pojav` | `fcl` | `zl2`
+    pub format: String,
+    pub format_label: String,
+    pub layout: ControlLayout,
+    pub imported_buttons: usize,
+    pub imported_layers: usize,
+    pub warnings: Vec<String>,
+    /// 若导入的是 `quartz-controls-v2` 包，附带其中的 `theme` 对象。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Value>,
+}
+
+/// 自动识别并转换任意主流启动器控件 JSON。
+pub fn import_any_layout(
+    raw_json: &str,
+    id_override: Option<&str>,
+    name_override: Option<&str>,
+) -> Result<ImportReport, String> {
+    let cleaned = strip_json_comments(raw_json);
+    let root: Value =
+        serde_json::from_str(&cleaned).map_err(|e| format!("导入内容不是合法 JSON：{e}"))?;
+
+    let mut report = if is_quartz_v2(&root) {
+        import_quartz_v2(&root)?
+    } else if is_zl2(&root) {
+        import_zl2(&root)?
+    } else if is_fcl(&root) {
+        import_fcl(&root)?
+    } else if is_pojav(&root) {
+        import_pojav(&root)?
+    } else if is_quartz_native(&root) {
+        import_quartz_native(&root)?
+    } else {
+        return Err(
+            "无法识别的控件布局格式（支持 Quartz / Pojav / Mojo / Amethyst / FCL / Zalith Launcher 2 的 JSON）"
+                .into(),
+        );
+    };
+
+    if let Some(id) = id_override.map(sanitize_id).filter(|s| !s.is_empty()) {
+        report.layout.id = id;
+    } else if report.layout.id.trim().is_empty() || report.layout.id == "classic" {
+        report.layout.id = format!("import-{}", report.format);
+    } else {
+        report.layout.id = sanitize_id(&report.layout.id);
+    }
+    if report.layout.id.is_empty() || report.layout.id == "classic" {
+        report.layout.id = format!("import-{}", report.format);
+    }
+
+    if let Some(name) = name_override.map(str::trim).filter(|s| !s.is_empty()) {
+        report.layout.name = name.to_string();
+    } else if report.layout.name.trim().is_empty() {
+        report.layout.name = format!("导入布局（{}）", report.format_label);
+    }
+
+    report.layout.source_format = Some(report.format.clone());
+    normalize_layout(&mut report.layout);
+    validate(&report.layout)?;
+    report.imported_buttons = report.layout.buttons.len();
+    report.imported_layers = report.layout.layers.len();
+    Ok(report)
+}
+
+// ---------------------------------------------------------------------------
+// 格式探测器
+// ---------------------------------------------------------------------------
+
+fn is_quartz_v2(v: &Value) -> bool {
+    v.get("format").and_then(Value::as_str) == Some("quartz-controls-v2") && v.get("layout").is_some()
+}
+
+fn is_quartz_native(v: &Value) -> bool {
+    v.get("buttons").and_then(Value::as_array).is_some()
+}
+
+fn is_pojav(v: &Value) -> bool {
+    v.get("mControlDataList").and_then(Value::as_array).is_some()
+        || v.get("mDrawerDataList").and_then(Value::as_array).is_some()
+        || v.get("mJoystickDataList").and_then(Value::as_array).is_some()
+}
+
+fn is_fcl(v: &Value) -> bool {
+    v.get("viewGroups").and_then(Value::as_array).is_some()
+        || (v.get("baseInfo").is_some() && v.get("viewData").is_some())
+        || v.get("buttonList").and_then(Value::as_array).is_some()
+}
+
+fn is_zl2(v: &Value) -> bool {
+    v.get("editorVersion").is_some()
+        || v.get("layers")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().any(|l| {
+                    l.get("normalButtons").is_some()
+                        || l.get("textBoxes").is_some()
+                        || l.get("joysticks").is_some()
+                })
+            })
+}
+
+// ---------------------------------------------------------------------------
+// 1. Quartz 原生 / v2
+// ---------------------------------------------------------------------------
+
+fn import_quartz_v2(root: &Value) -> Result<ImportReport, String> {
+    let inner = root
+        .get("layout")
+        .cloned()
+        .ok_or_else(|| "quartz-controls-v2 缺少 layout 字段".to_string())?;
+    let layout: ControlLayout =
+        serde_json::from_value(inner).map_err(|e| format!("Quartz v2 布局无效：{e}"))?;
+    Ok(ImportReport {
+        format: "quartz".into(),
+        format_label: "Quartz".into(),
+        imported_buttons: layout.buttons.len(),
+        imported_layers: layout.layers.len(),
+        layout,
+        warnings: Vec::new(),
+        theme: root.get("theme").cloned(),
+    })
+}
+
+fn import_quartz_native(root: &Value) -> Result<ImportReport, String> {
+    let layout: ControlLayout =
+        serde_json::from_value(root.clone()).map_err(|e| format!("Quartz 布局无效：{e}"))?;
+    Ok(ImportReport {
+        format: "quartz".into(),
+        format_label: "Quartz".into(),
+        imported_buttons: layout.buttons.len(),
+        imported_layers: layout.layers.len(),
+        layout,
+        warnings: Vec::new(),
+        theme: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 2. PojavLauncher / MojoLauncher / Amethyst / Zalith v1
+// ---------------------------------------------------------------------------
+
+fn import_pojav(root: &Value) -> Result<ImportReport, String> {
+    let mut buttons = Vec::new();
+    let mut layers = Vec::new();
+    let mut warnings = Vec::new();
+    let mut idx = 0usize;
+
+    let global_scale = root
+        .get("scaledAt")
+        .and_then(Value::as_f64)
+        .filter(|&s| s > 10.0 && s <= 400.0)
+        .map(|s| s / 100.0)
+        .unwrap_or(1.0);
+
+    // 普通按键 mControlDataList
+    if let Some(arr) = root.get("mControlDataList").and_then(Value::as_array) {
+        for item in arr {
+            idx += 1;
+            if let Some(btn) = convert_pojav_button(item, idx, None, global_scale, &mut warnings) {
+                buttons.push(btn);
+            }
+        }
+    }
+
+    // 抽屉 mDrawerDataList（每个抽屉创建一个独立 layer + 抽屉切换按钮 + 子按钮）
+    if let Some(drawers) = root.get("mDrawerDataList").and_then(Value::as_array) {
+        for (di, drawer) in drawers.iter().enumerate() {
+            let layer_id = format!("drawer_{}", di + 1);
+            let props = drawer.get("properties").unwrap_or(drawer);
+            let drawer_name = props
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("抽屉")
+                .to_string();
+            let vis = pojav_visibility(props);
+
+            layers.push(ControlLayer {
+                id: layer_id.clone(),
+                name: drawer_name.clone(),
+                default_visible: false,
+                visibility: vis.clone(),
+            });
+
+            // 抽屉主按钮
+            idx += 1;
+            let (dx, dy, dw, dh) = pojav_rect(props, global_scale);
+            let mut drawer_btn = ControlButton {
+                id: format!("pojav_drawer_{idx}"),
+                kind: "drawer".into(),
+                target_layer: Some(layer_id.clone()),
+                label: drawer_name,
+                x: dx,
+                y: dy,
+                w: dw,
+                h: dh,
+                visibility: vis,
+                opacity: pojav_opacity(props),
+                ..Default::default()
+            };
+            apply_pojav_style(&mut drawer_btn, props);
+            buttons.push(drawer_btn);
+
+            // 抽屉内子按钮
+            let orientation = drawer
+                .get("orientation")
+                .and_then(Value::as_str)
+                .unwrap_or("DOWN");
+            if let Some(children) = drawer.get("buttonProperties").and_then(Value::as_array) {
+                for (ci, child) in children.iter().enumerate() {
+                    idx += 1;
+                    if let Some(mut cbtn) =
+                        convert_pojav_button(child, idx, Some(&layer_id), global_scale, &mut warnings)
+                    {
+                        // Pojav 抽屉子按钮通常无独立坐标，按 orientation 相对抽屉主按钮自动排列
+                        let has_dyn = child.get("dynamicX").and_then(Value::as_str).is_some()
+                            || child.get("dynamicY").and_then(Value::as_str).is_some();
+                        if !has_dyn {
+                            let step = (ci as i32) + 1;
+                            let gap = 6;
+                            match orientation {
+                                "UP" => {
+                                    cbtn.x = dx;
+                                    cbtn.y = (dy - step * (cbtn.h + gap)).max(0);
+                                }
+                                "LEFT" => {
+                                    cbtn.x = (dx - step * (cbtn.w + gap)).max(0);
+                                    cbtn.y = dy;
+                                }
+                                "RIGHT" => {
+                                    cbtn.x = (dx + step * (dw + gap)).min(CANVAS_W as i32 - cbtn.w);
+                                    cbtn.y = dy;
+                                }
+                                _ => {
+                                    // DOWN / FREE
+                                    cbtn.x = dx;
+                                    cbtn.y = (dy + step * (dh + gap)).min(CANVAS_H as i32 - cbtn.h);
+                                }
+                            }
+                        }
+                        buttons.push(cbtn);
+                    }
+                }
+            }
+        }
+    }
+
+    // 摇杆 mJoystickDataList
+    if let Some(sticks) = root.get("mJoystickDataList").and_then(Value::as_array) {
+        for stick in sticks {
+            idx += 1;
+            let (x, y, w, h) = pojav_rect(stick, global_scale);
+            let size = w.max(h).clamp(96, 300);
+            let mut btn = ControlButton {
+                id: format!("pojav_stick_{idx}"),
+                kind: "joystick".into(),
+                label: stick
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("摇杆")
+                    .into(),
+                x,
+                y,
+                w: size,
+                h: size,
+                visibility: pojav_visibility(stick),
+                opacity: pojav_opacity(stick),
+                forward_lock: stick.get("forwardLock").and_then(Value::as_bool),
+                ..Default::default()
+            };
+            apply_pojav_style(&mut btn, stick);
+            buttons.push(btn);
+        }
+    }
+
+    if buttons.is_empty() {
+        return Err("Pojav 布局中未解析到任何有效按钮".into());
+    }
+
+    Ok(ImportReport {
+        format: "pojav".into(),
+        format_label: "Pojav / Mojo / Amethyst".into(),
+        imported_buttons: buttons.len(),
+        imported_layers: layers.len(),
+        layout: ControlLayout {
+            id: "pojav-import".into(),
+            name: "Pojav 导入布局".into(),
+            canvas: [CANVAS_W as u32, CANVAS_H as u32],
+            layers,
+            source_format: Some("pojav".into()),
+            buttons,
+        },
+        warnings,
+        theme: None,
+    })
+}
+
+fn convert_pojav_button(
+    item: &Value,
+    idx: usize,
+    layer: Option<&str>,
+    global_scale: f64,
+    warnings: &mut Vec<String>,
+) -> Option<ControlButton> {
+    let name = item
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let (x, y, w, h) = pojav_rect(item, global_scale);
+    let vis = pojav_visibility(item);
+    let opacity = pojav_opacity(item);
+    let toggle = item.get("isToggleable").and_then(Value::as_bool).filter(|&b| b);
+    let pass_through = item
+        .get("passThruEnabled")
+        .and_then(Value::as_bool)
+        .filter(|&b| b);
+    let swipeable = item.get("isSwipeable").and_then(Value::as_bool).filter(|&b| b);
+
+    let raw_codes: Vec<i64> = item
+        .get("keycodes")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+
+    let mut btn = ControlButton {
+        id: format!("pojav_{idx}"),
+        label: if name.is_empty() { "键".into() } else { name },
+        x,
+        y,
+        w,
+        h,
+        visibility: vis,
+        opacity,
+        toggle,
+        pass_through,
+        swipeable,
+        layer: layer.map(str::to_string),
+        ..Default::default()
+    };
+    apply_pojav_style(&mut btn, item);
+
+    // 先检查 Pojav 特殊负数键码
+    // -1: 鼠标左键, -2: 鼠标中键, -3: 鼠标右键, -4: 滚轮上, -5: 滚轮下,
+    // -6: 键盘(IME), -7: 菜单(GUI/Menu), -8: 隐藏/显示控件(TOGGLECTRL), -9: 虚拟鼠标开关(MOUSETOGGLE)
+    if let Some(&special) = raw_codes.iter().find(|&&c| c < 0) {
+        match special {
+            -1 => {
+                btn.kind = "mouse".into();
+                btn.mouse_button = Some(0);
+                btn.hold = toggle;
+            }
+            -2 => {
+                btn.kind = "mouse".into();
+                btn.mouse_button = Some(2);
+                btn.hold = toggle;
+            }
+            -3 => {
+                btn.kind = "mouse".into();
+                btn.mouse_button = Some(1);
+                btn.hold = toggle;
+            }
+            -4 => {
+                btn.kind = "scroll".into();
+                btn.scroll_delta = Some(1.0);
+            }
+            -5 => {
+                btn.kind = "scroll".into();
+                btn.scroll_delta = Some(-1.0);
+            }
+            -6 => {
+                btn.kind = "special".into();
+                btn.action = Some("ime".into());
+            }
+            -7 => {
+                btn.kind = "special".into();
+                btn.action = Some("menu".into());
+            }
+            -8 => {
+                btn.kind = "special".into();
+                btn.action = Some("gui_toggle".into());
+            }
+            -9 => {
+                btn.kind = "special".into();
+                btn.action = Some("mouse_toggle".into());
+            }
+            other => {
+                warnings.push(format!("Pojav 按钮「{}」使用了未映射特殊键码 {other}，已跳过", btn.label));
+                return None;
+            }
+        }
+        return Some(btn);
+    }
+
+    // 标准 GLFW 键码（支持多键组合）
+    let valid_keys: Vec<u16> = raw_codes
+        .into_iter()
+        .filter(|&c| c >= GLFW_KEY_MIN as i64 && c <= GLFW_KEY_MAX as i64)
+        .map(|c| c as u16)
+        .take(4)
+        .collect();
+
+    if valid_keys.is_empty() {
+        return None;
+    }
+
+    btn.kind = "key".into();
+    btn.key = Some(valid_keys[0]);
+    if valid_keys.len() > 1 {
+        btn.keys = Some(valid_keys);
+    }
+    Some(btn)
+}
+
+fn pojav_rect(item: &Value, global_scale: f64) -> (i32, i32, i32, i32) {
+    // Pojav 默认 dp 尺寸按 1280x720 画布大致 1.35x 缩放
+    let dp_to_canvas = 1.35 * global_scale;
+    let raw_w = item.get("width").and_then(Value::as_f64).unwrap_or(50.0);
+    let raw_h = item.get("height").and_then(Value::as_f64).unwrap_or(50.0);
+    let w = (raw_w * dp_to_canvas).round().clamp(24.0, 360.0);
+    let h = (raw_h * dp_to_canvas).round().clamp(24.0, 360.0);
+
+    let x = item
+        .get("dynamicX")
+        .and_then(Value::as_str)
+        .and_then(|expr| eval_pojav_expr(expr, w, h, global_scale))
+        .or_else(|| item.get("x").and_then(Value::as_f64).map(|v| v * dp_to_canvas))
+        .unwrap_or(100.0);
+    let y = item
+        .get("dynamicY")
+        .and_then(Value::as_str)
+        .and_then(|expr| eval_pojav_expr(expr, w, h, global_scale))
+        .or_else(|| item.get("y").and_then(Value::as_f64).map(|v| v * dp_to_canvas))
+        .unwrap_or(100.0);
+
+    (
+        x.round().clamp(0.0, (CANVAS_W - w).max(0.0)) as i32,
+        y.round().clamp(0.0, (CANVAS_H - h).max(0.0)) as i32,
+        w as i32,
+        h as i32,
+    )
+}
+
+/// 轻量级递归下降表达式求值器：解析 Pojav `dynamicX` / `dynamicY` 表达式。
+fn eval_pojav_expr(expr: &str, w: f64, h: f64, scale: f64) -> Option<f64> {
+    let replaced = expr
+        .replace("${screen_width}", &format!("{CANVAS_W}"))
+        .replace("${screen_height}", &format!("{CANVAS_H}"))
+        .replace("${width}", &format!("{w}"))
+        .replace("${height}", &format!("{h}"))
+        .replace("${margin}", "4")
+        .replace("${right}", &format!("{}", CANVAS_W - w))
+        .replace("${bottom}", &format!("{}", CANVAS_H - h))
+        .replace("${preferred_scale}", &format!("{scale}"));
+    let mut p = ExprParser::new(&replaced);
+    let val = p.parse_expr()?;
+    if val.is_finite() {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn pojav_visibility(item: &Value) -> String {
+    let in_game = item.get("displayInGame").and_then(Value::as_bool).unwrap_or(true);
+    let in_menu = item.get("displayInMenu").and_then(Value::as_bool).unwrap_or(true);
+    match (in_game, in_menu) {
+        (true, true) => "both".into(),
+        (true, false) => "game".into(),
+        (false, true) => "menu".into(),
+        (false, false) => "game".into(),
+    }
+}
+
+fn pojav_opacity(item: &Value) -> Option<f32> {
+    item.get("opacity")
+        .and_then(Value::as_f64)
+        .map(|o| (o as f32).clamp(0.1, 1.0))
+}
+
+fn apply_pojav_style(btn: &mut ControlButton, item: &Value) {
+    if let Some(bg) = item.get("bgColor").and_then(Value::as_i64) {
+        if bg != 0 {
+            btn.bg_color = Some(argb_int_to_hex(bg));
+        }
+    }
+    if let Some(sc) = item.get("strokeColor").and_then(Value::as_i64) {
+        if sc != 0 {
+            btn.stroke_color = Some(argb_int_to_hex(sc));
+        }
+    }
+    if let Some(cr) = item.get("cornerRadius").and_then(Value::as_f64) {
+        if cr > 0.0 {
+            btn.corner_radius = Some((cr as f32).clamp(0.0, 64.0));
+        }
+    }
+    if let Some(sw) = item.get("strokeWidth").and_then(Value::as_f64) {
+        if sw > 0.0 {
+            btn.stroke_width = Some((sw as f32).clamp(0.0, 8.0));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Fold Craft Launcher (FCL)
+// ---------------------------------------------------------------------------
+
+fn import_fcl(root: &Value) -> Result<ImportReport, String> {
+    let mut buttons = Vec::new();
+    let mut layers = Vec::new();
+    let mut warnings = Vec::new();
+    let mut idx = 0usize;
+
+    let name = root
+        .get("name")
+        .or_else(|| root.get("baseInfo").and_then(|b| b.get("name")))
+        .and_then(Value::as_str)
+        .unwrap_or("FCL 导入布局")
+        .to_string();
+
+    // FCL v2: viewGroups 数组；或扁平 buttonList/directionList
+    if let Some(groups) = root.get("viewGroups").and_then(Value::as_array) {
+        for (gi, g) in groups.iter().enumerate() {
+            let gid = g
+                .get("id")
+                .and_then(Value::as_str)
+                .map(sanitize_id)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("fcl_group_{}", gi + 1));
+            let gname = g
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("控件组")
+                .to_string();
+            let vis = match g.get("visibility").and_then(Value::as_i64).unwrap_or(0) {
+                1 => "game",
+                2 => "menu",
+                _ => "both",
+            };
+            layers.push(ControlLayer {
+                id: gid.clone(),
+                name: gname,
+                default_visible: true,
+                visibility: vis.into(),
+            });
+
+            let vd = g.get("viewData").unwrap_or(g);
+            parse_fcl_view_data(vd, Some(&gid), vis, &mut buttons, &mut idx, &mut warnings);
+        }
+    } else {
+        let vd = root.get("viewData").unwrap_or(root);
+        parse_fcl_view_data(vd, None, "both", &mut buttons, &mut idx, &mut warnings);
+    }
+
+    if buttons.is_empty() {
+        return Err("FCL 布局中未解析到任何有效按钮".into());
+    }
+
+    Ok(ImportReport {
+        format: "fcl".into(),
+        format_label: "Fold Craft Launcher (FCL)".into(),
+        imported_buttons: buttons.len(),
+        imported_layers: layers.len(),
+        layout: ControlLayout {
+            id: "fcl-import".into(),
+            name,
+            canvas: [CANVAS_W as u32, CANVAS_H as u32],
+            layers,
+            source_format: Some("fcl".into()),
+            buttons,
+        },
+        warnings,
+        theme: None,
+    })
+}
+
+fn parse_fcl_view_data(
+    vd: &Value,
+    layer_id: Option<&str>,
+    group_vis: &str,
+    buttons: &mut Vec<ControlButton>,
+    idx: &mut usize,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(arr) = vd.get("buttonList").and_then(Value::as_array) {
+        for b in arr {
+            *idx += 1;
+            if let Some(cb) = convert_fcl_button(b, *idx, layer_id, group_vis, warnings) {
+                buttons.push(cb);
+            }
+        }
+    }
+    if let Some(dirs) = vd.get("directionList").and_then(Value::as_array) {
+        for d in dirs {
+            *idx += 1;
+            convert_fcl_direction(d, *idx, layer_id, group_vis, buttons);
+        }
+    }
+}
+
+fn fcl_coord_x(v: f64) -> i32 {
+    // FCL 使用 0..1000 千分比坐标
+    ((v / 1000.0) * CANVAS_W).round().clamp(0.0, CANVAS_W - 24.0) as i32
+}
+
+fn fcl_coord_y(v: f64) -> i32 {
+    ((v / 1000.0) * CANVAS_H).round().clamp(0.0, CANVAS_H - 24.0) as i32
+}
+
+fn fcl_size(size_type: &str, val: f64, axis_len: f64) -> i32 {
+    let px = match size_type {
+        "PERCENTAGE" => (val / 1000.0) * axis_len,
+        _ => val * 1.25, // ABSOLUTE (dp)
+    };
+    px.round().clamp(24.0, 360.0) as i32
+}
+
+fn convert_fcl_button(
+    b: &Value,
+    idx: usize,
+    layer_id: Option<&str>,
+    group_vis: &str,
+    warnings: &mut Vec<String>,
+) -> Option<ControlButton> {
+    let base = b.get("baseInfo").unwrap_or(b);
+    let label = base
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("键")
+        .to_string();
+
+    let x_pos = base.get("xPosition").and_then(Value::as_f64).unwrap_or(500.0);
+    let y_pos = base.get("yPosition").and_then(Value::as_f64).unwrap_or(500.0);
+    let size_type = base
+        .get("sizeType")
+        .and_then(Value::as_str)
+        .unwrap_or("PERCENTAGE");
+    let w = fcl_size(
+        size_type,
+        base.get("absoluteWidth")
+            .or_else(|| base.get("percentageWidth").and_then(|p| p.get("size")))
+            .and_then(Value::as_f64)
+            .unwrap_or(60.0),
+        CANVAS_W,
+    );
+    let h = fcl_size(
+        size_type,
+        base.get("absoluteHeight")
+            .or_else(|| base.get("percentageHeight").and_then(|p| p.get("size")))
+            .and_then(Value::as_f64)
+            .unwrap_or(80.0),
+        CANVAS_H,
+    );
+    let x = fcl_coord_x(x_pos).min((CANVAS_W as i32 - w).max(0));
+    let y = fcl_coord_y(y_pos).min((CANVAS_H as i32 - h).max(0));
+
+    let vis = match base.get("visibilityType").and_then(Value::as_str) {
+        Some("IN_GAME") => "game",
+        Some("MENU") => "menu",
+        Some("ALWAYS") => "both",
+        _ => group_vis,
+    };
+
+    let event = b.get("event").unwrap_or(b);
+    let press = event.get("pressEvent").unwrap_or(event);
+    let toggle = press.get("autoKeep").and_then(Value::as_bool).filter(|&v| v);
+    let pass_through = event
+        .get("pointerFollow")
+        .and_then(Value::as_bool)
+        .filter(|&v| v);
+    let swipeable = event.get("movable").and_then(Value::as_bool).filter(|&v| v);
+
+    let mut btn = ControlButton {
+        id: format!("fcl_{idx}"),
+        label,
+        x,
+        y,
+        w,
+        h,
+        visibility: vis.into(),
+        toggle,
+        pass_through,
+        swipeable,
+        layer: layer_id.map(str::to_string),
+        ..Default::default()
+    };
+
+    // 颜色样式
+    if let Some(style) = b.get("style") {
+        if let Some(bg) = style.get("fillColor").and_then(Value::as_i64) {
+            if bg != 0 {
+                btn.bg_color = Some(argb_int_to_hex(bg));
+            }
+        }
+        if let Some(sc) = style.get("strokeColor").and_then(Value::as_i64) {
+            if sc != 0 {
+                btn.stroke_color = Some(argb_int_to_hex(sc));
+            }
+        }
+        if let Some(tc) = style.get("textColor").and_then(Value::as_i64) {
+            if tc != 0 {
+                btn.text_color = Some(argb_int_to_hex(tc));
+            }
+        }
+        if let Some(cr) = style.get("cornerRadius").and_then(Value::as_f64) {
+            btn.corner_radius = Some((cr as f32).clamp(0.0, 64.0));
+        }
+    }
+
+    // 1) 特殊事件：打开菜单 / 切换触控模式(虚拟鼠标) / 键盘 / 切换图层 / 发送文本
+    if press.get("openMenu").and_then(Value::as_bool) == Some(true) {
+        btn.kind = "special".into();
+        btn.action = Some("menu".into());
+        return Some(btn);
+    }
+    if press.get("switchTouchMode").and_then(Value::as_bool) == Some(true) {
+        btn.kind = "special".into();
+        btn.action = Some("mouse_toggle".into());
+        return Some(btn);
+    }
+    if press.get("input").and_then(Value::as_bool) == Some(true) {
+        btn.kind = "special".into();
+        btn.action = Some("ime".into());
+        return Some(btn);
+    }
+    if let Some(text) = press
+        .get("outputText")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        btn.kind = "special".into();
+        btn.action = Some("send_text".into());
+        btn.text = Some(text.to_string());
+        btn.send_enter = Some(true);
+        return Some(btn);
+    }
+    if let Some(target_vg) = press
+        .get("bindViewGroup")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_str)
+        .map(sanitize_id)
+        .filter(|s| !s.is_empty())
+    {
+        btn.kind = "special".into();
+        btn.action = Some("layer_toggle".into());
+        btn.target_layer = Some(target_vg);
+        return Some(btn);
+    }
+
+    // 2) 键码输出（outputKeycodes）
+    let raw_codes: Vec<i64> = press
+        .get("outputKeycodes")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+
+    // 检查 FCL 鼠标 / 滚轮编码
+    for &c in &raw_codes {
+        match c {
+            1000 | -1 => {
+                btn.kind = "mouse".into();
+                btn.mouse_button = Some(0);
+                btn.hold = toggle;
+                return Some(btn);
+            }
+            1001 | -2 => {
+                btn.kind = "mouse".into();
+                btn.mouse_button = Some(2);
+                btn.hold = toggle;
+                return Some(btn);
+            }
+            1002 | -3 => {
+                btn.kind = "mouse".into();
+                btn.mouse_button = Some(1);
+                btn.hold = toggle;
+                return Some(btn);
+            }
+            1003 | -4 => {
+                btn.kind = "scroll".into();
+                btn.scroll_delta = Some(1.0);
+                return Some(btn);
+            }
+            1004 | -5 => {
+                btn.kind = "scroll".into();
+                btn.scroll_delta = Some(-1.0);
+                return Some(btn);
+            }
+            _ => {}
+        }
+    }
+
+    let mapped: Vec<u16> = raw_codes
+        .iter()
+        .filter_map(|&c| fcl_keycode_to_glfw(c))
+        .take(4)
+        .collect();
+
+    if mapped.is_empty() {
+        warnings.push(format!("FCL 按钮「{}」未绑定有效键码，已跳过", btn.label));
+        return None;
+    }
+
+    btn.kind = "key".into();
+    btn.key = Some(mapped[0]);
+    if mapped.len() > 1 {
+        btn.keys = Some(mapped);
+    }
+    Some(btn)
+}
+
+fn convert_fcl_direction(
+    d: &Value,
+    idx: usize,
+    layer_id: Option<&str>,
+    group_vis: &str,
+    buttons: &mut Vec<ControlButton>,
+) {
+    let base = d.get("baseInfo").unwrap_or(d);
+    let x_pos = base.get("xPosition").and_then(Value::as_f64).unwrap_or(100.0);
+    let y_pos = base.get("yPosition").and_then(Value::as_f64).unwrap_or(650.0);
+    let size = fcl_size(
+        base.get("sizeType").and_then(Value::as_str).unwrap_or("PERCENTAGE"),
+        base.get("absoluteSize")
+            .or_else(|| base.get("percentageSize").and_then(|p| p.get("size")))
+            .and_then(Value::as_f64)
+            .unwrap_or(200.0),
+        CANVAS_H,
+    )
+    .clamp(110, 280);
+    let x = fcl_coord_x(x_pos).min((CANVAS_W as i32 - size).max(0));
+    let y = fcl_coord_y(y_pos).min((CANVAS_H as i32 - size).max(0));
+    let style_type = d
+        .get("style")
+        .and_then(|s| s.get("styleType"))
+        .and_then(Value::as_str)
+        .unwrap_or("ROCKER");
+
+    if style_type == "BUTTON" {
+        // FCL 十字方向盘 → 4 个支持滑动连按(swipeable)的 WASD 按键
+        let cell = (size / 3).max(42);
+        let defs = [
+            ("w", "W", 87u16, x + cell, y),
+            ("a", "A", 65u16, x, y + cell),
+            ("s", "S", 83u16, x + cell, y + cell * 2),
+            ("d", "D", 68u16, x + cell * 2, y + cell),
+        ];
+        for (suffix, lbl, code, bx, by) in defs {
+            buttons.push(ControlButton {
+                id: format!("fcl_dir_{idx}_{suffix}"),
+                kind: "key".into(),
+                key: Some(code),
+                label: lbl.into(),
+                x: bx.clamp(0, CANVAS_W as i32 - cell),
+                y: by.clamp(0, CANVAS_H as i32 - cell),
+                w: cell,
+                h: cell,
+                visibility: group_vis.into(),
+                swipeable: Some(true),
+                double_tap_sprint: if code == 87 { Some(true) } else { None },
+                layer: layer_id.map(str::to_string),
+                ..Default::default()
+            });
+        }
+    } else {
+        buttons.push(ControlButton {
+            id: format!("fcl_rocker_{idx}"),
+            kind: "joystick".into(),
+            label: "摇杆".into(),
+            x,
+            y,
+            w: size,
+            h: size,
+            visibility: "game".into(),
+            forward_lock: Some(true),
+            layer: layer_id.map(str::to_string),
+            ..Default::default()
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Zalith Launcher 2 (ZL2)
+// ---------------------------------------------------------------------------
+
+fn import_zl2(root: &Value) -> Result<ImportReport, String> {
+    let mut buttons = Vec::new();
+    let mut layers = Vec::new();
+    let mut warnings = Vec::new();
+    let mut idx = 0usize;
+
+    let name = root
+        .get("info")
+        .and_then(|i| i.get("name"))
+        .and_then(|n| n.get("zh_CN").or_else(|| n.get("default")).or(Some(n)))
+        .and_then(Value::as_str)
+        .unwrap_or("ZL2 导入布局")
+        .to_string();
+
+    // 索引 ZL2 styles（id -> style JSON）
+    let mut style_map = std::collections::HashMap::<String, &Value>::new();
+    if let Some(styles) = root.get("styles").and_then(Value::as_array) {
+        for s in styles {
+            if let Some(id) = s.get("uuid").or_else(|| s.get("id")).and_then(Value::as_str) {
+                style_map.insert(id.to_string(), s);
+            }
+        }
+    }
+
+    if let Some(layer_arr) = root.get("layers").and_then(Value::as_array) {
+        for (li, layer) in layer_arr.iter().enumerate() {
+            let lid = layer
+                .get("uuid")
+                .or_else(|| layer.get("id"))
+                .and_then(Value::as_str)
+                .map(sanitize_id)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("zl2_layer_{}", li + 1));
+            let lname = layer
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("图层")
+                .to_string();
+            let hidden = layer.get("hide").and_then(Value::as_bool).unwrap_or(false);
+            let vis = match layer.get("visibilityType").and_then(Value::as_str) {
+                Some("IN_GAME") => "game",
+                Some("IN_MENU") => "menu",
+                _ => "both",
+            };
+
+            layers.push(ControlLayer {
+                id: lid.clone(),
+                name: lname,
+                default_visible: !hidden,
+                visibility: vis.into(),
+            });
+
+            // normalButtons
+            if let Some(arr) = layer.get("normalButtons").and_then(Value::as_array) {
+                for b in arr {
+                    idx += 1;
+                    if let Some(cb) =
+                        convert_zl2_button(b, idx, &lid, vis, &style_map, &mut warnings)
+                    {
+                        buttons.push(cb);
+                    }
+                }
+            }
+
+            // joysticks (ZL2 editor v12+)
+            if let Some(sticks) = layer.get("joysticks").and_then(Value::as_array) {
+                for s in sticks {
+                    idx += 1;
+                    let (x, y, w, h) = zl2_rect(s, 140, 140);
+                    let size = w.max(h).clamp(96, 300);
+                    buttons.push(ControlButton {
+                        id: format!("zl2_stick_{idx}"),
+                        kind: "joystick".into(),
+                        label: "摇杆".into(),
+                        x,
+                        y,
+                        w: size,
+                        h: size,
+                        visibility: "game".into(),
+                        forward_lock: Some(true),
+                        layer: Some(lid.clone()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+
+    if buttons.is_empty() {
+        return Err("ZL2 布局中未解析到任何有效按钮".into());
+    }
+
+    Ok(ImportReport {
+        format: "zl2".into(),
+        format_label: "Zalith Launcher 2".into(),
+        imported_buttons: buttons.len(),
+        imported_layers: layers.len(),
+        layout: ControlLayout {
+            id: "zl2-import".into(),
+            name,
+            canvas: [CANVAS_W as u32, CANVAS_H as u32],
+            layers,
+            source_format: Some("zl2".into()),
+            buttons,
+        },
+        warnings,
+        theme: None,
+    })
+}
+
+fn zl2_rect(item: &Value, default_w: i32, default_h: i32) -> (i32, i32, i32, i32) {
+    // ZL2 坐标为 0..10000 万分比
+    let pos = item.get("position").unwrap_or(item);
+    let px = pos.get("x").and_then(Value::as_f64).unwrap_or(5000.0);
+    let py = pos.get("y").and_then(Value::as_f64).unwrap_or(5000.0);
+
+    let size = item.get("buttonSize").or_else(|| item.get("size")).unwrap_or(item);
+    let w = zl2_dim(
+        size.get("widthMode").or_else(|| size.get("type")).and_then(Value::as_str),
+        size.get("widthPercentage").or_else(|| size.get("widthDp")).or_else(|| size.get("width")).and_then(Value::as_f64),
+        CANVAS_W,
+        default_w,
+    );
+    let h = zl2_dim(
+        size.get("heightMode").or_else(|| size.get("type")).and_then(Value::as_str),
+        size.get("heightPercentage").or_else(|| size.get("heightDp")).or_else(|| size.get("height")).and_then(Value::as_f64),
+        CANVAS_H,
+        default_h,
+    );
+
+    let x = ((px / 10000.0) * CANVAS_W)
+        .round()
+        .clamp(0.0, (CANVAS_W - w as f64).max(0.0)) as i32;
+    let y = ((py / 10000.0) * CANVAS_H)
+        .round()
+        .clamp(0.0, (CANVAS_H - h as f64).max(0.0)) as i32;
+    (x, y, w, h)
+}
+
+fn zl2_dim(mode: Option<&str>, val: Option<f64>, axis: f64, fallback: i32) -> i32 {
+    let Some(v) = val else { return fallback };
+    let px = match mode {
+        Some("Dp" | "DP" | "Absolute") => v * 1.35,
+        Some("Percentage" | "PERCENTAGE") => (v / 10000.0) * axis,
+        _ if v > 300.0 => (v / 10000.0) * axis,
+        _ => v * 1.35,
+    };
+    px.round().clamp(24.0, 360.0) as i32
+}
+
+fn convert_zl2_button(
+    b: &Value,
+    idx: usize,
+    layer_id: &str,
+    layer_vis: &str,
+    style_map: &std::collections::HashMap<String, &Value>,
+    warnings: &mut Vec<String>,
+) -> Option<ControlButton> {
+    let label = b
+        .get("text")
+        .and_then(|t| t.get("zh_CN").or_else(|| t.get("default")).or(Some(t)))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("键")
+        .to_string();
+
+    let (x, y, w, h) = zl2_rect(b, 64, 52);
+    let vis = match b.get("visibilityType").and_then(Value::as_str) {
+        Some("IN_GAME") => "game",
+        Some("IN_MENU") => "menu",
+        Some("ALWAYS") => "both",
+        _ => layer_vis,
+    };
+
+    let toggle = b.get("isToggleable").and_then(Value::as_bool).filter(|&v| v);
+    let swipeable = b.get("isSwipeable").and_then(Value::as_bool).filter(|&v| v);
+    let pass_through = b
+        .get("isPassThrough")
+        .or_else(|| b.get("passThrough"))
+        .and_then(Value::as_bool)
+        .filter(|&v| v);
+
+    let mut btn = ControlButton {
+        id: format!("zl2_{idx}"),
+        label,
+        x,
+        y,
+        w,
+        h,
+        visibility: vis.into(),
+        toggle,
+        swipeable,
+        pass_through,
+        layer: Some(layer_id.to_string()),
+        ..Default::default()
+    };
+
+    // 应用 ZL2 style
+    if let Some(sid) = b.get("style").and_then(Value::as_str) {
+        if let Some(st) = style_map.get(sid) {
+            let light = st.get("lightStyle").or_else(|| st.get("darkStyle")).unwrap_or(st);
+            if let Some(bg) = light.get("backgroundColor").and_then(zl2_color_to_hex) {
+                btn.bg_color = Some(bg);
+            }
+            if let Some(sc) = light.get("borderColor").and_then(zl2_color_to_hex) {
+                btn.stroke_color = Some(sc);
+            }
+            if let Some(tc) = light.get("contentColor").and_then(zl2_color_to_hex) {
+                btn.text_color = Some(tc);
+            }
+            if let Some(cr) = light
+                .get("borderRadius")
+                .and_then(|r| r.get("topStart").or(Some(r)))
+                .and_then(Value::as_f64)
+            {
+                btn.corner_radius = Some((cr as f32).clamp(0.0, 64.0));
+            }
+        }
+    }
+
+    // 解析 clickEvents
+    let events = b
+        .get("clickEvents")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut glfw_keys = Vec::new();
+    for ev in &events {
+        let ev_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
+        let key_str = ev.get("key").and_then(Value::as_str).unwrap_or("");
+        match ev_type {
+            "Key" | "KEY" => {
+                if let Some(mb) = zl2_mouse_name_to_button(key_str) {
+                    btn.kind = "mouse".into();
+                    btn.mouse_button = Some(mb);
+                    btn.hold = toggle;
+                    return Some(btn);
+                }
+                if let Some(code) = glfw_name_to_code(key_str) {
+                    glfw_keys.push(code);
+                }
+            }
+            "LauncherEvent" | "LAUNCHER_EVENT" => match key_str {
+                "SwitchIme" | "SWITCH_IME" => {
+                    btn.kind = "special".into();
+                    btn.action = Some("ime".into());
+                    return Some(btn);
+                }
+                "SwitchMenu" | "SWITCH_MENU" => {
+                    btn.kind = "special".into();
+                    btn.action = Some("menu".into());
+                    return Some(btn);
+                }
+                "SwitchMouse" | "SWITCH_MOUSE" | "MouseToggle" => {
+                    btn.kind = "special".into();
+                    btn.action = Some("mouse_toggle".into());
+                    return Some(btn);
+                }
+                "MouseScrollUp" | "SCROLL_UP" => {
+                    btn.kind = "scroll".into();
+                    btn.scroll_delta = Some(1.0);
+                    return Some(btn);
+                }
+                "MouseScrollDown" | "SCROLL_DOWN" => {
+                    btn.kind = "scroll".into();
+                    btn.scroll_delta = Some(-1.0);
+                    return Some(btn);
+                }
+                "HideLayer" | "ToggleControls" => {
+                    btn.kind = "special".into();
+                    btn.action = Some("gui_toggle".into());
+                    return Some(btn);
+                }
+                _ => {}
+            },
+            "SendText" | "SEND_TEXT" => {
+                if !key_str.trim().is_empty() {
+                    btn.kind = "special".into();
+                    btn.action = Some("send_text".into());
+                    btn.text = Some(key_str.to_string());
+                    btn.send_enter = Some(true);
+                    return Some(btn);
+                }
+            }
+            "SwitchLayer" | "SWITCH_LAYER" => {
+                let target = sanitize_id(key_str);
+                if !target.is_empty() {
+                    btn.kind = "special".into();
+                    btn.action = Some("layer_toggle".into());
+                    btn.target_layer = Some(target);
+                    return Some(btn);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if glfw_keys.is_empty() {
+        warnings.push(format!("ZL2 按钮「{}」未绑定有效事件，已跳过", btn.label));
+        return None;
+    }
+
+    glfw_keys.truncate(4);
+    btn.kind = "key".into();
+    btn.key = Some(glfw_keys[0]);
+    if glfw_keys.len() > 1 {
+        btn.keys = Some(glfw_keys);
+    }
+    Some(btn)
+}
+
+// ---------------------------------------------------------------------------
+// 键码映射表 & 辅助函数
+// ---------------------------------------------------------------------------
+
+fn zl2_mouse_name_to_button(name: &str) -> Option<u8> {
+    match name {
+        "GLFW_MOUSE_BUTTON_LEFT" | "GLFW_MOUSE_BUTTON_1" | "MOUSE_LEFT" => Some(0),
+        "GLFW_MOUSE_BUTTON_RIGHT" | "GLFW_MOUSE_BUTTON_2" | "MOUSE_RIGHT" => Some(1),
+        "GLFW_MOUSE_BUTTON_MIDDLE" | "GLFW_MOUSE_BUTTON_3" | "MOUSE_MIDDLE" => Some(2),
+        _ => None,
+    }
+}
+
+/// GLFW 键名字符串（如 `GLFW_KEY_W` / `GLFW_KEY_LEFT_SHIFT` / `GLFW_KEY_F3`）→ GLFW 键码。
+pub fn glfw_name_to_code(name: &str) -> Option<u16> {
+    let k = name.trim().strip_prefix("GLFW_KEY_").unwrap_or(name.trim());
+    if k.len() == 1 {
+        let ch = k.chars().next()?;
+        if ch.is_ascii_uppercase() {
+            return Some(ch as u16);
+        }
+        if ch.is_ascii_lowercase() {
+            return Some(ch.to_ascii_uppercase() as u16);
+        }
+        if ch.is_ascii_digit() {
+            return Some(ch as u16);
+        }
+    }
+    match k {
+        "SPACE" => Some(32),
+        "APOSTROPHE" => Some(39),
+        "COMMA" => Some(44),
+        "MINUS" => Some(45),
+        "PERIOD" => Some(46),
+        "SLASH" => Some(47),
+        "SEMICOLON" => Some(59),
+        "EQUAL" => Some(61),
+        "LEFT_BRACKET" => Some(91),
+        "BACKSLASH" => Some(92),
+        "RIGHT_BRACKET" => Some(93),
+        "GRAVE_ACCENT" => Some(96),
+        "ESCAPE" | "ESC" => Some(256),
+        "ENTER" | "KP_ENTER" => Some(257),
+        "TAB" => Some(258),
+        "BACKSPACE" => Some(259),
+        "INSERT" => Some(260),
+        "DELETE" => Some(261),
+        "RIGHT" => Some(262),
+        "LEFT" => Some(263),
+        "DOWN" => Some(264),
+        "UP" => Some(265),
+        "PAGE_UP" => Some(266),
+        "PAGE_DOWN" => Some(267),
+        "HOME" => Some(268),
+        "END" => Some(269),
+        "CAPS_LOCK" => Some(280),
+        "F1" => Some(290),
+        "F2" => Some(291),
+        "F3" => Some(292),
+        "F4" => Some(293),
+        "F5" => Some(294),
+        "F6" => Some(295),
+        "F7" => Some(296),
+        "F8" => Some(297),
+        "F9" => Some(298),
+        "F10" => Some(299),
+        "F11" => Some(300),
+        "F12" => Some(301),
+        "LEFT_SHIFT" => Some(340),
+        "LEFT_CONTROL" | "LEFT_CTRL" => Some(341),
+        "LEFT_ALT" => Some(342),
+        "LEFT_SUPER" => Some(343),
+        "RIGHT_SHIFT" => Some(344),
+        "RIGHT_CONTROL" | "RIGHT_CTRL" => Some(345),
+        "RIGHT_ALT" => Some(346),
+        "RIGHT_SUPER" => Some(347),
+        _ => k.parse::<u16>().ok().filter(|c| (GLFW_KEY_MIN..=GLFW_KEY_MAX).contains(c)),
+    }
+}
+
+/// FCL 整数键码（Linux/FCL KeyMap，如 17=W, 30=A, 31=S, 32=D, 57=Space, 1=Esc）→ GLFW 键码。
+pub fn fcl_keycode_to_glfw(code: i64) -> Option<u16> {
+    let g = match code {
+        1 => 256,       // ESC
+        2..=10 => (code + 47) as u16, // 1..9 -> 49..57
+        11 => 48,       // 0
+        12 => 45,       // -
+        13 => 61,       // =
+        14 => 259,      // BACKSPACE
+        15 => 258,      // TAB
+        16 => 81,       // Q
+        17 => 87,       // W
+        18 => 69,       // E
+        19 => 82,       // R
+        20 => 84,       // T
+        21 => 89,       // Y
+        22 => 85,       // U
+        23 => 73,       // I
+        24 => 79,       // O
+        25 => 80,       // P
+        26 => 91,       // [
+        27 => 93,       // ]
+        28 => 257,      // ENTER
+        29 => 341,      // LEFT_CTRL
+        30 => 65,       // A
+        31 => 83,       // S
+        32 => 68,       // D
+        33 => 70,       // F
+        34 => 71,       // G
+        35 => 72,       // H
+        36 => 74,       // J
+        37 => 75,       // K
+        38 => 76,       // L
+        39 => 59,       // ;
+        40 => 39,       // '
+        41 => 96,       // `
+        42 => 340,      // LEFT_SHIFT
+        43 => 92,       // \
+        44 => 90,       // Z
+        45 => 88,       // X
+        46 => 67,       // C
+        47 => 86,       // V
+        48 => 66,       // B
+        49 => 78,       // N
+        50 => 77,       // M
+        51 => 44,       // ,
+        52 => 46,       // .
+        53 => 47,       // /
+        54 => 344,      // RIGHT_SHIFT
+        56 => 342,      // LEFT_ALT
+        57 => 32,       // SPACE
+        58 => 280,      // CAPS_LOCK
+        59..=68 => (code - 59 + 290) as u16, // F1..F10
+        87 => 300,      // F11
+        88 => 301,      // F12
+        97 => 345,      // RIGHT_CTRL
+        100 => 346,     // RIGHT_ALT
+        102 => 268,     // HOME
+        103 => 265,     // UP
+        104 => 266,     // PAGE_UP
+        105 => 263,     // LEFT
+        106 => 262,     // RIGHT
+        107 => 269,     // END
+        108 => 264,     // DOWN
+        109 => 267,     // PAGE_DOWN
+        110 => 260,     // INSERT
+        111 => 261,     // DELETE
+        // 若直接给了 GLFW 键码（如 256..=348），也直接透传
+        c if (256..=348).contains(&c) => c as u16,
+        _ => return None,
+    };
+    Some(g)
+}
+
+fn argb_int_to_hex(val: i64) -> String {
+    let u = (val as i32) as u32;
+    format!("#{:08X}", u)
+}
+
+fn zl2_color_to_hex(v: &Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if t.starts_with('#') && (t.len() == 7 || t.len() == 9) {
+            return Some(t.to_string());
+        }
+    }
+    if let Some(n) = v.as_i64() {
+        let u = n as u64;
+        // Jetpack Compose Color 64-bit packed sRGB：高 32 位为 ARGB
+        let argb = if u > 0xFFFF_FFFF {
+            (u >> 32) as u32
+        } else {
+            u as u32
+        };
+        if argb != 0 {
+            return Some(format!("#{:08X}", argb));
+        }
+    }
+    None
+}
+
+fn sanitize_id(s: &str) -> String {
+    let out: String = s
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    out.trim_matches('_').to_string()
+}
+
+fn normalize_layout(layout: &mut ControlLayout) {
+    if layout.canvas[0] < 320 || layout.canvas[1] < 200 {
+        layout.canvas = [CANVAS_W as u32, CANVAS_H as u32];
+    }
+    let cw = layout.canvas[0] as i32;
+    let ch = layout.canvas[1] as i32;
+    let mut seen = std::collections::HashSet::new();
+    for (i, b) in layout.buttons.iter_mut().enumerate() {
+        if b.id.trim().is_empty() || !seen.insert(b.id.clone()) {
+            let mut cand = format!("btn_{}", i + 1);
+            while !seen.insert(cand.clone()) {
+                cand.push('_');
+            }
+            b.id = cand;
+        }
+        b.w = b.w.clamp(if b.kind == "joystick" { 80 } else { 18 }, cw);
+        b.h = b.h.clamp(if b.kind == "joystick" { 80 } else { 18 }, ch);
+        b.x = b.x.clamp(0, (cw - b.w).max(0));
+        b.y = b.y.clamp(0, (ch - b.h).max(0));
+        if let Some(o) = b.opacity {
+            b.opacity = Some(o.clamp(0.1, 1.0));
+        }
+    }
+}
+
+/// 去除 JSON 中的 `//` 与 `/* */` 注释及尾逗号，兼容社区手改控件文件。
+fn strip_json_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    let mut in_str = false;
+    let mut escape = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            out.push(c);
+            if escape {
+                escape = false;
+            } else if c == '\\' {
+                escape = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(c);
+            i += 1;
+        } else if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+// 简单递归下降算术求值器（用于 Pojav dynamicX/dynamicY）
+struct ExprParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ExprParser<'a> {
+    fn new(s: &'a str) -> Self {
+        Self {
+            bytes: s.as_bytes(),
+            pos: 0,
+        }
+    }
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+    fn parse_expr(&mut self) -> Option<f64> {
+        let mut lhs = self.parse_term()?;
+        loop {
+            self.skip_ws();
+            match self.bytes.get(self.pos).copied() {
+                Some(b'+') => {
+                    self.pos += 1;
+                    lhs += self.parse_term()?;
+                }
+                Some(b'-') => {
+                    self.pos += 1;
+                    lhs -= self.parse_term()?;
+                }
+                _ => break,
+            }
+        }
+        Some(lhs)
+    }
+    fn parse_term(&mut self) -> Option<f64> {
+        let mut lhs = self.parse_factor()?;
+        loop {
+            self.skip_ws();
+            match self.bytes.get(self.pos).copied() {
+                Some(b'*') => {
+                    self.pos += 1;
+                    lhs *= self.parse_factor()?;
+                }
+                Some(b'/') => {
+                    self.pos += 1;
+                    let r = self.parse_factor()?;
+                    lhs = if r.abs() < 1e-9 { 0.0 } else { lhs / r };
+                }
+                _ => break,
+            }
+        }
+        Some(lhs)
+    }
+    fn parse_factor(&mut self) -> Option<f64> {
+        self.skip_ws();
+        match self.bytes.get(self.pos).copied()? {
+            b'+' => {
+                self.pos += 1;
+                self.parse_factor()
+            }
+            b'-' => {
+                self.pos += 1;
+                Some(-self.parse_factor()?)
+            }
+            b'(' => {
+                self.pos += 1;
+                let v = self.parse_expr()?;
+                self.skip_ws();
+                if self.bytes.get(self.pos) == Some(&b')') {
+                    self.pos += 1;
+                }
+                Some(v)
+            }
+            _ => {
+                let start = self.pos;
+                while self.pos < self.bytes.len()
+                    && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'.')
+                {
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return None;
+                }
+                std::str::from_utf8(&self.bytes[start..self.pos])
+                    .ok()?
+                    .parse::<f64>()
+                    .ok()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_pojav_with_drawer_and_specials() {
+        let raw = r#"{
+            "version": 8,
+            "scaledAt": 100.0,
+            "mControlDataList": [
+                {
+                    "name": "PRI",
+                    "keycodes": [-1, 0, 0, 0],
+                    "dynamicX": "0.8 * ${screen_width}",
+                    "dynamicY": "${bottom} - ${height}",
+                    "width": 60, "height": 60,
+                    "isToggleable": false,
+                    "passThruEnabled": true,
+                    "displayInGame": true, "displayInMenu": false,
+                    "opacity": 0.75
+                },
+                {
+                    "name": "Mouse",
+                    "keycodes": [-9, 0, 0, 0],
+                    "dynamicX": "10", "dynamicY": "10",
+                    "width": 50, "height": 40
+                },
+                {
+                    "name": "F3+G",
+                    "keycodes": [292, 71, 0, 0],
+                    "dynamicX": "80", "dynamicY": "10",
+                    "width": 50, "height": 40,
+                    "isSwipeable": true
+                }
+            ],
+            "mDrawerDataList": [
+                {
+                    "orientation": "DOWN",
+                    "properties": { "name": "更多", "dynamicX": "10", "dynamicY": "100", "width": 50, "height": 40 },
+                    "buttonProperties": [
+                        { "name": "GUI", "keycodes": [-8, 0, 0, 0], "width": 50, "height": 40 }
+                    ]
+                }
+            ],
+            "mJoystickDataList": [
+                { "name": "Stick", "dynamicX": "30", "dynamicY": "${bottom} - 140", "width": 110, "height": 110, "forwardLock": true }
+            ]
+        }"#;
+        let rep = import_any_layout(raw, Some("my_pojav"), None).unwrap();
+        assert_eq!(rep.format, "pojav");
+        assert_eq!(rep.imported_layers, 1);
+        assert_eq!(rep.imported_buttons, 6);
+        assert!(rep.layout.buttons.iter().any(|b| b.kind == "mouse" && b.pass_through == Some(true)));
+        assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("mouse_toggle")));
+        assert!(rep.layout.buttons.iter().any(|b| b.keys == Some(vec![292, 71]) && b.swipeable == Some(true)));
+        assert!(rep.layout.buttons.iter().any(|b| b.kind == "drawer" && b.target_layer.as_deref() == Some("drawer_1")));
+        assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("gui_toggle") && b.layer.as_deref() == Some("drawer_1")));
+        assert!(rep.layout.buttons.iter().any(|b| b.kind == "joystick" && b.forward_lock == Some(true)));
+    }
+
+    #[test]
+    fn import_fcl_layout() {
+        let raw = r#"{
+            "name": "FCL PvP",
+            "viewGroups": [
+                {
+                    "id": "main",
+                    "name": "主图层",
+                    "visibility": 0,
+                    "viewData": {
+                        "buttonList": [
+                            {
+                                "baseInfo": { "text": "潜行", "xPosition": 800, "yPosition": 700, "sizeType": "PERCENTAGE", "percentageWidth": { "size": 80 }, "percentageHeight": { "size": 100 } },
+                                "event": { "pointerFollow": true, "pressEvent": { "autoKeep": true, "outputKeycodes": [42] } }
+                            },
+                            {
+                                "baseInfo": { "text": "创造", "xPosition": 100, "yPosition": 100 },
+                                "event": { "pressEvent": { "outputText": "/gamemode creative" } }
+                            },
+                            {
+                                "baseInfo": { "text": "鼠标", "xPosition": 200, "yPosition": 100 },
+                                "event": { "pressEvent": { "switchTouchMode": true } }
+                            }
+                        ],
+                        "directionList": [
+                            { "baseInfo": { "xPosition": 80, "yPosition": 650 }, "style": { "styleType": "ROCKER" } }
+                        ]
+                    }
+                }
+            ]
+        }"#;
+        let rep = import_any_layout(raw, None, None).unwrap();
+        assert_eq!(rep.format, "fcl");
+        assert_eq!(rep.layout.name, "FCL PvP");
+        assert!(rep.layout.buttons.iter().any(|b| b.key == Some(340) && b.toggle == Some(true) && b.pass_through == Some(true)));
+        assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("send_text") && b.text.as_deref() == Some("/gamemode creative")));
+        assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("mouse_toggle")));
+        assert!(rep.layout.buttons.iter().any(|b| b.kind == "joystick"));
+    }
+
+    #[test]
+    fn import_zl2_layout() {
+        let raw = r#"{
+            // ZL2 v12 layout with comment
+            "editorVersion": 12,
+            "info": { "name": { "zh_CN": "ZL2 全能" } },
+            "layers": [
+                {
+                    "uuid": "layer-main",
+                    "name": "主层",
+                    "hide": false,
+                    "visibilityType": "IN_GAME",
+                    "normalButtons": [
+                        {
+                            "text": { "zh_CN": "跳" },
+                            "position": { "x": 8500, "y": 7500 },
+                            "buttonSize": { "widthMode": "Dp", "widthDp": 64, "heightMode": "Dp", "heightDp": 64 },
+                            "isSwipeable": true,
+                            "clickEvents": [{ "type": "Key", "key": "GLFW_KEY_SPACE" }]
+                        },
+                        {
+                            "text": { "zh_CN": "切鼠标" },
+                            "position": { "x": 1000, "y": 500 },
+                            "clickEvents": [{ "type": "LauncherEvent", "key": "SwitchMouse" }]
+                        }
+                    ],
+                    "joysticks": [
+                        { "position": { "x": 800, "y": 6500 } }
+                    ]
+                }
+            ]
+        }"#;
+        let rep = import_any_layout(raw, None, None).unwrap();
+        assert_eq!(rep.format, "zl2");
+        assert_eq!(rep.layout.name, "ZL2 全能");
+        assert_eq!(rep.imported_layers, 1);
+        assert!(rep.layout.buttons.iter().any(|b| b.key == Some(32) && b.swipeable == Some(true)));
+        assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("mouse_toggle")));
+        assert!(rep.layout.buttons.iter().any(|b| b.kind == "joystick"));
+    }
+}

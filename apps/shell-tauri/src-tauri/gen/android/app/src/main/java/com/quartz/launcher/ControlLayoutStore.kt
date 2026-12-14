@@ -7,22 +7,25 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * v0.2.41 控件布局库 / 灵敏度持久化的 Kotlin 读侧（用户裁定「参考 FCL 和 ZL2
- * 升级控件系统」）。Rust 侧 quartz_core::controls 是布局库唯一权威（编辑器
- * 经 Tauri 命令写文件），这里只读：
- *
- * - 布局：`<game_root>/controls/active.json`（`{"id":...}` 指针）→
- *   `<game_root>/controls/<id>.json`。id = "classic" 或任何读取失败 → null
- *   （GameControls 走内置经典流式布局，永不白屏）。
- * - 灵敏度：`<game_root>/.minecraft/config/quartz-settings.json` 的
- *   lookSensitivity / cursorSensitivity（Rust settings.rs 同一文件，字段缺省 1.0）。
- *
- * game_root 解析：内部 filesDir 的 quartz-root.txt（Rust init_storage 落盘，
- * 授权路径 / 内部回退两种模式都会写）→ 缺省 getExternalFilesDir(null)。
+ * 控件布局库 / 灵敏度 / 虚拟鼠标模式持久化的 Kotlin 读侧。
+ * Rust 侧 quartz_core::controls 是布局库唯一权威（编辑器与通用导入器经 Tauri 命令写文件），
+ * 这里负责读取布局、高级按钮校验容错，以及同步读写灵敏度与虚拟鼠标开关。
  */
 object ControlLayoutStore {
 
     private const val TAG = "ControlLayoutStore"
+
+    private val SPECIAL_ACTIONS = setOf(
+        "ime",
+        "sensitivity",
+        "sprint",
+        "pick",
+        "mouse_toggle",
+        "gui_toggle",
+        "menu",
+        "send_text",
+        "layer_toggle",
+    )
 
     fun gameRoot(context: Context): File {
         val marker = File(context.filesDir, "quartz-root.txt")
@@ -65,24 +68,79 @@ object ControlLayoutStore {
         }
     }
 
-    /** 写回灵敏度（保留其余字段；失败静默 —— 灵敏度不该卡住游戏）。 */
+    /** 写回灵敏度（保留其余字段；失败静默）。 */
     fun writeSensitivity(context: Context, look: Float, cursor: Float) {
+        updateSettings(context) { o ->
+            o.put("lookSensitivity", Math.round(look.toDouble() * 100) / 100.0)
+            o.put("cursorSensitivity", Math.round(cursor.toDouble() * 100) / 100.0)
+        }
+    }
+
+    /** 读取虚拟鼠标开关（默认 true：触控板相对拖动 + 轻点点击；false：直接触碰）。 */
+    fun readVirtualMouseEnabled(context: Context): Boolean {
+        return try {
+            val f = File(File(gameRoot(context), ".minecraft/config"), "quartz-settings.json")
+            val o = JSONObject(f.readText())
+            o.optBoolean("virtualMouseEnabled", true)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /** 写回虚拟鼠标开关。 */
+    fun writeVirtualMouseEnabled(context: Context, enabled: Boolean) {
+        updateSettings(context) { o ->
+            o.put("virtualMouseEnabled", enabled)
+        }
+    }
+
+    private fun updateSettings(context: Context, mutate: (JSONObject) -> Unit) {
         try {
             val config = File(gameRoot(context), ".minecraft/config")
             config.mkdirs()
             val f = File(config, "quartz-settings.json")
             val o = if (f.isFile) JSONObject(f.readText()) else JSONObject()
-            o.put("lookSensitivity", look.toDouble().let { Math.round(it * 100) / 100.0 })
-            o.put("cursorSensitivity", cursor.toDouble().let { Math.round(it * 100) / 100.0 })
+            mutate(o)
             val tmp = File(config, "quartz-settings.json.tmp")
             tmp.writeText(o.toString(2))
             tmp.renameTo(f)
         } catch (e: Exception) {
-            Log.w(TAG, "writeSensitivity failed: ${e.message}")
+            Log.w(TAG, "updateSettings failed: ${e.message}")
         }
     }
 
-    /** 按钮数组解析容错（单条坏按钮跳过，不炸整层）。 */
+    /** 解析图层初始可见性表（layerId -> defaultVisible）。 */
+    fun parseLayerDefaults(layout: JSONObject): Map<String, Boolean> {
+        val out = mutableMapOf<String, Boolean>()
+        val arr = layout.optJSONArray("layers") ?: return out
+        for (i in 0 until arr.length()) {
+            val l = arr.optJSONObject(i) ?: continue
+            val id = l.optString("id")
+            if (id.isNotEmpty()) {
+                out[id] = l.optBoolean("defaultVisible", true)
+            }
+        }
+        return out
+    }
+
+    /** 解析按钮的多键组合列表（支持 keys 数组与单 key 字段）。 */
+    fun extractKeyCodes(b: JSONObject): List<Int> {
+        val out = mutableListOf<Int>()
+        val arr = b.optJSONArray("keys")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val k = arr.optInt(i, 0)
+                if (k in 32..348 && k !in out) out.add(k)
+            }
+        }
+        if (out.isEmpty()) {
+            val single = b.optInt("key", 0)
+            if (single in 32..348) out.add(single)
+        }
+        return out
+    }
+
+    /** 按钮数组解析容错（单条坏按钮跳过，不炸整层；支持全量高级类型）。 */
     fun parseButtons(layout: JSONObject): List<JSONObject> {
         val out = mutableListOf<JSONObject>()
         val arr = layout.optJSONArray("buttons") ?: return out
@@ -90,11 +148,19 @@ object ControlLayoutStore {
             val b = arr.optJSONObject(i) ?: continue
             val kind = b.optString("kind")
             val ok = when (kind) {
-                "key" -> b.optInt("key", 0) in 32..348
+                "key" -> extractKeyCodes(b).isNotEmpty()
                 "mouse" -> b.optInt("mouseButton", -1) in 0..2
                 "scroll" -> b.optDouble("scrollDelta", 0.0) != 0.0
-                "special" -> b.optString("action") in setOf("ime", "sensitivity", "sprint", "pick")
-                "joystick" -> b.optInt("w", 0) >= 96 && b.optInt("h", 0) >= 96
+                "special" -> {
+                    val act = b.optString("action")
+                    when (act) {
+                        "send_text" -> b.optString("text").isNotBlank()
+                        "layer_toggle" -> b.optString("targetLayer").isNotBlank()
+                        else -> act in SPECIAL_ACTIONS
+                    }
+                }
+                "drawer" -> b.optString("targetLayer").isNotBlank()
+                "joystick" -> b.optInt("w", 0) >= 80 && b.optInt("h", 0) >= 80
                 else -> false
             }
             if (ok) out.add(b)

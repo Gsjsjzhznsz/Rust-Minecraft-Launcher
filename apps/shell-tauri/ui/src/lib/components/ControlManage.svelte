@@ -13,6 +13,7 @@
     saveControlLayout,
     removeControlLayout,
     activateControlLayout,
+    importControlLayout,
     toast,
   } from "../store.svelte";
   import type { ControlButton, ControlLayout } from "../types";
@@ -23,11 +24,27 @@
     scroll: "滚轮",
     special: "功能",
     joystick: "摇杆",
+    drawer: "抽屉",
   };
   const VIS_LABEL: Record<string, string> = { menu: "菜单", game: "游戏内", both: "常显" };
-  const SPECIAL_ACTIONS = ["ime", "sensitivity", "sprint", "pick"];
+  const SPECIAL_ACTIONS = [
+    "mouse_toggle",
+    "ime",
+    "gui_toggle",
+    "menu",
+    "send_text",
+    "layer_toggle",
+    "sensitivity",
+    "sprint",
+    "pick",
+  ];
   const SPECIAL_LABEL: Record<string, string> = {
+    mouse_toggle: "虚拟鼠标开关",
     ime: "键盘",
+    gui_toggle: "隐藏/显示控件",
+    menu: "游戏内菜单",
+    send_text: "快捷指令/文本",
+    layer_toggle: "切换图层",
     sensitivity: "灵敏度",
     sprint: "疾跑",
     pick: "取方",
@@ -68,17 +85,18 @@
     const b: ControlButton = {
       id: `btn-${n}-${Math.random().toString(36).slice(2, 5)}`,
       kind,
-      label: stick ? "摇杆" : kind === "mouse" ? "鼠标" : "新键",
-      // v0.2.43：新建摇杆默认 128（用户实测 160 偏大）
+      label: stick ? "摇杆" : kind === "mouse" ? "鼠标" : kind === "drawer" ? "抽屉" : "新键",
       x: stick ? 40 : 600,
       y: stick ? 528 : 340,
       w: stick ? 128 : 56,
       h: stick ? 128 : 50,
-      visibility: "game",
+      visibility: kind === "drawer" ? "both" : "game",
       key: kind === "key" ? 69 : null,
       mouseButton: kind === "mouse" ? 0 : null,
       scrollDelta: kind === "scroll" ? 1 : null,
-      action: kind === "special" ? "ime" : null,
+      action: kind === "special" ? "mouse_toggle" : null,
+      targetLayer: kind === "drawer" ? "extra" : null,
+      forwardLock: stick ? true : null,
     };
     editing.buttons.push(b);
     controlsState.selIdx = editing.buttons.length - 1;
@@ -149,17 +167,49 @@
     });
   }
 
-  async function doImport() {
-    try {
-      const l = JSON.parse(importText) as ControlLayout;
-      if (!l.id || !Array.isArray(l.buttons)) throw new Error("结构不符");
-      controlsState.editing = l;
-      controlsState.selIdx = -1;
-      showImport = false;
-      await doSave();
-    } catch (e) {
-      alert(`导入失败：${e}`);
+  let importName = $state("");
+  let importActivate = $state(true);
+  let importWarnings = $state<string[]>([]);
+
+  async function onImportFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    importText = await file.text();
+    if (!importName.trim()) {
+      importName = file.name.replace(/\.json$/i, "");
     }
+    input.value = "";
+  }
+
+  async function doImport() {
+    if (!importText.trim()) {
+      toast("请先选择文件或粘贴控件 JSON", "err");
+      return;
+    }
+    const id = `import-${Date.now().toString(36)}`;
+    const rep = await importControlLayout(importText, {
+      id,
+      name: importName.trim() || undefined,
+      activate: importActivate,
+    });
+    if (rep) {
+      importWarnings = rep.warnings ?? [];
+      importText = "";
+      importName = "";
+      showImport = false;
+    }
+  }
+
+  function updateComboKeys(raw: string) {
+    if (!sel) return;
+    const nums = raw
+      .split(/[,\s+]+/)
+      .map((x) => Number(x.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 32 && n <= 348)
+      .slice(0, 4);
+    sel.keys = nums.length > 1 ? nums : null;
+    if (nums.length >= 1) sel.key = nums[0];
   }
 
   /* ---- v0.2.42 预设库（用户裁定「把 Pojav/FCL/ZL2 默认控件也添加到下载的
@@ -336,7 +386,7 @@
 
     <div class="ops-row">
       <button class="btn btn-sm btn-primary" onclick={() => void newLayoutFromDefaultAsync()}>从默认新建（摇杆）</button>
-      <button class="btn btn-sm btn-ghost" onclick={() => (showImport = !showImport)}>导入 JSON</button>
+      <button class="btn btn-sm btn-ghost" onclick={() => (showImport = !showImport)}>导入他端控件（Pojav / FCL / ZL2 / JSON）</button>
       {#if controlsState.loading}<span class="dim">加载中…</span>{/if}
     </div>
 
@@ -353,14 +403,38 @@
     {/each}
 
     {#if showImport}
-      <textarea
-        class="io-area"
-        bind:value={importText}
-        rows="6"
-        placeholder="粘贴布局 JSON（导出内容已自动复制到剪贴板）"
-      ></textarea>
-      <div class="ops-row">
-        <button class="btn btn-sm btn-primary" onclick={() => void doImport()}>导入并保存</button>
+      <div class="layout-row" style="flex-direction:column;align-items:stretch;gap:8px">
+        <div class="dim">
+          自动识别并转换：<b>PojavLauncher / Mojo / Amethyst</b>（含抽屉、动态坐标、特殊键码）、
+          <b>Fold Craft Launcher (FCL)</b>（含控件组、摇杆、指令、自动保持）、
+          <b>Zalith Launcher 2 (ZL2)</b>（含多图层、样式、摇杆、事件）及 <b>Quartz</b> 原生布局。
+        </div>
+        <div class="ops-row">
+          <label class="btn btn-sm btn-ghost" style="cursor:pointer">
+            选择 .json 文件
+            <input type="file" accept=".json,application/json,text/plain" onchange={onImportFile} style="display:none" />
+          </label>
+          <input class="name-input" bind:value={importName} placeholder="自定义名称（可选，留空自动识别）" />
+          <label class="chk"><input type="checkbox" bind:checked={importActivate} /> 导入后立即启用</label>
+        </div>
+        <textarea
+          class="io-area"
+          bind:value={importText}
+          rows="6"
+          placeholder="选择文件或直接粘贴 Pojav / FCL / ZL2 / Quartz 控件 JSON…"
+        ></textarea>
+        <div class="ops-row">
+          <button class="btn btn-sm btn-primary" onclick={() => void doImport()}>智能识别并导入</button>
+          <button class="btn btn-sm btn-ghost" onclick={() => (showImport = false)}>取消</button>
+        </div>
+      </div>
+    {/if}
+    {#if importWarnings.length > 0}
+      <div class="layout-row" style="flex-direction:column;align-items:flex-start;gap:4px">
+        <span class="dim">导入兼容提示（{importWarnings.length} 条）：</span>
+        {#each importWarnings as w}
+          <span class="dim">· {w}</span>
+        {/each}
       </div>
     {/if}
   {:else if editing}
@@ -369,6 +443,7 @@
       <input class="name-input" bind:value={editing.name} placeholder="布局名称" />
       <button class="btn btn-sm btn-primary" onclick={() => void doSave()}>保存</button>
       <button class="btn btn-sm btn-ghost" onclick={() => void doSaveAs()}>另存</button>
+      <button class="btn btn-sm btn-ghost" onclick={doExport}>导出</button>
     </div>
     <div class="editor-sub dim">画布 {editing.canvas[0]}×{editing.canvas[1]} · {editing.buttons.length} 键 · 拖拽定位 · 选中后右侧改属性</div>
 
@@ -410,14 +485,15 @@
           <div class="kv"><span class="kv-key">类型</span>
             <select class="prop-input" bind:value={sel.kind}>
               <option value="joystick">摇杆</option>
-              <option value="key">按键</option>
+              <option value="key">按键 / 组合键</option>
               <option value="mouse">鼠标</option>
               <option value="scroll">滚轮</option>
-              <option value="special">功能</option>
+              <option value="special">高级功能</option>
+              <option value="drawer">折叠抽屉</option>
             </select>
           </div>
           {#if sel.kind === "key"}
-            <div class="kv"><span class="kv-key">键码</span>
+            <div class="kv"><span class="kv-key">主键码</span>
               <select class="prop-input" value={String(sel.key ?? 0)} onchange={(e) => (sel.key = Number((e.currentTarget as HTMLSelectElement).value))}>
                 {#each KEY_PRESETS as [code, name]}
                   <option value={String(code)} selected={sel.key === code}>{code} · {name}</option>
@@ -425,7 +501,18 @@
               </select>
               <input class="prop-input" type="number" min="32" max="348" bind:value={sel.key} />
             </div>
+            <div class="kv"><span class="kv-key">组合键</span>
+              <input
+                class="prop-input"
+                value={(sel.keys ?? (sel.key ? [sel.key] : [])).join(",")}
+                onchange={(e) => updateComboKeys((e.currentTarget as HTMLInputElement).value)}
+                placeholder="如 341,81 (Ctrl+Q)"
+              />
+            </div>
             <label class="chk"><input type="checkbox" bind:checked={sel.doubleTapSprint} /> 双击疾跑（W 键）</label>
+            <label class="chk"><input type="checkbox" bind:checked={sel.toggle} /> 切换锁定（点按保持/再点释放）</label>
+            <label class="chk"><input type="checkbox" bind:checked={sel.passThrough} /> 触摸穿透（按住可滑动转视角）</label>
+            <label class="chk"><input type="checkbox" bind:checked={sel.swipeable} /> 滑动连按（手指划过自动触发）</label>
           {:else if sel.kind === "mouse"}
             <div class="kv"><span class="kv-key">鼠标键</span>
               <select class="prop-input" bind:value={sel.mouseButton}>
@@ -435,12 +522,19 @@
               </select>
             </div>
             <label class="chk"><input type="checkbox" bind:checked={sel.hold} /> 按住锁定（点击开/关）</label>
+            <label class="chk"><input type="checkbox" bind:checked={sel.passThrough} /> 触摸穿透（按住可滑动转视角）</label>
+          {:else if sel.kind === "joystick"}
+            <label class="chk"><input type="checkbox" bind:checked={sel.forwardLock} /> 前推满锁定自动疾跑</label>
           {:else if sel.kind === "scroll"}
             <div class="kv"><span class="kv-key">方向</span>
               <select class="prop-input" value={String(sel.scrollDelta ?? 1)} onchange={(e) => (sel.scrollDelta = Number((e.currentTarget as HTMLSelectElement).value))}>
                 <option value="1">▲ 上滚</option>
                 <option value="-1">▼ 下滚</option>
               </select>
+            </div>
+          {:else if sel.kind === "drawer"}
+            <div class="kv"><span class="kv-key">目标层</span>
+              <input class="prop-input" bind:value={sel.targetLayer} placeholder="图层/抽屉组 ID" />
             </div>
           {:else if sel.kind === "special"}
             <div class="kv"><span class="kv-key">动作</span>
@@ -450,7 +544,20 @@
                 {/each}
               </select>
             </div>
+            {#if sel.action === "send_text"}
+              <div class="kv"><span class="kv-key">指令文本</span>
+                <input class="prop-input" bind:value={sel.text} placeholder="/gamemode creative" />
+              </div>
+              <label class="chk"><input type="checkbox" bind:checked={sel.sendEnter} /> 发送后自动回车</label>
+            {:else if sel.action === "layer_toggle"}
+              <div class="kv"><span class="kv-key">目标层</span>
+                <input class="prop-input" bind:value={sel.targetLayer} placeholder="图层 ID" />
+              </div>
+            {/if}
           {/if}
+          <div class="kv"><span class="kv-key">所属层</span>
+            <input class="prop-input" bind:value={sel.layer} placeholder="留空=常驻主层" />
+          </div>
           <div class="kv"><span class="kv-key">可见</span>
             <select class="prop-input" bind:value={sel.visibility}>
               <option value="both">常显</option>
@@ -463,7 +570,7 @@
             <input class="prop-input" type="number" min="24" max="400" bind:value={sel.h} />
           </div>
           <div class="kv"><span class="kv-key">透明度</span>
-            <input class="prop-input" type="number" min="0.3" max="1" step="0.05" bind:value={sel.opacity} />
+            <input class="prop-input" type="number" min="0.1" max="1" step="0.05" bind:value={sel.opacity} />
           </div>
           <div class="ops-row">
             <button class="btn btn-sm btn-ghost" onclick={dupBtn}>复制按钮</button>
@@ -477,6 +584,7 @@
             <button class="btn btn-sm btn-ghost" onclick={() => addBtn("mouse")}>+鼠标</button>
             <button class="btn btn-sm btn-ghost" onclick={() => addBtn("scroll")}>+滚轮</button>
             <button class="btn btn-sm btn-ghost" onclick={() => addBtn("special")}>+功能</button>
+            <button class="btn btn-sm btn-ghost" onclick={() => addBtn("drawer")}>+抽屉</button>
           </div>
         {/if}
       </div>

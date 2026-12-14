@@ -5075,6 +5075,26 @@ fn default_control_layout() -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
+/// 通用第三方启动器控件导入（自动识别 Quartz / Pojav / Mojo / Amethyst / FCL / ZL2）。
+#[tauri::command]
+fn import_control_layout(
+    payload: String,
+    id: Option<String>,
+    name: Option<String>,
+    activate: Option<bool>,
+) -> Result<quartz_core::control_import::ImportReport, String> {
+    let report = quartz_core::control_import::import_any_layout(
+        &payload,
+        id.as_deref(),
+        name.as_deref(),
+    )?;
+    quartz_core::controls::write_layout(&report.layout)?;
+    if activate.unwrap_or(false) {
+        quartz_core::controls::set_active_layout(&report.layout.id)?;
+    }
+    Ok(report)
+}
+
 /// 灵敏度（视角/滚动）写回 quartz-settings.json（Kotlin GameView 启动读）。
 #[tauri::command]
 fn set_sensitivity_cmd(look: Option<f32>, cursor: Option<f32>) -> Result<(), String> {
@@ -6966,6 +6986,7 @@ pub fn run() {
             set_active_control_layout,
             active_control_layout,
             default_control_layout,
+            import_control_layout,
             set_sensitivity_cmd,
             // v0.2.59：Rust 原生 MC（quartz-rustmc 引擎，rustmc_bridge.rs）
             rustmc_bridge::rustmc_status,
