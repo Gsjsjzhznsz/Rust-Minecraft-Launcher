@@ -1,3 +1,4 @@
+#import "QuartzRuntimeProbe.h"
 // Quartz iOS 游戏启动桥实现 —— M-i0 契约层（v0.2.46）。
 // 机制与错误码见 QuartzIosBridge.h 头注释；方案文档 docs/IOS-ADAPTATION-PLAN.md。
 //
@@ -650,7 +651,9 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     }
     if (!gQuartzJliHandle) {
         quartz_stage_mark(lfd, [[NSString stringWithFormat:@"dlopen: %@", jliPath] UTF8String]);
+        quartz_probe_event(@"JLI LOAD_BEGIN");
         gQuartzJliHandle = dlopen(jliPath.fileSystemRepresentation, RTLD_GLOBAL | RTLD_NOW);
+        quartz_probe_event(gQuartzJliHandle ? @"JLI LOAD_OK" : @"JLI LOAD_FAIL");
         if (!gQuartzJliHandle) {
             const char *dl = dlerror();
             quartz_stage_mark(lfd, [[NSString stringWithFormat:@"FAIL: dlopen libjli: %@", dl ? [NSString stringWithUTF8String:dl] : @"(no dlerror)"] UTF8String]);
@@ -661,6 +664,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     }
     quartz_stage_mark(lfd, "dlsym: JLI_Launch");
     JLI_Launch_t jli = (JLI_Launch_t)dlsym(gQuartzJliHandle, "JLI_Launch");
+    quartz_probe_event(jli ? @"JLI SYMBOL_OK" : @"JLI SYMBOL_FAIL");
     if (!jli) {
         quartz_set_last_error(@"JLI_Launch 符号缺失（libjli 版本不匹配或裁剪版）");
         dlclose(gQuartzJliHandle);
@@ -723,10 +727,12 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     // v0.2.63 实测语义修正：出厂 libjli 的 MacOSXStartup 在 spawn apple_main 后
     // ParkEventLoop（CFRunLoop* 导入已验）—— 成功路径本调用永不返回（驻留至
     // 进程终结），仅前置失败（jvm.cfg/libjvm 缺失等）以非零返回。
+    quartz_probe_event([NSString stringWithFormat:@"JLI BEGIN argc=%d", argc]);
     quartz_jint rc = jli(argc, argv,
                   0, NULL, 0, NULL,
                   "", "", "java", "java",
                   QUARTZ_JNI_FALSE, QUARTZ_JNI_FALSE, QUARTZ_JNI_FALSE, 0);
+    quartz_probe_event([NSString stringWithFormat:@"JLI RETURN rc=%d", rc]);
     free(argv);
     if (rc != 0) {
         quartz_set_last_error([NSString stringWithFormat:@"JLI_Launch 返回 %d", rc]);
@@ -770,6 +776,7 @@ int quartz_jvm_reentry_main(int argc, char *argv[]) {
         return -6;
     }
     NSLog(@"[QuartzIosBridge] apple_main re-entry: JLI_Launch argc=%d", argc);
+    quartz_probe_event(@"JLI APP_MAIN_REENTRY");
     quartz_jint rc = gQuartzJliFn(argc, (const char **)argv,
                                   0, NULL, 0, NULL,
                                   "", "", "java", "java",
@@ -790,6 +797,7 @@ extern void quartz_shell_ios_bridge_anchor(void);
 
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
     @autoreleasepool {
+        quartz_probe_event(@"LAUNCH REQUEST");
         quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转，见上注）
         if (gQuartzJvmUsed) {
             quartz_set_last_error(@"进程内 JVM 已创建过（同进程二次 JLI_Launch 必崩）——请重启 app");
@@ -810,7 +818,9 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             quartz_set_last_error([NSString stringWithFormat:@"plan_json 解析失败：%@", err.localizedDescription ?: @"非对象"]);
             return -100;
         }
-        return quartz_launch_with_jli([NSString stringWithUTF8String:jre_root], obj);
+        int rc = quartz_launch_with_jli([NSString stringWithUTF8String:jre_root], obj);
+        quartz_probe_event([NSString stringWithFormat:@"LAUNCH RETURN rc=%d", rc]);
+        return rc;
     }
 }
 
@@ -1083,6 +1093,8 @@ int quartz_ios_surface_create(int width, int height) {
         // 层注册给 Rust 显示桥（IOSurface 常规 EGL-on-CAMetalLayer 路径为
         // NULL —— MobileGL 系 IOSurface 直连模式预留，见 ios_bridge.rs 注释）
         int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
+        quartz_probe_event([NSString stringWithFormat:@"SURFACE register=%d layer=%@ drawable=%.0fx%.0f scale=%.2f",
+            rc, NSStringFromClass(ml.class), ml.drawableSize.width, ml.drawableSize.height, ml.contentsScale]);
         if (rc != 1) {
             quartz_set_last_error(@"quartz_ios_surface_create：层注册失败（Rust 桥拒绝）");
             [v removeFromSuperview];
