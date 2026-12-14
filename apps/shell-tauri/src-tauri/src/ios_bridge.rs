@@ -480,6 +480,22 @@ pub fn launch_in_process(
         );
     }
 
+    let ios_pack = std::env::var("POJAV_RENDERER")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "ios-mobilegl-moltenvk".to_string());
+    let mut env_map = std::collections::BTreeMap::<String, String>::new();
+    for (k, v) in quartz_app::ios::build_ios_launch_env(&quartz_app::ios::load(), &ios_pack) {
+        env_map.insert(k, v);
+    }
+    for (k, v) in &plan.env {
+        env_map.insert(k.clone(), v.clone());
+    }
+    env_map.entry("POJAV_RENDERER".to_string()).or_insert(ios_pack);
+    for (k, v) in &env_map {
+        std::env::set_var(k, v);
+    }
+
     // plan_json（ObjC 桥 NSJSONSerialization 解析口径）；log_file 供桥 dup2
     // 重定向 JVM stdout/stderr —— 与本文件写头的日志同一文件（追加模式）。
     let plan_json = serde_json::json!({
@@ -492,6 +508,7 @@ pub fn launch_in_process(
         "memory_mb": plan.memory_mb,
         "log_file": log_path.to_string_lossy(),
         "verbose": quartz_core::settings::load().verbose_log.unwrap_or(false),
+        "env": env_map,
     })
     .to_string();
     let plan_c = CString::new(plan_json).map_err(|e| format!("plan_json 含 NUL：{e}"))?;

@@ -533,6 +533,15 @@ mod ios_impl {
         if RENDERER_API.get().is_some() {
             return Ok(()); // 幂等：已装载成功
         }
+        if pack_id == "ios-mobilegl-gles" {
+            std::env::set_var("MOBILEGL_BACKEND_TYPE", "DirectGLES");
+        } else if pack_id == "ios-mobilegl-moltenvk"
+            && std::env::var("MOBILEGL_BACKEND_TYPE")
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+        {
+            std::env::set_var("MOBILEGL_BACKEND_TYPE", "DirectVulkan");
+        }
 
         let mut candidates = renderer_candidates(base_dir, pack_id, egl_lib);
         for p in native_renderer_candidates(pack_id, egl_lib) {

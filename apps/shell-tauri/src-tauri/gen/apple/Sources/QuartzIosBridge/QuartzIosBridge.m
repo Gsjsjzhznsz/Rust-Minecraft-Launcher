@@ -872,6 +872,15 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     // chdir 到游戏目录供相对路径资源访问。
     chdir(workingDir.fileSystemRepresentation);
     setenv("QUARTZ_GAME_CWD", workingDir.UTF8String, 1);
+    NSDictionary *extraEnv = plan[@"env"];
+    if ([extraEnv isKindOfClass:[NSDictionary class]]) {
+        for (id rawKey in extraEnv) {
+            if (![rawKey isKindOfClass:[NSString class]]) continue;
+            id rawVal = extraEnv[rawKey];
+            if (![rawVal isKindOfClass:[NSString class]]) continue;
+            setenv([(NSString *)rawKey UTF8String], [(NSString *)rawVal UTF8String], 1);
+        }
+    }
 
     // stdout/stderr → 启动日志文件（Rust 侧已建且 UI 可读的 logs/launch-*.log）。
     // JVM/游戏全部输出（含 hs_err 落盘前的 panic 打印）进同一文件，app 崩溃后
