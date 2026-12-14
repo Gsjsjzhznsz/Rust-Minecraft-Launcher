@@ -137,6 +137,32 @@ html[data-motion="fast"] {
   --motion-surface: 150ms;
   --motion-status: 100ms;
 }
+html[data-motion="off"] {
+  --motion-fast: 0.01ms;
+  --motion-nav: 0.01ms;
+  --motion-surface: 0.01ms;
+  --motion-status: 0.01ms;
+}
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+@keyframes qz-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 

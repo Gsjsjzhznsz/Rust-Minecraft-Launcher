@@ -51,13 +51,20 @@ import { bytes, fmtBytes } from "./format";
 export type Toast = { id: number; msg: string; kind: "ok" | "err" | "" };
 export const toasts = $state<{ list: Toast[] }>({ list: [] });
 let toastSeq = 0;
+export function dismissToast(id: number) {
+  const i = toasts.list.findIndex((t) => t.id === id);
+  if (i >= 0) toasts.list.splice(i, 1);
+}
+
 export function toast(msg: string, kind: "ok" | "err" | "" = "") {
   const id = ++toastSeq;
+  if (toasts.list.length >= 4) {
+    toasts.list.shift();
+  }
   toasts.list.push({ id, msg, kind });
   window.setTimeout(() => {
-    const i = toasts.list.findIndex((t) => t.id === id);
-    if (i >= 0) toasts.list.splice(i, 1);
-  }, 3200);
+    dismissToast(id);
+  }, kind === "err" ? 4200 : 3200);
 }
 
 /* ============ 会话 / 导航 ============ */
@@ -1570,7 +1577,36 @@ export async function copyExitDetail() {
 }
 
 /* ============ 页面切换（懒加载） ============ */
-export function showPage(page: Page) {
+export const navHistory = $state<{ stack: Page[] }>({ stack: [] });
+
+export function canGoBack(): boolean {
+  return navHistory.stack.length > 0;
+}
+
+export function goBack() {
+  while (navHistory.stack.length > 0) {
+    const prev = navHistory.stack.pop()!;
+    if (prev !== session.page) {
+      showPage(prev, { pushHistory: false });
+      return;
+    }
+  }
+  if (session.page !== "home") {
+    showPage("home", { pushHistory: false });
+  }
+}
+
+export function showPage(page: Page, opts?: { pushHistory?: boolean }) {
+  const shouldPush = opts?.pushHistory ?? true;
+  if (shouldPush && session.page !== page) {
+    if (navHistory.stack[navHistory.stack.length - 1] !== session.page) {
+      navHistory.stack.push(session.page);
+      if (navHistory.stack.length > 24) navHistory.stack.shift();
+    }
+  }
+  if (page === "home") {
+    navHistory.stack.length = 0;
+  }
   session.page = page;
   session.subTitle = "";
   /* v0.2.71：页面切换事件落盘（用户裁定「就算启动器启动什么都不干

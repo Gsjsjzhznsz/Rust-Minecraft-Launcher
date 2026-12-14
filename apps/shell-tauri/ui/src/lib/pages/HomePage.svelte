@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
+  import { fade, fly } from "svelte/transition";
+  import { cubicOut } from "svelte/easing";
+  import { motionMs } from "../motion";
   import Icon from "../components/Icon.svelte";
   import {
     launch,
@@ -108,19 +110,27 @@
         removedCardIds.includes("server:default")),
   );
 
-  async function selectAndLaunchInstance(instId: string) {
+  async function selectInstanceCard(instId: string) {
     const inst = instances.find((i) => i.id === instId);
-    if (inst) {
-      if (instancesState.selectedId !== inst.id) {
-        await instanceAction("select", inst.id);
-      }
-      if (versionsState.installed.includes(inst.id)) {
-        versionsState.selected = inst.id;
-      } else if (versionsState.installed.includes(inst.mcVersion)) {
-        versionsState.selected = inst.mcVersion;
-      }
-      window.localStorage.setItem("quartz.selectedVersion", versionsState.selected);
+    if (!inst) return;
+    if (instancesState.selectedId !== inst.id) {
+      await instanceAction("select", inst.id);
     }
+    if (versionsState.installed.includes(inst.id)) {
+      versionsState.selected = inst.id;
+    } else if (versionsState.installed.includes(inst.mcVersion)) {
+      versionsState.selected = inst.mcVersion;
+    }
+    window.localStorage.setItem("quartz.selectedVersion", versionsState.selected);
+  }
+
+  async function openInstanceSettings(instId: string) {
+    await selectInstanceCard(instId);
+    showPage("versions");
+  }
+
+  async function selectAndLaunchInstance(instId: string) {
+    await selectInstanceCard(instId);
     void launch();
   }
 
@@ -206,6 +216,8 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => { if (e.key === "Escape" && quickSwitch) { quickSwitch = false; quickSearch = ""; } }} />
+
 <div class="classic-home">
   <!-- 右侧/主内容区：实例与快速联机卡片网格 -->
   <div class="home-grid-area">
@@ -243,8 +255,21 @@
           {@const inst = instances.find((i) => i.id === card.instId)}
           {#if inst}
             {@const isCurrent = curInst?.id === inst.id}
-            <div class="card panel home-card" class:is-current={isCurrent}>
-              <button class="home-card-close" aria-label="从主页隐藏卡片" title="从主页隐藏（不删除游戏）" onclick={() => removeCard(card.id)}>×</button>
+            <div
+              class="card panel home-card home-card-selectable"
+              class:is-current={isCurrent}
+              role="button"
+              tabindex="0"
+              aria-pressed={isCurrent}
+              onclick={() => void selectInstanceCard(inst.id)}
+              onkeydown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  void selectInstanceCard(inst.id);
+                }
+              }}
+            >
+              <button class="home-card-close" aria-label="从主页隐藏卡片" title="从主页隐藏（不删除游戏）" onclick={(e) => { e.stopPropagation(); removeCard(card.id); }}>×</button>
               <div class="home-card-head">
                 <span class="home-card-icon">{inst.name.slice(0, 1).toUpperCase()}</span>
                 <div class="home-card-title">
@@ -263,10 +288,10 @@
                 {/if}
               </p>
               <div class="home-card-actions">
-                <button class="btn btn-sm btn-ghost" onclick={() => showPage("versions")}>设置</button>
+                <button class="btn btn-sm btn-ghost" onclick={(e) => { e.stopPropagation(); void openInstanceSettings(inst.id); }}>设置</button>
                 <button
                   class="btn btn-sm btn-primary home-card-play"
-                  onclick={() => void selectAndLaunchInstance(inst.id)}
+                  onclick={(e) => { e.stopPropagation(); void selectAndLaunchInstance(inst.id); }}
                 >
                   <Icon name="play" />
                   <span>启动</span>
@@ -295,9 +320,15 @@
                 placeholder="例如 mc.hypixel.net"
                 aria-label="服务器地址"
                 value={card.address}
-                onchange={(e) => {
+                oninput={(e) => {
                   card.address = (e.currentTarget as HTMLInputElement).value.trim();
                   persistGrid();
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Enter" && card.address.trim()) {
+                    e.preventDefault();
+                    openServerCardQuickPlay(card.address.trim());
+                  }
                 }}
               />
               {#if card.address}
@@ -425,12 +456,16 @@
     <button
       class="quick-scrim"
       aria-label="关闭版本列表"
+      transition:fade={{ duration: motionMs(150) }}
       onclick={() => {
         quickSwitch = false;
         quickSearch = "";
       }}
     ></button>
-    <div class="card panel quick-panel" transition:fade={{ duration: 140 }}>
+    <div
+      class="card panel quick-panel"
+      transition:fly={{ y: 12, duration: motionMs(200), easing: cubicOut }}
+    >
       <div class="quick-head">
         <span class="quick-title">切换游戏版本</span>
         <span class="badge badge-dim">{quickOptions.length}</span>
@@ -634,14 +669,24 @@
     min-height: 146px;
     transition:
       border-color var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out),
+      box-shadow var(--motion-fast) var(--ease-out),
       transform var(--motion-fast) var(--ease-out);
+  }
+  .home-card-selectable {
+    cursor: pointer;
   }
   .home-card:hover {
     border-color: var(--border-strong);
+    transform: translateY(-2px);
+  }
+  .home-card-selectable:active {
+    transform: scale(0.985);
   }
   .home-card.is-current {
     border-color: var(--accent);
     background: var(--bg-panel-2);
+    box-shadow: 0 0 0 1px var(--accent-dim), var(--shadow-card);
   }
   @media (max-width: 640px) {
     .home-card {
