@@ -505,34 +505,6 @@ static void quartz_crash_write_log(NSString *reason) {
     }
 }
 
-// 信号路径：async-signal-safe —— 只 snprintf + open/write/close（snprintf
-// 为崩溃处理惯例；回溯交给系统 .ips 与 UEH 路径）。NSString/NSDateFormatter/
-// 堆分配在信号上下文可能死锁或二次崩溃，一律不走。
-static void quartz_crash_signal_handler(int sig) {
-    const char *name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT"
-        : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL"
-        : sig == SIGFPE ? "SIGFPE" : "SIGTRAP";
-    if (g_quartz_crash_dir[0]) {
-        char path[384];
-        char line[512];
-        int n = snprintf(line, sizeof(line),
-            "Quartz iOS crash: %s (signal %d)\nstage: %s\n"
-            "(backtrace: see system crash report .ips / UEH path)\n",
-            name, sig, g_quartz_crash_stage);
-        if (n > 0) {
-            snprintf(path, sizeof(path), "%s/signal-crash.log", g_quartz_crash_dir);
-            int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
-            if (fd >= 0) {
-                (void)write(fd, line, MIN((size_t)n, sizeof(line)-1));
-                close(fd);
-            }
-        }
-    }
-    // 恢复默认处置并重抛，保留系统崩溃报告（.ips）与进程语义。
-    signal(sig, SIG_DFL);
-    raise(sig);
-}
-
 // 旧 UEH handler（NSGetUncaughtExceptionHandler 取回 —— NSSetUncaught-
 // ExceptionHandler 本身无返回值，取不回旧链，须显式 getter）。
 static NSUncaughtExceptionHandler *g_quartz_prev_ueh = NULL;
@@ -557,12 +529,7 @@ static void quartz_crash_hooks_install(void) {
         strlcpy(g_quartz_crash_dir, dir.fileSystemRepresentation, sizeof(g_quartz_crash_dir));
         g_quartz_prev_ueh = NSGetUncaughtExceptionHandler();
         NSSetUncaughtExceptionHandler(quartz_crash_uncaught_handler);
-        signal(SIGSEGV, quartz_crash_signal_handler);
-        signal(SIGABRT, quartz_crash_signal_handler);
-        signal(SIGBUS, quartz_crash_signal_handler);
-        signal(SIGILL, quartz_crash_signal_handler);
-        signal(SIGFPE, quartz_crash_signal_handler);
-        signal(SIGTRAP, quartz_crash_signal_handler);
+        // HotSpot owns POSIX signal handling. Keep the Objective-C exception logger only.
         NSLog(@"[QuartzIosBridge] crash hooks installed (dir: %@)", dir);
     });
 }
@@ -755,6 +722,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     // v0.2.63 实测语义修正：出厂 libjli 的 MacOSXStartup 在 spawn apple_main 后
     // ParkEventLoop（CFRunLoop* 导入已验）—— 成功路径本调用永不返回（驻留至
     // 进程终结），仅前置失败（jvm.cfg/libjvm 缺失等）以非零返回。
+    quartz_stage_mark(lfd,"JLI_Launch entry");
     quartz_probe_event([NSString stringWithFormat:@"JLI BEGIN argc=%d", argc]);
     quartz_jint rc = jli(argc, argv,
                   0, NULL, 0, NULL,
@@ -1256,12 +1224,12 @@ static UIViewController *q5Presenter(void) {
     return vc;
 }
 
-static BOOL q6Interpreter;
+
 static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6b-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
@@ -1269,15 +1237,24 @@ static void q5Run(NSString *root) {
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
         [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
-    if(q6Interpreter) [options addObject:@"-Xint"];
-    quartz_probe_event(q6Interpreter ? @"Q6 mode=interpreter" : @"Q6 mode=default");
+    NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
+    NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
+    NSString *native=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"liblwjgl.dylib"];
+    if(!core || !check){quartz_probe_event(@"Q6b jars missing");return;}
+    [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
+        @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
+        [@"-Dorg.lwjgl.librarypath=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath]]];
+    if (@available(iOS 26.0,*)) {
+        [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
+        quartz_probe_event(@"Q6b mode=mirror");
+    } else quartz_probe_event(@"Q6b mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
-        @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios"]};
+        @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check]};
     NSData *json=[NSJSONSerialization dataWithJSONObject:plan options:0 error:nil];
     NSString *str=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     if(!str.length) { quartz_probe_event(@"Q5 JSON error"); return; }
-    [@"\n--- Q6 JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"\n--- Q6b JLI ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
     int rc=quartz_ios_launch_game(str.UTF8String,root.fileSystemRepresentation);
     quartz_probe_event([NSString stringWithFormat:@"Q5 launch returned=%d",rc]);
     char detail[2048]={0};
@@ -1338,21 +1315,18 @@ static void q5Prompt(int attempt) {
         else quartz_probe_event(@"Q5b UI unavailable");
         return;
     }
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6 · Java → GL"
-        message:@"请开启 JIT。iPad 选标准，iPhone 选解释模式。观察紫红色三角形，完成后可能退出。"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6b · LWJGL"
+        message:@"请开启 JIT。已按系统版本选择参数。观察紫红色三角形，完成后可能退出。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
-    for (NSNumber *mode in @[@NO,@YES]) {
-    [ask addAction:[UIAlertAction actionWithTitle:mode.boolValue?@"解释模式":@"标准模式" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        q6Interpreter=mode.boolValue;
+    [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         quartz_probe_event(@"Q5 prepare runtime");
-        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6" message:@"正在检查包内 Java 17…"
+        q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6b" message:@"正在检查包内 Java 17…"
             preferredStyle:UIAlertControllerStyleAlert];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];
         });
     }]];
-    }
     [vc presentViewController:ask animated:YES completion:nil];
     quartz_probe_event(@"Q5 prompt");
 }

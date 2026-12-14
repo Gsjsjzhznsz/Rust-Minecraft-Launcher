@@ -15,7 +15,8 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 #define G(...) LOAD(g,__VA_ARGS__)
 #define CHECK(call) if (!(call)) { LOG(@"EGL fail %s error=%x",#call,eglGetError()); goto done; }
 
-static int runAngle(CAMetalLayer *layer, BOOL desktop) {
+typedef void (*QuartzGLCheck)(void *,void *);
+static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void *user) {
     LOG(@"BEGIN %@ %@", desktop?@"GL32_CORE":@"ES3",layer?@"window":@"pbuffer");
     NSString *dir = NSBundle.mainBundle.privateFrameworksPath;
     // Retain image handles for process lifetime. Do not publish GL names globally.
@@ -151,6 +152,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop) {
         CHECK(eglSwapBuffers(d,surface))
         usleep(30000);
     }
+    if (frames==75 && verified==2 && check) check(user,(void *)glGetString);
 done:
     if(layer) LOG(@"SWAP %d/75",frames);
     else LOG(@"PBUFFER frames=%d/2",frames);
@@ -168,7 +170,7 @@ done:
 
 // JNI calls from a Java worker. Only UIKit operations go to the main queue.
 __attribute__((visibility("default"),used))
-int quartz_q6_render(void) {
+int quartz_q6_render(QuartzGLCheck check, void *user) {
     @autoreleasepool {
         if (NSThread.isMainThread) return -11;
         LOG(@"Q6 Java thread requesting surface");
@@ -185,7 +187,7 @@ int quartz_q6_render(void) {
         }
         if(!layer) return -13;
         usleep(250000);
-        int result=runAngle(layer,YES);
+        int result=runAngle(layer,YES,check,user);
         dispatch_semaphore_t finished=dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_main_queue(), ^{
             quartz_probe_game_end(layer);

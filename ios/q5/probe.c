@@ -12,7 +12,16 @@ JNIEXPORT jint JNICALL Java_QuartzProbe_bridgeMask(JNIEnv *env, jclass type) {
     return mask;
 }
 
+#include <stdint.h>
+struct JavaCall { JNIEnv *env; jclass type; jmethodID method; };
+static void check_gl(void *context, void *get_string) {
+    struct JavaCall *call = context;
+    (*call->env)->CallStaticVoidMethod(call->env, call->type, call->method, (jlong)(uintptr_t)get_string);
+}
+
 JNIEXPORT jint JNICALL Java_QuartzProbe_render(JNIEnv *env, jclass type) {
-    int (*draw)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "quartz_q6_render");
-    return draw ? draw() : -10;
+    int (*draw)(void (*)(void *,void *),void *) = dlsym(RTLD_DEFAULT, "quartz_q6_render");
+    struct JavaCall call = {env,type,(*env)->GetStaticMethodID(env,type,"checkGL","(J)V")};
+    if (!call.method) return -16;
+    return draw ? draw(check_gl,&call) : -10;
 }

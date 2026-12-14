@@ -2,6 +2,24 @@ import java.io.*;
 import java.util.zip.ZipFile;
 
 public final class QuartzProbe {
+    private static PrintWriter output;
+    private static String[] files;
+    private static void checkGL(long address) {
+        try {
+            net.kdt.pojavlaunch.PojavClassLoader loader =
+                (net.kdt.pojavlaunch.PojavClassLoader) ClassLoader.getSystemClassLoader();
+            output.println("Q6b CLASSLOADER " + loader.getClass().getName());
+            for (int i=4; i<=5; i++) loader.addURL(new File(files[i]).toURI().toURL());
+            Class<?> check = loader.loadClass("GLCheck");
+            if (check.getClassLoader()!=loader) throw new IllegalStateException("loader mismatch");
+            output.println("Q6b LWJGL_BEGIN");
+            String version = (String) check.getMethod("version", long.class).invoke(null, address);
+            output.println("Q6b LWJGL_GL_VERSION=" + version);
+        } catch (Throwable failure) {
+            output.println("Q6b LWJGL_FAIL");
+            failure.printStackTrace(output);
+        }
+    }
     private static native int bridgeMask();
     private static native int render();
     public static void main(String[] args) throws Exception {
@@ -27,6 +45,8 @@ public final class QuartzProbe {
                 log.println("Q5 JNI_OK mask=0x" + Integer.toHexString(mask));
                 log.println("Q5 JAVA_DONE");
                 if (args.length > 3 && args[3].equals("ios")) {
+                    output = log;
+                    files = args;
                     log.println("Q6 JNI_RENDER_BEGIN");
                     java.util.concurrent.FutureTask<Integer> task = new java.util.concurrent.FutureTask<>(QuartzProbe::render);
                     new Thread(task, "Quartz-Render").start();

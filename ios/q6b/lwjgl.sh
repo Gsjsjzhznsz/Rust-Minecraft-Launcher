@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+base=https://raw.githubusercontent.com/AngelAuraMC/Amethyst-iOS/f98c4133c72d39e06ceac42b57cc4477c52105fc
+cd "$RUNNER_TEMP"
+fetch() {
+  curl -fsSL --retry 3 "$base/$1" -o "$2"
+  echo "$3  $2" | shasum -a 256 -c -
+}
+fetch JavaApp/src/launcher/net/kdt/pojavlaunch/PojavClassLoader.java PojavClassLoader.java 97d299b80c40c420d85f6e7f724e9a2b1100811a441daaaca6e06a13ad802128
+fetch JavaApp/libs/lwjgl/lwjgl.jar lwjgl.jar 9cce29844cb81adaee40a0e4b590d366f9014a88e6605c9cc503c881add636c9
+fetch Natives/resources/Frameworks/liblwjgl.dylib liblwjgl.dylib e75a256e691a0da3837c271ed6a5fd29115ff3339c46c2856196b5e4313439e5
+fetch LICENSE Amethyst-LICENSE.txt 525f91adf41b2ea18a5ba4000c34937ea6de77cfdedf0621184e16777a8db6e9

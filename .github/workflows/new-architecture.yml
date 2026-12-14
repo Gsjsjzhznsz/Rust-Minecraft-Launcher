@@ -23,16 +23,19 @@ jobs:
 
       # ---- 工具链 ----
       - name: Test instructions
-        run: cat ios/q5/Q6.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat ios/q6b/README.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Java 17 and JNI on runner
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
-          mkdir -p "$RUNNER_TEMP/q5"
-          "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java
+          bash ios/q6b/lwjgl.sh
+          mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
+          "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/lwjgl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6b/GLCheck.java
+          "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" .
+          "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java "$RUNNER_TEMP/PojavClassLoader.java"
           "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" .
           clang -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" ios/q5/probe.c -o "$RUNNER_TEMP/host.dylib"
-          "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar" QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
+          "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
@@ -236,6 +239,11 @@ jobs:
           mkdir -p "$APPDIR/Frameworks"
           cp "$RUNNER_TEMP/QuartzProbe.jar" "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
+          cp "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
+          cp "$RUNNER_TEMP/liblwjgl.dylib" "$APPDIR/Frameworks/"
+          xcrun lipo "$APPDIR/Frameworks/liblwjgl.dylib" -verify_arch arm64
+          xcrun otool -L "$APPDIR/Frameworks/liblwjgl.dylib"
+          ldid -S "$APPDIR/Frameworks/liblwjgl.dylib"
           JNI="$APPDIR/Frameworks/libQuartzProbe.dylib"
           xcrun clang -target arm64-apple-ios14.0 -dynamiclib -isysroot "$SDK" \
             -I"$JDK/include" -I"$JDK/include/darwin" -install_name @rpath/libQuartzProbe.dylib \
@@ -278,7 +286,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6-IPA
+          name: Quartz-Q6b-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0
