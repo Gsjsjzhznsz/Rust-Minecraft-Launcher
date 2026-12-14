@@ -3,9 +3,8 @@ name: Sunrise Engines (Android & iOS)
 # 统一构建并发布双端 Sunrise 26.3 引擎产物到 runtime-assets 预发行版：
 # - Android：sunrise-android-arm64.zip（libsunrise_native.so + libsunrise_prepare.so + libsunrise_kit.tar.xz）
 #   → 从 APK 剥离，由启动器在首次启动 Rust 26.3 时按需在线下载到 filesDir/sunrise-engine/
-# - iOS：sunrise-ios-arm64.zip（libsunrise_embed.a）
-#   → 上传至 runtime-assets 供自定义开启 build_sunrise 的 IPA 构建秒级拉取链接
-#   （注：iOS 系统沙盒强制代码签名，禁止运行时 dlopen 未签名下载库，故仍需构建期静态链接）
+# - iOS：sunrise-ios-arm64.zip（libsunrise_embed.dylib）
+#   → 从 IPA 剥离，由启动器在首次启动 Rust 26.3 时按需在线下载并由 ldid/JIT26 签名加载
 
 on:
   workflow_dispatch:
@@ -174,10 +173,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: crates/sunrise-embed/target
-          key: ios-sunrise-embed-v2-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
-          restore-keys: ios-sunrise-embed-v2-aarch64-apple-ios-
+          key: ios-sunrise-embed-v3-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'crates/sunrise-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
+          restore-keys: ios-sunrise-embed-v3-aarch64-apple-ios-
 
-      - name: 构建 libsunrise_embed.a（aarch64-apple-ios）
+      - name: 构建 libsunrise_embed.dylib（aarch64-apple-ios）
         run: |
           set -euo pipefail
           cd third_party/sunrise
@@ -194,7 +193,9 @@ jobs:
             find target -exec touch {} +
           fi
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
-          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          export IPHONEOS_DEPLOYMENT_TARGET="14.0"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT} -miphoneos-version-min=14.0"
+          export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT} -miphoneos-version-min=14.0"
           cargo build --workspace --target aarch64-apple-ios --release
           LIB=target/aarch64-apple-ios/release/libsunrise_embed.dylib
           test -f "$LIB"
