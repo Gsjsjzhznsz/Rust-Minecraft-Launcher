@@ -1,47 +1,25 @@
-name: iOS IPA CI
-
-# Quartz iOS 未签名 IPA 云端构建（v0.2.46 M-i0 地基，docs/IOS-ADAPTATION-PLAN.md）：
-# - macos-15-intel（x86_64）+ aarch64-apple-ios 交叉编译（2026-12-02 用户裁定：
-#   Intel runner 排队显著短于 arm64，产物仍为 iOS 真机 arm64，Rust 全程无感）；
-# - 产物：未签名 .ipa（AltStore/SideStore 导入后重签）+ .tipa（TrollStore 直装，
-#   ldid 伪签 + TrollStore entitlements 完整注入见发布说明）；
-# - 构建链与 gen/apple/project.yml 的 pre-build script 同构（CI 预构建模式：
-#   先 cargo build + 复制 libapp.a，xcodebuild 的 pre-script 检测到即在位跳过）；
-# - UI（ui/dist）必须先于 cargo build 产出：tauri-build 的 codegen 在编译期
-#   把 frontendDist 嵌入 staticlib（Tauri 2 移动端统一机制，Android 同理）。
-# - 手动触发可指定 release_tag 直接发 GitHub Release（IPA 持久化）。
-# - 主分支统一：push main 与 Android APK CI 同步触发（2026-12-02 用户裁定
-#   「一个主分支的修改可以让 iOS 和 Android 的修改同步生效」），tag 触发保留。
-# - v0.2.59：JRE 17/21 随包内置（解包进 Payload，<bundle>/jres/jre<major> ——
-#   导入重签时连带签名，根治运行期下载 dylib 无签名 AMFI 拒绝的 dlopen 事故）；
-#   jre8/25 仍走运行期下载（仅 TrollStore 渠道可加载，普通侧载用内置 17/21）。
-
+name: Quartz iOS IPA
 on:
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "发布 Release 的 tag（如 v0.2.46）；留空则只构建不发布"
-        required: false
-        default: ""
-      release_notes:
-        description: "Release 说明（支持 Markdown）"
-        required: false
-        default: ""
-  push:
-    branches: ["main"]
-    tags: ["v*"]
+      build_tipa:
+        description: 同时打包 TIPA
+        type: boolean
+        default: false
+      build_sunrise:
+        description: 构建 Sunrise 引擎
+        type: boolean
+        default: false
+      bundle_jres:
+        description: 内置 Java 运行时
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-
+  contents: read
 concurrency:
-  # v0.2.47：发布（dispatch）与常规 push 分组 —— v0.2.46 期间两度踩中
-  # 「push 挤掉发布 run」：同 ref 同组且无条件 cancel-in-progress 会把
-  # 正在跑的发布 run 取消。现 dispatch 按 release_tag 细分（不同 tag 互不影响，
-  # 同 tag 重发取消旧 run），push 仍保留同 ref 互斥取消。
-  group: ios-${{ github.event_name == 'workflow_dispatch' && format('rel-{0}', inputs.release_tag) || format('ci-{0}', github.ref) }}
-  cancel-in-progress: true
-
+  group: quartz-probe-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
     # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26 系列）；
@@ -53,10 +31,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # Sunrise 引擎 submodule（third_party/sunrise + 四 fork 子 submodule）：
-          # 阶段二引擎腿 libsunrise_embed.a 需 crates/sunrise-embed 的路径依赖
-          # 真实在位（docs/SUNRISE.md）。
-          submodules: recursive
+          submodules: ${{ inputs.build_sunrise && 'recursive' || false }}
 
       # ---- 工具链 ----
       - name: Rust stable + iOS target
@@ -71,8 +46,9 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install xcodegen ldid
-          xcodegen --version && ldid -V 2>/dev/null || true
+          command -v xcodegen || brew install xcodegen
+          command -v ldid || brew install ldid
+          command -v xcodegen && command -v ldid
 
       - name: Node 20
         uses: actions/setup-node@v4
@@ -108,6 +84,7 @@ jobs:
       # + 引擎树（实测占整条 iOS 腿 15-25 分钟，是最大单项）。独立 target 缓存，
       # key 绑 lock + 上游补丁（patch 变更 = 引擎行为变更，必须失效重建）。
       - name: 缓存·cargo target（Sunrise 引擎 isolated workspace）
+        if: inputs.build_sunrise
         uses: actions/cache@v4
         with:
           path: crates/sunrise-embed/target
@@ -132,6 +109,7 @@ jobs:
       # 打包步只剩本地 cp（秒级）。key 钉死文件集，换包时手动 bump 键后缀。
       # 入口锚点四包 libjli 全在位才算命中（cache 半途失败不误判）。
       - name: 缓存·JRE stage（下载/解包/伪签产物）
+        if: inputs.bundle_jres
         uses: actions/cache@v4
         with:
           path: .jres-stage
@@ -176,8 +154,15 @@ jobs:
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
 
+      - name: Link disabled engine commands only
+        if: ${{ !inputs.build_sunrise }}
+        run: |
+          DIR=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+          xcrun --sdk iphoneos clang -target arm64-apple-ios14.0 -c scripts/ios-tools/sunrise-disabled.c -o "$RUNNER_TEMP/disabled.o"
+          xcrun libtool -static -o "$DIR/libsunrise_embed.a" "$RUNNER_TEMP/disabled.o"
       # ---- Sunrise 引擎宿主（阶段二：libsunrise_embed.a 并列链接）----
       - name: 构建 Sunrise 引擎宿主（aarch64-apple-ios）
+        if: inputs.build_sunrise
         run: |
           # 上游补丁（scripts/sunrise-embed.patch：entry 显式传参 + SurfaceSource
           # 外部 surface + embed 钩子 + 移动端适配，docs/SUNRISE.md 阶段二）。
@@ -227,16 +212,15 @@ jobs:
           grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令！）"
 
       # ---- 打包 ipa / tipa ----
-      - name: 打包未签名 IPA + TrollStore TIPA
+      - name: Package Quartz IPA
+        env:
+          BUILD_TIPA: ${{ inputs.build_tipa }}
+          BUNDLE_JRES: ${{ inputs.bundle_jres }}
         run: |
           # v0.2.48：只认 Release-iphoneos 产品目录 —— project.yml configs 已
           # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
           # 配置名不匹配），此处立即报错而非把 debug 包（devUrl + 空资产）
           # 悄悄打包上架（v0.2.47 真机事故根因）。
-          # v0.2.59 运行期下载语义变化：jre17/21 随包内置（下方解包进 Payload，
-          #   runtime.rs 侧 install_dir bundle 优先 + download_and_install 早退，
-          #   运行期不再下载）；v0.2.62 起全部收录版本 8/25 一并内置 + jres
-          #   全量 ldid 伪签，运行期下载链封死（下载的 dylib 无法签名，必崩）。
           PROD=apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/Release-iphoneos
           test -d "$PROD" || { echo "未找到 Release-iphoneos 产品目录（配置回落 debug？）"; ls apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/; exit 1; }
           APP=$(find "$PROD" -type d -name "*.app" | head -1)
@@ -278,17 +262,7 @@ jobs:
             xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | head -20 || true
             exit 1
           fi
-          # v0.2.59 内置签名 JRE：运行期下载的 dylib 无签名，AMFI 必拒
-          # （dlopen code signature invalid 实机事故）。JRE 随包内置 ——
-          # AltStore/SideStore 导入重签会覆盖 jres 内全部 Mach-O，dlopen 即
-          # 合法；TrollStore 通道无签名校验同样受益。来源与本仓 runtime-assets
-          # release 同源（runtime.rs spec_for_ios 字节级对齐）。
-          # v0.2.62 根修（「Java 版启动直接闪退」第二根因）：
-          # ① jre8/25 也随包内置 —— 此前仅 17/21 内置，MC 26.x 需要 Java 25，
-          #    运行期下载的 dylib 无法签名（下载链已封死，见 runtime.rs）；
-          # ② ldid 伪签 jres 内全部 Mach-O —— 此前 tipa 渠道只签主二进制，
-          #    jres 内 libjli/libjvm 等全部裸奔，dlopen 即 code signature
-          #    invalid（AltStore 重签只覆盖 .app 内文件，且顺序不保证）。
+          if [ "$BUNDLE_JRES" = true ]; then
           # ---- JRE stage：下载/解包/伪签只在缓存未命中时做一次（v0.2.68）----
           # stage 目录 .jres-stage 由上方缓存步跨 run 复用；命中时本段只剩
           # 本地 cp 进 Payload（秒级）。四包文件名钉死，产物确定可缓存。
@@ -375,108 +349,39 @@ jobs:
             cp -R "$STAGE/jre$MJ" "$APPDIR/jres/jre$MJ"
           done
           du -sh "$APPDIR/jres"
+          else
+            rm -rf "$APPDIR/jres"
+          fi
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
           OUT="Quartz-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -qr "$OUT" Payload
-          # v0.2.53 tipa 根修：此前 tipa 是 ipa 原样拷贝 —— TrollStore 安装后
-          # 无任何内核权限（无 increased-memory-limit / memorystatus /
-          # no-sandbox），JIT 自动开启与内存上限解除全部落空。现 ldid 伪签 +
-          # quartz-trollstore.entitlements 完整注入（entitlements 文件注释里
-          # 「.tipa 由 CI ios.yml 用本文件重签」自此兑现）。
-          # v0.2.68 提速③：tipa 不再整包重压 —— ipa 先压完（未签名态），
-          # ldid 重签主二进制后对 tipa 只更新该单条目（zip update 模式，
-          # 条目路径与 ipa 内完全一致），省一次 ~1GB 全量 zip。
+          unzip -tq "$OUT"
+          if [ "$BUNDLE_JRES" != true ]; then
+            unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
+            if grep -E '/(jres/|java_runtimes/|libjvm[.]dylib$|libjli[.]dylib$)' "$RUNNER_TEMP/ipa-files"; then
+              echo "::error::Unexpected bundled Java runtime"
+              exit 1
+            fi
+          fi
+          shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$BUILD_TIPA" = true ]; then
           TIPA="Quartz-${VERSION}-ios-arm64.tipa"
           cp "$OUT" "$TIPA"
           ldid -S"$PWD/apps/shell-tauri/src-tauri/gen/apple/entitlements/quartz-trollstore.entitlements" "$APPDIR/$EXEC"
           zip -q "$TIPA" "$APPDIR/$EXEC"
-          # ---- v0.2.67 ① 分卷 zip：单文件太大下载慢（用户反馈），拆成
-          # 两卷 .zip.001/.002 —— 可分次/并发下载后合并还原：
-          #   macOS/Linux：cat <名>.zip.001 <名>.zip.002 > <名>
-          #   Windows：copy /b <名>.zip.001+<名>.zip.002 <名>
-          # （同时保留单文件 ipa/tipa，旧路径不受影响；cat 合并产物与
-          #   原文件逐字节一致 —— split 纯切割无重编码）
-          split_zip() {
-            local F="$1"
-            local SIZE HALF
-            # macOS 跑这步：BSD stat 无 GNU -c（run 48035305257 实锤
-            # stat: illegal option -- c），wc -c 跨平台；split 的 -n/-b
-            # 组合与 -d 起始编号（.000 起）在 BSD 上都有坑，head/tail
-            # 逐字节切割直出 .zip.001/.002（cat 合并 md5 与原文件一致，
-            # 奇偶尺寸本地实锤）。
-            SIZE=$(wc -c < "$F" | tr -d ' ')
-            HALF=$(( (SIZE + 1) / 2 ))
-            head -c "$HALF" "$F" > "$F.zip.001"
-            tail -c "+$((HALF + 1))" "$F" > "$F.zip.002"
-            ls -la "$F".zip.*
-          }
-          split_zip "$OUT"
-          split_zip "$TIPA"
-          # ---- v0.2.67 ② 预伪签 JRE 包：iOS「在线下载 JRE」重新开放 ----
-          # 运行期下载必崩的根因是下载的 Mach-O 无签名（AMFI 拒），本步把
-          # ldid 伪签后的 jres 原样打包上传 release：设备侧下载到的每个
-          # Mach-O 已带完整 ad-hoc 签名，dlopen 合法（TrollStore 渠道；
-          # AltStore/SideStore 渠道运行期无重签，仍走随包内置）。布局与
-          # 上游原始包同（tar 顶层 ./ 无包装目录），runtime.rs spec_for_ios
-          # 预伪签名直连下载解包即用。
-          # v0.2.68：预伪签包同样进 stage 缓存 —— 四包内容确定，压缩一次
-          # 跨 run 复用（XZ_OPT=-T0 多线程，单次压缩也从 4-8 分钟降到分钟级）。
-          JRE_PRESIGNED=""
-          for MJ in 17 21 25 8; do
-            PJ="jre${MJ}-ios-arm64-presigned.tar.xz"
-            if [ ! -f "$STAGE/$PJ" ]; then
-              tar -cJf "$STAGE/$PJ" -C "$STAGE/jre$MJ" .
-            fi
-            cp "$STAGE/$PJ" "$PJ"
-            JRE_PRESIGNED="$JRE_PRESIGNED $PJ"
-          done
-          ls -la $JRE_PRESIGNED
-          cp scripts/ios-download-notes.txt iOS-下载合并说明.txt
-          ls -la *.ipa *.tipa *.zip.0* $JRE_PRESIGNED iOS-下载合并说明.txt
-          echo "IPA=$OUT" >> "$GITHUB_ENV"
-          echo "TIPA=$TIPA" >> "$GITHUB_ENV"
-          echo "JRE_PRESIGNED=$JRE_PRESIGNED" >> "$GITHUB_ENV"
-
-      - name: 上传构建产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-ipa
-          path: |
-            ${{ env.IPA }}
-            ${{ env.TIPA }}
-            ${{ env.IPA }}.zip.001
-            ${{ env.IPA }}.zip.002
-            ${{ env.TIPA }}.zip.001
-            ${{ env.TIPA }}.zip.002
-            jre17-ios-arm64-presigned.tar.xz
-            jre21-ios-arm64-presigned.tar.xz
-            jre25-ios-arm64-presigned.tar.xz
-            jre8-ios-arm64-presigned.tar.xz
-            iOS-下载合并说明.txt
-          retention-days: 30
-
-      - name: 发布 Release（手动指定 release_tag 时）
-        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
-          NOTES: ${{ inputs.release_notes }}
-          # IPA/TIPA 由打包步骤写入 GITHUB_ENV（workspace 相对路径）
-        run: |
-          # 与 android.yml 同款 gh CLI upsert（2026-12-02 实证切换）：
-          # softprops/action-gh-release 对 Android 侧 gh release create 先建的
-          # Release 做 update-a-release 时 403「Resource not accessible by
-          # integration」——v0.2.46 双端同 tag 发布路径实测踩坑；gh CLI 的
-          # view/upload --clobber/create 流程在 android.yml 已两轮验证可用。
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$IPA" "$TIPA" \
-              "$IPA.zip.001" "$IPA.zip.002" "$TIPA.zip.001" "$TIPA.zip.002" \
-              $JRE_PRESIGNED "iOS-下载合并说明.txt" --clobber
-          else
-            gh release create "$TAG" "$IPA" "$TIPA" \
-              "$IPA.zip.001" "$IPA.zip.002" "$TIPA.zip.001" "$TIPA.zip.002" \
-              $JRE_PRESIGNED "iOS-下载合并说明.txt" \
-              --title "$TAG · iOS 构建产物" --notes "$NOTES"
           fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Quartz-IPA
+          path: Quartz-*.ipa
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: inputs.build_tipa
+        with:
+          name: Quartz-TIPA
+          path: Quartz-*.tipa
+          if-no-files-found: error
+          compression-level: 0
