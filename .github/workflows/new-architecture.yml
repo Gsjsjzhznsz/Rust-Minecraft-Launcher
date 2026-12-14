@@ -1,0 +1,251 @@
+name: 新架构
+on:
+  push:
+    branches: ['新架构']
+    paths: ['ios/q2/build.txt']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: quartz-new-architecture-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26 系列）；
+    # macos-15-intel = x86_64 标准线：排队短（用户裁定），交叉编译到
+    # aarch64-apple-ios 由 rustup/LLVM 原生支持，产物仍为 iOS 真机 arm64。
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ---- 工具链 ----
+      - name: Test instructions
+        run: cat ios/q2/README.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Rust stable + iOS target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-ios
+          rustc --version && cargo --version
+
+      - name: Install pinned XcodeGen and ldid locally
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/quartz-tools"
+          mkdir -p "$tools"
+          cd "$tools"
+          curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip
+          curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
+          echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          chmod +x xcodegen/bin/xcodegen ldid
+          echo "$tools/xcodegen/bin" >> "$GITHUB_PATH"
+          echo "$tools" >> "$GITHUB_PATH"
+          ./xcodegen/bin/xcodegen --version
+          file ./ldid
+
+      - name: Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+
+      # ---- 缓存 ----
+      # v0.2.47 修复 + iOS 提速核心：缓存路径原为 github.workspace/target ——
+      # src-tauri 是独立 package（自带空 [workspace]），cargo build 实际产出在
+      # apps/shell-tauri/src-tauri/target，旧路径缓存的是空目录 → iOS cargo
+      # 全量重编从未命中过缓存。修正后 Rust 无改动时仅做依赖校验（分钟级）。
+      # v0.2.54：registry/git 与 target 拆分 —— registry 键与 sim 腿
+      # （ios-preview.yml）共享（同 lock，跨 workflow 可读），target 键按
+      # triple 独立（v3 语义，与旧 ios-cargo-v2 键隔离避免布局混淆）。
+      - name: 缓存·cargo registry/git（与 sim 腿共享）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-registry-v1-
+      - name: 缓存·cargo target（aarch64-apple-ios）
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/target
+          key: ios-cargo-v3-aarch64-apple-ios-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: ios-cargo-v3-aarch64-apple-ios-
+      # UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入（源码/入口/lock/
+      # 配置 + tauri.conf.json —— __APP_VERSION__ 从 conf 注入）。Rust-only
+      # 改动时命中，整段跳过 npm ci + vite build（mac runner 省 1-2 分钟）。
+      # v0.2.54：键名统一 ui-dist-*（与 android.yml / ios-preview.yml 同键共享）。
+      - name: 缓存·UI 产物（ui/dist）
+        id: ui-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/ui/dist
+          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
+      # ---- UI 构建（frontendDist，必须先于 cargo build）----
+      - name: 构建 UI（ui/dist）
+        if: steps.ui-cache.outputs.cache-hit != 'true'
+        run: |
+          cd apps/shell-tauri/ui
+          npm ci
+          npm run build
+          ls -la dist | head
+
+      # ---- Rust staticlib（libquartz_shell_lib.a → libapp.a）----
+      - name: 构建 Rust（aarch64-apple-ios）
+        run: |
+          cd apps/shell-tauri/src-tauri
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          # custom-protocol（官方模板 feature，v0.2.48 落进 Cargo.toml [features]）
+          # 生产构建必须显式启用，dev 判定与资产嵌入双锚点（2026-12-02 实机根治）：
+          # 1) tauri-macros generate_context! 对本 crate 求
+          #    cfg!(feature = "custom-protocol") —— 缺省则 dev=true，资产表嵌空
+          #    且运行时回落 devUrl；启用后 frontendDist（../ui/dist，上文已先
+          #    构建）在编译期编入 staticlib；
+          # 2) tauri crate build.rs cargo:dev=.. -> DEP_TAURI_DEV -> 应用侧
+          #    cfg_alias("dev", ...) —— 运行时据此选 devUrl 或 tauri://localhost。
+          # tauri ios build 由 CLI 自动带上，本流水线直调 cargo 必须手动补齐；
+          # 裸 cargo build 的包真机加载必败（「Failed to request
+          # http://localhost:5173/」）。
+          cargo build --target aarch64-apple-ios --lib --release \
+            --features custom-protocol
+          LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
+          test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
+          # v0.2.48：路径大小写与 Xcode CONFIGURATION 对齐（Release）——
+          # pre-build script 以 ${CONFIGURATION}=Release 检测预构建产物，
+          # APFS 虽大小写不敏感，显式一致避免依赖文件系统语义。
+          mkdir -p gen/apple/Externals/arm64/Release
+          cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
+          ls -la gen/apple/Externals/arm64/Release/
+
+      - name: Link disabled engine commands only
+        run: |
+          DIR=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+          xcrun --sdk iphoneos clang -target arm64-apple-ios14.0 -c scripts/ios-tools/sunrise-disabled.c -o "$RUNNER_TEMP/disabled.o"
+          xcrun libtool -static -o "$DIR/libsunrise_embed.a" "$RUNNER_TEMP/disabled.o"
+      # ---- Xcode 工程 + 构建 ----
+      - name: xcodegen 生成工程
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          xcodegen generate
+
+      - name: xcodebuild（未签名，iphoneos）
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          set -o pipefail
+          # v0.2.56：工程 entitlements 基准挂 QuartzLaunch.entitlements（JIT
+          # 门禁 + 内存解除六键，gen/apple 根目录）。CODE_SIGNING_ALLOWED=NO
+          # 下本构建不签名、该设置不进入产物 —— 声明性基准；TrollStore .tipa
+          # 的真实注入在下方打包步骤（ldid -S + quartz-trollstore.entitlements
+          # 超集，v0.2.53 已接线）。
+          xcodebuild -project quartz-shell-tauri.xcodeproj \
+            -scheme quartz-shell-tauri_iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            build 2>&1 | tee /tmp/xcodebuild.log | tail -40
+          # v0.2.64：留全量链接诊断 —— Ld 行含 OTHER_LDFLAGS 实际传递值
+          #（-exported_symbol 首轮 CI 实测被 ld-prime 接受未生效，导出问题
+          # 只能靠链接命令行 + 导出断言双面夹击定位）
+          grep -m2 -A1 "^Ld " /tmp/xcodebuild.log || echo "（未见 Ld 行：增量构建无链接或日志格式变化）"
+          grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令！）"
+
+      # ---- 打包 ipa / tipa ----
+      - name: Package Quartz IPA
+        run: |
+          # v0.2.48：只认 Release-iphoneos 产品目录 —— project.yml configs 已
+          # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
+          # 配置名不匹配），此处立即报错而非把 debug 包（devUrl + 空资产）
+          # 悄悄打包上架（v0.2.47 真机事故根因）。
+          PROD=apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/Release-iphoneos
+          test -d "$PROD" || { echo "未找到 Release-iphoneos 产品目录（配置回落 debug？）"; ls apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/; exit 1; }
+          APP=$(find "$PROD" -type d -name "*.app" | head -1)
+          test -n "$APP" || { echo "未找到 .app 产物"; exit 1; }
+          echo "APP=$APP"
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+          APPDIR=$(ls -d Payload/*.app | head -1)
+          EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
+          test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
+          # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
+          # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
+          # 重入宿主 main 跑 JavaMain。dyld4 语义：主二进制有 trie 时只查 trie
+          # （符号表回退被短路），ld-prime 默认不导出可执行普通符号且
+          # -exported_symbols_list 实测不生效（run #65/#67）→ 主二进制 trie 缺
+          # _main（警告）；确定性命中点是 jlihook dylib（下方构建，桥接层
+          # RTLD_GLOBAL dlopen 后 apple_main 按加载序扫到其导出 _main）。
+          if xcrun dyld_info -exports "$APPDIR/$EXEC" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
+            echo "主二进制导出 _main（链接器兜底路径就绪）"
+          else
+            echo "::warning::主二进制导出表缺 _main（ld-prime 默认行为）—— jlihook dylib 为 dlsym 命中点（下方构建并断言）"
+          fi
+          # jlihook dylib 构建（_main trampoline，源码 jlihook/QuartzJliHook.c，
+          # 桥接 QuartzIosBridge.m 首遍 JLI_Launch 前 RTLD_GLOBAL dlopen +
+          # quartz_jlihook_set 注入指针；Prisma/Amethyst -fuse-ld=lld 全量导出
+          # 同语义等价）。
+          HL_SRC="apps/shell-tauri/src-tauri/gen/apple/jlihook/QuartzJliHook.c"
+          HL_OUT="$APPDIR/libquartzjlihook.dylib"
+          SDK=$(xcrun -sdk iphoneos -show-sdk-path)
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib \
+            -isysroot "$SDK" -install_name @executable_path/libquartzjlihook.dylib \
+            -o "$HL_OUT" "$HL_SRC" \
+            || { echo "jlihook dylib 构建失败"; exit 1; }
+          ldid -S "$HL_OUT" || { echo "jlihook dylib 伪签失败"; exit 1; }
+          if xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
+            echo "jlihook dylib 导出 _main 验证通过（apple_main dlsym 命中点就绪）"
+          else
+            echo "::error::jlihook dylib 未导出 _main —— apple_main dlsym(RTLD_DEFAULT,\"main\") 将失败 exit(1)（Java 版启动闪退根因回归）"
+            xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | head -20 || true
+            exit 1
+          fi
+
+          rm -rf "$APPDIR/jres"
+          cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
+          mkdir -p "$APPDIR/Frameworks"
+          manifest="$PWD/ios/q2/angle.sha256"
+          (
+            cd "$APPDIR/Frameworks"
+            base=https://raw.githubusercontent.com/AngelAuraMC/Amethyst-iOS/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/resources/Frameworks
+            while read -r hash path; do
+              mkdir -p "$(dirname "$path")"
+              curl -fsSL --retry 3 "$base/$path" -o "$path"
+            done < "$manifest"
+            shasum -a 256 -c "$manifest"
+            for lib in libEGL libGLESv2; do
+              bin="$lib.framework/$lib"
+              xcrun lipo "$bin" -verify_arch arm64
+              xcrun otool -L "$bin"
+              xcrun nm -gU "$bin" > "$RUNNER_TEMP/$lib.exports"
+            done
+            grep -w _eglSwapBuffers "$RUNNER_TEMP/libEGL.exports"
+            grep -w _glDrawArrays "$RUNNER_TEMP/libGLESv2.exports"
+          )
+          VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
+          OUT="Quartz-${VERSION}-ios-arm64.ipa"
+          # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
+          # get-task-allow → CS_DEBUGGED 通道可开 JIT）
+          zip -qr "$OUT" Payload
+          unzip -tq "$OUT"
+            unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
+            if grep -E '/(jres/|java_runtimes/|libjvm[.]dylib$|libjli[.]dylib$)' "$RUNNER_TEMP/ipa-files"; then
+              echo "::error::Unexpected bundled Java runtime"
+              exit 1
+            fi
+          shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Quartz-Q2-IPA
+          path: Quartz-*.ipa
+          if-no-files-found: error
+          compression-level: 0
