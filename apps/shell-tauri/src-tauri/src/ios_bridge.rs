@@ -17,11 +17,17 @@ use crate::LaunchLog;
 use quartz_core::runtime;
 use std::ffi::{c_char, c_int, CString};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex,
+};
 use tauri::Emitter;
+
+static LOG_TAIL_GEN: AtomicU64 = AtomicU64::new(0);
 
 // ObjC 桥 C ABI（libapp.a 同链接单元，链接期符号解析）。
 extern "C" {
+    fn quartz_ios_set_log_file(path: *const c_char);
     fn quartz_ios_probe_environment(out_buf: *mut c_char, out_len: c_int) -> c_int;
     fn quartz_ios_launch_game(plan_json: *const c_char, jre_root: *const c_char) -> c_int;
     fn quartz_ios_last_error(out_buf: *mut c_char, out_len: c_int) -> c_int;
@@ -278,6 +284,38 @@ pub fn launch_in_process(
         return Err(format!("RUNTIME_MISSING:{major}"));
     }
 
+    // 先绑定 ObjC 日志文件路径并写入启动头，确保 JIT/DyldLV/Host/JVM 全链路落盘
+    if let Ok(log_c) = CString::new(log_path.to_string_lossy().as_bytes()) {
+        unsafe { quartz_ios_set_log_file(log_c.as_ptr()) };
+    }
+    if let Ok(mut guard) = log_file.lock() {
+        if let Some(f) = guard.as_mut() {
+            let _ = writeln!(
+                f,
+                "==== Quartz launch {version_id} (java {}, in-process JLI) ====",
+                plan.java_major
+            );
+            let _ = writeln!(f, "mode: in-process JLI_Launch (iOS, QuartzIosBridge.m)");
+            let _ = writeln!(f, "main_class: {}", plan.main_class);
+            let _ = writeln!(f, "jre_root: {}", jre_root.display());
+            let _ = writeln!(f, "working_dir: {}", plan.working_dir.display());
+            let _ = writeln!(f, "natives_dir: {}", plan.natives_dir.display());
+            let _ = writeln!(f, "configured_memory_mb: {}", plan.memory_mb);
+            let _ = f.flush();
+        }
+    }
+    let _ = app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: format!(
+                "[quartz] 启动模式：iOS 同进程 JLI_Launch（{version_id}，java {}，log={}）",
+                plan.java_major,
+                log_path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        },
+    );
+
     let _ = app.emit(
         "launch://progress",
         &serde_json::json!({
@@ -295,6 +333,81 @@ pub fn launch_in_process(
     // 参数原位替换（quartz-core jvmops 保证唯一出现），无则插入队首 ——
     // 替换/插入语义与既有 -Xmx 处理逻辑对齐，动态值即最终值。
     set_xmx_arg(&mut plan.jvm_args, resolved_mem);
+    let mem_line = format!(
+        "[quartz] 内存解析完成：-Xmx{}M（配置={}M，jvm_args={} 条，classpath={} 条）",
+        resolved_mem,
+        plan.memory_mb,
+        plan.jvm_args.len(),
+        plan.classpath.len()
+    );
+    if let Ok(mut guard) = log_file.lock() {
+        if let Some(f) = guard.as_mut() {
+            let _ = writeln!(f, "{mem_line}");
+            let _ = f.flush();
+        }
+    }
+    let _ = app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: mem_line,
+        },
+    );
+
+    // 启动实时日志尾部转发线程：将 ObjC QLOG / [host] / dup2 stdout+stderr 逐行推入 launch://log
+    let tail_gen = LOG_TAIL_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let tail_stop = Arc::new(AtomicBool::new(false));
+    let tail_stop_bg = tail_stop.clone();
+    let tail_path = log_path.to_path_buf();
+    let tail_app = app.clone();
+    let mut tail_offset = std::fs::metadata(log_path).map(|m| m.len()).unwrap_or(0);
+    let tail_handle = std::thread::spawn(move || {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut partial = String::new();
+        loop {
+            if LOG_TAIL_GEN.load(Ordering::Acquire) != tail_gen {
+                break;
+            }
+            if let Ok(mut f) = std::fs::File::open(&tail_path) {
+                if let Ok(len) = f.metadata().map(|m| m.len()) {
+                    if len > tail_offset && f.seek(SeekFrom::Start(tail_offset)).is_ok() {
+                        let mut buf = Vec::new();
+                        if f.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                            tail_offset += buf.len() as u64;
+                            partial.push_str(&String::from_utf8_lossy(&buf));
+                            while let Some(pos) = partial.find('\n') {
+                                let line = partial[..pos].trim_end_matches('\r').to_string();
+                                partial.drain(..=pos);
+                                if !line.is_empty() {
+                                    let _ = tail_app.emit(
+                                        "launch://log",
+                                        &LaunchLog {
+                                            source: "game".into(),
+                                            line,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if tail_stop_bg.load(Ordering::Acquire) {
+                let rem = partial.trim();
+                if !rem.is_empty() {
+                    let _ = tail_app.emit(
+                        "launch://log",
+                        &LaunchLog {
+                            source: "game".into(),
+                            line: rem.to_string(),
+                        },
+                    );
+                }
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    });
 
     let _ = app.emit(
         "launch://progress",
@@ -307,7 +420,11 @@ pub fn launch_in_process(
     );
 
     // ---- v0.2.53 JIT 门禁（同进程 JVM 无 JIT 必败，硬前提）----
-    ensure_jit_ios(&app)?;
+    if let Err(e) = ensure_jit_ios(&app) {
+        tail_stop.store(true, Ordering::Release);
+        let _ = tail_handle.join();
+        return Err(e);
+    }
 
     let _ = app.emit(
         "launch://progress",
@@ -322,21 +439,16 @@ pub fn launch_in_process(
     // ---- v0.2.56 JIT 门禁最终快照（Prisma 实测口径：JVM dlsym pJLI_Launch
     // 同进程启动，必须在 JLI_Launch 前探测并告警；csops 只读 CS_DEBUGGED，
     // 不自己打标志 —— 授予只能来自外部调试器附加）----
-    // 状态行双通道：stderr（quartz-bridge ios_bridge 日志机制）+
-    // launch://log（本壳层启动日志通道），同字符串便于日志 grep。
-    // 未解锁不阻塞启动：上方 ensure_jit_ios 深链门禁已尽力开启，此处
-    // 如实记录遗留状态（不阻塞 = Prisma 同款非硬门禁语义）。
     let jit_line = quartz_ios_host::pojav::ios_jit_status_line();
-    let _ = app.emit(
-        "launch://log",
-        &LaunchLog {
-            source: "quartz".into(),
-            line: jit_line.into(),
-        },
-    );
+    if let Ok(mut guard) = log_file.lock() {
+        if let Some(f) = guard.as_mut() {
+            let _ = writeln!(f, "{jit_line}");
+            let _ = f.flush();
+        }
+    }
 
     // plan_json（ObjC 桥 NSJSONSerialization 解析口径）；log_file 供桥 dup2
-    // 重定向 JVM stdout/stderr —— 与本文件下方写头的日志同一文件（追加模式）。
+    // 重定向 JVM stdout/stderr —— 与本文件写头的日志同一文件（追加模式）。
     let plan_json = serde_json::json!({
         "jvm_args": plan.jvm_args,
         "classpath": plan.classpath.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
@@ -353,50 +465,22 @@ pub fn launch_in_process(
     let root_c = CString::new(jre_root.to_string_lossy().as_ref())
         .map_err(|e| format!("jre_root 含 NUL：{e}"))?;
 
-    // 日志文件头（与 Android :game 模式同格式）
-    if let Ok(mut guard) = log_file.lock() {
-        if let Some(f) = guard.as_mut() {
-            let _ = writeln!(
-                f,
-                "==== Quartz launch {version_id} (java {}, in-process JLI) ====",
-                plan.java_major
-            );
-            let _ = writeln!(f, "mode: in-process JLI_Launch (iOS, QuartzIosBridge.m)");
-            let _ = writeln!(f, "main_class: {}", plan.main_class);
-            let _ = writeln!(f, "jre_root: {}", jre_root.display());
-            let _ = f.flush();
-        }
-    }
-    let _ = app.emit(
-        "launch://log",
-        &LaunchLog {
-            source: "quartz".into(),
-            line: format!(
-                "[quartz] 启动模式：iOS 同进程 JLI_Launch（{version_id}，java {}）",
-                plan.java_major
-            ),
-        },
-    );
-
     let rc = unsafe { quartz_ios_launch_game(plan_c.as_ptr(), root_c.as_ptr()) };
     // 诊断信息先读回（launch 失败时 last_error 有原文），同步落盘到 launch-*.log 与 launcher-*.log
     let diag = last_error_text();
     let diag_line = format!("[quartz] quartz_ios_launch_game rc={rc} diag={diag}");
     if let Ok(mut guard) = log_file.lock() {
         if let Some(f) = guard.as_mut() {
-            let _ = writeln!(f, "{jit_line}");
             let _ = writeln!(f, "{diag_line}");
             let _ = f.flush();
         }
     }
     crate::launcher_log(&diag_line);
-    let _ = app.emit(
-        "launch://log",
-        &LaunchLog {
-            source: "quartz".into(),
-            line: diag_line,
-        },
-    );
+    if rc < 0 {
+        std::thread::sleep(std::time::Duration::from_millis(160));
+        tail_stop.store(true, Ordering::Release);
+        let _ = tail_handle.join();
+    }
 
     if rc < 0 {
         // 负数 = 启动器侧错误（Prisma 错误码族）；JLI_Launch 阶段失败即终态。
@@ -411,8 +495,45 @@ pub fn launch_in_process(
         let mut analysis_headline: Option<String> = None;
         let mut analysis_severity: Option<String> = None;
         let mut analysis_id: Option<String> = None;
+        // 检查是否生成了 JVM hs_err_pid*.log 并追加到实时日志
+        let mut hs_err_tail = String::new();
+        for dir in [log_path.parent().unwrap_or(log_path), plan.working_dir.as_path()] {
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                let mut latest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("hs_err_") && name.ends_with(".log") {
+                        let mtime = e
+                            .metadata()
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .unwrap_or(std::time::UNIX_EPOCH);
+                        if latest.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+                            latest = Some((mtime, e.path()));
+                        }
+                    }
+                }
+                if let Some((_, hp)) = latest {
+                    if let Ok(body) = std::fs::read_to_string(&hp) {
+                        let head: String = body.lines().take(60).collect::<Vec<_>>().join("\n");
+                        let _ = app.emit(
+                            "launch://log",
+                            &LaunchLog {
+                                source: "quartz".into(),
+                                line: format!("[quartz] 检测到 JVM 崩溃报告：{}", hp.display()),
+                            },
+                        );
+                        hs_err_tail = format!("\n=== {} ===\n{}", hp.display(), head);
+                        break;
+                    }
+                }
+            }
+        }
         if quartz_core::settings::load().crash_analysis.unwrap_or(true) {
-            let game_log = std::fs::read_to_string(log_path).unwrap_or_default();
+            let mut game_log = std::fs::read_to_string(log_path).unwrap_or_default();
+            if !hs_err_tail.is_empty() {
+                game_log.push_str(&hs_err_tail);
+            }
             let jit_state = probe_environment()
                 .get("jit_state")
                 .and_then(|v| v.as_i64())

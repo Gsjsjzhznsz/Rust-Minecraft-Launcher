@@ -1513,6 +1513,40 @@ pub struct LogEntry {
 /// v0.2.66 热修：同时扫描两个日志目录 —— 游戏日志在 `<根>/logs`，
 /// 启动器事件日志（launcher-*.log）在 `<根>/.minecraft/logs`（paths::logs_dir），
 /// 此前只扫前者导致日志页面永远看不到启动器日志。
+fn collect_hs_err_in_dir(dir: &std::path::Path, depth: usize, out: &mut Vec<(std::time::SystemTime, std::path::PathBuf)>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            collect_hs_err_in_dir(&path, depth - 1, out);
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with("hs_err_") && name.ends_with(".log") {
+                let mtime = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                out.push((mtime, path));
+            }
+        }
+    }
+}
+
+fn find_hs_err_logs() -> Vec<std::path::PathBuf> {
+    let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    for dir in [paths::game_root().join("logs"), paths::logs_dir()] {
+        collect_hs_err_in_dir(&dir, 1, &mut found);
+    }
+    collect_hs_err_in_dir(&paths::game_root().join(".minecraft").join("instances"), 4, &mut found);
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
 #[tauri::command]
 fn list_logs() -> Vec<LogEntry> {
     let mut out: Vec<LogEntry> = Vec::new();
@@ -1528,6 +1562,7 @@ fn list_logs() -> Vec<LogEntry> {
                 if !(name.starts_with("launch-") && name.ends_with(".log"))
                     && !(name.starts_with("game-") && name.ends_with(".log"))
                     && !(name.starts_with("launcher-") && name.ends_with(".log"))
+                    && !(name.starts_with("hs_err_") && name.ends_with(".log"))
                     && name != "quartz-crash.log"
                 {
                     continue;
@@ -1605,6 +1640,26 @@ fn list_logs() -> Vec<LogEntry> {
             });
         }
     }
+    for path in find_hs_err_logs() {
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::metadata(&path) {
+            out.push(LogEntry {
+                name,
+                size: meta.len(),
+                modified_ms: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+            });
+        }
+    }
     out.sort_by_key(|e| std::cmp::Reverse(e.modified_ms));
     out.truncate(16);
     out
@@ -1631,6 +1686,11 @@ fn read_log_tail(name: String) -> Result<String, String> {
             .flatten()
             .find(|p| p.is_file())
             .ok_or("引擎日志不存在（本机尚未启动过 Rust 26.3）")?
+    } else if name.starts_with("hs_err_") && name.ends_with(".log") {
+        find_hs_err_logs()
+            .into_iter()
+            .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(name.as_str()))
+            .ok_or("未找到对应 hs_err 日志")?
     } else if name.starts_with("launcher-") {
         paths::logs_dir().join(&name)
     } else {
@@ -1720,6 +1780,22 @@ fn export_diagnostic_bundle(console_tail: Option<String>) -> Result<String, Stri
             if let Some(body) = read_tail_file(&cand, 80) {
                 sections.push(format!("=== Sunrise 引擎日志 ===\n{body}"));
                 break;
+            }
+        }
+    }
+    if let Some(hp) = find_hs_err_logs().into_iter().next() {
+        if let Ok(text) = std::fs::read_to_string(&hp) {
+            let head: String = text
+                .lines()
+                .take(160)
+                .map(|l| clamp_chars(l, 500))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !head.is_empty() {
+                sections.push(format!(
+                    "=== JVM 致命错误报告 ({}) ===\n{head}",
+                    hp.file_name().unwrap_or_default().to_string_lossy()
+                ));
             }
         }
     }
@@ -6668,6 +6744,12 @@ async fn launch_game(
         // 持久化启动日志（:game 进程直写本文件，主进程 tail 转发到 WebView）
         let logs_dir = paths::game_root().join("logs");
         let _ = std::fs::create_dir_all(&logs_dir);
+        if !plan.jvm_args.iter().any(|a| a.starts_with("-XX:ErrorFile=")) {
+            plan.jvm_args.push(format!(
+                "-XX:ErrorFile={}",
+                logs_dir.join("hs_err_%p.log").display()
+            ));
+        }
         let log_path = logs_dir.join(format!(
             "launch-{}.log",
             std::time::SystemTime::now()

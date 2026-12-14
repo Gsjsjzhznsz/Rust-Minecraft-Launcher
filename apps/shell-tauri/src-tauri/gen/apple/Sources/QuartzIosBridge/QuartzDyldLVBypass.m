@@ -37,6 +37,43 @@
 // 串行启动路径，os_unfair_lock 护幂等缓存。
 
 #import "QuartzDyldLVBypass.h"
+#include <fcntl.h>
+#include <pthread.h>
+#include <string.h>
+#include <unistd.h>
+
+static pthread_mutex_t gQuartzLogLock = PTHREAD_MUTEX_INITIALIZER;
+static char gQuartzLogPath[1024] = {0};
+
+void quartz_ios_set_log_file(const char *path) {
+    pthread_mutex_lock(&gQuartzLogLock);
+    if (path && path[0]) {
+        strlcpy(gQuartzLogPath, path, sizeof(gQuartzLogPath));
+    } else {
+        gQuartzLogPath[0] = '\0';
+    }
+    pthread_mutex_unlock(&gQuartzLogLock);
+}
+
+void quartz_ios_log_line(NSString *msg) {
+    if (!msg) return;
+    NSLog(@"%@", msg);
+    pthread_mutex_lock(&gQuartzLogLock);
+    if (gQuartzLogPath[0]) {
+        int fd = open(gQuartzLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            const char *utf8 = msg.UTF8String;
+            if (utf8) {
+                (void)write(fd, utf8, strlen(utf8));
+                (void)write(fd, "\n", 1);
+            }
+            close(fd);
+        }
+    }
+    pthread_mutex_unlock(&gQuartzLogLock);
+}
+
+#define QLOG(fmt, ...) quartz_ios_log_line([NSString stringWithFormat:(fmt), ##__VA_ARGS__])
 
 #include <ctype.h>
 #include <dlfcn.h>
@@ -106,7 +143,7 @@ __asm__(".globl _q_vm_protect \n"
 static bool qRedirectFunctionDirect(char *name, void *patchAddr, void *target) {
     kern_return_t kret = q_vm_protect(mach_task_self(), (vm_address_t)patchAddr, sizeof(qPatch), false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
     if (kret != KERN_SUCCESS) {
-        NSLog(@"[DyldLVBypass] vm_protect(RW) fails at line %d", __LINE__);
+        QLOG(@"[DyldLVBypass] vm_protect(RW) fails at line %d", __LINE__);
         return false;
     }
 
@@ -116,11 +153,11 @@ static bool qRedirectFunctionDirect(char *name, void *patchAddr, void *target) {
 
     kret = q_vm_protect(mach_task_self(), (vm_address_t)patchAddr, sizeof(qPatch), false, PROT_READ | PROT_EXEC);
     if (kret != KERN_SUCCESS) {
-        NSLog(@"[DyldLVBypass] vm_protect(RX) fails at line %d", __LINE__);
+        QLOG(@"[DyldLVBypass] vm_protect(RX) fails at line %d", __LINE__);
         return false;
     }
 
-    NSLog(@"[DyldLVBypass] hook %s succeed!", name);
+    QLOG(@"[DyldLVBypass] hook %s succeed!", name);
     return true;
 }
 
@@ -136,7 +173,7 @@ static bool qRedirectFunctionMirrored(char *name, void *patchAddr, void *target)
     vm_prot_t cur_prot, max_prot;
     kern_return_t ret = vm_remap(mach_task_self(), &mirrored, sizeof(qPatch), 0, VM_FLAGS_ANYWHERE, mach_task_self(), (vm_address_t)patchAddr, false, &cur_prot, &max_prot, VM_INHERIT_SHARE);
     if (ret != KERN_SUCCESS) {
-        NSLog(@"[DyldLVBypass] vm_remap() fails at line %d", __LINE__);
+        QLOG(@"[DyldLVBypass] vm_remap() fails at line %d", __LINE__);
         return false;
     }
 
@@ -147,7 +184,7 @@ static bool qRedirectFunctionMirrored(char *name, void *patchAddr, void *target)
     *(void **)((char *)mirrored + 16) = target;
     sys_icache_invalidate((void *)patchAddr, sizeof(qPatch));
 
-    NSLog(@"[DyldLVBypass] hook %s succeed!", name);
+    QLOG(@"[DyldLVBypass] hook %s succeed!", name);
 
     vm_deallocate(mach_task_self(), mirrored, sizeof(qPatch));
     return true;
@@ -163,11 +200,11 @@ static bool qSearchAndPatch(char *name, char *base, char *signature, int length,
     }
 
     if (patchAddr == NULL) {
-        NSLog(@"[DyldLVBypass] hook %s fails line %d", name, __LINE__);
+        QLOG(@"[DyldLVBypass] hook %s fails line %d", name, __LINE__);
         return false;
     }
 
-    NSLog(@"[DyldLVBypass] found %s at %p", name, patchAddr);
+    QLOG(@"[DyldLVBypass] found %s at %p", name, patchAddr);
     return qRedirectFunction(name, patchAddr, target);
 }
 
@@ -264,12 +301,12 @@ static int qHookedFcntl(int fildes, int cmd, void *param) {
 static void qInitBypassDyldLibValidation(void) {
     static BOOL bypassed;
     if (bypassed) {
-        NSLog(@"[DyldLVBypass] init: already armed (fcntl patched=%d)", qBypassFcntlPatched);
+        QLOG(@"[DyldLVBypass] init: already armed (fcntl patched=%d)", qBypassFcntlPatched);
         return;
     }
     bypassed = YES;
 
-    NSLog(@"[DyldLVBypass] init");
+    QLOG(@"[DyldLVBypass] init");
 
     // 变体选择（Prisma Task507 根修同款位掩码语义 —— 原精确匹配会把
     // IS_IOS_26 + HAS_TXM 无 FORCE_MIRRORED 的设备漏进 Direct，
@@ -279,15 +316,15 @@ static void qInitBypassDyldLibValidation(void) {
     //   其余                                     → Direct
     if (qDeviceHasJITFlags(QJIT_FLAG_HAS_TXM) &&
         (qDeviceHasJITFlags(QJIT_FLAG_IS_IOS_26) || qDeviceHasJITFlags(QJIT_FLAG_FORCE_MIRRORED))) {
-        NSLog(@"[DyldLVBypass] Using redirectFunctionMirrored");
+        QLOG(@"[DyldLVBypass] Using redirectFunctionMirrored");
         qRedirectFunction = qRedirectFunctionMirrored;
     } else if (qDeviceHasJITFlags(QJIT_FLAG_FORCE_MIRRORED)) {
         // Prisma 此处走 redirectFunctionHWBreakpoint（main_hook 硬件断点装置）；
         // Quartz 无该基础设施（偏离 A），回落 Direct 并明示局限。
-        NSLog(@"[DyldLVBypass] FORCE_MIRRORED without TXM: HWBreakpoint variant unavailable in Quartz -- falling back to Direct (vm_protect may fail on iOS 26+, status 4 will surface)");
+        QLOG(@"[DyldLVBypass] FORCE_MIRRORED without TXM: HWBreakpoint variant unavailable in Quartz -- falling back to Direct (vm_protect may fail on iOS 26+, status 4 will surface)");
         qRedirectFunction = qRedirectFunctionDirect;
     } else {
-        NSLog(@"[DyldLVBypass] Using redirectFunctionDirect");
+        QLOG(@"[DyldLVBypass] Using redirectFunctionDirect");
         qRedirectFunction = qRedirectFunctionDirect;
     }
 
@@ -319,11 +356,11 @@ static void qInitBypassDyldLibValidation(void) {
         if (fcntlAddr) {
             uint32_t *inst = (uint32_t *)fcntlAddr;
             int32_t offset = ((int32_t)((*inst) << 6)) >> 4;
-            NSLog(@"[DyldLVBypass] Dopamine hook offset = %x", offset);
+            QLOG(@"[DyldLVBypass] Dopamine hook offset = %x", offset);
             qOrigFcntl = (void *)((char *)fcntlAddr + offset);
             qBypassFcntlPatched = qRedirectFunction("dyld_fcntl (Dopamine)", fcntlAddr, qHookedFcntl);
         } else {
-            NSLog(@"[DyldLVBypass] Dopamine hook not found");
+            QLOG(@"[DyldLVBypass] Dopamine hook not found");
         }
     }
 
@@ -332,7 +369,7 @@ static void qInitBypassDyldLibValidation(void) {
     //   同样只写 RW 镜像），SIGBUS 窗口已闭合；保留 SIG_IGN 反而会吞掉
     //   JVM/渲染器阶段的真 SIGBUS（Prisma 在 JLI_Launch 前恢复，本仓前置）。
     signal(SIGBUS, SIG_DFL);
-    NSLog(@"[DyldLVBypass] init done: mmap patched (see above), fcntl patched=%d, SIGBUS restored to SIG_DFL", qBypassFcntlPatched);
+    QLOG(@"[DyldLVBypass] init done: mmap patched (see above), fcntl patched=%d, SIGBUS restored to SIG_DFL", qBypassFcntlPatched);
 }
 
 #pragma mark - ② JIT26 裸函数族 + SIGTRAP 安全网（utils.m 同源）
@@ -417,7 +454,7 @@ static void qJIT26SendJITScript(NSString *script) {
 static BOOL qDeviceCanCreateRXMap(void) {
     uint32_t *map = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_SHARED, -1, 0);
     if (map == MAP_FAILED) {
-        NSLog(@"[DyldLVBypass] DeviceCanCreateRXMap: mmap failed: %s", strerror(errno));
+        QLOG(@"[DyldLVBypass] DeviceCanCreateRXMap: mmap failed: %s", strerror(errno));
         return NO;
     }
     *map = 0xFFFFFFFF;
@@ -488,7 +525,7 @@ static int qDeviceGetJITFlags(BOOL refresh) {
             } else {
                 flags = (int)strtoul(s, NULL, 0);
             }
-            NSLog(@"[JIT] Using overridden JIT flags: 0x%X", flags);
+            QLOG(@"[JIT] Using overridden JIT flags: 0x%X", flags);
         } else {
             if (@available(iOS 26.0, *)) {
                 flags |= QJIT_FLAG_IS_IOS_26;
@@ -503,7 +540,7 @@ static int qDeviceGetJITFlags(BOOL refresh) {
 
         cachedFlags = flags;
         cacheInitialized = YES;
-        NSLog(@"[DyldLVBypass] JIT flags=0x%X (ios26=%d mirrored=%d txm=%d)",
+        QLOG(@"[DyldLVBypass] JIT flags=0x%X (ios26=%d mirrored=%d txm=%d)",
               cachedFlags,
               (cachedFlags & QJIT_FLAG_IS_IOS_26) != 0,
               (cachedFlags & QJIT_FLAG_FORCE_MIRRORED) != 0,
@@ -539,10 +576,10 @@ static void qClearStaleDebuggerPorts(void) {
             if (kr == KERN_SUCCESS && (ptype & MACH_PORT_TYPE_DEAD_NAME)) {
                 task_set_exception_ports(task, masks[i], MACH_PORT_NULL,
                                          behaviors[i], flavors[i]);
-                NSLog(@"[QuartzDyldLV] stale TASK exception port cleared (mask=0x%x) -- brk falls back to SIGTRAP net",
+                QLOG(@"[QuartzDyldLV] stale TASK exception port cleared (mask=0x%x) -- brk falls back to SIGTRAP net",
                       masks[i]);
             } else if (kr == KERN_SUCCESS) {
-                NSLog(@"[QuartzDyldLV] live debugger TASK port present (ptype=0x%x) -- untouched", ptype);
+                QLOG(@"[QuartzDyldLV] live debugger TASK port present (ptype=0x%x) -- untouched", ptype);
             }
         }
     }
@@ -564,7 +601,7 @@ static void qClearStaleDebuggerPorts(void) {
                     if (tkr == KERN_SUCCESS && (tptype & MACH_PORT_TYPE_DEAD_NAME)) {
                         thread_set_exception_ports(threads[t], tm[j], MACH_PORT_NULL,
                                                    tb[j], tf[j]);
-                        NSLog(@"[QuartzDyldLV] stale THREAD exception port cleared (thread=%u mask=0x%x)",
+                        QLOG(@"[QuartzDyldLV] stale THREAD exception port cleared (thread=%u mask=0x%x)",
                               threads[t], tm[j]);
                     }
                 }
@@ -590,12 +627,12 @@ static void *qCreateRegionWithWatchdog(void) {
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)4 * NSEC_PER_SEC)) == 0) {
         return region;
     }
-    NSLog(@"[QuartzDyldLV] brk handshake stalled >4s (no UniversalJIT26 script / dead debugger?) -- 4s grace before fast fail");
+    QLOG(@"[QuartzDyldLV] brk handshake stalled >4s (no UniversalJIT26 script / dead debugger?) -- 4s grace before fast fail");
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)4 * NSEC_PER_SEC)) == 0) {
-        NSLog(@"[QuartzDyldLV] stalled brk thread got serviced in grace window -- resuming");
+        QLOG(@"[QuartzDyldLV] stalled brk thread got serviced in grace window -- resuming");
         return region;
     }
-    NSLog(@"[QuartzDyldLV] brk handshake did not complete in 8s total -- declaring debugger-not-servicing");
+    QLOG(@"[QuartzDyldLV] brk handshake did not complete in 8s total -- declaring debugger-not-servicing");
     return NULL;
 }
 
@@ -614,7 +651,7 @@ int quartz_dyldlv_prepare(void) {
         // requiresTXMWorkaround（Prisma 口径 = FORCE_MIRRORED 与 HAS_TXM 同时
         // 成立）：RX 映射被 TXM 拦截 → dyld 补丁与 JIT 区域都要走调试器通道
         BOOL txmWorkaround = qDeviceHasJITFlags(QJIT_FLAG_FORCE_MIRRORED | QJIT_FLAG_HAS_TXM);
-        NSLog(@"[QuartzDyldLV] prepare: txmWorkaround=%d", txmWorkaround);
+        QLOG(@"[QuartzDyldLV] prepare: txmWorkaround=%d", txmWorkaround);
 
         // UniversalJIT26.js 导出 Documents（StikDebug「Assign Script」手动指派
         // 的取证源；Prisma 每次启动导出同款，幂等覆盖）
@@ -628,7 +665,7 @@ int quartz_dyldlv_prepare(void) {
             NSData *dstData = [NSData dataWithContentsOfFile:dest];
             if (srcData.length > 0 && ![srcData isEqualToData:dstData]) {
                 if ([srcData writeToFile:dest atomically:YES]) {
-                    NSLog(@"[QuartzDyldLV] UniversalJIT26.js synced to Documents (for StikDebug manual assignment)");
+                    QLOG(@"[QuartzDyldLV] UniversalJIT26.js synced to Documents (for StikDebug manual assignment)");
                 }
             }
         }
@@ -640,12 +677,12 @@ int quartz_dyldlv_prepare(void) {
             // 若首探后即 detach，后续 brk #0xf00d 直接致死。
             void *result = qCreateRegionWithWatchdog();
             if (!result) {
-                NSLog(@"[QuartzDyldLV] JIT26 debugger not servicing brk -- aborting handshake gracefully (status 2)");
+                QLOG(@"[QuartzDyldLV] JIT26 debugger not servicing brk -- aborting handshake gracefully (status 2)");
                 os_unfair_lock_unlock(&lock);
                 return 2;
             }
             // Task342：探针区域取证锚（与 libjvm 'Got JIT mapping' 行对拍）
-            NSLog(@"[QuartzDyldLV] probe region: %p (1 page) -- brk0x69 channel alive", result);
+            QLOG(@"[QuartzDyldLV] probe region: %p (1 page) -- brk0x69 channel alive", result);
             if ((uint32_t)(uintptr_t)result != 0x690000E0) {
                 // legacy 脚本（只允许一次 breakpoint）：自动切 Universal
                 munmap(result, getpagesize());
@@ -657,31 +694,31 @@ int quartz_dyldlv_prepare(void) {
                     lcAppInfo[@"jitLaunchScriptJs"] =
                         [[NSData dataWithContentsOfFile:baseScript] base64EncodedStringWithOptions:0];
                     if ([lcAppInfo writeToFile:lcAppInfoPath atomically:YES]) {
-                        NSLog(@"[QuartzDyldLV] legacy JIT script detected -- jitLaunchScriptJs written to LCAppInfo.plist; restart LiveContainer required");
+                        QLOG(@"[QuartzDyldLV] legacy JIT script detected -- jitLaunchScriptJs written to LCAppInfo.plist; restart LiveContainer required");
                     } else {
-                        NSLog(@"[QuartzDyldLV] legacy JIT script detected -- LCAppInfo write FAILED");
+                        QLOG(@"[QuartzDyldLV] legacy JIT script detected -- LCAppInfo write FAILED");
                     }
                     status = 1;
                 } else if (baseScript) {
                     // 非 LC：UniversalJIT26.js 已导出 Documents，提示手动指派
-                    NSLog(@"[QuartzDyldLV] legacy JIT script detected -- assign UniversalJIT26.js (exported to Documents) in StikDebug, then relaunch");
+                    QLOG(@"[QuartzDyldLV] legacy JIT script detected -- assign UniversalJIT26.js (exported to Documents) in StikDebug, then relaunch");
                     status = 1;
                 } else {
-                    NSLog(@"[QuartzDyldLV] legacy JIT script detected but UniversalJIT26.js missing from bundle (status 3)");
+                    QLOG(@"[QuartzDyldLV] legacy JIT script detected but UniversalJIT26.js missing from bundle (status 3)");
                     status = 3;
                 }
             } else {
                 // Universal 脚本在场：探针页保留（Task342 取证锚，1 页无碍），
                 // 下发 Extension 脚本并锁定调试器挂载
                 if (!extScript) {
-                    NSLog(@"[QuartzDyldLV] UniversalJIT26Extension.js missing from bundle -- brk #0xf00d channel unusable (status 3)");
+                    QLOG(@"[QuartzDyldLV] UniversalJIT26Extension.js missing from bundle -- brk #0xf00d channel unusable (status 3)");
                     status = 3;
                 } else {
                     NSString *text = [NSString stringWithContentsOfFile:extScript
                                                                encoding:NSUTF8StringEncoding
                                                                   error:nil];
                     if (text.length == 0) {
-                        NSLog(@"[QuartzDyldLV] UniversalJIT26Extension.js unreadable (status 3)");
+                        QLOG(@"[QuartzDyldLV] UniversalJIT26Extension.js unreadable (status 3)");
                         status = 3;
                     } else {
                         qJIT26SendJITScript(text);
@@ -700,7 +737,7 @@ int quartz_dyldlv_prepare(void) {
                         // TXM 硬件断点通道 brk #0x69 与 dlopen 钩子不冲突）
                         qInitBypassDyldLibValidation();
                         if (!qBypassFcntlPatched) {
-                            NSLog(@"[QuartzDyldLV] handshake OK but dyld fcntl patch failed (status 4)");
+                            QLOG(@"[QuartzDyldLV] handshake OK but dyld fcntl patch failed (status 4)");
                             status = 4;
                         }
                     }
@@ -711,12 +748,12 @@ int quartz_dyldlv_prepare(void) {
             // 无 brk 握手，直接 arm bypass（Direct 变体）
             qInitBypassDyldLibValidation();
             if (!qBypassFcntlPatched) {
-                NSLog(@"[QuartzDyldLV] dyld fcntl patch failed on non-TXM device (status 4)");
+                QLOG(@"[QuartzDyldLV] dyld fcntl patch failed on non-TXM device (status 4)");
                 status = 4;
             }
         }
 
-        NSLog(@"[QuartzDyldLV] prepare done: status=%d", status);
+        QLOG(@"[QuartzDyldLV] prepare done: status=%d", status);
     }
 
     if (status == 0) success = YES; // 失败态不缓存：外部条件修复后可重试
