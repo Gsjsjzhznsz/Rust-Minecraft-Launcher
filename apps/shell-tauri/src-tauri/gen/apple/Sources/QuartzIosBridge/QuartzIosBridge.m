@@ -1046,6 +1046,26 @@ static UIWindow *quartz_active_key_window(void);
 
 int quartz_ios_ensure_dyldlv(char *err_buf, int err_cap) {
     @autoreleasepool {
+        // 在触发 brk #0x69 握手前，若 iOS 26+/TXM 设备尚未附加调试器（CS_DEBUGGED=0），
+        // 先经 quartz_ios_ensure_jit_ready 拉起 StikDebug 并携带 script-data=<UniversalJIT26.js>
+        // 等待附加完成；否则 RustMC/Sunrise 等未走 Java JIT 门禁的路径会直接触发 brk 闪退。
+        if (!quartz_jit_enabled() && !quartz_is_trollstore_real()) {
+            BOOL isIos26 = (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26);
+            if (isIos26 || quartz_ios_needs_mirrored_codecache()) {
+                QLOG(@"[QuartzIosBridge] ensure_dyldlv: CS_DEBUGGED=0 on iOS 26+/TXM -- requesting StikDebug + UniversalJIT26.js first");
+                char jitOut[512] = {0};
+                int jitOk = quartz_ios_ensure_jit_ready(120, jitOut, (int)sizeof(jitOut));
+                QLOG(@"[QuartzIosBridge] ensure_dyldlv: ensure_jit_ready -> %d (%s)", jitOk, jitOut);
+                if (!jitOk) {
+                    NSString *full = @"DyldLVBypass 未就绪：未完成 StikDebug 附加与 UniversalJIT26.js 脚本加载（请在弹出的 StikDebug 中完成附加后返回重试）";
+                    quartz_set_last_error(full);
+                    if (err_buf && err_cap > 0) {
+                        snprintf(err_buf, (size_t)err_cap, "%s", full.UTF8String);
+                    }
+                    return 2;
+                }
+            }
+        }
         int qdlv = quartz_dyldlv_prepare();
         if (qdlv == 1 || qdlv == 2) {
             QLOG(@"[QuartzIosBridge] quartz_dyldlv_prepare returned %d -- attempting one StikDebug script-data reattach", qdlv);
