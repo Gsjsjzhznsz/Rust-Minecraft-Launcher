@@ -581,6 +581,7 @@ static NSDictionary *q_ios_default_layout(void) {
     BOOL _menuBallMoved;
     BOOL _menuOpen;
     BOOL _viewportExact;
+    BOOL _hasAttemptedResolve;
     CGSize _lastResolvedSize;
     UIEdgeInsets _lastResolvedSafe;
 }
@@ -797,6 +798,10 @@ static NSDictionary *q_ios_default_layout(void) {
 // ---------------------------------------------------------------------------
 
 - (void)reloadLayout {
+    [self reloadLayoutAndRequestRelayout:YES];
+}
+
+- (void)reloadLayoutAndRequestRelayout:(BOOL)requestLayout {
     for (UIView *v in _items) {
         [v removeFromSuperview];
     }
@@ -815,6 +820,11 @@ static NSDictionary *q_ios_default_layout(void) {
         if (@available(iOS 11.0, *)) {
             safe = self.safeAreaInsets;
         }
+        // 无论激活布局是否为默认 classic（FFI 返回 NULL），均记录已对当前视口完成求值，
+        // 防止 layoutSubviews 因 !_viewportExact 死循环反复重建控件卡死 UIKit 主线程。
+        _hasAttemptedResolve = YES;
+        _lastResolvedSize = self.bounds.size;
+        _lastResolvedSafe = safe;
         char *resolvedC = quartz_controls_resolve_active_json(
             (float)bw, (float)bh, (float)uiScale,
             (float)(safe.left * uiScale), (float)(safe.top * uiScale),
@@ -828,8 +838,6 @@ static NSDictionary *q_ios_default_layout(void) {
                 if ([obj isKindOfClass:[NSDictionary class]]) {
                     loaded = (NSDictionary *)obj;
                     _viewportExact = YES;
-                    _lastResolvedSize = self.bounds.size;
-                    _lastResolvedSafe = safe;
                 }
             }
         }
@@ -868,8 +876,11 @@ static NSDictionary *q_ios_default_layout(void) {
             [_items addObject:v];
         }
     }
+    [self bringSubviewToFront:_menuBall];
     [self bringSubviewToFront:_menuPanel];
-    [self setNeedsLayout];
+    if (requestLayout) {
+        [self setNeedsLayout];
+    }
     [self refreshVisibility];
 }
 
@@ -1204,9 +1215,9 @@ static NSDictionary *q_ios_default_layout(void) {
         BOOL sizeChanged = fabs(self.bounds.size.width - _lastResolvedSize.width) > 1.0
             || fabs(self.bounds.size.height - _lastResolvedSize.height) > 1.0
             || !UIEdgeInsetsEqualToEdgeInsets(safe, _lastResolvedSafe);
-        if (!_viewportExact || sizeChanged) {
-            [self reloadLayout];
-            return;
+        if (!_hasAttemptedResolve || sizeChanged) {
+            // 不再 setNeedsLayout / return，重建后在本趟 layoutSubviews 直接排布全部按钮。
+            [self reloadLayoutAndRequestRelayout:NO];
         }
     }
 

@@ -1443,6 +1443,12 @@ static void quartz_load_touch_settings(void) {
 // 呈现层活性与前后台节拍（pause/resume 见下方通知回调）。
 - (void)quartzOnFrameTick:(CADisplayLink *)link {
     if (link.paused) return;
+    static BOOL sFirstTickLogged = NO;
+    if (!sFirstTickLogged) {
+        sFirstTickLogged = YES;
+        QLOG(@"[QuartzIosBridge] first displayLink tick (main thread alive, bounds=%.0fx%.0f hidden=%d)",
+             self.bounds.size.width, self.bounds.size.height, self.hidden ? 1 : 0);
+    }
     BOOL grabbed = (quartz_bridge_is_grabbed() != 0);
     if (grabbed != gQuartzGrabbed) {
         gQuartzGrabbed = grabbed;
@@ -1696,18 +1702,26 @@ extern int quartz_sunrise_ui_stop(void);
 
 static UIWindow *quartz_active_key_window(void) {
     UIWindow *win = nil;
+    UIWindow *fallback = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]]
-            && scene.activationState == UISceneActivationStateForegroundActive) {
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            if (@available(iOS 15.0, *)) {
-                win = ws.keyWindow ?: ws.windows.firstObject;
-            } else {
-                win = ws.windows.firstObject;
-            }
-            if (win) break;
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        UIWindow *cand = nil;
+        if (@available(iOS 15.0, *)) {
+            cand = ws.keyWindow ?: ws.windows.firstObject;
+        } else {
+            cand = ws.windows.firstObject;
+        }
+        if (!cand) continue;
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+            win = cand;
+            break;
+        }
+        if (!fallback && scene.activationState == UISceneActivationStateForegroundInactive) {
+            fallback = cand;
         }
     }
+    if (!win) win = fallback;
     if (!win) {
         #pragma clang diagnostic push
         #pragma clang diagnostic ignored "-Wdeprecated-declarations"
