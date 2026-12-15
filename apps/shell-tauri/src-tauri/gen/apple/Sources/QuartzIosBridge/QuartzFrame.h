@@ -8,6 +8,9 @@ typedef struct QuartzFrame {
     void *(*current)(void);
     void *(*currentSurface)(int);
     unsigned (*swap)(void *,void *);
+    unsigned (*bind)(void *,void *,void *,void *);
+    unsigned (*query)(void *,void *,int,int *);
+    unsigned (*interval)(void *,int);
     void (*uniform)(int,float);
     void (*readPixels)(int,int,int,int,unsigned,unsigned,void *);
     unsigned (*error)(void);

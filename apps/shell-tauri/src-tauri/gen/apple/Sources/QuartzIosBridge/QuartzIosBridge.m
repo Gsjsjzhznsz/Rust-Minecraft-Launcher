@@ -170,7 +170,7 @@ static QuartzGate quartzLaunchStatus(void) {
     }
     BOOL jit=quartz_jit_enabled();
     QuartzGate gate=quartz_gate(needs,jit,connected);
-    quartz_probe_event([NSString stringWithFormat:@"Q6I gate session_required=%d jit=%d attached=%d state=%d",
+    quartz_probe_event([NSString stringWithFormat:@"Q6J gate session_required=%d jit=%d attached=%d state=%d",
         needs,jit,connected,gate]);
     return gate;
 }
@@ -744,7 +744,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
         free(argv);
         quartz_set_last_error(@"Java 启动前调试连接已断开");
-        quartz_probe_event(@"Q6I stopped before JLI");
+        quartz_probe_event(@"Q6J stopped before JLI");
         return -1;
     }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
@@ -1246,7 +1246,7 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
-        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q6I input overflow=%d",qInput.overflow]);
+        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q6J input overflow=%d",qInput.overflow]);
         q6TouchProbe=NO;
         quartz_bridge_ios_clear_surface();
         [gQuartzSurfaceView removeFromSuperview];
@@ -1325,13 +1325,13 @@ static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6i-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6j-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
     NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6i-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6j-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
@@ -1339,7 +1339,7 @@ static void q5Run(NSString *root) {
     NSString *glfw=[NSBundle.mainBundle pathForResource:@"lwjgl-glfw" ofType:@"jar"];
     NSString *opengl=[NSBundle.mainBundle pathForResource:@"lwjgl-opengl" ofType:@"jar"];
     NSString *gles=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
-    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q6I jars missing");return;}
+    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q6J jars missing");return;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         @"-Dorg.lwjgl.opengl.explicitInit=true", [@"-Dquartz.gl.path=" stringByAppendingString:gles],
         @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
@@ -1348,14 +1348,14 @@ static void q5Run(NSString *root) {
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
         if(quartzNeedsSession()){
             if(quartzLaunchStatus()!=QReady){
-                quartz_probe_event(@"Q6I connection changed before plan");
+                quartz_probe_event(@"Q6J connection changed before plan");
                 dispatch_async(dispatch_get_main_queue(),^{q5Prompt(0);});
                 return;
             }
             setenv("XNU_HAS_TXM","1",0);
         }
-        quartz_probe_event(@"Q6I mode=mirror");
-    } else quartz_probe_event(@"Q6I mode=default");
+        quartz_probe_event(@"Q6J mode=mirror");
+    } else quartz_probe_event(@"Q6J mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
         @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl]};
@@ -1415,9 +1415,9 @@ static void quartz_q5_prepare_java(void) {
 
 static void q5Begin(void) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    [@"--- Q6I prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6i-jvm.log"]
+    [@"--- Q6J prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6j-jvm.log"]
         atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6I" message:@"正在检查 Java 17 和调试连接…"
+    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6J" message:@"正在检查 Java 17 和调试连接…"
         preferredStyle:UIAlertControllerStyleAlert];
     [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];
 }
@@ -1429,7 +1429,7 @@ static void q5Prompt(int attempt) {
         else quartz_probe_event(@"Q5b UI unavailable");
         return;
     }
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6I · LWJGL"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6J · LWJGL"
         message:@"请开启 JIT。已按系统版本选择参数。快速点按两次，再按住拖动并松开。测试结束后应用将退出。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];

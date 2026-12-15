@@ -79,6 +79,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
     E(unsigned,eglQuerySurface,void *,void *,int,int *)
     E(void *,eglGetCurrentContext,void)
     E(void *,eglGetCurrentSurface,int)
+    E(unsigned,eglSwapInterval,void *,int)
     E(unsigned,eglSwapBuffers,void *,void *)
     E(unsigned,eglDestroyContext,void *,void *)
     E(unsigned,eglDestroySurface,void *,void *)
@@ -184,6 +185,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
         .getString=(void *)glGetString,.color=(void *)glClearColor,
         .clear=(void *)glClear,.draw=(void *)glDrawArrays,
         .current=eglGetCurrentContext,.currentSurface=eglGetCurrentSurface,
+        .bind=eglMakeCurrent,.query=eglQuerySurface,.interval=eglSwapInterval,
         .swap=eglSwapBuffers,.uniform=glUniform1f,.readPixels=glReadPixels,.error=glGetError,
         .poll=pollFrame,.present=presentFrame
     };
@@ -193,7 +195,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG(@"Q6I input received=%d peak=%d",received,peak);
+    if(layer) LOG(@"Q6J input received=%d peak=%d",received,peak);
     if(layer) LOG(@"SWAP %d/150",frames);
 
     if(d){

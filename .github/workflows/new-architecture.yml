@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q6I：Drive frame polling and swaps from Java'
+run-name: '⚠️[PrivateTest]⚠️Q6J：Bridge GLFW window operations and cache the Quartz host'
 on:
   push:
     branches: ['新架构']
@@ -58,9 +58,11 @@ jobs:
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
-          "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar:$RUNNER_TEMP/lwjgl-opengl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6b/GLCheck.java
+          # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
+          zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
+          "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java ios/q6j/NativeWindow.java "$RUNNER_TEMP/PojavClassLoader.java"
+          "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar:$RUNNER_TEMP/lwjgl-opengl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6j/GLFW.java ios/q6b/GLCheck.java
           "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" .
-          "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java "$RUNNER_TEMP/PojavClassLoader.java"
           "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" .
           clang -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" ios/q5/probe.c -o "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
@@ -91,22 +93,27 @@ jobs:
           ./xcodegen/bin/xcodegen --version
           file ./ldid
 
-      - name: Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+      - name: Fingerprint shared host inputs
+        id: inputs
+        run: |
+          digest=$({
+            git ls-files -s -- . ':!ios' ':!.github' ':!apps/shell-tauri/src-tauri/gen/apple/Sources'
+            rustc -vV
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            echo 'aarch64-apple-ios release custom-protocol node20'
+          } | shasum -a 256 | awk '{print $1}')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      # ---- 缓存 ----
-      # v0.2.47 修复 + iOS 提速核心：缓存路径原为 github.workspace/target ——
-      # src-tauri 是独立 package（自带空 [workspace]），cargo build 实际产出在
-      # apps/shell-tauri/src-tauri/target，旧路径缓存的是空目录 → iOS cargo
-      # 全量重编从未命中过缓存。修正后 Rust 无改动时仅做依赖校验（分钟级）。
-      # v0.2.54：registry/git 与 target 拆分 —— registry 键与 sim 腿
-      # （ios-preview.yml）共享（同 lock，跨 workflow 可读），target 键按
-      # triple 独立（v3 语义，与旧 ios-cargo-v2 键隔离避免布局混淆）。
+      - name: Restore Quartz host static library
+        id: host
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          key: quartz-host-v1-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
+
       - name: 缓存 Cargo 依赖
+        if: steps.host.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -115,25 +122,31 @@ jobs:
           key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: cargo-registry-v1-
       - name: 缓存 Cargo 构建产物（aarch64-apple-ios）
+        if: steps.host.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/src-tauri/target
           key: ios-cargo-v3-aarch64-apple-ios-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: ios-cargo-v3-aarch64-apple-ios-
-      # UI 产物缓存（v0.2.47 提速）：key 绑 UI 全部输入（源码/入口/lock/
-      # 配置 + tauri.conf.json —— __APP_VERSION__ 从 conf 注入）。Rust-only
-      # 改动时命中，整段跳过 npm ci + vite build（mac runner 省 1-2 分钟）。
-      # v0.2.54：键名统一 ui-dist-*（与 android.yml / ios-preview.yml 同键共享）。
       - name: 缓存前端资源（ui/dist）
         id: ui-cache
+        if: steps.host.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/ui/dist
-          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
+      - name: Node 20
+        if: steps.host.outputs.cache-hit != 'true' && steps.ui-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
 
       # ---- UI 构建（frontendDist，必须先于 cargo build）----
       - name: 构建 UI（ui/dist）
-        if: steps.ui-cache.outputs.cache-hit != 'true'
+        if: steps.host.outputs.cache-hit != 'true' && steps.ui-cache.outputs.cache-hit != 'true'
         run: |
           cd apps/shell-tauri/ui
           npm ci
@@ -142,6 +155,7 @@ jobs:
 
       # ---- Rust staticlib（libquartz_shell_lib.a → libapp.a）----
       - name: 编译 Quartz 共享核心与 Tauri 宿主（Rust → iOS libapp.a）
+        if: steps.host.outputs.cache-hit != 'true'
         run: |
           cd apps/shell-tauri/src-tauri
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -169,6 +183,20 @@ jobs:
           cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
           ls -la gen/apple/Externals/arm64/Release/
 
+      - name: Verify prebuilt arm64 library
+        run: |
+          lib=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          test -s "$lib"
+          xcrun lipo "$lib" -verify_arch arm64
+          echo "Quartz host cache hit — ${{ steps.host.outputs.cache-hit == 'true' }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save Quartz host static library
+        if: steps.host.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          key: ${{ steps.host.outputs.cache-primary-key }}
+
       - name: 仅链接 Sunrise 禁用接口（不编译引擎）
         run: |
           DIR=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
@@ -178,7 +206,17 @@ jobs:
       - name: xcodegen 生成工程
         run: |
           cd apps/shell-tauri/src-tauri/gen/apple
-          xcodegen generate
+          # The local project retains its Cargo fallback. CI always supplies libapp.a.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          source = Path("project.yml").read_text()
+          base, scripts = source.split("    preBuildScripts:\n")
+          assert scripts.count("        name: ") == 1 and "name: Build Rust Code" in scripts
+          assert all(not line.strip() or line.startswith("      ") for line in scripts.splitlines())
+          Path("ci.yml").write_text(base)
+          PYTHON
+          xcodegen generate --spec ci.yml
+          if grep -q "Build Rust Code" quartz-shell-tauri.xcodeproj/project.pbxproj; then exit 1; fi
 
       - name: xcodebuild（未签名，iphoneos）
         run: |
@@ -189,7 +227,7 @@ jobs:
           # 下本构建不签名、该设置不进入产物 —— 声明性基准；TrollStore .tipa
           # 的真实注入在下方打包步骤（ldid -S + quartz-trollstore.entitlements
           # 超集，v0.2.53 已接线）。
-          xcodebuild -project quartz-shell-tauri.xcodeproj \
+          xcodebuild -showBuildTimingSummary -project quartz-shell-tauri.xcodeproj \
             -scheme quartz-shell-tauri_iOS \
             -configuration Release \
             -sdk iphoneos \
@@ -284,6 +322,9 @@ jobs:
           xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
           grep -w _Java_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
           grep -w _Java_QuartzProbe_render "$RUNNER_TEMP/q5.exports"
+          for fn in current bind size interval pollEvents swapBuffers; do
+            grep -w "_Java_quartz_ios_NativeWindow_$fn" "$RUNNER_TEMP/q5.exports"
+          done
           manifest="$PWD/ios/q2/angle.sha256"
           (
             cd "$APPDIR/Frameworks"
@@ -305,7 +346,7 @@ jobs:
           OUT="Quartz-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
-          zip -qr "$OUT" Payload
+          zip -1qr "$OUT" Payload
           unzip -tq "$OUT"
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
@@ -317,7 +358,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6I-IPA
+          name: Quartz-Q6J-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0

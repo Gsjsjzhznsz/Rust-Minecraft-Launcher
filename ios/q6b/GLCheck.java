@@ -1,3 +1,5 @@
+import static org.lwjgl.glfw.GLFW.*;
+import java.nio.IntBuffer;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GLCapabilities;
@@ -19,22 +21,20 @@ public final class GLCheck {
             GL.create(Library.loadNative(GLCheck.class,"org.lwjgl.opengl",System.getProperty("quartz.gl.path")));
             GLCapabilities caps=GL.createCapabilities();
             String actual=GL11.glGetString(GL11.GL_VERSION);
-            System.err.println("Q6I GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
+            System.err.println("Q6J GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
             if(!expected.equals(actual)) throw new IllegalStateException("GL version mismatch");
             standard=true;
         } catch (LinkageError | RuntimeException problem) {
-            System.err.println("Q6I GL_INIT_FALLBACK");
+            System.err.println("Q6J GL_INIT_FALLBACK");
             problem.printStackTrace();
         }
         return expected;
     }
 
-    private static int consumed;
     private static boolean pressed;
-    // Test the Java GLFW callback contract without an actual GLFWwindow.
     private static final GLFWMouseButtonCallbackI button = (window, key, action, mods) -> {
         pressed = action == 1;
-        System.err.println("Q6I GLFWMouseButtonCallbackI action=" + action);
+        System.err.println("Q6J GLFWMouseButtonCallbackI action=" + action);
     };
 
     private static int moves;
@@ -44,23 +44,44 @@ public final class GLCheck {
         minX=Math.min(minX,px); maxX=Math.max(maxX,px);
     };
 
-    public static void finish(long token) {
-        System.err.println("Q6I DRAW_PATH="+(standard?"GL11":"JNI"));
-        boolean held=pressed;
-        if (held) button.invoke(token,0,0,0);
-        System.err.println("Q6I INPUT moves="+moves+" spanX="+(moves==0?0:maxX-minX)
-            +" releaseOnExit="+held+" pressed="+pressed);
+    public static int run(long color,long clear,long arrays,long token) {
+        if(!glfwInit()) throw new IllegalStateException("glfwInit");
+        long win=glfwCreateWindow(854,480,"Quartz",0,0);
+        int frame=0;
+        try {
+            if(win==0 || win!=token) throw new IllegalStateException("window");
+            glfwMakeContextCurrent(0);
+            if(glfwGetCurrentContext()!=0) throw new IllegalStateException("detach");
+            glfwMakeContextCurrent(win);
+            if(glfwGetCurrentContext()!=win) throw new IllegalStateException("rebind");
+            glfwSwapInterval(1);
+            IntBuffer w=IntBuffer.allocate(1), h=IntBuffer.allocate(1);
+            glfwGetWindowSize(win,w,h);
+            int width=w.get(0), height=h.get(0);
+            glfwGetFramebufferSize(win,w,h);
+            if(width!=w.get(0) || height!=h.get(0)) throw new IllegalStateException("size");
+            System.err.println("Q6J WINDOW_BOUND framebuffer="+width+"x"+height+" rebind=OK");
+            glfwSetMouseButtonCallback(win,button);
+            glfwSetCursorPosCallback(win,cursor);
+            while(!glfwWindowShouldClose(win)) {
+                glfwPollEvents();
+                if(pressed!=(glfwGetMouseButton(win,0)==1)) throw new IllegalStateException("mouse");
+                draw(color,clear,arrays);
+                glfwSwapBuffers(win);
+                if(++frame==150) glfwSetWindowShouldClose(win,true);
+            }
+            if(frame!=150) throw new IllegalStateException("closed early");
+            return org.lwjgl.glfw.GLFW.received;
+        } finally {
+            boolean held=pressed;
+            glfwTerminate();
+            System.err.println("Q6J WINDOW_END frames="+frame+" DRAW_PATH="+(standard?"GL11":"JNI"));
+            System.err.println("Q6J INPUT moves="+moves+" spanX="+(moves==0?0:maxX-minX)
+                +" releaseOnExit="+held+" pressed="+pressed);
+        }
     }
 
-    private static void dispatch(long token,long pointer) {
-        int taps=(int)(pointer>>>32);
-        int px=(int)(pointer>>>16)&65535, py=(int)pointer&65535;
-        if(taps>0 && (x!=px || y!=py)) cursor.invoke(token,px,py);
-        while (consumed < taps) button.invoke(token, 0, (++consumed)&1, 0);
-    }
-
-    public static void draw(long color,long clear,long arrays,long[] events,long token) {
-        if (events!=null) for(long event:events) dispatch(token,event);
+    private static void draw(long color,long clear,long arrays) {
         float red=pressed ? (float)(0.38+0.34*Math.sin(x/100.0)) : 0.04f;
         if (standard) {
             try {
@@ -70,7 +91,7 @@ public final class GLCheck {
                 return;
             } catch (LinkageError | RuntimeException problem) {
                 standard=false;
-                System.err.println("Q6I GL_DRAW_FALLBACK");
+                System.err.println("Q6J GL_DRAW_FALLBACK");
                 problem.printStackTrace();
             }
         }

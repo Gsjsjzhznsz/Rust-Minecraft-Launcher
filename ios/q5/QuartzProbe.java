@@ -4,12 +4,9 @@ import java.util.zip.ZipFile;
 public final class QuartzProbe {
     private static PrintWriter output;
     private static String[] files;
-    private static java.lang.reflect.Method drawFrame;
-    private static native long[] pollEvents(long token);
-    private static native boolean swapBuffers(long token);
     private static boolean checkGL(long address,long color,long clear,long draw,long token) {
         try {
-            if (drawFrame == null) {
+            {
                 net.kdt.pojavlaunch.PojavClassLoader loader =
                     (net.kdt.pojavlaunch.PojavClassLoader) ClassLoader.getSystemClassLoader();
                 output.println("Q6b CLASSLOADER " + loader.getClass().getName());
@@ -19,21 +16,10 @@ public final class QuartzProbe {
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                drawFrame = check.getMethod("draw",long.class,long.class,long.class,long[].class,long.class);
-            }
-            int total=0;
-            output.println("Q6I JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
-            try {
-                for(int frame=0;frame<150;frame++) {
-                    long[] events=pollEvents(token);
-                    if(events==null) throw new IllegalStateException("poll failed frame="+frame);
-                    total+=events.length;
-                    drawFrame.invoke(null,color,clear,draw,events,token);
-                    if(!swapBuffers(token)) throw new IllegalStateException("present failed frame="+frame);
-                }
-                output.println("Q6I JAVA_LOOP_END swaps=150 events="+total);
-            } finally {
-                drawFrame.getDeclaringClass().getMethod("finish",long.class).invoke(null,token);
+                output.println("Q6J JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
+                int total=(Integer)check.getMethod("run",long.class,long.class,long.class,long.class)
+                    .invoke(null,color,clear,draw,token);
+                output.println("Q6J JAVA_LOOP_END swaps=150 events="+total);
             }
             return true;
         } catch (Throwable failure) {
