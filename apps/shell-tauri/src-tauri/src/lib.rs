@@ -32,6 +32,7 @@ use quartz_core::instance::DownloadProgress;
 use quartz_core::renderbus::{self, DeviceCaps};
 use quartz_core::{
     auth, content, curseforge, host_arch, instance, jvmops, lwjgl, meta, model, modkit, modrinth,
+    native_mods,
     paths, platform, renderers, rules, runtime, settings, RuntimeCtx,
 };
 use serde::Serialize;
@@ -4694,6 +4695,154 @@ async fn modrinth_install(
     Ok(())
 }
 
+
+/// Sunrise (.smod) / Horizon (.hmod) / NCLR (.hmod WASM) 原生与 WASM 模组源搜索。
+#[tauri::command]
+async fn native_mods_search(
+    source: String,
+    query: Option<String>,
+    kind: String,
+    categories: Option<Vec<String>>,
+    loader: Option<String>,
+    game_version: Option<String>,
+    index: Option<String>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<native_mods::NativeSearchResp, String> {
+    let reg = native_mods::NativeRegistry::parse(&source).map_err(|e| e.to_string())?;
+    let q = native_mods::NativeSearchQuery {
+        query: query.unwrap_or_default(),
+        kind,
+        categories: categories.unwrap_or_default(),
+        loader,
+        game_version,
+        index: index.unwrap_or_else(|| "relevance".to_string()),
+        offset: offset.unwrap_or(0),
+        limit: limit.unwrap_or(50).min(100),
+    };
+    native_mods::search(&meta::http_client(), reg, &q)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 原生/WASM 模组源项目详情。
+#[tauri::command]
+async fn native_mods_project(
+    source: String,
+    project: String,
+) -> Result<native_mods::NativeProjectDetail, String> {
+    let reg = native_mods::NativeRegistry::parse(&source).map_err(|e| e.to_string())?;
+    native_mods::project(&meta::http_client(), reg, &project)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 原生/WASM 模组源项目版本列表。
+#[tauri::command]
+async fn native_mods_versions(
+    source: String,
+    project_id: String,
+) -> Result<Vec<modrinth::ProjectVersion>, String> {
+    let reg = native_mods::NativeRegistry::parse(&source).map_err(|e| e.to_string())?;
+    native_mods::versions(&meta::http_client(), reg, &project_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 原生/WASM 模组源一键安装（SHA-256 校验，进度经 modrinth://progress 回传）。
+#[tauri::command]
+async fn native_mods_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source: String,
+    project_id: String,
+    version_id: String,
+    kind: String,
+    instance_id: Option<String>,
+) -> Result<(), String> {
+    if state
+        .downloading
+        .lock()
+        .map_err(|_| "内部状态锁异常")?
+        .clone()
+    {
+        return Err("已有下载任务正在进行，请等待完成后再试".to_string());
+    }
+    let reg = native_mods::NativeRegistry::parse(&source).map_err(|e| e.to_string())?;
+    if kind != "mod" && kind != "resourcepack" && kind != "shaderpack" {
+        return Err(format!("不支持的内容类型：{kind}"));
+    }
+    let app = app.clone();
+    let busy = state.downloading.clone();
+    if let Ok(mut b) = busy.lock() {
+        *b = true;
+    }
+    tauri::async_runtime::spawn(async move {
+        let emit_app = app.clone();
+        let emit = move |stage: &str,
+                         current: usize,
+                         total: usize,
+                         file: &str,
+                         done: bool,
+                         error: Option<String>| {
+            let _ = emit_app.emit(
+                "modrinth://progress",
+                &DownloadProgress {
+                    stage: stage.to_string(),
+                    current: current as u64,
+                    total: total as u64,
+                    percent: if total > 0 {
+                        (current as f64 / total as f64) * 100.0
+                    } else if done {
+                        100.0
+                    } else {
+                        0.0
+                    },
+                    file: file.to_string(),
+                    done,
+                    error,
+                },
+            );
+        };
+        let result: Result<(), String> = async {
+            let dir_kind = match kind.as_str() {
+                "mod" => "mods",
+                "resourcepack" => "resourcepacks",
+                _ => "shaderpacks",
+            };
+            let base = instance_dir_for(&instance_id).unwrap_or_else(paths::minecraft_dir);
+            let dest = base.join(dir_kind);
+            let report = native_mods::install_version(
+                &meta::http_client(),
+                reg,
+                &project_id,
+                &version_id,
+                &dest,
+                |p: quartz_core::modrinth::InstallProgress| {
+                    emit(&p.stage, p.current, p.total, &p.file, false, None);
+                },
+            )
+            .await
+            .map_err(|e| format!("安装失败：{e}"))?;
+            let files = if report.installed.is_empty() {
+                report.skipped.join(", ")
+            } else {
+                report.installed.join(", ")
+            };
+            emit("done", 1, 1, &files, true, None);
+            Ok(())
+        }
+        .await;
+        if let Err(e) = &result {
+            emit("error", 0, 0, "", false, Some(e.clone()));
+        }
+        if let Ok(mut b) = busy.lock() {
+            *b = false;
+        }
+    });
+    Ok(())
+}
+
 /// CurseForge 依赖文件引用（依赖文件属于其自身项目）。
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -7270,6 +7419,10 @@ pub fn run() {
             curseforge_project,
             curseforge_versions,
             curseforge_install,
+            native_mods_search,
+            native_mods_project,
+            native_mods_versions,
+            native_mods_install,
             get_mirror_sources,
             set_mirror_sources,
             rename_instance_cmd,

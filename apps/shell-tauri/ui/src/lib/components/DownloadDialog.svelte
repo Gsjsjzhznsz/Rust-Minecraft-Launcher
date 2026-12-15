@@ -33,6 +33,28 @@
 
   const isCf = $derived(platform === "curseforge");
   const hasDeps = $derived(version.dependencies.length > 0);
+  const PLATFORM_NAMES: Record<AddonPlatform, string> = {
+    modrinth: "Modrinth",
+    curseforge: "CurseForge",
+    sunrise: "Sunrise (.smod)",
+    horizon: "Horizon (.hmod)",
+    nclr: "NCLR (.hmod WASM)",
+  };
+  const jitBadge = $derived.by(() => {
+    if (hit.jit_requirement === "none") {
+      return { label: hit.jit_label ?? "无需 JIT", cls: "badge-ok" };
+    }
+    if (hit.jit_requirement === "native_build") {
+      return { label: hit.jit_label ?? "无需 JIT · 需编译", cls: "badge-purple" };
+    }
+    if (hit.jit_requirement === "required") {
+      return { label: hit.jit_label ?? "需要 JIT", cls: "badge-warn" };
+    }
+    if ((platform === "modrinth" || platform === "curseforge") && (kind === "mod" || kind === "modpack")) {
+      return { label: "需要 JIT", cls: "badge-warn" };
+    }
+    return { label: "无需 JIT", cls: "badge-ok" };
+  });
 
   /* portal：对话框挂 document.body（卡片祖先是 backdrop-filter/transform 容器，
      会把 position:fixed 劫持为相对定位 —— 参照实现 AppDialog 同样是窗口级浮层） */
@@ -147,7 +169,8 @@
         <span class="dlg-name">{hit.title}</span>
         <span class="dlg-sub">{version.version_number} · 安装到 {kindDir[kind] ?? kind}</span>
       </div>
-      <span class="badge badge-dim">{isCf ? "CurseForge" : "Modrinth"}</span>
+      <span class="badge {jitBadge.cls}">{jitBadge.label}</span>
+      <span class="badge badge-dim">{PLATFORM_NAMES[platform] ?? platform}</span>
       <button class="btn btn-sm btn-ghost" aria-label="取消" onclick={onClose}>
         <Icon name="x" />
       </button>

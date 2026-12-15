@@ -2022,6 +2022,9 @@ export function setAddonPlatform(kind: ModrinthKind, platform: AddonPlatform) {
 export function platformOf(kind: ModrinthKind): AddonPlatform {
   return modrinthState.platforms[kind] ?? "modrinth";
 }
+export function isNativePlatform(p: AddonPlatform): p is "sunrise" | "horizon" | "nclr" {
+  return p === "sunrise" || p === "horizon" || p === "nclr";
+}
 
 /* ---- CurseForge → 统一模型映射（CF REST v1 camelCase → snake_case 契约） ---- */
 const CF_LOADER_NAMES = ["Fabric", "Forge", "NeoForge", "Quilt", "LiteLoader", "Cauldron"];
@@ -2094,7 +2097,22 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
   const platform = platformOf(kind);
   try {
     const f = modrinthFiltersFor(kind);
-    if (platform === "curseforge") {
+    if (isNativePlatform(platform)) {
+      const resp = await invoke<SearchResp>("native_mods_search", {
+        source: platform,
+        query: modrinthState.query,
+        kind,
+        categories: f.categories,
+        loader: modrinthState.loader,
+        gameVersion: f.gameVersions[0] ?? null,
+        index: modrinthState.sort,
+        offset: 0,
+        limit: 60,
+      });
+      if (seq !== modrinthSearchSeq) return;
+      modrinthState.hits = resp.hits;
+      modrinthState.totalHits = resp.total_hits;
+    } else if (platform === "curseforge") {
       /* CurseForge（MCIM 镜像优先，参照实现 同款数据通道）：
          单选 categoryId / gameVersion / modLoaderType（CF API 语义） */
       const resp = await invoke<CfSearchResp>("curseforge_search", {
@@ -2151,7 +2169,13 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
   const f = modrinthFiltersFor(kind);
   const versionsTask = (async () => {
     try {
-      if (platform === "curseforge") {
+      if (isNativePlatform(platform)) {
+        const list = await invoke<ProjectVersion[]>("native_mods_versions", {
+          source: platform,
+          projectId: hit.project_id,
+        });
+        if (modrinthState.detail) modrinthState.detail.versions = list;
+      } else if (platform === "curseforge") {
         const list = await invoke<CfFile[]>("curseforge_versions", {
           projectId: Number(hit.project_id),
           gameVersion: f.gameVersions[0] ?? null,
@@ -2172,7 +2196,13 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
   })();
   const projectTask = (async () => {
     try {
-      if (platform === "curseforge") {
+      if (isNativePlatform(platform)) {
+        const proj = await invoke<ProjectDetail>("native_mods_project", {
+          source: platform,
+          project: hit.project_id,
+        });
+        if (modrinthState.detail) modrinthState.detail.project = proj;
+      } else if (platform === "curseforge") {
         const proj = await invoke<CfProject>("curseforge_project", { projectId: Number(hit.project_id) });
         if (modrinthState.detail) {
           modrinthState.detail.project = {
@@ -2341,7 +2371,15 @@ export async function addonInstall(plan: AddonInstallPlan): Promise<boolean> {
   let ok = true;
   for (const target of plan.targets) {
     try {
-      if (plan.platform === "curseforge") {
+      if (isNativePlatform(plan.platform)) {
+        await invoke("native_mods_install", {
+          source: plan.platform,
+          projectId: plan.projectId,
+          versionId: plan.versionId,
+          kind: plan.kind,
+          instanceId: target,
+        });
+      } else if (plan.platform === "curseforge") {
         await invoke("curseforge_install", {
           projectId: Number(plan.projectId),
           fileId: Number(plan.versionId),

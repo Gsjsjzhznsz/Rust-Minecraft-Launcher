@@ -83,6 +83,11 @@ pub const CAPABILITIES: &[&str] = &[
     "curseforge.project",
     "curseforge.versions",
     "curseforge.install",
+    // Sunrise (.smod) / Horizon (.hmod) / NCLR (.hmod WASM) 模组源
+    "native_mods.search",
+    "native_mods.project",
+    "native_mods.versions",
+    "native_mods.install",
     // 服务器收藏与 SLP 测速
     "servers.list",
     "servers.add",
@@ -370,6 +375,10 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
         }
         "curseforge.versions" => downloads::curseforge_versions(&args).await,
         "curseforge.install" => downloads::curseforge_install(&args, sink).await,
+        "native_mods.search" => downloads::native_mods_search(&args).await,
+        "native_mods.project" => downloads::native_mods_project(&args).await,
+        "native_mods.versions" => downloads::native_mods_versions(&args).await,
+        "native_mods.install" => downloads::native_mods_install(&args, sink).await,
 
         // ---- 服务器收藏与 SLP 测速 ----
         "servers.list" => Ok(servers::list()),

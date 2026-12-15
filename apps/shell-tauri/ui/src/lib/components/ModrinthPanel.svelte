@@ -15,6 +15,7 @@
     isAddonInstalled,
     setAddonPlatform,
     platformOf,
+    isNativePlatform,
     pickQuickVersion,
     importModpackFile,
     importState,
@@ -61,12 +62,84 @@
   };
   const platform = $derived(modrinthState.platforms[kind] ?? "modrinth");
   const platformItems = [
-    { id: "modrinth", label: "Modrinth" },
-    { id: "curseforge", label: "CurseForge" },
+    { id: "modrinth", label: "Modrinth (Java)" },
+    { id: "curseforge", label: "CurseForge (Java)" },
+    { id: "sunrise", label: "Sunrise (.smod)" },
+    { id: "horizon", label: "Horizon (.hmod)" },
+    { id: "nclr", label: "NCLR (.hmod WASM)" },
   ];
-  /* 每分区可用平台（参照实现 PlatformClasses.modrinth 为 null 的分区仅 CurseForge：
-     存档 = Modrinth 无此分类） */
-  const platformDisabled = $derived(kind === "saves" ? ["modrinth"] : []);
+  const PLATFORM_LABELS: Record<AddonPlatform, string> = {
+    modrinth: "Modrinth",
+    curseforge: "CurseForge",
+    sunrise: "Sunrise (.smod)",
+    horizon: "Horizon (.hmod)",
+    nclr: "NCLR (.hmod WASM)",
+  };
+  /* 每分区可用平台：
+     - mod：5 源全可用
+     - resourcepack / shaderpack：Modrinth / CurseForge / Horizon
+     - modpack：Modrinth / CurseForge
+     - saves：仅 CurseForge */
+  const platformDisabled = $derived.by(() => {
+    if (kind === "saves") return ["modrinth", "sunrise", "horizon", "nclr"];
+    if (kind === "modpack") return ["sunrise", "horizon", "nclr"];
+    if (kind === "resourcepack" || kind === "shaderpack") return ["sunrise", "nclr"];
+    return [];
+  });
+  const platformDisabledNote = $derived.by(() => {
+    if (kind === "saves") return "仅 CurseForge 有存档分类";
+    if (kind === "modpack") return "原生/WASM 源暂无整合包";
+    if (kind === "resourcepack" || kind === "shaderpack") return "该源仅提供模组（可选 Horizon）";
+    return "";
+  });
+
+  /* 统一 JIT 运行需求标注（Java 模组/整合包需 JIT；WASM/纯内容/资源/光影无需 JIT；原生 Rust 需编译） */
+  function jitBadgeOf(
+    hit: { jit_requirement?: string; jit_label?: string; jit_note?: string },
+    plat: AddonPlatform,
+    k: ModrinthKind,
+  ): { label: string; cls: string; title: string } {
+    if (hit.jit_requirement === "none") {
+      return {
+        label: hit.jit_label ?? "无需 JIT",
+        cls: "badge-ok",
+        title: hit.jit_note ?? "无需 JIT，可在 iOS（pulley64 解释器 / 纯数据）直接运行",
+      };
+    }
+    if (hit.jit_requirement === "native_build") {
+      return {
+        label: hit.jit_label ?? "无需 JIT · 需编译",
+        cls: "badge-purple",
+        title: hit.jit_note ?? "运行时无需 JIT，但需桌面端或 CI 预编译原生 Rust 源码",
+      };
+    }
+    if (hit.jit_requirement === "required") {
+      return {
+        label: hit.jit_label ?? "需要 JIT",
+        cls: "badge-warn",
+        title: hit.jit_note ?? "Java 字节码模组，在 iOS 上运行需要 JIT 支持",
+      };
+    }
+    if (plat === "modrinth" || plat === "curseforge") {
+      if (k === "mod" || k === "modpack") {
+        return {
+          label: "需要 JIT",
+          cls: "badge-warn",
+          title: "Java .jar 模组依赖 JVM，在 iOS 上运行需要 JIT 支持",
+        };
+      }
+      return {
+        label: "无需 JIT",
+        cls: "badge-ok",
+        title: "纯资源/光影/存档文件，无需 JIT",
+      };
+    }
+    return {
+      label: "无需 JIT",
+      cls: "badge-ok",
+      title: "原生/WASM 模组运行无需 JIT",
+    };
+  }
 
   /* 分类（参照实现 枚举逐字提取：Modrinth mod 分区含 Features 补充分类） */
   const categories = $derived.by(() => {
@@ -74,11 +147,27 @@
     if (kind === "mod") return [...(MR_CATEGORIES.mod ?? []), ...MR_FEATURES];
     return MR_CATEGORIES[kind] ?? [];
   });
-  /* 加载器（参照实现 enableModLoader：模组/整合包分区启用；CF/Modrinth 各自枚举） */
+  /* 加载器 / 运行类型筛选（原生/WASM 源提供免 JIT 直跑 / 原生 Rust 筛选） */
+  const NATIVE_LOADERS: Record<string, { id: string; label: string }[]> = {
+    sunrise: [
+      { id: "jit_free", label: "仅看免 JIT 直跑 (.smod 内容)" },
+      { id: "native_build", label: "原生 Rust (.smod 需编译)" },
+    ],
+    horizon: [
+      { id: "jit_free", label: "仅看免 JIT 直跑 (WASM/数据)" },
+      { id: "wasm", label: "WASM 模组 (.hmod)" },
+      { id: "native_build", label: "原生 Rust (.hmod 需编译)" },
+    ],
+    nclr: [
+      { id: "jit_free", label: "仅看免 JIT 直跑 (NCLR WASM)" },
+    ],
+  };
   const loaderItems = $derived(
-    platform === "curseforge"
-      ? CF_LOADERS.map((l) => ({ id: l.id, label: l.label }))
-      : MR_LOADERS,
+    isNativePlatform(platform)
+      ? NATIVE_LOADERS[platform] ?? []
+      : platform === "curseforge"
+        ? CF_LOADERS.map((l) => ({ id: l.id, label: l.label }))
+        : MR_LOADERS,
   );
 
   /* 排序方式：参照实现 PlatformSortField 枚举顺序（相关/下载量/人气/最新创建/最近更新） */
@@ -119,8 +208,11 @@
      直接以 CurseForge 打开，SearchSavesScreen 同款）。 */
   $effect(() => {
     if (modrinthState.lastKind !== kind) {
-      if (kind === "saves" && platformOf(kind) !== "curseforge") {
+      const curPlat = platformOf(kind);
+      if (kind === "saves" && curPlat !== "curseforge") {
         setAddonPlatform(kind, "curseforge");
+      } else if (platformDisabled.includes(curPlat)) {
+        setAddonPlatform(kind, "modrinth");
       }
       modrinthState.categories = [];
       modrinthState.loader = null;
@@ -302,6 +394,10 @@
     shaderpack: "shaders",
   };
   function webLink(hit: SearchHit): string {
+    if (hit.homepage) return hit.homepage;
+    if (platform === "sunrise") return `https://playsunrise.net/mods/${hit.slug}`;
+    if (platform === "horizon") return "https://github.com/horizon-rust/horizon-mods";
+    if (platform === "nclr") return "https://github.com/NativeCraftLauncherRust/NCLR-ModRegistry";
     if (platform === "curseforge") {
       return `https://www.curseforge.com/minecraft/${CF_SLUG_PATHS[kind] ?? "mc-mods"}/${hit.slug}`;
     }
@@ -334,9 +430,16 @@
       {:else if modrinthState.error}
         <div class="list-note">搜索失败：{modrinthState.error}</div>
       {:else if (modrinthState.hits ?? []).length === 0}
-        <div class="list-note">没有匹配的 {kindMeta[kind].label}</div>
+        <div class="list-note">
+          {#if platform === "nclr" && !modrinthState.query.trim()}
+            NCLR 模组源已连接（全量 .hmod WASM · 无需 JIT），当前官方目录暂无已发布模组，上游发布后将自动同步。
+          {:else}
+            没有匹配的 {kindMeta[kind].label}
+          {/if}
+        </div>
       {:else}
         {#each (modrinthState.hits ?? []).slice(0, modrinthState.shown) as h (h.project_id)}
+          {@const jit = jitBadgeOf(h, platform, kind)}
           <div class="mr-card" style="align-items:flex-start">
             {#if resolveIcon(h.icon_url)}
               <img class="mr-icon" src={resolveIcon(h.icon_url)} alt={h.title} loading="lazy" />
@@ -346,6 +449,10 @@
             <div class="mr-card-main">
               <div class="mr-card-title">
                 <span class="v-name" style="min-width:auto">{h.title}</span>
+                <span class="badge {jit.cls}" title={jit.title}>{jit.label}</span>
+                {#if h.package_format}
+                  <span class="badge badge-dim">{h.package_format}</span>
+                {/if}
                 {#if isAddonInstalled(platform, h.project_id)}
                   <span class="badge badge-ok">已安装</span>
                 {/if}
@@ -432,7 +539,7 @@
       selected={[platform]}
       onSelection={setPlatform}
       disabledIds={platformDisabled}
-      disabledNote={kind === "saves" ? "Modrinth 无存档分类" : ""}
+      disabledNote={platformDisabledNote}
     />
 
     <!-- 排序方式（参照实现 PlatformSortField：单选，不可清除） -->
@@ -458,7 +565,7 @@
     <!-- 加载器（参照实现 enableModLoader：模组/整合包分区启用，单选） -->
     {#if kind === "mod" || kind === "modpack"}
       <FilterCard
-        title="加载器"
+        title={isNativePlatform(platform) ? "JIT / 类型" : "加载器"}
         items={loaderItems}
         mode="single"
         clearable={true}
@@ -555,6 +662,7 @@
         <!-- 项目信息（weight 3.5；参照实现 ProjectInfo 同构） -->
         <div class="mr-info">
           {#if modrinthState.detail.project}
+            {@const detailJit = jitBadgeOf(modrinthState.detail.project, modrinthState.detail.platform, kind)}
             <div class="mr-info-head">
               {#if resolveIcon(modrinthState.detail.project.icon_url)}
                 <img class="mr-icon mr-icon-lg" src={resolveIcon(modrinthState.detail.project.icon_url)} alt={modrinthState.detail.project.title} />
@@ -565,6 +673,10 @@
                 <div class="v-name" style="min-width:auto">{modrinthState.detail.project.title}</div>
                 <div class="hint">{modrinthState.detail.project.description}</div>
                 <div class="mr-links">
+                  <span class="badge {detailJit.cls}" title={detailJit.title}>{detailJit.label}</span>
+                  {#if modrinthState.detail.project.package_format}
+                    <span class="badge badge-dim">{modrinthState.detail.project.package_format}</span>
+                  {/if}
                   <span class="badge badge-dim">↓ {fmtDl(modrinthState.detail.project.downloads)}</span>
                   <a class="mr-link" href={webLink(modrinthState.detail.hit)} target="_blank" rel="noreferrer">原站主页 ↗</a>
                 </div>
@@ -604,7 +716,7 @@
 {/if}
 
 <ProgressCard
-  title={`${platform === "curseforge" ? "CurseForge" : "Modrinth"} ${kindMeta[kind].label}`}
+  title={`${PLATFORM_LABELS[platform] ?? platform} ${kindMeta[kind].label}`}
   stage={modrinthState.progress.stage}
   percent={modrinthState.progress.percent}
   current={0}
