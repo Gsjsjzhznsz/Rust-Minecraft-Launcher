@@ -1,3 +1,5 @@
+#include "QuartzEvents.h"
+#include "QuartzFiles.h"
 #include "QuartzMemory.h"
 #include "QuartzInput.h"
 #include <assert.h>
@@ -20,6 +22,29 @@ int main(void) {
     assert(quartz_input_snapshot(&events)==2);
     assert(events[0]==UINT64_C(0x10000ffff) && events[1]==UINT64_C(0x280008000));
     pojavRewindEvents();
+    assert(quartzLibraryKind("org/lwjgl/a.jar",0)==QuartzDesktop);
+    assert(quartzLibraryKind("../a.jar",0)==QuartzInvalid);
+    assert(quartzLibraryKind("net/a.jar",1)==QuartzConditional);
+    assert(quartzLibraryKind("net/a.jar",0)==QuartzPortable);
+    assert(quartzAssetIndex("5") && !quartzAssetIndex("5/"));
+    assert(quartzAssetHash("0123456789abcdef0123456789abcdef01234567"));
+    assert(!quartzAssetHash("xyz"));
+    QuartzEvent batch[QEventCapacity];
+    assert(quartzHID(4)==65 && quartzHID(41)==256 && quartzHID(79)==262);
+    assert(quartzHID(225)==340 && quartzKeyLabel(-1,4)=='a');
+    quartzKey(4,1,1,'A');
+    quartzKey(4,1,1,0);
+    quartzKey(4,0,0,0);
+    quartzScroll(40,80);
+    quartzFocus(0);
+    assert(quartzDrain(batch,0)==6);
+    assert(batch[0].kind==QKey && batch[0].b==257 && batch[1].kind==QText);
+    assert(batch[2].b==258 && batch[3].b==0 && batch[4].b==-2 && batch[5].kind==QFocus);
+    assert(!quartzDrain(batch,0.001));
+    for(int i=0;i<=QEventCapacity;i++) quartzScroll(0,1);
+    assert(quartzOverflow()==1 && quartzDrain(batch,0)==3);
+    assert(batch[0].kind==QFocus && batch[0].a==0 && batch[1].a==1);
+    quartzSurfaceActive(1);
     quartzSurfaceActive(0);
     quartzPointer(0,0,1,1,1);
     assert(!quartzSurfaceReady() && !quartzOverflow() && !quartz_input_snapshot(&events));

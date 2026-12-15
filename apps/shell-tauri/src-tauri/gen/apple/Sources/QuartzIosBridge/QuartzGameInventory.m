@@ -31,7 +31,7 @@ static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
     BOOL vanilla=[version[@"id"] isEqual:@"1.20.1"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7E GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q7F GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
     if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=@"1.20.1";
@@ -47,9 +47,13 @@ static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
         NSDictionary *lib=dict(item);
         NSDictionary *artifact=dict(dict(lib[@"downloads"])[@"artifact"]);
         NSString *relative=artifact[@"path"];
-        if(![relative isKindOfClass:NSString.class] || !quartzSafeLibrary(relative.UTF8String)) { unknown++; continue; }
-        if([relative hasPrefix:@"org/lwjgl/"]) { lwjgl++; continue; }
-        if(lib[@"rules"] || lib[@"natives"]) { conditional++; continue; }
+        const char *name=[relative isKindOfClass:NSString.class] ? relative.UTF8String : NULL;
+        switch(quartzLibraryKind(name,lib[@"rules"] || lib[@"natives"])) {
+            case QuartzInvalid: unknown++; continue;
+            case QuartzDesktop: lwjgl++; continue;
+            case QuartzConditional: conditional++; continue;
+            case QuartzPortable: break;
+        }
         NSString *path=[libs stringByAppendingPathComponent:relative];
         if(validSize(fileSize(path),artifact[@"size"])) {
             present++;
@@ -60,40 +64,37 @@ static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
             missing++;
             if(firstMissing && !*firstMissing) *firstMissing=relative.lastPathComponent;
             if(missing<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q7E LIB_MISMATCH file=%@ expected=%@ actual=%lld",
+                @"Q7F LIB_MISMATCH file=%@ expected=%@ actual=%lld",
                 relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7E LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        @"Q7F LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
         present,missing,lwjgl,conditional,unknown]);
 
     if(firstMissing) return portable.array;
     NSString *indexID=dict(version[@"assetIndex"])[@"id"];
-    if(![indexID isKindOfClass:NSString.class] || !indexID.length ||
-        [indexID rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound) {
-        quartz_probe_event(@"Q7E ASSETS invalid_index_id");
+    if(![indexID isKindOfClass:NSString.class] || !quartzAssetIndex(indexID.UTF8String)) {
+        quartz_probe_event(@"Q7F ASSETS invalid_index_id");
         return portable.array;
     }
     NSString *index=[mc stringByAppendingPathComponent:
         [NSString stringWithFormat:@"assets/indexes/%@.json",indexID]];
     NSDictionary *objects=dict(readJSON(index)[@"objects"]);
     int checked=0,missingAssets=0;
-    NSCharacterSet *bad=[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
     for(id key in objects) {
         @autoreleasepool {
             NSDictionary *object=dict(objects[key]);
             NSString *hash=object[@"hash"];
             checked++;
-            if(![hash isKindOfClass:NSString.class] || hash.length!=40 ||
-                [hash rangeOfCharacterFromSet:bad].location!=NSNotFound) { missingAssets++; continue; }
+            if(![hash isKindOfClass:NSString.class] || hash.length!=40 || !quartzAssetHash(hash.UTF8String)) { missingAssets++; continue; }
             NSString *path=[mc stringByAppendingPathComponent:
                 [NSString stringWithFormat:@"assets/objects/%@/%@",[hash substringToIndex:2],hash]];
             if(!validSize(fileSize(path),object[@"size"])) missingAssets++;
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7E ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
+        @"Q7F ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
         indexID,objects!=nil,checked,missingAssets]);
     return portable.array;
 }

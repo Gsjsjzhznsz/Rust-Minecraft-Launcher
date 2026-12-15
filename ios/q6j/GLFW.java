@@ -135,9 +135,50 @@ public final class GLFW {
         cursor=cb;
         return old==null ? null : GLFWCursorPosCallback.create(old);
     }
-    public static void glfwPollEvents() {
+    private static GLFWKeyCallbackI keys;
+    public static GLFWKeyCallback glfwSetKeyCallback(long id,GLFWKeyCallbackI callback) {
+        require(id);
+        var old=keys;
+        keys=callback;
+        return old==null ? null : GLFWKeyCallback.create(old);
+    }
+    private static GLFWCharModsCallbackI chars;
+    public static GLFWCharModsCallback glfwSetCharModsCallback(long id,GLFWCharModsCallbackI callback) {
+        require(id);
+        var old=chars;
+        chars=callback;
+        return old==null ? null : GLFWCharModsCallback.create(old);
+    }
+    private static GLFWScrollCallbackI scroll;
+    public static GLFWScrollCallback glfwSetScrollCallback(long id,GLFWScrollCallbackI callback) {
+        require(id);
+        var old=scroll;
+        scroll=callback;
+        return old==null ? null : GLFWScrollCallback.create(old);
+    }
+    private static GLFWWindowFocusCallbackI focus;
+    public static GLFWWindowFocusCallback glfwSetWindowFocusCallback(long id,GLFWWindowFocusCallbackI callback) {
+        require(id);
+        var old=focus;
+        focus=callback;
+        return old==null ? null : GLFWWindowFocusCallback.create(old);
+    }
+    public static int glfwGetKey(long id,int key) {
+        require(id);
+        return NativeWindow.key(id,key);
+    }
+    public static String glfwGetKeyName(int key,int scan) {
+        int value=NativeWindow.label(key,scan);
+        return value==0 ? null : Character.toString(value);
+    }
+    public static void glfwPollEvents() { pump(0); }
+    public static void glfwWaitEventsTimeout(double seconds) {
+        if(!Double.isFinite(seconds) || seconds<0) throw new IllegalArgumentException("timeout");
+        pump(seconds);
+    }
+    private static void pump(double seconds) {
         require(window);
-        int count=NativeWindow.pollEvents(window,GLFW.class);
+        int count=NativeWindow.pollEvents(window,GLFW.class,seconds);
         if(count<0) throw new IllegalStateException("poll failed");
         received+=count;
     }
@@ -158,6 +199,10 @@ public final class GLFW {
         if(!NativeWindow.inputMode(id,mode,value)) throw new UnsupportedOperationException("input mode "+mode);
     }
     private static void dispatch(int kind,double a,double b) {
+        if(kind==4 && keys!=null) keys.invoke(window,NativeWindow.translate((int)a),(int)a,(int)b&255,(int)b>>>8);
+        if(kind==5 && chars!=null) chars.invoke(window,(int)a,(int)b);
+        if(kind==6 && scroll!=null) scroll.invoke(window,a,b);
+        if(kind==7 && focus!=null) focus.invoke(window,a!=0);
         if(kind==3 && enter!=null) enter.invoke(window,a!=0);
         if(kind==2) {
             if(windowSize!=null) windowSize.invoke(window,(int)a,(int)b);
@@ -175,7 +220,7 @@ public final class GLFW {
         if(NativeWindow.mouse(id)!=0 && button!=null) button.invoke(id,0,0,0);
         NativeWindow.destroy(id);
         windowSize=null; bufferSize=null; display=0;
-        enter=null; cursor=null; button=null; window=0;
+        keys=null; chars=null; scroll=null; focus=null; enter=null; cursor=null; button=null; window=0;
     }
     public static void glfwTerminate() {
         if(window!=0) glfwDestroyWindow(window);

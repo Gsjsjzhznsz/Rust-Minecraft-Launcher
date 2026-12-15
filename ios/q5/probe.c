@@ -58,7 +58,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q7E C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q7F C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -99,19 +99,44 @@ static int dispatch_event(void *opaque,int kind,double a,double b) {
     return !(*env)->ExceptionCheck(env);
 }
 
-JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_pollEvents(JNIEnv *env,jclass type,jlong token,jclass callbacks) {
+JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_pollEvents(JNIEnv *env,jclass type,jlong token,jclass callbacks,jdouble timeout) {
     QuartzFrame *f=lookup(token);
     if(!f || !callbacks) return -1;
     const uint64_t *events=NULL;
     int w=f->w,h=f->h;
+    QuartzEvent extra[QEventCapacity];
+    int n=f->drain(extra,timeout);
     int count=f->poll(f,&events);
-    if(count<0 || (count==0 && w==f->w && h==f->h)) return count;
+    if(count<0 || (!n && count==0 && w==f->w && h==f->h)) return count;
     struct JavaCall call={env,callbacks,(*env)->GetStaticMethodID(env,callbacks,"dispatch","(IDD)V")};
     if(!call.method) return -1;
     if((w!=f->w || h!=f->h) && !dispatch_event(&call,2,f->w,f->h)) return -1;
     for(int i=0;i<count;i++)
         if(!quartzDispatch(&f->window,quartzFramebufferEvent(events[i],f->w,f->h),dispatch_event,&call)) return -1;
-    return count;
+    for(int i=0;i<n;i++) {
+        QuartzEvent e=extra[i];
+        if(e.kind==QKey) f->keys[(int)e.a]=((int)e.b&255)!=0;
+        if(e.kind==QFocus && !e.a) {
+            for(int h=0;h<256;h++) if(f->keys[h]) {
+                f->keys[h]=0;
+                if(!dispatch_event(&call,QKey,h,0)) return -1;
+            }
+        }
+        if(!dispatch_event(&call,e.kind,e.a,e.b)) return -1;
+    }
+    return count+n;
+}
+
+JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_key(JNIEnv *env,jclass type,jlong token,jint key) {
+    QuartzFrame *f=lookup(token);
+    if(f && key>=0) for(int h=0;h<256;h++) if(f->keys[h] && quartzHID(h)==key) return 1;
+    return 0;
+}
+JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_translate(JNIEnv *env,jclass type,jint scan) {
+    return quartzHID(scan);
+}
+JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_label(JNIEnv *env,jclass type,jint key,jint scan) {
+    return quartzKeyLabel(key,scan);
 }
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_swapBuffers(JNIEnv *env,jclass type,jlong token) {

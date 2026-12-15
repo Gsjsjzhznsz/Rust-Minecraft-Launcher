@@ -1,10 +1,13 @@
 #pragma once
 #include <stdint.h>
 #include "QuartzWindow.h"
+#include "QuartzEvents.h"
 
 // Borrowed synchronously by the Java render thread, never a GLFWwindow.
 typedef struct QuartzFrame {
     QuartzWindow window;
+    unsigned char keys[256];
+    int (*drain)(QuartzEvent *,double);
     void (*integer)(unsigned,int *);
     void *ctx, *display, *surface;
     void *getString, *color, *clear, *draw;

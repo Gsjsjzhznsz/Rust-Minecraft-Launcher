@@ -21,11 +21,11 @@ public final class GLCheck {
             GL.create(Library.loadNative(GLCheck.class,"org.lwjgl.opengl",System.getProperty("quartz.gl.path")));
             GLCapabilities caps=GL.createCapabilities();
             String actual=GL11.glGetString(GL11.GL_VERSION);
-            System.err.println("Q7E GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
+            System.err.println("Q7F GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
             if(!expected.equals(actual)) throw new IllegalStateException("GL version mismatch");
             standard=true;
         } catch (LinkageError | RuntimeException problem) {
-            System.err.println("Q7E GL_INIT_FALLBACK");
+            System.err.println("Q7F GL_INIT_FALLBACK");
             problem.printStackTrace();
         }
         return expected;
@@ -34,7 +34,7 @@ public final class GLCheck {
     private static boolean pressed;
     private static final GLFWMouseButtonCallbackI button = (window, key, action, mods) -> {
         pressed = action == 1;
-        System.err.println("Q7E GLFWMouseButtonCallbackI action=" + action);
+        System.err.println("Q7F GLFWMouseButtonCallbackI action=" + action);
     };
 
     private static int moves;
@@ -70,22 +70,33 @@ public final class GLCheck {
             if(glfwGetMonitors().get(0)!=monitor || glfwGetVideoModes(monitor).remaining()!=1 ||
                video.width()!=ax[0] || video.height()!=ay[0]) throw new IllegalStateException("monitor");
             double start=glfwGetTime();
-            System.err.println("Q7E DISPLAY "+video.width()+"x"+video.height()+" maxHz="+video.refreshRate());
-            glfwSetWindowSizeCallback(win,(id,x,y)->System.err.println("Q7E RESIZE "+x+"x"+y));
-            glfwSetFramebufferSizeCallback(win,(id,x,y)->System.err.println("Q7E BUFFER "+x+"x"+y));
+            System.err.println("Q7F DISPLAY "+video.width()+"x"+video.height()+" maxHz="+video.refreshRate());
+            glfwSetWindowSizeCallback(win,(id,x,y)->System.err.println("Q7F RESIZE "+x+"x"+y));
+            glfwSetFramebufferSizeCallback(win,(id,x,y)->System.err.println("Q7F BUFFER "+x+"x"+y));
             glfwGetFramebufferSize(win,w,h);
             if(width!=w.get(0) || height!=h.get(0)) throw new IllegalStateException("size");
-            System.err.println("Q7E WINDOW_BOUND framebuffer="+width+"x"+height+" rebind=OK");
+            System.err.println("Q7F WINDOW_BOUND framebuffer="+width+"x"+height+" rebind=OK");
             glfwSetMouseButtonCallback(win,button);
             glfwSetCursorPosCallback(win,cursor);
-            glfwSetCursorEnterCallback(win,(id,inside)->System.err.println("Q7E CURSOR_ENTER "+inside));
+            glfwSetCursorEnterCallback(win,(id,inside)->System.err.println("Q7F CURSOR_ENTER "+inside));
             glfwSetInputMode(win,0x33001,0x34003);
             glfwSetCursorPos(win,10.5,20.25);
             if(x!=10.5 || y!=20.25) throw new IllegalStateException("cursor precision");
             glfwSetInputMode(win,0x33001,0x34001);
             moves=0; x=y=-1; minX=Double.MAX_VALUE; maxX=0;
-            System.err.println("Q7E CURSOR_MODE_OK");
+            System.err.println("Q7F CURSOR_MODE_OK");
+            if(!"a".equals(glfwGetKeyName(-1,4)) || glfwGetKey(win,65)!=0)
+                throw new IllegalStateException("keyboard mapping");
+            glfwSetKeyCallback(win,(id,key,scan,action,mods)-> {
+                if(key>=0 && glfwGetKey(id,key)!=(action==0?0:1)) throw new IllegalStateException("key state");
+                System.err.println("Q7F KEY action="+action);
+            });
+            glfwSetCharModsCallback(win,(id,scalar,mods)->System.err.println("Q7F TEXT event"));
+            glfwSetScrollCallback(win,(id,dx,dy)->System.err.println("Q7F SCROLL "+dx+" "+dy));
+            glfwSetWindowFocusCallback(win,(id,focused)->System.err.println("Q7F FOCUS "+focused));
+            System.err.println("Q7F INPUT_READY");
             while(!glfwWindowShouldClose(win)) {
+                if(frame==0) glfwWaitEventsTimeout(0.01);
                 glfwPollEvents();
                 if(pressed!=(glfwGetMouseButton(win,0)==1)) throw new IllegalStateException("mouse");
                 draw(color,clear,arrays);
@@ -98,8 +109,8 @@ public final class GLCheck {
         } finally {
             boolean held=pressed;
             glfwTerminate();
-            System.err.println("Q7E WINDOW_END frames="+frame+" DRAW_PATH="+(standard?"GL11":"JNI"));
-            System.err.println("Q7E INPUT moves="+moves+" spanX="+(moves==0?0:maxX-minX)
+            System.err.println("Q7F WINDOW_END frames="+frame+" DRAW_PATH="+(standard?"GL11":"JNI"));
+            System.err.println("Q7F INPUT moves="+moves+" spanX="+(moves==0?0:maxX-minX)
                 +" releaseOnExit="+held+" pressed="+pressed);
         }
     }
@@ -114,7 +125,7 @@ public final class GLCheck {
                 return;
             } catch (LinkageError | RuntimeException problem) {
                 standard=false;
-                System.err.println("Q7E GL_DRAW_FALLBACK");
+                System.err.println("Q7F GL_DRAW_FALLBACK");
                 problem.printStackTrace();
             }
         }

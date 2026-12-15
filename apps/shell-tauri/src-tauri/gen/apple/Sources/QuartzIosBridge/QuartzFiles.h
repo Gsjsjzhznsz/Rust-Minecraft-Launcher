@@ -20,3 +20,16 @@ static inline int quartzSafeLibrary(const char *name) {
     }
     return 1;
 }
+
+enum QuartzLibrary { QuartzInvalid, QuartzDesktop, QuartzConditional, QuartzPortable };
+static inline enum QuartzLibrary quartzLibraryKind(const char *path,int conditional) {
+    if(!quartzSafeLibrary(path)) return QuartzInvalid;
+    if(!strncmp(path,"org/lwjgl/",10)) return QuartzDesktop;
+    return conditional ? QuartzConditional : QuartzPortable;
+}
+static inline int quartzAssetHash(const char *hash) {
+    return hash && strlen(hash)==40 && strspn(hash,"0123456789abcdef")==40;
+}
+static inline int quartzAssetIndex(const char *indexID) {
+    return indexID && *indexID && strspn(indexID,"0123456789")==strlen(indexID);
+}

@@ -23,11 +23,13 @@ static void probeViewport(QuartzFrame *f,int w,int h) {
     int side=w<h?w:h;
     f->viewport((w-side)/2,(h-side)/2,side,side);
     f->w=w; f->h=h;
-    LOG("Q7E framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
+    LOG("Q7F framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
 }
 
 static int pollFrame(QuartzFrame *f,const uint64_t **events) {
-    if(f->pending || !boundFrame(f)) return -1;
+    if(!boundFrame(f)) return -1;
+    // Dispatch is synchronous. A second poll must not replay the previous batch.
+    if(f->pending) pojavRewindEvents();
     int w=0,h=0;
     if(!f->query(f->display,f->surface,0x3057,&w) ||
        !f->query(f->display,f->surface,0x3056,&h) || w<2 || h<2) return -1;
@@ -193,7 +195,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
         .current=eglGetCurrentContext,.currentSurface=eglGetCurrentSurface,
         .bind=eglMakeCurrent,.query=eglQuerySurface,.interval=eglSwapInterval,
         .swap=eglSwapBuffers,.uniform=glUniform1f,.readPixels=glReadPixels,.error=glGetError,
-        .poll=pollFrame,.present=presentFrame
+        .drain=quartzDrain,.poll=pollFrame,.present=presentFrame
     };
     if(check && check(user,&state)) verified=state.verified;
     if(state.pending) pojavRewindEvents();
@@ -201,7 +203,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q7E input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q7F input received=%d peak=%d",received,peak);
     if(layer) LOG("SWAP %d/150",frames);
 
     if(d){
