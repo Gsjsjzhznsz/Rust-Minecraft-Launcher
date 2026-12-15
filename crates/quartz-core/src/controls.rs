@@ -502,40 +502,47 @@ pub fn default_layout_json() -> &'static str {
     DEFAULT_LAYOUT
 }
 
-const DEFAULT_LAYOUT: &str = r#"{
+const DEFAULT_LAYOUT: &str = r##"{
   "id": "default",
-  "name": "默认布局（摇杆版）",
+  "name": "基岩新触控（默认）",
   "canvas": [1280, 720],
+  "layers": [
+    { "id": "tools", "name": "快捷工具栏", "defaultVisible": false }
+  ],
   "buttons": [
-    { "id": "esc",   "kind": "key", "key": 256, "label": "Esc",    "x": 1226, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "bag",   "kind": "key", "key": 69,  "label": "背包",   "x": 1172, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "chat",  "kind": "key", "key": 84,  "label": "聊天",   "x": 1118, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "ime",   "kind": "special", "action": "ime", "label": "键盘",   "x": 1064, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "mouse", "kind": "special", "action": "mouse_toggle", "label": "鼠标", "x": 1010, "y": 10, "w": 46, "h": 40, "visibility": "both" },
-    { "id": "sens",  "kind": "special", "action": "sensitivity", "label": "灵敏度", "x": 956, "y": 10,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "sprint","kind": "special", "action": "sprint", "label": "疾跑",  "x": 8,    "y": 10,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "debug", "kind": "key", "key": 292, "label": "调试",   "x": 8,    "y": 56,  "w": 46, "h": 40, "visibility": "both" },
-    { "id": "persp", "kind": "key", "key": 294, "label": "视角",   "x": 8,    "y": 102, "w": 46, "h": 40, "visibility": "both" },
-    { "id": "pick",  "kind": "special", "action": "pick", "label": "取方",  "x": 8,    "y": 148, "w": 46, "h": 40, "visibility": "both" },
-    { "id": "stick", "kind": "joystick", "label": "摇杆", "x": 8,  "y": 540, "w": 128, "h": 128, "visibility": "game", "forwardLock": true },
-    { "id": "jump",  "kind": "key", "key": 32,  "label": "跳跃",   "x": 1096, "y": 516, "w": 96, "h": 50, "visibility": "game", "passThrough": true },
-    { "id": "sneak", "kind": "key", "key": 340, "label": "潜行",   "x": 1096, "y": 572, "w": 96, "h": 50, "visibility": "game", "toggle": true },
-    { "id": "drop",  "kind": "key", "key": 81,  "label": "丢弃",   "x": 1096, "y": 628, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "offh",  "kind": "key", "key": 70,  "label": "副手",   "x": 1150, "y": 628, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "atk",   "kind": "mouse", "mouseButton": 0, "hold": true, "label": "攻击开", "x": 1096, "y": 672, "w": 96, "h": 40, "visibility": "game" },
-    { "id": "whu",   "kind": "scroll", "scrollDelta": 1,  "label": "▲", "x": 369, "y": 660, "w": 46, "h": 40, "visibility": "game" },
-    { "id": "h1",    "kind": "key", "key": 49,  "label": "1", "x": 421, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "h2",    "kind": "key", "key": 50,  "label": "2", "x": 471, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "h3",    "kind": "key", "key": 51,  "label": "3", "x": 521, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "h4",    "kind": "key", "key": 52,  "label": "4", "x": 571, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "h5",    "kind": "key", "key": 53,  "label": "5", "x": 621, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "h6",    "kind": "key", "key": 54,  "label": "6", "x": 671, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "h7",    "kind": "key", "key": 55,  "label": "7", "x": 721, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "h8",    "kind": "key", "key": 56,  "label": "8", "x": 771, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "h9",    "kind": "key", "key": 57,  "label": "9", "x": 821, "y": 660, "w": 46, "h": 40, "visibility": "game", "swipeable": true },
-    { "id": "whd",   "kind": "scroll", "scrollDelta": -1, "label": "▼", "x": 871, "y": 660, "w": 46, "h": 40, "visibility": "game" }
+    { "id": "esc_m",   "kind": "key",     "key": 256, "label": "返回",   "x": 14,   "y": 12,  "w": 56,  "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
+    { "id": "mouse_m", "kind": "special", "action": "mouse_toggle", "label": "鼠标", "x": 1126, "y": 12, "w": 68, "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
+    { "id": "ime_m",   "kind": "special", "action": "ime", "label": "键盘", "x": 1202, "y": 12, "w": 62, "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
+
+    { "id": "pause",    "kind": "key",     "key": 256, "label": "暂停", "x": 500, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
+    { "id": "chat",     "kind": "key",     "key": 84,  "label": "聊天", "x": 560, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
+    { "id": "persp",    "kind": "key",     "key": 294, "label": "视角", "x": 620, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
+    { "id": "tools",    "kind": "special", "action": "layer_toggle", "targetLayer": "tools", "label": "工具", "x": 680, "y": 12, "w": 56, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
+    { "id": "gui_hide", "kind": "special", "action": "gui_toggle", "label": "隐藏", "x": 744, "y": 12, "w": 46, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.78 },
+
+    { "id": "offh",   "kind": "key",     "key": 70,  "label": "副手",   "x": 380, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "drop",   "kind": "key",     "key": 81,  "label": "丢弃",   "x": 444, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "pick",   "kind": "special", "action": "pick", "label": "取方", "x": 508, "y": 56, "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "debug",  "kind": "key",     "key": 292, "label": "F3",     "x": 572, "y": 56,  "w": 52, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "tab",    "kind": "key",     "key": 258, "label": "列表",   "x": 632, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "hud",    "kind": "key",     "key": 290, "label": "HUD",    "x": 696, "y": 56,  "w": 54, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "shot",   "kind": "key",     "key": 291, "label": "截图",   "x": 758, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "ime_g",  "kind": "special", "action": "ime", "label": "键盘", "x": 822, "y": 56, "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "whu",    "kind": "scroll",  "scrollDelta": 1,  "label": "上格", "x": 512, "y": 98, "w": 56, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "whd",    "kind": "scroll",  "scrollDelta": -1, "label": "下格", "x": 576, "y": 98, "w": 56, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "sens_g", "kind": "special", "action": "sensitivity", "label": "灵敏度", "x": 640, "y": 98, "w": 68, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "mouse_g","kind": "special", "action": "mouse_toggle", "label": "鼠标", "x": 716, "y": 98, "w": 64, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+
+    { "id": "sprint", "kind": "special",  "action": "sprint", "label": "疾跑", "x": 92, "y": 416, "w": 60, "h": 40, "visibility": "game", "cornerRadius": 20, "opacity": 0.84 },
+    { "id": "stick",  "kind": "joystick", "label": "摇杆", "x": 34, "y": 472, "w": 176, "h": 176, "visibility": "game", "forwardLock": true, "opacity": 0.88 },
+
+    { "id": "use",   "kind": "mouse", "mouseButton": 1, "hold": false, "label": "使用", "x": 1046, "y": 472, "w": 80, "h": 80, "visibility": "game", "passThrough": true, "cornerRadius": 40, "pressedBgColor": "#D9059669", "opacity": 0.86 },
+    { "id": "atk",   "kind": "mouse", "mouseButton": 0, "hold": false, "label": "攻击", "x": 1146, "y": 452, "w": 84, "h": 84, "visibility": "game", "passThrough": true, "cornerRadius": 42, "pressedBgColor": "#D9E11D48", "opacity": 0.86 },
+    { "id": "sneak", "kind": "key",   "key": 340, "label": "潜行", "x": 1046, "y": 572, "w": 76, "h": 76, "visibility": "game", "toggle": true, "cornerRadius": 38, "opacity": 0.86 },
+    { "id": "jump",  "kind": "key",   "key": 32,  "label": "跳跃", "x": 1144, "y": 556, "w": 88, "h": 88, "visibility": "game", "passThrough": true, "cornerRadius": 44, "opacity": 0.88 },
+    { "id": "bag",   "kind": "key",   "key": 69,  "label": "背包", "x": 970,  "y": 632, "w": 58, "h": 46, "visibility": "game", "cornerRadius": 16, "opacity": 0.84 }
   ]
-}"#;
+}"##;
 
 #[cfg(test)]
 mod tests {
@@ -550,10 +557,23 @@ mod tests {
         let l = parse_default();
         validate(&l).unwrap();
         assert_eq!(l.buttons.len(), 27);
+        assert_eq!(l.layers.len(), 1);
+        assert_eq!(l.layers[0].id, "tools");
+        assert!(!l.layers[0].default_visible);
         let stick = l.buttons.iter().find(|b| b.id == "stick").unwrap();
         assert_eq!(stick.kind, "joystick");
-        assert!(stick.w >= 96 && stick.h >= 96);
+        assert!(stick.w >= 160 && stick.h >= 160);
         assert!(!l.buttons.iter().any(|b| b.id == "w"));
+        // Bedrock New Touch core right-hand cluster
+        let atk = l.buttons.iter().find(|b| b.id == "atk").unwrap();
+        assert_eq!(atk.mouse_button, Some(0));
+        assert_eq!(atk.pass_through, Some(true));
+        let use_btn = l.buttons.iter().find(|b| b.id == "use").unwrap();
+        assert_eq!(use_btn.mouse_button, Some(1));
+        assert_eq!(use_btn.pass_through, Some(true));
+        let jump = l.buttons.iter().find(|b| b.id == "jump").unwrap();
+        assert_eq!(jump.key, Some(32));
+        assert_eq!(jump.pass_through, Some(true));
         assert!(l
             .buttons
             .iter()

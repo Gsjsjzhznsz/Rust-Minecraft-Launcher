@@ -56,11 +56,12 @@ static void quartz_sunrise_send_mouse(int button, int pressed) {
     if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
     if (fn) fn(button, pressed);
 }
-static BOOL quartz_sunrise_is_grabbed(void) {
+static int quartz_sunrise_query_grabbed(void) {
     typedef int (*fn_t)(void);
     static fn_t fn = NULL;
     if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_is_grabbed");
-    return fn ? (fn() != 0) : NO;
+    if (!fn) return -1; // 旧版缓存 dylib 尚无此导出符号
+    return fn() ? 1 : 0;
 }
 
 @interface QuartzSunriseView : UIView <QuartzControlsSurfaceDelegate>
@@ -167,13 +168,22 @@ static BOOL quartz_sunrise_is_grabbed(void) {
 }
 
 - (void)pollGrabbedState {
-    BOOL grabbed = quartz_sunrise_is_grabbed();
+    int state = quartz_sunrise_query_grabbed();
+    if (state < 0) return; // 旧版 dylib 未导出 sunrise_embed_is_grabbed，保留用户手动切换状态
+    BOOL grabbed = (state != 0);
     if (grabbed != _isGrabbed) {
         _isGrabbed = grabbed;
         [self resetActiveTouches];
         [self.controlsOverlay setGrabbed:grabbed];
         [self updateCursorVisual];
     }
+}
+
+- (void)quartzToggleManualGrabbed {
+    _isGrabbed = !_isGrabbed;
+    [self resetActiveTouches];
+    [self.controlsOverlay setGrabbed:_isGrabbed];
+    [self updateCursorVisual];
 }
 
 - (void)layoutSubviews {
