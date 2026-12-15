@@ -47,28 +47,38 @@ const REQUIRED_MEMBERS: &[&str] = &[
 
 /// MC 版本是否需要 SDL3 运行时（26.3+/27.x/26w 周快照/更大主版本）。
 /// v0.2.44 自壳层 lib.rs::requires_sdl_runtime 移入（唯一权威，两侧共用）。
-pub fn needs_sdl(version_id: &str) -> bool {
-    let id = version_id.trim().to_ascii_lowercase();
-    // 26.3 及以上正式版/快照（"26.3"、"26.3-snapshot-4"、未来 27.x）
-    if let Some(rest) = id.strip_prefix("26.") {
-        let minor = rest.split(['.', '-']).next().unwrap_or("");
+fn check_sdl_token(tok: &str) -> bool {
+    if let Some(rest) = tok.strip_prefix("26.") {
+        let minor = rest.split(['.', '-', '_']).next().unwrap_or("");
         return minor.parse::<u32>().map(|n| n >= 3).unwrap_or(false);
     }
-    if let Some(rest) = id.strip_prefix("27.") {
-        return rest.parse::<u32>().is_ok();
+    if let Some(rest) = tok.strip_prefix("27.") {
+        let minor = rest.split(['.', '-', '_']).next().unwrap_or("");
+        return minor.parse::<u32>().is_ok();
     }
-    // 经典周更快照式（26wNNa 及以后年份；2026 下半年时点均指向 26.3+ 开发线。
-    // 年份前缀 <26 的（12w22a 等旧 1.x 时代快照）不在此列）
-    if id.len() >= 4
-        && id.as_bytes()[2] == b'w'
-        && id[..2].parse::<u32>().map(|y| y >= 26).unwrap_or(false)
+    if tok.len() >= 4
+        && tok.as_bytes()[2] == b'w'
+        && tok[..2].parse::<u32>().map(|y| y >= 26).unwrap_or(false)
     {
         return true;
     }
-    // 更大主版本（30.x 等）
-    if let Some(first) = id.split(['.']).next() {
+    if let Some(first) = tok.split('.').next() {
         if let Ok(m) = first.parse::<u32>() {
-            return m > 26 && !id.starts_with("1.");
+            return m > 26 && !tok.starts_with("1.");
+        }
+    }
+    false
+}
+
+pub fn needs_sdl(version_id: &str) -> bool {
+    let id = version_id.trim().to_ascii_lowercase();
+    if check_sdl_token(&id) {
+        return true;
+    }
+    // 支持 Fabric / NeoForge / Quilt 等带前缀的版本 ID（如 "fabric-loader-0.19.5-26.3" / "neoforge-26.4"）
+    for seg in id.split(['-', '_']) {
+        if seg.contains('.') && check_sdl_token(seg) {
+            return true;
         }
     }
     false

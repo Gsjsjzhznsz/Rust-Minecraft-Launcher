@@ -2624,6 +2624,31 @@ unsafe fn run_game_from_spec(
     );
     options.push(format!("-Djava.library.path={jlp}"));
     options.push(format!("-Dorg.lwjgl.opengl.libname={gl_lib}"));
+    if spec.sdl {
+        let sdl3_path = quartz_core::sdl::sdl3_so();
+        if sdl3_path.is_file() {
+            options.push(format!("-Dorg.lwjgl.sdl.libname={}", sdl3_path.display()));
+        }
+        // MC 26.4+ SPVC（SPIRV-Cross）显式定位，避免 LWJGL 在 bionic 上回退系统库名失败
+        for dir in [
+            quartz_core::sdl::lwjgl34_natives_dir(),
+            crate::lwjgl::natives_dir(),
+            crate::renderers::install_dir(&active_renderer),
+        ] {
+            if let Some(spvc) = [
+                "libspirv-cross-c-shared.so",
+                "libspirv-cross-c-shared.so.0",
+                "libspirv-cross.so",
+            ]
+            .iter()
+            .map(|n| dir.join(n))
+            .find(|p| p.is_file())
+            {
+                options.push(format!("-Dorg.lwjgl.spvc.libname={}", spvc.display()));
+                break;
+            }
+        }
+    }
     options.push(format!("-Djava.io.tmpdir={}", tmp_dir.display()));
     options.push(format!("-Djna.tmpdir={}", tmp_dir.display()));
     // JNA 引导库修复（v9）：jna.jar 自带的 linux-aarch64 libjnidispatch 是

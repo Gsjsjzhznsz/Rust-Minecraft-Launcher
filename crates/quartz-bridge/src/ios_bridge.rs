@@ -189,8 +189,15 @@ pub fn encode_scroll(dx: f64, dy: f64) -> IosEvent {
 /// 漂移先红）。
 pub fn egl_lib_for_pack(pack_id: &str) -> Option<&'static str> {
     match pack_id {
+        "ios-moltenvk" => Some("libMoltenVK.dylib"),
         "ios-mobilegl-moltenvk" => Some("libMobileGL.dylib"),
-        "ios-zink" => Some("libEGL_mesa.dylib"),
+        "ios-mobileglues" => Some("libmobileglues.dylib"),
+        "ios-zink26" => Some("libOSMesa26.dylib"),
+        "ios-zink" => Some("libOSMesa.8.dylib"),
+        "ios-mobilegl2611" => Some("libMobileGL.dylib"),
+        "ios-metallum" => Some("libmetallum.dylib"),
+        "ios-mithril" => Some("libmithril.dylib"),
+        "ios-angle" => Some("libEGL.dylib"),
         "ios-nggl4es" => Some("libEGL.dylib"),
         "ios-gl4es" => Some("libgl4es.dylib"),
         _ => None,
@@ -1566,7 +1573,10 @@ mod tests {
             egl_lib_for_pack("ios-mobilegl-moltenvk"),
             Some("libMobileGL.dylib")
         );
-        assert_eq!(egl_lib_for_pack("ios-zink"), Some("libEGL_mesa.dylib"));
+        assert_eq!(egl_lib_for_pack("ios-zink"), Some("libOSMesa.8.dylib"));
+        assert_eq!(egl_lib_for_pack("ios-moltenvk"), Some("libMoltenVK.dylib"));
+        assert_eq!(egl_lib_for_pack("ios-zink26"), Some("libOSMesa26.dylib"));
+        assert_eq!(egl_lib_for_pack("ios-mobileglues"), Some("libmobileglues.dylib"));
         assert_eq!(egl_lib_for_pack("ios-nggl4es"), Some("libEGL.dylib"));
         assert_eq!(egl_lib_for_pack("ios-gl4es"), Some("libgl4es.dylib"));
         assert_eq!(

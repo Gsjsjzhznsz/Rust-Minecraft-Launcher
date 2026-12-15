@@ -2415,9 +2415,13 @@ async fn runtime_import_pack(
 #[tauri::command]
 fn list_renderers() -> serde_json::Value {
     let active = renderers::active();
-    json!(renderers::catalog()
+    json!(renderers::catalog_for_current_platform()
         .iter()
         .map(|s| {
+            #[cfg(target_os = "ios")]
+            let installed = renderers::ios_renderer_available(s.id);
+            #[cfg(not(target_os = "ios"))]
+            let installed = renderers::is_installed(s.id);
             json!({
                 "id": s.id,
                 "name": s.name,
@@ -2426,7 +2430,7 @@ fn list_renderers() -> serde_json::Value {
                 "glLib": s.gl_lib,
                 "sizeHint": s.size_hint,
                 "specAvailable": s.source.is_some(),
-                "installed": renderers::is_installed(s.id),
+                "installed": installed,
                 "active": s.id == active,
             })
         })
@@ -5875,6 +5879,26 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
             }
         }
     }
+    // 将用户在线下载的当前选中 iOS 渲染器（含 Prisma2 插件包 dylib / metallum_agent.jar）
+    // 同步覆写到可写 natives 目录，确保 LWJGL 与 QuartzIosBridge 均可直接加载。
+    let active_ios_pack = renderers::active();
+    let downloaded_dir = renderers::install_dir(&active_ios_pack);
+    if downloaded_dir.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(&downloaded_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name_s = name.to_string_lossy();
+                if name_s.ends_with(".dylib") || name_s.ends_with(".jar") || name_s.ends_with(".metallib") {
+                    let dp = dst.join(&name);
+                    let _ = std::fs::copy(&p, &dp);
+                }
+            }
+        }
+    }
     Ok(root)
 }
 
@@ -5988,11 +6012,13 @@ fn build_plan_for(
     // v0.2.45：SDL 模式（26.3+ 且 SDL3 运行时就绪）→ LWJGL 3.4.1 官方合并 jar
     //（org.lwjgl.sdl ≥500 类在内）替代 3.3.x glfw-classes —— classpath 最前插
     // + 剔除 Mojang org.lwjgl:* 同语义（jvmops lwjgl_classes_jar 机制复用）。
-    let lwjgl_jar = if quartz_core::sdl::needs_sdl(version_id) && sdl_runtime_ok {
-        Some(quartz_core::sdl::merged_jar())
-    } else if cfg!(target_os = "ios") {
+    let lwjgl_jar = if cfg!(target_os = "ios") {
+        // iOS 的 lwjgl-ios.jar 已内置 LWJGL 3.4.1 全量模块（含 org.lwjgl.sdl 512 类、
+        // org.lwjgl.util.spvc 44 类、org.lwjgl.vulkan 3842 类），26.2/26.3+/26.4 通用。
         let jar = ios_lwjgl_root().join("lwjgl-ios.jar");
         jar.exists().then_some(jar)
+    } else if quartz_core::sdl::needs_sdl(version_id) && sdl_runtime_ok {
+        Some(quartz_core::sdl::merged_jar())
     } else if cfg!(target_os = "android") {
         let _ = lwjgl::upgrade_in_place();
         if lwjgl::is_installed() {
@@ -6045,22 +6071,34 @@ fn build_plan_for(
             "libopenal.dylib"
         };
         plan.jvm_args.push(format!("-Dorg.lwjgl.openal.libname={nd}/{openal_lib}"));
-        let ios_pack = std::env::var("POJAV_RENDERER")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "ios-mobilegl-moltenvk".to_string());
+        let ios_pack = renderers::active();
+        std::env::set_var("POJAV_RENDERER", &ios_pack);
+        for (k, v) in renderers::launch_env(&ios_pack) {
+            std::env::set_var(k, v);
+        }
         let ios_spec = renderers::spec_for_ios_renderer(&ios_pack);
         let ios_egl = ios_spec.map(|s| s.egl_lib).unwrap_or("libMobileGL.dylib");
         let ios_gl = ios_spec.map(|s| s.gl_lib).unwrap_or("libMobileGL.dylib");
         plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/{ios_egl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/{ios_gl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
+        if plan.natives_dir.join("libSDL3.dylib").is_file() {
+            plan.jvm_args.push(format!("-Dorg.lwjgl.sdl.libname={nd}/libSDL3.dylib"));
+        }
         let spvc_lib = if plan.natives_dir.join("libspirv-cross-c-shared.0.impl.dylib").is_file() {
             "libspirv-cross-c-shared.0.impl.dylib"
-        } else {
+        } else if plan.natives_dir.join("libspirv-cross-c-shared.0.dylib").is_file() {
             "libspirv-cross-c-shared.0.dylib"
+        } else {
+            "libspirv-cross.dylib"
         };
         plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/{spvc_lib}"));
+        if ios_pack == "ios-metallum" {
+            let agent = plan.natives_dir.join("metallum_agent.jar");
+            if agent.is_file() {
+                plan.jvm_args.push(format!("-javaagent:{}", agent.display()));
+            }
+        }
         plan.jvm_args.push("-Dorg.lwjgl.system.allocator=system".into());
         // Prisma GLFW 叠层的 <clinit> 直接读这两个属性；Quartz 直接 JLI
         // 启动 Main（不经 PojavLauncher 包装），必须自己补，否则 GLFW 类
@@ -6919,10 +6957,14 @@ async fn launch_game(
     let mut sdl_available = false;
     #[cfg(target_os = "ios")]
     if quartz_core::sdl::needs_sdl(&version_id) {
-        return Err(format!(
-            "MC {version_id} 需要 SDL3 通路（26.3+），iOS 端将在 M-i2 里程碑接入\
-             （Prisma sdl3_hook 同款）。请先使用 26.2 及以下版本验证启动链路。"
-        ));
+        sdl_available = true;
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: "[quartz] iOS SDL3 + SPVC 运行时就绪（LWJGL 3.4.1 + libSDL3.dylib + spirv-cross，适配 MC 26.3+/26.4）".into(),
+            },
+        );
     }
     #[cfg(not(target_os = "ios"))]
     if quartz_core::sdl::needs_sdl(&version_id) {
