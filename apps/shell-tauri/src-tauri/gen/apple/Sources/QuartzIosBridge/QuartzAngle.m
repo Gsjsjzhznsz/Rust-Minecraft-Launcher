@@ -148,9 +148,9 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
             unsigned char p[4]={0},q[4]={0};
             glReadPixels(w/2,h/2,1,1,0x1908,0x1401,p);
             glReadPixels(1,1,1,1,0x1908,0x1401,q);
-            BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70&&(taps?q[1]>105:q[1]<35);
+            BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70&&((taps&1)?q[1]>105:q[1]<35);
             if(valid && edge) verified++;
-            LOG(@"Q6d taps=%d",taps);
+            LOG(@"Q6e transitions=%d",taps);
             lastTouch=taps;
             LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
                 valid?@"OK":@"FAIL");

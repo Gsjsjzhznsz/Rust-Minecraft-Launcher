@@ -10,3 +10,4 @@ fetch JavaApp/src/launcher/net/kdt/pojavlaunch/PojavClassLoader.java PojavClassL
 fetch JavaApp/libs/lwjgl/lwjgl.jar lwjgl.jar 9cce29844cb81adaee40a0e4b590d366f9014a88e6605c9cc503c881add636c9
 fetch Natives/resources/Frameworks/liblwjgl.dylib liblwjgl.dylib e75a256e691a0da3837c271ed6a5fd29115ff3339c46c2856196b5e4313439e5
 fetch LICENSE Amethyst-LICENSE.txt 525f91adf41b2ea18a5ba4000c34937ea6de77cfdedf0621184e16777a8db6e9
+fetch JavaApp/libs/lwjgl/lwjgl-glfw.jar lwjgl-glfw.jar 5bc51b99ce40e2d1a7d28715a15044b3165e11cdc8996b1f76a007bbf4cd046c

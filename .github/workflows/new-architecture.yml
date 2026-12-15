@@ -23,7 +23,7 @@ jobs:
 
       # ---- 工具链 ----
       - name: Test instructions
-        run: cat ios/q6d/README.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat ios/q6d/Q6e.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore JRE 17 and ANGLE archives
         id: assets
@@ -52,7 +52,7 @@ jobs:
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
-          "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/lwjgl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6b/GLCheck.java
+          "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar" -d "$RUNNER_TEMP/glcheck" ios/q6b/GLCheck.java
           "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" .
           "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java "$RUNNER_TEMP/PojavClassLoader.java"
           "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" .
@@ -262,7 +262,7 @@ jobs:
           mkdir -p "$APPDIR/Frameworks"
           cp "$RUNNER_TEMP/QuartzProbe.jar" "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
-          cp "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
+          cp "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           cp "$RUNNER_TEMP/liblwjgl.dylib" "$APPDIR/Frameworks/"
           xcrun lipo "$APPDIR/Frameworks/liblwjgl.dylib" -verify_arch arm64
           xcrun otool -L "$APPDIR/Frameworks/liblwjgl.dylib"
@@ -308,7 +308,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6d-IPA
+          name: Quartz-Q6e-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0

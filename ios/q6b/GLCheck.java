@@ -1,4 +1,5 @@
 import org.lwjgl.system.JNI;
+import org.lwjgl.glfw.GLFWMouseButtonCallbackI;
 import org.lwjgl.system.MemoryUtil;
 
 // Called synchronously on the Java render thread with its Core context current.
@@ -10,8 +11,17 @@ public final class GLCheck {
         return MemoryUtil.memASCII(ptr);
     }
 
+    private static int consumed;
+    private static boolean pressed;
+    // Test the Java GLFW callback contract without an actual GLFWwindow.
+    private static final GLFWMouseButtonCallbackI button = (window, key, action, mods) -> {
+        pressed = action == 1;
+        System.err.println("Q6e GLFWMouseButtonCallbackI action=" + action);
+    };
+
     public static void draw(long color,long clear,long arrays,int taps) {
-        JNI.callV(0.04f,taps>0 ? 0.52f : 0.08f,0.20f,1.0f,color);
+        while (consumed < taps) button.invoke(0L, 0, (++consumed)&1, 0);
+        JNI.callV(0.04f,pressed ? 0.52f : 0.08f,0.20f,1.0f,color);
         JNI.callV(0x4000,clear);
         JNI.callV(4,0,3,arrays);
     }

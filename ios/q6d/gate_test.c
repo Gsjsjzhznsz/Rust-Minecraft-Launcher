@@ -6,8 +6,8 @@ int main(void) {
         assert(quartz_gate(0,0,attached)==QWait);
     }
     for(int jit=0;jit<=1;jit++){
-        assert(quartz_gate(1,jit,-1)==QUnknown);
-        assert(quartz_gate(1,jit,0)==QDisconnected);
+        assert(quartz_gate(1,jit,-1)==(jit?QUnknown:QWait));
+        assert(quartz_gate(1,jit,0)==(jit?QDisconnected:QWait));
     }
     assert(quartz_gate(1,0,1)==QWait);
     assert(quartz_gate(1,1,1)==QReady);

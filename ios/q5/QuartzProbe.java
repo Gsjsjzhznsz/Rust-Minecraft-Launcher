@@ -11,7 +11,7 @@ public final class QuartzProbe {
                 net.kdt.pojavlaunch.PojavClassLoader loader =
                     (net.kdt.pojavlaunch.PojavClassLoader) ClassLoader.getSystemClassLoader();
                 output.println("Q6b CLASSLOADER " + loader.getClass().getName());
-                for (int i=4; i<=5; i++) loader.addURL(new File(files[i]).toURI().toURL());
+                for (int i=4; i<=6; i++) loader.addURL(new File(files[i]).toURI().toURL());
                 Class<?> check = loader.loadClass("GLCheck");
                 if (check.getClassLoader()!=loader) throw new IllegalStateException("loader mismatch");
                 output.println("Q6b LWJGL_BEGIN");
