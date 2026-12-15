@@ -289,28 +289,50 @@ pub async fn ensure_android_engine(client: &reqwest::Client) -> Result<PathBuf> 
 /// 从 IPA 中剥离，首次点击启动时由 runtime-assets 预发行版在线下载到 `<game_root>/sunrise/engine`。
 pub const IOS_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-ios-arm64.zip";
 
+/// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
+/// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
+pub const IOS_ENGINE_VERSION: &str = "2026.12.15-pr59-8be3979f";
+
+const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
+
 /// iOS 下载态 Sunrise 引擎目录（`<game_root>/sunrise/engine`）。
 pub fn ios_engine_dir() -> PathBuf {
     dir().join("engine")
 }
 
-/// 判断 iOS Sunrise 动态引擎（libsunrise_embed.dylib）是否已下载就绪。
+fn ios_engine_up_to_date(dir: &Path) -> bool {
+    if !dir.join("libsunrise_embed.dylib").is_file() {
+        return false;
+    }
+    match std::fs::read_to_string(dir.join(IOS_ENGINE_VERSION_FILE)) {
+        Ok(v) => v.trim() == IOS_ENGINE_VERSION,
+        Err(_) => false,
+    }
+}
+
+/// 判断 iOS Sunrise 动态引擎（libsunrise_embed.dylib）是否已下载且为当前版本。
 pub fn ios_engine_installed() -> bool {
-    ios_engine_dir().join("libsunrise_embed.dylib").is_file()
+    ios_engine_up_to_date(&ios_engine_dir())
 }
 
 /// 确保 iOS Sunrise 动态引擎已下载解压至 `<game_root>/sunrise/engine/libsunrise_embed.dylib`。
+/// 若设备上残留无版本戳或旧版本戳的 dylib，会自动重新下载最新引擎包覆盖。
 pub async fn ensure_ios_engine(client: &reqwest::Client) -> Result<PathBuf> {
     let dst = ios_engine_dir();
-    if dst.join("libsunrise_embed.dylib").is_file() {
+    if ios_engine_up_to_date(&dst) {
         return Ok(dst);
     }
     std::fs::create_dir_all(&dst)?;
     let bytes = crate::mirror::get_bytes(client, IOS_ENGINE_URL).await?;
     extract_ios_engine_zip(&bytes, &dst)?;
+    std::fs::write(dst.join(IOS_ENGINE_VERSION_FILE), IOS_ENGINE_VERSION)?;
     crate::eventlog::event(
         "INST",
-        &format!("Sunrise iOS 引擎已下载并解压至 {}", dst.display()),
+        &format!(
+            "Sunrise iOS 引擎（{}）已下载并解压至 {}",
+            IOS_ENGINE_VERSION,
+            dst.display()
+        ),
     );
     Ok(dst)
 }
@@ -2145,5 +2167,23 @@ mod tests {
         assert!(!stage_prepare_materials(&root, std::slice::from_ref(&src)).unwrap());
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ios_engine_version_stamp_rejects_stale_dylib() {
+        let dir = std::env::temp_dir().join(format!("qz-ios-eng-ver-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!ios_engine_up_to_date(&dir));
+        // 仅有旧 dylib、无版本戳 → 视为过期，强制重新下载
+        std::fs::write(dir.join("libsunrise_embed.dylib"), b"fake").unwrap();
+        assert!(!ios_engine_up_to_date(&dir));
+        // 旧版本戳 → 视为过期
+        std::fs::write(dir.join(IOS_ENGINE_VERSION_FILE), "2026.12.01-old").unwrap();
+        assert!(!ios_engine_up_to_date(&dir));
+        // 匹配当前版本戳 → 就绪
+        std::fs::write(dir.join(IOS_ENGINE_VERSION_FILE), format!("{IOS_ENGINE_VERSION}\n")).unwrap();
+        assert!(ios_engine_up_to_date(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

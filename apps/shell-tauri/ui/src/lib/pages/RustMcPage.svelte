@@ -191,6 +191,9 @@
           stage = "引擎运行中";
         } else if (["exited", "failed", "orphaned"].includes(engine.state)) {
           stopEnginePolling();
+          if (isIos) {
+            invoke("sunrise_embed_stop_cmd").catch(() => {});
+          }
           phase = "idle";
           stage = ENGINE_LABELS[engine.state] ?? "引擎已退出";
           if (engine.error) {

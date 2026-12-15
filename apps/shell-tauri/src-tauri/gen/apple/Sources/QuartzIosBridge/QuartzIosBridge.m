@@ -1531,6 +1531,16 @@ static void quartz_load_touch_settings(void) {
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    static BOOL sFirstTouchLogged = NO;
+    if (!sFirstTouchLogged) {
+        sFirstTouchLogged = YES;
+        QLOG(@"[QuartzIosBridge] first touch received (grabbed=%d virtualMouse=%d bounds=%.0fx%.0f scale=%.1f)",
+             gQuartzGrabbed ? 1 : 0,
+             gQuartzVirtualMouseEnabled ? 1 : 0,
+             self.bounds.size.width,
+             self.bounds.size.height,
+             [self quartzDisplayScale]);
+    }
     if (!gQuartzCursorInit) {
         gQuartzCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
         gQuartzCursorInit = YES;
@@ -1840,13 +1850,15 @@ int quartz_ios_surface_create(int width, int height) {
         if (gQuartzSurfaceView) {
             quartz_ios_surface_dispose(); // 重入：先注销旧 surface
         }
-        UIView *host = quartz_key_root_view();
+        // 直接挂载到 UIWindow（与 QuartzSunriseUi.m 一致），避免挂载在 rootViewController.view
+        // （wry/WKWebView 容器）下被 WKWebView 的 UIScrollView/手势识别器拦截触摸。
+        UIWindow *host = quartz_active_key_window();
         if (!host) {
             quartz_set_last_error(@"quartz_ios_surface_create：无可用 key window（app 未活跃？）");
             return 0;
         }
         // width/height = 像素（桥语义）；视图 frame 用点（UIKit 布局语义）
-        CGFloat scale = host.window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
+        CGFloat scale = host.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
         CGRect frame = CGRectMake(0, 0, width / scale, height / scale);
         QuartzGameSurfaceView *v = [[QuartzGameSurfaceView alloc] initWithFrame:frame];
         v.frame = host.bounds; // 全屏铺开（autoresizing 已设，随宿主自适应）
