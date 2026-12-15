@@ -18,10 +18,10 @@ typedef struct QuartzFrame {
     void (*uniform)(int,float);
     void (*readPixels)(int,int,int,int,unsigned,unsigned,void *);
     unsigned (*error)(void);
-    int w,h,loc,frames,verified,lastTouch,taps,received,peak,pending;
+    int refresh,w,h,loc,frames,verified,lastTouch,taps,received,peak,pending;
     int (*poll)(struct QuartzFrame *,const uint64_t **);
     int (*present)(struct QuartzFrame *);
 } QuartzFrame;
 typedef int (*QuartzGLCheck)(void *,QuartzFrame *);
 void quartzRenderLog(const char *message);
-int quartzRunAngle(void *layer,int desktop,const char *glPath,const char *eglPath,QuartzGLCheck check,void *user);
+int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const char *eglPath,QuartzGLCheck check,void *user);

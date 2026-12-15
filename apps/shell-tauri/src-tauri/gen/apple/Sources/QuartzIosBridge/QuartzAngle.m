@@ -24,8 +24,10 @@ int quartz_q6_render(QuartzGLCheck check, void *user) {
         LOG(@"Q6 Java thread requesting surface");
         dispatch_semaphore_t ready=dispatch_semaphore_create(0);
         __block CAMetalLayer *layer=nil;
+        __block int refresh=0;
         dispatch_async(dispatch_get_main_queue(), ^{
             layer=quartz_probe_game_begin();
+            refresh=(int)UIScreen.mainScreen.maximumFramesPerSecond;
             dispatch_semaphore_signal(ready);
         });
         if(dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))){
@@ -38,7 +40,7 @@ int quartz_q6_render(QuartzGLCheck check, void *user) {
         NSString *dir=NSBundle.mainBundle.privateFrameworksPath;
         NSString *gl=[dir stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
         NSString *egl=[dir stringByAppendingPathComponent:@"libEGL.framework/libEGL"];
-        int result=quartzRunAngle((__bridge void *)layer,1,gl.fileSystemRepresentation,
+        int result=quartzRunAngle((__bridge void *)layer,1,refresh,gl.fileSystemRepresentation,
             egl.fileSystemRepresentation,check,user);
         __block int disposed=0;
         dispatch_semaphore_t finished=dispatch_semaphore_create(0);

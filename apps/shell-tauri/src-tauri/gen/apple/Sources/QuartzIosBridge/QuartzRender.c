@@ -23,7 +23,7 @@ static void probeViewport(QuartzFrame *f,int w,int h) {
     int side=w<h?w:h;
     f->viewport((w-side)/2,(h-side)/2,side,side);
     f->w=w; f->h=h;
-    LOG("Q7C framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
+    LOG("Q7D framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
 }
 
 static int pollFrame(QuartzFrame *f,const uint64_t **events) {
@@ -65,7 +65,7 @@ static int presentFrame(QuartzFrame *f) {
     usleep(30000);
     return 1;
 }
-int quartzRunAngle(void *layer,int desktop,const char *glPath,const char *eglPath, QuartzGLCheck check, void *user) {
+int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const char *eglPath, QuartzGLCheck check, void *user) {
     LOG("BEGIN %s %s", desktop?"GL32_CORE":"ES3",layer?"window":"pbuffer");
     // Retain image handles for process lifetime. Do not publish GL names globally.
     void *g = dlopen(glPath, RTLD_NOW|RTLD_LOCAL);
@@ -186,7 +186,7 @@ int quartzRunAngle(void *layer,int desktop,const char *glPath,const char *eglPat
     glViewport(0,0,w,h);
     glClearColor(.04f,.08f,.2f,1);
     QuartzFrame state={
-        .integer=glGetIntegerv,.viewport=glViewport,
+        .refresh=refresh,.integer=glGetIntegerv,.viewport=glViewport,
         .ctx=ctx,.display=d,.surface=surface,.w=w,.h=h,.loc=loc,.lastTouch=-1,
         .getString=(void *)glGetString,.color=(void *)glClearColor,
         .clear=(void *)glClear,.draw=(void *)glDrawArrays,
@@ -201,7 +201,7 @@ int quartzRunAngle(void *layer,int desktop,const char *glPath,const char *eglPat
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q7C input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q7D input received=%d peak=%d",received,peak);
     if(layer) LOG("SWAP %d/150",frames);
 
     if(d){

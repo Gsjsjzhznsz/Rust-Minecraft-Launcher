@@ -11,6 +11,68 @@ public final class GLFW {
     private static Thread owner;
     private static GLFWCursorPosCallbackI cursor;
     private static GLFWMouseButtonCallbackI button;
+    private static GLFWWindowSizeCallbackI windowSize;
+    private static GLFWFramebufferSizeCallbackI bufferSize;
+    private static java.nio.ByteBuffer mode;
+    private static org.lwjgl.PointerBuffer displays;
+    private static long display;
+    public static double glfwGetTime() { return NativeWindow.time(); }
+    public static void glfwGetFramebufferSize(long id,int[] width,int[] height) {
+        require(id);
+        long size=NativeWindow.size(id);
+        if(size==0) throw new IllegalStateException("invalid framebuffer");
+        if(width!=null) width[0]=(int)(size>>>32);
+        if(height!=null) height[0]=(int)size;
+    }
+    public static long glfwGetPrimaryMonitor() { return NativeWindow.display(); }
+    public static org.lwjgl.PointerBuffer glfwGetMonitors() {
+        long id=glfwGetPrimaryMonitor();
+        if(id==0) return null;
+        if(displays==null) displays=org.lwjgl.BufferUtils.createPointerBuffer(1);
+        displays.put(0,id);
+        return displays.duplicate();
+    }
+    public static long glfwGetWindowMonitor(long id) { require(id); return display; }
+    private static void checkDisplay(long id) {
+        if(id==0 || id!=glfwGetPrimaryMonitor()) throw new IllegalArgumentException("monitor");
+    }
+    public static void glfwGetMonitorPos(long id,int[] x,int[] y) {
+        checkDisplay(id);
+        if(x!=null) x[0]=0;
+        if(y!=null) y[0]=0;
+    }
+    public static void glfwGetWindowPos(long id,int[] x,int[] y) {
+        require(id);
+        glfwGetMonitorPos(glfwGetPrimaryMonitor(),x,y);
+    }
+    // One UIKit presentation surface. LWJGL exposes the native video mode as a struct.
+    private static java.nio.ByteBuffer modeBytes(long id) {
+        checkDisplay(id);
+        if(mode==null) mode=org.lwjgl.BufferUtils.createByteBuffer(GLFWVidMode.SIZEOF);
+        long size=NativeWindow.size(NativeWindow.current());
+        if(size==0) throw new IllegalStateException("display size");
+        mode.putInt(GLFWVidMode.WIDTH,(int)(size>>>32));
+        mode.putInt(GLFWVidMode.HEIGHT,(int)size);
+        mode.putInt(GLFWVidMode.REDBITS,8);
+        mode.putInt(GLFWVidMode.GREENBITS,8);
+        mode.putInt(GLFWVidMode.BLUEBITS,8);
+        mode.putInt(GLFWVidMode.REFRESHRATE,NativeWindow.refresh());
+        return mode;
+    }
+    public static GLFWVidMode glfwGetVideoMode(long id) { return new GLFWVidMode(modeBytes(id)); }
+    public static GLFWVidMode.Buffer glfwGetVideoModes(long id) { return new GLFWVidMode.Buffer(modeBytes(id)); }
+    public static GLFWWindowSizeCallback glfwSetWindowSizeCallback(long id,GLFWWindowSizeCallbackI cb) {
+        require(id);
+        var old=windowSize;
+        windowSize=cb;
+        return old==null ? null : GLFWWindowSizeCallback.create(old);
+    }
+    public static GLFWFramebufferSizeCallback glfwSetFramebufferSizeCallback(long id,GLFWFramebufferSizeCallbackI cb) {
+        require(id);
+        var old=bufferSize;
+        bufferSize=cb;
+        return old==null ? null : GLFWFramebufferSizeCallback.create(old);
+    }
     public static int received;
     public static final int GLFW_CONTEXT_VERSION_MAJOR=0x22002, GLFW_CONTEXT_VERSION_MINOR=0x22003,
         GLFW_OPENGL_PROFILE=0x22008, GLFW_OPENGL_CORE_PROFILE=0x32001;
@@ -31,7 +93,9 @@ public final class GLFW {
     public static long glfwCreateWindow(int w,int h,CharSequence title,long monitor,long share) {
         if(owner!=Thread.currentThread() || window!=0) return 0;
         received=0;
-        return window=NativeWindow.open(w,h,monitor,share);
+        window=NativeWindow.open(w,h,monitor,share);
+        if(window!=0) display=monitor;
+        return window;
     }
     public static void glfwMakeContextCurrent(long id) {
         require(id==0 ? window : id);
@@ -77,6 +141,10 @@ public final class GLFW {
         received+=count;
     }
     private static void dispatch(int kind,int a,int b) {
+        if(kind==2) {
+            if(windowSize!=null) windowSize.invoke(window,a,b);
+            if(bufferSize!=null) bufferSize.invoke(window,a,b);
+        }
         if(kind==0 && cursor!=null) cursor.invoke(window,a,b);
         if(kind==1 && button!=null) button.invoke(window,0,a,0);
     }
@@ -88,10 +156,11 @@ public final class GLFW {
         require(id);
         if(NativeWindow.mouse(id)!=0 && button!=null) button.invoke(id,0,0,0);
         NativeWindow.destroy(id);
+        windowSize=null; bufferSize=null; display=0;
         cursor=null; button=null; window=0;
     }
     public static void glfwTerminate() {
         if(window!=0) glfwDestroyWindow(window);
-        owner=null;
+        mode=null; displays=null; owner=null;
     }
 }

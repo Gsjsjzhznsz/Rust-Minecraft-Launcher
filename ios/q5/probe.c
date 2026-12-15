@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <time.h>
 #include <jni.h>
 #include <dlfcn.h>
 
@@ -18,11 +19,24 @@ struct JavaCall { JNIEnv *env; jclass type; jmethodID method; };
 #include "../../apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge/QuartzFrame.h"
 
 static _Thread_local QuartzFrame *active;
+static _Thread_local struct timespec origin;
+JNIEXPORT jdouble JNICALL Java_quartz_ios_NativeWindow_time(JNIEnv *env,jclass type) {
+    struct timespec now;
+    if(!active || clock_gettime(CLOCK_MONOTONIC,&now)) return 0;
+    return (now.tv_sec-origin.tv_sec)+(now.tv_nsec-origin.tv_nsec)*1e-9;
+}
+JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_display(JNIEnv *env,jclass type) {
+    return active ? (jlong)(uintptr_t)active->display : 0;
+}
+JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_refresh(JNIEnv *env,jclass type) {
+    return active ? active->refresh : 0;
+}
 static int check_gl(void *context, QuartzFrame *f) {
     struct JavaCall *call=context;
     JNIEnv *env=call->env;
     if(active) return 0;
     quartzDefaultHints(&f->window);
+    clock_gettime(CLOCK_MONOTONIC,&origin);
     active=f;
     jboolean ok=(*env)->CallStaticBooleanMethod(env,call->type,call->method,
         (jlong)(uintptr_t)f->getString,(jlong)(uintptr_t)f->color,(jlong)(uintptr_t)f->clear,
@@ -43,10 +57,10 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass 
 
 JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass type,jint w,jint h,jlong monitor,jlong share) {
     QuartzFrame *f=active;
-    if(!f || monitor || share || f->current()!=f->ctx) return 0;
+    if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q7C C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q7D C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -79,10 +93,12 @@ JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_pollEvents(JNIEnv *env,jclas
     QuartzFrame *f=lookup(token);
     if(!f || !callbacks) return -1;
     const uint64_t *events=NULL;
+    int w=f->w,h=f->h;
     int count=f->poll(f,&events);
-    if(count<=0) return count;
+    if(count<0 || (count==0 && w==f->w && h==f->h)) return count;
     struct JavaCall call={env,callbacks,(*env)->GetStaticMethodID(env,callbacks,"dispatch","(III)V")};
     if(!call.method) return -1;
+    if((w!=f->w || h!=f->h) && !dispatch_event(&call,2,f->w,f->h)) return -1;
     for(int i=0;i<count;i++)
         if(!quartzDispatch(&f->window,quartzFramebufferEvent(events[i],f->w,f->h),dispatch_event,&call)) return -1;
     return count;

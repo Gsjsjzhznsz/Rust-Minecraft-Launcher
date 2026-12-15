@@ -1,11 +1,9 @@
 #import "QuartzRuntimeProbe.h"
-#include <sys/stat.h>
+#include "QuartzFiles.h"
 
 // Read-only inventory of Quartz's canonical vanilla layout. No account or save data.
 static long long fileSize(NSString *path) {
-    struct stat st;
-    const char *name=path.fileSystemRepresentation;
-    return name && !stat(name,&st) && S_ISREG(st.st_mode) ? st.st_size : -1;
+    return quartzFileBytes(path.fileSystemRepresentation);
 }
 
 static NSDictionary *readJSON(NSString *path) {
@@ -21,10 +19,10 @@ static NSDictionary *dict(id value) {
 }
 
 static BOOL validSize(long long bytes,id expected) {
-    return bytes>0 && (![expected isKindOfClass:NSNumber.class] || bytes==[expected longLongValue]);
+    return quartzFileMatches(bytes,[expected isKindOfClass:NSNumber.class] ? [expected longLongValue] : -1);
 }
 
-NSArray<NSString *> *quartzInspectGame(NSString *mc) {
+static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
     NSString *base=[mc stringByAppendingPathComponent:@"versions/1.20.1/1.20.1"];
     NSString *metadata=[base stringByAppendingPathExtension:@"json"];
     NSDictionary *version=readJSON(metadata);
@@ -33,9 +31,10 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc) {
     BOOL vanilla=[version[@"id"] isEqual:@"1.20.1"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7C GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q7D GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
+    if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=@"1.20.1";
     if(!vanilla) return @[];
     NSMutableOrderedSet<NSString *> *portable=[NSMutableOrderedSet orderedSet];
 
@@ -48,8 +47,7 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc) {
         NSDictionary *lib=dict(item);
         NSDictionary *artifact=dict(dict(lib[@"downloads"])[@"artifact"]);
         NSString *relative=artifact[@"path"];
-        if(![relative isKindOfClass:NSString.class] || !relative.length || [relative isAbsolutePath] ||
-           [relative.pathComponents containsObject:@".."]) { unknown++; continue; }
+        if(![relative isKindOfClass:NSString.class] || !quartzSafeLibrary(relative.UTF8String)) { unknown++; continue; }
         if([relative hasPrefix:@"org/lwjgl/"]) { lwjgl++; continue; }
         if(lib[@"rules"] || lib[@"natives"]) { conditional++; continue; }
         NSString *path=[libs stringByAppendingPathComponent:relative];
@@ -60,19 +58,21 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc) {
         }
         else {
             missing++;
+            if(firstMissing && !*firstMissing) *firstMissing=relative.lastPathComponent;
             if(missing<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q7C LIB_MISMATCH file=%@ expected=%@ actual=%lld",
+                @"Q7D LIB_MISMATCH file=%@ expected=%@ actual=%lld",
                 relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7C LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        @"Q7D LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
         present,missing,lwjgl,conditional,unknown]);
 
+    if(firstMissing) return portable.array;
     NSString *indexID=dict(version[@"assetIndex"])[@"id"];
     if(![indexID isKindOfClass:NSString.class] || !indexID.length ||
         [indexID rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound) {
-        quartz_probe_event(@"Q7C ASSETS invalid_index_id");
+        quartz_probe_event(@"Q7D ASSETS invalid_index_id");
         return portable.array;
     }
     NSString *index=[mc stringByAppendingPathComponent:
@@ -93,7 +93,14 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc) {
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7C ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
+        @"Q7D ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
         indexID,objects!=nil,checked,missingAssets]);
     return portable.array;
+}
+
+NSArray<NSString *> *quartzInspectGame(NSString *mc) { return inspect(mc,NULL); }
+NSString *quartzMissingLibrary(NSString *mc) {
+    NSString *missing=nil;
+    inspect(mc,&missing);
+    return missing;
 }

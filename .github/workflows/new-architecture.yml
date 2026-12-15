@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q7C：Bound download stalls and audit game GLFW calls'
+run-name: '⚠️[PrivateTest]⚠️Q7D：Exclude RustMC, move JLI startup to C and add GLFW display APIs'
 on:
   push:
     branches: ['新架构']
@@ -46,6 +46,9 @@ jobs:
       - name: Verify iOS launch readiness decisions
         run: |
           python3 ios/tests/device_policy.py
+          bridge=apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge
+          clang -std=c11 -Wall -Werror -I"$bridge" ios/tests/jvm.c "$bridge/QuartzJVM.c" -o "$RUNNER_TEMP/jvm_test"
+          "$RUNNER_TEMP/jvm_test"
           clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/q6d/gate_test.c -o "$RUNNER_TEMP/gate_test"
           "$RUNNER_TEMP/gate_test"
 
@@ -60,7 +63,7 @@ jobs:
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q7C.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q7D.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -105,7 +108,7 @@ jobs:
             rustc -vV
             xcodebuild -version
             xcrun --sdk iphoneos --show-sdk-version
-            echo 'aarch64-apple-ios release custom-protocol node20'
+            echo 'aarch64-apple-ios release jvm-only custom-protocol node20'
           } | shasum -a 256 | awk '{print $1}')
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -176,7 +179,9 @@ jobs:
           # tauri ios build 由 CLI 自动带上，本流水线直调 cargo 必须手动补齐；
           # 裸 cargo build 的包真机加载必败（「Failed to request
           # http://localhost:5173/」）。
-          cargo build --target aarch64-apple-ios --lib --release \
+          cargo tree --target aarch64-apple-ios -e normal --no-default-features --features custom-protocol --prefix none > "$RUNNER_TEMP/ios-tree"
+          if grep -E '^(quartz-rustmc|sunrise-embed|sunrise-native) ' "$RUNNER_TEMP/ios-tree"; then exit 1; fi
+          cargo build --target aarch64-apple-ios --lib --release --no-default-features \
             --features custom-protocol
           LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
           test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
@@ -217,6 +222,7 @@ jobs:
           base, scripts = source.split("    preBuildScripts:\n")
           assert scripts.count("        name: ") == 1 and "name: Build Rust Code" in scripts
           assert all(not line.strip() or line.startswith("      ") for line in scripts.splitlines())
+          base=base.replace('          - "**/*.a"', '          - "**/*.a"\n          - "**/QuartzRustMcUi.m"')
           Path("ci.yml").write_text(base)
           PYTHON
           xcodegen generate --spec ci.yml
@@ -308,7 +314,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q7C.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q7D.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           cp "$RUNNER_TEMP/liblwjgl_opengl.dylib" "$APPDIR/Frameworks/"
@@ -326,7 +332,7 @@ jobs:
           xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
           grep -w _Java_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
           grep -w _Java_QuartzProbe_render "$RUNNER_TEMP/q5.exports"
-          for fn in current bind size interval pollEvents swapBuffers hint open closing mouse destroy; do
+          for fn in time display refresh current bind size interval pollEvents swapBuffers hint open closing mouse destroy; do
             grep -w "_Java_quartz_ios_NativeWindow_$fn" "$RUNNER_TEMP/q5.exports"
           done
           manifest="$PWD/ios/q2/angle.sha256"
@@ -347,13 +353,13 @@ jobs:
             grep -w _glDrawArrays "$RUNNER_TEMP/libGLESv2.exports"
           )
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q7C-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q7D-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT"
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q7C[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q7D[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -369,11 +375,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q7C.zip Quartz-JRE17-Q7C.js
-          unzip -tq Quartz-JRE17-Q7C.zip
+          zip -j Quartz-JRE17-Q7D.zip Quartz-JRE17-Q7D.js
+          unzip -tq Quartz-JRE17-Q7D.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q7C.zip
+          path: Quartz-JRE17-Q7D.zip
           archive: false
           if-no-files-found: error

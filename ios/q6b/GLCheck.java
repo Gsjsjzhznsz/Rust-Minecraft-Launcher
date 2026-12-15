@@ -21,11 +21,11 @@ public final class GLCheck {
             GL.create(Library.loadNative(GLCheck.class,"org.lwjgl.opengl",System.getProperty("quartz.gl.path")));
             GLCapabilities caps=GL.createCapabilities();
             String actual=GL11.glGetString(GL11.GL_VERSION);
-            System.err.println("Q7C GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
+            System.err.println("Q7D GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
             if(!expected.equals(actual)) throw new IllegalStateException("GL version mismatch");
             standard=true;
         } catch (LinkageError | RuntimeException problem) {
-            System.err.println("Q7C GL_INIT_FALLBACK");
+            System.err.println("Q7D GL_INIT_FALLBACK");
             problem.printStackTrace();
         }
         return expected;
@@ -34,7 +34,7 @@ public final class GLCheck {
     private static boolean pressed;
     private static final GLFWMouseButtonCallbackI button = (window, key, action, mods) -> {
         pressed = action == 1;
-        System.err.println("Q7C GLFWMouseButtonCallbackI action=" + action);
+        System.err.println("Q7D GLFWMouseButtonCallbackI action=" + action);
     };
 
     private static int moves;
@@ -63,9 +63,19 @@ public final class GLCheck {
             IntBuffer w=IntBuffer.allocate(1), h=IntBuffer.allocate(1);
             glfwGetWindowSize(win,w,h);
             int width=w.get(0), height=h.get(0);
+            long monitor=glfwGetPrimaryMonitor();
+            var video=glfwGetVideoMode(monitor);
+            int[] ax={0}, ay={0};
+            glfwGetFramebufferSize(win,ax,ay);
+            if(glfwGetMonitors().get(0)!=monitor || glfwGetVideoModes(monitor).remaining()!=1 ||
+               video.width()!=ax[0] || video.height()!=ay[0]) throw new IllegalStateException("monitor");
+            double start=glfwGetTime();
+            System.err.println("Q7D DISPLAY "+video.width()+"x"+video.height()+" maxHz="+video.refreshRate());
+            glfwSetWindowSizeCallback(win,(id,x,y)->System.err.println("Q7D RESIZE "+x+"x"+y));
+            glfwSetFramebufferSizeCallback(win,(id,x,y)->System.err.println("Q7D BUFFER "+x+"x"+y));
             glfwGetFramebufferSize(win,w,h);
             if(width!=w.get(0) || height!=h.get(0)) throw new IllegalStateException("size");
-            System.err.println("Q7C WINDOW_BOUND framebuffer="+width+"x"+height+" rebind=OK");
+            System.err.println("Q7D WINDOW_BOUND framebuffer="+width+"x"+height+" rebind=OK");
             glfwSetMouseButtonCallback(win,button);
             glfwSetCursorPosCallback(win,cursor);
             while(!glfwWindowShouldClose(win)) {
@@ -75,13 +85,14 @@ public final class GLCheck {
                 glfwSwapBuffers(win);
                 if(++frame==150) glfwSetWindowShouldClose(win,true);
             }
+            if(glfwGetTime()<=start) throw new IllegalStateException("clock");
             if(frame!=150) throw new IllegalStateException("closed early");
             return org.lwjgl.glfw.GLFW.received;
         } finally {
             boolean held=pressed;
             glfwTerminate();
-            System.err.println("Q7C WINDOW_END frames="+frame+" DRAW_PATH="+(standard?"GL11":"JNI"));
-            System.err.println("Q7C INPUT moves="+moves+" spanX="+(moves==0?0:maxX-minX)
+            System.err.println("Q7D WINDOW_END frames="+frame+" DRAW_PATH="+(standard?"GL11":"JNI"));
+            System.err.println("Q7D INPUT moves="+moves+" spanX="+(moves==0?0:maxX-minX)
                 +" releaseOnExit="+held+" pressed="+pressed);
         }
     }
@@ -96,7 +107,7 @@ public final class GLCheck {
                 return;
             } catch (LinkageError | RuntimeException problem) {
                 standard=false;
-                System.err.println("Q7C GL_DRAW_FALLBACK");
+                System.err.println("Q7D GL_DRAW_FALLBACK");
                 problem.printStackTrace();
             }
         }

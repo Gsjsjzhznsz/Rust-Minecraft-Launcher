@@ -61,14 +61,14 @@ use tauri::AppHandle;
 // 契约只冻结 ABI 形参，pub fn 签名不受冻结保证（rustmc_launch 的 iOS
 // 分支同理）。Android 上壳层链接的 rlib 副本与 NativeActivity 装载的
 // librustmc.so 是两份独立实例，壳层进程内直调不会与引擎实例串状态。
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", all(target_os = "ios", feature = "ios-rustmc")))]
 extern "C" {
     fn rustmc_slp_ping(host_json: *const c_char, out_json: *mut c_char, out_len: c_int) -> c_int;
 }
 
 // iOS UI 胶水（gen/apple/Sources/QuartzIosBridge/QuartzRustMcUi.m 导出，
 // libapp.a 同链接单元，链接期符号解析 —— 与 ios_bridge.rs 的 ObjC 声明同款）。
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", feature = "ios-rustmc"))]
 extern "C" {
     /// 主线程同步：建全屏 CAMetalLayer 画布视图盖在 keyWindow 之上，返回
     /// 视图句柄（引擎经 raw-window-handle UiKit 口径建 Surface，其 backing
@@ -78,9 +78,9 @@ extern "C" {
     fn quartz_rustmc_ui_stop() -> c_int;
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", feature = "ios-rustmc"))]
 use std::ffi::c_void;
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", all(target_os = "ios", feature = "ios-rustmc")))]
 use std::ffi::{c_char, c_int, CStr, CString};
 
 // ---------------------------------------------------------------------------
@@ -247,16 +247,16 @@ pub async fn rustmc_launch(app: AppHandle, cfg: serde_json::Value) -> Result<(),
             let _ = &app;
             android_launch(&body)
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(all(target_os = "ios", feature = "ios-rustmc"))]
         {
             let _ = &app;
             ios_launch(&body)
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", all(target_os = "ios", feature = "ios-rustmc"))))]
         {
             let _ = &app;
             let _ = &body;
-            Err("Rust MC 原生引擎仅支持 Android/iOS（桌面壳层无原生引擎）".into())
+            Err("此构建未包含 Rust MC 原生引擎".into())
         }
     })
     .await
@@ -319,7 +319,7 @@ fn android_launch(cfg_json: &str) -> Result<(), String> {
 /// iOS 启动链：ObjC UI 胶水建全屏 CAMetalLayer → 层句柄交给引擎建 wgpu
 /// Surface（引擎线程自驱渲染主循环；本调用为异步启动语义，进度经
 /// engine-status.json 上报，UI 轮询呈现）。
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", feature = "ios-rustmc"))]
 fn ios_launch(cfg_json: &str) -> Result<(), String> {
     // ① 层句柄先行：无 keyWindow / 无 Metal 设备直接报错，不进引擎。
     let layer = unsafe { quartz_rustmc_ui_start() };
@@ -416,7 +416,7 @@ fn ios_launch(cfg_json: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn rustmc_stop(app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "ios")]
+        #[cfg(all(target_os = "ios", feature = "ios-rustmc"))]
         {
             let _ = &app;
             let rc = quartz_rustmc::rustmc_ios_stop();
@@ -449,7 +449,7 @@ pub async fn rustmc_stop(app: AppHandle) -> Result<(), String> {
             let _ = &app;
             Ok(())
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", all(target_os = "ios", feature = "ios-rustmc"))))]
         {
             let _ = &app;
             Ok(())
@@ -503,7 +503,7 @@ fn parse_host_port(input: &str) -> Option<(String, u16)> {
 pub async fn rustmc_ping(server: String) -> Result<serde_json::Value, String> {
     let (host, port) = parse_host_port(&server)
         .ok_or_else(|| "地址格式应为 host:port（如 mc.example.com:25565）".to_string())?;
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", all(target_os = "ios", feature = "ios-rustmc")))]
     {
         let host_json = serde_json::to_string(&json!({ "host": host, "port": port }))
             .map_err(|e| format!("测连参数序列化失败：{e}"))?;
@@ -530,10 +530,10 @@ pub async fn rustmc_ping(server: String) -> Result<serde_json::Value, String> {
         .await
         .map_err(|e| format!("测连任务调度失败：{e}"))?
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", all(target_os = "ios", feature = "ios-rustmc"))))]
     {
         let _ = (host, port);
-        Err("Rust MC 原生引擎仅支持 Android/iOS（桌面壳层无 SLP 测速）".into())
+        Err("此构建未包含 Rust MC 测速模块".into())
     }
 }
 
