@@ -400,6 +400,7 @@
     g.fillStyle = pants; g.fillRect(0, 16, 16, 16); g.fillRect(16, 48, 16, 16);
     g.fillStyle = shoe; g.fillRect(0, 29, 16, 3); g.fillRect(8, 16, 4, 4);
     g.fillRect(16, 61, 16, 3); g.fillRect(24, 48, 4, 4);
+    applyPixelNoise(c, 101);
     return c.toDataURL("image/png");
   }
 
@@ -466,11 +467,61 @@
     g.fillStyle = pants; g.fillRect(0, 16, 16, 16); g.fillRect(16, 48, 16, 16);
     g.fillStyle = boot; g.fillRect(0, 29, 16, 3); g.fillRect(8, 16, 4, 4);
     g.fillRect(16, 61, 16, 3); g.fillRect(24, 48, 4, 4);
+    applyPixelNoise(c, 202);
     return c.toDataURL("image/png");
   }
 
-  const defaultSteveSkin = $derived(defaultSteveDataUrl());
-  const defaultAlexSkin = $derived(defaultAlexDataUrl());
+  /** 给程序化兜底贴图叠加原版风格的微弱像素明暗颗粒（避免未下客户端前显得过于平滑卡通）。 */
+  function applyPixelNoise(c: HTMLCanvasElement, seed: number) {
+    const g = c.getContext("2d");
+    if (!g) return;
+    const img = g.getImageData(0, 0, c.width, c.height);
+    const d = img.data;
+    for (let y = 0; y < c.height; y++) {
+      for (let x = 0; x < c.width; x++) {
+        const i = (y * c.width + x) * 4;
+        if (d[i + 3] === 0) continue;
+        // 避开眼睛与五官像素，保留清晰轮廓
+        if (x >= 9 && x <= 14 && y >= 11 && y <= 14) continue;
+        const h = Math.imul((x * 374761393 + y * 668265263 + seed) | 0, 1274126177);
+        const delta = (((h >>> 24) & 31) - 16) * 0.65;
+        d[i] = Math.max(0, Math.min(255, Math.round(d[i] + delta)));
+        d[i + 1] = Math.max(0, Math.min(255, Math.round(d[i + 1] + delta)));
+        d[i + 2] = Math.max(0, Math.min(255, Math.round(d[i + 2] + delta)));
+      }
+    }
+    g.putImageData(img, 0, 0);
+  }
+
+  let vanillaDefaultSkins = $state<{ steve: string | null; alex: string | null }>({
+    steve: null,
+    alex: null,
+  });
+  $effect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const r = await invoke<{ steve?: string | null; alex?: string | null }>("get_default_skins");
+        if (!cancelled && r) {
+          vanillaDefaultSkins = {
+            steve: r.steve ?? null,
+            alex: r.alex ?? null,
+          };
+        }
+      } catch {
+        /* 演示模式或尚未下载任何客户端时回退兜底像素贴图 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  const fallbackSteveSkin = $derived(defaultSteveDataUrl());
+  const fallbackAlexSkin = $derived(defaultAlexDataUrl());
+  const defaultSteveSkin = $derived(vanillaDefaultSkins.steve ?? fallbackSteveSkin);
+  const defaultAlexSkin = $derived(vanillaDefaultSkins.alex ?? fallbackAlexSkin);
   const effectiveCurModel = $derived<"classic" | "slim">(
     curSkin.model === "slim"
       ? "slim"

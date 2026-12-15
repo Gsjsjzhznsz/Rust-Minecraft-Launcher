@@ -89,6 +89,82 @@ pub fn remove_cape(uuid: &str) {
     let _ = std::fs::remove_file(cape_file(uuid));
 }
 
+
+/// 从本地已下载的官方 `client.jar`（优先 Rust MC Sunrise 26.3，其次 Java 版
+/// `versions/<id>/<id>.jar`）提取原版 Steve / Alex 64×64 PNG 纹理，并缓存在
+/// `<game_root>/skins/_vanilla_{steve|alex}.png`，避免每次重复解包 jar。
+/// 合规：不在仓库内再分发 Mojang 纹理，仅读取用户本机已下载的官方游戏客户端。
+pub fn read_vanilla_default_skin(slim: bool) -> Option<Vec<u8>> {
+    let cache_name = if slim {
+        "_vanilla_alex.png"
+    } else {
+        "_vanilla_steve.png"
+    };
+    let cache_path = skins_dir().join(cache_name);
+    if let Ok(bytes) = std::fs::read(&cache_path) {
+        if is_png(&bytes) {
+            return Some(bytes);
+        }
+    }
+    let candidates = collect_client_jars();
+    let entry_names: &[&str] = if slim {
+        &[
+            "assets/minecraft/textures/entity/player/slim/alex.png",
+            "assets/minecraft/textures/entity/alex.png",
+        ]
+    } else {
+        &[
+            "assets/minecraft/textures/entity/player/wide/steve.png",
+            "assets/minecraft/textures/entity/steve.png",
+        ]
+    };
+    for jar in candidates {
+        if let Some(bytes) = extract_png_from_jar(&jar, entry_names) {
+            let _ = std::fs::create_dir_all(skins_dir());
+            let _ = std::fs::write(&cache_path, &bytes);
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+fn collect_client_jars() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let sunrise_jar = crate::sunrise::client_jar_path();
+    if sunrise_jar.is_file() {
+        out.push(sunrise_jar);
+    }
+    if let Ok(entries) = std::fs::read_dir(paths::versions_dir()) {
+        let mut ver_jars: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                let jar = e.path().join(format!("{}.jar", name.to_string_lossy()));
+                jar.is_file().then_some(jar)
+            })
+            .collect();
+        // 新版本号优先（含 1.19.3+ 新版 64×64 player/wide|slim 纹理）
+        ver_jars.sort();
+        ver_jars.reverse();
+        out.extend(ver_jars);
+    }
+    out
+}
+
+fn extract_png_from_jar(jar_path: &Path, entry_names: &[&str]) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(jar_path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    for name in entry_names {
+        if let Ok(mut entry) = archive.by_name(name) {
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            if std::io::Read::read_to_end(&mut entry, &mut buf).is_ok() && is_png(&buf) {
+                return Some(buf);
+            }
+        }
+    }
+    None
+}
+
 /// 极小 base64 编码器（标准字母表 + padding；quartz-core 不引 base64 依赖，
 /// 只有 profile 元数据一个编码点）。
 fn b64(data: &[u8]) -> String {
@@ -575,5 +651,29 @@ mod tests {
                 || s == format!("/session/minecraft/profile/{uuid}");
             assert!(hit, "path {v} 应命中 profile 端点");
         }
+    }
+
+    #[test]
+    fn extract_png_from_jar_finds_wide_and_slim() {
+        let tmp = std::env::temp_dir().join(format!("qz-skin-jar-{}.jar", std::process::id()));
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        {
+            let f = std::fs::File::create(&tmp).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("assets/minecraft/textures/entity/player/wide/steve.png", opts)
+                .unwrap();
+            w.write_all(&png).unwrap();
+            w.finish().unwrap();
+        }
+        let got = extract_png_from_jar(
+            &tmp,
+            &[
+                "assets/minecraft/textures/entity/player/wide/steve.png",
+                "assets/minecraft/textures/entity/steve.png",
+            ],
+        );
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(got.as_deref(), Some(png.as_slice()));
     }
 }
