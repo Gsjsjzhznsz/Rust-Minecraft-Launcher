@@ -743,7 +743,7 @@ new file mode 100644
 index 00000000..d19dcd5c
 --- /dev/null
 +++ b/crates/sunrise-client/src/embed.rs
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,227 @@
 +//! In-process embedding for hosts with no winit loop (`docs/SUNRISE.md`'s stage two:
 +//! iOS CAMetalLayer, Android Surface). `run_with`'s synchronous path parks the
 +//! [`ClientGame`] here instead of running its loop; the host drives it with an
@@ -866,7 +866,8 @@ index 00000000..d19dcd5c
 +    fn next_step(&self, started: Instant) -> Instant {
 +        match self.flow.get() {
 +            ControlFlow::WaitUntil(at) => at,
-+            ControlFlow::Poll | ControlFlow::Wait => started + Duration::from_millis(50),
++            ControlFlow::Poll => Instant::now(),
++            ControlFlow::Wait => started + Duration::from_millis(16),
 +        }
 +    }
 +}

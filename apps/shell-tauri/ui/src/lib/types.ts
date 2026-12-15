@@ -300,6 +300,7 @@ export type SearchHit = {
   author: string;
   date_modified: string;
   source?: "sunrise" | "horizon" | "nclr";
+  source_platform?: "modrinth" | "curseforge" | "sunrise" | "horizon" | "nclr";
   raw_kind?: string;
   launcher_kind?: string;
   package_format?: string;
@@ -308,7 +309,12 @@ export type SearchHit = {
   jit_note?: string;
   homepage?: string | null;
 };
-export type SearchResp = { hits: SearchHit[]; total_hits: number };
+export type SearchResp = {
+  hits: SearchHit[];
+  total_hits: number;
+  warnings?: string[];
+  per_source_totals?: Record<string, number>;
+};
 export type VersionFile = {
   url: string;
   filename: string;
@@ -369,7 +375,14 @@ export type CfSearchResp = {
 };
 
 /* ---- 双平台下载（参照实现 Platform 枚举同款 + 下载计划契约） ---- */
-export type AddonPlatform = "modrinth" | "curseforge" | "sunrise" | "horizon" | "nclr";
+export type AddonPlatform =
+  | "java_aggregate"
+  | "rust_aggregate"
+  | "modrinth"
+  | "curseforge"
+  | "sunrise"
+  | "horizon"
+  | "nclr";
 export type AddonKind = "mod" | "modpack" | "resourcepack" | "shaderpack" | "saves";
 export type AddonInstallPlan = {
   platform: AddonPlatform;

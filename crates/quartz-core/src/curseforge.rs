@@ -214,7 +214,10 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     let key = crate::settings::load().curseforge_api_key;
     let mut last_err: Option<Error> = None;
     for base in api_bases() {
-        let mut req = client.get(format!("{base}{path}"));
+        let timeout_secs = if base == MCIM_API { 8 } else { 15 };
+        let mut req = client
+            .get(format!("{base}{path}"))
+            .timeout(std::time::Duration::from_secs(timeout_secs));
         if base.starts_with(OFFICIAL_API) {
             if let Some(k) = &key {
                 req = req.header("x-api-key", k);

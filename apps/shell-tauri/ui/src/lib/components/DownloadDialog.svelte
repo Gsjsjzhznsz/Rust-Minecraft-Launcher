@@ -34,6 +34,8 @@
   const isCf = $derived(platform === "curseforge");
   const hasDeps = $derived(version.dependencies.length > 0);
   const PLATFORM_NAMES: Record<AddonPlatform, string> = {
+    java_aggregate: "Java 聚合",
+    rust_aggregate: "Rust MC 聚合",
     modrinth: "Modrinth",
     curseforge: "CurseForge",
     sunrise: "Sunrise (.smod)",

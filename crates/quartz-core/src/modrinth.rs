@@ -41,7 +41,10 @@ async fn get_json<T: serde::de::DeserializeOwned>(
 ) -> Result<T> {
     let mut last_err: Option<Error> = None;
     for base in api_bases() {
-        let mut req = client.get(format!("{base}{path}"));
+        let timeout_secs = if base == MCIM_API { 6 } else { 15 };
+        let mut req = client
+            .get(format!("{base}{path}"))
+            .timeout(std::time::Duration::from_secs(timeout_secs));
         if !query.is_empty() {
             req = req.query(query);
         }

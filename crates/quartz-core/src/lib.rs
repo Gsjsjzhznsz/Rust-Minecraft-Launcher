@@ -40,6 +40,7 @@ pub mod meta;
 pub mod mirror;
 pub mod model;
 pub mod modkit;
+pub mod aggregate;
 pub mod modrinth;
 pub mod native_mods;
 pub mod paths;

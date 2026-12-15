@@ -1546,16 +1546,19 @@ class JoystickView(context: Context) : View(context) {
         val cx = width / 2f
         val cy = height / 2f
         val r = minOf(cx, cy) * 0.86f
-        canvas.drawCircle(cx, cy, r, ring)
-        canvas.drawCircle(cx, cy, r, ringEdge)
-        // 方向标记（N/E/S/W 四个浅点，帮助手感定位）
+        val padCorner = maxOf(dp(12), r * 0.24f)
+        canvas.drawRoundRect(cx - r, cy - r, cx + r, cy + r, padCorner, padCorner, ring)
+        canvas.drawRoundRect(cx - r, cy - r, cx + r, cy + r, padCorner, padCorner, ringEdge)
+        // 方向标记（N/E/S/W 四个浅点，基岩 MCPE 方向定位）
         canvas.drawCircle(cx, cy - r * 0.72f, dp(3), ringEdge)
         canvas.drawCircle(cx, cy + r * 0.72f, dp(3), ringEdge)
         canvas.drawCircle(cx - r * 0.72f, cy, dp(3), ringEdge)
         canvas.drawCircle(cx + r * 0.72f, cy, dp(3), ringEdge)
         val tx = cx + thumbX
         val ty = cy + thumbY
-        canvas.drawCircle(tx, ty, r * 0.42f, thumb)
+        val tr = r * 0.34f
+        val thumbCorner = maxOf(dp(8), tr * 0.36f)
+        canvas.drawRoundRect(tx - tr, ty - tr, tx + tr, ty + tr, thumbCorner, thumbCorner, thumb)
     }
 
     private fun dp(v: Int): Float = v * resources.displayMetrics.density
