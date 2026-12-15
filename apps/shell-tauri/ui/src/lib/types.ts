@@ -286,6 +286,8 @@ export type PackMetaInfo = {
 };
 
 /* ---- Modrinth 内容生态（与 Rust modrinth.rs 契约一致，snake_case） ---- */
+export type JitRequirement = "none" | "native_build" | "required";
+
 export type SearchHit = {
   project_id: string;
   slug: string;
@@ -297,6 +299,14 @@ export type SearchHit = {
   downloads: number;
   author: string;
   date_modified: string;
+  source?: "sunrise" | "horizon" | "nclr";
+  raw_kind?: string;
+  launcher_kind?: string;
+  package_format?: string;
+  jit_requirement?: JitRequirement;
+  jit_label?: string;
+  jit_note?: string;
+  homepage?: string | null;
 };
 export type SearchResp = { hits: SearchHit[]; total_hits: number };
 export type VersionFile = {
@@ -359,7 +369,7 @@ export type CfSearchResp = {
 };
 
 /* ---- 双平台下载（参照实现 Platform 枚举同款 + 下载计划契约） ---- */
-export type AddonPlatform = "modrinth" | "curseforge";
+export type AddonPlatform = "modrinth" | "curseforge" | "sunrise" | "horizon" | "nclr";
 export type AddonKind = "mod" | "modpack" | "resourcepack" | "shaderpack" | "saves";
 export type AddonInstallPlan = {
   platform: AddonPlatform;
@@ -396,6 +406,13 @@ export type ProjectDetail = {
   icon_url: string | null;
   gallery: GalleryItem[];
   downloads: number;
+  source?: "sunrise" | "horizon" | "nclr";
+  raw_kind?: string;
+  package_format?: string;
+  jit_requirement?: JitRequirement;
+  jit_label?: string;
+  jit_note?: string;
+  homepage?: string | null;
 };
 
 /* ---- v0.2.59 Rust MC 原生引擎（rustmc_bridge.rs 契约，无 JIT / 无网页） ---- */

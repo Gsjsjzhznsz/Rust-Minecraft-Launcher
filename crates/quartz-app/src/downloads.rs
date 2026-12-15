@@ -7,6 +7,7 @@ use quartz_core::curseforge::{self, CfSearchQuery};
 use quartz_core::instance::{self, DownloadProgress, LoaderSpec};
 use quartz_core::modkit::loaders;
 use quartz_core::modrinth::{self, SearchQuery};
+use quartz_core::native_mods::{self, NativeRegistry, NativeSearchQuery};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -390,6 +391,130 @@ pub async fn curseforge_install(args: &Value, sink: &dyn EventSink) -> Result<Va
     let report = curseforge::install_files(&client, main_file, Vec::new(), &dest_dir, kind, |p| {
         if let Ok(v) = serde_json::to_value(&p) {
             sink.emit("curseforge://progress", v);
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+pub async fn native_mods_search(args: &Value) -> Result<Value, String> {
+    let source = NativeRegistry::parse(
+        args.get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("sunrise"),
+    )
+    .map_err(|e| e.to_string())?;
+    let q = NativeSearchQuery {
+        query: args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        kind: args
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("mod")
+            .to_string(),
+        categories: str_vec(args, "categories"),
+        loader: args
+            .get("loader")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        game_version: args
+            .get("gameVersion")
+            .or_else(|| args.get("game_version"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        index: args
+            .get("index")
+            .and_then(Value::as_str)
+            .unwrap_or("relevance")
+            .to_string(),
+        offset: args.get("offset").and_then(Value::as_u64).unwrap_or(0) as u32,
+        limit: args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 100) as u32,
+    };
+    let client = quartz_core::meta::http_client();
+    let resp = native_mods::search(&client, source, &q)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(resp).map_err(|e| e.to_string())
+}
+
+pub async fn native_mods_project(args: &Value) -> Result<Value, String> {
+    let source = NativeRegistry::parse(
+        args.get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("sunrise"),
+    )
+    .map_err(|e| e.to_string())?;
+    let id = args
+        .get("project")
+        .or_else(|| args.get("projectId"))
+        .or_else(|| args.get("id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "project 不能为空".to_string())?;
+    let client = quartz_core::meta::http_client();
+    let detail = native_mods::project(&client, source, id)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(detail).map_err(|e| e.to_string())
+}
+
+pub async fn native_mods_versions(args: &Value) -> Result<Value, String> {
+    let source = NativeRegistry::parse(
+        args.get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("sunrise"),
+    )
+    .map_err(|e| e.to_string())?;
+    let project_id = args
+        .get("projectId")
+        .or_else(|| args.get("project_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "projectId 不能为空".to_string())?;
+    let client = quartz_core::meta::http_client();
+    let list = native_mods::versions(&client, source, project_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(list).map_err(|e| e.to_string())
+}
+
+pub async fn native_mods_install(args: &Value, sink: &dyn EventSink) -> Result<Value, String> {
+    let source = NativeRegistry::parse(
+        args.get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("sunrise"),
+    )
+    .map_err(|e| e.to_string())?;
+    let project_id = args
+        .get("projectId")
+        .or_else(|| args.get("project_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "projectId 不能为空".to_string())?;
+    let version_id = args
+        .get("versionId")
+        .or_else(|| args.get("version_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "versionId 不能为空".to_string())?;
+    let kind = args.get("kind").and_then(Value::as_str).unwrap_or("mod");
+    let instance_id = args
+        .get("instanceId")
+        .or_else(|| args.get("instance_id"))
+        .and_then(Value::as_str);
+    let dest_dir = resolve_dest_dir(kind, instance_id)?;
+    let client = quartz_core::meta::http_client();
+    let report = native_mods::install_version(&client, source, project_id, version_id, &dest_dir, |p| {
+        if let Ok(v) = serde_json::to_value(&p) {
+            sink.emit("modrinth://progress", v);
         }
     })
     .await

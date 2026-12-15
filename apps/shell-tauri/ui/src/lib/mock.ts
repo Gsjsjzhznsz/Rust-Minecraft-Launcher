@@ -654,6 +654,86 @@ const commands: Record<string, Cmd> = {
     return null;
   },
 
+  /* --- Sunrise (.smod) / Horizon (.hmod) / NCLR (.hmod WASM) 演示数据 --- */
+  native_mods_search: async (a) => {
+    const source = String(a?.source ?? "sunrise");
+    const q = String(a?.query ?? "").toLowerCase();
+    const loader = String(a?.loader ?? "");
+    const demo: Record<string, Record<string, unknown>[]> = {
+      sunrise: [
+        {
+          project_id: "cqXLbgxI", slug: "macaws-trapdoors", title: "Macaw's Trapdoors",
+          description: "224 种活板门纯内容模组（.smod，无代码、无需 JIT）",
+          categories: ["decoration"], display_categories: ["decoration"], icon_url: null,
+          downloads: 711, author: "arismoko", date_modified: "2026-11-23",
+          source: "sunrise", raw_kind: "mod", launcher_kind: "mod",
+          package_format: ".smod (内容)", jit_requirement: "none",
+          jit_label: "无需 JIT", jit_note: "纯内容 .smod，无需 JIT 可在 iOS 直跑",
+          homepage: "https://playsunrise.net/mods/macaws-trapdoors",
+        },
+        {
+          project_id: "0NGqlII7", slug: "villagefolk", title: "Villagefolk",
+          description: "给每位村民起名（原生 Rust .smod，运行无需 JIT，需桌面/CI 编译）",
+          categories: ["social"], display_categories: ["social"], icon_url: null,
+          downloads: 513, author: "EAnathos", date_modified: "2026-11-26",
+          source: "sunrise", raw_kind: "native-mod", launcher_kind: "mod",
+          package_format: ".smod (原生 Rust)", jit_requirement: "native_build",
+          jit_label: "无需 JIT · 需编译", jit_note: "运行时无需 JIT，需桌面或 CI 编译",
+          homepage: "https://playsunrise.net/mods/villagefolk",
+        },
+      ],
+      horizon: [
+        {
+          project_id: "additional_lights", slug: "additional_lights", title: "Additional Lights",
+          description: "80 种装饰灯具与火把（WASM .hmod，iOS pulley64 无需 JIT 直跑）",
+          categories: ["decoration"], display_categories: ["decoration"], icon_url: null,
+          downloads: 18498, author: "AdLf0208", date_modified: "2026-11-09",
+          source: "horizon", raw_kind: "mod", launcher_kind: "mod",
+          package_format: ".hmod (WASM)", jit_requirement: "none",
+          jit_label: "无需 JIT", jit_note: "WASM .hmod，无需 JIT 可在 iOS 直跑",
+          homepage: "https://github.com/AdLf0208/additional_lights",
+        },
+      ],
+      nclr: [],
+    };
+    let hits = demo[source] ?? [];
+    if (q) hits = hits.filter((h) => String(h.title).toLowerCase().includes(q) || String(h.description).toLowerCase().includes(q));
+    if (loader === "jit_free") hits = hits.filter((h) => h.jit_requirement === "none");
+    if (loader === "native_build") hits = hits.filter((h) => h.jit_requirement === "native_build");
+    return { hits, total_hits: hits.length };
+  },
+  native_mods_project: async (a) => {
+    const source = String(a?.source ?? "sunrise");
+    const pid = String(a?.project ?? "");
+    return {
+      project_id: pid, slug: pid, title: pid, description: "原生/WASM 模组演示详情",
+      body: "演示模式下的原生/WASM 模组详情。", icon_url: null, gallery: [], downloads: 100,
+      source, raw_kind: "mod", package_format: source === "sunrise" ? ".smod" : ".hmod (WASM)",
+      jit_requirement: "none", jit_label: "无需 JIT", jit_note: "无需 JIT",
+      homepage: null,
+    };
+  },
+  native_mods_versions: async (a) => {
+    const source = String(a?.source ?? "sunrise");
+    const pid = String(a?.projectId ?? "mod");
+    const ext = source === "sunrise" ? "smod" : "hmod";
+    return [{
+      id: `${pid}:1.0.0`, name: `${pid} 1.0.0`, version_number: "1.0.0", changelog: "",
+      game_versions: ["26.3"], loaders: [source], date_published: "2026-12-01",
+      featured: true, downloads: 100,
+      files: [{ url: "", filename: `${pid}-1.0.0.${ext}`, primary: true, size: 128000, hashes: {} }],
+      dependencies: [],
+    }];
+  },
+  native_mods_install: async (a) => {
+    const vid = String(a?.versionId ?? "mod");
+    void simProgress("modrinth://progress", [
+      { stage: "resolve", weight: 20, file: vid },
+      { stage: "download", weight: 80, file: vid },
+    ], 1500);
+    return null;
+  },
+
   /* v0.2.42 图标代理：演示环境无后端，返回 null = 保留原 URL 直连。 */
   proxy_icon: async () => null,
   /* --- CurseForge（MCIM 镜像语义：免 key 演示） --- */
