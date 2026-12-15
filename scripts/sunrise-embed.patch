@@ -743,7 +743,7 @@ new file mode 100644
 index 00000000..d19dcd5c
 --- /dev/null
 +++ b/crates/sunrise-client/src/embed.rs
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,226 @@
 +//! In-process embedding for hosts with no winit loop (`docs/SUNRISE.md`'s stage two:
 +//! iOS CAMetalLayer, Android Surface). `run_with`'s synchronous path parks the
 +//! [`ClientGame`] here instead of running its loop; the host drives it with an
@@ -962,6 +962,12 @@ index 00000000..d19dcd5c
 +    /// `Exit` when it is done.
 +    pub fn close(&mut self) {
 +        self.game.embed_close(&self.ctl);
++    }
++
++    /// Whether the game is in active gameplay (no title or UI screen open) and
++    /// therefore expects grabbed-cursor / camera-look input.
++    pub fn is_grabbed(&self) -> bool {
++        self.game.embed_is_grabbed()
 +    }
 +}
 diff --git a/crates/sunrise-client/src/entry.rs b/crates/sunrise-client/src/entry.rs
@@ -1219,7 +1225,7 @@ new file mode 100644
 index 00000000..c69f6edc
 --- /dev/null
 +++ b/crates/sunrise-client/src/game/runtime/embed.rs
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,270 @@
 +//! Synthetic input for an embedded host: a game with no window and no winit loop
 +//! (docs/SUNRISE.md's stage two — iOS CAMetalLayer, Android Surface). The host drives
 +//! [`ClientGame::idle`] on its own loop (the headless loop's shape) and calls these
@@ -1482,6 +1488,12 @@ index 00000000..c69f6edc
 +            WindowEvent::CloseRequested,
 +            input_trace::InputOrigin::Agent,
 +        );
++    }
++
++    /// Whether the client is in active gameplay (no title or UI screen open).
++    #[inline(always)]
++    pub(crate) fn embed_is_grabbed(&self) -> bool {
++        self.title.is_none() && self.screen == Screen::Playing
 +    }
 +}
 diff --git a/crates/sunrise-client/src/game/runtime/event_loop.rs b/crates/sunrise-client/src/game/runtime/event_loop.rs

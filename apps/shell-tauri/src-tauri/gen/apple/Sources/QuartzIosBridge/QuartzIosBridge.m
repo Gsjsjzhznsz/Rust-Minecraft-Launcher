@@ -1175,14 +1175,39 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             if (pw < 1 || ph < 1) { pw = 1280; ph = 720; }
             int src = quartz_ios_surface_create(pw, ph);
             QLOG(@"[QuartzIosBridge] pre-JLI surface create %dx%d px (scale=%.2f) -> %d", pw, ph, scale, src);
+            // 把 plan_json 中的 -Dglfw.windowSize=1280x720 覆写为真实 CAMetalLayer 物理像素尺寸，
+            // 避免 MC 26.2+（Vulkan / MoltenVK）按硬编码 1280x720 创建 swapchain 导致画面只占屏幕四分之一。
+            NSMutableDictionary *mutPlan = [planDict mutableCopy];
+            if ([mutPlan[@"jvm_args"] isKindOfClass:[NSArray class]]) {
+                NSMutableArray *args = [mutPlan[@"jvm_args"] mutableCopy];
+                NSString *wsArg = [NSString stringWithFormat:@"-Dglfw.windowSize=%dx%d", pw, ph];
+                BOOL replaced = NO;
+                for (NSUInteger i = 0; i < args.count; i++) {
+                    if ([args[i] isKindOfClass:[NSString class]] &&
+                        [(NSString *)args[i] hasPrefix:@"-Dglfw.windowSize="]) {
+                        args[i] = wsArg;
+                        replaced = YES;
+                    }
+                }
+                if (!replaced) {
+                    [args addObject:wsArg];
+                }
+                mutPlan[@"jvm_args"] = args;
+                planDict = mutPlan;
+            }
         }
+        NSData *effectivePlanData = [NSJSONSerialization dataWithJSONObject:planDict options:0 error:nil];
+        NSString *effectivePlanStr = effectivePlanData
+            ? [[NSString alloc] initWithData:effectivePlanData encoding:NSUTF8StringEncoding]
+            : nil;
+        const char *effectivePlanJson = (effectivePlanStr.length > 0) ? effectivePlanStr.UTF8String : plan_json;
         BOOL hasTxm = DeviceHasTXM();
         setenv("XNU_HAS_TXM", hasTxm ? "1" : "0", 1);
         QLOG(@"[QuartzIosBridge] pre-JLI DeviceHasTXM=%d XNU_HAS_TXM=%s", hasTxm, getenv("XNU_HAS_TXM") ?: "(null)");
         gQuartzJvmUsed = YES;
         char host_err[512] = {0};
         int rc = quartz_ios_host_launch(
-            plan_json,
+            effectivePlanJson,
             jre_root,
             NSBundle.mainBundle.bundlePath.UTF8String,
             NSBundle.mainBundle.executablePath.lastPathComponent.UTF8String,

@@ -154,6 +154,39 @@ fn install_jlihook(bundle: &std::path::Path, jli_ptr: usize) {
     }
 }
 
+/// 在 JVM 分配 0x7080000000 高位压缩指针堆之前，先把 JRE 核心 dylib（尤其是
+/// `libextnet.dylib`、`libnet.dylib`、`libnio.dylib`、`libzip.dylib`）预加载到低位
+/// 地址空间，规避 iOS 26 TXM 下 `dlopen` 落到高位 VA（0x70...）触发 `SIGBUS`。
+fn preload_jre_dylibs(jre_root: &std::path::Path, log: Option<&std::path::Path>) {
+    let candidates = [
+        ("lib/server/libjvm.dylib", libc::RTLD_LAZY | libc::RTLD_GLOBAL),
+        ("lib/libverify.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+        ("lib/libjava.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+        ("lib/libjimage.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+        ("lib/libzip.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+        ("lib/libinstrument.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+        ("lib/libnet.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+        ("lib/libnio.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+        ("lib/libextnet.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+        ("lib/libprefs.dylib", libc::RTLD_LAZY | libc::RTLD_LOCAL),
+    ];
+    let mut loaded = 0usize;
+    for (rel, flags) in candidates {
+        let p = jre_root.join(rel);
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(c) = CString::new(p.to_string_lossy().as_bytes()) else {
+            continue;
+        };
+        let h = unsafe { libc::dlopen(c.as_ptr(), flags) };
+        if !h.is_null() {
+            loaded += 1;
+        }
+    }
+    append_log(log, &format!("[host] preloaded {loaded} JRE dylibs into low VA"));
+}
+
 fn redirect_stdio(log: Option<&std::path::Path>) {
     let Some(log) = log else { return };
     let Ok(c) = CString::new(log.to_string_lossy().as_bytes()) else {
@@ -375,6 +408,7 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
             ),
         );
     }
+    preload_jre_dylibs(&spec.jre_root, spec.log_file());
     append_log(spec.log_file(), "[host] spawning JLI_Launch thread...");
     std::thread::spawn(move || {
         append_log(spec.log_file(), "[host] JLI_Launch thread entered");

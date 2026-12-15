@@ -525,12 +525,13 @@ pub fn prepare_device_no_jit<F: Fn(usize, usize)>(on_progress: F) -> Result<()> 
         )));
     }
     let assets_root = assets_dir();
+    let objects_dir = assets_root.join("objects");
     let index_path = resolve_asset_index_path(&assets_root)?;
     let out = resources_dir();
     hzr_device::assemble_from_jar_clean_with_progress(
         &client_jar,
         &index_path,
-        &assets_root,
+        &objects_dir,
         &out,
         &on_progress,
     )
@@ -736,10 +737,80 @@ pub fn ensure_creative_inventory_schema4(resources_root: &Path) -> Result<bool> 
 }
 
 /// 启动前一次性补齐旧版设备端导出的全部 Sunrise 26.3 资源兼容项。
+/// 历史版本 `prepare_device_no_jit` 曾把 `assets/`（而非 `assets/objects/`）传给 `hzr-device`，
+/// 导致索引资产（标题背景全景图 `panorama_0..5.png`、多语言、字体等）全部未命中，回落为
+/// `client.jar` 里的 1×1 占位图。启动前检测到 `panorama_0.png` 缺失或为占位图（< 1 KB）时，
+/// 直接从 `minecraft/assets/objects/` 按 `asset-index.json` 补齐。
+fn ensure_indexed_assets_restored(resources_root: &Path) -> Result<bool> {
+    let pano0 = resources_root
+        .join("assets/minecraft/textures/gui/title/background/panorama_0.png");
+    let needs_restore = match std::fs::metadata(&pano0) {
+        Ok(m) => m.len() < 1024,
+        Err(_) => true,
+    };
+    if !needs_restore {
+        return Ok(false);
+    }
+    let assets_root = assets_dir();
+    let objects_dir = assets_root.join("objects");
+    if !objects_dir.is_dir() {
+        return Ok(false);
+    }
+    let index_path = {
+        let local = resources_root.join("asset-index.json");
+        if local.is_file() {
+            local
+        } else {
+            match resolve_asset_index_path(&assets_root) {
+                Ok(p) => p,
+                Err(_) => return Ok(false),
+            }
+        }
+    };
+    let Ok(text) = std::fs::read_to_string(&index_path) else {
+        return Ok(false);
+    };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Ok(false);
+    };
+    let Some(objects) = doc.get("objects").and_then(|v| v.as_object()) else {
+        return Ok(false);
+    };
+    let mut restored = 0usize;
+    for (key, meta) in objects {
+        let wanted = key.starts_with("minecraft/textures/gui/title/background/")
+            || key.starts_with("minecraft/lang/")
+            || key.starts_with("minecraft/font/")
+            || key.starts_with("minecraft/resourcepacks/");
+        if !wanted {
+            continue;
+        }
+        let Some(hash) = meta.get("hash").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if hash.len() < 2 {
+            continue;
+        }
+        let src = objects_dir.join(&hash[..2]).join(hash);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = resources_root.join("assets").join(key);
+        if let Some(parent) = dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::copy(&src, &dst).is_ok() {
+            restored += 1;
+        }
+    }
+    Ok(restored > 0)
+}
+
 pub fn ensure_prepared_compat(resources_root: &Path) -> Result<bool> {
     let a = ensure_fluid_state_definitions(resources_root)?;
     let b = ensure_creative_inventory_schema4(resources_root)?;
-    Ok(a || b)
+    let c = ensure_indexed_assets_restored(resources_root)?;
+    Ok(a || b || c)
 }
 
 fn resolve_asset_index_path(assets_root: &Path) -> Result<PathBuf> {

@@ -111,6 +111,7 @@ static STATE: OnceLock<Mutex<EngineState>> = OnceLock::new();
 static INPUTS: OnceLock<Mutex<VecDeque<InputEvent>>> = OnceLock::new();
 static ENGINE_THREAD: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>> = OnceLock::new();
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static GRABBED: AtomicBool = AtomicBool::new(false);
 
 const INPUT_CAP: usize = 256;
 
@@ -318,6 +319,7 @@ fn engine_main(args: Vec<OsString>, target: RawTarget, kind: c_int, width: u32, 
 fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width: u32, height: u32) {
     set_phase(Phase::Starting, None);
     STOP_REQUESTED.store(false, Ordering::Relaxed);
+    GRABBED.store(false, Ordering::Relaxed);
 
     // 宿主递入的 surface：先挂号，引擎链的 desktop 分支据此停靠游戏。
     sunrise_game::embed::request_embedded(make_external_surface(target, kind, width, height));
@@ -381,6 +383,7 @@ fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width:
         }
         match game.step() {
             sunrise_game::embed::Step::Continue(wait) => {
+                GRABBED.store(game.is_grabbed(), Ordering::Relaxed);
                 std::thread::sleep(wait.min(Duration::from_millis(100)));
             }
             sunrise_game::embed::Step::Exit => break,
@@ -388,6 +391,7 @@ fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width:
     }
     log::info!("sunrise-embed: game exited; finishing (closing save)");
     game.finish();
+    GRABBED.store(false, Ordering::Relaxed);
     set_phase(Phase::Exited, None);
 }
 
@@ -557,6 +561,12 @@ pub extern "C" fn sunrise_embed_turn(dyaw: f32, dpitch: f32) {
         return;
     }
     push_input(InputEvent::Turn { dyaw, dpitch });
+}
+
+/// 当前是否处于游戏内（无标题界面、无菜单/背包界面，需要锁定视角并显示游戏内控件）。
+#[no_mangle]
+pub extern "C" fn sunrise_embed_is_grabbed() -> c_int {
+    if GRABBED.load(Ordering::Relaxed) { 1 } else { 0 }
 }
 
 /// 宿主 surface 尺寸变化（物理像素）。
