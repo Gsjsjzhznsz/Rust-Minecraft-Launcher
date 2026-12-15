@@ -90,7 +90,7 @@ static void probeExports(void) {
 void quartz_q5_start(void);
 void quartz_probe_install(void) {
     @autoreleasepool {
-        quartz_probe_event([NSString stringWithFormat:@"SESSION Q6K base=2fc6d01 os=%@ bundled_jres=%d",
+        quartz_probe_event([NSString stringWithFormat:@"SESSION Q6L base=2fc6d01 os=%@ bundled_jres=%d",
             NSProcessInfo.processInfo.operatingSystemVersionString,
             [NSBundle.mainBundle pathForResource:@"jres" ofType:nil] != nil]);
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification

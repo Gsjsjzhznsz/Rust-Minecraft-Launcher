@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q6K：Move rendering and input to C and update mirrored JVM startup'
+run-name: '⚠️[PrivateTest]⚠️Q6L：Centralize iOS runtime policy and guard against device-specific routing'
 on:
   push:
     branches: ['新架构']
@@ -45,6 +45,7 @@ jobs:
 
       - name: Verify iOS launch readiness decisions
         run: |
+          python3 ios/tests/device_policy.py
           clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/q6d/gate_test.c -o "$RUNNER_TEMP/gate_test"
           "$RUNNER_TEMP/gate_test"
 
@@ -59,7 +60,7 @@ jobs:
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q6K.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q6L.js
           cp "$RUNNER_TEMP/Amethyst-LICENSE.txt" Amethyst-LICENSE.txt
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
@@ -362,10 +363,10 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6K-IPA
+          name: Quartz-Q6L-IPA
           path: |
             Quartz-*.ipa
-            Quartz-JRE17-Q6K.js
+            Quartz-JRE17-Q6L.js
             Amethyst-LICENSE.txt
           if-no-files-found: error
           compression-level: 0

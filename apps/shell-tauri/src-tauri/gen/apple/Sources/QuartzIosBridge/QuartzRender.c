@@ -189,7 +189,7 @@ int quartzRunAngle(void *layer,int desktop,const char *glPath,const char *eglPat
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q6K input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q6L input received=%d peak=%d",received,peak);
     if(layer) LOG("SWAP %d/150",frames);
 
     if(d){

@@ -152,8 +152,7 @@ static BOOL quartz_jit_enabled(void) {
 // This bundled JRE uses the debugger mapping protocol in mirrored mode.
 // A persistent JIT grant does not imply that the protocol is still serviced.
 static BOOL quartzNeedsSession(void) {
-    if (@available(iOS 26.0,*)) return YES;
-    return NO;
+    return quartzUsesMirror(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion);
 }
 
 static QuartzGate quartzLaunchStatus(void) {
@@ -169,7 +168,7 @@ static QuartzGate quartzLaunchStatus(void) {
     }
     BOOL jit=quartz_jit_enabled();
     QuartzGate gate=quartz_gate(needs,jit,connected);
-    quartz_probe_event([NSString stringWithFormat:@"Q6K gate session_required=%d jit=%d attached=%d state=%d query_errno=%d os=%@",
+    quartz_probe_event([NSString stringWithFormat:@"Q6L gate session_required=%d jit=%d attached=%d state=%d query_errno=%d os=%@",
         needs,jit,connected,gate,queryError,NSProcessInfo.processInfo.operatingSystemVersionString]);
     return gate;
 }
@@ -743,7 +742,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
         free(argv);
         quartz_set_last_error(@"Java 启动前调试连接已断开");
-        quartz_probe_event(@"Q6K stopped before JLI");
+        quartz_probe_event(@"Q6L stopped before JLI");
         return -1;
     }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
@@ -1217,7 +1216,7 @@ int quartz_ios_surface_create(int width, int height) {
         ml.drawableSize = CGSizeMake(width, height); // 像素 1:1（原生 retina 渲染）
         gQuartzSurfaceView = v;
         if(q6TouchProbe) {
-            quartz_probe_event([NSString stringWithFormat:@"Q6K native surface=%dx%d",width,height]);
+            quartz_probe_event([NSString stringWithFormat:@"Q6L native surface=%dx%d",width,height]);
             return 1;
         }
 
@@ -1249,7 +1248,7 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
-        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q6K input overflow=%d",qInput.overflow]);
+        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q6L input overflow=%d",qInput.overflow]);
         if(!q6TouchProbe) quartz_bridge_ios_clear_surface();
         q6TouchProbe=NO;
         [gQuartzSurfaceView removeFromSuperview];
@@ -1329,13 +1328,13 @@ static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6k-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6l-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
     NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6k-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6l-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
@@ -1343,23 +1342,21 @@ static void q5Run(NSString *root) {
     NSString *glfw=[NSBundle.mainBundle pathForResource:@"lwjgl-glfw" ofType:@"jar"];
     NSString *opengl=[NSBundle.mainBundle pathForResource:@"lwjgl-opengl" ofType:@"jar"];
     NSString *gles=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
-    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q6K jars missing");return;}
+    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q6L jars missing");return;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         @"-Dorg.lwjgl.opengl.explicitInit=true", [@"-Dquartz.gl.path=" stringByAppendingString:gles],
         @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
         [@"-Dorg.lwjgl.librarypath=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath]]];
-    if (@available(iOS 26.0,*)) {
-        [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
-        if(quartzNeedsSession()){
-            if(quartzLaunchStatus()!=QReady){
-                quartz_probe_event(@"Q6K connection changed before plan");
-                dispatch_async(dispatch_get_main_queue(),^{q5Prompt(0);});
-                return;
-            }
-            setenv("XNU_HAS_TXM","1",0);
+    if (quartzNeedsSession()) {
+        if (quartzLaunchStatus()!=QReady) {
+            quartz_probe_event(@"Q6L connection changed before plan");
+            dispatch_async(dispatch_get_main_queue(),^{q5Prompt(0);});
+            return;
         }
-        quartz_probe_event(@"Q6K mode=mirror");
-    } else quartz_probe_event(@"Q6K mode=default");
+        [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
+        setenv("XNU_HAS_TXM","1",0);
+        quartz_probe_event(@"Q6L mode=mirror");
+    } else quartz_probe_event(@"Q6L mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
         @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl]};
@@ -1406,7 +1403,7 @@ static void quartz_q5_prepare_java(int retries) {
         if(state!=QReady) {
             q5Progress.title=@"Java 尚未启动";
             q5Progress.message=state==QUnknown ? @"无法确认当前调试连接。请保留探针日志。" :
-                state==QDisconnected ? @"已开启 JIT，但调试会话已断开。请在 StikDebug 为 Quartz 指定 Quartz-JRE17-Q6K.js，重新启动调试并保持连接。" :
+                state==QDisconnected ? @"已开启 JIT，但调试会话已断开。请在 StikDebug 为 Quartz 指定 Quartz-JRE17-Q6L.js，重新启动调试并保持连接。" :
                 @"请开启 JIT 后重新检测。";
             [q5Progress addAction:[UIAlertAction actionWithTitle:@"重新检测" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{q5Begin();});
@@ -1425,9 +1422,9 @@ static void quartz_q5_prepare_java(int retries) {
 
 static void q5Begin(void) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    [@"--- Q6K prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6k-jvm.log"]
+    [@"--- Q6L prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6l-jvm.log"]
         atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6K" message:@"正在检查 Java 17 和调试连接…"
+    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6L" message:@"正在检查 Java 17 和调试连接…"
         preferredStyle:UIAlertControllerStyleAlert];
     [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java(5);}];
 }
@@ -1440,9 +1437,9 @@ static void q5Prompt(int attempt) {
         return;
     }
     NSString *instructions=quartzNeedsSession()
-        ? @"请先在 StikDebug 为本应用指定随包提供的 Quartz-JRE17-Q6K.js，并保持调试连接。已连接后开始，点按并拖动。完成后应用将退出。"
+        ? @"请先在 StikDebug 为本应用指定随包提供的 Quartz-JRE17-Q6L.js，并保持调试连接。已连接后开始，点按并拖动。完成后应用将退出。"
         : @"请开启 JIT。快速点按两次，再按住拖动并松开。测试结束后应用将退出。";
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6K · LWJGL"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6L · LWJGL"
         message:instructions
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];

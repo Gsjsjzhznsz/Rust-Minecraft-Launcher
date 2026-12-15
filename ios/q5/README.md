@@ -4,7 +4,7 @@
 
 [原始基线](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/tree/2fc6d0137c05dbc70bce6832bf661862c07ccd8a) 的新架构分支，只换 iOS 游戏后端。保留 Android、WebView、账号实例和共享 Rust 启动计划。详见 [Q4 规划](../Q4.md)。后续每轮总结当前路线、真机证据、未通过项、下一步和测试材料。
 
-1. Q1–Q4 已验证。M3、A20 的 ES3 青色和桌面 Core 紫红色均可见，各 75/75 次交换，注销后 ready=0。启动时可见 9/10，缺 pojavRewindEvents。上游清零队列与 Quartz 的分阶段事件处理不同，未伪造同名实现。
+1. Q1–Q4 已验证。低版本测试设备、高版本测试设备 的 ES3 青色和桌面 Core 紫红色均可见，各 75/75 次交换，注销后 ready=0。启动时可见 9/10，缺 pojavRewindEvents。上游清零队列与 Quartz 的分阶段事件处理不同，未伪造同名实现。
 2. Q5 当前。用 Quartz 的外部 Java 17 安装器、quartz_ios_launch_game、JLI 启动一个独立主类，测试线程、ZIP、加载自编 JNI 库和动态查表。没有运行 MC 类加载器，尚未证明 LWJGL、输入或游戏可用。
 3. Q6 接入真实游戏类加载器与 LWJGL，核对 GLFW 事件和上下文交接。Q7 通过原启动按钮进入原版 1.20.1 主菜单。Q8 进世界、操作、保存重开。Q9 撤自动测试并回归两机。
 4. 构建只用新架构工作流。更新 ios/q2/build.txt 触发。Java 编译工具仅用于 CI。IPA 不含 JDK、Sunrise 引擎，不打 TIPA。外部 JRE 来自 Quartz runtime-assets 的 iOS 预签包，设备重签环境仍可能拒绝加载。
