@@ -23,7 +23,7 @@ static void probeViewport(QuartzFrame *f,int w,int h) {
     int side=w<h?w:h;
     f->viewport((w-side)/2,(h-side)/2,side,side);
     f->w=w; f->h=h;
-    LOG("Q7A framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
+    LOG("Q7B framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
 }
 
 static int pollFrame(QuartzFrame *f,const uint64_t **events) {
@@ -201,7 +201,7 @@ int quartzRunAngle(void *layer,int desktop,const char *glPath,const char *eglPat
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q7A input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q7B input received=%d peak=%d",received,peak);
     if(layer) LOG("SWAP %d/150",frames);
 
     if(d){

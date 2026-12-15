@@ -16,10 +16,10 @@ public final class QuartzProbe {
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                output.println("Q7A JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
+                output.println("Q7B JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
                 int total=(Integer)check.getMethod("run",long.class,long.class,long.class,long.class)
                     .invoke(null,color,clear,draw,token);
-                output.println("Q7A JAVA_LOOP_END swaps=150 events="+total);
+                output.println("Q7B JAVA_LOOP_END swaps=150 events="+total);
             }
             return true;
         } catch (Throwable failure) {
@@ -30,21 +30,50 @@ public final class QuartzProbe {
     }
     private static native int bridgeMask();
     private static native int render();
-    // Read only the class header. Do not load game classes into the probe JVM.
+    // Keep desktop dependencies out of the live LWJGL loader. Never initialize Main here.
+    private static void linkClient(String[] args,PrintWriter log) {
+        File client=new File(args[8],"versions/1.20.1/1.20.1.jar");
+        if(!client.isFile() || args.length<=9) return;
+        try {
+            java.net.URL[] urls=new java.net.URL[args.length-8];
+            urls[0]=client.toURI().toURL();
+            for(int i=9;i<args.length;i++) urls[i-8]=new File(args[i]).toURI().toURL();
+            log.println("Q7B CLASSPATH portable="+(urls.length-1));
+            try(var loader=new java.net.URLClassLoader(urls,ClassLoader.getPlatformClassLoader())) {
+                Class<?> main=Class.forName("net.minecraft.client.main.Main",false,loader);
+                var method=main.getMethod("main",String[].class);
+                boolean valid=main.getClassLoader()==loader && method.getReturnType()==void.class
+                    && java.lang.reflect.Modifier.isStatic(method.getModifiers());
+                log.println("Q7B ENTRY linked="+valid+" initialized=false");
+                for(String name:new String[]{"com.mojang.brigadier.CommandDispatcher",
+                        "com.google.gson.Gson","org.joml.Matrix4f","org.slf4j.Logger"}) {
+                    try {
+                        Class.forName(name,false,loader);
+                        log.println("Q7B DEP "+name+" OK");
+                    } catch(ClassNotFoundException | LinkageError problem) {
+                        log.println("Q7B DEP "+name+" "+problem);
+                    }
+                }
+            }
+        } catch(IOException | ReflectiveOperationException | LinkageError | RuntimeException failure) {
+            log.println("Q7B ENTRY failed="+failure);
+        }
+    }
+
     private static void inspectClient(File dir,PrintWriter log) {
         File client=new File(dir,"versions/1.20.1/1.20.1.jar");
-        if (!client.isFile()) { log.println("Q7A CLIENT missing"); return; }
+        if (!client.isFile()) { log.println("Q7B CLIENT missing"); return; }
         try (ZipFile zip=new ZipFile(client)) {
             var entry=zip.getEntry("net/minecraft/client/main/Main.class");
-            if(entry==null) { log.println("Q7A CLIENT main_missing"); return; }
+            if(entry==null) { log.println("Q7B CLIENT main_missing"); return; }
             try(DataInputStream in=new DataInputStream(zip.getInputStream(entry))) {
                 if(in.readInt()!=0xcafebabe) throw new IOException("class header");
                 in.readUnsignedShort();
                 int major=in.readUnsignedShort();
-                log.println("Q7A CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
+                log.println("Q7B CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
             }
         } catch(IOException failure) {
-            log.println("Q7A CLIENT unreadable="+failure.getClass().getSimpleName());
+            log.println("Q7B CLIENT unreadable="+failure.getClass().getSimpleName());
         }
     }
     public static void main(String[] args) throws Exception {
@@ -61,7 +90,7 @@ public final class QuartzProbe {
                 try (ZipFile jar = new ZipFile(args[1])) {
                     if (jar.getEntry("QuartzProbe.class") == null) throw new IOException("classpath");
                 }
-                if(args.length>8) inspectClient(new File(args[8]),log);
+                if(args.length>8) { inspectClient(new File(args[8]),log); linkClient(args,log); }
                 Thread worker = new Thread(() -> log.println("Q5 JAVA_THREAD_OK"));
                 worker.start();
                 worker.join();

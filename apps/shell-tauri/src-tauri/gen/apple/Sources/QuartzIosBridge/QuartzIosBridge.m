@@ -187,7 +187,7 @@ static QuartzGate quartzLaunchStatus(void) {
     }
     BOOL jit=quartz_jit_enabled();
     QuartzGate gate=quartz_gate(needs,jit,connected);
-    quartz_probe_event([NSString stringWithFormat:@"Q7A gate pid=%d session_required=%d jit=%d attached=%d state=%d query_errno=%d breakpoint_handler=%d os=%@",
+    quartz_probe_event([NSString stringWithFormat:@"Q7B gate pid=%d session_required=%d jit=%d attached=%d state=%d query_errno=%d breakpoint_handler=%d os=%@",
         getpid(),needs,jit,connected,gate,queryError,needs ? quartzBreakpointHandler() : -1,NSProcessInfo.processInfo.operatingSystemVersionString]);
     return gate;
 }
@@ -761,7 +761,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
         free(argv);
         quartz_set_last_error(@"Java 启动前调试连接已断开");
-        quartz_probe_event(@"Q7A stopped before JLI");
+        quartz_probe_event(@"Q7B stopped before JLI");
         return -1;
     }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
@@ -1234,7 +1234,7 @@ int quartz_ios_surface_create(int width, int height) {
         ml.drawableSize = CGSizeMake(width, height); // 像素 1:1（原生 retina 渲染）
         gQuartzSurfaceView = v;
         if(q6TouchProbe) {
-            quartz_probe_event([NSString stringWithFormat:@"Q7A native surface=%dx%d",width,height]);
+            quartz_probe_event([NSString stringWithFormat:@"Q7B native surface=%dx%d",width,height]);
             return 1;
         }
 
@@ -1266,7 +1266,7 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
-        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q7A input overflow=%d",qInput.overflow]);
+        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q7B input overflow=%d",qInput.overflow]);
         if(!q6TouchProbe) quartz_bridge_ios_clear_surface();
         q6TouchProbe=NO;
         [gQuartzSurfaceView removeFromSuperview];
@@ -1342,20 +1342,52 @@ static UIViewController *q5Presenter(void) {
 
 
 static void q5Prompt(int attempt);
-extern void quartzInspectGame(NSString *mc);
+// Downloading is independent of JIT. Connect only after the installer releases its lock.
+extern void quartz_install_vanilla(void (*notify)(int,int,const char *));
+static UIAlertController *installDialog;
+static void quartzInstallStatus(int status,int percent,const char *message) {
+    @autoreleasepool {
+        NSString *text=[NSString stringWithUTF8String:message] ?: @"";
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(!installDialog) return;
+            if(status==0) {
+                installDialog.message=[NSString stringWithFormat:@"%@ · %d%%\n请保持应用在前台",text,percent];
+                if(percent%10==0) quartz_probe_event([NSString stringWithFormat:@"Q7B INSTALL %@ %d%%",text,percent]);
+                return;
+            }
+            quartz_probe_event([NSString stringWithFormat:@"Q7B INSTALL result=%d",status]);
+            installDialog.title=status>0 ? @"1.20.1 下载完成" : @"下载未完成";
+            installDialog.message=status>0 ? @"返回后可连接调试工具并验证游戏入口。" : text;
+            [installDialog addAction:[UIAlertAction actionWithTitle:@"返回测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+                installDialog=nil;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{q5Prompt(0);});
+            }]];
+        });
+    }
+}
+static void quartzInstallGame(void) {
+    if(installDialog) return;
+    installDialog=[UIAlertController alertControllerWithTitle:@"Quartz · 安装原版 1.20.1"
+        message:@"正在获取版本清单…" preferredStyle:UIAlertControllerStyleAlert];
+    [q5Presenter() presentViewController:installDialog animated:YES completion:^{
+        quartz_install_vanilla(quartzInstallStatus);
+    }];
+}
+
+extern NSArray<NSString *> *quartzInspectGame(NSString *mc);
 static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q7a-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q7b-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
     NSString *mc=[docs stringByAppendingPathComponent:@"quartz-game/.minecraft"];
-    quartzInspectGame(mc);
+    NSArray *portable=quartzInspectGame(mc);
     NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q7a-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q7b-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
@@ -1363,24 +1395,24 @@ static void q5Run(NSString *root) {
     NSString *glfw=[NSBundle.mainBundle pathForResource:@"lwjgl-glfw" ofType:@"jar"];
     NSString *opengl=[NSBundle.mainBundle pathForResource:@"lwjgl-opengl" ofType:@"jar"];
     NSString *gles=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
-    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q7A jars missing");return;}
+    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q7B jars missing");return;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         @"-Dorg.lwjgl.opengl.explicitInit=true", [@"-Dquartz.gl.path=" stringByAppendingString:gles],
         @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
         [@"-Dorg.lwjgl.librarypath=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath]]];
     if (quartzNeedsSession()) {
         if (quartzLaunchStatus()!=QReady) {
-            quartz_probe_event(@"Q7A connection changed before plan");
+            quartz_probe_event(@"Q7B connection changed before plan");
             dispatch_async(dispatch_get_main_queue(),^{q5Prompt(0);});
             return;
         }
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
         setenv("XNU_HAS_TXM","1",0);
-        quartz_probe_event(@"Q7A mode=mirror");
-    } else quartz_probe_event(@"Q7A mode=default");
+        quartz_probe_event(@"Q7B mode=mirror");
+    } else quartz_probe_event(@"Q7B mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
-        @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl,mc]};
+        @"game_args":[@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl,mc] arrayByAddingObjectsFromArray:portable]};
     NSData *json=[NSJSONSerialization dataWithJSONObject:plan options:0 error:nil];
     NSString *str=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     if(!str.length) { quartz_probe_event(@"Q5 JSON error"); return; }
@@ -1406,7 +1438,7 @@ static void q5Begin(void);
 static void quartzResumeAfterDebug(int remaining, BOOL leftApp) {
     BOOL foreground=UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
     if((foreground && (leftApp || remaining<=54)) || !remaining) {
-        quartz_probe_event([NSString stringWithFormat:@"Q7A resume pid=%d foreground=%d switched=%d",
+        quartz_probe_event([NSString stringWithFormat:@"Q7B resume pid=%d foreground=%d switched=%d",
             getpid(),foreground,leftApp]);
         if(foreground) q5Begin();
         else q5Prompt(0);
@@ -1421,11 +1453,11 @@ static void quartzRequestDebug(BOOL bundled) {
     NSString *bid=NSBundle.mainBundle.bundleIdentifier;
     NSData *script=nil;
     if(bundled) {
-        NSString *path=[NSBundle.mainBundle pathForResource:@"Quartz-JRE17-Q7A" ofType:@"js"];
+        NSString *path=[NSBundle.mainBundle pathForResource:@"Quartz-JRE17-Q7B" ofType:@"js"];
         if(path) script=[NSData dataWithContentsOfFile:path];
     }
     if(!bid.length || (bundled && !script.length)) {
-        quartz_probe_event(@"Q7A request failed missing bundle id or script");
+        quartz_probe_event(@"Q7B request failed missing bundle id or script");
         q5Prompt(0);
         return;
     }
@@ -1439,12 +1471,12 @@ static void quartzRequestDebug(BOOL bundled) {
     link.queryItems=items;
     link.percentEncodedQuery=[link.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
     NSURL *url=link.URL;
-    quartz_probe_event([NSString stringWithFormat:@"Q7A request pid=%d script_bytes=%lu url_length=%lu",
+    quartz_probe_event([NSString stringWithFormat:@"Q7B request pid=%d script_bytes=%lu url_length=%lu",
         getpid(),(unsigned long)script.length,(unsigned long)url.absoluteString.length]);
     if(!url) { q5Prompt(0); return; }
     [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL ok){
         dispatch_async(dispatch_get_main_queue(),^{
-            quartz_probe_event([NSString stringWithFormat:@"Q7A StikDebug opened=%d",ok]);
+            quartz_probe_event([NSString stringWithFormat:@"Q7B StikDebug opened=%d",ok]);
             if(ok) quartzResumeAfterDebug(60,NO);
             else q5Begin();
         });
@@ -1512,9 +1544,9 @@ static void quartz_q5_prepare_java(int retries) {
 
 static void q5Begin(void) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    [@"--- Q7A prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q7a-jvm.log"]
+    [@"--- Q7B prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q7b-jvm.log"]
         atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q7A" message:@"正在检查 Java 17 和调试连接…"
+    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q7B" message:@"正在检查 Java 17 和调试连接…"
         preferredStyle:UIAlertControllerStyleAlert];
     [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java(5);}];
 }
@@ -1529,10 +1561,14 @@ static void q5Prompt(int attempt) {
     NSString *instructions=quartzNeedsSession()
         ? @"请开启本地 VPN，选择连接 StikDebug。返回后自动检测并启动测试。若已有持续连接，可直接开始测试。"
         : @"请开启 JIT。快速点按两次，再按住拖动并松开。测试结束后应用将退出。";
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q7A · LWJGL"
+    instructions=[@"首次安装请先下载或校验原版 1.20.1，将使用网络并更新标准游戏目录。已有资源可直接验证。\n" stringByAppendingString:instructions];
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q7B · Minecraft 1.20.1"
         message:instructions
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
+    [ask addAction:[UIAlertAction actionWithTitle:@"下载 / 校验 1.20.1" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{quartzInstallGame();});
+    }]];
     if(quartzNeedsSession()) quartzAddDebugAction(ask,YES);
     [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{q5Begin();});

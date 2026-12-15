@@ -47,6 +47,8 @@ mod game_bridge;
 // Rust 对端；无独立进程，fork 禁止，JLI_Launch 同进程分线程）。
 #[cfg(target_os = "ios")]
 mod ios_bridge;
+#[cfg(target_os = "ios")]
+mod ios_install;
 
 mod multiplayer;
 
@@ -6135,6 +6137,8 @@ pub fn run() {
         // quartz-rustmc 引擎 crate（AOT 原生码）+ rustmc_bridge 命令组 +
         // Android NativeActivity / iOS CAMetalLayer 直渲染（见 QuartzRustMcUi.m）。
         .setup(|_app| {
+            #[cfg(target_os = "ios")]
+            ios_install::register(_app.state::<AppState>().downloading.clone());
             // 启动即清理失败下载的残留缓存（回收空间，断「塞满分区 → 闪退」循环），
             // 再解析真实可写存储并创建标准目录布局（诊断信息供 UI 展示）。
             cleanup_stale_partials();
