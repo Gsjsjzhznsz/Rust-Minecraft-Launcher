@@ -14,27 +14,38 @@ JNIEXPORT jint JNICALL Java_QuartzProbe_bridgeMask(JNIEnv *env, jclass type) {
 
 #include <stdint.h>
 struct JavaCall { JNIEnv *env; jclass type; jmethodID method; };
-typedef int (*Frame)(void *,void *,void *,void *,void *,const uint64_t *,int);
-static int check_gl(void *context, void *get_string, void *color, void *clear, void *draw, const uint64_t *events, int count) {
-    struct JavaCall *call = context;
-    JNIEnv *env = call->env;
-    jlongArray batch = NULL;
-    if (count > 0) {
-        batch = (*env)->NewLongArray(env,count);
-        if (!batch) return 0;
-        (*env)->SetLongArrayRegion(env,batch,0,count,(const jlong *)events);
-        if ((*env)->ExceptionCheck(env)) { (*env)->DeleteLocalRef(env,batch); return 0; }
-    }
-    jboolean ok = (*env)->CallStaticBooleanMethod(env,call->type,call->method,
-        (jlong)(uintptr_t)get_string,(jlong)(uintptr_t)color,(jlong)(uintptr_t)clear,
-        (jlong)(uintptr_t)draw,batch);
-    if (batch) (*env)->DeleteLocalRef(env,batch);
+#include "../../apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge/QuartzFrame.h"
+
+static _Thread_local QuartzFrame *active;
+static int check_gl(void *context, QuartzFrame *f) {
+    struct JavaCall *call=context;
+    JNIEnv *env=call->env;
+    if(active) return 0;
+    active=f;
+    jboolean ok=(*env)->CallStaticBooleanMethod(env,call->type,call->method,
+        (jlong)(uintptr_t)f->getString,(jlong)(uintptr_t)f->color,(jlong)(uintptr_t)f->clear,
+        (jlong)(uintptr_t)f->draw,(jlong)(uintptr_t)f->ctx);
+    active=NULL;
     return !(*env)->ExceptionCheck(env) && ok;
 }
 
+JNIEXPORT jlongArray JNICALL Java_QuartzProbe_pollEvents(JNIEnv *env,jclass type,jlong token) {
+    const uint64_t *events=NULL;
+    if(!active || token!=(jlong)(uintptr_t)active->ctx) return NULL;
+    int count=active->poll(active,&events);
+    if(count<0) return NULL;
+    jlongArray batch=(*env)->NewLongArray(env,count);
+    if(batch && count) (*env)->SetLongArrayRegion(env,batch,0,count,(const jlong *)events);
+    return batch;
+}
+
+JNIEXPORT jboolean JNICALL Java_QuartzProbe_swapBuffers(JNIEnv *env,jclass type,jlong token) {
+    return active && token==(jlong)(uintptr_t)active->ctx && active->present(active);
+}
+
 JNIEXPORT jint JNICALL Java_QuartzProbe_render(JNIEnv *env, jclass type) {
-    int (*draw)(Frame,void *) = dlsym(RTLD_DEFAULT, "quartz_q6_render");
-    struct JavaCall call = {env,type,(*env)->GetStaticMethodID(env,type,"checkGL","(JJJJ[J)Z")};
+    int (*draw)(QuartzGLCheck,void *) = dlsym(RTLD_DEFAULT, "quartz_q6_render");
+    struct JavaCall call = {env,type,(*env)->GetStaticMethodID(env,type,"checkGL","(JJJJJ)Z")};
     if (!call.method) return -16;
     return draw ? draw(check_gl,&call) : -10;
 }

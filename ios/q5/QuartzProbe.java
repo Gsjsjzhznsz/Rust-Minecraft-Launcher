@@ -5,7 +5,9 @@ public final class QuartzProbe {
     private static PrintWriter output;
     private static String[] files;
     private static java.lang.reflect.Method drawFrame;
-    private static boolean checkGL(long address,long color,long clear,long draw,long[] pointer) {
+    private static native long[] pollEvents(long token);
+    private static native boolean swapBuffers(long token);
+    private static boolean checkGL(long address,long color,long clear,long draw,long token) {
         try {
             if (drawFrame == null) {
                 net.kdt.pojavlaunch.PojavClassLoader loader =
@@ -17,9 +19,22 @@ public final class QuartzProbe {
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                drawFrame = check.getMethod("draw",long.class,long.class,long.class,long[].class);
+                drawFrame = check.getMethod("draw",long.class,long.class,long.class,long[].class,long.class);
             }
-            drawFrame.invoke(null,color,clear,draw,pointer);
+            int total=0;
+            output.println("Q6I JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
+            try {
+                for(int frame=0;frame<150;frame++) {
+                    long[] events=pollEvents(token);
+                    if(events==null) throw new IllegalStateException("poll failed frame="+frame);
+                    total+=events.length;
+                    drawFrame.invoke(null,color,clear,draw,events,token);
+                    if(!swapBuffers(token)) throw new IllegalStateException("present failed frame="+frame);
+                }
+                output.println("Q6I JAVA_LOOP_END swaps=150 events="+total);
+            } finally {
+                drawFrame.getDeclaringClass().getMethod("finish",long.class).invoke(null,token);
+            }
             return true;
         } catch (Throwable failure) {
             output.println("Q6b LWJGL_FAIL");
@@ -55,13 +70,7 @@ public final class QuartzProbe {
                     output = log;
                     files = args;
                     log.println("Q6 JNI_RENDER_BEGIN");
-                    java.util.concurrent.FutureTask<Integer> task = new java.util.concurrent.FutureTask<>(() -> {
-                        try { return render(); }
-                        finally {
-                            if (drawFrame != null)
-                                drawFrame.getDeclaringClass().getMethod("finish").invoke(null);
-                        }
-                    });
+                    java.util.concurrent.FutureTask<Integer> task = new java.util.concurrent.FutureTask<>(QuartzProbe::render);
                     new Thread(task, "Quartz-Render").start();
                     int result = task.get();
                     log.println("Q6 JNI_RENDER_RETURN=" + result);

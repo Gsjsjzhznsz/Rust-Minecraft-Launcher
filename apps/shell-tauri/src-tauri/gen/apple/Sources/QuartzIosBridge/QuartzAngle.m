@@ -18,7 +18,47 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 
 extern int quartz_input_snapshot(const uint64_t **events);
 extern void pojavRewindEvents(void);
-typedef int (*QuartzGLCheck)(void *,void *,void *,void *,void *,const uint64_t *,int);
+#include "QuartzFrame.h"
+
+static int boundFrame(QuartzFrame *f) {
+    return f->current()==f->ctx && f->currentSurface(0x3059)==f->surface; // EGL_DRAW
+}
+
+static int pollFrame(QuartzFrame *f,const uint64_t **events) {
+    if(f->pending || !boundFrame(f)) return -1;
+    int count=quartz_input_snapshot(events);
+    if(count>0) f->taps=(int)((*events)[count-1]>>32);
+    f->received+=count;
+    if(count>f->peak) f->peak=count;
+    f->uniform(f->loc,f->frames*.055f);
+    f->pending=1;
+    return count;
+}
+
+static int presentFrame(QuartzFrame *f) {
+    if(!f->pending || !boundFrame(f)) return 0;
+    int edge=f->frames==0 || f->frames==149;
+    if(edge || f->taps!=f->lastTouch){
+        unsigned char p[4]={0},q[4]={0};
+        f->readPixels(f->w/2,f->h/2,1,1,0x1908,0x1401,p);
+        f->readPixels(1,1,1,1,0x1908,0x1401,q);
+        int valid=p[0]>245&&p[1]<10&&p[2]>245&&q[2]>35&&q[2]<70&&
+            ((f->taps&1)?q[1]>105:q[1]<35);
+        LOG(@"DRAW %d transitions=%d center=%u,%u,%u corner=%u,%u,%u %@",
+            f->frames,f->taps,p[0],p[1],p[2],q[0],q[1],q[2],valid?@"OK":@"FAIL");
+        if(!valid) return 0;
+        if(edge) f->verified++;
+        f->lastTouch=f->taps;
+    }
+    unsigned err=f->error();
+    if(err){LOG(@"GL error=%x",err);return 0;}
+    if(!f->swap(f->display,f->surface)){LOG(@"EGL swap failed");return 0;}
+    pojavRewindEvents();
+    f->frames++;
+    f->pending=0;
+    usleep(30000);
+    return 1;
+}
 static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void *user) {
     LOG(@"BEGIN %@ %@", desktop?@"GL32_CORE":@"ES3",layer?@"window":@"pbuffer");
     NSString *dir = NSBundle.mainBundle.privateFrameworksPath;
@@ -37,6 +77,8 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
     E(void *,eglCreateContext,void *,void *,void *,const int *)
     E(unsigned,eglMakeCurrent,void *,void *,void *,void *)
     E(unsigned,eglQuerySurface,void *,void *,int,int *)
+    E(void *,eglGetCurrentContext,void)
+    E(void *,eglGetCurrentSurface,int)
     E(unsigned,eglSwapBuffers,void *,void *)
     E(unsigned,eglDestroyContext,void *,void *)
     E(unsigned,eglDestroySurface,void *,void *)
@@ -137,43 +179,23 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
     int loc=glGetUniformLocation(program,"a");
     glViewport(0,0,w,h);
     glClearColor(.04f,.08f,.2f,1);
-    int lastTouch=-1,taps=0;
-    for(;frames<(layer?150:2);frames++){
-        const uint64_t *events=NULL;
-        int count=quartz_input_snapshot(&events);
-        if(count) taps=(int)(events[count-1]>>32);
-        received+=count;
-        if(count>peak) peak=count;
-        glUniform1f(loc,frames*.055f);
-        int drawn=check && check(user,(void *)glGetString,(void *)glClearColor,
-                            (void *)glClear,(void *)glDrawArrays,events,count);
-        pojavRewindEvents();
-        if(!drawn){
-            LOG(@"Q6f LWJGL draw failed frame=%d",frames);
-            break;
-        }
-        BOOL edge=frames==0||frames==(layer?149:1);
-        if(edge || taps!=lastTouch){
-            unsigned char p[4]={0},q[4]={0};
-            glReadPixels(w/2,h/2,1,1,0x1908,0x1401,p);
-            glReadPixels(1,1,1,1,0x1908,0x1401,q);
-            BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70&&((taps&1)?q[1]>105:q[1]<35);
-            if(valid && edge) verified++;
-            LOG(@"Q6H transitions=%d",taps);
-            lastTouch=taps;
-            LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
-                valid?@"OK":@"FAIL");
-        }
-        unsigned err=glGetError();
-        if(err){LOG(@"GL error=%x",err);break;}
-        if(!layer) continue;
-        CHECK(eglSwapBuffers(d,surface))
-        usleep(30000);
-    }
+    QuartzFrame state={
+        .ctx=ctx,.display=d,.surface=surface,.w=w,.h=h,.loc=loc,.lastTouch=-1,
+        .getString=(void *)glGetString,.color=(void *)glClearColor,
+        .clear=(void *)glClear,.draw=(void *)glDrawArrays,
+        .current=eglGetCurrentContext,.currentSurface=eglGetCurrentSurface,
+        .swap=eglSwapBuffers,.uniform=glUniform1f,.readPixels=glReadPixels,.error=glGetError,
+        .poll=pollFrame,.present=presentFrame
+    };
+    if(check && check(user,&state)) verified=state.verified;
+    if(state.pending) pojavRewindEvents();
+    frames=state.frames;
+    received=state.received;
+    peak=state.peak;
 done:
-    if(layer) LOG(@"Q6H input received=%d peak=%d",received,peak);
+    if(layer) LOG(@"Q6I input received=%d peak=%d",received,peak);
     if(layer) LOG(@"SWAP %d/150",frames);
-    else LOG(@"PBUFFER frames=%d/2",frames);
+
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);
         if(ctx) eglDestroyContext(d,ctx);

@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q6H：Batch touch events across frames'
+run-name: '⚠️[PrivateTest]⚠️Q6I：Drive frame polling and swaps from Java'
 on:
   push:
     branches: ['新架构']
@@ -317,7 +317,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6H-IPA
+          name: Quartz-Q6I-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0
