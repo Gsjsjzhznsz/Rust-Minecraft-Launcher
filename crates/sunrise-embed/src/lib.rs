@@ -384,7 +384,9 @@ fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width:
         match game.step() {
             sunrise_game::embed::Step::Continue(wait) => {
                 GRABBED.store(game.is_grabbed(), Ordering::Relaxed);
-                std::thread::sleep(wait.min(Duration::from_millis(100)));
+                if !wait.is_zero() {
+                    std::thread::sleep(wait.min(Duration::from_millis(16)));
+                }
             }
             sunrise_game::embed::Step::Exit => break,
         }

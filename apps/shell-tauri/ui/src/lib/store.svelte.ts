@@ -1935,10 +1935,10 @@ export function isAddonInstalled(platform: AddonPlatform, projectId: string): bo
    存档分区固定 CurseForge——Modrinth 无存档分类） */
 const PLATFORMS_KEY = "quartz.addonPlatforms";
 const DEFAULT_PLATFORMS: Record<ModrinthKind, AddonPlatform> = {
-  mod: "modrinth",
-  modpack: "modrinth",
-  resourcepack: "modrinth",
-  shaderpack: "modrinth",
+  mod: "java_aggregate",
+  modpack: "java_aggregate",
+  resourcepack: "java_aggregate",
+  shaderpack: "java_aggregate",
   saves: "curseforge",
 };
 function loadPlatforms(): Record<ModrinthKind, AddonPlatform> {
@@ -1949,8 +1949,9 @@ function loadPlatforms(): Record<ModrinthKind, AddonPlatform> {
   }
 }
 
-/* v0.2.42 搜索代次（modrinthSearch 竞态守卫：串页修复的机制基础）。 */
+/* v0.2.42 搜索代次（modrinthSearch / modrinthOpen 竞态守卫：串页修复的机制基础）。 */
 let modrinthSearchSeq = 0;
+let modrinthDetailSeq = 0;
 
 /* v0.2.42 图标代理缓存（模组列表「图片异常」修复）：WebView 直连
    forgecdn/Cloudflare 不稳，经后端 proxy_icon 拉字节回 data URL。
@@ -1999,6 +2000,7 @@ export const modrinthState = $state({
   totalHits: 0,
   loading: false,
   error: "",
+  warnings: [] as string[],
   shown: 20,
   /* 当前生效的分区（切 Tab 时触发重搜） */
   lastKind: null as ModrinthKind | null,
@@ -2011,6 +2013,8 @@ export const modrinthState = $state({
     kind: ModrinthKind;
   } | null,
   detailLoading: false,
+  detailError: "",
+
   /* 安装进度 */
   progress: { visible: false, stage: "", percent: 0, file: "", status: null as ProgressStatus },
 });
@@ -2020,10 +2024,26 @@ export function setAddonPlatform(kind: ModrinthKind, platform: AddonPlatform) {
   window.localStorage.setItem(PLATFORMS_KEY, JSON.stringify(modrinthState.platforms));
 }
 export function platformOf(kind: ModrinthKind): AddonPlatform {
-  return modrinthState.platforms[kind] ?? "modrinth";
+  return modrinthState.platforms[kind] ?? "java_aggregate";
 }
 export function isNativePlatform(p: AddonPlatform): p is "sunrise" | "horizon" | "nclr" {
   return p === "sunrise" || p === "horizon" || p === "nclr";
+}
+export function isAggregatePlatform(p: AddonPlatform): p is "java_aggregate" | "rust_aggregate" {
+  return p === "java_aggregate" || p === "rust_aggregate";
+}
+export function isRustPlatform(p: AddonPlatform): boolean {
+  return p === "rust_aggregate" || isNativePlatform(p);
+}
+export function resolveHitPlatform(
+  hit: Pick<SearchHit, "source_platform" | "source">,
+  fallback: AddonPlatform,
+): AddonPlatform {
+  if (hit.source_platform) return hit.source_platform;
+  if (hit.source) return hit.source;
+  if (fallback === "java_aggregate") return "modrinth";
+  if (fallback === "rust_aggregate") return "nclr";
+  return fallback;
 }
 
 /* ---- CurseForge → 统一模型映射（CF REST v1 camelCase → snake_case 契约） ---- */
@@ -2091,13 +2111,52 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
   if (reset) {
     modrinthState.shown = 20;
     modrinthState.error = "";
+    modrinthState.warnings = [];
   }
   modrinthState.lastKind = kind;
   modrinthState.loading = true;
   const platform = platformOf(kind);
   try {
     const f = modrinthFiltersFor(kind);
-    if (isNativePlatform(platform)) {
+    if (platform === "java_aggregate") {
+      if (kind === "saves") {
+        if (seq !== modrinthSearchSeq) return;
+        modrinthState.hits = [];
+        modrinthState.totalHits = 0;
+        modrinthState.warnings = [];
+        modrinthState.error = "存档分区仅 CurseForge 提供，请切换到 CurseForge";
+      } else {
+        const resp = await invoke<SearchResp>("aggregate_java_search", {
+          query: modrinthState.query,
+          kind,
+          categories: f.categories,
+          loader: modrinthState.loader,
+          gameVersion: f.gameVersions[0] ?? null,
+          index: modrinthState.sort,
+          offset: 0,
+          limit: 50,
+        });
+        if (seq !== modrinthSearchSeq) return;
+        modrinthState.hits = resp.hits;
+        modrinthState.totalHits = resp.total_hits;
+        modrinthState.warnings = resp.warnings ?? [];
+      }
+    } else if (platform === "rust_aggregate") {
+      const resp = await invoke<SearchResp>("aggregate_rust_search", {
+        query: modrinthState.query,
+        kind,
+        categories: f.categories,
+        loader: modrinthState.loader,
+        gameVersion: f.gameVersions[0] ?? null,
+        index: modrinthState.sort,
+        offset: 0,
+        limit: 60,
+      });
+      if (seq !== modrinthSearchSeq) return;
+      modrinthState.hits = resp.hits;
+      modrinthState.totalHits = resp.total_hits;
+      modrinthState.warnings = resp.warnings ?? [];
+    } else if (isNativePlatform(platform)) {
       const resp = await invoke<SearchResp>("native_mods_search", {
         source: platform,
         query: modrinthState.query,
@@ -2112,6 +2171,7 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
       if (seq !== modrinthSearchSeq) return;
       modrinthState.hits = resp.hits;
       modrinthState.totalHits = resp.total_hits;
+      modrinthState.warnings = [];
     } else if (platform === "curseforge") {
       /* CurseForge（MCIM 镜像优先，参照实现 同款数据通道）：
          单选 categoryId / gameVersion / modLoaderType（CF API 语义） */
@@ -2161,37 +2221,64 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
 }
 
 export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
-  modrinthState.detail = { hit, versions: [], project: null, platform: platformOf(kind), kind };
+  const seq = ++modrinthDetailSeq;
+  const platform = resolveHitPlatform(hit, platformOf(kind));
+  modrinthState.detail = { hit, versions: [], project: null, platform, kind };
   modrinthState.detailLoading = true;
-  const platform = platformOf(kind);
-  /* v0.2.38 提速「模组等加载慢」：版本列表与详情描述改为并行请求 ——
-     原实现串行 await（慢接口下首屏翻倍）；任一失败不影响另一侧展示。 */
+  modrinthState.detailError = "";
+  /* 版本列表与详情描述并行请求，且版本列表加载完立即解除 detailLoading，
+     不再被较慢的项目详情请求阻塞；若带筛选条件返回空则自动回退全量重拉一次。 */
   const f = modrinthFiltersFor(kind);
   const versionsTask = (async () => {
     try {
+      let versions: ProjectVersion[] = [];
       if (isNativePlatform(platform)) {
-        const list = await invoke<ProjectVersion[]>("native_mods_versions", {
+        versions = await invoke<ProjectVersion[]>("native_mods_versions", {
           source: platform,
           projectId: hit.project_id,
         });
-        if (modrinthState.detail) modrinthState.detail.versions = list;
       } else if (platform === "curseforge") {
-        const list = await invoke<CfFile[]>("curseforge_versions", {
+        let list = await invoke<CfFile[]>("curseforge_versions", {
           projectId: Number(hit.project_id),
           gameVersion: f.gameVersions[0] ?? null,
           loader: modrinthState.loader,
         });
-        if (modrinthState.detail) modrinthState.detail.versions = list.map(cfFileToVersion);
+        if (list.length === 0 && (f.gameVersions.length > 0 || modrinthState.loader)) {
+          list = await invoke<CfFile[]>("curseforge_versions", {
+            projectId: Number(hit.project_id),
+            gameVersion: null,
+            loader: null,
+          });
+        }
+        versions = list.map(cfFileToVersion);
       } else {
-        const list = await invoke<ProjectVersion[]>("modrinth_versions", {
+        let list = await invoke<ProjectVersion[]>("modrinth_versions", {
           projectId: hit.project_id,
           loaders: f.loaders,
           gameVersions: f.gameVersions,
         });
-        if (modrinthState.detail) modrinthState.detail.versions = list;
+        if (list.length === 0 && (f.loaders.length > 0 || f.gameVersions.length > 0)) {
+          list = await invoke<ProjectVersion[]>("modrinth_versions", {
+            projectId: hit.project_id,
+            loaders: [],
+            gameVersions: [],
+          });
+        }
+        versions = list;
+      }
+      if (seq === modrinthDetailSeq && modrinthState.detail?.hit.project_id === hit.project_id) {
+        modrinthState.detail.versions = versions;
       }
     } catch (e) {
-      toast(`版本列表加载失败：${String(e)}`, "err");
+      const msg = String(e);
+      if (seq === modrinthDetailSeq && modrinthState.detail?.hit.project_id === hit.project_id) {
+        modrinthState.detailError = msg;
+      }
+      toast(`版本列表加载失败：${msg}`, "err");
+    } finally {
+      if (seq === modrinthDetailSeq && modrinthState.detail?.hit.project_id === hit.project_id) {
+        modrinthState.detailLoading = false;
+      }
     }
   })();
   const projectTask = (async () => {
@@ -2201,10 +2288,12 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
           source: platform,
           project: hit.project_id,
         });
-        if (modrinthState.detail) modrinthState.detail.project = proj;
+        if (seq === modrinthDetailSeq && modrinthState.detail?.hit.project_id === hit.project_id) {
+          modrinthState.detail.project = proj;
+        }
       } else if (platform === "curseforge") {
         const proj = await invoke<CfProject>("curseforge_project", { projectId: Number(hit.project_id) });
-        if (modrinthState.detail) {
+        if (seq === modrinthDetailSeq && modrinthState.detail?.hit.project_id === hit.project_id) {
           modrinthState.detail.project = {
             project_id: String(proj.id),
             slug: proj.slug,
@@ -2218,12 +2307,13 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
         }
       } else {
         const proj = await invoke<ProjectDetail>("modrinth_project", { project: hit.project_id });
-        if (modrinthState.detail) modrinthState.detail.project = proj;
+        if (seq === modrinthDetailSeq && modrinthState.detail?.hit.project_id === hit.project_id) {
+          modrinthState.detail.project = proj;
+        }
       }
     } catch {
-      /* v0.2.42：详情失败不再永远停在「项目信息加载中…」（用户实测
-         「里面信息还加载不了」）—— 用搜索命中摘要作降级展示。 */
-      if (modrinthState.detail && modrinthState.detail.hit.project_id === hit.project_id) {
+      /* 详情失败用搜索命中摘要降级展示，不卡「项目信息加载中…」 */
+      if (seq === modrinthDetailSeq && modrinthState.detail?.hit.project_id === hit.project_id) {
         modrinthState.detail.project = {
           project_id: hit.project_id,
           slug: hit.slug,
@@ -2238,9 +2328,6 @@ export async function modrinthOpen(hit: SearchHit, kind: ModrinthKind) {
     }
   })();
   await Promise.all([versionsTask, projectTask]);
-  if (modrinthState.detail?.hit.project_id === hit.project_id) {
-    modrinthState.detailLoading = false;
-  }
 }
 
 export function modrinthCloseDetail() {

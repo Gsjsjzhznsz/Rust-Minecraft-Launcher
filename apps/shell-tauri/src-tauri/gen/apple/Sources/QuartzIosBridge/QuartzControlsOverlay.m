@@ -173,61 +173,61 @@ static UIColor * _Nullable q_ios_color_from_hex(NSString * _Nullable hex) {
 static NSDictionary *q_ios_default_layout(void) {
     return @{
         @"id": @"default",
-        @"name": @"基岩新触控（TouchController）",
+        @"name": @"基岩新触控 · MCPE（摇杆 + 准星）",
         @"canvas": @[@1280, @720],
         @"layers": @[
             @{ @"id": @"tools", @"name": @"快捷工具栏", @"defaultVisible": @NO }
         ],
         @"buttons": @[
-            // 菜单态精简顶栏（绝不遮挡语言搜索栏与居中标题按钮）
-            @{ @"id": @"esc_m",   @"kind": @"key",     @"key": @256, @"label": @"返回", @"x": @14,   @"y": @12, @"w": @56, @"h": @38, @"visibility": @"menu", @"cornerRadius": @19, @"opacity": @0.88 },
-            @{ @"id": @"mouse_m", @"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @1126, @"y": @12, @"w": @68, @"h": @38, @"visibility": @"menu", @"cornerRadius": @19, @"opacity": @0.88 },
-            @{ @"id": @"ime_m",   @"kind": @"special", @"action": @"ime", @"label": @"键盘", @"x": @1202, @"y": @12, @"w": @62, @"h": @38, @"visibility": @"menu", @"cornerRadius": @19, @"opacity": @0.88 },
+            // 菜单态精简顶栏（MCPE 圆角方形，绝不遮挡语言搜索栏与居中标题按钮）
+            @{ @"id": @"esc_m",   @"kind": @"key",     @"key": @256, @"label": @"返回", @"x": @14,   @"y": @12, @"w": @56, @"h": @38, @"visibility": @"menu", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"opacity": @0.90 },
+            @{ @"id": @"mouse_m", @"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @1126, @"y": @12, @"w": @68, @"h": @38, @"visibility": @"menu", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"opacity": @0.90 },
+            @{ @"id": @"ime_m",   @"kind": @"special", @"action": @"ime", @"label": @"键盘", @"x": @1202, @"y": @12, @"w": @62, @"h": @38, @"visibility": @"menu", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"opacity": @0.90 },
 
-            // 游戏态顶部居中基岩风轻薄条
-            @{ @"id": @"pause",    @"kind": @"key",     @"key": @256, @"label": @"暂停", @"x": @500, @"y": @12, @"w": @52, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.84 },
-            @{ @"id": @"chat",     @"kind": @"key",     @"key": @84,  @"label": @"聊天", @"x": @560, @"y": @12, @"w": @52, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.84 },
-            @{ @"id": @"persp",    @"kind": @"key",     @"key": @294, @"label": @"视角", @"x": @620, @"y": @12, @"w": @52, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.84 },
-            @{ @"id": @"tools",    @"kind": @"special", @"action": @"layer_toggle", @"targetLayer": @"tools", @"label": @"工具", @"x": @680, @"y": @12, @"w": @56, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.84 },
-            @{ @"id": @"gui_hide", @"kind": @"special", @"action": @"gui_toggle", @"label": @"隐藏", @"x": @744, @"y": @12, @"w": @46, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.78 },
+            // 游戏态顶部居中基岩 MCPE 轻薄方格条
+            @{ @"id": @"pause",    @"kind": @"key",     @"key": @256, @"label": @"暂停", @"x": @506, @"y": @10, @"w": @48, @"h": @38, @"visibility": @"game", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.86 },
+            @{ @"id": @"chat",     @"kind": @"key",     @"key": @84,  @"label": @"聊天", @"x": @562, @"y": @10, @"w": @48, @"h": @38, @"visibility": @"game", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.86 },
+            @{ @"id": @"persp",    @"kind": @"key",     @"key": @294, @"label": @"视角", @"x": @618, @"y": @10, @"w": @48, @"h": @38, @"visibility": @"game", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.86 },
+            @{ @"id": @"tools",    @"kind": @"special", @"action": @"layer_toggle", @"targetLayer": @"tools", @"label": @"工具", @"x": @674, @"y": @10, @"w": @48, @"h": @38, @"visibility": @"game", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.86 },
+            @{ @"id": @"gui_hide", @"kind": @"special", @"action": @"gui_toggle", @"label": @"隐藏", @"x": @730, @"y": @10, @"w": @46, @"h": @38, @"visibility": @"game", @"cornerRadius": @8, @"bgColor": @"#521E242E", @"strokeColor": @"#4DFFFFFF", @"opacity": @0.80 },
 
             // 展开式快捷工具抽屉（默认收起，点击「工具」展开）
-            @{ @"id": @"offh",   @"kind": @"key",     @"key": @70,  @"label": @"副手",   @"x": @380, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"drop",   @"kind": @"key",     @"key": @81,  @"label": @"丢弃",   @"x": @444, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"pick",   @"kind": @"special", @"action": @"pick", @"label": @"取方", @"x": @508, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"debug",  @"kind": @"key",     @"key": @292, @"label": @"F3",     @"x": @572, @"y": @56, @"w": @52, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"tab",    @"kind": @"key",     @"key": @258, @"label": @"列表",   @"x": @632, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"hud",    @"kind": @"key",     @"key": @290, @"label": @"HUD",    @"x": @696, @"y": @56, @"w": @54, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"shot",   @"kind": @"key",     @"key": @291, @"label": @"截图",   @"x": @758, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"ime_g",  @"kind": @"special", @"action": @"ime", @"label": @"键盘", @"x": @822, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"whu",    @"kind": @"scroll",  @"scrollDelta": @1,    @"label": @"上格", @"x": @512, @"y": @98, @"w": @56, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"whd",    @"kind": @"scroll",  @"scrollDelta": @(-1), @"label": @"下格", @"x": @576, @"y": @98, @"w": @56, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"sens_g", @"kind": @"special", @"action": @"sensitivity", @"label": @"灵敏度", @"x": @640, @"y": @98, @"w": @68, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
-            @{ @"id": @"mouse_g",@"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @716, @"y": @98, @"w": @64, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"offh",   @"kind": @"key",     @"key": @70,  @"label": @"副手",   @"x": @380, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"drop",   @"kind": @"key",     @"key": @81,  @"label": @"丢弃",   @"x": @444, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"pick",   @"kind": @"special", @"action": @"pick", @"label": @"取方", @"x": @508, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"debug",  @"kind": @"key",     @"key": @292, @"label": @"F3",     @"x": @572, @"y": @56, @"w": @52, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"tab",    @"kind": @"key",     @"key": @258, @"label": @"列表",   @"x": @632, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"hud",    @"kind": @"key",     @"key": @290, @"label": @"HUD",    @"x": @696, @"y": @56, @"w": @54, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"shot",   @"kind": @"key",     @"key": @291, @"label": @"截图",   @"x": @758, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"ime_g",  @"kind": @"special", @"action": @"ime", @"label": @"键盘", @"x": @822, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"whu",    @"kind": @"scroll",  @"scrollDelta": @1,    @"label": @"上格", @"x": @512, @"y": @98, @"w": @56, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"whd",    @"kind": @"scroll",  @"scrollDelta": @(-1), @"label": @"下格", @"x": @576, @"y": @98, @"w": @56, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"sens_g", @"kind": @"special", @"action": @"sensitivity", @"label": @"灵敏度", @"x": @640, @"y": @98, @"w": @68, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
+            @{ @"id": @"mouse_g",@"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @716, @"y": @98, @"w": @64, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#59FFFFFF", @"opacity": @0.88 },
 
-            // 左下：基岩版新触控 / TouchController 摇杆（推满自动疾跑）
-            @{ @"id": @"stick",  @"kind": @"joystick", @"label": @"摇杆", @"x": @52, @"y": @468, @"w": @184, @"h": @184, @"visibility": @"game", @"forwardLock": @YES, @"opacity": @0.88 },
+            // 左下：基岩版新触控 MCPE 圆角方形大摇杆（推满自动疾跑）
+            @{ @"id": @"stick",  @"kind": @"joystick", @"label": @"摇杆", @"x": @42, @"y": @446, @"w": @204, @"h": @204, @"visibility": @"game", @"forwardLock": @YES, @"cornerRadius": @18, @"opacity": @0.88 },
 
-            // 右侧：1:1 复刻基岩版新触控 & TouchController BuiltinLayers.kt 交错 3+2 蜂窝布局
-            // 外列（从上到下）：跳跃(22,165) → 潜行(22,102) → 交互(22,37)
-            // 内列（错位居中）：疾跑(86,134) → 攻击(86,70)
-            @{ @"id": @"jump",   @"kind": @"key",     @"key": @32,  @"label": @"跳跃", @"x": @1172, @"y": @344, @"w": @74, @"h": @74, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @37, @"opacity": @0.86 },
-            @{ @"id": @"sprint", @"kind": @"special", @"action": @"sprint", @"label": @"疾跑", @"x": @1060, @"y": @400, @"w": @74, @"h": @74, @"visibility": @"game", @"cornerRadius": @37, @"opacity": @0.84 },
-            @{ @"id": @"sneak",  @"kind": @"key",     @"key": @340, @"label": @"潜行", @"x": @1172, @"y": @458, @"w": @74, @"h": @74, @"visibility": @"game", @"toggle": @YES, @"cornerRadius": @37, @"opacity": @0.86 },
-            @{ @"id": @"atk",    @"kind": @"mouse",   @"mouseButton": @0, @"hold": @NO, @"label": @"攻击", @"x": @1060, @"y": @516, @"w": @74, @"h": @74, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @37, @"pressedBgColor": @"#D9E11D48", @"opacity": @0.86 },
-            @{ @"id": @"use",    @"kind": @"mouse",   @"mouseButton": @1, @"hold": @NO, @"label": @"交互", @"x": @1172, @"y": @574, @"w": @74, @"h": @74, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @37, @"pressedBgColor": @"#D9059669", @"opacity": @0.86 },
+            // 右侧：基岩版「摇杆与准星瞄准」+ MCPE 圆角方形按键簇（非圆形）
+            // 外列（从上到下）：↑ 跳跃 → ↓ 潜行 → ✛ 交互
+            // 内列（错位居中）：» 疾跑 → ⚔ 攻击
+            @{ @"id": @"jump",   @"kind": @"key",     @"key": @32,  @"label": @"↑ 跳跃", @"x": @1168, @"y": @356, @"w": @78, @"h": @78, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @12, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"pressedBgColor": @"#B338BDF8", @"opacity": @0.88 },
+            @{ @"id": @"sprint", @"kind": @"special", @"action": @"sprint", @"label": @"» 疾跑", @"x": @1072, @"y": @405, @"w": @78, @"h": @78, @"visibility": @"game", @"cornerRadius": @12, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"pressedBgColor": @"#B338BDF8", @"opacity": @0.86 },
+            @{ @"id": @"sneak",  @"kind": @"key",     @"key": @340, @"label": @"↓ 潜行", @"x": @1168, @"y": @454, @"w": @78, @"h": @78, @"visibility": @"game", @"toggle": @YES, @"cornerRadius": @12, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"pressedBgColor": @"#B3F59E0B", @"opacity": @0.88 },
+            @{ @"id": @"atk",    @"kind": @"mouse",   @"mouseButton": @0, @"hold": @NO, @"label": @"⚔ 攻击", @"x": @1072, @"y": @503, @"w": @78, @"h": @78, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @12, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"pressedBgColor": @"#B3E11D48", @"opacity": @0.88 },
+            @{ @"id": @"use",    @"kind": @"mouse",   @"mouseButton": @1, @"hold": @NO, @"label": @"✛ 交互", @"x": @1168, @"y": @552, @"w": @78, @"h": @78, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @12, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"pressedBgColor": @"#B3059669", @"opacity": @0.88 },
 
             // 底部居中：对齐原版物品栏的 1-9 直触热区（支持点击与横向滑动切换）+ 右侧基岩版「•••」背包键
-            @{ @"id": @"hb1", @"kind": @"key", @"key": @49, @"label": @"1", @"x": @398, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
-            @{ @"id": @"hb2", @"kind": @"key", @"key": @50, @"label": @"2", @"x": @452, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
-            @{ @"id": @"hb3", @"kind": @"key", @"key": @51, @"label": @"3", @"x": @506, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
-            @{ @"id": @"hb4", @"kind": @"key", @"key": @52, @"label": @"4", @"x": @560, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
-            @{ @"id": @"hb5", @"kind": @"key", @"key": @53, @"label": @"5", @"x": @614, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
-            @{ @"id": @"hb6", @"kind": @"key", @"key": @54, @"label": @"6", @"x": @668, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
-            @{ @"id": @"hb7", @"kind": @"key", @"key": @55, @"label": @"7", @"x": @722, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
+            @{ @"id": @"hb1", @"kind": @"key", @"key": @49, @"label": @"1", @"x": @398, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @@"textColor": @"#45FFFFFF", @"opacity": @0.72 },
+            @{ @"id": @"hb2", @"kind": @"key", @"key": @50, @"label": @"2", @"x": @452, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @@"textColor": @"#45FFFFFF", @"opacity": @0.72 },
+            @{ @"id": @"hb3", @"kind": @"key", @"key": @51, @"label": @"3", @"x": @506, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @@"textColor": @"#45FFFFFF", @"opacity": @0.72 },
+            @{ @"id": @"hb4", @"kind": @"key", @"key": @52, @"label": @"4", @"x": @560, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @@"textColor": @"#45FFFFFF", @"opacity": @0.72 },
+            @{ @"id": @"hb5", @"kind": @"key", @"key": @53, @"label": @"5", @"x": @614, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @@"textColor": @"#45FFFFFF", @"opacity": @0.72 },
+            @{ @"id": @"hb6", @"kind": @"key", @"key": @54, @"label": @"6", @"x": @668, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @@"textColor": @"#45FFFFFF", @"opacity": @0.72 },
+            @{ @"id": @"hb7", @"kind": @"key", @"key": @55, @"label": @"7", @"x": @722, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @@"textColor": @"#45FFFFFF", @"opacity": @0.72 },
             @{ @"id": @"hb8", @"kind": @"key", @"key": @56, @"label": @"8", @"x": @776, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
-            @{ @"id": @"hb9", @"kind": @"key", @"key": @57, @"label": @"9", @"x": @830, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
-            @{ @"id": @"bag", @"kind": @"key", @"key": @69, @"label": @"•••", @"x": @890, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"cornerRadius": @10, @"opacity": @0.86 },
+            @{ @"id": @"hb9", @"kind": @"key", @"key": @57, @"label": @"9", @"x": @830, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @@"textColor": @"#45FFFFFF", @"opacity": @0.72 },
+            @{ @"id": @"bag", @"kind": @"key", @"key": @69, @"label": @"•••", @"x": @890, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"cornerRadius": @8, @"bgColor": @"#661E242E", @"strokeColor": @"#66FFFFFF", @"opacity": @0.88 },
         ]
     };
 }
@@ -266,21 +266,28 @@ static NSDictionary *q_ios_default_layout(void) {
     CGFloat cy = rect.size.height * 0.5;
     CGFloat r = MIN(cx, cy) * 0.88;
 
-    // 基岩新触控风格：外圈磨砂底盘 + 细腻白边 + 内引导环
-    CGRect ringRect = CGRectMake(cx - r, cy - r, r * 2, r * 2);
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.06 green:0.09 blue:0.15 alpha:0.50].CGColor);
-    CGContextFillEllipseInRect(ctx, ringRect);
+    // 基岩版新触控 + MCPE 风格：圆角方形半透明底盘 + 细腻白边 + 内引导框
+    CGRect padRect = CGRectMake(cx - r, cy - r, r * 2, r * 2);
+    CGFloat padRadius = MAX(12.0, r * 0.24);
+    UIBezierPath *padPath = [UIBezierPath bezierPathWithRoundedRect:padRect cornerRadius:padRadius];
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.12 green:0.14 blue:0.18 alpha:0.42].CGColor);
+    CGContextAddPath(ctx, padPath.CGPath);
+    CGContextFillPath(ctx);
     UIColor *ringStroke = _forwardLocked
-        ? [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.78]
-        : [UIColor colorWithWhite:1.0 alpha:0.36];
+        ? [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.86]
+        : [UIColor colorWithWhite:1.0 alpha:0.38];
     CGContextSetStrokeColorWithColor(ctx, ringStroke.CGColor);
     CGContextSetLineWidth(ctx, 1.6);
-    CGContextStrokeEllipseInRect(ctx, ringRect);
+    CGContextAddPath(ctx, padPath.CGPath);
+    CGContextStrokePath(ctx);
 
-    CGFloat innerR = r * 0.56;
+    CGFloat innerR = r * 0.52;
+    CGRect innerRect = CGRectMake(cx - innerR, cy - innerR, innerR * 2, innerR * 2);
+    UIBezierPath *innerPath = [UIBezierPath bezierPathWithRoundedRect:innerRect cornerRadius:MAX(6.0, innerR * 0.22)];
     CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.14].CGColor);
     CGContextSetLineWidth(ctx, 1.0);
-    CGContextStrokeEllipseInRect(ctx, CGRectMake(cx - innerR, cy - innerR, innerR * 2, innerR * 2));
+    CGContextAddPath(ctx, innerPath.CGPath);
+    CGContextStrokePath(ctx);
 
     // 四向微型三角指示（基岩版方向提示）
     CGFloat triD = r * 0.76;
@@ -315,19 +322,22 @@ static NSDictionary *q_ios_default_layout(void) {
     CGContextClosePath(ctx);
     CGContextFillPath(ctx);
 
-    // 拇指摇杆帽（带高光描边；疾跑锁定呈现天青发光态）
-    CGFloat tr = r * 0.36;
+    // 基岩新触控圆角方形拇指帽（疾跑锁定呈现天青发光态）
+    CGFloat tr = r * 0.34;
     CGFloat tx = cx + _thumbOffset.x;
     CGFloat ty = cy + _thumbOffset.y;
     CGRect thumbRect = CGRectMake(tx - tr, ty - tr, tr * 2, tr * 2);
+    UIBezierPath *thumbPath = [UIBezierPath bezierPathWithRoundedRect:thumbRect cornerRadius:MAX(8.0, tr * 0.36)];
     UIColor *thumbCol = _forwardLocked
-        ? [UIColor colorWithRed:0.14 green:0.68 blue:0.96 alpha:0.90]
-        : [UIColor colorWithRed:0.92 green:0.95 blue:0.98 alpha:0.80];
+        ? [UIColor colorWithRed:0.14 green:0.68 blue:0.96 alpha:0.88]
+        : [UIColor colorWithRed:0.88 green:0.92 blue:0.96 alpha:0.74];
     CGContextSetFillColorWithColor(ctx, thumbCol.CGColor);
-    CGContextFillEllipseInRect(ctx, thumbRect);
-    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.70].CGColor);
+    CGContextAddPath(ctx, thumbPath.CGPath);
+    CGContextFillPath(ctx);
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.72].CGColor);
     CGContextSetLineWidth(ctx, 1.5);
-    CGContextStrokeEllipseInRect(ctx, thumbRect);
+    CGContextAddPath(ctx, thumbPath.CGPath);
+    CGContextStrokePath(ctx);
 }
 
 - (void)setKey:(int)glfw on:(BOOL)on {

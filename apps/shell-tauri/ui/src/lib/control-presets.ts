@@ -55,6 +55,24 @@ function hotbar(): Btn[] {
   return out;
 }
 
+/* 基岩新触控 + MCPE（摇杆与准星瞄准）：圆角方形摇杆 + 右下 3+2 交错圆角方形按键 + 顶部 MCPE 轻薄条。 */
+const bedrockMcpe = mk("bedrock-mcpe", [
+  { id: "esc_m", key: 256, label: "返回", x: 14, y: 12, w: 56, h: 38, visibility: "menu" },
+  { id: "mouse_m", kind: "special", action: "mouse_toggle", label: "鼠标", x: 1126, y: 12, w: 68, h: 38, visibility: "menu" },
+  { id: "ime_m", kind: "special", action: "ime", label: "键盘", x: 1202, y: 12, w: 62, h: 38, visibility: "menu" },
+  { id: "pause", key: 256, label: "暂停", x: 506, y: 10, w: 48, h: 38 },
+  { id: "chat", key: 84, label: "聊天", x: 562, y: 10, w: 48, h: 38 },
+  { id: "persp", key: 294, label: "视角", x: 618, y: 10, w: 48, h: 38 },
+  { id: "stick", kind: "joystick", label: "摇杆", x: 42, y: 446, w: 204, h: 204 },
+  { id: "jump", key: 32, label: "↑ 跳跃", x: 1168, y: 356, w: 78, h: 78 },
+  { id: "sprint", kind: "special", action: "sprint", label: "» 疾跑", x: 1072, y: 405, w: 78, h: 78 },
+  { id: "sneak", key: 340, label: "↓ 潜行", x: 1168, y: 454, w: 78, h: 78 },
+  { id: "atk", kind: "mouse", mouseButton: 0, label: "⚔ 攻击", x: 1072, y: 503, w: 78, h: 78 },
+  { id: "use", kind: "mouse", mouseButton: 1, label: "✛ 交互", x: 1168, y: 552, w: 78, h: 78 },
+  { id: "bag", key: 69, label: "•••", x: 890, y: 660, w: 54, h: 54 },
+  ...hotbar(),
+]);
+
 /* Pojav 经典：WASD 十字（W 双击疾跑）+ 右下跳跃/潜行 + 左上系统键。 */
 const pojav = mk("pojav", [
   ...topRow(),
@@ -118,6 +136,12 @@ export type ControlPreset = {
 };
 
 export const CONTROL_PRESETS: ControlPreset[] = [
+  {
+    id: "bedrock-mcpe",
+    name: "基岩新触控 + MCPE",
+    desc: "圆角方形摇杆 + 右下 3+2 交错圆角方形动作键（还原基岩版摇杆与准星瞄准）",
+    layout: bedrockMcpe,
+  },
   {
     id: "pojav",
     name: "Pojav 经典",

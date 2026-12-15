@@ -1009,7 +1009,12 @@ pub fn parse_nclr_catalog(
 // ---------------------------------------------------------------------------
 
 async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String> {
-    let resp = client.get(url).send().await?.error_for_status()?;
+    let resp = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await?
+        .error_for_status()?;
     Ok(resp.text().await?)
 }
 

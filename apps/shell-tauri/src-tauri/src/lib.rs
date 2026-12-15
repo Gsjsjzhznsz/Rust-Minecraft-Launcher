@@ -31,8 +31,8 @@ use base64::Engine as _;
 use quartz_core::instance::DownloadProgress;
 use quartz_core::renderbus::{self, DeviceCaps};
 use quartz_core::{
-    auth, content, curseforge, host_arch, instance, jvmops, lwjgl, meta, model, modkit, modrinth,
-    native_mods,
+    aggregate, auth, content, curseforge, host_arch, instance, jvmops, lwjgl, meta, model, modkit,
+    modrinth, native_mods,
     paths, platform, renderers, rules, runtime, settings, RuntimeCtx,
 };
 use serde::Serialize;
@@ -4700,6 +4700,60 @@ async fn modrinth_install(
 }
 
 
+/// Java MC 聚合搜索（Modrinth + CurseForge 并行聚合，单源失败自动降级）。
+#[tauri::command]
+async fn aggregate_java_search(
+    query: Option<String>,
+    kind: String,
+    categories: Option<Vec<String>>,
+    loader: Option<String>,
+    game_version: Option<String>,
+    index: Option<String>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<aggregate::AggregatedSearchResp, String> {
+    let q = aggregate::JavaAggregateQuery {
+        query: query.unwrap_or_default(),
+        kind,
+        categories: categories.unwrap_or_default(),
+        loader,
+        game_version,
+        sort: index.unwrap_or_else(|| "relevance".to_string()),
+        offset: offset.unwrap_or(0),
+        limit: limit.unwrap_or(50).min(100),
+    };
+    aggregate::search_java(&meta::http_client(), &q)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Rust MC 聚合搜索（NCLR .hmod WASM + Horizon .hmod + Sunrise .smod 并行聚合）。
+#[tauri::command]
+async fn aggregate_rust_search(
+    query: Option<String>,
+    kind: String,
+    categories: Option<Vec<String>>,
+    loader: Option<String>,
+    game_version: Option<String>,
+    index: Option<String>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<aggregate::AggregatedSearchResp, String> {
+    let q = aggregate::RustAggregateQuery {
+        query: query.unwrap_or_default(),
+        kind,
+        categories: categories.unwrap_or_default(),
+        loader,
+        game_version,
+        sort: index.unwrap_or_else(|| "relevance".to_string()),
+        offset: offset.unwrap_or(0),
+        limit: limit.unwrap_or(60).min(100),
+    };
+    aggregate::search_rust(&meta::http_client(), &q)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Sunrise (.smod) / Horizon (.hmod) / NCLR (.hmod WASM) 原生与 WASM 模组源搜索。
 #[tauri::command]
 async fn native_mods_search(
@@ -7461,6 +7515,8 @@ pub fn run() {
             curseforge_project,
             curseforge_versions,
             curseforge_install,
+            aggregate_java_search,
+            aggregate_rust_search,
             native_mods_search,
             native_mods_project,
             native_mods_versions,
