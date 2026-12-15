@@ -23,10 +23,8 @@ use std::time::{Duration, Instant};
 pub const SUNRISE_INDEX_URL: &str = "https://sunrise-org.github.io/sunrise-mods/v2/index.signed";
 pub const SUNRISE_SITE_BASE: &str = "https://sunrise-org.github.io/sunrise-mods/";
 pub const HORIZON_INDEX_URL: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
-pub const NCLR_INDEX_BASE: &str =
-    "https://raw.githubusercontent.com/NativeCraftLauncherRust/NCLR-ModRegistry/index/index/";
-pub const NCLR_ROOT_URL: &str =
-    "https://raw.githubusercontent.com/NativeCraftLauncherRust/NCLR-ModRegistry/index/index/root.json";
+pub const NCLR_INDEX_BASE: &str = "https://nclauncher.top/api/v1/registry/";
+pub const NCLR_ROOT_URL: &str = "https://nclauncher.top/api/v1/registry/root.json";
 
 /// 索引内存缓存有效期（避免搜索/打开详情时反复拉取 1–3MB 索引）。
 const CACHE_TTL: Duration = Duration::from_secs(300);
@@ -800,6 +798,8 @@ struct NclrProject {
     #[serde(default)]
     authors: Vec<NclrAuthor>,
     #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
     categories: Vec<String>,
     #[serde(default)]
     tags: Vec<String>,
@@ -816,13 +816,35 @@ struct NclrProject {
 }
 
 #[derive(Debug, Deserialize)]
-struct NclrAuthor {
-    name: String,
+#[serde(untagged)]
+enum NclrAuthor {
+    Name(String),
+    Obj { name: String },
+}
+
+impl NclrAuthor {
+    fn as_str(&self) -> &str {
+        match self {
+            NclrAuthor::Name(s) => s.as_str(),
+            NclrAuthor::Obj { name } => name.as_str(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
-struct NclrIcon {
-    url: String,
+#[serde(untagged)]
+enum NclrIcon {
+    Url(String),
+    Obj { url: String },
+}
+
+impl NclrIcon {
+    fn into_url(self) -> String {
+        match self {
+            NclrIcon::Url(u) => u,
+            NclrIcon::Obj { url } => url,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -835,6 +857,8 @@ struct NclrVersion {
     published_at: String,
     #[serde(default)]
     changelog: String,
+    #[serde(default)]
+    revoked: bool,
     file: NclrFile,
 }
 
@@ -885,6 +909,7 @@ pub fn parse_nclr_catalog(
         let versions: Vec<NormalizedVersion> = p
             .versions
             .into_iter()
+            .filter(|v| !v.revoked && !v.file.url.is_empty())
             .enumerate()
             .map(|(i, v)| {
                 let fallback = format!("{}-{}.hmod", p.id, v.version);
@@ -935,23 +960,28 @@ pub fn parse_nclr_catalog(
             .homepage
             .filter(|s| !s.is_empty())
             .or_else(|| p.source.filter(|s| !s.is_empty()))
-            .or_else(|| {
-                Some("https://github.com/NativeCraftLauncherRust/NCLR-ModRegistry".to_string())
-            });
+            .or_else(|| Some("https://nclauncher.top".to_string()));
+
+        let mut categories = p.categories;
+        if let Some(cat) = p.category.filter(|s| !s.is_empty()) {
+            if !categories.iter().any(|c| c == &cat) {
+                categories.push(cat);
+            }
+        }
 
         let hit = NativeSearchHit {
             project_id: p.id.clone(),
             slug: p.id,
             title: p.name,
             description: p.summary,
-            categories: p.categories.clone(),
-            display_categories: p.categories,
-            icon_url: p.icon.map(|i| i.url),
+            categories: categories.clone(),
+            display_categories: categories,
+            icon_url: p.icon.map(|i| i.into_url()),
             downloads: 0,
             author: p
                 .authors
                 .first()
-                .map(|a| a.name.clone())
+                .map(|a| a.as_str().to_string())
                 .unwrap_or_default(),
             date_modified,
             source: NativeRegistry::Nclr,

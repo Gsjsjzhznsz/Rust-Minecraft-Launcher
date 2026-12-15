@@ -205,15 +205,17 @@ static NSDictionary *q_ios_default_layout(void) {
             @{ @"id": @"sens_g", @"kind": @"special", @"action": @"sensitivity", @"label": @"灵敏度", @"x": @640, @"y": @98, @"w": @68, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
             @{ @"id": @"mouse_g",@"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @716, @"y": @98, @"w": @64, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
 
-            // 左下：TouchController / 基岩新触控大号拟物摇杆 + 独立疾跑
-            @{ @"id": @"sprint", @"kind": @"special",  @"action": @"sprint", @"label": @"疾跑", @"x": @104, @"y": @402, @"w": @60,  @"h": @40,  @"visibility": @"game", @"cornerRadius": @20, @"opacity": @0.84 },
-            @{ @"id": @"stick",  @"kind": @"joystick", @"label": @"摇杆",    @"x": @42,  @"y": @458, @"w": @184, @"h": @184, @"visibility": @"game", @"forwardLock": @YES, @"opacity": @0.88 },
+            // 左下：基岩版新触控 / TouchController 摇杆（推满自动疾跑）
+            @{ @"id": @"stick",  @"kind": @"joystick", @"label": @"摇杆", @"x": @52, @"y": @468, @"w": @184, @"h": @184, @"visibility": @"game", @"forwardLock": @YES, @"opacity": @0.88 },
 
-            // 右下：TouchController / 基岩新触控动作簇（攻击/交互/跳跃均支持按住划屏转视角）
-            @{ @"id": @"atk",   @"kind": @"mouse", @"mouseButton": @0, @"hold": @NO, @"label": @"攻击", @"x": @1136, @"y": @404, @"w": @86, @"h": @86, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @43, @"pressedBgColor": @"#D9E11D48", @"opacity": @0.86 },
-            @{ @"id": @"use",   @"kind": @"mouse", @"mouseButton": @1, @"hold": @NO, @"label": @"交互", @"x": @1036, @"y": @454, @"w": @80, @"h": @80, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @40, @"pressedBgColor": @"#D9059669", @"opacity": @0.86 },
-            @{ @"id": @"sneak", @"kind": @"key",   @"key": @340, @"label": @"潜行", @"x": @1034, @"y": @558, @"w": @76, @"h": @76, @"visibility": @"game", @"toggle": @YES, @"cornerRadius": @38, @"opacity": @0.86 },
-            @{ @"id": @"jump",  @"kind": @"key",   @"key": @32,  @"label": @"跳跃", @"x": @1132, @"y": @526, @"w": @92, @"h": @92, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @46, @"opacity": @0.88 },
+            // 右侧：1:1 复刻基岩版新触控 & TouchController BuiltinLayers.kt 交错 3+2 蜂窝布局
+            // 外列（从上到下）：跳跃(22,165) → 潜行(22,102) → 交互(22,37)
+            // 内列（错位居中）：疾跑(86,134) → 攻击(86,70)
+            @{ @"id": @"jump",   @"kind": @"key",     @"key": @32,  @"label": @"跳跃", @"x": @1172, @"y": @344, @"w": @74, @"h": @74, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @37, @"opacity": @0.86 },
+            @{ @"id": @"sprint", @"kind": @"special", @"action": @"sprint", @"label": @"疾跑", @"x": @1060, @"y": @400, @"w": @74, @"h": @74, @"visibility": @"game", @"cornerRadius": @37, @"opacity": @0.84 },
+            @{ @"id": @"sneak",  @"kind": @"key",     @"key": @340, @"label": @"潜行", @"x": @1172, @"y": @458, @"w": @74, @"h": @74, @"visibility": @"game", @"toggle": @YES, @"cornerRadius": @37, @"opacity": @0.86 },
+            @{ @"id": @"atk",    @"kind": @"mouse",   @"mouseButton": @0, @"hold": @NO, @"label": @"攻击", @"x": @1060, @"y": @516, @"w": @74, @"h": @74, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @37, @"pressedBgColor": @"#D9E11D48", @"opacity": @0.86 },
+            @{ @"id": @"use",    @"kind": @"mouse",   @"mouseButton": @1, @"hold": @NO, @"label": @"交互", @"x": @1172, @"y": @574, @"w": @74, @"h": @74, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @37, @"pressedBgColor": @"#D9059669", @"opacity": @0.86 },
 
             // 底部居中：对齐原版物品栏的 1-9 直触热区（支持点击与横向滑动切换）+ 右侧基岩版「•••」背包键
             @{ @"id": @"hb1", @"kind": @"key", @"key": @49, @"label": @"1", @"x": @398, @"y": @660, @"w": @54, @"h": @54, @"visibility": @"game", @"swipeable": @YES, @"cornerRadius": @4, @"bgColor": @"#14FFFFFF", @"strokeColor": @"#26FFFFFF", @"pressedBgColor": @"#6638BDF8", @"textColor": @"#45FFFFFF", @"opacity": @0.72 },
