@@ -434,11 +434,20 @@ async fn install_standard_inner(
         ),
     )
     .await;
-    let json_text = fetch_text_verified(client, &entry.url, Some(&entry.sha1)).await?;
+    let vj_path = crate::paths::version_json(version_id);
+    let json_text = match tokio::fs::read_to_string(&vj_path).await {
+        Ok(local) if crate::download::HashSpec::sha1(&entry.sha1).matches(local.as_bytes()) => {
+            local
+        }
+        _ => {
+            let fetched = fetch_text_verified(client, &entry.url, Some(&entry.sha1)).await?;
+            let vdir = crate::paths::version_dir(version_id);
+            tokio::fs::create_dir_all(&vdir).await?;
+            tokio::fs::write(&vj_path, &fetched).await?;
+            fetched
+        }
+    };
     let version: crate::model::VersionJson = serde_json::from_str(&json_text)?;
-    let vdir = crate::paths::version_dir(version_id);
-    tokio::fs::create_dir_all(&vdir).await?;
-    tokio::fs::write(crate::paths::version_json(version_id), &json_text).await?;
 
     // ③④ 任务收集：client jar / libraries / natives（os=linux 规则过滤）
     let ctx = standard_rules_ctx();
@@ -478,9 +487,23 @@ async fn install_standard_inner(
             ),
         )
         .await;
-        let index_text = fetch_text_verified(client, &idx.url, idx.sha1.as_deref()).await?;
-        tokio::fs::create_dir_all(crate::paths::asset_indexes_dir()).await?;
-        tokio::fs::write(crate::paths::asset_index_file(&idx.id), &index_text).await?;
+        let idx_path = crate::paths::asset_index_file(&idx.id);
+        let index_text = match tokio::fs::read_to_string(&idx_path).await {
+            Ok(local)
+                if match &idx.sha1 {
+                    Some(exp) => crate::download::HashSpec::sha1(exp).matches(local.as_bytes()),
+                    None => !local.is_empty(),
+                } =>
+            {
+                local
+            }
+            _ => {
+                let fetched = fetch_text_verified(client, &idx.url, idx.sha1.as_deref()).await?;
+                tokio::fs::create_dir_all(crate::paths::asset_indexes_dir()).await?;
+                tokio::fs::write(&idx_path, &fetched).await?;
+                fetched
+            }
+        };
         // v0.2.43 修复：资产对象必须落 assets_dir()（.minecraft/assets/objects）。
         // 此前误传 minecraft_dir()，对象全下到 .minecraft/objects，与校验/运行参数
         // 指向的 .minecraft/assets/objects 不一致 → 首次启动时 count_missing_assets
@@ -514,7 +537,16 @@ async fn install_standard_inner(
     }
 
     // ⑥ 并行下载（共享执行器，进度换算与失败聚合一致）
-    execute_download_plan(tasks, progress).await
+    execute_download_plan(tasks, progress).await?;
+    if let Some(idx) = &version.asset_index {
+        let total_assets = crate::paths::asset_index_file(&idx.id);
+        if let Ok(text) = std::fs::read_to_string(&total_assets) {
+            if let Ok(list) = crate::meta::expand_asset_index(&text, &crate::paths::assets_dir()) {
+                write_asset_verified_stamp(&idx.id, list.len() as u64);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 共享下载执行器：settings 生效并发（v0.2.66 自动数百量级）、SHA-1 校验、
@@ -577,13 +609,17 @@ pub async fn execute_download_plan(
     while let Some(ev) = rx.recv().await {
         match ev {
             crate::download::ProgressEvent::TaskStart { label } => {
+                let mut stage_changed = false;
                 if let Some((s, _, _)) = meta_by_label.get(&label) {
-                    stage = s.to_string();
+                    if stage != *s {
+                        stage = s.to_string();
+                        stage_changed = true;
+                    }
                 }
                 file = label;
                 push_progress(
                     progress,
-                    true,
+                    stage_changed,
                     &stage,
                     &file,
                     done_bytes,
@@ -1072,6 +1108,24 @@ pub fn cleanup_stale_asset_objects() {
 
 /// 资产完整性扫描（stat-only；无索引文件 = 尚未安装资产，missing=0 视为「无」，
 /// 由调用方用 indexPresent 区分）。损坏的索引 JSON 返回错误（提示重下版本）。
+fn asset_verified_stamp_path(index_id: &str) -> PathBuf {
+    crate::paths::asset_indexes_dir().join(format!("{index_id}.verified"))
+}
+
+fn read_asset_verified_stamp(index_id: &str) -> Option<u64> {
+    if !crate::paths::assets_dir().join("objects").is_dir() {
+        return None;
+    }
+    let text = std::fs::read_to_string(asset_verified_stamp_path(index_id)).ok()?;
+    text.trim().parse::<u64>().ok().filter(|&n| n > 0)
+}
+
+fn write_asset_verified_stamp(index_id: &str, total: u64) {
+    if total > 0 {
+        let _ = std::fs::write(asset_verified_stamp_path(index_id), format!("{total}\n"));
+    }
+}
+
 pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
     cleanup_stale_asset_objects();
     let Some((id, index_text)) = asset_index_for_version(version_id) else {
@@ -1082,6 +1136,15 @@ pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
             missing_bytes: 0,
         });
     };
+    // 快路径：已通过完整安装或校验的资产索引直接命中 .verified 标记，免每次启动 5000+ stat。
+    if let Some(total) = read_asset_verified_stamp(&id) {
+        return Ok(AssetStatus {
+            index_id: id,
+            total,
+            missing: 0,
+            missing_bytes: 0,
+        });
+    }
     let tasks = crate::meta::expand_asset_index(&index_text, &crate::paths::assets_dir())?;
     let mut missing: u64 = 0;
     let mut missing_bytes: u64 = 0;
@@ -1091,9 +1154,13 @@ pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
             missing_bytes += t.size.unwrap_or(0);
         }
     }
+    let total = tasks.len() as u64;
+    if missing == 0 {
+        write_asset_verified_stamp(&id, total);
+    }
     Ok(AssetStatus {
         index_id: id,
-        total: tasks.len() as u64,
+        total,
         missing,
         missing_bytes,
     })
@@ -1106,16 +1173,19 @@ pub async fn repair_assets(
     version_id: &str,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<usize> {
-    let Some((_id, index_text)) = asset_index_for_version(version_id) else {
+    let Some((id, index_text)) = asset_index_for_version(version_id) else {
         return Err(crate::error::Error::Other(format!(
             "版本 {version_id} 缺少资产索引，请先重新下载该版本"
         )));
     };
+    let _ = std::fs::remove_file(asset_verified_stamp_path(&id));
     let all = crate::meta::expand_asset_index(&index_text, &crate::paths::assets_dir())?;
+    let all_total = all.len() as u64;
     let tasks: Vec<crate::download::DownloadTask> =
         all.into_iter().filter(|t| !t.dest.exists()).collect();
     let missing = tasks.len();
     if missing == 0 {
+        write_asset_verified_stamp(&id, all_total);
         send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
         return Ok(0);
     }
@@ -1160,6 +1230,7 @@ pub async fn repair_assets(
             "部分资产修复失败（已自动重试 3 次），可再次执行".into(),
         ));
     }
+    write_asset_verified_stamp(&id, all_total);
     send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
     Ok(missing)
 }

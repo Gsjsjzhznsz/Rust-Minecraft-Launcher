@@ -64,6 +64,8 @@
   let animKey = $state("idle");
   let paused = $state(false);
   let autoRotate = $state(true);
+  let outerLayer = $state(true);
+  let viewerReady = $state(false);
 
   // 渲染器（非响应式；skinview3d 按需动态加载，避免拖慢启动器首屏解析）
   let viewer: SkinViewer | null = null;
@@ -85,6 +87,22 @@
   /** 披风装载（mountViewer 初装 + capeUrl 热更新共用）。loadCape(null) 走
    *  resetCape 同步摘除（不返回 Promise），字符串走 <img> 异步解码 ——
    *  两条路都收进 Promise.resolve().catch()，失败只留日志。 */
+  function applySkin(url: string | null, mdl: string): void {
+    if (!viewer) return;
+    const modelType: "default" | "slim" = mdl === "slim" ? "slim" : "default";
+    try {
+      Promise.resolve(
+        viewer.loadSkin(url ?? null, { model: modelType, makeVisible: true }),
+      )
+        .then(() => {
+          viewer?.playerObject?.skin?.setOuterLayerVisible(outerLayer);
+        })
+        .catch((e) => console.error("[skin3d] 皮肤装载失败", e));
+    } catch (e) {
+      console.error("[skin3d] 皮肤装载失败", e);
+    }
+  }
+
   function applyCape(url: string | null): void {
     if (!viewer) return;
     try {
@@ -117,6 +135,9 @@
       viewer.animation = new mod.IdleAnimation(); // 站立摆手（皮肤站同款 idle）
       viewer.autoRotate = true; // 待机自转；用户拖拽时 OrbitControls 会接管
       viewer.autoRotateSpeed = 1.2;
+      viewer.playerObject.skin.setOuterLayerVisible(outerLayer);
+      viewerReady = true;
+      applySkin(dataUrl ?? null, model);
       applyCape(capeUrl); // 披风初装：走统一入口，失败可 catch（构造器 cape 选项的 promise 无法捕获）
       // 对话框开合/视口旋转引起容器尺寸变化 → 同步渲染缓冲
       ro = new ResizeObserver(() => {
@@ -133,17 +154,22 @@
     }
   }
 
-  // dataUrl / model / capeUrl 变化 → 热更新（首跑时 viewer 未就绪跳过，onMount 兜底）
+  // dataUrl / model / capeUrl / outerLayer 变化 → 经 loadSkin 真正热更新（修复此前写死属性不生效的问题）
   $effect(() => {
-    if (!viewer) return;
-    try {
-      viewer.skin = dataUrl ?? null;
-      viewer.model = model === "slim" ? "slim" : "default";
-      applyCape(capeUrl); // 披风从有到无 = loadCape(null) → resetCape
-    } catch (e) {
-      console.error("[skin3d] 皮肤更新失败", e);
-    }
+    const url = dataUrl ?? null;
+    const mdl = model;
+    const cape = capeUrl ?? null;
+    const showOuter = outerLayer;
+    if (!viewerReady || !viewer) return;
+    viewer.playerObject.skin.setOuterLayerVisible(showOuter);
+    applySkin(url, mdl);
+    applyCape(cape);
   });
+
+  function toggleOuterLayer(): void {
+    outerLayer = !outerLayer;
+    viewer?.playerObject?.skin?.setOuterLayerVisible(outerLayer);
+  }
 
   function setAnim(key: string): void {
     animKey = key;
@@ -300,6 +326,12 @@
           >
         {/each}
         <span class="skin3d-sep" aria-hidden="true"></span>
+        <button
+          class="skin3d-chip"
+          class:on={outerLayer}
+          aria-pressed={outerLayer}
+          title={outerLayer ? "隐藏 3D 外层（帽子/外套/袖套）" : "显示 3D 外层（帽子/外套/袖套）"}
+          onclick={toggleOuterLayer}>3D 图层</button>
         <button class="skin3d-chip" onclick={() => faceView(false)}>正面</button>
         <button class="skin3d-chip" onclick={() => faceView(true)}>背面</button>
       </div>

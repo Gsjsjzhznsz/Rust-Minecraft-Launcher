@@ -345,18 +345,58 @@ async fn try_chunked_download(
     Ok(())
 }
 
-/// 整流流式下载：候选 URL 直接落盘（不进内存），返回写入字节数。
-async fn stream_url_to_file(client: &reqwest::Client, url: &str, part: &Path) -> Result<u64> {
+/// 增量流式哈希器：边下载边计算，省去落盘后再全盘重读一次。
+enum StreamHasher {
+    Sha1(Sha1),
+    Sha256(Sha256),
+    Sha512(Sha512),
+}
+
+impl StreamHasher {
+    fn new(algo: HashAlgo) -> Self {
+        match algo {
+            HashAlgo::Sha1 => Self::Sha1(Sha1::default()),
+            HashAlgo::Sha256 => Self::Sha256(Sha256::default()),
+            HashAlgo::Sha512 => Self::Sha512(Sha512::default()),
+        }
+    }
+    fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::Sha1(h) => Digest::update(h, data),
+            Self::Sha256(h) => Digest::update(h, data),
+            Self::Sha512(h) => Digest::update(h, data),
+        }
+    }
+    fn finalize_hex(self) -> String {
+        match self {
+            Self::Sha1(h) => hex::encode(h.finalize()),
+            Self::Sha256(h) => hex::encode(h.finalize()),
+            Self::Sha512(h) => hex::encode(h.finalize()),
+        }
+    }
+}
+
+/// 整流流式下载：候选 URL 直接落盘（不进内存），同步增量计算哈希（零二次读盘）。
+async fn stream_url_to_file(
+    client: &reqwest::Client,
+    url: &str,
+    part: &Path,
+    hash_algo: Option<HashAlgo>,
+) -> Result<(u64, Option<String>)> {
     use tokio::io::AsyncWriteExt;
     let mut resp = crate::mirror::get_stream(client, url).await?;
     let mut out = tokio::fs::File::create(part).await?;
+    let mut hasher = hash_algo.map(StreamHasher::new);
     let mut total: u64 = 0;
     while let Some(bytes) = crate::mirror::next_chunk(&mut resp).await? {
         out.write_all(&bytes).await?;
+        if let Some(h) = hasher.as_mut() {
+            h.update(&bytes);
+        }
         total += bytes.len() as u64;
     }
     out.flush().await?;
-    Ok(total)
+    Ok((total, hasher.map(StreamHasher::finalize_hex)))
 }
 
 /// 执行单个任务（v0.2.66 重写）：
@@ -365,21 +405,24 @@ async fn stream_url_to_file(client: &reqwest::Client, url: &str, part: &Path) ->
 /// ③ 全链路流式落盘（.qz-part 原子改名），高并发下内存 O(1)；
 /// ④ size + SHA 校验统一在落盘前完成。
 async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, bool)> {
-    // ① 断点跳过：已存在 + （size 一致）+ 流式哈希校验。
-    if tokio::fs::metadata(&task.dest).await.is_ok() {
-        let size_ok = match task.size {
-            Some(s) => tokio::fs::metadata(&task.dest)
-                .await
-                .map(|m| m.len() == s)
-                .unwrap_or(false),
-            None => true,
-        };
-        if size_ok && file_hash_matches(&task.dest, &task.hash).await? {
-            let len = tokio::fs::metadata(&task.dest)
-                .await
-                .map(|m| m.len())
-                .unwrap_or(0);
-            return Ok((len, true));
+    // ① 断点跳过：所有已落位文件均经 .qz-part 校验后原子改名写入；
+    //    已知期望 size 时，单次 stat 且长度一致直接跳过（避免数千文件反复全盘重算 SHA）；
+    //    未声明 size 时退回流式哈希校验。
+    if let Ok(meta) = tokio::fs::metadata(&task.dest).await {
+        if meta.is_file() {
+            match task.size {
+                Some(expected) if meta.len() == expected => {
+                    return Ok((expected, true));
+                }
+                Some(_) => {
+                    // 长度不符（损坏/旧版本），继续重下
+                }
+                None => {
+                    if file_hash_matches(&task.dest, &task.hash).await? {
+                        return Ok((meta.len(), true));
+                    }
+                }
+            }
         }
     }
 
@@ -435,18 +478,26 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
             Source::Local(_) => vec![task.source.clone()],
             Source::Url(_) => urls.iter().map(|u| Source::Url(u.clone())).collect(),
         };
+        let hash_algo = task.hash.as_ref().map(|h| h.algo);
         for src in sources {
             let fetched = match &src {
-                Source::Local(p) => tokio::fs::copy(p, &part).await.map_err(Error::Io),
-                Source::Url(u) => stream_url_to_file(&client, u, &part).await,
+                Source::Local(p) => tokio::fs::copy(p, &part)
+                    .await
+                    .map(|len| (len, None))
+                    .map_err(Error::Io),
+                Source::Url(u) => stream_url_to_file(&client, u, &part, hash_algo).await,
             };
             match fetched {
-                Ok(_) => match verify_and_commit(&task, &part).await {
-                    Ok(len) => return Ok((len, false)),
-                    Err(e) => {
-                        last_err = Some(e);
+                Ok((len, precomputed_hash)) => {
+                    match verify_and_commit_with_hash(&task, &part, Some(len), precomputed_hash)
+                        .await
+                    {
+                        Ok(len) => return Ok((len, false)),
+                        Err(e) => {
+                            last_err = Some(e);
+                        }
                     }
-                },
+                }
                 Err(e) => last_err = Some(e),
             }
         }
@@ -457,27 +508,44 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
 /// 统一校验（size + 流式哈希）并原子落盘：通过则 .qz-part 改名到目标，
 /// 失败则清理临时文件并返回带任务标签的错误。
 async fn verify_and_commit(task: &DownloadTask, part: &Path) -> Result<u64> {
-    let len = tokio::fs::metadata(part).await?.len();
+    verify_and_commit_with_hash(task, part, None, None).await
+}
+
+async fn verify_and_commit_with_hash(
+    task: &DownloadTask,
+    part: &Path,
+    known_len: Option<u64>,
+    precomputed_hash: Option<String>,
+) -> Result<u64> {
+    let len = match known_len {
+        Some(l) => l,
+        None => tokio::fs::metadata(part).await?.len(),
+    };
     if let Some(size) = task.size {
         if len != size {
             let _ = tokio::fs::remove_file(part).await;
             return Err(Error::SizeMismatch(task.label.clone(), size, len));
         }
     }
-    if !file_hash_matches(part, &task.hash).await? {
-        let (expected, got) = match &task.hash {
-            Some(h) => (h.value.clone(), {
+    if let Some(spec) = &task.hash {
+        let got = match precomputed_hash {
+            Some(h) => h,
+            None => {
                 let p = part.to_path_buf();
-                let h = h.clone();
-                tokio::task::spawn_blocking(move || hash_file_blocking(&p, &h))
+                let s = spec.clone();
+                tokio::task::spawn_blocking(move || hash_file_blocking(&p, &s))
                     .await
-                    .map_err(|e| Error::Other(format!("哈希计算任务失败：{e}")))?
-                    .unwrap_or_default()
-            }),
-            None => (String::new(), String::new()),
+                    .map_err(|e| Error::Other(format!("哈希计算任务失败：{e}")))??
+            }
         };
-        let _ = tokio::fs::remove_file(part).await;
-        return Err(Error::ShaMismatch(task.label.clone(), expected, got));
+        if !got.eq_ignore_ascii_case(&spec.value) {
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(Error::ShaMismatch(
+                task.label.clone(),
+                spec.value.clone(),
+                got,
+            ));
+        }
     }
     if let Some(parent) = task.dest.parent() {
         tokio::fs::create_dir_all(parent)
@@ -541,13 +609,6 @@ pub async fn execute(
             Ok(Ok((label, bytes, skipped))) => {
                 if skipped {
                     summary.skipped += 1;
-                    crate::eventlog::event(
-                        "DL",
-                        &format!(
-                            "跳过（已就位）：{label}（{}）",
-                            crate::space::human_bytes(bytes)
-                        ),
-                    );
                     let _ = events.send(ProgressEvent::TaskSkipped { label }).await;
                 } else {
                     summary.done += 1;

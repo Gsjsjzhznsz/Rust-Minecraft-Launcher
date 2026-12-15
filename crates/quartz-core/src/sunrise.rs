@@ -804,9 +804,18 @@ pub fn accept_manifest(pins: &Pins, text: &str) -> ManifestAccept {
     ManifestAccept::Rejected
 }
 
-/// 拉取并校验版本 JSON，写入官方布局 store。返回 (VersionJson, 接受方式)。
+/// 拉取并校验版本 JSON，写入官方布局 store。本地已存在且校验通过直接复用，免重复联网。
 pub async fn fetch_version_json(client: &reqwest::Client) -> Result<(VersionJson, ManifestAccept)> {
     let pins = pins();
+    let path = version_json_path();
+    if let Ok(local_text) = tokio::fs::read_to_string(&path).await {
+        let accept = accept_manifest(&pins, &local_text);
+        if accept != ManifestAccept::Rejected {
+            if let Ok(vj) = serde_json::from_str::<VersionJson>(&local_text) {
+                return Ok((vj, accept));
+            }
+        }
+    }
     let url = version_json_url(&pins.manifest_sha1);
     let text = crate::mirror::get_text(client, &url).await?;
     let accept = accept_manifest(&pins, &text);
@@ -816,7 +825,6 @@ pub async fn fetch_version_json(client: &reqwest::Client) -> Result<(VersionJson
         )));
     }
     let vj: VersionJson = serde_json::from_str(&text)?;
-    let path = version_json_path();
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -825,6 +833,7 @@ pub async fn fetch_version_json(client: &reqwest::Client) -> Result<(VersionJson
 }
 
 /// 拉取资产索引并展开为全部对象下载任务（官方布局 assets/objects/<h2>/<sha1>）。
+/// 本地已存在且 SHA-1 匹配时直接复用，免重复联网。
 pub async fn fetch_asset_index_and_tasks(
     client: &reqwest::Client,
     vj: &VersionJson,
@@ -832,6 +841,18 @@ pub async fn fetch_asset_index_and_tasks(
     let Some(meta) = &vj.asset_index else {
         return Err(Error::Other("sunrise: 版本 JSON 缺少 assetIndex".into()));
     };
+    let path = asset_index_path(&meta.id);
+    if let Ok(local_text) = tokio::fs::read_to_string(&path).await {
+        let sha_ok = match &meta.sha1 {
+            Some(expected) => HashSpec::sha1(expected.clone()).matches(local_text.as_bytes()),
+            None => !local_text.is_empty(),
+        };
+        if sha_ok {
+            if let Ok(index) = serde_json::from_str::<AssetIndex>(&local_text) {
+                return Ok(asset_object_tasks(&index));
+            }
+        }
+    }
     let text = crate::mirror::get_text(client, &meta.url).await?;
     if let Some(expected) = &meta.sha1 {
         if !HashSpec::sha1(expected.clone()).matches(text.as_bytes()) {
@@ -841,7 +862,6 @@ pub async fn fetch_asset_index_and_tasks(
         }
     }
     let index: AssetIndex = serde_json::from_str(&text)?;
-    let path = asset_index_path(&meta.id);
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -932,26 +952,82 @@ fn host_arch_str() -> String {
     }
 }
 
-/// 一次性完成：版本 JSON → client/server jar → 资产索引 → 全部对象 → libraries。
+/// store 完整性校验标记：下载并逐文件校验全部通过后落盘，避免后续重复全量检验。
+pub fn store_verified_path() -> PathBuf {
+    dir().join("store-verified.json")
+}
+
+/// 快速判断 store 是否已完成下载与校验（免去重复联网与 5000+ 文件重检）。
+pub fn is_store_verified(with_server: bool, with_libraries: bool) -> bool {
+    let Ok(text) = std::fs::read_to_string(store_verified_path()) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let pins = pins();
+    let manifest_ok = v
+        .get("manifestSha1")
+        .and_then(|s| s.as_str())
+        .map(|s| s.eq_ignore_ascii_case(&pins.manifest_sha1))
+        .unwrap_or(false);
+    let server_ok = !with_server || v.get("withServer").and_then(|b| b.as_bool()).unwrap_or(false);
+    let libs_ok = !with_libraries || v.get("withLibraries").and_then(|b| b.as_bool()).unwrap_or(false);
+    manifest_ok
+        && server_ok
+        && libs_ok
+        && version_json_path().is_file()
+        && client_jar_path().is_file()
+        && (!with_server || server_jar_path().is_file())
+        && assets_dir().join("objects").is_dir()
+}
+
+fn mark_store_verified(with_server: bool, with_libraries: bool) {
+    let pins = pins();
+    let payload = serde_json::json!({
+        "manifestSha1": pins.manifest_sha1,
+        "withServer": with_server,
+        "withLibraries": with_libraries,
+    });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let p = store_verified_path();
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(p, bytes);
+    }
+}
+
+/// 一次性完成：版本 JSON → client(/server) jar → 资产索引 → 全部对象 → (可选 libraries)。
 /// 进度事件经 mpsc 上报（与 download::execute 的语义一致）。
-/// 资产对象失败不致命（对齐上游：缺音效只是无声），其余任务失败即中止。
 pub async fn ensure_store(
     client: &reqwest::Client,
     with_server: bool,
     concurrency: usize,
     events: mpsc::Sender<ProgressEvent>,
 ) -> Result<ExecSummary> {
+    ensure_store_with_opts(client, with_server, true, concurrency, events).await
+}
+
+/// 按需下载 store（iOS 无 JIT 本地导出仅需 client.jar + assets，无需 server.jar 与 libraries）。
+pub async fn ensure_store_with_opts(
+    client: &reqwest::Client,
+    with_server: bool,
+    with_libraries: bool,
+    concurrency: usize,
+    events: mpsc::Sender<ProgressEvent>,
+) -> Result<ExecSummary> {
     let (vj, _accept) = fetch_version_json(client).await?;
     let asset_tasks = fetch_asset_index_and_tasks(client, &vj).await?;
     let mut tasks = jar_tasks(&vj, with_server);
-    tasks.extend(library_tasks(&vj));
+    if with_libraries {
+        tasks.extend(library_tasks(&vj));
+    }
     tasks.extend(asset_tasks);
     let plan = crate::download::DownloadPlan::new(tasks);
     let summary = crate::download::execute(&plan, client, concurrency, events).await?;
     if summary.failed > 0 {
-        // execute 逐任务计数失败并跑完整个计划（不中断）；资产对象允许缺失
-        // （断点续传，下次重试），其余项缺失由 prepare 的 --check 与 sounds
-        // 结果兜底暴露。
+        let _ = std::fs::remove_file(store_verified_path());
         crate::eventlog::warn(
             "DL",
             &format!(
@@ -959,6 +1035,8 @@ pub async fn ensure_store(
                 summary.failed
             ),
         );
+    } else {
+        mark_store_verified(with_server, with_libraries);
     }
     Ok(summary)
 }

@@ -104,7 +104,7 @@
       // v0.2.55：authlib 账号本地未上传 → 从外置服务器拉 profile 纹理补全。
       info = await resolveAuthlibSkin(accountsState.list.find((a) => a.uuid === uuid), info);
       skinInfo = info;
-      skinModel = info.model === "slim" ? "slim" : "classic";
+      skinModel = info.model === "slim" ? "slim" : info.model === "classic" ? "classic" : defaultModelForUuid(uuid);
     } catch {
       /* 无皮肤/失败按空处理 */
     } finally {
@@ -190,6 +190,7 @@
       await invoke("clear_account_skin", { uuid: skinTarget.uuid });
       // 披风与皮肤互不依赖：清皮肤不动披风字段。
       skinInfo = { ...skinInfo, model: null, dataUrl: null };
+      skinModel = defaultModelForUuid(skinTarget.uuid);
       toast("皮肤已清除", "ok");
       refreshPreviewIfCurrent(skinTarget.uuid);
     } catch (err) {
@@ -332,41 +333,155 @@
       ? "未获取到皮肤，展示默认形象；可上传本地皮肤或稍后重试。"
       : "未上传皮肤，展示游戏内默认形象。";
   });
-  const curModelLabel = $derived(curSkin.model === "slim" ? "纤细 Alex" : "经典 Steve");
+  /** Minecraft Java 版官方规则：按 UUID 4 组 32 位异或奇偶决定离线/默认角色模型
+   *  （奇数为纤细 Alex，偶数为经典 Steve）。 */
+  function isAlexUuid(uuid: string | null | undefined): boolean {
+    if (!uuid) return false;
+    const hex = uuid.replace(/-/g, "");
+    if (hex.length !== 32) return false;
+    const w0 = parseInt(hex.slice(0, 8), 16) | 0;
+    const w1 = parseInt(hex.slice(8, 16), 16) | 0;
+    const w2 = parseInt(hex.slice(16, 24), 16) | 0;
+    const w3 = parseInt(hex.slice(24, 32), 16) | 0;
+    return (((w0 ^ w1 ^ w2 ^ w3) & 1) === 1);
+  }
+  function defaultModelForUuid(uuid: string | null | undefined): "classic" | "slim" {
+    return isAlexUuid(uuid) ? "slim" : "classic";
+  }
 
-  /** 默认 Steve 皮肤（64x64 程序化生成）：未配置皮肤时预览模型不空白 ——
-   *  头(发/脸/眼/嘴) + 青色上衣 + 蓝裤 + 肤色手臂，与游戏内默认形象一致。 */
-  function defaultSkinDataUrl(): string {
+  /** 默认 Steve 皮肤（64x64 含短袖与 3D 外层发丝/袖口细节）。 */
+  function defaultSteveDataUrl(): string {
     const c = document.createElement("canvas");
     c.width = 64;
     c.height = 64;
     const g = c.getContext("2d");
     if (!g) return "";
-    const skin = "#b58b67";
-    const hair = "#3b2a1e";
+    const skin = "#c69673";
+    const hair = "#3a2618";
+    const hairDark = "#2d1d12";
     const shirt = "#00a8a8";
-    const pants = "#4a3fa3";
-    const shoe = "#555555";
-    // 头 6 面（uv 0,0）：top/bottom=发色，right/left/back=发+肤，front=脸
-    g.fillStyle = hair; g.fillRect(8, 0, 8, 8); g.fillRect(16, 0, 8, 8);
+    const shirtDark = "#008d8d";
+    const pants = "#423896";
+    const shoe = "#5b5b5b";
+    // 头内层 (0,0)
+    g.fillStyle = hair;
+    g.fillRect(8, 0, 8, 8); g.fillRect(16, 0, 8, 8);
     g.fillRect(0, 8, 8, 8); g.fillRect(16, 8, 8, 8); g.fillRect(24, 8, 8, 8);
-    g.fillStyle = skin; g.fillRect(8, 8, 8, 8);
-    g.fillStyle = hair; g.fillRect(8, 8, 8, 2);
+    g.fillStyle = skin;
+    g.fillRect(8, 8, 8, 8);
+    g.fillRect(0, 11, 8, 5); g.fillRect(16, 11, 8, 5); g.fillRect(24, 14, 8, 2);
+    g.fillStyle = hair;
+    g.fillRect(8, 8, 8, 2); g.fillRect(8, 10, 1, 1); g.fillRect(15, 10, 1, 1);
+    g.fillRect(0, 10, 2, 2); g.fillRect(22, 10, 2, 2);
     g.fillStyle = "#ffffff"; g.fillRect(9, 11, 2, 1); g.fillRect(13, 11, 2, 1);
     g.fillStyle = "#3a3ecf"; g.fillRect(10, 11, 1, 1); g.fillRect(13, 11, 1, 1);
-    g.fillStyle = "#8a5c3f"; g.fillRect(11, 12, 2, 1); g.fillRect(10, 13, 4, 1);
-    // 身体（16,16）：前=青衫
+    g.fillStyle = "#9e6d4b"; g.fillRect(11, 12, 2, 1);
+    g.fillStyle = "#6d442b"; g.fillRect(10, 13, 4, 1); g.fillRect(10, 14, 1, 1); g.fillRect(13, 14, 1, 1);
+    g.fillStyle = "#8b5a3c"; g.fillRect(11, 14, 2, 1);
+    // 头 3D 外层 (32,0)：发丝层次
+    g.fillStyle = hairDark;
+    g.fillRect(40, 0, 8, 8);
+    g.fillRect(40, 8, 8, 1);
+    g.fillRect(32, 8, 8, 2); g.fillRect(48, 8, 8, 2); g.fillRect(56, 8, 8, 5);
+    // 身体内层 (16,16)
     g.fillStyle = shirt;
-    g.fillRect(16, 16, 24, 16); g.fillRect(20, 20, 8, 12); g.fillRect(28, 20, 4, 12);
-    g.fillStyle = skin; g.fillRect(20, 20, 8, 1);
-    // 右臂（40,16）/左臂（32,48）：肤色
+    g.fillRect(16, 16, 24, 16);
+    g.fillStyle = shirtDark;
+    g.fillRect(16, 30, 24, 2);
+    g.fillStyle = skin;
+    g.fillRect(22, 20, 4, 1); g.fillRect(23, 21, 2, 1);
+    // 右臂 (40,16) / 左臂 (32,48)：上方青色短袖 + 下方肤色
     g.fillStyle = skin; g.fillRect(40, 16, 16, 16); g.fillRect(32, 48, 16, 16);
-    // 右腿（0,16）/左腿（16,48）：裤 + 鞋
+    g.fillStyle = shirt; g.fillRect(40, 16, 16, 8); g.fillRect(32, 48, 16, 8);
+    // 3D 袖口外层 (40,32) / (48,48)
+    g.fillStyle = shirtDark;
+    g.fillRect(40, 39, 16, 1); g.fillRect(48, 55, 16, 1);
+    // 右腿 (0,16) / 左腿 (16,48)：裤 + 鞋
     g.fillStyle = pants; g.fillRect(0, 16, 16, 16); g.fillRect(16, 48, 16, 16);
-    g.fillStyle = shoe; g.fillRect(0, 28, 16, 4); g.fillRect(16, 60, 16, 4);
+    g.fillStyle = shoe; g.fillRect(0, 29, 16, 3); g.fillRect(8, 16, 4, 4);
+    g.fillRect(16, 61, 16, 3); g.fillRect(24, 48, 4, 4);
     return c.toDataURL("image/png");
   }
-  const defaultSkin = $derived(defaultSkinDataUrl());
+
+  /** 默认 Alex 皮肤（64x64 纤细 3px 臂、橘发绿衣长袖 + 3D 外层侧马尾与领口）。 */
+  function defaultAlexDataUrl(): string {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const g = c.getContext("2d");
+    if (!g) return "";
+    const skin = "#f0c4a0";
+    const hair = "#d67d34";
+    const hairLight = "#e59348";
+    const hairDark = "#b86122";
+    const tunic = "#689f38";
+    const tunicDark = "#528229";
+    const belt = "#5d4037";
+    const buckle = "#c9a84c";
+    const pants = "#5c4636";
+    const boot = "#6e645b";
+    // 头内层 (0,0)
+    g.fillStyle = hair;
+    g.fillRect(8, 0, 8, 8); g.fillRect(16, 0, 8, 8);
+    g.fillRect(0, 8, 8, 8); g.fillRect(16, 8, 8, 8); g.fillRect(24, 8, 8, 8);
+    g.fillStyle = skin;
+    g.fillRect(8, 8, 8, 8);
+    g.fillRect(0, 12, 5, 4); g.fillRect(19, 12, 5, 4);
+    g.fillStyle = hair;
+    g.fillRect(8, 8, 8, 2); g.fillRect(8, 10, 2, 1); g.fillRect(15, 10, 1, 2);
+    g.fillStyle = "#ffffff"; g.fillRect(9, 11, 2, 1); g.fillRect(13, 11, 2, 1);
+    g.fillStyle = "#3b7a2a"; g.fillRect(10, 11, 1, 1); g.fillRect(13, 11, 1, 1);
+    g.fillStyle = "#d19a7e"; g.fillRect(11, 13, 2, 1);
+    // 头 3D 外层 (32,0)：橘发刘海与侧马尾
+    g.fillStyle = hairLight;
+    g.fillRect(40, 0, 8, 8);
+    g.fillRect(40, 8, 6, 1);
+    g.fillStyle = hairDark;
+    g.fillRect(32, 8, 4, 5); g.fillRect(50, 8, 6, 6); g.fillRect(56, 8, 8, 7);
+    // 身体内层 (16,16)：绿长袍 + 棕色腰带
+    g.fillStyle = tunic;
+    g.fillRect(16, 16, 24, 16);
+    g.fillStyle = tunicDark;
+    g.fillRect(20, 20, 8, 2);
+    g.fillStyle = skin;
+    g.fillRect(22, 20, 4, 1);
+    g.fillStyle = belt;
+    g.fillRect(16, 29, 24, 2);
+    g.fillStyle = buckle;
+    g.fillRect(23, 29, 2, 2);
+    // 身体 3D 外层 (16,32)：侧马尾垂落肩部与下摆
+    g.fillStyle = hair;
+    g.fillRect(26, 36, 2, 4);
+    g.fillStyle = tunicDark;
+    g.fillRect(20, 46, 8, 2);
+    // 右臂 (40,16,14,16) / 左臂 (32,48,14,16)：绿色长袖 + 肤色手部
+    g.fillStyle = tunic; g.fillRect(40, 16, 14, 16); g.fillRect(32, 48, 14, 16);
+    g.fillStyle = skin;
+    g.fillRect(40, 29, 14, 3); g.fillRect(47, 16, 3, 4);
+    g.fillRect(32, 61, 14, 3); g.fillRect(39, 48, 3, 4);
+    // 3D 袖口外层
+    g.fillStyle = tunicDark;
+    g.fillRect(40, 44, 14, 1); g.fillRect(48, 60, 14, 1);
+    // 右腿 (0,16) / 左腿 (16,48)：棕裤 + 靴
+    g.fillStyle = pants; g.fillRect(0, 16, 16, 16); g.fillRect(16, 48, 16, 16);
+    g.fillStyle = boot; g.fillRect(0, 29, 16, 3); g.fillRect(8, 16, 4, 4);
+    g.fillRect(16, 61, 16, 3); g.fillRect(24, 48, 4, 4);
+    return c.toDataURL("image/png");
+  }
+
+  const defaultSteveSkin = $derived(defaultSteveDataUrl());
+  const defaultAlexSkin = $derived(defaultAlexDataUrl());
+  const effectiveCurModel = $derived<"classic" | "slim">(
+    curSkin.model === "slim"
+      ? "slim"
+      : curSkin.model === "classic"
+        ? "classic"
+        : defaultModelForUuid(current?.uuid),
+  );
+  const effectiveCurSkin = $derived(
+    curSkin.dataUrl ?? (effectiveCurModel === "slim" ? defaultAlexSkin : defaultSteveSkin),
+  );
+  const curModelLabel = $derived(effectiveCurModel === "slim" ? "纤细 Alex" : "经典 Steve");
 
   async function submitAdd() {
     if (!newName.trim()) {
@@ -459,8 +574,8 @@
       <div class="acc-pv-stage">
         {#if current}
           <SkinModel3D
-            dataUrl={curSkin.dataUrl ?? defaultSkin}
-            model={curSkin.model === "slim" ? "slim" : "classic"}
+            dataUrl={effectiveCurSkin}
+            model={effectiveCurModel}
             capeUrl={curSkin.capeUrl}
             height={300}
           />
@@ -471,7 +586,7 @@
             </div>
           {/if}
         {:else}
-          <SkinModel3D dataUrl={defaultSkin} model="classic" height={300} />
+          <SkinModel3D dataUrl={defaultSteveSkin} model="classic" height={300} />
         {/if}
       </div>
 
@@ -710,7 +825,7 @@
         本地生效，不影响正版多人皮肤。
       </p>
       <div class="skin-preview">
-        <SkinModel3D dataUrl={skinInfo.dataUrl ?? defaultSkin} model={skinModel} capeUrl={skinInfo.capeUrl} height={280} />
+        <SkinModel3D dataUrl={skinInfo.dataUrl ?? (skinModel === "slim" ? defaultAlexSkin : defaultSteveSkin)} model={skinModel} capeUrl={skinInfo.capeUrl} height={280} />
         <div class="skin-badges">
           {#if skinInfo.dataUrl}
             <span class="badge badge-ok">已配置（{skinInfo.model === "slim" ? "纤细" : "经典"}）</span>
