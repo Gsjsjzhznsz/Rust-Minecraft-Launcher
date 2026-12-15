@@ -805,10 +805,10 @@ class GameControls(
     /** 切换指定图层/抽屉可见性（支持多图层）。 */
     private fun toggleLayers(targets: List<String>, triggerView: TextView) {
         if (targets.isEmpty()) return
-        val next = !(layerVisible[targets[0]] ?: false)
         for (t in targets) {
-            layerVisible[t] = next
+            layerVisible[t] = !(layerVisible[t] ?: false)
         }
+        val next = layerVisible[targets[0]] ?: false
         triggerView.background = keyStyle(active = next)
         refreshButtonVisibilities()
     }
@@ -879,8 +879,7 @@ class GameControls(
                         if (id.isNotEmpty()) targets.add(id)
                     }
                     if (targets.isNotEmpty()) {
-                        val next = !(layerVisible[targets[0]] ?: false)
-                        for (t in targets) layerVisible[t] = next
+                        for (t in targets) layerVisible[t] = !(layerVisible[t] ?: false)
                         refreshButtonVisibilities()
                     }
                 }

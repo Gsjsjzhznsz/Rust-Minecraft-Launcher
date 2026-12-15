@@ -2641,8 +2641,10 @@ impl Export {
             tabs.push(tab_value(tab, true));
         }
         let mut root = Map::new();
-        root.insert("schema".into(), Value::from(3));
+        root.insert("schema".into(), Value::from(4));
         root.insert("tabs".into(), Value::Array(tabs));
+        root.insert("item_features".into(), Value::Object(Map::new()));
+        root.insert("potion_features".into(), Value::Object(Map::new()));
         Value::Object(root)
     }
 
@@ -2669,19 +2671,47 @@ fn tab_value(tab: &Tab, with_items: bool) -> Value {
     object.insert("title".into(), Value::String(tab.title.clone()));
     object.insert("icon".into(), Value::String(tab.icon.clone()));
     object.insert("visible".into(), Value::Bool(tab.visible));
+    let make_row = |raw: &str| -> Value {
+        let snbt = if raw.trim_start().starts_with('{') {
+            raw.to_string()
+        } else {
+            format!("{{count:1,id:\"{raw}\"}}")
+        };
+        serde_json::json!({
+            "visibility": "PARENT_AND_SEARCH_TABS",
+            "kind": "stack",
+            "snbt": snbt,
+        })
+    };
+    let mut build_rows = Vec::new();
+    let mut op_rows: Option<Vec<Value>> = None;
     if with_items {
         if let Some(items) = &tab.items {
-            object.insert(
-                "items".into(),
-                Value::Array(items.iter().cloned().map(Value::String).collect()),
-            );
+            let perm_set: std::collections::HashSet<usize> = tab
+                .permissions_only
+                .as_ref()
+                .map(|v| v.iter().copied().collect())
+                .unwrap_or_default();
+            if perm_set.is_empty() {
+                for item in items {
+                    build_rows.push(make_row(item));
+                }
+            } else {
+                let mut all = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    let row = make_row(item);
+                    if !perm_set.contains(&i) {
+                        build_rows.push(row.clone());
+                    }
+                    all.push(row);
+                }
+                op_rows = Some(all);
+            }
         }
     }
-    if let Some(indices) = &tab.permissions_only {
-        object.insert(
-            "permissions_only".into(),
-            Value::Array(indices.iter().map(|index| Value::from(*index)).collect()),
-        );
+    object.insert("build".into(), Value::Array(build_rows));
+    if let Some(op) = op_rows {
+        object.insert("operator_build".into(), Value::Array(op));
     }
     Value::Object(object)
 }

@@ -860,13 +860,12 @@ fn parse_fcl_visibility<'a>(base: &Value, fallback: &'a str) -> &'a str {
     fallback
 }
 
-fn fcl_size(size_type: &str, val: f64, axis_len: f64, vp: ViewportSpec) -> i32 {
-    let max_dim = (vp.usable_w().min(vp.usable_h()) * 0.65).max(360.0);
+fn fcl_size(size_type: &str, val: f64, axis_len: f64, max_dim: f64, vp: ViewportSpec) -> i32 {
     let px = match size_type {
         "PERCENTAGE" => (val / 1000.0) * axis_len,
         _ => val * (vp.density * 0.925), // ABSOLUTE (dp)
     };
-    px.round().clamp(24.0, max_dim) as i32
+    px.round().clamp(2.0, max_dim.max(24.0)) as i32
 }
 
 fn convert_fcl_button(
@@ -912,6 +911,7 @@ fn convert_fcl_button(
                 .unwrap_or(60.0)
         },
         w_axis,
+        vp.usable_w(),
         vp,
     );
     let h = fcl_size(
@@ -925,6 +925,7 @@ fn convert_fcl_button(
                 .unwrap_or(80.0)
         },
         h_axis,
+        vp.usable_h(),
         vp,
     );
     let x = fcl_coord_x(x_pos, w, vp);
@@ -1240,7 +1241,7 @@ fn convert_fcl_direction(
             .unwrap_or(200.0)
     };
     let max_stick = (vp.usable_h() * 0.45).round().max(280.0) as i32;
-    let size = fcl_size(size_type, size_val, size_axis, vp).clamp(110, max_stick);
+    let size = fcl_size(size_type, size_val, size_axis, max_stick as f64, vp).clamp(110, max_stick);
     let x = fcl_coord_x(x_pos, size, vp);
     let y = fcl_coord_y(y_pos, size, vp);
     // 方向键/摇杆属于游戏内移动控件，优先读 baseInfo.visibilityType，未指定时默认仅游戏内显示
@@ -2303,6 +2304,27 @@ mod tests {
         assert!(!rep.layout.buttons.iter().any(|b| b.label == "键"), "explicit empty text must never become literal 键");
         let w_btn = rep.layout.buttons.iter().find(|b| b.label == "W").expect("WASD direction pad must exist");
         assert_eq!(w_btn.visibility, "game", "direction pad must obey IN_GAME visibility");
+
+        // 验证全屏半透明背景与宽窗口（505/1000 × 920/1000）不会被旧 max_dim 压扁
+        let full_raw = r#"{
+            "name": "MBE弹窗尺寸测试",
+            "buttonStyles": [
+                { "name": "bg", "fillColor": 1073741824, "strokeColor": 0, "strokeWidth": 0 }
+            ],
+            "viewGroups": [{
+                "id": "g1", "name": "背景", "visibility": "VISIBLE",
+                "viewData": { "buttonList": [
+                    { "id": "bg", "text": "", "style": "bg", "baseInfo": { "visibilityType": "ALWAYS", "xPosition": 0, "yPosition": 0, "sizeType": "PERCENTAGE", "percentageWidth": { "reference": "SCREEN_WIDTH", "size": 1000 }, "percentageHeight": { "reference": "SCREEN_HEIGHT", "size": 1000 } } },
+                    { "id": "win", "text": "公告", "style": "bg", "baseInfo": { "visibilityType": "ALWAYS", "xPosition": 500, "yPosition": 500, "sizeType": "PERCENTAGE", "percentageWidth": { "reference": "SCREEN_WIDTH", "size": 505 }, "percentageHeight": { "reference": "SCREEN_HEIGHT", "size": 920 } } }
+                ]}
+            }]
+        }"#;
+        let vp = ViewportSpec { width: 2360.0, height: 1640.0, density: 2.0, safe_left: 0.0, safe_top: 0.0, safe_right: 0.0, safe_bottom: 0.0 };
+        let rep2 = import_any_layout_for_viewport(full_raw, None, None, vp).unwrap();
+        let bg = &rep2.layout.buttons[0];
+        assert_eq!((bg.w, bg.h), (2360, 1640));
+        let win = &rep2.layout.buttons[1];
+        assert_eq!((win.w, win.h), (1192, 1509));
     }
 
     #[test]
