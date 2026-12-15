@@ -7,6 +7,9 @@ static int sink(void *user,int kind,int a,int b) {
     return 1;
 }
 int main(void) {
+    assert(quartzFramebufferEvent(UINT64_C(0x1ffffffff),440,956)==((UINT64_C(1)<<32)|(439<<16)|955));
+    assert(quartzFramebufferEvent(0x80008000,956,440)==((478<<16)|220));
+    assert(quartzFramebufferEvent(0,1,1)==0);
     QuartzWindow w={0};
     quartzDefaultHints(&w);
     assert(quartzHint(&w,0x22002,3) && quartzHint(&w,0x22003,2));

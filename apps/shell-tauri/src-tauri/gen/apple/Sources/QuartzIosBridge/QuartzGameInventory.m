@@ -1,0 +1,87 @@
+#import "QuartzRuntimeProbe.h"
+#include <sys/stat.h>
+
+// Read-only inventory of Quartz's canonical vanilla layout. No account or save data.
+static long long fileSize(NSString *path) {
+    struct stat st;
+    const char *name=path.fileSystemRepresentation;
+    return name && !stat(name,&st) && S_ISREG(st.st_mode) ? st.st_size : -1;
+}
+
+static NSDictionary *readJSON(NSString *path) {
+    long long size=fileSize(path);
+    if(size<=0 || size>8*1024*1024) return nil;
+    NSData *data=[NSData dataWithContentsOfFile:path];
+    id value=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [value isKindOfClass:NSDictionary.class] ? value : nil;
+}
+
+static NSDictionary *dict(id value) {
+    return [value isKindOfClass:NSDictionary.class] ? value : nil;
+}
+
+static BOOL validSize(long long bytes,id expected) {
+    return bytes>0 && (![expected isKindOfClass:NSNumber.class] || bytes==[expected longLongValue]);
+}
+
+void quartzInspectGame(NSString *mc) {
+    NSString *base=[mc stringByAppendingPathComponent:@"versions/1.20.1/1.20.1"];
+    NSString *metadata=[base stringByAppendingPathExtension:@"json"];
+    NSDictionary *version=readJSON(metadata);
+    long long bytes=fileSize([base stringByAppendingPathExtension:@"jar"]);
+    NSDictionary *client=dict(dict(version[@"downloads"])[@"client"]);
+    BOOL vanilla=[version[@"id"] isEqual:@"1.20.1"] &&
+        [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
+    quartz_probe_event([NSString stringWithFormat:
+        @"Q7A GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
+        vanilla,bytes,validSize(bytes,client[@"size"])]);
+    if(!vanilla) return;
+
+    // Separate platform-specific artifacts and desktop LWJGL from portable libraries.
+    int present=0,missing=0,lwjgl=0,conditional=0,unknown=0;
+    NSString *libs=[mc stringByAppendingPathComponent:@"libraries"];
+    NSArray *entries=version[@"libraries"];
+    if(![entries isKindOfClass:NSArray.class]) entries=nil;
+    for(id item in entries) {
+        NSDictionary *lib=dict(item);
+        NSDictionary *artifact=dict(dict(lib[@"downloads"])[@"artifact"]);
+        NSString *relative=artifact[@"path"];
+        if(![relative isKindOfClass:NSString.class] || !relative.length || [relative isAbsolutePath] ||
+           [relative.pathComponents containsObject:@".."]) { unknown++; continue; }
+        if([relative hasPrefix:@"org/lwjgl/"]) { lwjgl++; continue; }
+        if(lib[@"rules"] || lib[@"natives"]) { conditional++; continue; }
+        if(validSize(fileSize([libs stringByAppendingPathComponent:relative]),artifact[@"size"])) present++;
+        else missing++;
+    }
+    quartz_probe_event([NSString stringWithFormat:
+        @"Q7A LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        present,missing,lwjgl,conditional,unknown]);
+
+    NSString *indexID=dict(version[@"assetIndex"])[@"id"];
+    if(![indexID isKindOfClass:NSString.class] || !indexID.length ||
+        [indexID rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound) {
+        quartz_probe_event(@"Q7A ASSETS invalid_index_id");
+        return;
+    }
+    NSString *index=[mc stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"assets/indexes/%@.json",indexID]];
+    NSDictionary *objects=dict(readJSON(index)[@"objects"]);
+    int checked=0,missingAssets=0;
+    NSCharacterSet *bad=[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
+    for(id key in objects) {
+        @autoreleasepool {
+            NSDictionary *object=dict(objects[key]);
+            NSString *hash=object[@"hash"];
+            checked++;
+            if(![hash isKindOfClass:NSString.class] || hash.length!=40 ||
+                [hash rangeOfCharacterFromSet:bad].location!=NSNotFound) { missingAssets++; continue; }
+            NSString *path=[mc stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"assets/objects/%@/%@",[hash substringToIndex:2],hash]];
+            if(!validSize(fileSize(path),object[@"size"])) missingAssets++;
+        }
+    }
+    quartz_probe_event([NSString stringWithFormat:
+        @"Q7A ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
+        indexID,objects!=nil,checked,missingAssets]);
+}

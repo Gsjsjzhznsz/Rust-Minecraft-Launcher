@@ -26,6 +26,12 @@ static inline int quartzOpen(QuartzWindow *w,int width,int height,int major,int 
     w->open=1; w->closing=0; w->x=w->y=-1; w->transitions=0;
     return 1;
 }
+// UIKit publishes normalized coordinates; EGL may override the requested drawable size.
+static inline uint64_t quartzFramebufferEvent(uint64_t event,int width,int height) {
+    uint64_t x=(((event>>16)&65535)*width)>>16;
+    uint64_t y=((event&65535)*height)>>16;
+    return (event&UINT64_C(0xffffffff00000000))|(x<<16)|y;
+}
 typedef int (*QuartzEventSink)(void *,int,int,int);
 static inline int quartzDispatch(QuartzWindow *w,uint64_t event,QuartzEventSink send,void *user) {
     uint32_t n=event>>32;

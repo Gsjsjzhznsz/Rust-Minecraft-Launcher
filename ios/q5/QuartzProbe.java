@@ -16,10 +16,10 @@ public final class QuartzProbe {
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                output.println("Q6M JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
+                output.println("Q7A JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
                 int total=(Integer)check.getMethod("run",long.class,long.class,long.class,long.class)
                     .invoke(null,color,clear,draw,token);
-                output.println("Q6M JAVA_LOOP_END swaps=150 events="+total);
+                output.println("Q7A JAVA_LOOP_END swaps=150 events="+total);
             }
             return true;
         } catch (Throwable failure) {
@@ -30,6 +30,23 @@ public final class QuartzProbe {
     }
     private static native int bridgeMask();
     private static native int render();
+    // Read only the class header. Do not load game classes into the probe JVM.
+    private static void inspectClient(File dir,PrintWriter log) {
+        File client=new File(dir,"versions/1.20.1/1.20.1.jar");
+        if (!client.isFile()) { log.println("Q7A CLIENT missing"); return; }
+        try (ZipFile zip=new ZipFile(client)) {
+            var entry=zip.getEntry("net/minecraft/client/main/Main.class");
+            if(entry==null) { log.println("Q7A CLIENT main_missing"); return; }
+            try(DataInputStream in=new DataInputStream(zip.getInputStream(entry))) {
+                if(in.readInt()!=0xcafebabe) throw new IOException("class header");
+                in.readUnsignedShort();
+                int major=in.readUnsignedShort();
+                log.println("Q7A CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
+            }
+        } catch(IOException failure) {
+            log.println("Q7A CLIENT unreadable="+failure.getClass().getSimpleName());
+        }
+    }
     public static void main(String[] args) throws Exception {
         try (PrintWriter log = new PrintWriter(new FileOutputStream(args[0], true), true)) {
             log.println("Q5 JAVA_MAIN version=" + System.getProperty("java.version")
@@ -44,6 +61,7 @@ public final class QuartzProbe {
                 try (ZipFile jar = new ZipFile(args[1])) {
                     if (jar.getEntry("QuartzProbe.class") == null) throw new IOException("classpath");
                 }
+                if(args.length>8) inspectClient(new File(args[8]),log);
                 Thread worker = new Thread(() -> log.println("Q5 JAVA_THREAD_OK"));
                 worker.start();
                 worker.join();

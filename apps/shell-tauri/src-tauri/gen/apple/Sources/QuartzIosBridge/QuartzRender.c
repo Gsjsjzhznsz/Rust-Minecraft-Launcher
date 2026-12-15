@@ -18,8 +18,20 @@ static int boundFrame(QuartzFrame *f) {
     return f->current()==f->ctx && f->currentSurface(0x3059)==f->surface; // EGL_DRAW
 }
 
+// Only the diagnostic triangle uses a square viewport. The game owns its viewport.
+static void probeViewport(QuartzFrame *f,int w,int h) {
+    int side=w<h?w:h;
+    f->viewport((w-side)/2,(h-side)/2,side,side);
+    f->w=w; f->h=h;
+    LOG("Q7A framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
+}
+
 static int pollFrame(QuartzFrame *f,const uint64_t **events) {
     if(f->pending || !boundFrame(f)) return -1;
+    int w=0,h=0;
+    if(!f->query(f->display,f->surface,0x3057,&w) ||
+       !f->query(f->display,f->surface,0x3056,&h) || w<2 || h<2) return -1;
+    if(!f->frames || w!=f->w || h!=f->h) probeViewport(f,w,h);
     int count=quartz_input_snapshot(events);
     if(count>0) f->taps=(int)((*events)[count-1]>>32);
     f->received+=count;
@@ -174,7 +186,7 @@ int quartzRunAngle(void *layer,int desktop,const char *glPath,const char *eglPat
     glViewport(0,0,w,h);
     glClearColor(.04f,.08f,.2f,1);
     QuartzFrame state={
-        .integer=glGetIntegerv,
+        .integer=glGetIntegerv,.viewport=glViewport,
         .ctx=ctx,.display=d,.surface=surface,.w=w,.h=h,.loc=loc,.lastTouch=-1,
         .getString=(void *)glGetString,.color=(void *)glClearColor,
         .clear=(void *)glClear,.draw=(void *)glDrawArrays,
@@ -189,7 +201,7 @@ int quartzRunAngle(void *layer,int desktop,const char *glPath,const char *eglPat
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q6M input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q7A input received=%d peak=%d",received,peak);
     if(layer) LOG("SWAP %d/150",frames);
 
     if(d){
