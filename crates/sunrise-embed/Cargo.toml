@@ -22,7 +22,7 @@ crate-type = ["cdylib", "rlib"]
 # `client`：无 audio（cpal 无移动端 host）、无 sunrise-extras —— 与 CI 移动端
 # 引擎腿同一口径（docs/SUNRISE.md 阶段二第 3 步）。
 [dependencies]
-sunrise-game = { path = "../../third_party/sunrise/crates/sunrise-game", default-features = false, features = ["client", "system-allocator"] }
+sunrise-game = { path = "../../third_party/sunrise/crates/sunrise-game", default-features = false, features = ["system-allocator"] }
 wgpu = "30"
 # Android：winit 的 NDK 后端需显式选实现（NativeActivity）；其余平台无作用。
 winit = { version = "0.30", features = ["android-native-activity"] }
@@ -36,7 +36,6 @@ serde_json = "1"
 [patch.crates-io]
 wgpu-hal = { path = "../../third_party/sunrise/third_party/wgpu-hal" }
 naga = { path = "../../third_party/sunrise/third_party/naga" }
-winit = { path = "../../third_party/sunrise/third_party/winit" }
 libmimalloc-sys = { path = "../../third_party/sunrise/third_party/libmimalloc-sys" }
 
 # 依赖的 debug 信息只留行表：全量 debug 让 target 膨胀到数 GB。

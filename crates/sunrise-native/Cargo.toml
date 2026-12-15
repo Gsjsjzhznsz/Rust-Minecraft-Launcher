@@ -43,7 +43,6 @@ jni = "0.21"
 [patch.crates-io]
 wgpu-hal = { path = "../../third_party/sunrise/third_party/wgpu-hal" }
 naga = { path = "../../third_party/sunrise/third_party/naga" }
-winit = { path = "../../third_party/sunrise/third_party/winit" }
 libmimalloc-sys = { path = "../../third_party/sunrise/third_party/libmimalloc-sys" }
 
 # 依赖的 debug 信息只留行表：全量 debug 让 target 膨胀到数 GB。
