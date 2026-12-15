@@ -263,6 +263,7 @@ static void *qHookedMmap(void *addr, size_t len, int prot, int flags, int fd, of
                 vm_protect(mach_task_self(), mirrored, len, NO,
                            VM_PROT_READ | VM_PROT_WRITE);
                 memcpy((void *)mirrored, memoryLoadedFile, len);
+                sys_icache_invalidate(map, len);
                 vm_deallocate(mach_task_self(), mirrored, len);
             } else {
                 QLOG(@"[DyldLVBypass] qHookedMmap vm_remap failed (ret=%d len=%zu)", ret, len);

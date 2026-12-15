@@ -56,12 +56,14 @@ static void quartz_sunrise_send_mouse(int button, int pressed) {
     if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
     if (fn) fn(button, pressed);
 }
-
-static long g_sunrise_touch_seq = 0;
+static BOOL quartz_sunrise_is_grabbed(void) {
+    typedef int (*fn_t)(void);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_is_grabbed");
+    return fn ? (fn() != 0) : NO;
+}
 
 @interface QuartzSunriseView : UIView <QuartzControlsSurfaceDelegate>
-@property (nonatomic, strong) NSMapTable<UITouch *, NSNumber *> *touchIds;
-@property (nonatomic, strong) NSMapTable<NSNumber *, NSValue *> *touchMeta; // id → {x0,y0}
 @property (nonatomic, strong) QuartzControlsOverlay *controlsOverlay;
 @property (nonatomic, assign) BOOL virtualMouseEnabled;
 @property (nonatomic, assign) float lookSensitivity;
@@ -69,6 +71,10 @@ static long g_sunrise_touch_seq = 0;
 @end
 
 @implementation QuartzSunriseView {
+    CADisplayLink *_grabPollLink;
+    BOOL _isGrabbed;
+
+    // 菜单虚拟鼠标状态（_isGrabbed == NO && _virtualMouseEnabled == YES）
     void *_vmPrimaryTouchId;
     CGPoint _vmCursorPt;
     BOOL _vmCursorInit;
@@ -80,6 +86,19 @@ static long g_sunrise_touch_seq = 0;
     void *_vmSecondTouchId;
     CGFloat _vmSecondLastY;
     BOOL _vmSecondMoved;
+
+    // 菜单直触状态（_isGrabbed == NO && _virtualMouseEnabled == NO）
+    void *_directPrimaryTouchId;
+    void *_directSecondTouchId;
+    CGFloat _directSecondLastY;
+
+    // 游戏内视角 + 攻击/使用状态（_isGrabbed == YES，不受虚拟鼠标开关影响）
+    void *_gameLookTouchId;
+    CGPoint _gameLookDownPt;
+    CGPoint _gameLookLastPt;
+    NSTimeInterval _gameLookDownAt;
+    BOOL _gameLookMoved;
+    void *_gameSecondTouchId;
 }
 
 + (Class)layerClass {
@@ -88,10 +107,9 @@ static long g_sunrise_touch_seq = 0;
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (self = [super initWithFrame:frame]) {
-        self.touchIds = [NSMapTable strongToStrongObjectsMapTable];
-        self.touchMeta = [NSMapTable strongToStrongObjectsMapTable];
         self.multipleTouchEnabled = YES;
         _virtualMouseEnabled = YES;
+        _isGrabbed = NO;
         _lookSensitivity = 1.0f;
         _cursorSensitivity = 1.0f;
         [self loadTouchSettings];
@@ -102,10 +120,60 @@ static long g_sunrise_touch_seq = 0;
         [self addSubview:overlay];
         self.controlsOverlay = overlay;
         [overlay syncVirtualMouseBadge:_virtualMouseEnabled];
-        [overlay setGrabbed:!_virtualMouseEnabled];
+        // 初始处于标题/菜单界面（grabbed = NO），后续由引擎 sunrise_embed_is_grabbed() 自动驱动，
+        // 绝不随虚拟鼠标开关反向切换控件图层。
+        [overlay setGrabbed:NO];
         [self updateCursorVisual];
+
+        _grabPollLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(pollGrabbedState)];
+        if (@available(iOS 10.0, *)) {
+            _grabPollLink.preferredFramesPerSecond = 15;
+        }
+        [_grabPollLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
     }
     return self;
+}
+
+- (void)willMoveToSuperview:(UIView *)newSuperview {
+    [super willMoveToSuperview:newSuperview];
+    if (newSuperview == nil && _grabPollLink) {
+        [_grabPollLink invalidate];
+        _grabPollLink = nil;
+    }
+}
+
+- (void)dealloc {
+    if (_grabPollLink) {
+        [_grabPollLink invalidate];
+        _grabPollLink = nil;
+    }
+}
+
+- (void)resetActiveTouches {
+    if (_vmDoubleTapDragging) {
+        CGFloat scale = [self displayScale];
+        quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 2 /* PHASE_ENDED */, 1);
+        _vmDoubleTapDragging = NO;
+    }
+    if (_gameSecondTouchId != NULL) {
+        quartz_sunrise_send_mouse(1, 0);
+        _gameSecondTouchId = NULL;
+    }
+    _vmPrimaryTouchId = NULL;
+    _vmSecondTouchId = NULL;
+    _directPrimaryTouchId = NULL;
+    _directSecondTouchId = NULL;
+    _gameLookTouchId = NULL;
+}
+
+- (void)pollGrabbedState {
+    BOOL grabbed = quartz_sunrise_is_grabbed();
+    if (grabbed != _isGrabbed) {
+        _isGrabbed = grabbed;
+        [self resetActiveTouches];
+        [self.controlsOverlay setGrabbed:grabbed];
+        [self updateCursorVisual];
+    }
 }
 
 - (void)layoutSubviews {
@@ -132,17 +200,8 @@ static long g_sunrise_touch_seq = 0;
 
 - (void)quartzSetVirtualMouseEnabled:(BOOL)enabled {
     _virtualMouseEnabled = enabled;
-    if (_vmDoubleTapDragging) {
-        CGFloat scale = [self displayScale];
-        quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 2 /* PHASE_ENDED */, 1);
-        _vmDoubleTapDragging = NO;
-    }
-    _vmPrimaryTouchId = NULL;
-    _vmSecondTouchId = NULL;
-    [self.touchIds removeAllObjects];
-    [self.touchMeta removeAllObjects];
+    [self resetActiveTouches];
     [self updateCursorVisual];
-    [self.controlsOverlay setGrabbed:!enabled];
 }
 
 - (float)quartzLookSensitivity {
@@ -162,7 +221,7 @@ static long g_sunrise_touch_seq = 0;
 }
 
 - (void)quartzDispatchPassThroughDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
-    if (_virtualMouseEnabled) {
+    if (!_isGrabbed && _virtualMouseEnabled) {
         if (!_vmCursorInit) {
             _vmCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
             _vmCursorInit = YES;
@@ -236,7 +295,7 @@ static long g_sunrise_touch_seq = 0;
 
 - (void)updateCursorVisual {
     CAShapeLayer *cursor = [self ensureCursorLayer];
-    cursor.hidden = !_virtualMouseEnabled;
+    cursor.hidden = _isGrabbed || !_virtualMouseEnabled;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     cursor.position = _vmCursorPt;
@@ -336,98 +395,154 @@ static long g_sunrise_touch_seq = 0;
 }
 
 // ---------------------------------------------------------------------------
-// 模式 B：直触 + 视角模式（virtualMouseEnabled == NO）
+// 模式 B：菜单直触模式（_isGrabbed == NO && _virtualMouseEnabled == NO）
 // ---------------------------------------------------------------------------
 
-// 单指针路由。左半 = 鼠标；右半 = 视角拖动；第二指 = 滚轮。
-- (void)routeTouch:(UITouch *)touch phase:(int)phase {
-    NSNumber *idNum = [self.touchIds objectForKey:touch];
-    if (!idNum && phase == 0) {
-        g_sunrise_touch_seq += 1;
-        idNum = @(g_sunrise_touch_seq);
-        [self.touchIds setObject:idNum forKey:touch];
-        CGPoint p0 = [touch locationInView:self];
-        NSValue *meta = [NSValue valueWithCGPoint:p0];
-        [self.touchMeta setObject:meta forKey:idNum];
-    }
-    if (!idNum) {
-        return;
-    }
+- (void)handleDirectMenuTouch:(UITouch *)touch phase:(int)phase {
+    void *tid = (__bridge void *)touch;
     CGPoint p = [touch locationInView:self];
     CGFloat scale = [self displayScale];
     float px = (float)(p.x * scale);
     float py = (float)(p.y * scale);
 
-    CGPoint p0 = CGPointZero;
-    NSValue *meta = [self.touchMeta objectForKey:idNum];
-    if (meta) p0 = meta.CGPointValue;
-
-    BOOL isPrimary = idNum.longValue == 1;
-    BOOL secondFinger = !isPrimary;
     if (phase == 0) {
-        secondFinger = [self.touchIds count] > 1;
+        if (_directPrimaryTouchId == NULL) {
+            _directPrimaryTouchId = tid;
+            quartz_sunrise_send_touch(px, py, 0 /* PHASE_BEGAN */, 1);
+        } else if (_directSecondTouchId == NULL && tid != _directPrimaryTouchId) {
+            _directSecondTouchId = tid;
+            _directSecondLastY = p.y;
+        }
+        return;
     }
 
-    if (secondFinger) {
+    if (tid == _directPrimaryTouchId) {
+        quartz_sunrise_send_touch(px, py, phase, 1);
+        if (phase == 2 || phase == 3) {
+            _directPrimaryTouchId = NULL;
+        }
+    } else if (tid == _directSecondTouchId) {
         if (phase == 1) {
-            float steps = (float)((p0.y - p.y) / 48.0);
+            float steps = (float)((_directSecondLastY - p.y) / 48.0);
             if (fabsf(steps) >= 0.25f) {
                 quartz_sunrise_send_scroll(px, py, steps);
-                [self.touchMeta setObject:[NSValue valueWithCGPoint:p] forKey:idNum];
+                _directSecondLastY = p.y;
             }
+        } else if (phase == 2 || phase == 3) {
+            _directSecondTouchId = NULL;
         }
-    } else if (p0.x < self.bounds.size.width * 0.5f) {
-        quartz_sunrise_send_touch(px, py, phase, idNum.longValue);
-    } else {
-        if (phase == 1) {
-            float dx = (float)(p.x - p0.x) * _lookSensitivity;
-            float dy = (float)(p.y - p0.y) * _lookSensitivity;
-            if (dx != 0.0f || dy != 0.0f) {
-                quartz_sunrise_send_turn(dx * 0.5f, -dy * 0.5f);
-                [self.touchMeta setObject:[NSValue valueWithCGPoint:p] forKey:idNum];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 模式 C：游戏内操作模式（_isGrabbed == YES，全屏拖动转视角 + 轻点左键 + 第二指右键）
+// ---------------------------------------------------------------------------
+
+- (void)handleGameTouchesBegan:(NSSet<UITouch *> *)touches {
+    for (UITouch *t in touches) {
+        void *tid = (__bridge void *)t;
+        CGPoint p = [t locationInView:self];
+        if (_gameLookTouchId == NULL) {
+            _gameLookTouchId = tid;
+            _gameLookDownPt = p;
+            _gameLookLastPt = p;
+            _gameLookDownAt = CACurrentMediaTime();
+            _gameLookMoved = NO;
+        } else if (_gameSecondTouchId == NULL && tid != _gameLookTouchId) {
+            _gameSecondTouchId = tid;
+            quartz_sunrise_send_mouse(1, 1); // 右键按下（放置/使用）
+        }
+    }
+}
+
+- (void)handleGameTouchesMoved:(NSSet<UITouch *> *)touches {
+    for (UITouch *t in touches) {
+        if ((__bridge void *)t == _gameLookTouchId) {
+            CGPoint p = [t locationInView:self];
+            CGFloat dx = p.x - _gameLookLastPt.x;
+            CGFloat dy = p.y - _gameLookLastPt.y;
+            _gameLookLastPt = p;
+            if (!_gameLookMoved && hypot(p.x - _gameLookDownPt.x, p.y - _gameLookDownPt.y) > 8.0) {
+                _gameLookMoved = YES;
+            }
+            if (dx != 0.0 || dy != 0.0) {
+                float yaw = (float)(dx * _lookSensitivity * 0.45);
+                float pitch = (float)(-dy * _lookSensitivity * 0.45);
+                quartz_sunrise_send_turn(yaw, pitch);
             }
         }
     }
+}
 
-    if (phase == 2 || phase == 3) {
-        [self.touchIds removeObjectForKey:touch];
-        [self.touchMeta removeObjectForKey:idNum];
+- (void)handleGameTouchesEnded:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
+    for (UITouch *t in touches) {
+        void *tid = (__bridge void *)t;
+        if (tid == _gameSecondTouchId) {
+            quartz_sunrise_send_mouse(1, 0);
+            _gameSecondTouchId = NULL;
+        } else if (tid == _gameLookTouchId) {
+            NSTimeInterval dt = CACurrentMediaTime() - _gameLookDownAt;
+            if (!cancelled && !_gameLookMoved && dt < 0.25 && _gameSecondTouchId == NULL) {
+                quartz_sunrise_send_mouse(0, 1);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45 * NSEC_PER_MSEC)),
+                               dispatch_get_main_queue(), ^{
+                    quartz_sunrise_send_mouse(0, 0);
+                });
+            }
+            _gameLookTouchId = NULL;
+        }
     }
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_isGrabbed) {
+        [self handleGameTouchesBegan:touches];
+        return;
+    }
     if (_virtualMouseEnabled) {
         [self handleVirtualMouseBegan:touches withEvent:event];
         return;
     }
-    for (UITouch *t in touches) [self routeTouch:t phase:0];
+    for (UITouch *t in touches) [self handleDirectMenuTouch:t phase:0];
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    if (_isGrabbed) {
+        [self handleGameTouchesMoved:touches];
+        return;
+    }
     if (_virtualMouseEnabled) {
         [self handleVirtualMouseMoved:touches];
         return;
     }
-    for (UITouch *t in touches) [self routeTouch:t phase:1];
+    for (UITouch *t in touches) [self handleDirectMenuTouch:t phase:1];
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    if (_isGrabbed) {
+        [self handleGameTouchesEnded:touches cancelled:NO];
+        return;
+    }
     if (_virtualMouseEnabled) {
         [self handleVirtualMouseEnded:touches];
         return;
     }
-    for (UITouch *t in touches) [self routeTouch:t phase:2];
+    for (UITouch *t in touches) [self handleDirectMenuTouch:t phase:2];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    if (_isGrabbed) {
+        [self handleGameTouchesEnded:touches cancelled:YES];
+        return;
+    }
     if (_virtualMouseEnabled) {
         [self handleVirtualMouseEnded:touches];
         return;
     }
-    for (UITouch *t in touches) [self routeTouch:t phase:3];
+    for (UITouch *t in touches) [self handleDirectMenuTouch:t phase:3];
 }
 
 @end
