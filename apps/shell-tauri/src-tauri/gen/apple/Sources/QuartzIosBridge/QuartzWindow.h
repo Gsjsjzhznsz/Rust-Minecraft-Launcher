@@ -4,6 +4,8 @@
 // One window per render session. Only the owning render thread mutates it.
 typedef struct {
     int major,minor,profile,open,closing,x,y;
+    int cursorMode;
+    double virtualX,virtualY;
     uint32_t transitions;
 } QuartzWindow;
 
@@ -23,6 +25,7 @@ static inline int quartzOpen(QuartzWindow *w,int width,int height,int major,int 
     if(w->open || width<=0 || height<=0 || w->major<1 || w->minor<0 ||
        major<w->major || (major==w->major && minor<w->minor) ||
        (w->profile && (w->profile!=0x32001 || !(mask&1)))) return 0;
+    w->cursorMode=0x34001; w->virtualX=w->virtualY=0;
     w->open=1; w->closing=0; w->x=w->y=-1; w->transitions=0;
     return 1;
 }
@@ -32,17 +35,33 @@ static inline uint64_t quartzFramebufferEvent(uint64_t event,int width,int heigh
     uint64_t y=((event&65535)*height)>>16;
     return (event&UINT64_C(0xffffffff00000000))|(x<<16)|y;
 }
-typedef int (*QuartzEventSink)(void *,int,int,int);
+static inline int quartzMode(QuartzWindow *w,int mode,int value) {
+    if(mode!=0x33001 || value<0x34001 || value>0x34003) return 0;
+    w->cursorMode=value;
+    return 1;
+}
+typedef int (*QuartzEventSink)(void *,int,double,double);
 static inline int quartzDispatch(QuartzWindow *w,uint64_t event,QuartzEventSink send,void *user) {
     uint32_t n=event>>32;
     int x=(event>>16)&65535,y=event&65535;
-    if(n && (w->x!=x || w->y!=y)) {
+    if(!n || n<w->transitions) return 1;
+    int entering=!(w->transitions&1) && n>w->transitions;
+    if(entering && !send(user,3,1,0)) return 0;
+    if(entering || w->x!=x || w->y!=y) {
+        if(w->cursorMode==0x34003) {
+            // A new finger establishes an origin without moving the camera.
+            if(!entering) { w->virtualX+=x-w->x; w->virtualY+=y-w->y; }
+        } else { w->virtualX=x; w->virtualY=y; }
         w->x=x; w->y=y;
-        if(!send(user,0,x,y)) return 0;
+        if(!send(user,0,w->virtualX,w->virtualY)) return 0;
     }
     while(w->transitions<n) {
         ++w->transitions;
         if(!send(user,1,w->transitions&1,0)) return 0;
+        if(!(w->transitions&1)) {
+            if(!send(user,3,0,0)) return 0;
+            if(w->transitions<n && !send(user,3,1,0)) return 0;
+        }
     }
     return 1;
 }

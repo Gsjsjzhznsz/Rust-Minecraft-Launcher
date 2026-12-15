@@ -31,9 +31,7 @@ extern "C" {
         out_buf: *mut c_char,
         out_len: c_int,
     ) -> c_int;
-    fn quartz_ios_raise_jetsam_limit(limit_mb: c_int) -> c_int;
-    // v0.2.55：连续 VA 预检（Prisma validateVirtualMemorySpace 同款，ObjC 侧实现）
-    fn quartz_ios_validate_va_space(mb: c_int) -> c_int;
+    fn quartz_ios_resolve_heap(configured_mb: u32) -> u32;
 }
 
 /// ObjC 桥探测结果（quartz_ios_probe_environment 的 JSON）。
@@ -96,115 +94,14 @@ fn set_xmx_arg(args: &mut Vec<String>, mb: u32) {
     }
 }
 
-/// iOS 内存解析（Prisma ame141 + ame173 + ame223 三合同一口径）：
-/// 实例配置优先 → 无配置回退自动比例（有 memorystatus / increased-memory-limit
-/// 权限 0.5，否则 0.25）→ 256MB 下限 → 有 memorystatus 权限走「jetsam 限额自抬
-/// 到 mem+1024MB + 堆不钳」；无权限钳到安全堆顶（os_proc_available_memory +
-/// phys_footprint 权威口径，ObjC 侧 quartz_ios_safe_heap_ceiling_mb）。
-/// 返回解析后的 -Xmx 值；决策全程 launch://log 留痕。
+/// Native memory policy is shared with the runtime preflight.
 fn resolve_memory_ios(configured_mb: u32, app: &tauri::AppHandle) -> u32 {
-    let p = probe_environment();
-    let geti = |k: &str| p.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
-    let getb = |k: &str| p.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
-    let phys = geti("phys_mem_mb").max(1024) as u32;
-    let ceiling = geti("safe_heap_ceiling_mb");
-    let has_ms = getb("has_memorystatus_ent");
-    let has_iml = getb("has_increased_mem_ent");
-
-    let mut mem: i64 = if configured_mb > 0 {
-        configured_mb as i64
-    } else {
-        let ratio = if has_ms || has_iml { 0.5 } else { 0.25 };
-        ((phys as f64) * ratio).round() as i64
-    };
-    if mem < 256 {
-        mem = 256;
-    }
-
-    // ---- v0.2.55：连续 VA 预检 + 512MB 步进降档（Prisma
-    //      validateVirtualMemorySpace 同款；两渠道统一 —— jetsam 限额与
-    //      -Xmx 必须同源，降档后的 mem 再喂限额）：M 系设备 VA 总额有限
-    //      （extended-virtual-addressing 未授权约 27GB），大滑条下 JVM
-    //      地址空间预留失败会「永远停在主页」，启动前压到实际可预留档位
-    //      （下限 1024MB；1024 也不可行仍尝试启动 —— 崩溃分析可取回诊断）。----
-    if mem > 1024 {
-        let orig = mem;
-        while mem > 1024 && unsafe { quartz_ios_validate_va_space(mem as c_int) } != 1 {
-            mem -= 512;
-        }
-        if mem != orig {
-            let _ = app.emit(
-                "launch://log",
-                &LaunchLog {
-                    source: "quartz".into(),
-                    line: format!(
-                        "[quartz] VA 预检：{orig}MB 连续地址空间不可预留，-Xmx 降档 -> {mem}MB（512MB 步进，Prisma validateVirtualMemorySpace 口径）"
-                    ),
-                },
-            );
-        }
-    }
-    if unsafe { quartz_ios_validate_va_space(1024) } != 1 {
-        let _ = app.emit(
-            "launch://log",
-            &LaunchLog {
-                source: "quartz".into(),
-                line: "[quartz] VA 预检：1024MB 亦不可预留（缺 increased-memory-limit / extended-virtual-addressing 授权？仍尝试启动）".into(),
-            },
-        );
-    }
-
-    if has_ms {
-        // TrollStore/越狱渠道：jetsam 限额可自改 —— 提到 mem + 1024MB（ame223
-        // 口径），堆不做钳制（钳制会把用户手动调大的实例内存压回未抬升口径）。
-        let rc = unsafe { quartz_ios_raise_jetsam_limit((mem + 1024) as c_int) };
-        let _ = app.emit(
-            "launch://log",
-            &LaunchLog {
-                source: "quartz".into(),
-                line: format!(
-                    "[quartz] 内存解除：jetsam 限额 -> {}MB（mem {}MB + 原生预留 1024MB，memorystatus rc={rc}）；-Xmx={mem}MB（不钳制）",
-                    mem + 1024,
-                    mem
-                ),
-            },
-        );
-        return mem as u32;
-    }
-    if ceiling > 0 && mem > ceiling {
-        let _ = app.emit(
-            "launch://log",
-            &LaunchLog {
-                source: "quartz".into(),
-                line: format!(
-                    "[quartz] 内存 {mem}MB 超过 Jetsam 安全堆顶 {ceiling}MB（os_proc_available_memory+footprint 口径），启动前钳制（实例设置保留）"
-                ),
-            },
-        );
-        mem = ceiling;
-    }
-
-    // ---- v0.2.56 动态堆上限（Prisma ame141 语义，quartz-bridge ios_bridge
-    // 移植）：os_proc_available_memory（ jetsam 剩余字节）与物理内存/2 取
-    // 小、减 384MB 非堆预留、clamp 256..8192（saturating 防溢出）。仅收口
-    // 不放大：动态值更小时才收口并留痕（[quartz-ios] 动态堆上限行）；
-    // has_ms 抬升路径在上方提前 return，不经过此处 —— v0.2.53「jetsam
-    // 抬升不钳堆」语义保留。这就是任务口径的 -Xmx 源头动态化。
-    if let Some((dyn_mb, avail, phys)) = quartz_bridge::ios_bridge::ios_dynamic_heap() {
-        if (dyn_mb as i64) < mem {
-            let _ = app.emit(
-                "launch://log",
-                &LaunchLog {
-                    source: "quartz".into(),
-                    line: format!(
-                        "[quartz-ios] 动态堆上限 -Xmx{dyn_mb}M（可用 {avail}M / 物理 {phys}M，参照 Prisma ame141 语义）"
-                    ),
-                },
-            );
-            mem = dyn_mb as i64;
-        }
-    }
-    mem.max(256) as u32
+    let heap = unsafe { quartz_ios_resolve_heap(configured_mb) };
+    let _ = app.emit("launch://log", &LaunchLog {
+        source: "quartz".into(),
+        line: format!("[quartz-ios] requested={configured_mb}MB -Xmx{heap}M"),
+    });
+    heap
 }
 
 /// JIT 门禁（Prisma PLJITGate invokeAfterJITEnabled 的壳层对位）：就绪快路径
@@ -292,11 +189,8 @@ pub fn launch_in_process(
     // ---- v0.2.56 JIT 门禁最终快照（Prisma 实测口径：JVM dlsym pJLI_Launch
     // 同进程启动，必须在 JLI_Launch 前探测并告警；csops 只读 CS_DEBUGGED，
     // 不自己打标志 —— 授予只能来自外部调试器附加）----
-    // 状态行双通道：stderr（quartz-bridge ios_bridge 日志机制）+
-    // launch://log（本壳层启动日志通道），同字符串便于日志 grep。
-    // 未解锁不阻塞启动：上方 ensure_jit_ios 深链门禁已尽力开启，此处
-    // 如实记录遗留状态（不阻塞 = Prisma 同款非硬门禁语义）。
-    let jit_line = quartz_bridge::ios_bridge::ios_jit_status_line();
+    let enabled = probe_environment().get("jit_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let jit_line = if enabled { "[quartz-ios] JIT enabled" } else { "[quartz-ios] JIT unavailable" };
     let _ = app.emit(
         "launch://log",
         &LaunchLog {
@@ -481,6 +375,7 @@ pub fn stop_game() -> Result<bool, String> {
 // 锚点本体在壳层 crate（staticlib 顶层 crate，全部成员必然随包），
 // QuartzIosBridge.m 于 launch_game / surface_create 各调一次（幂等，空转）。
 // ---------------------------------------------------------------------------
+#[cfg(feature = "ios-legacy-bridge")]
 #[no_mangle]
 pub extern "C" fn quartz_shell_ios_bridge_anchor() {
     use quartz_bridge::ios_bridge as b;

@@ -73,16 +73,13 @@ static void probeMetal(void) {
 // Compare the running process with the ten names resolved by Amethyst GLFW.
 // A missing name is evidence for comparison, not a reason to abort Quartz.
 static void probeExports(void) {
-    NSArray<NSString *> *names = @[@"pojavInit", @"pojavCreateContext",
-        @"pojavGetCurrentContext", @"pojavMakeCurrent", @"pojavTerminate",
-        @"pojavSetWindowHint", @"pojavSwapBuffers", @"pojavSwapInterval",
-        @"pojavPumpEvents", @"pojavRewindEvents"];
+    NSArray<NSString *> *names = @[@"quartz_q6_render", @"pojavRewindEvents"];
     NSMutableArray *missing = [NSMutableArray array];
     for (NSString *name in names) {
         if (!dlsym(RTLD_DEFAULT, name.UTF8String)) [missing addObject:name];
         (void)dlerror();
     }
-    quartz_probe_event([NSString stringWithFormat:@"GLFW visible=%lu/%lu missing=%@",
+    quartz_probe_event([NSString stringWithFormat:@"Native exports visible=%lu/%lu missing=%@",
         (unsigned long)(names.count - missing.count), (unsigned long)names.count,
         [missing componentsJoinedByString:@","]]);
 }
@@ -90,7 +87,7 @@ static void probeExports(void) {
 void quartz_q5_start(void);
 void quartz_probe_install(void) {
     @autoreleasepool {
-        quartz_probe_event([NSString stringWithFormat:@"SESSION Q7D base=2fc6d01 os=%@ bundled_jres=%d",
+        quartz_probe_event([NSString stringWithFormat:@"SESSION Q7E base=2fc6d01 os=%@ bundled_jres=%d",
             NSProcessInfo.processInfo.operatingSystemVersionString,
             [NSBundle.mainBundle pathForResource:@"jres" ofType:nil] != nil]);
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification

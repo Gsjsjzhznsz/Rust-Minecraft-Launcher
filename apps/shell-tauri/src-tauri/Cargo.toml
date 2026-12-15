@@ -12,7 +12,8 @@ license = "GPL-3.0-or-later"
 # 该 feature。生产构建必须显式启用（ios.yml / 本地 Xcode Release 分支），
 # Debug（tauri ios dev）保持缺省走 devUrl。
 [features]
-default = ["ios-rustmc"]
+default = ["ios-rustmc", "ios-legacy-bridge"]
+ios-legacy-bridge = ["dep:quartz-bridge"]
 ios-rustmc = ["dep:quartz-rustmc"]
 custom-protocol = ["tauri/custom-protocol"]
 
@@ -49,7 +50,7 @@ quartz-rustmc = { path = "../../../crates/quartz-rustmc" }
 # 经普通 C 符号直连（无 dlopen/dlsym 双份状态，与 Android 双副本分裂脑教训
 # 相反方向：iOS 上桥与壳层物理同体）。仅在 iOS target 参与，其余平台零影响。
 [target.'cfg(target_os = "ios")'.dependencies]
-quartz-bridge = { path = "../../../crates/quartz-bridge" }
+quartz-bridge = { path = "../../../crates/quartz-bridge", optional = true }
 
 # The regular iOS build can still opt into RustMC. The JVM workflow disables it.
 quartz-rustmc = { path = "../../../crates/quartz-rustmc", optional = true }

@@ -5,11 +5,9 @@
 
 // Match QuartzRuntimeProbe.m bit order. Lookup only, never call an unverified ABI.
 JNIEXPORT jint JNICALL Java_QuartzProbe_bridgeMask(JNIEnv *env, jclass type) {
-    const char *names[] = {"pojavInit","pojavCreateContext","pojavGetCurrentContext",
-        "pojavMakeCurrent","pojavTerminate","pojavSetWindowHint","pojavSwapBuffers",
-        "pojavSwapInterval","pojavPumpEvents","pojavRewindEvents"};
+    const char *names[] = {"quartz_q6_render","pojavRewindEvents"};
     jint mask = 0;
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 2; ++i)
         if (dlsym(RTLD_DEFAULT, names[i])) mask |= 1 << i;
     return mask;
 }
@@ -60,7 +58,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q7D C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q7E C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -82,7 +80,19 @@ JNIEXPORT void JNICALL Java_quartz_ios_NativeWindow_destroy(JNIEnv *env,jclass t
     if(f) f->window.open=0;
 }
 
-static int dispatch_event(void *opaque,int kind,int a,int b) {
+JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_inputMode(JNIEnv *env,jclass type,jlong token,jint mode,jint value) {
+    QuartzFrame *f=lookup(token);
+    return f && quartzMode(&f->window,mode,value);
+}
+JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_position(JNIEnv *env,jclass type,jlong token,jdouble x,jdouble y) {
+    QuartzFrame *f=lookup(token);
+    if(!f) return JNI_FALSE;
+    f->window.virtualX=x;
+    f->window.virtualY=y;
+    return JNI_TRUE;
+}
+
+static int dispatch_event(void *opaque,int kind,double a,double b) {
     struct JavaCall *call=opaque;
     JNIEnv *env=call->env;
     (*env)->CallStaticVoidMethod(env,call->type,call->method,kind,a,b);
@@ -96,7 +106,7 @@ JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_pollEvents(JNIEnv *env,jclas
     int w=f->w,h=f->h;
     int count=f->poll(f,&events);
     if(count<0 || (count==0 && w==f->w && h==f->h)) return count;
-    struct JavaCall call={env,callbacks,(*env)->GetStaticMethodID(env,callbacks,"dispatch","(III)V")};
+    struct JavaCall call={env,callbacks,(*env)->GetStaticMethodID(env,callbacks,"dispatch","(IDD)V")};
     if(!call.method) return -1;
     if((w!=f->w || h!=f->h) && !dispatch_event(&call,2,f->w,f->h)) return -1;
     for(int i=0;i<count;i++)

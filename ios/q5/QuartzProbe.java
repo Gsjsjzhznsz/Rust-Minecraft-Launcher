@@ -17,10 +17,10 @@ public final class QuartzProbe {
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                output.println("Q7D JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
+                output.println("Q7E JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
                 int total=(Integer)check.getMethod("run",long.class,long.class,long.class,long.class)
                     .invoke(null,color,clear,draw,token);
-                output.println("Q7D JAVA_LOOP_END swaps=150 events="+total);
+                output.println("Q7E JAVA_LOOP_END swaps=150 events="+total);
             }
             return true;
         } catch (Throwable failure) {
@@ -60,11 +60,11 @@ public final class QuartzProbe {
             }
             int total=needed.size();
             needed.removeAll(provided);
-            output.println("Q7D GLFW_AUDIT classes="+classes+" skipped="+skipped+
+            output.println("Q7E GLFW_AUDIT classes="+classes+" skipped="+skipped+
                 " required="+total+" missing="+needed.size());
-            needed.stream().limit(96).forEach(name->output.println("Q7D GLFW_MISSING "+name));
+            needed.stream().limit(96).forEach(name->output.println("Q7E GLFW_MISSING "+name));
         } catch(IOException | ReflectiveOperationException | RuntimeException | LinkageError error) {
-            output.println("Q7D GLFW_AUDIT failed="+error);
+            output.println("Q7E GLFW_AUDIT failed="+error);
         }
     }
 
@@ -106,42 +106,42 @@ public final class QuartzProbe {
             java.net.URL[] urls=new java.net.URL[args.length-8];
             urls[0]=client.toURI().toURL();
             for(int i=9;i<args.length;i++) urls[i-8]=new File(args[i]).toURI().toURL();
-            log.println("Q7D CLASSPATH portable="+(urls.length-1));
+            log.println("Q7E CLASSPATH portable="+(urls.length-1));
             try(var loader=new java.net.URLClassLoader(urls,ClassLoader.getPlatformClassLoader())) {
                 Class<?> main=Class.forName("net.minecraft.client.main.Main",false,loader);
                 var method=main.getMethod("main",String[].class);
                 boolean valid=main.getClassLoader()==loader && method.getReturnType()==void.class
                     && java.lang.reflect.Modifier.isStatic(method.getModifiers());
-                log.println("Q7D ENTRY linked="+valid+" initialized=false");
+                log.println("Q7E ENTRY linked="+valid+" initialized=false");
                 for(String name:new String[]{"com.mojang.brigadier.CommandDispatcher",
                         "com.google.gson.Gson","org.joml.Matrix4f","org.slf4j.Logger"}) {
                     try {
                         Class.forName(name,false,loader);
-                        log.println("Q7D DEP "+name+" OK");
+                        log.println("Q7E DEP "+name+" OK");
                     } catch(ClassNotFoundException | LinkageError problem) {
-                        log.println("Q7D DEP "+name+" "+problem);
+                        log.println("Q7E DEP "+name+" "+problem);
                     }
                 }
             }
         } catch(IOException | ReflectiveOperationException | LinkageError | RuntimeException failure) {
-            log.println("Q7D ENTRY failed="+failure);
+            log.println("Q7E ENTRY failed="+failure);
         }
     }
 
     private static void inspectClient(File dir,PrintWriter log) {
         File client=new File(dir,"versions/1.20.1/1.20.1.jar");
-        if (!client.isFile()) { log.println("Q7D CLIENT missing"); return; }
+        if (!client.isFile()) { log.println("Q7E CLIENT missing"); return; }
         try (ZipFile zip=new ZipFile(client)) {
             var entry=zip.getEntry("net/minecraft/client/main/Main.class");
-            if(entry==null) { log.println("Q7D CLIENT main_missing"); return; }
+            if(entry==null) { log.println("Q7E CLIENT main_missing"); return; }
             try(DataInputStream in=new DataInputStream(zip.getInputStream(entry))) {
                 if(in.readInt()!=0xcafebabe) throw new IOException("class header");
                 in.readUnsignedShort();
                 int major=in.readUnsignedShort();
-                log.println("Q7D CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
+                log.println("Q7E CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
             }
         } catch(IOException failure) {
-            log.println("Q7D CLIENT unreadable="+failure.getClass().getSimpleName());
+            log.println("Q7E CLIENT unreadable="+failure.getClass().getSimpleName());
         }
     }
     public static void main(String[] args) throws Exception {

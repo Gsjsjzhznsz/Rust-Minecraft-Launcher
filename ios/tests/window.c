@@ -1,9 +1,11 @@
 #include "QuartzWindow.h"
 #include <assert.h>
-static int sink(void *user,int kind,int a,int b) {
+static int edges;
+static int sink(void *user,int kind,double a,double b) {
     int *n=user;
     if(!kind) assert(a==30 && b==15);
-    else assert(a==((++*n)&1));
+    else if(kind==1) assert(a==((++*n)&1));
+    else assert(kind==3 && a==((++edges)&1));
     return 1;
 }
 int main(void) {
@@ -18,9 +20,12 @@ int main(void) {
     assert(!quartzOpen(&w,640,480,3,3,0));
     assert(quartzOpen(&w,640,480,3,3,1));
     assert(!quartzOpen(&w,640,480,3,3,1));
+    assert(!quartzMode(&w,0x33005,1));
+    assert(quartzMode(&w,0x33001,0x34003));
+    w.virtualX=30; w.virtualY=15;
     int count=0;
     uint64_t event=((uint64_t)4<<32)|(30<<16)|15;
     assert(quartzDispatch(&w,event,sink,&count));
     assert(quartzDispatch(&w,event,sink,&count));
-    assert(count==4 && w.transitions==4);
+    assert(count==4 && edges==4 && w.transitions==4);
 }

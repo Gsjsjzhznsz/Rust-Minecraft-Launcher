@@ -14,6 +14,8 @@ public final class NativeWindow {
     public static native boolean hint(int key,int value);
     public static native long open(int width,int height,long monitor,long share);
     public static native boolean closing(long token,int update);
+    public static native boolean inputMode(long token,int mode,int value);
+    public static native boolean position(long token,double x,double y);
     public static native int mouse(long token);
     public static native void destroy(long token);
     public static native boolean swapBuffers(long token);

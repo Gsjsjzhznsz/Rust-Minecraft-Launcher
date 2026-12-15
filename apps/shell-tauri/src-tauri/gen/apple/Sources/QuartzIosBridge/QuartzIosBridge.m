@@ -27,7 +27,8 @@
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include "QuartzLaunchGate.h"
-#include "QuartzInputBatch.h"
+#include "QuartzInput.h"
+#include "QuartzMemory.h"
 #include <time.h>
 #include <unistd.h>
 
@@ -165,7 +166,7 @@ static QuartzGate quartzLaunchStatus(void) {
     }
     BOOL jit=quartz_jit_enabled();
     QuartzGate gate=quartz_gate(needs,jit,connected);
-    quartz_probe_event([NSString stringWithFormat:@"Q7D gate pid=%d session_required=%d jit=%d attached=%d state=%d query_errno=%d breakpoint_handler=%d os=%@",
+    quartz_probe_event([NSString stringWithFormat:@"Q7E gate pid=%d session_required=%d jit=%d attached=%d state=%d query_errno=%d breakpoint_handler=%d os=%@",
         getpid(),needs,jit,connected,gate,queryError,needs ? quartzBreakpointHandler() : -1,NSProcessInfo.processInfo.operatingSystemVersionString]);
     return gate;
 }
@@ -405,6 +406,19 @@ int quartz_ios_validate_va_space(int mb) {
     return 1;
 }
 
+
+uint32_t quartz_ios_resolve_heap(uint32_t requested) {
+    int physical=quartz_ios_physical_memory_mb();
+    int available=(int)(os_proc_available_memory() >> 20);
+    int ceiling=quartz_ios_safe_heap_ceiling_mb();
+    int heap=quartzHeap(requested,physical,available,ceiling,
+        quartz_entitlement_bool(@"com.apple.private.memorystatus"),
+        quartz_entitlement_bool(@"com.apple.developer.kernel.increased-memory-limit"),
+        quartz_ios_validate_va_space,quartz_ios_raise_jetsam_limit);
+    NSLog(@"[QuartzMem] requested=%u physical=%d available=%d ceiling=%d heap=%d VA1024=%d",
+          requested,physical,available,ceiling,heap,quartz_ios_validate_va_space(1024));
+    return heap;
+}
 // ---------------------------------------------------------------------------
 // 环境探测（C ABI）
 // ---------------------------------------------------------------------------
@@ -733,7 +747,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
         quartzFreeArgs(&args);
         quartz_set_last_error(@"Java 启动前调试连接已断开");
-        quartz_probe_event(@"Q7D stopped before JLI");
+        quartz_probe_event(@"Q7E stopped before JLI");
         return -1;
     }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
@@ -797,12 +811,16 @@ int quartz_jvm_reentry_main(int argc, char *argv[]) {
 // rlib 成员（v0.2.52 首跑 CI 实锤 Undefined symbols），锚点内的函数地址
 // 重定位是 pojav* / 输入注入全表落地 final binary 的唯一确定性引用链
 //（MC patched natives 运行时 dlopen 绑定面同样依赖本锚点）。
+#ifndef QUARTZ_NATIVE_JVM
 extern void quartz_shell_ios_bridge_anchor(void);
+#endif
 
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
     @autoreleasepool {
         quartz_probe_event(@"LAUNCH REQUEST");
+#ifndef QUARTZ_NATIVE_JVM
         quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转，见上注）
+#endif
         if (quartzJvmUsed()) {
             quartz_set_last_error(@"进程内 JVM 已创建过（同进程二次 JLI_Launch 必崩）——请重启 app");
             return -5;
@@ -858,6 +876,7 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
 // 签名与 Android bridge.rs 控制面/输入注入完全一致（计划 §5 M-i2 第 3 条
 // 硬要求）；set_surface 族为 iOS 专属（ANativeWindow_fromSurface 的对位物）。
 // ---------------------------------------------------------------------------
+#ifndef QUARTZ_NATIVE_JVM
 extern int quartz_bridge_ios_set_surface(void *layer, void *iosurface, int width, int height);
 extern void quartz_bridge_ios_clear_surface(void);
 extern int quartz_bridge_ios_surface_ready(void);
@@ -871,6 +890,7 @@ extern void quartz_bridge_send_screen_size(int w, int h);
 static const int kQuartzGlfwPress = 1;
 static const int kQuartzGlfwRelease = 0;
 static const int kQuartzGlfwMouseButtonLeft = 0;
+#endif
 
 // 主指 identity（UITouch 指针值，仅比较不持有；见 QuartzGameSurfaceView
 // touches 注释）。先于类定义声明：touches* 在 @implementation 内引用。
@@ -880,23 +900,12 @@ static void *gQuartzPrimaryTouchId = NULL;
 // 当前 GameSurfaceView（create/dispose 串行路径访问；呈现循环主线程）
 static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 static BOOL q6TouchProbe;
-static QuartzInputBatch qInput=QUARTZ_INPUT_INIT;
-int quartz_input_snapshot(const uint64_t **events) {
-    return quartzInputSnapshot(&qInput,events);
-}
-
-__attribute__((visibility("default"),used))
-void pojavRewindEvents(void) {
-    quartzInputRewind(&qInput);
-}
 
 static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
     CGSize bounds=view.bounds.size;
     if(bounds.width<=0 || bounds.height<=0) return;
     CGPoint point=[touch locationInView:view];
-    uint64_t x=MIN(65535,MAX(0,point.x*65536.0/bounds.width));
-    uint64_t y=MIN(65535,MAX(0,point.y*65536.0/bounds.height));
-    quartzInputPush(&qInput,(uint16_t)x,(uint16_t)y,transition);
+    quartzPointer(point.x,point.y,bounds.width,bounds.height,transition);
 }
 
 // ---------------------------------------------------------------------------
@@ -1030,6 +1039,7 @@ static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
         }
         return;
     }
+#ifndef QUARTZ_NATIVE_JVM
     (void)event;
     for (UITouch *t in touches) {
         if (gQuartzPrimaryTouchId == NULL) {
@@ -1039,6 +1049,7 @@ static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
             quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
         }
     }
+#endif
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1047,6 +1058,7 @@ static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
             if((__bridge void *)t==gQuartzPrimaryTouchId) quartzRecordPointer(self,t,NO);
         return;
     }
+#ifndef QUARTZ_NATIVE_JVM
     (void)event;
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzPrimaryTouchId) {
@@ -1054,6 +1066,7 @@ static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
             quartz_bridge_send_cursor_pos((float)p.x, (float)p.y);
         }
     }
+#endif
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1066,6 +1079,7 @@ static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
         }
         return;
     }
+#ifndef QUARTZ_NATIVE_JVM
     (void)event;
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzPrimaryTouchId) {
@@ -1073,6 +1087,7 @@ static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
             gQuartzPrimaryTouchId = NULL;
         }
     }
+#endif
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1126,7 +1141,7 @@ static UIView *quartz_key_root_view(void) {
 }
 
 // The diagnostic may only acquire an idle game surface on the main thread.
-int quartz_native_surface_ready(void) { return gQuartzSurfaceView!=nil; }
+int quartz_native_surface_ready(void) { return quartzSurfaceReady(); }
 CAMetalLayer *quartz_probe_game_begin(void) {
     if (![NSThread isMainThread] || gQuartzSurfaceView || !quartzJvmUsed()) return nil;
     UIView *host = quartz_key_root_view();
@@ -1136,7 +1151,6 @@ CAMetalLayer *quartz_probe_game_begin(void) {
     int h = MAX(1,(int)(host.bounds.size.height*scale));
     q6TouchProbe=YES;
     if (!quartz_ios_surface_create(w,h)) { q6TouchProbe=NO; return nil; }
-    quartzInputReset(&qInput);
     gQuartzSurfaceView.userInteractionEnabled = YES;
     return (CAMetalLayer *)gQuartzSurfaceView.layer;
 }
@@ -1162,7 +1176,9 @@ void quartz_probe_game_end(CAMetalLayer *layer) {
 
 int quartz_ios_surface_create(int width, int height) {
     @autoreleasepool {
+#ifndef QUARTZ_NATIVE_JVM
         quartz_shell_ios_bridge_anchor(); // 桥符号需求链收口（幂等空转）
+#endif
         if (![NSThread isMainThread]) {
             __block int rc = 0;
             dispatch_sync(dispatch_get_main_queue(), ^{
@@ -1189,11 +1205,17 @@ int quartz_ios_surface_create(int width, int height) {
         CAMetalLayer *ml = (CAMetalLayer *)v.layer;
         ml.drawableSize = CGSizeMake(width, height); // 像素 1:1（原生 retina 渲染）
         gQuartzSurfaceView = v;
+#ifdef QUARTZ_NATIVE_JVM
+        q6TouchProbe=YES;
+        v.userInteractionEnabled=YES;
+#endif
+        quartzSurfaceActive(1);
         if(q6TouchProbe) {
-            quartz_probe_event([NSString stringWithFormat:@"Q7D native surface=%dx%d",width,height]);
+            quartz_probe_event([NSString stringWithFormat:@"Q7E native surface=%dx%d",width,height]);
             return 1;
         }
 
+#ifndef QUARTZ_NATIVE_JVM
         // 层注册给 Rust 显示桥（IOSurface 常规 EGL-on-CAMetalLayer 路径为
         // NULL —— MobileGL 系 IOSurface 直连模式预留，见 ios_bridge.rs 注释）
         int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
@@ -1204,11 +1226,13 @@ int quartz_ios_surface_create(int width, int height) {
             [v removeFromSuperview];
             [v quartzStopDisplayLink];
             gQuartzSurfaceView = nil;
+            quartzSurfaceActive(0);
             return 0;
         }
         quartz_bridge_send_screen_size(width, height);
         NSLog(@"[QuartzIosBridge] surface created %@x%@ px (scale %.1f)",
               @(width), @(height), scale);
+#endif
         return 1;
     }
 }
@@ -1222,8 +1246,11 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
-        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q7D input overflow=%d",qInput.overflow]);
+        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q7E input overflow=%d",quartzOverflow()]);
+        quartzSurfaceActive(0);
+#ifndef QUARTZ_NATIVE_JVM
         if(!q6TouchProbe) quartz_bridge_ios_clear_surface();
+#endif
         q6TouchProbe=NO;
         [gQuartzSurfaceView removeFromSuperview];
         [gQuartzSurfaceView quartzStopDisplayLink];
@@ -1251,12 +1278,16 @@ int quartz_ios_surface_resize(int width, int height) {
         CAMetalLayer *ml = (CAMetalLayer *)gQuartzSurfaceView.layer;
         ml.drawableSize = CGSizeMake(width, height);
         if(q6TouchProbe) return 1;
+#ifdef QUARTZ_NATIVE_JVM
+        return quartzSurfaceReady();
+#else
         // 同层尺寸更新（指针不变）重新注册：Rust 标 NEW_WINDOW，渲染线程下帧
         // 换绑 EGLSurface（安全换绑在渲染线程 EGL 锁内，同 Android surfaceChanged）
         int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
         quartz_bridge_send_screen_size(width, height);
         NSLog(@"[QuartzIosBridge] surface resized %@x%@ px (rc=%d)", @(width), @(height), rc);
         return rc;
+#endif
     }
 }
 
@@ -1267,10 +1298,18 @@ void quartz_ios_surface_present(void) {
 }
 
 int quartz_ios_surface_ready(void) {
+#ifdef QUARTZ_NATIVE_JVM
+    return quartzSurfaceReady();
+#else
     return quartz_bridge_ios_surface_ready();
+#endif
 }
 
 int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
+#ifdef QUARTZ_NATIVE_JVM
+    quartz_set_last_error(@"External renderer packs are unavailable in the bundled ANGLE configuration");
+    return -1;
+#else
     @autoreleasepool {
         int rc = quartz_bridge_ios_load_renderer(base_dir, pack_id);
         NSLog(@"[QuartzIosBridge] renderer load %@ rc=%d",
@@ -1285,6 +1324,7 @@ int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
         }
         return rc;
     }
+#endif
 }
 
 // Q5 diagnostic uses the same iOS plan entry as the game. UI stays on main.
@@ -1308,13 +1348,13 @@ static void quartzInstallStatus(int status,int percent,const char *message) {
             if(!installDialog) return;
             if(status==0) {
                 installDialog.message=[NSString stringWithFormat:@"%@ · %d%%\n请保持应用在前台",text,percent];
-                if(percent%10==0 || percent>=90 || [text hasPrefix:@"剩余"]) quartz_probe_event([NSString stringWithFormat:@"Q7D INSTALL %@ %d%%",text,percent]);
+                if(percent%10==0 || percent>=90 || [text hasPrefix:@"剩余"]) quartz_probe_event([NSString stringWithFormat:@"Q7E INSTALL %@ %d%%",text,percent]);
                 return;
             }
-            quartz_probe_event([NSString stringWithFormat:@"Q7D INSTALL result=%d",status]);
+            quartz_probe_event([NSString stringWithFormat:@"Q7E INSTALL result=%d",status]);
             if(status<0) {
                 NSString *summary=[[text componentsSeparatedByString:@"https://"] firstObject];
-                quartz_probe_event([NSString stringWithFormat:@"Q7D INSTALL failure=%.180s",summary.UTF8String]);
+                quartz_probe_event([NSString stringWithFormat:@"Q7E INSTALL failure=%.180s",summary.UTF8String]);
             }
             installDialog.title=status>0 ? @"1.20.1 下载完成" : @"下载未完成";
             installDialog.message=status>0 ? @"返回后可连接调试工具并验证游戏入口。" : text;
@@ -1340,7 +1380,7 @@ static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q7d-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q7e-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
@@ -1348,7 +1388,7 @@ static void q5Run(NSString *root) {
     NSArray *portable=quartzInspectGame(mc);
     NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q7d-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q7e-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
@@ -1356,21 +1396,21 @@ static void q5Run(NSString *root) {
     NSString *glfw=[NSBundle.mainBundle pathForResource:@"lwjgl-glfw" ofType:@"jar"];
     NSString *opengl=[NSBundle.mainBundle pathForResource:@"lwjgl-opengl" ofType:@"jar"];
     NSString *gles=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
-    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q7D jars missing");return;}
+    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q7E jars missing");return;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         @"-Dorg.lwjgl.opengl.explicitInit=true", [@"-Dquartz.gl.path=" stringByAppendingString:gles],
         @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
         [@"-Dorg.lwjgl.librarypath=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath]]];
     if (quartzNeedsSession()) {
         if (quartzLaunchStatus()!=QReady) {
-            quartz_probe_event(@"Q7D connection changed before plan");
+            quartz_probe_event(@"Q7E connection changed before plan");
             dispatch_async(dispatch_get_main_queue(),^{q5Prompt(0);});
             return;
         }
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
         setenv("XNU_HAS_TXM","1",0);
-        quartz_probe_event(@"Q7D mode=mirror");
-    } else quartz_probe_event(@"Q7D mode=default");
+        quartz_probe_event(@"Q7E mode=mirror");
+    } else quartz_probe_event(@"Q7E mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
         @"game_args":[@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl,mc] arrayByAddingObjectsFromArray:portable]};
@@ -1399,7 +1439,7 @@ static void q5Begin(void);
 static void quartzResumeAfterDebug(int remaining, BOOL leftApp) {
     BOOL foreground=UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
     if((foreground && (leftApp || remaining<=54)) || !remaining) {
-        quartz_probe_event([NSString stringWithFormat:@"Q7D resume pid=%d foreground=%d switched=%d",
+        quartz_probe_event([NSString stringWithFormat:@"Q7E resume pid=%d foreground=%d switched=%d",
             getpid(),foreground,leftApp]);
         if(foreground) q5Begin();
         else q5Prompt(0);
@@ -1414,11 +1454,11 @@ static void quartzRequestDebug(BOOL bundled) {
     NSString *bid=NSBundle.mainBundle.bundleIdentifier;
     NSData *script=nil;
     if(bundled) {
-        NSString *path=[NSBundle.mainBundle pathForResource:@"Quartz-JRE17-Q7D" ofType:@"js"];
+        NSString *path=[NSBundle.mainBundle pathForResource:@"Quartz-JRE17-Q7E" ofType:@"js"];
         if(path) script=[NSData dataWithContentsOfFile:path];
     }
     if(!bid.length || (bundled && !script.length)) {
-        quartz_probe_event(@"Q7D request failed missing bundle id or script");
+        quartz_probe_event(@"Q7E request failed missing bundle id or script");
         q5Prompt(0);
         return;
     }
@@ -1432,12 +1472,12 @@ static void quartzRequestDebug(BOOL bundled) {
     link.queryItems=items;
     link.percentEncodedQuery=[link.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
     NSURL *url=link.URL;
-    quartz_probe_event([NSString stringWithFormat:@"Q7D request pid=%d script_bytes=%lu url_length=%lu",
+    quartz_probe_event([NSString stringWithFormat:@"Q7E request pid=%d script_bytes=%lu url_length=%lu",
         getpid(),(unsigned long)script.length,(unsigned long)url.absoluteString.length]);
     if(!url) { q5Prompt(0); return; }
     [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL ok){
         dispatch_async(dispatch_get_main_queue(),^{
-            quartz_probe_event([NSString stringWithFormat:@"Q7D StikDebug opened=%d",ok]);
+            quartz_probe_event([NSString stringWithFormat:@"Q7E StikDebug opened=%d",ok]);
             if(ok) quartzResumeAfterDebug(60,NO);
             else q5Begin();
         });
@@ -1505,9 +1545,9 @@ static void quartz_q5_prepare_java(int retries) {
 
 static void q5Begin(void) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    [@"--- Q7D prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q7d-jvm.log"]
+    [@"--- Q7E prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q7e-jvm.log"]
         atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q7D" message:@"正在检查 Java 17 和调试连接…"
+    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q7E" message:@"正在检查 Java 17 和调试连接…"
         preferredStyle:UIAlertControllerStyleAlert];
     [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java(5);}];
 }
@@ -1525,7 +1565,7 @@ static void q5Prompt(int attempt) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *missing=quartzMissingLibrary([docs stringByAppendingPathComponent:@"quartz-game/.minecraft"]);
     if(missing) instructions=[NSString stringWithFormat:@"需要补全 %@。请先下载 / 校验 1.20.1，将使用网络并更新标准游戏目录。\n%@",missing,instructions];
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q7D · Minecraft 1.20.1"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q7E · Minecraft 1.20.1"
         message:instructions
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];

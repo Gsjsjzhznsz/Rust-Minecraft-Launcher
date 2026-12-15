@@ -9,6 +9,7 @@ public final class GLFW {
     private GLFW() {}
     private static long window;
     private static Thread owner;
+    private static GLFWCursorEnterCallbackI enter;
     private static GLFWCursorPosCallbackI cursor;
     private static GLFWMouseButtonCallbackI button;
     private static GLFWWindowSizeCallbackI windowSize;
@@ -140,13 +141,30 @@ public final class GLFW {
         if(count<0) throw new IllegalStateException("poll failed");
         received+=count;
     }
-    private static void dispatch(int kind,int a,int b) {
+    public static GLFWCursorEnterCallback glfwSetCursorEnterCallback(long id,GLFWCursorEnterCallbackI cb) {
+        require(id);
+        var old=enter;
+        enter=cb;
+        return old==null ? null : GLFWCursorEnterCallback.create(old);
+    }
+    public static void glfwSetCursorPos(long id,double x,double y) {
+        require(id);
+        if(!Double.isFinite(x) || !Double.isFinite(y) || !NativeWindow.position(id,x,y))
+            throw new IllegalArgumentException("cursor position");
+        if(cursor!=null) cursor.invoke(id,x,y);
+    }
+    public static void glfwSetInputMode(long id,int mode,int value) {
+        require(id);
+        if(!NativeWindow.inputMode(id,mode,value)) throw new UnsupportedOperationException("input mode "+mode);
+    }
+    private static void dispatch(int kind,double a,double b) {
+        if(kind==3 && enter!=null) enter.invoke(window,a!=0);
         if(kind==2) {
-            if(windowSize!=null) windowSize.invoke(window,a,b);
-            if(bufferSize!=null) bufferSize.invoke(window,a,b);
+            if(windowSize!=null) windowSize.invoke(window,(int)a,(int)b);
+            if(bufferSize!=null) bufferSize.invoke(window,(int)a,(int)b);
         }
         if(kind==0 && cursor!=null) cursor.invoke(window,a,b);
-        if(kind==1 && button!=null) button.invoke(window,0,a,0);
+        if(kind==1 && button!=null) button.invoke(window,0,(int)a,0);
     }
     public static void glfwSwapBuffers(long id) {
         require(id);
@@ -157,7 +175,7 @@ public final class GLFW {
         if(NativeWindow.mouse(id)!=0 && button!=null) button.invoke(id,0,0,0);
         NativeWindow.destroy(id);
         windowSize=null; bufferSize=null; display=0;
-        cursor=null; button=null; window=0;
+        enter=null; cursor=null; button=null; window=0;
     }
     public static void glfwTerminate() {
         if(window!=0) glfwDestroyWindow(window);
