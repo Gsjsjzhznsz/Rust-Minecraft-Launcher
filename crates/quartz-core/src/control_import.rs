@@ -1352,12 +1352,22 @@ fn import_zl2(root: &Value, vp: ViewportSpec) -> Result<ImportReport, String> {
                 }
             }
 
-            // joysticks (ZL2 editor v12+)
-            if let Some(sticks) = layer.get("joysticks").and_then(Value::as_array) {
+            // joystickButtons / joysticks (ZL2 editor v12+)
+            let sticks_arr = layer
+                .get("joystickButtons")
+                .or_else(|| layer.get("joysticks"))
+                .and_then(Value::as_array);
+            if let Some(sticks) = sticks_arr {
                 for s in sticks {
                     idx += 1;
-                    let (x, y, w, h) = zl2_rect(s, 140, 140, vp);
-                    let size = w.max(h).clamp(96, 300);
+                    let (x, y, w, h) = zl2_joystick_rect(s, vp);
+                    let size = w.max(h).clamp(96, 480);
+                    let jvis = match s.get("visibilityType").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+                        Some("in_game") => intersect_vis(vis, "game"),
+                        Some("in_menu") => intersect_vis(vis, "menu"),
+                        Some("always") => intersect_vis(vis, "both"),
+                        _ => if vis == "both" { "game" } else { vis },
+                    };
                     buttons.push(ControlButton {
                         id: format!("zl2_stick_{idx}"),
                         kind: "joystick".into(),
@@ -1366,7 +1376,7 @@ fn import_zl2(root: &Value, vp: ViewportSpec) -> Result<ImportReport, String> {
                         y,
                         w: size,
                         h: size,
-                        visibility: "game".into(),
+                        visibility: jvis.into(),
                         forward_lock: Some(true),
                         layer: Some(lid.clone()),
                         ..Default::default()
@@ -1435,13 +1445,53 @@ fn zl2_rect(item: &Value, default_w: i32, default_h: i32, vp: ViewportSpec) -> (
     let max_x = (vp.width - vp.safe_right - w as f64).max(min_x);
     let min_y = vp.safe_top;
     let max_y = (vp.height - vp.safe_bottom - h as f64).max(min_y);
-    let x = (vp.safe_left + (px / 10000.0) * usable_w)
+    // ZL2 官方定位公式：position.x/y（0..10000 万分比）是相对于 (可用宽 - 控件宽) 与 (可用高 - 控件高) 的比例
+    let span_x = (usable_w - w as f64).max(0.0);
+    let span_y = (usable_h - h as f64).max(0.0);
+    let x = (vp.safe_left + (px / 10000.0) * span_x)
         .round()
         .clamp(min_x, max_x) as i32;
-    let y = (vp.safe_top + (py / 10000.0) * usable_h)
+    let y = (vp.safe_top + (py / 10000.0) * span_y)
         .round()
         .clamp(min_y, max_y) as i32;
     (x, y, w, h)
+}
+
+fn zl2_joystick_rect(item: &Value, vp: ViewportSpec) -> (i32, i32, i32, i32) {
+    let pos = item.get("position").unwrap_or(item);
+    let px = pos.get("x").and_then(Value::as_f64).unwrap_or(1000.0);
+    let py = pos.get("y").and_then(Value::as_f64).unwrap_or(7500.0);
+    let usable_w = vp.usable_w();
+    let usable_h = vp.usable_h();
+    let size = if let Some(sp) = item.get("sizePercentage").and_then(Value::as_f64) {
+        ((sp / 10000.0) * usable_h).round().clamp(96.0, usable_h * 0.6) as i32
+    } else {
+        let (_, _, w, h) = zl2_rect(item, 140, 140, vp);
+        w.max(h)
+    };
+    let min_x = vp.safe_left;
+    let max_x = (vp.width - vp.safe_right - size as f64).max(min_x);
+    let min_y = vp.safe_top;
+    let max_y = (vp.height - vp.safe_bottom - size as f64).max(min_y);
+    let span_x = (usable_w - size as f64).max(0.0);
+    let span_y = (usable_h - size as f64).max(0.0);
+    let x = (vp.safe_left + (px / 10000.0) * span_x)
+        .round()
+        .clamp(min_x, max_x) as i32;
+    let y = (vp.safe_top + (py / 10000.0) * span_y)
+        .round()
+        .clamp(min_y, max_y) as i32;
+    (x, y, size, size)
+}
+
+fn intersect_vis<'a>(layer_vis: &'a str, btn_vis: &'a str) -> &'a str {
+    if btn_vis == "both" {
+        layer_vis
+    } else if layer_vis == "both" {
+        btn_vis
+    } else {
+        btn_vis
+    }
 }
 
 fn zl2_dim(mode: Option<&str>, val: Option<f64>, axis: f64, fallback: i32, vp: ViewportSpec) -> i32 {
@@ -1477,9 +1527,9 @@ fn convert_zl2_button(
 
     let (x, y, w, h) = zl2_rect(b, 64, 52, vp);
     let vis = match b.get("visibilityType").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
-        Some("in_game") => "game",
-        Some("in_menu") => "menu",
-        Some("always") => "both",
+        Some("in_game") => intersect_vis(layer_vis, "game"),
+        Some("in_menu") => intersect_vis(layer_vis, "menu"),
+        Some("always") => intersect_vis(layer_vis, "both"),
         _ => layer_vis,
     };
 
@@ -1575,27 +1625,33 @@ fn convert_zl2_button(
                     }
                 }
             }
-            "launcherevent" | "launcher_event" => match key_str {
-                "SwitchIme" | "SWITCH_IME" => {
-                    actions.push(ControlAction::Special { action: "ime".into() });
+            "launcherevent" | "launcher_event" => {
+                if let Some(mb) = zl2_mouse_name_to_button(key_str) {
+                    actions.push(ControlAction::Mouse { button: mb });
+                } else {
+                    match key_str {
+                        "SwitchIme" | "SWITCH_IME" | "launcher.event.switch_ime" => {
+                            actions.push(ControlAction::Special { action: "ime".into() });
+                        }
+                        "SwitchMenu" | "SWITCH_MENU" | "launcher.event.switch_menu" => {
+                            actions.push(ControlAction::Special { action: "menu".into() });
+                        }
+                        "SwitchMouse" | "SWITCH_MOUSE" | "MouseToggle" => {
+                            actions.push(ControlAction::Special { action: "mouse_toggle".into() });
+                        }
+                        "MouseScrollUp" | "SCROLL_UP" | "launcher.event.scroll_up" | "launcher.event.scroll_up.single" => {
+                            actions.push(ControlAction::Scroll { delta: 1.0 });
+                        }
+                        "MouseScrollDown" | "SCROLL_DOWN" | "launcher.event.scroll_down" | "launcher.event.scroll_down.single" => {
+                            actions.push(ControlAction::Scroll { delta: -1.0 });
+                        }
+                        "HideLayer" | "ToggleControls" => {
+                            actions.push(ControlAction::Special { action: "gui_toggle".into() });
+                        }
+                        _ => {}
+                    }
                 }
-                "SwitchMenu" | "SWITCH_MENU" => {
-                    actions.push(ControlAction::Special { action: "menu".into() });
-                }
-                "SwitchMouse" | "SWITCH_MOUSE" | "MouseToggle" => {
-                    actions.push(ControlAction::Special { action: "mouse_toggle".into() });
-                }
-                "MouseScrollUp" | "SCROLL_UP" => {
-                    actions.push(ControlAction::Scroll { delta: 1.0 });
-                }
-                "MouseScrollDown" | "SCROLL_DOWN" => {
-                    actions.push(ControlAction::Scroll { delta: -1.0 });
-                }
-                "HideLayer" | "ToggleControls" => {
-                    actions.push(ControlAction::Special { action: "gui_toggle".into() });
-                }
-                _ => {}
-            },
+            }
             "sendtext" | "send_text" => {
                 if !key_str.trim().is_empty() {
                     actions.push(ControlAction::SendText {
@@ -2283,5 +2339,96 @@ mod tests {
         assert!(rep.layout.buttons.iter().any(|b| b.key == Some(32) && b.swipeable == Some(true)));
         assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("mouse_toggle")));
         assert!(rep.layout.buttons.iter().any(|b| b.kind == "joystick"));
+    }
+
+    #[test]
+    fn zl2_default_layout_positions_visibility_mouse_ime_and_joystick_buttons() {
+        let raw = r#"{
+            "editorVersion": 12,
+            "info": { "name": { "default": "default" } },
+            "layers": [
+                {
+                    "uuid": "tab",
+                    "name": "tab",
+                    "hide": false,
+                    "visibilityType": "always",
+                    "normalButtons": [
+                        {
+                            "text": { "default": "Esc" },
+                            "position": { "x": 0, "y": 0 },
+                            "buttonSize": { "type": "percentage", "widthPercentage": 2289, "heightPercentage": 1100, "widthReference": "screen_height", "heightReference": "screen_height" },
+                            "visibilityType": "always",
+                            "clickEvents": [{ "type": "key", "key": "GLFW_KEY_ESCAPE" }]
+                        },
+                        {
+                            "text": { "default": "F3" },
+                            "position": { "x": 1154, "y": 0 },
+                            "buttonSize": { "type": "percentage", "widthPercentage": 2289, "heightPercentage": 1100, "widthReference": "screen_height", "heightReference": "screen_height" },
+                            "visibilityType": "always",
+                            "clickEvents": [{ "type": "key", "key": "GLFW_KEY_F3" }]
+                        },
+                        {
+                            "text": { "default": "IME" },
+                            "position": { "x": 2308, "y": 1239 },
+                            "buttonSize": { "type": "percentage", "widthPercentage": 2289, "heightPercentage": 1100, "widthReference": "screen_height", "heightReference": "screen_height" },
+                            "visibilityType": "always",
+                            "clickEvents": [{ "type": "launcher_event", "key": "launcher.event.switch_ime" }]
+                        }
+                    ]
+                },
+                {
+                    "uuid": "control",
+                    "name": "control",
+                    "hide": false,
+                    "visibilityType": "in_game",
+                    "normalButtons": [
+                        {
+                            "text": { "default": "Ctrl" },
+                            "position": { "x": 846, "y": 3105 },
+                            "buttonSize": { "type": "percentage", "widthPercentage": 2621, "heightPercentage": 1100, "widthReference": "screen_height", "heightReference": "screen_height" },
+                            "visibilityType": "always",
+                            "clickEvents": [{ "type": "key", "key": "GLFW_KEY_LEFT_CONTROL" }]
+                        }
+                    ]
+                },
+                {
+                    "uuid": "layer2",
+                    "name": "layer2",
+                    "hide": false,
+                    "visibilityType": "always",
+                    "normalButtons": [
+                        {
+                            "text": { "default": "PRI" },
+                            "position": { "x": 7614, "y": 5480 },
+                            "buttonSize": { "type": "percentage", "widthPercentage": 2150, "heightPercentage": 1380, "widthReference": "screen_height", "heightReference": "screen_height" },
+                            "visibilityType": "always",
+                            "clickEvents": [{ "type": "launcher_event", "key": "GLFW_MOUSE_BUTTON_LEFT" }]
+                        }
+                    ]
+                },
+                {
+                    "uuid": "move",
+                    "name": "move",
+                    "hide": false,
+                    "visibilityType": "in_game",
+                    "joystickButtons": [
+                        {
+                            "position": { "x": 1121, "y": 7953 },
+                            "sizePercentage": 3417
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let vp = ViewportSpec { width: 2400.0, height: 1080.0, density: 3.0, safe_left: 0.0, safe_top: 0.0, safe_right: 0.0, safe_bottom: 0.0 };
+        let rep = import_any_layout_for_viewport(raw, None, None, vp).unwrap();
+        let esc = rep.layout.buttons.iter().find(|b| b.label == "Esc").unwrap();
+        let f3 = rep.layout.buttons.iter().find(|b| b.label == "F3").unwrap();
+        assert!((f3.x - (esc.x + esc.w)).abs() <= 4, "F3 should sit flush next to Esc: esc=({},{}) f3.x={}", esc.x, esc.w, f3.x);
+        let ctrl = rep.layout.buttons.iter().find(|b| b.label == "Ctrl").unwrap();
+        assert_eq!(ctrl.visibility, "game", "in_game layer must restrict always button to game");
+        assert!(rep.layout.buttons.iter().any(|b| b.label == "IME" && b.action.as_deref() == Some("ime")));
+        assert!(rep.layout.buttons.iter().any(|b| b.label == "PRI" && b.kind == "mouse" && b.mouse_button == Some(0)));
+        assert!(rep.layout.buttons.iter().any(|b| b.kind == "joystick" && b.visibility == "game"));
     }
 }
