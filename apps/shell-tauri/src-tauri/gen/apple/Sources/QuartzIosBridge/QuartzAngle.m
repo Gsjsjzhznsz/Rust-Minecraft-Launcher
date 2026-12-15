@@ -6,6 +6,7 @@
 
 #import "QuartzIosBridge.h"
 extern CAMetalLayer *quartz_probe_game_begin(void);
+extern void quartz_probe_result(int result);
 extern void quartz_probe_game_end(CAMetalLayer *layer);
 
 #define LOG(...) quartz_probe_event([NSString stringWithFormat:__VA_ARGS__])
@@ -151,7 +152,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
             glReadPixels(1,1,1,1,0x1908,0x1401,q);
             BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70&&((taps&1)?q[1]>105:q[1]<35);
             if(valid && edge) verified++;
-            LOG(@"Q6f transitions=%d",taps);
+            LOG(@"Q6g transitions=%d",taps);
             lastTouch=taps;
             LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
                 valid?@"OK":@"FAIL");
@@ -199,6 +200,7 @@ int quartz_q6_render(QuartzGLCheck check, void *user) {
         int result=runAngle(layer,YES,check,user);
         dispatch_semaphore_t finished=dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_main_queue(), ^{
+            quartz_probe_result(result);
             quartz_probe_game_end(layer);
             LOG(@"Q6 disposed ready=%d",quartz_ios_surface_ready());
             dispatch_semaphore_signal(finished);
