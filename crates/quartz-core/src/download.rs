@@ -348,6 +348,11 @@ async fn try_chunked_download(
 /// 整流流式下载：候选 URL 直接落盘（不进内存），返回写入字节数。
 async fn stream_url_to_file(client: &reqwest::Client, url: &str, part: &Path) -> Result<u64> {
     use tokio::io::AsyncWriteExt;
+    // run_task already iterates the source list. Do not expand the official
+    // fallback back into the same slow mirror on iOS.
+    #[cfg(target_os = "ios")]
+    let mut resp = client.get(url).send().await?.error_for_status()?;
+    #[cfg(not(target_os = "ios"))]
     let mut resp = crate::mirror::get_stream(client, url).await?;
     let mut out = tokio::fs::File::create(part).await?;
     let mut total: u64 = 0;
@@ -397,7 +402,7 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
 
     // ②③ 分片快路径：size 已知、> 阈值、候选首个源（镜像优先）支持 Range。
     if let (Source::Url(url), Some(size)) = (&task.source, task.size) {
-        if size > BIG_FILE_BYTES {
+        if size > BIG_FILE_BYTES && !cfg!(target_os = "ios") {
             match try_chunked_download(&client, url, size, &part).await {
                 Ok(()) => {
                     crate::eventlog::event(

@@ -41,7 +41,11 @@ pub extern "C" fn quartz_install_vanilla(cb: Notify) {
                 );
             let mut previous = (String::new(), -1);
             while let Some(ev) = rx.recv().await {
-                let pct = ev.percent as i32;
+                let pct = (ev.percent as i32).min(99);
+                if ev.stage == "pending" {
+                    send(cb, 0, pct, &ev.file);
+                    continue;
+                }
                 if !ev.done && ev.error.is_none() && (ev.stage != previous.0 || pct != previous.1) {
                     send(cb, 0, pct, &ev.stage);
                     previous = (ev.stage, pct);

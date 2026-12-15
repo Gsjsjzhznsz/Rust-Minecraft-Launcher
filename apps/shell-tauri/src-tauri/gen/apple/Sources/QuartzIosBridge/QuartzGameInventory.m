@@ -33,7 +33,7 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc) {
     BOOL vanilla=[version[@"id"] isEqual:@"1.20.1"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7B GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q7C GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
     if(!vanilla) return @[];
@@ -58,16 +58,21 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc) {
             if([relative.pathExtension isEqual:@"jar"] && portable.count<512)
                 [portable addObject:path];
         }
-        else missing++;
+        else {
+            missing++;
+            if(missing<=8) quartz_probe_event([NSString stringWithFormat:
+                @"Q7C LIB_MISMATCH file=%@ expected=%@ actual=%lld",
+                relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
+        }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7B LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        @"Q7C LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
         present,missing,lwjgl,conditional,unknown]);
 
     NSString *indexID=dict(version[@"assetIndex"])[@"id"];
     if(![indexID isKindOfClass:NSString.class] || !indexID.length ||
         [indexID rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound) {
-        quartz_probe_event(@"Q7B ASSETS invalid_index_id");
+        quartz_probe_event(@"Q7C ASSETS invalid_index_id");
         return portable.array;
     }
     NSString *index=[mc stringByAppendingPathComponent:
@@ -88,7 +93,7 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc) {
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7B ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
+        @"Q7C ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
         indexID,objects!=nil,checked,missingAssets]);
     return portable.array;
 }

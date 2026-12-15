@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q7B：Use Quartz to install vanilla 1.20.1 and verify the client entry point'
+run-name: '⚠️[PrivateTest]⚠️Q7C：Bound download stalls and audit game GLFW calls'
 on:
   push:
     branches: ['新架构']
@@ -60,7 +60,7 @@ jobs:
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q7B.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q7C.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -308,7 +308,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q7B.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q7C.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           cp "$RUNNER_TEMP/liblwjgl_opengl.dylib" "$APPDIR/Frameworks/"
@@ -347,13 +347,13 @@ jobs:
             grep -w _glDrawArrays "$RUNNER_TEMP/libGLESv2.exports"
           )
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q7B-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q7C-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT"
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q7B[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q7C[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -369,11 +369,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q7B.zip Quartz-JRE17-Q7B.js
-          unzip -tq Quartz-JRE17-Q7B.zip
+          zip -j Quartz-JRE17-Q7C.zip Quartz-JRE17-Q7C.js
+          unzip -tq Quartz-JRE17-Q7C.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q7B.zip
+          path: Quartz-JRE17-Q7C.zip
           archive: false
           if-no-files-found: error

@@ -11,15 +11,16 @@ public final class QuartzProbe {
                     (net.kdt.pojavlaunch.PojavClassLoader) ClassLoader.getSystemClassLoader();
                 output.println("Q6b CLASSLOADER " + loader.getClass().getName());
                 for (int i=4; i<=7; i++) loader.addURL(new File(files[i]).toURI().toURL());
+                auditGlfw(loader);
                 Class<?> check = loader.loadClass("GLCheck");
                 if (check.getClassLoader()!=loader) throw new IllegalStateException("loader mismatch");
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                output.println("Q7B JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
+                output.println("Q7C JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
                 int total=(Integer)check.getMethod("run",long.class,long.class,long.class,long.class)
                     .invoke(null,color,clear,draw,token);
-                output.println("Q7B JAVA_LOOP_END swaps=150 events="+total);
+                output.println("Q7C JAVA_LOOP_END swaps=150 events="+total);
             }
             return true;
         } catch (Throwable failure) {
@@ -28,6 +29,73 @@ public final class QuartzProbe {
             return false;
         }
     }
+    // Inspect references without executing any game code or loading a desktop GLFW.
+    private static void auditGlfw(ClassLoader loader) {
+        if(files.length<9) return;
+        File jar=new File(files[8],"versions/1.20.1/1.20.1.jar");
+        if(!jar.isFile()) return;
+        try(ZipFile zip=new ZipFile(jar)) {
+            var provided=new java.util.HashSet<String>();
+            for(var method:Class.forName("org.lwjgl.glfw.GLFW",false,loader).getDeclaredMethods()) {
+                if(java.lang.reflect.Modifier.isPublic(method.getModifiers()) &&
+                        java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                    var type=java.lang.invoke.MethodType.methodType(method.getReturnType(),method.getParameterTypes());
+                    provided.add(method.getName()+type.toMethodDescriptorString());
+                }
+            }
+            var needed=new java.util.TreeSet<String>();
+            var entries=zip.entries();
+            int skipped=0, classes=0;
+            long budget=128L<<20;
+            while(entries.hasMoreElements()) {
+                var entry=entries.nextElement();
+                if(!entry.getName().endsWith(".class")) continue;
+                long size=entry.getSize();
+                if(size<10 || size>2_097_152 || size>budget) { skipped++; continue; }
+                budget-=size;
+                try(var in=new DataInputStream(new BufferedInputStream(zip.getInputStream(entry)))) {
+                    scanMethods(in,needed);
+                    classes++;
+                } catch(IOException | RuntimeException malformed) { skipped++; }
+            }
+            int total=needed.size();
+            needed.removeAll(provided);
+            output.println("Q7C GLFW_AUDIT classes="+classes+" skipped="+skipped+
+                " required="+total+" missing="+needed.size());
+            needed.stream().limit(96).forEach(name->output.println("Q7C GLFW_MISSING "+name));
+        } catch(IOException | ReflectiveOperationException | RuntimeException | LinkageError error) {
+            output.println("Q7C GLFW_AUDIT failed="+error);
+        }
+    }
+
+    private static void scanMethods(DataInputStream in,java.util.Set<String> needed) throws IOException {
+        if(in.readInt()!=0xcafebabe) throw new IOException("class");
+        in.skipNBytes(4);
+        int count=in.readUnsignedShort();
+        String[] text=new String[count];
+        int[] a=new int[count], b=new int[count];
+        byte[] tags=new byte[count];
+        boolean glfw=false;
+        for(int i=1;i<count;i++) {
+            switch(tags[i]=in.readByte()) {
+                case 1 -> {
+                    text[i]=in.readUTF();
+                    glfw |= "org/lwjgl/glfw/GLFW".equals(text[i]);
+                }
+                case 3,4 -> in.skipNBytes(4);
+                case 5,6 -> { in.skipNBytes(8); i++; }
+                case 7,8,16,19,20 -> a[i]=in.readUnsignedShort();
+                case 9,10,11,12,17,18 -> { a[i]=in.readUnsignedShort(); b[i]=in.readUnsignedShort(); }
+                case 15 -> in.skipNBytes(3);
+                default -> throw new IOException("constant pool tag");
+            }
+        }
+        if(glfw) for(int i=1;i<count;i++) {
+            if(tags[i]==10 && "org/lwjgl/glfw/GLFW".equals(text[a[a[i]]]))
+                needed.add(text[a[b[i]]]+text[b[b[i]]]);
+        }
+    }
+
     private static native int bridgeMask();
     private static native int render();
     // Keep desktop dependencies out of the live LWJGL loader. Never initialize Main here.
@@ -38,42 +106,42 @@ public final class QuartzProbe {
             java.net.URL[] urls=new java.net.URL[args.length-8];
             urls[0]=client.toURI().toURL();
             for(int i=9;i<args.length;i++) urls[i-8]=new File(args[i]).toURI().toURL();
-            log.println("Q7B CLASSPATH portable="+(urls.length-1));
+            log.println("Q7C CLASSPATH portable="+(urls.length-1));
             try(var loader=new java.net.URLClassLoader(urls,ClassLoader.getPlatformClassLoader())) {
                 Class<?> main=Class.forName("net.minecraft.client.main.Main",false,loader);
                 var method=main.getMethod("main",String[].class);
                 boolean valid=main.getClassLoader()==loader && method.getReturnType()==void.class
                     && java.lang.reflect.Modifier.isStatic(method.getModifiers());
-                log.println("Q7B ENTRY linked="+valid+" initialized=false");
+                log.println("Q7C ENTRY linked="+valid+" initialized=false");
                 for(String name:new String[]{"com.mojang.brigadier.CommandDispatcher",
                         "com.google.gson.Gson","org.joml.Matrix4f","org.slf4j.Logger"}) {
                     try {
                         Class.forName(name,false,loader);
-                        log.println("Q7B DEP "+name+" OK");
+                        log.println("Q7C DEP "+name+" OK");
                     } catch(ClassNotFoundException | LinkageError problem) {
-                        log.println("Q7B DEP "+name+" "+problem);
+                        log.println("Q7C DEP "+name+" "+problem);
                     }
                 }
             }
         } catch(IOException | ReflectiveOperationException | LinkageError | RuntimeException failure) {
-            log.println("Q7B ENTRY failed="+failure);
+            log.println("Q7C ENTRY failed="+failure);
         }
     }
 
     private static void inspectClient(File dir,PrintWriter log) {
         File client=new File(dir,"versions/1.20.1/1.20.1.jar");
-        if (!client.isFile()) { log.println("Q7B CLIENT missing"); return; }
+        if (!client.isFile()) { log.println("Q7C CLIENT missing"); return; }
         try (ZipFile zip=new ZipFile(client)) {
             var entry=zip.getEntry("net/minecraft/client/main/Main.class");
-            if(entry==null) { log.println("Q7B CLIENT main_missing"); return; }
+            if(entry==null) { log.println("Q7C CLIENT main_missing"); return; }
             try(DataInputStream in=new DataInputStream(zip.getInputStream(entry))) {
                 if(in.readInt()!=0xcafebabe) throw new IOException("class header");
                 in.readUnsignedShort();
                 int major=in.readUnsignedShort();
-                log.println("Q7B CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
+                log.println("Q7C CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
             }
         } catch(IOException failure) {
-            log.println("Q7B CLIENT unreadable="+failure.getClass().getSimpleName());
+            log.println("Q7C CLIENT unreadable="+failure.getClass().getSimpleName());
         }
     }
     public static void main(String[] args) throws Exception {

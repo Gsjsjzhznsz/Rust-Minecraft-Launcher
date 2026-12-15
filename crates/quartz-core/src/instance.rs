@@ -525,10 +525,23 @@ pub async fn execute_download_plan(
     // ⑥ 并行下载：settings 生效并发（v0.2.66 自动数百量级）、单文件 3 次重试、
     //    SHA-1 校验、.qz-part 原子改名；事件通道 1024（高并发下不背压丢进度）。
     let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::download::ProgressEvent>(1024);
+    // Start large jars before small assets. Avoid hundreds of simultaneous
+    // connections competing with the last large library on mobile networks.
+    #[cfg(target_os = "ios")]
+    let tasks = {
+        let mut ordered = tasks;
+        ordered.sort_by_key(|t| std::cmp::Reverse(t.size.unwrap_or(0)));
+        ordered
+    };
+    #[cfg(target_os = "ios")]
+    let mut remaining = tasks.len();
     let plan = crate::download::DownloadPlan::new(tasks);
     let exec_client = crate::meta::http_client();
     let exec = tokio::spawn(async move {
-        crate::download::execute(&plan, &exec_client, effective_concurrency(), tx).await
+        let limit = effective_concurrency();
+        #[cfg(target_os = "ios")]
+        let limit = limit.min(16);
+        crate::download::execute(&plan, &exec_client, limit, tx).await
     });
 
     let total: u64 = {
@@ -563,7 +576,38 @@ pub async fn execute_download_plan(
         .await;
     }
 
-    while let Some(ev) = rx.recv().await {
+    #[cfg(target_os = "ios")]
+    let mut active = std::collections::BTreeSet::<String>::new();
+    loop {
+        #[cfg(not(target_os = "ios"))]
+        let event = rx.recv().await;
+        #[cfg(target_os = "ios")]
+        let event = match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await {
+            Ok(event) => event,
+            Err(_) => {
+                let name = active.first().map(String::as_str).unwrap_or("校验");
+                let detail = format!("剩余 {remaining} 项 · {name}");
+                send_progress(progress, download_progress("pending", &detail, done_bytes, total, false, None)).await;
+                continue;
+            }
+        };
+        let Some(ev) = event else { break };
+        #[cfg(target_os = "ios")]
+        {
+            use crate::download::ProgressEvent::*;
+            match &ev {
+                TaskStart { label } => { active.insert(label.clone()); }
+                TaskSkipped { label } | TaskDone { label, .. } | TaskFailed { label, .. } => {
+                    active.remove(label);
+                    remaining = remaining.saturating_sub(1);
+                    if remaining <= 8 && remaining > 0 {
+                        let name = active.first().map(String::as_str).unwrap_or("校验");
+                        let detail = format!("剩余 {remaining} 项 · {name}");
+                        send_progress(progress, download_progress("pending", &detail, done_bytes, total, false, None)).await;
+                    }
+                }
+            }
+        }
         match ev {
             crate::download::ProgressEvent::TaskStart { label } => {
                 if let Some((s, _, _)) = meta_by_label.get(&label) {
@@ -624,7 +668,7 @@ pub async fn execute_download_plan(
     if summary.failed > 0 || failure.is_some() {
         let detail = failure.unwrap_or_default();
         return Err(crate::error::Error::Other(format!(
-            "部分文件下载失败（已自动重试 3 次）：{detail}"
+            "部分文件下载失败（已自动重试）：{detail}"
         )));
     }
 
