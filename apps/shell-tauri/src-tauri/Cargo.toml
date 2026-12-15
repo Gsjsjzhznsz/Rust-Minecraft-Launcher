@@ -65,3 +65,9 @@ libc = "0.2"
 [lib]
 name = "quartz_shell_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# Android CI 走 tauri android build --debug（保留 debug keystore 覆盖安装），
+# 默认 opt-level=0 会让 libquartz_shell_lib.so 膨胀到 108MB+；启用尺寸优化可缩减 ~80MB。
+[profile.dev]
+opt-level = "s"
+debug = 0

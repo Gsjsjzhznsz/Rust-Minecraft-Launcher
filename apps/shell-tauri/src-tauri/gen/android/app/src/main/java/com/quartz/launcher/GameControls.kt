@@ -111,6 +111,7 @@ class GameControls(
         // v0.2.9：光标允许画进 padding 区（状态栏/手势条上层），边缘触摸不裁剪
         clipChildren = false
         clipToPadding = false
+        setWillNotDraw(true)
 
         // ---- 隐藏输入框（软键盘文本 -> sendChar）----
         hiddenInput = EditText(context).apply {
@@ -161,6 +162,9 @@ class GameControls(
             // v0.2.9：padding 变化会平移光标（子视图位置 = padding + translation），
             // 用户尚未触摸时重新居中一次；已跟随触摸则不扰动
             if (!cursorFollowed && cursorView.visibility == View.VISIBLE) centerCursor()
+            if (activeLayout != null && width >= 320 && height >= 200) {
+                post { repositionLayoutButtons() }
+            }
             insets
         }
 
@@ -345,7 +349,7 @@ class GameControls(
             ?: ControlLayoutStore.readVirtualMouseEnabled(context)
         cursorView.visibility = if (!grabbed && vmOn) View.VISIBLE else View.GONE
         refreshButtonVisibilities(grabbed)
-        alpha = if (grabbed) 1f else 0.85f
+        // 始终保持容器 alpha = 1f，避免 Android 在 SurfaceView 上方创建全屏离屏合成层导致虚拟鼠标开启后画面发白
     }
 
     /** 刷新所有控件显隐（综合 grab 状态、图层/抽屉状态、guiHidden 开关）。 */
