@@ -140,7 +140,7 @@
 <section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>下载</h2>
-    <p class="page-sub">安装 Minecraft 游戏版本与模组加载器，或从 Modrinth / CurseForge 获取整合包、模组、资源包与光影。</p>
+    <p class="page-sub">安装游戏版本、加载器、模组、资源包与光影。</p>
   </div>
 
   <div class="dl-layout rise" style="--i:1">
@@ -278,7 +278,7 @@
                 <span class="badge badge-ok">基版本已安装</span>
               {/if}
             </div>
-            <p class="page-sub">选择安装方式：原版可直接下载；选择加载器后会自动补齐基版本与组件。</p>
+            <p class="page-sub">原版直接安装，选加载器会自动补齐依赖。</p>
 
             <div class="loader-grid">
               {#each gameLoaders as l (l.id)}
@@ -393,7 +393,7 @@
             <span class="badge badge-dim">{favoriteState.list.length} 项</span>
           </div>
           {#if favoriteState.list.length === 0}
-            <div class="list-note">暂无收藏：在模组、资源包、光影或整合包详情中点击「收藏」即可保存</div>
+            <div class="list-note">暂无收藏，可在资源详情页点击「收藏」保存。</div>
           {:else}
             {#each favoriteState.list as f, i (f.project_id + f.kind)}
               <div class="v-row">

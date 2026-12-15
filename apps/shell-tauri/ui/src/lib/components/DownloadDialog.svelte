@@ -158,7 +158,7 @@
       <div class="dlg-col">
         <div class="dlg-col-title">选择安装目标版本（可多选）</div>
         {#if (instancesState.list ?? []).length === 0}
-          <div class="list-note">暂无已安装版本 —— 请先在「下载 · 游戏」分区安装一个版本</div>
+          <div class="list-note">暂无已安装版本，请先下载一个游戏版本。</div>
         {:else}
           <div class="dlg-list">
             {#each instancesState.list ?? [] as inst (inst.id)}

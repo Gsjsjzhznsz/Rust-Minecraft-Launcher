@@ -115,7 +115,7 @@
 <section class="page">
   <div class="page-head rise" style="--i:0">
     <h2>日志与诊断</h2>
-    <p class="page-sub">遇到卡死或闪退，直接点下方一键复制或生成链接发给开发者，无需手动翻文件。</p>
+    <p class="page-sub">遇到闪退可直接一键复制或导出日志。</p>
   </div>
 
   <!-- 0. 顶部一键排障条（单点汇总：环境 + 最新启动/启动器/引擎/崩溃日志 + 控制台） -->

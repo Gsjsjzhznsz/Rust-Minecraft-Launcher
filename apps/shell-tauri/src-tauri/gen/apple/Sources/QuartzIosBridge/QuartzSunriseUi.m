@@ -45,6 +45,11 @@ static void quartz_sunrise_send_turn(float dyaw, float dpitch) {
     fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_turn");
     if (fn) fn(dyaw, dpitch);
 }
+static void quartz_sunrise_send_resize(uint32_t w, uint32_t h) {
+    typedef void (*fn_t)(uint32_t, uint32_t);
+    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_resize");
+    if (fn) fn(w, h);
+}
 static void quartz_sunrise_send_mouse(int button, int pressed) {
     typedef void (*fn_t)(int, int);
     static fn_t fn = NULL;
@@ -101,6 +106,22 @@ static long g_sunrise_touch_seq = 0;
         [self updateCursorVisual];
     }
     return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat scale = self.window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
+    CGSize sz = self.bounds.size;
+    uint32_t pw = (uint32_t)lround(sz.width * scale);
+    uint32_t ph = (uint32_t)lround(sz.height * scale);
+    if (pw > 0 && ph > 0) {
+        CAMetalLayer *ml = (CAMetalLayer *)self.layer;
+        ml.contentsScale = scale;
+        if ((uint32_t)lround(ml.drawableSize.width) != pw || (uint32_t)lround(ml.drawableSize.height) != ph) {
+            ml.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
+            quartz_sunrise_send_resize(pw, ph);
+        }
+    }
 }
 
 #pragma mark - QuartzControlsSurfaceDelegate

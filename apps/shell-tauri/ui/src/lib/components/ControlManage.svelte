@@ -351,7 +351,7 @@
   {#if !editing}
     <p class="page-sub">
       多布局并存 / 可视化编辑 / 导入导出 JSON / 设为启用 —— 布局经 game_root/controls/
-      交给原生 GameControls 渲染；「经典布局」为内置流式排布（无需配置，始终可用）。
+      「经典布局」为内置默认方案，随时可切回。
       修改在下次启动游戏时生效。
     </p>
 
@@ -470,7 +470,7 @@
       {#if repoLoading && repoItems.length === 0}
         <div class="dim">正在同步 FCL / Prisma iOS / Pojav / ZL2 控件仓库…</div>
       {:else if filteredRepoItems.length === 0}
-        <div class="dim">没有匹配的远端控件，可尝试更换关键词或点「刷新仓库」。</div>
+        <div class="dim">未找到匹配控件，可换关键词或刷新仓库。</div>
       {:else}
         <div class="repo-list">
           {#each filteredRepoItems.slice(0, repoLimit) as item (item.id)}
@@ -530,9 +530,9 @@
     {#if showImport}
       <div class="layout-row" style="flex-direction:column;align-items:stretch;gap:8px">
         <div class="dim">
-          原生直读运行（无损保留原 JSON，运行时按真机分辨率与安全区实时求值）：<b>PojavLauncher / Mojo / Amethyst</b>（含抽屉、动态坐标、特殊键码）、
-          <b>Fold Craft Launcher (FCL)</b>（含控件组、摇杆、指令、自动保持）、
-          <b>Zalith Launcher 2 (ZL2)</b>（含多图层、样式、摇杆、事件）及 <b>Quartz</b> 原生布局。
+          原生支持 <b>Pojav / Prisma</b>、
+          <b>FCL</b>、
+          <b>Zalith 2</b> 及 <b>Quartz</b> 布局，按屏幕实时适配。
         </div>
         <div class="ops-row">
           <label class="btn btn-sm btn-ghost" style="cursor:pointer">

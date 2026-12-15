@@ -504,9 +504,9 @@
             <button class="btn btn-sm btn-danger" disabled={skinBusy} onclick={cardClearCape}>移除披风</button>
           {/if}
         </div>
-        <p class="acc-pv-hint">拖拽旋转 · 双指缩放 · 画布下方工具条可切动画与视角（不遮挡模型）</p>
+        <p class="acc-pv-hint">拖拽旋转 · 双指缩放</p>
       {:else}
-        <p class="acc-pv-hint">添加账号后此处显示当前账号的皮肤预览，支持上传皮肤与披风。</p>
+        <p class="acc-pv-hint">添加账号后可预览并更换皮肤与披风。</p>
       {/if}
 
       <button class="btn btn-primary acc-add" onclick={() => (loginOpen = true)}>添加账号</button>
@@ -616,10 +616,10 @@
           启动器，与 Mojang/Microsoft 无从属关系。
         </div>
       {:else if loginMethod === "microsoft"}
-        <p class="page-sub">设备码流程：验证代码自动复制到剪贴板 → 浏览器完成授权 → 自动回到应用</p>
+        <p class="page-sub">验证码自动复制，浏览器授权后返回即可。</p>
         {#if settingsState.azureState.startsWith("未配置")}
           <div class="alert alert-warn" style="margin-top:8px">
-            首次使用微软登录需要配置一次 Azure Public Client ID（参照实现/FCL 为内置凭据；本项目凭据由使用者自备）。
+            首次微软登录需填写一次 Azure Client ID。
             <div class="add-row" style="margin-top:8px">
               <input placeholder="Azure client_id（GUID）" autocomplete="off" bind:value={azureInput} />
               <button class="btn btn-sm btn-primary" onclick={() => saveAzureClientId(azureInput.trim())}>保存</button>
@@ -707,7 +707,7 @@
       </div>
       <p class="page-sub">
         本地皮肤经内置 Yggdrasil 皮肤服务（authlib-injector）注入游戏，
-        离线/微软账号均生效；第三方服务器与原版多人皮肤不变。
+        本地生效，不影响正版多人皮肤。
       </p>
       <div class="skin-preview">
         <SkinModel3D dataUrl={skinInfo.dataUrl ?? defaultSkin} model={skinModel} capeUrl={skinInfo.capeUrl} height={280} />

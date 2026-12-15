@@ -176,7 +176,7 @@
     {#if permBanners.main}
       <div class="perm-banner" transition:fade>
         <span class="perm-banner-text">
-          未授予完整文件权限：游戏文件保存在应用私有目录，卸载应用会丢失。建议授权后使用标准目录（可浏览、卸载不丢）。
+          未授文件权限：数据暂存私有目录，卸载会丢失。建议授权以防丢失。
         </span>
         <button class="btn btn-sm btn-primary" onclick={requestPermission}>立即授权</button>
       </div>

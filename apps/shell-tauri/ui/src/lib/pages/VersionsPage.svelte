@@ -343,7 +343,7 @@
 <section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>版本管理</h2>
-    <p class="page-sub">管理已安装的 Minecraft 实例、独立内存与渲染器，以及各版本的模组、资源包、光影与存档。</p>
+    <p class="page-sub">管理实例配置、模组、资源包、光影与存档。</p>
   </div>
 
   <div class="vm-layout rise" style="--i:1">
@@ -570,7 +570,7 @@
                         {/each}
                       </select>
                     </div>
-                    <p class="hint">单版本设置优先于全局设置；渲染层需先在设置中下载安装。</p>
+                    <p class="hint">单版本设置优先于全局设置。</p>
                   {:else if vTab === "servers"}
                     <div class="kv kv-row">
                       <span class="kv-key">多人联机服务器</span>
@@ -680,7 +680,7 @@
                       {/if}
                     </div>
                     {#if vTab === "mods"}
-                      <p class="hint">禁用模组会为文件添加 .disabled 后缀，文件保留且随时可重新启用。</p>
+                      <p class="hint">禁用仅重命名文件，随时可恢复。</p>
                     {/if}
                   {/if}
                 </div>

@@ -100,7 +100,7 @@
   {/each}
 </div>
 <p class="motion-note">
-  动效只解释行为，不做装饰：仅动 transform / opacity，短路径更快、容器更大更慢；
+  轻量化过渡动效，
   系统级 prefers-reduced-motion 与上面的开关相互独立、任一生效即全关。
 </p>
 
