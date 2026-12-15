@@ -553,7 +553,90 @@ pub fn prepare_device_no_jit<F: Fn(usize, usize)>(on_progress: F) -> Result<()> 
         out.join("sunrise-prepare.json"),
         serde_json::to_vec_pretty(&stamp).map_err(|e| Error::Other(e.to_string()))?,
     )?;
+    let _ = ensure_fluid_state_definitions(&out)?;
     Ok(())
+}
+
+/// Vanilla 26.3 流体状态定义表，与上游 `VanillaBlockBehaviourExporter.java` 及
+/// `sunrise_world::fluid_definitions::load` 校验规则完全一致。
+pub fn vanilla_fluid_state_definitions() -> serde_json::Value {
+    serde_json::json!({
+        "minecraft:empty": {
+            "properties": {},
+            "default": { "id": "minecraft:empty" }
+        },
+        "minecraft:flowing_water": {
+            "properties": {
+                "falling": ["true", "false"],
+                "level": ["1", "2", "3", "4", "5", "6", "7", "8"]
+            },
+            "default": {
+                "id": "minecraft:flowing_water",
+                "properties": { "falling": "false", "level": "1" }
+            }
+        },
+        "minecraft:water": {
+            "properties": {
+                "falling": ["true", "false"]
+            },
+            "default": {
+                "id": "minecraft:water",
+                "properties": { "falling": "false" }
+            }
+        },
+        "minecraft:flowing_lava": {
+            "properties": {
+                "falling": ["true", "false"],
+                "level": ["1", "2", "3", "4", "5", "6", "7", "8"]
+            },
+            "default": {
+                "id": "minecraft:flowing_lava",
+                "properties": { "falling": "false", "level": "1" }
+            }
+        },
+        "minecraft:lava": {
+            "properties": {
+                "falling": ["true", "false"]
+            },
+            "default": {
+                "id": "minecraft:lava",
+                "properties": { "falling": "false" }
+            }
+        }
+    })
+}
+
+/// 检查已修补资源目录中的 `block-behaviours.json`，若缺少 `fluid_state_definitions`
+///（旧版 `hzr-device` 导出产物在升级 Sunrise 26.3 引擎后会触发
+/// `fluid_state_definitions Missing: re-run sunrise-prepare`），原地补齐并写回。
+/// 返回 `Ok(true)` 表示已补齐，`Ok(false)` 表示已存在或文件尚不存在。
+pub fn ensure_fluid_state_definitions(resources_root: &Path) -> Result<bool> {
+    let path = resources_root.join("block-behaviours.json");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    // 快速路径：已经包含 fluid_state_definitions 时避免整份 10MB JSON 反序列化
+    if raw.contains("\"fluid_state_definitions\"") {
+        return Ok(false);
+    }
+    let mut doc: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| Error::Other(format!("解析 block-behaviours.json 失败：{e}")))?;
+    let Some(obj) = doc.as_object_mut() else {
+        return Ok(false);
+    };
+    if obj.contains_key("fluid_state_definitions") {
+        return Ok(false);
+    }
+    obj.insert(
+        "fluid_state_definitions".to_string(),
+        vanilla_fluid_state_definitions(),
+    );
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(&doc).map_err(|e| Error::Other(e.to_string()))?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(true)
 }
 
 fn resolve_asset_index_path(assets_root: &Path) -> Result<PathBuf> {
@@ -1867,6 +1950,35 @@ pub fn launch_command(opts: &LaunchOptions) -> Result<std::process::Command> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ensure_fluid_state_definitions_patches_legacy_behaviour_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "quartz-sunrise-fluid-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("block-behaviours.json");
+        std::fs::write(
+            &path,
+            r#"{"blocks":[],"states":[],"items":{},"fluids":["minecraft:empty","minecraft:flowing_water","minecraft:water","minecraft:flowing_lava","minecraft:lava"],"fire":{}}"#,
+        )
+        .unwrap();
+
+        assert!(super::ensure_fluid_state_definitions(&dir).unwrap());
+        // Second call is a fast no-op
+        assert!(!super::ensure_fluid_state_definitions(&dir).unwrap());
+
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let defs = doc["fluid_state_definitions"].as_object().unwrap();
+        assert_eq!(defs.len(), 5);
+        assert_eq!(defs["minecraft:empty"]["default"]["id"], "minecraft:empty");
+        assert_eq!(defs["minecraft:water"]["default"]["properties"]["falling"], "false");
+        assert_eq!(defs["minecraft:flowing_water"]["default"]["properties"]["level"], "1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use crate::model::AssetObject;
     use serde_json::json;

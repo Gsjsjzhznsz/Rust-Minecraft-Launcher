@@ -820,19 +820,44 @@ fn parse_fcl_view_data(
     }
 }
 
-fn fcl_coord_x(v: f64, vp: ViewportSpec) -> i32 {
-    // FCL 使用 0..1000 千分比坐标
-    let usable_w = vp.usable_w();
-    (vp.safe_left + (v / 1000.0) * usable_w)
+fn fcl_coord_x(v: f64, w: i32, vp: ViewportSpec) -> i32 {
+    // FCL 使用 0..1000 千分比坐标，相对于 (可用宽 - 控件宽)
+    let span = (vp.usable_w() - w as f64).max(0.0);
+    let min_x = vp.safe_left;
+    let max_x = (vp.width - vp.safe_right - w as f64).max(min_x);
+    (vp.safe_left + (v / 1000.0) * span)
         .round()
-        .clamp(vp.safe_left, (vp.width - vp.safe_right - 24.0).max(vp.safe_left)) as i32
+        .clamp(min_x, max_x) as i32
 }
 
-fn fcl_coord_y(v: f64, vp: ViewportSpec) -> i32 {
-    let usable_h = vp.usable_h();
-    (vp.safe_top + (v / 1000.0) * usable_h)
+fn fcl_coord_y(v: f64, h: i32, vp: ViewportSpec) -> i32 {
+    // FCL 使用 0..1000 千分比坐标，相对于 (可用高 - 控件高)
+    let span = (vp.usable_h() - h as f64).max(0.0);
+    let min_y = vp.safe_top;
+    let max_y = (vp.height - vp.safe_bottom - h as f64).max(min_y);
+    (vp.safe_top + (v / 1000.0) * span)
         .round()
-        .clamp(vp.safe_top, (vp.height - vp.safe_bottom - 24.0).max(vp.safe_top)) as i32
+        .clamp(min_y, max_y) as i32
+}
+
+fn parse_fcl_visibility<'a>(base: &Value, fallback: &'a str) -> &'a str {
+    if let Some(s) = base.get("visibilityType").and_then(Value::as_str) {
+        return match s {
+            "IN_GAME" => "game",
+            "MENU" | "IN_MENU" => "menu",
+            "ALWAYS" => "both",
+            _ => fallback,
+        };
+    }
+    if let Some(n) = base.get("visibilityType").and_then(Value::as_i64) {
+        return match n {
+            1 => "game",
+            2 => "menu",
+            0 => "both",
+            _ => fallback,
+        };
+    }
+    fallback
 }
 
 fn fcl_size(size_type: &str, val: f64, axis_len: f64, vp: ViewportSpec) -> i32 {
@@ -854,12 +879,13 @@ fn convert_fcl_button(
     _warnings: &mut Vec<String>,
 ) -> Option<ControlButton> {
     let base = b.get("baseInfo").unwrap_or(b);
-    let label = base
+    // 真实 FCL 布局的 `text` 在按钮顶层对象 `b` 上，仅少数旧/手写样例放在 `baseInfo.text`。
+    // 若显式为空字符串 `""`（例如 MCPE/MBE 分层底框或无字触控区），保留空串，不再强塞「键」。
+    let raw_text_opt = b
         .get("text")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("键")
-        .to_string();
+        .or_else(|| base.get("text"))
+        .and_then(Value::as_str);
+    let label = raw_text_opt.map(|s| s.trim().to_string()).unwrap_or_default();
 
     let x_pos = base.get("xPosition").and_then(Value::as_f64).unwrap_or(500.0);
     let y_pos = base.get("yPosition").and_then(Value::as_f64).unwrap_or(500.0);
@@ -901,15 +927,9 @@ fn convert_fcl_button(
         h_axis,
         vp,
     );
-    let x = fcl_coord_x(x_pos, vp).min(((vp.width - vp.safe_right) as i32 - w).max(vp.safe_left as i32));
-    let y = fcl_coord_y(y_pos, vp).min(((vp.height - vp.safe_bottom) as i32 - h).max(vp.safe_top as i32));
-
-    let vis = match base.get("visibilityType").and_then(Value::as_str) {
-        Some("IN_GAME") => "game",
-        Some("MENU") => "menu",
-        Some("ALWAYS") => "both",
-        _ => group_vis,
-    };
+    let x = fcl_coord_x(x_pos, w, vp);
+    let y = fcl_coord_y(y_pos, h, vp);
+    let vis = parse_fcl_visibility(base, group_vis);
 
     let event = b.get("event").unwrap_or(b);
     let has_action = |ev: &Value| -> bool {
@@ -965,6 +985,9 @@ fn convert_fcl_button(
         if let Some(sc) = style.get("strokeColor").and_then(Value::as_i64) {
             if sc != 0 {
                 btn.stroke_color = Some(argb_int_to_hex(sc));
+            } else {
+                // FCL 中 strokeColor == 0 表示透明描边，显式写 #00000000 避免端侧回落成默认白边
+                btn.stroke_color = Some("#00000000".into());
             }
         }
         if let Some(sw) = style.get("strokeWidth").and_then(Value::as_f64) {
@@ -1052,12 +1075,10 @@ fn convert_fcl_button(
 
     // FCL MCPE 常使用无事件按钮作为装饰性 UI 面板 / 标题文字 / 分隔框
     let has_visual = btn.bg_color.as_deref().is_some_and(|c| !c.starts_with("#00"))
-        || btn.stroke_width.is_some_and(|w| w > 0.0)
-        || base.get("text").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
+        || (btn.stroke_width.is_some_and(|w| w > 0.0)
+            && btn.stroke_color.as_deref().is_none_or(|c| !c.starts_with("#00")))
+        || !btn.label.trim().is_empty();
     if has_visual {
-        if base.get("text").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
-            btn.label.clear();
-        }
         btn.kind = "label".into();
         return Some(btn);
     }
@@ -1194,19 +1215,36 @@ fn convert_fcl_direction(
     let base = d.get("baseInfo").unwrap_or(d);
     let x_pos = base.get("xPosition").and_then(Value::as_f64).unwrap_or(100.0);
     let y_pos = base.get("yPosition").and_then(Value::as_f64).unwrap_or(650.0);
-    let max_stick = (vp.usable_h() * 0.45).round().max(280.0) as i32;
-    let size = fcl_size(
-        base.get("sizeType").and_then(Value::as_str).unwrap_or("PERCENTAGE"),
+    let size_type = base.get("sizeType").and_then(Value::as_str).unwrap_or("PERCENTAGE");
+    let size_axis = match base
+        .get("percentageWidth")
+        .or_else(|| base.get("percentageSize"))
+        .and_then(|p| p.get("reference"))
+        .and_then(Value::as_str)
+    {
+        Some("SCREEN_WIDTH") => vp.usable_w(),
+        _ => vp.usable_h(),
+    };
+    let size_val = if size_type == "ABSOLUTE" {
         base.get("absoluteSize")
-            .or_else(|| base.get("percentageSize").and_then(|p| p.get("size")))
+            .or_else(|| base.get("absoluteWidth"))
             .and_then(Value::as_f64)
-            .unwrap_or(200.0),
-        vp.usable_h(),
-        vp,
-    )
-    .clamp(110, max_stick);
-    let x = fcl_coord_x(x_pos, vp).min(((vp.width - vp.safe_right) as i32 - size).max(vp.safe_left as i32));
-    let y = fcl_coord_y(y_pos, vp).min(((vp.height - vp.safe_bottom) as i32 - size).max(vp.safe_top as i32));
+            .unwrap_or(200.0)
+    } else {
+        base.get("percentageSize")
+            .and_then(|p| p.get("size"))
+            .or_else(|| base.get("percentageWidth").and_then(|p| p.get("size")))
+            .or_else(|| base.get("absoluteSize"))
+            .or_else(|| base.get("absoluteWidth"))
+            .and_then(Value::as_f64)
+            .unwrap_or(200.0)
+    };
+    let max_stick = (vp.usable_h() * 0.45).round().max(280.0) as i32;
+    let size = fcl_size(size_type, size_val, size_axis, vp).clamp(110, max_stick);
+    let x = fcl_coord_x(x_pos, size, vp);
+    let y = fcl_coord_y(y_pos, size, vp);
+    // 方向键/摇杆属于游戏内移动控件，优先读 baseInfo.visibilityType，未指定时默认仅游戏内显示
+    let dir_vis = parse_fcl_visibility(base, if group_vis == "both" { "game" } else { group_vis });
     let dir_style = d.get("style").and_then(|s| {
         if s.is_object() {
             Some(s)
@@ -1247,7 +1285,7 @@ fn convert_fcl_direction(
                 y: by.clamp(vp.safe_top as i32, (vp.height - vp.safe_bottom) as i32 - cell),
                 w: cell,
                 h: cell,
-                visibility: group_vis.into(),
+                visibility: dir_vis.into(),
                 swipeable: Some(true),
                 double_tap_sprint: if code == 87 { Some(true) } else { None },
                 layer: layer_id.map(str::to_string),
@@ -1273,7 +1311,7 @@ fn convert_fcl_direction(
             y,
             w: size,
             h: size,
-            visibility: "game".into(),
+            visibility: dir_vis.into(),
             forward_lock: Some(true),
             layer: layer_id.map(str::to_string),
             bg_color: bg_c,
@@ -2213,6 +2251,58 @@ mod tests {
         assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("send_text") && b.text.as_deref() == Some("/gamemode creative")));
         assert!(rep.layout.buttons.iter().any(|b| b.action.as_deref() == Some("mouse_toggle")));
         assert!(rep.layout.buttons.iter().any(|b| b.kind == "joystick"));
+    }
+
+    #[test]
+    fn fcl_mcpe_top_level_text_transparent_stroke_and_direction_visibility() {
+        let raw = r#"{
+            "name": "MBE键位（基岩版触控）",
+            "buttonStyles": [
+                { "name": "基岩版触控•按", "textColor": -1526726656, "textSize": 25, "strokeColor": 0, "strokeWidth": 27, "cornerRadius": 30, "fillColor": 3750204 }
+            ],
+            "directionStyles": [
+                { "name": "基岩版方向键—", "styleType": "BUTTON", "buttonStyle": { "fillColor": 2017016124, "strokeColor": 2013265920, "textColor": -1526726656 } }
+            ],
+            "viewGroups": [
+                {
+                    "id": "main",
+                    "name": "主层",
+                    "visibility": "VISIBLE",
+                    "viewData": {
+                        "buttonList": [
+                            {
+                                "id": "b1",
+                                "text": "❏",
+                                "style": "基岩版触控•按",
+                                "baseInfo": { "visibilityType": "IN_GAME", "xPosition": 297, "yPosition": 832, "sizeType": "PERCENTAGE", "percentageWidth": { "reference": "SCREEN_HEIGHT", "size": 145 }, "percentageHeight": { "reference": "SCREEN_HEIGHT", "size": 145 } },
+                                "event": { "pressEvent": { "outputKeycodes": [1001] } }
+                            },
+                            {
+                                "id": "b2",
+                                "text": "",
+                                "style": "基岩版触控•按",
+                                "baseInfo": { "visibilityType": "IN_GAME", "xPosition": 500, "yPosition": 500, "sizeType": "PERCENTAGE", "percentageWidth": { "reference": "SCREEN_HEIGHT", "size": 100 }, "percentageHeight": { "reference": "SCREEN_HEIGHT", "size": 100 } },
+                                "event": { "pressEvent": { "outputKeycodes": [57] } }
+                            }
+                        ],
+                        "directionList": [
+                            {
+                                "id": "d1",
+                                "style": "基岩版方向键—",
+                                "baseInfo": { "visibilityType": "IN_GAME", "xPosition": 50, "yPosition": 900, "sizeType": "PERCENTAGE", "percentageWidth": { "reference": "SCREEN_WIDTH", "size": 200 }, "percentageHeight": { "reference": "SCREEN_WIDTH", "size": 200 } }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }"#;
+        let rep = import_any_layout(raw, None, None).unwrap();
+        let b1 = rep.layout.buttons.iter().find(|b| b.label == "❏").expect("top-level text ❏ must be preserved");
+        assert_eq!(b1.stroke_color.as_deref(), Some("#00000000"), "strokeColor==0 must stay transparent");
+        assert_eq!(b1.visibility, "game");
+        assert!(!rep.layout.buttons.iter().any(|b| b.label == "键"), "explicit empty text must never become literal 键");
+        let w_btn = rep.layout.buttons.iter().find(|b| b.label == "W").expect("WASD direction pad must exist");
+        assert_eq!(w_btn.visibility, "game", "direction pad must obey IN_GAME visibility");
     }
 
     #[test]
