@@ -159,7 +159,7 @@ fn prepared_root() -> Result<std::path::PathBuf, String> {
             root.display()
         ));
     }
-    if let Ok(true) = quartz_core::sunrise::ensure_fluid_state_definitions(&root) {
+    if let Ok(true) = quartz_core::sunrise::ensure_prepared_compat(&root) {
         crate::launcher_log("[SUNRISE-iOS] patched missing fluid_state_definitions into block-behaviours.json");
     }
     Ok(root)

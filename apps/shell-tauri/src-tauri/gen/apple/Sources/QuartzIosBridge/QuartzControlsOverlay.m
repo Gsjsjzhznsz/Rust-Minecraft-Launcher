@@ -1027,10 +1027,13 @@ static NSDictionary *q_ios_default_layout(void) {
         btn.onClickBlock = ^{
             QuartzControlsOverlay *s = wSelf;
             if (!s || targets.count == 0) return;
-            BOOL next = ![s->_layerVisible[targets[0]] boolValue];
-            for (NSString *t in targets) { s->_layerVisible[t] = @(next); }
-            wBtn.toggleActive = next;
-            [wBtn applyVisualActive:next];
+            for (NSString *t in targets) {
+                BOOL cur = s->_layerVisible[t] ? [s->_layerVisible[t] boolValue] : NO;
+                s->_layerVisible[t] = @(!cur);
+            }
+            BOOL active = [s->_layerVisible[targets[0]] boolValue];
+            wBtn.toggleActive = active;
+            [wBtn applyVisualActive:active];
             [s refreshVisibility];
         };
         return btn;
@@ -1090,10 +1093,13 @@ static NSDictionary *q_ios_default_layout(void) {
             btn.onClickBlock = ^{
                 QuartzControlsOverlay *s = wSelf;
                 if (!s || targets.count == 0) return;
-                BOOL next = ![s->_layerVisible[targets[0]] boolValue];
-                for (NSString *t in targets) { s->_layerVisible[t] = @(next); }
-                wBtn.toggleActive = next;
-                [wBtn applyVisualActive:next];
+                for (NSString *t in targets) {
+                    BOOL cur = s->_layerVisible[t] ? [s->_layerVisible[t] boolValue] : NO;
+                    s->_layerVisible[t] = @(!cur);
+                }
+                BOOL active = [s->_layerVisible[targets[0]] boolValue];
+                wBtn.toggleActive = active;
+                [wBtn applyVisualActive:active];
                 [s refreshVisibility];
             };
         }
@@ -1139,16 +1145,16 @@ static NSDictionary *q_ios_default_layout(void) {
         } else if ([type isEqualToString:@"toggleLayers"]) {
             NSArray *layers = [a[@"layers"] isKindOfClass:[NSArray class]] ? a[@"layers"] : nil;
             if (layers.count > 0) {
-                NSString *first = [layers[0] isKindOfClass:[NSString class]] ? layers[0] : @"";
-                if (first.length > 0) {
-                    BOOL next = ![_layerVisible[first] boolValue];
-                    for (id lid in layers) {
-                        if ([lid isKindOfClass:[NSString class]] && [(NSString *)lid length] > 0) {
-                            _layerVisible[(NSString *)lid] = @(next);
-                        }
+                BOOL changed = NO;
+                for (id lid in layers) {
+                    if ([lid isKindOfClass:[NSString class]] && [(NSString *)lid length] > 0) {
+                        NSString *k = (NSString *)lid;
+                        BOOL cur = _layerVisible[k] ? [_layerVisible[k] boolValue] : NO;
+                        _layerVisible[k] = @(!cur);
+                        changed = YES;
                     }
-                    [self refreshVisibility];
                 }
+                if (changed) [self refreshVisibility];
             }
         } else if ([type isEqualToString:@"special"]) {
             NSString *act = [a[@"action"] isKindOfClass:[NSString class]] ? a[@"action"] : @"";
@@ -1232,8 +1238,9 @@ static NSDictionary *q_ios_default_layout(void) {
             if (!spec) continue;
             CGFloat x = [spec[@"x"] doubleValue] / uiScale;
             CGFloat y = [spec[@"y"] doubleValue] / uiScale;
-            CGFloat w = MAX(22.0, [spec[@"w"] doubleValue] / uiScale);
-            CGFloat h = MAX(22.0, [spec[@"h"] doubleValue] / uiScale);
+            CGFloat minDim = v.userInteractionEnabled ? 16.0 : 1.0;
+            CGFloat w = MAX(minDim, [spec[@"w"] doubleValue] / uiScale);
+            CGFloat h = MAX(minDim, [spec[@"h"] doubleValue] / uiScale);
             v.frame = CGRectMake(x, y, w, h);
         }
         return;

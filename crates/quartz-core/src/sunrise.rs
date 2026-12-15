@@ -553,7 +553,7 @@ pub fn prepare_device_no_jit<F: Fn(usize, usize)>(on_progress: F) -> Result<()> 
         out.join("sunrise-prepare.json"),
         serde_json::to_vec_pretty(&stamp).map_err(|e| Error::Other(e.to_string()))?,
     )?;
-    let _ = ensure_fluid_state_definitions(&out)?;
+    let _ = ensure_prepared_compat(&out)?;
     Ok(())
 }
 
@@ -637,6 +637,109 @@ pub fn ensure_fluid_state_definitions(resources_root: &Path) -> Result<bool> {
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, &path)?;
     Ok(true)
+}
+
+/// 将旧版 `creative-inventory.json`（schema 3，`tabs[].items`）原地升级为
+/// Sunrise 26.3 `sunrise-items::creative_catalog::Catalog` 要求的 schema 4
+///（`tabs[].build` + `operator_build` + `item_features` + `potion_features`）。
+pub fn ensure_creative_inventory_schema4(resources_root: &Path) -> Result<bool> {
+    let path = resources_root.join("creative-inventory.json");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    let mut doc: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| Error::Other(format!("解析 creative-inventory.json 失败：{e}")))?;
+    let Some(obj) = doc.as_object_mut() else {
+        return Ok(false);
+    };
+    let already_v4 = obj.get("schema").and_then(|v| v.as_u64()) == Some(4)
+        && obj.contains_key("item_features")
+        && obj.contains_key("potion_features")
+        && obj
+            .get("tabs")
+            .and_then(|t| t.as_array())
+            .is_some_and(|tabs| tabs.iter().all(|t| t.get("build").is_some()));
+    if already_v4 {
+        return Ok(false);
+    }
+
+    let make_row = |raw_item: &str| -> serde_json::Value {
+        let snbt = if raw_item.trim_start().starts_with('{') {
+            raw_item.to_string()
+        } else {
+            format!("{{count:1,id:\"{raw_item}\"}}")
+        };
+        serde_json::json!({
+            "visibility": "PARENT_AND_SEARCH_TABS",
+            "kind": "stack",
+            "snbt": snbt,
+        })
+    };
+
+    if let Some(tabs) = obj.get_mut("tabs").and_then(|t| t.as_array_mut()) {
+        for tab in tabs {
+            let Some(tobj) = tab.as_object_mut() else {
+                continue;
+            };
+            if tobj.contains_key("build") {
+                continue;
+            }
+            let items: Vec<String> = tobj
+                .remove("items")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let perm_set: std::collections::HashSet<usize> = tobj
+                .remove("permissions_only")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|v| v.as_u64().map(|n| n as usize))
+                .collect();
+            let mut build_rows = Vec::new();
+            let mut op_rows: Option<Vec<serde_json::Value>> = None;
+            if perm_set.is_empty() {
+                for item in &items {
+                    build_rows.push(make_row(item));
+                }
+            } else {
+                let mut all = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    let row = make_row(item);
+                    if !perm_set.contains(&i) {
+                        build_rows.push(row.clone());
+                    }
+                    all.push(row);
+                }
+                op_rows = Some(all);
+            }
+            tobj.insert("build".to_string(), serde_json::Value::Array(build_rows));
+            if let Some(op) = op_rows {
+                tobj.insert("operator_build".to_string(), serde_json::Value::Array(op));
+            }
+        }
+    }
+    obj.insert("schema".to_string(), serde_json::Value::from(4));
+    obj.entry("item_features".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    obj.entry("potion_features".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(&doc).map_err(|e| Error::Other(e.to_string()))?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(true)
+}
+
+/// 启动前一次性补齐旧版设备端导出的全部 Sunrise 26.3 资源兼容项。
+pub fn ensure_prepared_compat(resources_root: &Path) -> Result<bool> {
+    let a = ensure_fluid_state_definitions(resources_root)?;
+    let b = ensure_creative_inventory_schema4(resources_root)?;
+    Ok(a || b)
 }
 
 fn resolve_asset_index_path(assets_root: &Path) -> Result<PathBuf> {
@@ -1976,6 +2079,36 @@ mod tests {
         assert_eq!(defs["minecraft:empty"]["default"]["id"], "minecraft:empty");
         assert_eq!(defs["minecraft:water"]["default"]["properties"]["falling"], "false");
         assert_eq!(defs["minecraft:flowing_water"]["default"]["properties"]["level"], "1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_creative_inventory_schema4_upgrades_legacy_v3() {
+        let dir = std::env::temp_dir().join(format!(
+            "quartz-sunrise-creative-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("creative-inventory.json");
+        std::fs::write(
+            &path,
+            r#"{"schema":3,"tabs":[{"id":"minecraft:building_blocks","type":"CATEGORY","items":["minecraft:stone","{count:1,id:\"minecraft:oak_planks\"}"]},{"id":"minecraft:search","type":"SEARCH"}]}"#,
+        )
+        .unwrap();
+
+        assert!(super::ensure_creative_inventory_schema4(&dir).unwrap());
+        assert!(!super::ensure_creative_inventory_schema4(&dir).unwrap());
+
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(doc["schema"], 4);
+        assert!(doc["item_features"].is_object());
+        assert!(doc["potion_features"].is_object());
+        assert_eq!(doc["tabs"][0]["build"][0]["kind"], "stack");
+        assert_eq!(doc["tabs"][0]["build"][0]["visibility"], "PARENT_AND_SEARCH_TABS");
+        assert_eq!(doc["tabs"][0]["build"][0]["snbt"], r#"{count:1,id:"minecraft:stone"}"#);
+        assert_eq!(doc["tabs"][1]["build"].as_array().unwrap().len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
