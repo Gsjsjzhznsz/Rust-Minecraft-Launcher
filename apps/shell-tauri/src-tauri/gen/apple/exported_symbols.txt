@@ -11,3 +11,4 @@ _pojavStartPumping
 _pojavPumpEvents
 _pojavStopPumping
 _quartz_q6_render
+_pojavRewindEvents

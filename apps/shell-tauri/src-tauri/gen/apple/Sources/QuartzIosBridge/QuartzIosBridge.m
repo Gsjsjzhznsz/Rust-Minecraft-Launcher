@@ -26,7 +26,7 @@
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include "QuartzLaunchGate.h"
-#include <stdatomic.h>
+#include "QuartzInputBatch.h"
 #include <time.h>
 #include <unistd.h>
 
@@ -170,7 +170,7 @@ static QuartzGate quartzLaunchStatus(void) {
     }
     BOOL jit=quartz_jit_enabled();
     QuartzGate gate=quartz_gate(needs,jit,connected);
-    quartz_probe_event([NSString stringWithFormat:@"Q6g gate session_required=%d jit=%d attached=%d state=%d",
+    quartz_probe_event([NSString stringWithFormat:@"Q6H gate session_required=%d jit=%d attached=%d state=%d",
         needs,jit,connected,gate]);
     return gate;
 }
@@ -744,7 +744,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
         free(argv);
         quartz_set_last_error(@"Java 启动前调试连接已断开");
-        quartz_probe_event(@"Q6g stopped before JLI");
+        quartz_probe_event(@"Q6H stopped before JLI");
         return -1;
     }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
@@ -907,10 +907,16 @@ static void *gQuartzPrimaryTouchId = NULL;
 // 当前 GameSurfaceView（create/dispose 串行路径访问；呈现循环主线程）
 static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 static BOOL q6TouchProbe;
-// Single UIKit producer. One atomic snapshot keeps the last position and
-// the press/release sequence consistent across render thread polls.
-static _Atomic(uint64_t) q6Pointer;
-uint64_t quartz_q6_pointer(void) { return atomic_load(&q6Pointer); }
+static QuartzInputBatch qInput=QUARTZ_INPUT_INIT;
+int quartz_input_snapshot(const uint64_t **events) {
+    return quartzInputSnapshot(&qInput,events);
+}
+
+__attribute__((visibility("default"),used))
+void pojavRewindEvents(void) {
+    quartzInputRewind(&qInput);
+}
+
 static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
     CGSize bounds=view.bounds.size;
     if(bounds.width<=0 || bounds.height<=0) return;
@@ -918,8 +924,7 @@ static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
     CGSize px=((CAMetalLayer *)view.layer).drawableSize;
     uint64_t x=MIN(65535,MAX(0,MIN(px.width-1,point.x*px.width/bounds.width)));
     uint64_t y=MIN(65535,MAX(0,MIN(px.height-1,point.y*px.height/bounds.height)));
-    uint64_t sequence=(quartz_q6_pointer()>>32)+(transition?1:0);
-    atomic_store(&q6Pointer,(sequence<<32)|(x<<16)|y);
+    quartzInputPush(&qInput,(uint16_t)x,(uint16_t)y,transition);
 }
 
 // ---------------------------------------------------------------------------
@@ -1158,7 +1163,7 @@ CAMetalLayer *quartz_probe_game_begin(void) {
     int w = MAX(1,(int)(host.bounds.size.width*scale));
     int h = MAX(1,(int)(host.bounds.size.height*scale));
     if (!quartz_ios_surface_create(w,h)) return nil;
-    atomic_store(&q6Pointer,0);
+    quartzInputReset(&qInput);
     q6TouchProbe=YES;
     gQuartzSurfaceView.userInteractionEnabled = YES;
     return (CAMetalLayer *)gQuartzSurfaceView.layer;
@@ -1241,6 +1246,7 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
+        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q6H input overflow=%d",qInput.overflow]);
         q6TouchProbe=NO;
         quartz_bridge_ios_clear_surface();
         [gQuartzSurfaceView removeFromSuperview];
@@ -1319,13 +1325,13 @@ static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6g-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6h-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
     NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6g-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6h-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
@@ -1333,7 +1339,7 @@ static void q5Run(NSString *root) {
     NSString *glfw=[NSBundle.mainBundle pathForResource:@"lwjgl-glfw" ofType:@"jar"];
     NSString *opengl=[NSBundle.mainBundle pathForResource:@"lwjgl-opengl" ofType:@"jar"];
     NSString *gles=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
-    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q6g jars missing");return;}
+    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q6H jars missing");return;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         @"-Dorg.lwjgl.opengl.explicitInit=true", [@"-Dquartz.gl.path=" stringByAppendingString:gles],
         @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
@@ -1342,14 +1348,14 @@ static void q5Run(NSString *root) {
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
         if(quartzNeedsSession()){
             if(quartzLaunchStatus()!=QReady){
-                quartz_probe_event(@"Q6g connection changed before plan");
+                quartz_probe_event(@"Q6H connection changed before plan");
                 dispatch_async(dispatch_get_main_queue(),^{q5Prompt(0);});
                 return;
             }
             setenv("XNU_HAS_TXM","1",0);
         }
-        quartz_probe_event(@"Q6g mode=mirror");
-    } else quartz_probe_event(@"Q6g mode=default");
+        quartz_probe_event(@"Q6H mode=mirror");
+    } else quartz_probe_event(@"Q6H mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
         @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl]};
@@ -1409,9 +1415,9 @@ static void quartz_q5_prepare_java(void) {
 
 static void q5Begin(void) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    [@"--- Q6g prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6g-jvm.log"]
+    [@"--- Q6H prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6h-jvm.log"]
         atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6g" message:@"正在检查 Java 17 和调试连接…"
+    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6H" message:@"正在检查 Java 17 和调试连接…"
         preferredStyle:UIAlertControllerStyleAlert];
     [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];
 }
@@ -1423,8 +1429,8 @@ static void q5Prompt(int attempt) {
         else quartz_probe_event(@"Q5b UI unavailable");
         return;
     }
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6g · LWJGL"
-        message:@"请开启 JIT。已按系统版本选择参数。按住画面左右拖动，松开后背景恢复深蓝。测试结束后应用将退出。"
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6H · LWJGL"
+        message:@"请开启 JIT。已按系统版本选择参数。快速点按两次，再按住拖动并松开。测试结束后应用将退出。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
     [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){

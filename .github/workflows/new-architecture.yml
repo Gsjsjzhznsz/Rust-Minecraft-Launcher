@@ -1,4 +1,5 @@
 name: 新架构
+run-name: '⚠️[PrivateTest]⚠️Q6H：Batch touch events across frames'
 on:
   push:
     branches: ['新架构']
@@ -46,6 +47,11 @@ jobs:
         run: |
           clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/q6d/gate_test.c -o "$RUNNER_TEMP/gate_test"
           "$RUNNER_TEMP/gate_test"
+
+      - name: Verify input ordering and frame boundaries
+        run: |
+          clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/tests/input_batch.c -o "$RUNNER_TEMP/input_batch"
+          "$RUNNER_TEMP/input_batch"
 
       - name: Verify Java 17 and JNI on runner
         run: |
@@ -223,7 +229,7 @@ jobs:
             if grep -qw "$sym" "$RUNNER_TEMP/quartz-exports"; then state=visible; else state=missing; fi
             echo "- $sym $state" >> "$GITHUB_STEP_SUMMARY"
           done < apps/shell-tauri/src-tauri/gen/apple/exported_symbols.txt
-          echo '- _pojavRewindEvents absent in baseline Rust interface' >> "$GITHUB_STEP_SUMMARY"
+          grep -w _pojavRewindEvents "$RUNNER_TEMP/quartz-exports"
           # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
           # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
           # 重入宿主 main 跑 JavaMain。dyld4 语义：主二进制有 trie 时只查 trie
@@ -311,7 +317,7 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6g-IPA
+          name: Quartz-Q6H-IPA
           path: Quartz-*.ipa
           if-no-files-found: error
           compression-level: 0

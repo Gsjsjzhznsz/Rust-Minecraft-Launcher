@@ -5,7 +5,7 @@ public final class QuartzProbe {
     private static PrintWriter output;
     private static String[] files;
     private static java.lang.reflect.Method drawFrame;
-    private static boolean checkGL(long address,long color,long clear,long draw,long pointer) {
+    private static boolean checkGL(long address,long color,long clear,long draw,long[] pointer) {
         try {
             if (drawFrame == null) {
                 net.kdt.pojavlaunch.PojavClassLoader loader =
@@ -17,7 +17,7 @@ public final class QuartzProbe {
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                drawFrame = check.getMethod("draw",long.class,long.class,long.class,long.class);
+                drawFrame = check.getMethod("draw",long.class,long.class,long.class,long[].class);
             }
             drawFrame.invoke(null,color,clear,draw,pointer);
             return true;

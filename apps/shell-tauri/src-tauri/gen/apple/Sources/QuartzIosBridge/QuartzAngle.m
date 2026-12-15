@@ -16,8 +16,9 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 #define G(...) LOAD(g,__VA_ARGS__)
 #define CHECK(call) if (!(call)) { LOG(@"EGL fail %s error=%x",#call,eglGetError()); goto done; }
 
-extern uint64_t quartz_q6_pointer(void);
-typedef int (*QuartzGLCheck)(void *,void *,void *,void *,void *,uint64_t);
+extern int quartz_input_snapshot(const uint64_t **events);
+extern void pojavRewindEvents(void);
+typedef int (*QuartzGLCheck)(void *,void *,void *,void *,void *,const uint64_t *,int);
 static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void *user) {
     LOG(@"BEGIN %@ %@", desktop?@"GL32_CORE":@"ES3",layer?@"window":@"pbuffer");
     NSString *dir = NSBundle.mainBundle.privateFrameworksPath;
@@ -71,6 +72,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
     G(void,glReadPixels,int,int,int,int,unsigned,unsigned,void *)
     G(int,glGetUniformLocation,unsigned,const char *)
     G(void,glUniform1f,int,float)
+    int received=0,peak=0;
     int major=0,minor=0,n=0,w=0,h=0,ok=0,frames=0,verified=0;
     void *cfg=NULL,*surface=NULL,*ctx=NULL;
     const int attrs[]={0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3025,24,
@@ -135,13 +137,18 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
     int loc=glGetUniformLocation(program,"a");
     glViewport(0,0,w,h);
     glClearColor(.04f,.08f,.2f,1);
-    int lastTouch=-1;
+    int lastTouch=-1,taps=0;
     for(;frames<(layer?150:2);frames++){
-        uint64_t pointer=quartz_q6_pointer();
-        int taps=(int)(pointer>>32);
+        const uint64_t *events=NULL;
+        int count=quartz_input_snapshot(&events);
+        if(count) taps=(int)(events[count-1]>>32);
+        received+=count;
+        if(count>peak) peak=count;
         glUniform1f(loc,frames*.055f);
-        if(!check || !check(user,(void *)glGetString,(void *)glClearColor,
-                            (void *)glClear,(void *)glDrawArrays,pointer)){
+        int drawn=check && check(user,(void *)glGetString,(void *)glClearColor,
+                            (void *)glClear,(void *)glDrawArrays,events,count);
+        pojavRewindEvents();
+        if(!drawn){
             LOG(@"Q6f LWJGL draw failed frame=%d",frames);
             break;
         }
@@ -152,7 +159,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
             glReadPixels(1,1,1,1,0x1908,0x1401,q);
             BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70&&((taps&1)?q[1]>105:q[1]<35);
             if(valid && edge) verified++;
-            LOG(@"Q6g transitions=%d",taps);
+            LOG(@"Q6H transitions=%d",taps);
             lastTouch=taps;
             LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
                 valid?@"OK":@"FAIL");
@@ -164,6 +171,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
         usleep(30000);
     }
 done:
+    if(layer) LOG(@"Q6H input received=%d peak=%d",received,peak);
     if(layer) LOG(@"SWAP %d/150",frames);
     else LOG(@"PBUFFER frames=%d/2",frames);
     if(d){
