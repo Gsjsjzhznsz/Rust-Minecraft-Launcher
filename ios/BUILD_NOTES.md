@@ -1,7 +1,7 @@
-## Quartz iOS · Q6J
+## Quartz iOS · Q6K
 
-- 接入单窗口 GLFW 适配层，复用已有的 UIKit 视图和 EGL 表面，验证上下文解绑、重绑、尺寸查询和交换间隔。
-- 通过 GLFW 接口注册鼠标回调、轮询事件、核对按键状态并提交画面，增加窗口关闭验证。
-- 缓存 Quartz 共享静态库，命中时跳过 Cargo 和前端构建，增加 Xcode 构建耗时统计。
+- 将 EGL 渲染、窗口状态、OpenGL 版本与 Core Profile 校验、输入事件解码移入 C，验证路径直接使用 UIKit 提供的 Metal 图层。
+- 按系统版本与调试会话状态检查镜像代码缓存启动条件，增加连接重试与诊断信息。
+- 提供与包内 JRE 17 配套的 StikDebug 脚本，基于 Amethyst-iOS f98c413 的 Universal JIT 和旧版映射回调生成。
 
-当前为 iOS 运行时验证构建，包含 JRE 17 和 ANGLE。游戏窗口参数适配和 Minecraft 启动仍在开发中。
+当前为 iOS 运行时验证构建，包含 JRE 17 和 ANGLE。iOS 26 及以上需在 StikDebug 中为 Quartz 指定随附脚本并保持连接。完整游戏启动仍在开发中。

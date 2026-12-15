@@ -16,10 +16,10 @@ public final class QuartzProbe {
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                output.println("Q6J JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
+                output.println("Q6K JAVA_LOOP_BEGIN thread="+Thread.currentThread().getName());
                 int total=(Integer)check.getMethod("run",long.class,long.class,long.class,long.class)
                     .invoke(null,color,clear,draw,token);
-                output.println("Q6J JAVA_LOOP_END swaps=150 events="+total);
+                output.println("Q6K JAVA_LOOP_END swaps=150 events="+total);
             }
             return true;
         } catch (Throwable failure) {

@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <jni.h>
 #include <dlfcn.h>
 
@@ -21,6 +22,7 @@ static int check_gl(void *context, QuartzFrame *f) {
     struct JavaCall *call=context;
     JNIEnv *env=call->env;
     if(active) return 0;
+    quartzDefaultHints(&f->window);
     active=f;
     jboolean ok=(*env)->CallStaticBooleanMethod(env,call->type,call->method,
         (jlong)(uintptr_t)f->getString,(jlong)(uintptr_t)f->color,(jlong)(uintptr_t)f->clear,
@@ -29,18 +31,65 @@ static int check_gl(void *context, QuartzFrame *f) {
     return !(*env)->ExceptionCheck(env) && ok;
 }
 
-JNIEXPORT jlongArray JNICALL Java_quartz_ios_NativeWindow_pollEvents(JNIEnv *env,jclass type,jlong token) {
+static QuartzFrame *lookup(jlong id) {
+    return active && active->window.open && id==(jlong)(uintptr_t)active->ctx ? active : NULL;
+}
+
+JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass type,jint key,jint value) {
+    if(!active) return JNI_FALSE;
+    if(!key) { quartzDefaultHints(&active->window); return JNI_TRUE; }
+    return quartzHint(&active->window,key,value);
+}
+
+JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass type,jint w,jint h,jlong monitor,jlong share) {
+    QuartzFrame *f=active;
+    if(!f || monitor || share || f->current()!=f->ctx) return 0;
+    int major=0,minor=0,mask=0;
+    f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
+    fprintf(stderr,"Q6K C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+        f->window.major,f->window.minor,major,minor,mask);
+    return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
+}
+
+JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_closing(JNIEnv *env,jclass type,jlong token,jint update) {
+    QuartzFrame *f=lookup(token);
+    if(!f) return JNI_TRUE;
+    if(update>=0) f->window.closing=update!=0;
+    return f->window.closing;
+}
+
+JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_mouse(JNIEnv *env,jclass type,jlong token) {
+    QuartzFrame *f=lookup(token);
+    return f ? f->window.transitions&1 : 0;
+}
+
+JNIEXPORT void JNICALL Java_quartz_ios_NativeWindow_destroy(JNIEnv *env,jclass type,jlong token) {
+    QuartzFrame *f=lookup(token);
+    if(f) f->window.open=0;
+}
+
+static int dispatch_event(void *opaque,int kind,int a,int b) {
+    struct JavaCall *call=opaque;
+    JNIEnv *env=call->env;
+    (*env)->CallStaticVoidMethod(env,call->type,call->method,kind,a,b);
+    return !(*env)->ExceptionCheck(env);
+}
+
+JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_pollEvents(JNIEnv *env,jclass type,jlong token,jclass callbacks) {
+    QuartzFrame *f=lookup(token);
+    if(!f || !callbacks) return -1;
     const uint64_t *events=NULL;
-    if(!active || token!=(jlong)(uintptr_t)active->ctx) return NULL;
-    int count=active->poll(active,&events);
-    if(count<0) return NULL;
-    jlongArray batch=(*env)->NewLongArray(env,count);
-    if(batch && count) (*env)->SetLongArrayRegion(env,batch,0,count,(const jlong *)events);
-    return batch;
+    int count=f->poll(f,&events);
+    if(count<=0) return count;
+    struct JavaCall call={env,callbacks,(*env)->GetStaticMethodID(env,callbacks,"dispatch","(III)V")};
+    if(!call.method) return -1;
+    for(int i=0;i<count;i++)
+        if(!quartzDispatch(&f->window,events[i],dispatch_event,&call)) return -1;
+    return count;
 }
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_swapBuffers(JNIEnv *env,jclass type,jlong token) {
-    return active && token==(jlong)(uintptr_t)active->ctx && active->present(active);
+    return lookup(token) && active->present(active);
 }
 
 JNIEXPORT jint JNICALL Java_QuartzProbe_render(JNIEnv *env, jclass type) {

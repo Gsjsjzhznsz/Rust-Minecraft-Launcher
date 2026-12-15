@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q6J：Bridge GLFW window operations and cache the Quartz host'
+run-name: '⚠️[PrivateTest]⚠️Q6K：Move rendering and input to C and update mirrored JVM startup'
 on:
   push:
     branches: ['新架构']
@@ -52,11 +52,15 @@ jobs:
         run: |
           clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/tests/input_batch.c -o "$RUNNER_TEMP/input_batch"
           "$RUNNER_TEMP/input_batch"
+          clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/tests/window.c -o "$RUNNER_TEMP/window_test"
+          "$RUNNER_TEMP/window_test"
 
       - name: Verify Java 17 and JNI on runner
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q6K.js
+          cp "$RUNNER_TEMP/Amethyst-LICENSE.txt" Amethyst-LICENSE.txt
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -322,7 +326,7 @@ jobs:
           xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
           grep -w _Java_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
           grep -w _Java_QuartzProbe_render "$RUNNER_TEMP/q5.exports"
-          for fn in current bind size interval pollEvents swapBuffers; do
+          for fn in current bind size interval pollEvents swapBuffers hint open closing mouse destroy; do
             grep -w "_Java_quartz_ios_NativeWindow_$fn" "$RUNNER_TEMP/q5.exports"
           done
           manifest="$PWD/ios/q2/angle.sha256"
@@ -358,7 +362,10 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6J-IPA
-          path: Quartz-*.ipa
+          name: Quartz-Q6K-IPA
+          path: |
+            Quartz-*.ipa
+            Quartz-JRE17-Q6K.js
+            Amethyst-LICENSE.txt
           if-no-files-found: error
           compression-level: 0

@@ -7,6 +7,11 @@ public final class NativeWindow {
     public static native boolean bind(long token);
     public static native long size(long token);
     public static native boolean interval(int value);
-    public static native long[] pollEvents(long token);
+    public static native int pollEvents(long token,Class<?> callbacks);
+    public static native boolean hint(int key,int value);
+    public static native long open(int width,int height,long monitor,long share);
+    public static native boolean closing(long token,int update);
+    public static native int mouse(long token);
+    public static native void destroy(long token);
     public static native boolean swapBuffers(long token);
 }

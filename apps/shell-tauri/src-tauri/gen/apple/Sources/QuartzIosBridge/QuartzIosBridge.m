@@ -1,3 +1,4 @@
+#include <errno.h>
 #import "QuartzRuntimeProbe.h"
 // Quartz iOS 游戏启动桥实现 —— M-i0 契约层（v0.2.46）。
 // 机制与错误码见 QuartzIosBridge.h 头注释；方案文档 docs/IOS-ADAPTATION-PLAN.md。
@@ -148,30 +149,28 @@ static BOOL quartz_jit_enabled(void) {
     return NO;
 }
 
-// Only the tested A20 runtime path requires a sustained debugger session.
+// This bundled JRE uses the debugger mapping protocol in mirrored mode.
+// A persistent JIT grant does not imply that the protocol is still serviced.
 static BOOL quartzNeedsSession(void) {
-    if (@available(iOS 26.0,*)) {
-        char model[64]={0};
-        size_t size=sizeof model;
-        return sysctlbyname("hw.machine",model,&size,NULL,0)==0 && !strcmp(model,"iPhone19,7");
-    }
+    if (@available(iOS 26.0,*)) return YES;
     return NO;
 }
 
 static QuartzGate quartzLaunchStatus(void) {
     BOOL needs=quartzNeedsSession();
-    int connected=-1;
+    int connected=-1,queryError=0;
     if(needs) {
         int query[]={CTL_KERN,KERN_PROC,KERN_PROC_PID,getpid()};
         struct kinfo_proc info={0};
         size_t size=sizeof info;
-        if(sysctl(query,4,&info,&size,NULL,0)==0 && size==sizeof info)
+        if(sysctl(query,4,&info,&size,NULL,0)!=0) queryError=errno;
+        else if(size==sizeof info)
             connected=(info.kp_proc.p_flag & P_TRACED)!=0;
     }
     BOOL jit=quartz_jit_enabled();
     QuartzGate gate=quartz_gate(needs,jit,connected);
-    quartz_probe_event([NSString stringWithFormat:@"Q6J gate session_required=%d jit=%d attached=%d state=%d",
-        needs,jit,connected,gate]);
+    quartz_probe_event([NSString stringWithFormat:@"Q6K gate session_required=%d jit=%d attached=%d state=%d query_errno=%d os=%@",
+        needs,jit,connected,gate,queryError,NSProcessInfo.processInfo.operatingSystemVersionString]);
     return gate;
 }
 
@@ -744,7 +743,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
         free(argv);
         quartz_set_last_error(@"Java 启动前调试连接已断开");
-        quartz_probe_event(@"Q6J stopped before JLI");
+        quartz_probe_event(@"Q6K stopped before JLI");
         return -1;
     }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
@@ -1154,17 +1153,17 @@ static UIView *quartz_key_root_view(void) {
 }
 
 // The diagnostic may only acquire an idle game surface on the main thread.
+int quartz_native_surface_ready(void) { return gQuartzSurfaceView!=nil; }
 CAMetalLayer *quartz_probe_game_begin(void) {
-    if (![NSThread isMainThread] || gQuartzSurfaceView || !gQuartzJvmUsed ||
-        quartz_ios_surface_ready()) return nil;
+    if (![NSThread isMainThread] || gQuartzSurfaceView || !gQuartzJvmUsed) return nil;
     UIView *host = quartz_key_root_view();
     if (!host.window || CGRectIsEmpty(host.bounds)) return nil;
     CGFloat scale = MIN(host.window.screen.scale, 1280.0/MAX(host.bounds.size.width,host.bounds.size.height));
     int w = MAX(1,(int)(host.bounds.size.width*scale));
     int h = MAX(1,(int)(host.bounds.size.height*scale));
-    if (!quartz_ios_surface_create(w,h)) return nil;
-    quartzInputReset(&qInput);
     q6TouchProbe=YES;
+    if (!quartz_ios_surface_create(w,h)) { q6TouchProbe=NO; return nil; }
+    quartzInputReset(&qInput);
     gQuartzSurfaceView.userInteractionEnabled = YES;
     return (CAMetalLayer *)gQuartzSurfaceView.layer;
 }
@@ -1217,6 +1216,10 @@ int quartz_ios_surface_create(int width, int height) {
         CAMetalLayer *ml = (CAMetalLayer *)v.layer;
         ml.drawableSize = CGSizeMake(width, height); // 像素 1:1（原生 retina 渲染）
         gQuartzSurfaceView = v;
+        if(q6TouchProbe) {
+            quartz_probe_event([NSString stringWithFormat:@"Q6K native surface=%dx%d",width,height]);
+            return 1;
+        }
 
         // 层注册给 Rust 显示桥（IOSurface 常规 EGL-on-CAMetalLayer 路径为
         // NULL —— MobileGL 系 IOSurface 直连模式预留，见 ios_bridge.rs 注释）
@@ -1246,9 +1249,9 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
-        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q6J input overflow=%d",qInput.overflow]);
+        if(q6TouchProbe) quartz_probe_event([NSString stringWithFormat:@"Q6K input overflow=%d",qInput.overflow]);
+        if(!q6TouchProbe) quartz_bridge_ios_clear_surface();
         q6TouchProbe=NO;
-        quartz_bridge_ios_clear_surface();
         [gQuartzSurfaceView removeFromSuperview];
         [gQuartzSurfaceView quartzStopDisplayLink];
         gQuartzSurfaceView = nil;
@@ -1274,6 +1277,7 @@ int quartz_ios_surface_resize(int width, int height) {
         gQuartzSurfaceView.frame = CGRectMake(0, 0, width / scale, height / scale);
         CAMetalLayer *ml = (CAMetalLayer *)gQuartzSurfaceView.layer;
         ml.drawableSize = CGSizeMake(width, height);
+        if(q6TouchProbe) return 1;
         // 同层尺寸更新（指针不变）重新注册：Rust 标 NEW_WINDOW，渲染线程下帧
         // 换绑 EGLSurface（安全换绑在渲染线程 EGL 锁内，同 Android surfaceChanged）
         int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
@@ -1325,13 +1329,13 @@ static void q5Run(NSString *root) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6j-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q6k-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
     NSMutableArray *options=[@[@"-Xms32m",@"-Xmx256m",@"-Djava.awt.headless=true",
         @"-Xlog:os+thread=info,gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6j-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q6k-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
@@ -1339,7 +1343,7 @@ static void q5Run(NSString *root) {
     NSString *glfw=[NSBundle.mainBundle pathForResource:@"lwjgl-glfw" ofType:@"jar"];
     NSString *opengl=[NSBundle.mainBundle pathForResource:@"lwjgl-opengl" ofType:@"jar"];
     NSString *gles=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
-    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q6J jars missing");return;}
+    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q6K jars missing");return;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         @"-Dorg.lwjgl.opengl.explicitInit=true", [@"-Dquartz.gl.path=" stringByAppendingString:gles],
         @"-Dorg.lwjgl.system.allocator=system", [@"-Dorg.lwjgl.libname=" stringByAppendingString:native],
@@ -1348,14 +1352,14 @@ static void q5Run(NSString *root) {
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache",@"-Xlog:class+init=info:stderr"]];
         if(quartzNeedsSession()){
             if(quartzLaunchStatus()!=QReady){
-                quartz_probe_event(@"Q6J connection changed before plan");
+                quartz_probe_event(@"Q6K connection changed before plan");
                 dispatch_async(dispatch_get_main_queue(),^{q5Prompt(0);});
                 return;
             }
             setenv("XNU_HAS_TXM","1",0);
         }
-        quartz_probe_event(@"Q6J mode=mirror");
-    } else quartz_probe_event(@"Q6J mode=default");
+        quartz_probe_event(@"Q6K mode=mirror");
+    } else quartz_probe_event(@"Q6K mode=default");
     NSDictionary *plan=@{@"main_class":@"QuartzProbe",@"classpath":@[jar],
         @"working_dir":docs,@"log_file":log,@"jvm_args":options,
         @"game_args":@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl]};
@@ -1379,7 +1383,7 @@ static void q5Run(NSString *root) {
 }
 
 static void q5Begin(void);
-static void quartz_q5_prepare_java(void) {
+static void quartz_q5_prepare_java(int retries) {
     NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"jres/jre17"];
     dispatch_async(dispatch_get_main_queue(),^{
         for (NSString *file in @[@"lib/libjli.dylib",@"lib/server/libjvm.dylib",@"lib/modules"]) {
@@ -1393,12 +1397,18 @@ static void quartz_q5_prepare_java(void) {
         }
         quartz_probe_event(@"Q5b runtime source=bundle jres/jre17");
         QuartzGate state=quartzLaunchStatus();
+        if(state!=QReady && retries>0 && quartzNeedsSession()) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                quartz_q5_prepare_java(retries-1);
+            });
+            return;
+        }
         if(state!=QReady) {
             q5Progress.title=@"Java 尚未启动";
             q5Progress.message=state==QUnknown ? @"无法确认当前调试连接。请保留探针日志。" :
-                state==QDisconnected ? @"已检测到 JIT 标记，但没有持续连接。本轮已停止，请导出探针日志，无需重复检测。" :
+                state==QDisconnected ? @"已开启 JIT，但调试会话已断开。请在 StikDebug 为 Quartz 指定 Quartz-JRE17-Q6K.js，重新启动调试并保持连接。" :
                 @"请开启 JIT 后重新检测。";
-            if(state==QWait) [q5Progress addAction:[UIAlertAction actionWithTitle:@"重新检测" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            [q5Progress addAction:[UIAlertAction actionWithTitle:@"重新检测" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{q5Begin();});
             }]];
             [q5Progress addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
@@ -1415,11 +1425,11 @@ static void quartz_q5_prepare_java(void) {
 
 static void q5Begin(void) {
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    [@"--- Q6J prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6j-jvm.log"]
+    [@"--- Q6K prepare ---\n" writeToFile:[docs stringByAppendingPathComponent:@"quartz-q6k-jvm.log"]
         atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6J" message:@"正在检查 Java 17 和调试连接…"
+    q5Progress=[UIAlertController alertControllerWithTitle:@"Quartz Q6K" message:@"正在检查 Java 17 和调试连接…"
         preferredStyle:UIAlertControllerStyleAlert];
-    [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java();}];
+    [q5Presenter() presentViewController:q5Progress animated:NO completion:^{quartz_q5_prepare_java(5);}];
 }
 
 static void q5Prompt(int attempt) {
@@ -1429,8 +1439,11 @@ static void q5Prompt(int attempt) {
         else quartz_probe_event(@"Q5b UI unavailable");
         return;
     }
-    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6J · LWJGL"
-        message:@"请开启 JIT。已按系统版本选择参数。快速点按两次，再按住拖动并松开。测试结束后应用将退出。"
+    NSString *instructions=quartzNeedsSession()
+        ? @"请先在 StikDebug 为本应用指定随包提供的 Quartz-JRE17-Q6K.js，并保持调试连接。已连接后开始，点按并拖动。完成后应用将退出。"
+        : @"请开启 JIT。快速点按两次，再按住拖动并松开。测试结束后应用将退出。";
+    UIAlertController *ask=[UIAlertController alertControllerWithTitle:@"Quartz Q6K · LWJGL"
+        message:instructions
         preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"跳过" style:UIAlertActionStyleCancel handler:nil]];
     [ask addAction:[UIAlertAction actionWithTitle:@"开始测试" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){

@@ -9,13 +9,15 @@ public final class GLFW {
     private GLFW() {}
     private static long window;
     private static Thread owner;
-    private static boolean closing;
     private static GLFWCursorPosCallbackI cursor;
     private static GLFWMouseButtonCallbackI button;
-    private static int consumed,mouse;
-    private static double x=-1,y=-1;
     public static int received;
-
+    public static final int GLFW_CONTEXT_VERSION_MAJOR=0x22002, GLFW_CONTEXT_VERSION_MINOR=0x22003,
+        GLFW_OPENGL_PROFILE=0x22008, GLFW_OPENGL_CORE_PROFILE=0x32001;
+    public static void glfwDefaultWindowHints() { NativeWindow.hint(0,0); }
+    public static void glfwWindowHint(int hint,int value) {
+        if(!NativeWindow.hint(hint,value)) throw new UnsupportedOperationException("window hint "+hint);
+    }
     public static boolean glfwInit() {
         if(owner!=null) return Thread.currentThread()==owner;
         if(NativeWindow.current()==0) return false;
@@ -27,14 +29,9 @@ public final class GLFW {
             throw new IllegalStateException("inactive GLFW window");
     }
     public static long glfwCreateWindow(int w,int h,CharSequence title,long monitor,long share) {
-        if(owner!=Thread.currentThread() || window!=0 || w<=0 || h<=0 || monitor!=0 || share!=0)
-            return 0;
-        long id=NativeWindow.current();
-        if(id==0 || NativeWindow.size(id)==0) return 0;
-        closing=false;
-        received=consumed=mouse=0;
-        x=y=-1;
-        return window=id;
+        if(owner!=Thread.currentThread() || window!=0) return 0;
+        received=0;
+        return window=NativeWindow.open(w,h,monitor,share);
     }
     public static void glfwMakeContextCurrent(long id) {
         require(id==0 ? window : id);
@@ -55,11 +52,11 @@ public final class GLFW {
     public static void glfwGetWindowSize(long id,IntBuffer width,IntBuffer height) {
         glfwGetFramebufferSize(id,width,height);
     }
-    public static boolean glfwWindowShouldClose(long id) { require(id); return closing; }
-    public static void glfwSetWindowShouldClose(long id,boolean flag) { require(id); closing=flag; }
+    public static boolean glfwWindowShouldClose(long id) { require(id); return NativeWindow.closing(id,-1); }
+    public static void glfwSetWindowShouldClose(long id,boolean flag) { require(id); NativeWindow.closing(id,flag?1:0); }
     public static int glfwGetMouseButton(long id,int key) {
         require(id);
-        return key==0 ? mouse : 0;
+        return key==0 ? NativeWindow.mouse(id) : 0;
     }
     public static GLFWMouseButtonCallback glfwSetMouseButtonCallback(long id,GLFWMouseButtonCallbackI cb) {
         require(id);
@@ -75,21 +72,13 @@ public final class GLFW {
     }
     public static void glfwPollEvents() {
         require(window);
-        long[] events=NativeWindow.pollEvents(window);
-        if(events==null) throw new IllegalStateException("poll failed");
-        received+=events.length;
-        for(long event:events) {
-            int taps=(int)(event>>>32);
-            int px=(int)(event>>>16)&65535, py=(int)event&65535;
-            if(taps>0 && (x!=px || y!=py)) {
-                x=px; y=py;
-                if(cursor!=null) cursor.invoke(window,x,y);
-            }
-            while(consumed<taps) {
-                mouse=(++consumed)&1;
-                if(button!=null) button.invoke(window,0,mouse,0);
-            }
-        }
+        int count=NativeWindow.pollEvents(window,GLFW.class);
+        if(count<0) throw new IllegalStateException("poll failed");
+        received+=count;
+    }
+    private static void dispatch(int kind,int a,int b) {
+        if(kind==0 && cursor!=null) cursor.invoke(window,a,b);
+        if(kind==1 && button!=null) button.invoke(window,0,a,0);
     }
     public static void glfwSwapBuffers(long id) {
         require(id);
@@ -97,7 +86,8 @@ public final class GLFW {
     }
     public static void glfwDestroyWindow(long id) {
         require(id);
-        if(mouse!=0 && button!=null) button.invoke(id,0,0,0);
+        if(NativeWindow.mouse(id)!=0 && button!=null) button.invoke(id,0,0,0);
+        NativeWindow.destroy(id);
         cursor=null; button=null; window=0;
     }
     public static void glfwTerminate() {
