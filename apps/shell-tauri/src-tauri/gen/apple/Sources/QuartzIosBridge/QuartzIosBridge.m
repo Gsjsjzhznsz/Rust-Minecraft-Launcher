@@ -1720,8 +1720,6 @@ static UIView *quartz_find_active_game_view(void) {
     if (!win) return nil;
     UIView *sunrise = [win viewWithTag:0x53554E52];
     if (sunrise) return sunrise;
-    UIView *rustmc = [win viewWithTag:0x52555354];
-    if (rustmc) return rustmc;
     return nil;
 }
 
