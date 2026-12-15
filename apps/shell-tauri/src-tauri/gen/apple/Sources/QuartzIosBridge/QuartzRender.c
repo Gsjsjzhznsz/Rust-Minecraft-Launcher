@@ -23,7 +23,7 @@ static void probeViewport(QuartzFrame *f,int w,int h) {
     int side=w<h?w:h;
     f->viewport((w-side)/2,(h-side)/2,side,side);
     f->w=w; f->h=h;
-    LOG("Q7F framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
+    LOG("Q7G framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
 }
 
 static int pollFrame(QuartzFrame *f,const uint64_t **events) {
@@ -122,7 +122,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     G(void,glReadPixels,int,int,int,int,unsigned,unsigned,void *)
     G(int,glGetUniformLocation,unsigned,const char *)
     G(void,glUniform1f,int,float)
-    int received=0,peak=0;
+    int received=0,peak=0,status=-2;
     int major=0,minor=0,n=0,w=0,h=0,ok=0,frames=0,verified=0;
     void *cfg=NULL,*surface=NULL,*ctx=NULL;
     const int attrs[]={0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3025,24,
@@ -197,13 +197,17 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
         .swap=eglSwapBuffers,.uniform=glUniform1f,.readPixels=glReadPixels,.error=glGetError,
         .drain=quartzDrain,.poll=pollFrame,.present=presentFrame
     };
-    if(check && check(user,&state)) verified=state.verified;
+    if(check) {
+        int result=check(user,&state);
+        if(result==1) verified=state.verified;
+        else if(result<0) status=result;
+    }
     if(state.pending) pojavRewindEvents();
     frames=state.frames;
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q7F input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q7G input received=%d peak=%d",received,peak);
     if(layer) LOG("SWAP %d/150",frames);
 
     if(d){
@@ -214,5 +218,6 @@ done:
     }
     eglReleaseThread();
     LOG("ANGLE end");
-    return verified==2 ? frames : -2;
+    if(verified!=2) LOG("Q7G render failure status=%d frames=%d verified=%d",status,frames,verified);
+    return verified==2 ? frames : status;
 }
