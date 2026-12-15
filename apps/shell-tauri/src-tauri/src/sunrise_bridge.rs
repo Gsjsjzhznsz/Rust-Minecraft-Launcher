@@ -270,13 +270,47 @@ pub async fn sunrise_embed_launch(
             format!("引擎启动失败：{err}")
         });
     }
+    // 后台守护线程：引擎线程一旦失败或退出（例如资源/渲染初始化异常），
+    // 立即摘除全屏不透明 Metal 遮罩，避免 WebView 被黑屏永久挡死无法交互。
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let status = engine_status_json();
+            if !is_engine_active_state(&status) {
+                let state_str = status
+                    .get("state")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let err_str = status
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                crate::launcher_log(&format!(
+                    "[SUNRISE-iOS] watcher detected state={state_str} err={err_str}; stopping Metal overlay"
+                ));
+                let _ = unsafe { quartz_sunrise_ui_stop() };
+                break;
+            }
+        }
+    });
     Ok(engine_status_json())
 }
 
-/// 引擎状态。
+fn is_engine_active_state(status: &serde_json::Value) -> bool {
+    matches!(
+        status.get("state").and_then(|v| v.as_str()),
+        Some("starting" | "running")
+    )
+}
+
+/// 引擎状态（非活跃态自动摘除残留 Metal 遮罩，避免挡死 WebView）。
 #[tauri::command]
 pub fn sunrise_embed_state() -> Result<serde_json::Value, String> {
-    Ok(engine_status_json())
+    let status = engine_status_json();
+    if !is_engine_active_state(&status) {
+        let _ = unsafe { quartz_sunrise_ui_stop() };
+    }
+    Ok(status)
 }
 
 /// 停止引擎（关单保存，有界等待 10 s）并摘除画布。

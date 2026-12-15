@@ -301,7 +301,10 @@ pub fn ios_dynamic_heap_xmx(avail_mb: u64, phys_mb: u64) -> u32 {
 #[cfg(target_os = "ios")]
 mod ios_impl {
     use super::*;
-    use jni_sys::{jint, JavaVM, JNI_OK};
+    use jni_sys::{
+        jclass, jdouble, jdoubleArray, jint, jlong, jmethodID, jobject, jsize, jvalue, JNIEnv,
+        JavaVM, JNI_EDETACHED, JNI_OK, JNI_VERSION_1_4,
+    };
     use std::collections::HashMap;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
@@ -324,7 +327,76 @@ mod ios_impl {
         };
     }
 
+    type EnvPtr = *mut JNIEnv;
     type VmPtr = *mut JavaVM;
+
+    #[inline]
+    unsafe fn env_tbl(env: EnvPtr) -> &'static jni_sys::JNINativeInterface_ {
+        &**env
+    }
+
+    #[inline]
+    unsafe fn vm_tbl(vm: VmPtr) -> &'static jni_sys::JNIInvokeInterface_ {
+        &**vm
+    }
+
+    /// 在任意 JNI 入口自动捕获游戏 OpenJDK JavaVM（若尚未由 attach_runtime_vm 注入）。
+    pub(crate) unsafe fn capture_vm_from_env(env: EnvPtr) {
+        if env.is_null() {
+            return;
+        }
+        let s = state();
+        if !s.rt_vm.load(Ordering::Acquire).is_null() {
+            return;
+        }
+        let tbl = env_tbl(env);
+        if let Some(get_vm) = tbl.GetJavaVM {
+            let mut vm: VmPtr = std::ptr::null_mut();
+            if get_vm(env, &mut vm) == JNI_OK && !vm.is_null() {
+                if s.rt_vm
+                    .compare_exchange(
+                        std::ptr::null_mut(),
+                        vm,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    log("JNI 入口自动捕获游戏 OpenJDK JavaVM");
+                }
+            }
+        }
+    }
+
+    /// 获取当前线程附着的 OpenJDK JNIEnv（未附着则 AttachCurrentThread）。
+    unsafe fn runtime_env() -> Option<EnvPtr> {
+        let s = state();
+        let vm = s.rt_vm.load(Ordering::Acquire);
+        if vm.is_null() {
+            return None;
+        }
+        let iface = vm_tbl(vm);
+        let mut env: EnvPtr = std::ptr::null_mut();
+        let rc = (iface.GetEnv?)(
+            vm,
+            &mut env as *mut EnvPtr as *mut *mut c_void,
+            JNI_VERSION_1_4,
+        );
+        if rc == JNI_OK && !env.is_null() {
+            return Some(env);
+        }
+        if rc == JNI_EDETACHED {
+            let rc = (iface.AttachCurrentThread?)(
+                vm,
+                &mut env as *mut EnvPtr as *mut *mut c_void,
+                std::ptr::null_mut(),
+            );
+            if rc == JNI_OK && !env.is_null() {
+                return Some(env);
+            }
+        }
+        None
+    }
 
     /// EGL 渲染窗口（bridge.rs egl::RenderWindow 的 iOS 精简版：无 ANativeWindow
     /// 跨进程换绑，native window = 注册的 CAMetalLayer 指针，resize 走 NEW_WINDOW
@@ -379,6 +451,26 @@ mod ios_impl {
         cb_mouse_button: AtomicUsize,
         cb_scroll: AtomicUsize,
         cb_window_size: AtomicUsize,
+        cb_cbcls: AtomicPtr<c_void>,
+        cb_get_mid: AtomicPtr<c_void>,
+        cb_char_obj: AtomicPtr<c_void>,
+        mid_char: AtomicPtr<c_void>,
+        cb_char_mods_obj: AtomicPtr<c_void>,
+        mid_char_mods: AtomicPtr<c_void>,
+        cb_cursor_enter_obj: AtomicPtr<c_void>,
+        mid_cursor_enter: AtomicPtr<c_void>,
+        cb_cursor_pos_obj: AtomicPtr<c_void>,
+        mid_cursor_pos: AtomicPtr<c_void>,
+        cb_framebuffer_size_obj: AtomicPtr<c_void>,
+        mid_framebuffer_size: AtomicPtr<c_void>,
+        cb_key_obj: AtomicPtr<c_void>,
+        mid_key: AtomicPtr<c_void>,
+        cb_mouse_button_obj: AtomicPtr<c_void>,
+        mid_mouse_button: AtomicPtr<c_void>,
+        cb_scroll_obj: AtomicPtr<c_void>,
+        mid_scroll: AtomicPtr<c_void>,
+        cb_window_size_obj: AtomicPtr<c_void>,
+        mid_window_size: AtomicPtr<c_void>,
         windows: Mutex<HashMap<usize, Arc<RenderWindow>>>,
         main_window: Mutex<Option<usize>>,
     }
@@ -410,6 +502,26 @@ mod ios_impl {
             cb_mouse_button: AtomicUsize::new(0),
             cb_scroll: AtomicUsize::new(0),
             cb_window_size: AtomicUsize::new(0),
+            cb_cbcls: AtomicPtr::new(std::ptr::null_mut()),
+            cb_get_mid: AtomicPtr::new(std::ptr::null_mut()),
+            cb_char_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_char: AtomicPtr::new(std::ptr::null_mut()),
+            cb_char_mods_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_char_mods: AtomicPtr::new(std::ptr::null_mut()),
+            cb_cursor_enter_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_cursor_enter: AtomicPtr::new(std::ptr::null_mut()),
+            cb_cursor_pos_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_cursor_pos: AtomicPtr::new(std::ptr::null_mut()),
+            cb_framebuffer_size_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_framebuffer_size: AtomicPtr::new(std::ptr::null_mut()),
+            cb_key_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_key: AtomicPtr::new(std::ptr::null_mut()),
+            cb_mouse_button_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_mouse_button: AtomicPtr::new(std::ptr::null_mut()),
+            cb_scroll_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_scroll: AtomicPtr::new(std::ptr::null_mut()),
+            cb_window_size_obj: AtomicPtr::new(std::ptr::null_mut()),
+            mid_window_size: AtomicPtr::new(std::ptr::null_mut()),
             windows: Mutex::new(HashMap::new()),
             main_window: Mutex::new(None),
         })
@@ -1298,92 +1410,75 @@ mod ios_impl {
                     events.append(&mut *q);
                 }
             }
+            let win = window as usize as jlong;
+            // iOS 上严格走 JNI CallVoidMethodA 直调 Java 回调对象（Callback.get 反查），
+            // 绝不把 LWJGL libffi 闭包指针强转 C 函数指针调用（W^X 移动端必崩/失效）。
             if s.upd_mouse.swap(false, Ordering::AcqRel) {
-                let cb = s.cb_cursor_pos.load(Ordering::Acquire);
-                if cb != 0 {
-                    let (cx, cy) = *s.cursor.lock().unwrap();
-                    let f: unsafe extern "C" fn(*mut c_void, f64, f64) =
-                        unsafe { std::mem::transmute(cb) };
-                    unsafe { f(window, cx, cy) };
-                }
+                let (cx, cy) = *s.cursor.lock().unwrap();
+                let args = [jvalue { j: win }, jvalue { d: cx }, jvalue { d: cy }];
+                unsafe { invoke_direct(&s.cb_cursor_pos_obj, &s.mid_cursor_pos, &args) };
             }
             if s.upd_monitor.swap(false, Ordering::AcqRel) {
                 let w = s.saved_w.load(Ordering::Acquire);
                 let h = s.saved_h.load(Ordering::Acquire);
                 if w > 0 && h > 0 {
-                    let cb_win = s.cb_window_size.load(Ordering::Acquire);
-                    if cb_win != 0 {
-                        let f: unsafe extern "C" fn(*mut c_void, c_int, c_int) =
-                            unsafe { std::mem::transmute(cb_win) };
-                        unsafe { f(window, w, h) };
-                    }
-                    let cb_fb = s.cb_framebuffer_size.load(Ordering::Acquire);
-                    if cb_fb != 0 {
-                        let f: unsafe extern "C" fn(*mut c_void, c_int, c_int) =
-                            unsafe { std::mem::transmute(cb_fb) };
-                        unsafe { f(window, w, h) };
-                    }
+                    let args = [jvalue { j: win }, jvalue { i: w }, jvalue { i: h }];
+                    unsafe { invoke_direct(&s.cb_window_size_obj, &s.mid_window_size, &args) };
+                    unsafe {
+                        invoke_direct(&s.cb_framebuffer_size_obj, &s.mid_framebuffer_size, &args)
+                    };
                     s.monitor_consumed.store(true, Ordering::Release);
                 }
             }
             if !events.is_empty() && !PUMP_LOGGED.swap(true, Ordering::Relaxed) {
                 log(&format!(
-                    "pump：首次派发 {} 帧事件（mouse_cb={:#x} key_cb={:#x} cursor_cb={:#x}）",
+                    "pump：首次派发 {} 条事件（mouse_obj={:?} key_obj={:?} cursor_obj={:?} rt_vm={:?}）",
                     events.len(),
-                    s.cb_mouse_button.load(Ordering::Acquire),
-                    s.cb_key.load(Ordering::Acquire),
-                    s.cb_cursor_pos.load(Ordering::Acquire),
+                    s.cb_mouse_button_obj.load(Ordering::Acquire),
+                    s.cb_key_obj.load(Ordering::Acquire),
+                    s.cb_cursor_pos_obj.load(Ordering::Acquire),
+                    s.rt_vm.load(Ordering::Acquire),
                 ));
             }
             for ev in events {
                 match ev.typ {
                     EVENT_TYPE_MOUSE_BUTTON => {
-                        let cb = s.cb_mouse_button.load(Ordering::Acquire);
-                        if cb != 0 {
-                            let f: unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int) =
-                                unsafe { std::mem::transmute(cb) };
-                            unsafe { f(window, ev.i1, ev.i2, ev.i3) };
-                        }
+                        let args = [
+                            jvalue { j: win },
+                            jvalue { i: ev.i1 },
+                            jvalue { i: ev.i2 },
+                            jvalue { i: ev.i3 },
+                        ];
+                        unsafe { invoke_direct(&s.cb_mouse_button_obj, &s.mid_mouse_button, &args) };
                     }
                     EVENT_TYPE_KEY => {
-                        let cb = s.cb_key.load(Ordering::Acquire);
-                        if cb != 0 {
-                            let f: unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int) =
-                                unsafe { std::mem::transmute(cb) };
-                            unsafe { f(window, ev.i1, ev.i2, ev.i3, ev.i4) };
-                        }
+                        let args = [
+                            jvalue { j: win },
+                            jvalue { i: ev.i1 },
+                            jvalue { i: ev.i2 },
+                            jvalue { i: ev.i3 },
+                            jvalue { i: ev.i4 },
+                        ];
+                        unsafe { invoke_direct(&s.cb_key_obj, &s.mid_key, &args) };
                     }
                     EVENT_TYPE_CHAR => {
-                        let cb = s.cb_char.load(Ordering::Acquire);
-                        if cb != 0 {
-                            let f: unsafe extern "C" fn(*mut c_void, u32) =
-                                unsafe { std::mem::transmute(cb) };
-                            unsafe { f(window, ev.i1 as u32) };
-                        }
+                        let args = [jvalue { j: win }, jvalue { i: ev.i1 }];
+                        unsafe { invoke_direct(&s.cb_char_obj, &s.mid_char, &args) };
                     }
                     EVENT_TYPE_CHAR_MODS => {
-                        let cb = s.cb_char_mods.load(Ordering::Acquire);
-                        if cb != 0 {
-                            let f: unsafe extern "C" fn(*mut c_void, u32, c_int) =
-                                unsafe { std::mem::transmute(cb) };
-                            unsafe { f(window, ev.i1 as u32, ev.i2) };
-                        }
+                        let args = [jvalue { j: win }, jvalue { i: ev.i1 }, jvalue { i: ev.i2 }];
+                        unsafe { invoke_direct(&s.cb_char_mods_obj, &s.mid_char_mods, &args) };
                     }
                     EVENT_TYPE_SCROLL => {
-                        let cb = s.cb_scroll.load(Ordering::Acquire);
-                        if cb != 0 {
-                            let f: unsafe extern "C" fn(*mut c_void, f64, f64) =
-                                unsafe { std::mem::transmute(cb) };
-                            unsafe { f(window, ev.dx, ev.dy) };
-                        }
+                        let args = [jvalue { j: win }, jvalue { d: ev.dx }, jvalue { d: ev.dy }];
+                        unsafe { invoke_direct(&s.cb_scroll_obj, &s.mid_scroll, &args) };
                     }
                     EVENT_TYPE_CURSOR_ENTER => {
-                        let cb = s.cb_cursor_enter.load(Ordering::Acquire);
-                        if cb != 0 {
-                            let f: unsafe extern "C" fn(*mut c_void, c_int) =
-                                unsafe { std::mem::transmute(cb) };
-                            unsafe { f(window, ev.i1) };
-                        }
+                        let args = [
+                            jvalue { j: win },
+                            jvalue { z: if ev.i1 != 0 { 1 } else { 0 } },
+                        ];
+                        unsafe { invoke_direct(&s.cb_cursor_enter_obj, &s.mid_cursor_enter, &args) };
                     }
                     _ => {}
                 }
@@ -1716,38 +1811,350 @@ mod ios_impl {
     pub(crate) static QUARTZ_IOS_GRABBED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
-    pub(crate) fn swap_cb_char(ptr: usize) -> usize {
-        state().cb_char.swap(ptr, Ordering::AcqRel)
-    }
-    pub(crate) fn swap_cb_char_mods(ptr: usize) -> usize {
-        state().cb_char_mods.swap(ptr, Ordering::AcqRel)
-    }
-    pub(crate) fn swap_cb_cursor_enter(ptr: usize) -> usize {
-        state().cb_cursor_enter.swap(ptr, Ordering::AcqRel)
-    }
-    pub(crate) fn swap_cb_cursor_pos(ptr: usize) -> usize {
-        state().cb_cursor_pos.swap(ptr, Ordering::AcqRel)
-    }
-    pub(crate) fn swap_cb_framebuffer_size(ptr: usize) -> usize {
+    unsafe fn ensure_cb_get_mid(env: EnvPtr) -> jmethodID {
         let s = state();
-        let prev = s.cb_framebuffer_size.swap(ptr, Ordering::AcqRel);
+        let cached = s.cb_get_mid.load(Ordering::Acquire) as jmethodID;
+        if !cached.is_null() {
+            return cached;
+        }
+        let tbl = env_tbl(env);
+        let (Some(find_cls), Some(get_smid), Some(new_gref), Some(del_lref)) = (
+            tbl.FindClass,
+            tbl.GetStaticMethodID,
+            tbl.NewGlobalRef,
+            tbl.DeleteLocalRef,
+        ) else {
+            return std::ptr::null_mut();
+        };
+        let cls = find_cls(env, c"org/lwjgl/system/Callback".as_ptr());
+        if cls.is_null() {
+            if let Some(clear) = tbl.ExceptionClear {
+                clear(env);
+            }
+            return std::ptr::null_mut();
+        }
+        let mid = get_smid(
+            env,
+            cls,
+            c"get".as_ptr(),
+            c"(J)Lorg/lwjgl/system/CallbackI;".as_ptr(),
+        );
+        if mid.is_null() {
+            if let Some(clear) = tbl.ExceptionClear {
+                clear(env);
+            }
+        }
+        let gcls = new_gref(env, cls);
+        del_lref(env, cls);
+        if !gcls.is_null() && !mid.is_null() {
+            s.cb_cbcls.store(gcls as *mut c_void, Ordering::Release);
+            s.cb_get_mid.store(mid as *mut c_void, Ordering::Release);
+        }
+        mid
+    }
+
+    unsafe fn ensure_invoke_mid(
+        env: EnvPtr,
+        iface: &str,
+        sig: &str,
+        slot: &AtomicPtr<c_void>,
+    ) -> jmethodID {
+        let cached = slot.load(Ordering::Acquire) as jmethodID;
+        if !cached.is_null() {
+            return cached;
+        }
+        let tbl = env_tbl(env);
+        let (Some(find_cls), Some(get_mid), Some(del_lref)) =
+            (tbl.FindClass, tbl.GetMethodID, tbl.DeleteLocalRef)
+        else {
+            return std::ptr::null_mut();
+        };
+        let Ok(cls_name) = CString::new(iface) else {
+            return std::ptr::null_mut();
+        };
+        let cls = find_cls(env, cls_name.as_ptr());
+        if cls.is_null() {
+            if let Some(clear) = tbl.ExceptionClear {
+                clear(env);
+            }
+            return std::ptr::null_mut();
+        }
+        let Ok(sig_c) = CString::new(sig) else {
+            del_lref(env, cls);
+            return std::ptr::null_mut();
+        };
+        let mid = get_mid(env, cls, c"invoke".as_ptr(), sig_c.as_ptr());
+        if mid.is_null() {
+            if let Some(clear) = tbl.ExceptionClear {
+                clear(env);
+            }
+        }
+        del_lref(env, cls);
+        if !mid.is_null() {
+            slot.store(mid as *mut c_void, Ordering::Release);
+        }
+        mid
+    }
+
+    unsafe fn register_callback_object(
+        env: EnvPtr,
+        obj_slot: &AtomicPtr<c_void>,
+        mid_slot: &AtomicPtr<c_void>,
+        ptr: jlong,
+        iface: &str,
+        sig: &str,
+    ) {
+        if env.is_null() {
+            return;
+        }
+        capture_vm_from_env(env);
+        let tbl = env_tbl(env);
+        let old = obj_slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !old.is_null() {
+            if let Some(del_gref) = tbl.DeleteGlobalRef {
+                del_gref(env, old as jobject);
+            }
+        }
+        if ptr == 0 {
+            return;
+        }
+        let get_mid = ensure_cb_get_mid(env);
+        if get_mid.is_null() {
+            log(&format!("Callback.get 未解析（{iface}）"));
+            return;
+        }
+        let cls = state().cb_cbcls.load(Ordering::Acquire) as jclass;
+        if cls.is_null() {
+            return;
+        }
+        let (Some(call_static), Some(new_gref), Some(del_lref)) = (
+            tbl.CallStaticObjectMethodA,
+            tbl.NewGlobalRef,
+            tbl.DeleteLocalRef,
+        ) else {
+            return;
+        };
+        let args = [jvalue { j: ptr }];
+        let obj = call_static(env, cls, get_mid, args.as_ptr());
+        if let Some(check) = tbl.ExceptionCheck {
+            if check(env) != 0 {
+                if let Some(clear) = tbl.ExceptionClear {
+                    clear(env);
+                }
+                log(&format!("Callback.get 调用异常（{iface}）"));
+                return;
+            }
+        }
+        if obj.is_null() {
+            return;
+        }
+        let gref = new_gref(env, obj);
+        del_lref(env, obj);
+        if gref.is_null() {
+            return;
+        }
+        let mid = ensure_invoke_mid(env, iface, sig, mid_slot);
+        if mid.is_null() {
+            log(&format!("invoke methodID 未解析（{iface}）"));
+            if let Some(del_gref) = tbl.DeleteGlobalRef {
+                del_gref(env, gref);
+            }
+            return;
+        }
+        obj_slot.store(gref as *mut c_void, Ordering::Release);
+        log(&format!("回调直调就绪（{iface}）"));
+    }
+
+    unsafe fn invoke_direct(
+        obj_slot: &AtomicPtr<c_void>,
+        mid_slot: &AtomicPtr<c_void>,
+        args: &[jvalue],
+    ) -> bool {
+        let obj = obj_slot.load(Ordering::Acquire) as jobject;
+        let mid = mid_slot.load(Ordering::Acquire) as jmethodID;
+        if obj.is_null() || mid.is_null() {
+            return false;
+        }
+        let Some(env) = runtime_env() else {
+            return false;
+        };
+        let tbl = env_tbl(env);
+        let Some(call) = tbl.CallVoidMethodA else {
+            return false;
+        };
+        if let Some(check) = tbl.ExceptionCheck {
+            if check(env) != 0 {
+                if let Some(clear) = tbl.ExceptionClear {
+                    clear(env);
+                }
+            }
+        }
+        call(env, obj, mid, args.as_ptr());
+        if let Some(check) = tbl.ExceptionCheck {
+            if check(env) != 0 {
+                if let Some(clear) = tbl.ExceptionClear {
+                    clear(env);
+                }
+                log("Java 回调异常已清除（iOS JNI 直调路径）");
+            }
+        }
+        true
+    }
+
+    pub(crate) fn swap_cb_char(env: EnvPtr, ptr: jlong) -> jlong {
+        let s = state();
+        let prev = s.cb_char.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_char_obj,
+                    &s.mid_char,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWCharCallbackI",
+                    "(JI)V",
+                );
+            }
+        });
+        prev
+    }
+    pub(crate) fn swap_cb_char_mods(env: EnvPtr, ptr: jlong) -> jlong {
+        let s = state();
+        let prev = s.cb_char_mods.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_char_mods_obj,
+                    &s.mid_char_mods,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWCharModsCallbackI",
+                    "(JII)V",
+                );
+            }
+        });
+        prev
+    }
+    pub(crate) fn swap_cb_cursor_enter(env: EnvPtr, ptr: jlong) -> jlong {
+        let s = state();
+        let prev = s.cb_cursor_enter.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_cursor_enter_obj,
+                    &s.mid_cursor_enter,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWCursorEnterCallbackI",
+                    "(JZ)V",
+                );
+            }
+        });
+        prev
+    }
+    pub(crate) fn swap_cb_cursor_pos(env: EnvPtr, ptr: jlong) -> jlong {
+        let s = state();
+        let prev = s.cb_cursor_pos.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_cursor_pos_obj,
+                    &s.mid_cursor_pos,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWCursorPosCallbackI",
+                    "(JDD)V",
+                );
+            }
+        });
+        prev
+    }
+    pub(crate) fn swap_cb_framebuffer_size(env: EnvPtr, ptr: jlong) -> jlong {
+        let s = state();
+        let prev = s.cb_framebuffer_size.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_framebuffer_size_obj,
+                    &s.mid_framebuffer_size,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWFramebufferSizeCallbackI",
+                    "(JII)V",
+                );
+            }
+        });
         if ptr != 0 && s.saved_w.load(Ordering::Acquire) > 0 && s.saved_h.load(Ordering::Acquire) > 0 {
             s.upd_monitor.store(true, Ordering::Release);
         }
         prev
     }
-    pub(crate) fn swap_cb_key(ptr: usize) -> usize {
-        state().cb_key.swap(ptr, Ordering::AcqRel)
-    }
-    pub(crate) fn swap_cb_mouse_button(ptr: usize) -> usize {
-        state().cb_mouse_button.swap(ptr, Ordering::AcqRel)
-    }
-    pub(crate) fn swap_cb_scroll(ptr: usize) -> usize {
-        state().cb_scroll.swap(ptr, Ordering::AcqRel)
-    }
-    pub(crate) fn swap_cb_window_size(ptr: usize) -> usize {
+    pub(crate) fn swap_cb_key(env: EnvPtr, ptr: jlong) -> jlong {
         let s = state();
-        let prev = s.cb_window_size.swap(ptr, Ordering::AcqRel);
+        let prev = s.cb_key.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_key_obj,
+                    &s.mid_key,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWKeyCallbackI",
+                    "(JIIII)V",
+                );
+            }
+        });
+        prev
+    }
+    pub(crate) fn swap_cb_mouse_button(env: EnvPtr, ptr: jlong) -> jlong {
+        let s = state();
+        let prev = s.cb_mouse_button.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_mouse_button_obj,
+                    &s.mid_mouse_button,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWMouseButtonCallbackI",
+                    "(JIII)V",
+                );
+            }
+        });
+        prev
+    }
+    pub(crate) fn swap_cb_scroll(env: EnvPtr, ptr: jlong) -> jlong {
+        let s = state();
+        let prev = s.cb_scroll.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_scroll_obj,
+                    &s.mid_scroll,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWScrollCallbackI",
+                    "(JDD)V",
+                );
+            }
+        });
+        prev
+    }
+    pub(crate) fn swap_cb_window_size(env: EnvPtr, ptr: jlong) -> jlong {
+        let s = state();
+        let prev = s.cb_window_size.swap(ptr as usize, Ordering::AcqRel) as jlong;
+        guard!({
+            unsafe {
+                register_callback_object(
+                    env,
+                    &s.cb_window_size_obj,
+                    &s.mid_window_size,
+                    ptr,
+                    "org/lwjgl/glfw/GLFWWindowSizeCallbackI",
+                    "(JII)V",
+                );
+            }
+        });
         if ptr != 0 && s.saved_w.load(Ordering::Acquire) > 0 && s.saved_h.load(Ordering::Acquire) > 0 {
             s.upd_monitor.store(true, Ordering::Release);
         }
@@ -1756,6 +2163,59 @@ mod ios_impl {
     pub(crate) fn set_cursor_pos(x: f64, y: f64) {
         let s = state();
         *s.cursor.lock().unwrap() = (x, y);
+    }
+    pub(crate) fn write_cursor_pos_buffer(env: EnvPtr, xpos: jobject, ypos: jobject) {
+        if env.is_null() {
+            return;
+        }
+        guard!({
+            let (cx, cy) = *state().cursor.lock().unwrap();
+            let tbl = unsafe { env_tbl(env) };
+            if let Some(get_addr) = tbl.GetDirectBufferAddress {
+                if !xpos.is_null() {
+                    let p = unsafe { get_addr(env, xpos) };
+                    if !p.is_null() {
+                        unsafe { *(p as *mut f64) = cx };
+                    }
+                }
+                if !ypos.is_null() {
+                    let p = unsafe { get_addr(env, ypos) };
+                    if !p.is_null() {
+                        unsafe { *(p as *mut f64) = cy };
+                    }
+                }
+            }
+        });
+    }
+    pub(crate) fn write_cursor_pos_array(
+        env: EnvPtr,
+        xpos: jdoubleArray,
+        ypos: jdoubleArray,
+    ) {
+        if env.is_null() {
+            return;
+        }
+        guard!({
+            let (cx, cy) = *state().cursor.lock().unwrap();
+            let tbl = unsafe { env_tbl(env) };
+            if let Some(set_region) = tbl.SetDoubleArrayRegion {
+                if !xpos.is_null() {
+                    let val: jdouble = cx;
+                    unsafe { set_region(env, xpos, 0 as jsize, 1 as jsize, &val) };
+                }
+                if !ypos.is_null() {
+                    let val: jdouble = cy;
+                    unsafe { set_region(env, ypos, 0 as jsize, 1 as jsize, &val) };
+                }
+                if let Some(check) = tbl.ExceptionCheck {
+                    if unsafe { check(env) } != 0 {
+                        if let Some(clear) = tbl.ExceptionClear {
+                            unsafe { clear(env) };
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// 返回游戏当前是否处于第一人称鼠标抓取态（1=游戏内 / 0=菜单UI）。
@@ -1973,92 +2433,98 @@ mod tests {
 // ---------------------------------------------------------------------------
 #[cfg(target_os = "ios")]
 mod ios_jni {
-    use std::ffi::c_void;
+    use jni_sys::{jboolean, jclass, jdoubleArray, jint, jlong, jobject, JNIEnv};
 
-    type Env = *mut c_void;
-    type Class = *mut c_void;
-    type Obj = *mut c_void;
-    type JLong = i64;
-    type JInt = i32;
-    type JBoolean = u8;
+    type Env = *mut JNIEnv;
+    type Class = jclass;
+    type Obj = jobject;
+    type JLong = jlong;
+    type JInt = jint;
+    type JBoolean = jboolean;
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCharCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_char(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_char(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCharModsCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_char_mods(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_char_mods(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCursorEnterCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_cursor_enter(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_cursor_enter(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCursorPosCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_cursor_pos(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_cursor_pos(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetFramebufferSizeCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_framebuffer_size(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_framebuffer_size(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetKeyCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_key(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_key(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetMouseButtonCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_mouse_button(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_mouse_button(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetScrollCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_scroll(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_scroll(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetWindowSizeCallback(
-        _env: Env, _class: Class, _window: JLong, ptr: JLong,
+        env: Env, _class: Class, _window: JLong, ptr: JLong,
     ) -> JLong {
-        crate::pojav::ios_impl::swap_cb_window_size(ptr as usize) as JLong
+        crate::pojav::ios_impl::swap_cb_window_size(env, ptr)
     }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetShowingWindow(
-        _env: Env, _class: Class, _window: JLong,
-    ) {}
+        env: Env, _class: Class, _window: JLong,
+    ) {
+        unsafe { crate::pojav::ios_impl::capture_vm_from_env(env) };
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPos(
-        _env: Env, _class: Class, _window: JLong, _xpos: Obj, _ypos: Obj,
-    ) {}
+        env: Env, _class: Class, _window: JLong, xpos: Obj, ypos: Obj,
+    ) {
+        crate::pojav::ios_impl::write_cursor_pos_buffer(env, xpos, ypos);
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwGetCursorPosA(
-        _env: Env, _class: Class, _window: JLong, _xpos: Obj, _ypos: Obj,
-    ) {}
+        env: Env, _class: Class, _window: JLong, xpos: jdoubleArray, ypos: jdoubleArray,
+    ) {
+        crate::pojav::ios_impl::write_cursor_pos_array(env, xpos, ypos);
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos(
