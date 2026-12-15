@@ -1663,7 +1663,6 @@ static void quartz_load_touch_settings(void) {
 // key window root view：iOS 15+ keyWindow 正统；iOS 14 走 foregroundActive
 // scene 首窗；legacy keyWindow 兜底（iPadOS 26 多窗口场景取活跃 scene）。
 extern int quartz_sunrise_ui_stop(void);
-extern int quartz_rustmc_ui_stop(void);
 
 static UIWindow *quartz_active_key_window(void) {
     UIWindow *win = nil;
@@ -1806,9 +1805,6 @@ void quartz_ios_stop_active_game(void) {
     UIWindow *win = quartz_active_key_window();
     if (win && [win viewWithTag:0x53554E52]) {
         quartz_sunrise_ui_stop();
-    }
-    if (win && [win viewWithTag:0x52555354]) {
-        quartz_rustmc_ui_stop();
     }
 }
 

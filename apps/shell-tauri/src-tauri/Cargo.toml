@@ -49,14 +49,6 @@ jni-sys = "0.3"
 [target.'cfg(target_os = "ios")'.dependencies]
 quartz-ios-host = { path = "../../../crates/quartz-ios-host" }
 
-# Rust MC 原生引擎（v0.2.59 重做：无 JIT / 无网页，AOT 静态链接）——
-# iOS/Android 壳层均链入：iOS 分支 rustmc_ios_start 直调 + ObjC UI 胶水递
-# CAMetalLayer；Android 分支走 SLP 测速 C ABI（引擎本体另有独立 cdylib
-# librustmc.so 由 NativeActivity 装载，见 android.yml 构建步骤，与本依赖的
-# rlib 副本互不影响）。桌面不参与：rustmc_* 命令在桌面分支返回明确的
-# 「仅支持移动端」（见 rustmc_bridge.rs）。
-[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-quartz-rustmc = { path = "../../../crates/quartz-rustmc" }
 
 # Unix：stop_game 需要 libc::kill 终止游戏子进程
 [target.'cfg(unix)'.dependencies]
