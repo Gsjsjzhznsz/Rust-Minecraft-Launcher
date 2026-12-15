@@ -463,47 +463,57 @@ class GameControls(
 
     private fun defaultBedrockLayout(): JSONObject = JSONObject(
         """
-        {
-          "id": "default",
-          "name": "基岩新触控（默认）",
-          "canvas": [1280, 720],
-          "layers": [
-            { "id": "tools", "name": "快捷工具栏", "defaultVisible": false }
-          ],
-          "buttons": [
-            { "id": "esc_m",   "kind": "key",     "key": 256, "label": "返回",   "x": 14,   "y": 12,  "w": 56,  "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
-            { "id": "mouse_m", "kind": "special", "action": "mouse_toggle", "label": "鼠标", "x": 1126, "y": 12, "w": 68, "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
-            { "id": "ime_m",   "kind": "special", "action": "ime", "label": "键盘", "x": 1202, "y": 12, "w": 62, "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
+{
+  "id": "default",
+  "name": "基岩新触控（TouchController）",
+  "canvas": [1280, 720],
+  "layers": [
+    { "id": "tools", "name": "快捷工具栏", "defaultVisible": false }
+  ],
+  "buttons": [
+    { "id": "esc_m",   "kind": "key",     "key": 256, "label": "返回",   "x": 14,   "y": 12,  "w": 56,  "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
+    { "id": "mouse_m", "kind": "special", "action": "mouse_toggle", "label": "鼠标", "x": 1126, "y": 12, "w": 68, "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
+    { "id": "ime_m",   "kind": "special", "action": "ime", "label": "键盘", "x": 1202, "y": 12, "w": 62, "h": 38, "visibility": "menu", "cornerRadius": 19, "opacity": 0.88 },
 
-            { "id": "pause",    "kind": "key",     "key": 256, "label": "暂停", "x": 500, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
-            { "id": "chat",     "kind": "key",     "key": 84,  "label": "聊天", "x": 560, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
-            { "id": "persp",    "kind": "key",     "key": 294, "label": "视角", "x": 620, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
-            { "id": "tools",    "kind": "special", "action": "layer_toggle", "targetLayer": "tools", "label": "工具", "x": 680, "y": 12, "w": 56, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
-            { "id": "gui_hide", "kind": "special", "action": "gui_toggle", "label": "隐藏", "x": 744, "y": 12, "w": 46, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.78 },
+    { "id": "pause",    "kind": "key",     "key": 256, "label": "暂停", "x": 500, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
+    { "id": "chat",     "kind": "key",     "key": 84,  "label": "聊天", "x": 560, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
+    { "id": "persp",    "kind": "key",     "key": 294, "label": "视角", "x": 620, "y": 12, "w": 52, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
+    { "id": "tools",    "kind": "special", "action": "layer_toggle", "targetLayer": "tools", "label": "工具", "x": 680, "y": 12, "w": 56, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.84 },
+    { "id": "gui_hide", "kind": "special", "action": "gui_toggle", "label": "隐藏", "x": 744, "y": 12, "w": 46, "h": 36, "visibility": "game", "cornerRadius": 18, "opacity": 0.78 },
 
-            { "id": "offh",   "kind": "key",     "key": 70,  "label": "副手",   "x": 380, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "drop",   "kind": "key",     "key": 81,  "label": "丢弃",   "x": 444, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "pick",   "kind": "special", "action": "pick", "label": "取方", "x": 508, "y": 56, "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "debug",  "kind": "key",     "key": 292, "label": "F3",     "x": 572, "y": 56,  "w": 52, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "tab",    "kind": "key",     "key": 258, "label": "列表",   "x": 632, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "hud",    "kind": "key",     "key": 290, "label": "HUD",    "x": 696, "y": 56,  "w": 54, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "shot",   "kind": "key",     "key": 291, "label": "截图",   "x": 758, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "ime_g",  "kind": "special", "action": "ime", "label": "键盘", "x": 822, "y": 56, "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "whu",    "kind": "scroll",  "scrollDelta": 1,  "label": "上格", "x": 512, "y": 98, "w": 56, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "whd",    "kind": "scroll",  "scrollDelta": -1, "label": "下格", "x": 576, "y": 98, "w": 56, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "sens_g", "kind": "special", "action": "sensitivity", "label": "灵敏度", "x": 640, "y": 98, "w": 68, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
-            { "id": "mouse_g","kind": "special", "action": "mouse_toggle", "label": "鼠标", "x": 716, "y": 98, "w": 64, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "offh",   "kind": "key",     "key": 70,  "label": "副手",   "x": 380, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "drop",   "kind": "key",     "key": 81,  "label": "丢弃",   "x": 444, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "pick",   "kind": "special", "action": "pick", "label": "取方", "x": 508, "y": 56, "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "debug",  "kind": "key",     "key": 292, "label": "F3",     "x": 572, "y": 56,  "w": 52, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "tab",    "kind": "key",     "key": 258, "label": "列表",   "x": 632, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "hud",    "kind": "key",     "key": 290, "label": "HUD",    "x": 696, "y": 56,  "w": 54, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "shot",   "kind": "key",     "key": 291, "label": "截图",   "x": 758, "y": 56,  "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "ime_g",  "kind": "special", "action": "ime", "label": "键盘", "x": 822, "y": 56, "w": 56, "h": 36, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "whu",    "kind": "scroll",  "scrollDelta": 1,  "label": "上格", "x": 512, "y": 98, "w": 56, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "whd",    "kind": "scroll",  "scrollDelta": -1, "label": "下格", "x": 576, "y": 98, "w": 56, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "sens_g", "kind": "special", "action": "sensitivity", "label": "灵敏度", "x": 640, "y": 98, "w": 68, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
+    { "id": "mouse_g","kind": "special", "action": "mouse_toggle", "label": "鼠标", "x": 716, "y": 98, "w": 64, "h": 34, "visibility": "game", "layer": "tools", "cornerRadius": 14, "opacity": 0.86 },
 
-            { "id": "sprint", "kind": "special",  "action": "sprint", "label": "疾跑", "x": 92, "y": 416, "w": 60, "h": 40, "visibility": "game", "cornerRadius": 20, "opacity": 0.84 },
-            { "id": "stick",  "kind": "joystick", "label": "摇杆", "x": 34, "y": 472, "w": 176, "h": 176, "visibility": "game", "forwardLock": true, "opacity": 0.88 },
+    { "id": "sprint", "kind": "special",  "action": "sprint", "label": "疾跑", "x": 104, "y": 402, "w": 60, "h": 40, "visibility": "game", "cornerRadius": 20, "opacity": 0.84 },
+    { "id": "stick",  "kind": "joystick", "label": "摇杆", "x": 42, "y": 458, "w": 184, "h": 184, "visibility": "game", "forwardLock": true, "opacity": 0.88 },
 
-            { "id": "use",   "kind": "mouse", "mouseButton": 1, "hold": false, "label": "使用", "x": 1046, "y": 472, "w": 80, "h": 80, "visibility": "game", "passThrough": true, "cornerRadius": 40, "pressedBgColor": "#D9059669", "opacity": 0.86 },
-            { "id": "atk",   "kind": "mouse", "mouseButton": 0, "hold": false, "label": "攻击", "x": 1146, "y": 452, "w": 84, "h": 84, "visibility": "game", "passThrough": true, "cornerRadius": 42, "pressedBgColor": "#D9E11D48", "opacity": 0.86 },
-            { "id": "sneak", "kind": "key",   "key": 340, "label": "潜行", "x": 1046, "y": 572, "w": 76, "h": 76, "visibility": "game", "toggle": true, "cornerRadius": 38, "opacity": 0.86 },
-            { "id": "jump",  "kind": "key",   "key": 32,  "label": "跳跃", "x": 1144, "y": 556, "w": 88, "h": 88, "visibility": "game", "passThrough": true, "cornerRadius": 44, "opacity": 0.88 },
-            { "id": "bag",   "kind": "key",   "key": 69,  "label": "背包", "x": 970,  "y": 632, "w": 58, "h": 46, "visibility": "game", "cornerRadius": 16, "opacity": 0.84 }
-          ]
-        }
+    { "id": "atk",   "kind": "mouse", "mouseButton": 0, "hold": false, "label": "攻击", "x": 1136, "y": 404, "w": 86, "h": 86, "visibility": "game", "passThrough": true, "cornerRadius": 43, "pressedBgColor": "#D9E11D48", "opacity": 0.86 },
+    { "id": "use",   "kind": "mouse", "mouseButton": 1, "hold": false, "label": "交互", "x": 1036, "y": 454, "w": 80, "h": 80, "visibility": "game", "passThrough": true, "cornerRadius": 40, "pressedBgColor": "#D9059669", "opacity": 0.86 },
+    { "id": "sneak", "kind": "key",   "key": 340, "label": "潜行", "x": 1034, "y": 558, "w": 76, "h": 76, "visibility": "game", "toggle": true, "cornerRadius": 38, "opacity": 0.86 },
+    { "id": "jump",  "kind": "key",   "key": 32,  "label": "跳跃", "x": 1132, "y": 526, "w": 92, "h": 92, "visibility": "game", "passThrough": true, "cornerRadius": 46, "opacity": 0.88 },
+
+    { "id": "hb1", "kind": "key", "key": 49, "label": "1", "x": 398, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "hb2", "kind": "key", "key": 50, "label": "2", "x": 452, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "hb3", "kind": "key", "key": 51, "label": "3", "x": 506, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "hb4", "kind": "key", "key": 52, "label": "4", "x": 560, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "hb5", "kind": "key", "key": 53, "label": "5", "x": 614, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "hb6", "kind": "key", "key": 54, "label": "6", "x": 668, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "hb7", "kind": "key", "key": 55, "label": "7", "x": 722, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "hb8", "kind": "key", "key": 56, "label": "8", "x": 776, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "hb9", "kind": "key", "key": 57, "label": "9", "x": 830, "y": 660, "w": 54, "h": 54, "visibility": "game", "swipeable": true, "cornerRadius": 4, "bgColor": "#14FFFFFF", "strokeColor": "#26FFFFFF", "pressedBgColor": "#6638BDF8", "textColor": "#45FFFFFF", "opacity": 0.72 },
+    { "id": "bag", "kind": "key", "key": 69, "label": "•••", "x": 890, "y": 660, "w": 54, "h": 54, "visibility": "game", "cornerRadius": 10, "opacity": 0.86 }
+  ]
+}
         """.trimIndent()
     )
 

@@ -1144,7 +1144,10 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             NSArray<NSString *> *implLibs = @[
                 @"libopenal_impl.dylib",
                 @"libspirv-cross-c-shared.0.impl.dylib",
+                @"libspirv-cross-c-shared.0.dylib",
                 @"libshaderc_impl.dylib",
+                @"libMoltenVK.dylib",
+                @"libSDL3.dylib",
             ];
             for (NSString *libName in implLibs) {
                 NSString *libPath = [nativesDirStr stringByAppendingPathComponent:libName];

@@ -243,7 +243,7 @@ static int quartz_sunrise_query_grabbed(void) {
         quartz_sunrise_send_touch((float)(_vmCursorPt.x * scale), (float)(_vmCursorPt.y * scale), 4 /* PHASE_HOVER */, 1);
     } else {
         float tx = (float)(dx * _lookSensitivity * 0.5);
-        float ty = (float)(-dy * _lookSensitivity * 0.5);
+        float ty = (float)(dy * _lookSensitivity * 0.5);
         if (tx != 0.0f || ty != 0.0f) {
             quartz_sunrise_send_turn(tx, ty);
         }
@@ -477,7 +477,7 @@ static int quartz_sunrise_query_grabbed(void) {
             }
             if (dx != 0.0 || dy != 0.0) {
                 float yaw = (float)(dx * _lookSensitivity * 0.45);
-                float pitch = (float)(-dy * _lookSensitivity * 0.45);
+                float pitch = (float)(dy * _lookSensitivity * 0.45);
                 quartz_sunrise_send_turn(yaw, pitch);
             }
         }

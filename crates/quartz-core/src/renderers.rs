@@ -365,66 +365,233 @@ static TURNIP_SPEC: RendererSpec = RendererSpec {
 // 同源，两侧测试双向钉死）。
 // ---------------------------------------------------------------------------
 
-const IOS_MOBILEGL_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-mobilegl-arm64.zip";
-const IOS_ZINK_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-zink-arm64.zip";
-const IOS_NGGL4ES_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-nggl4es-arm64.zip";
-const IOS_GL4ES_ZIP: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/renderer-ios-gl4es-arm64.zip";
+// Prisma-Minecraft-iOS-Launcher2 官方渲染器与插件仓库在线源
+const PRISMA2_RAW_BASE: &str = "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main";
+const QUARTZ_IOS_NATIVES_RAW: &str = "https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/main/apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2";
 
-/// 随包内置的主力三渲染器（MobileGL / Zink / NGGL4ES）；其余全部走在线按需下载。
+const IOS_MOLTENVK_FILES: &[(&str, &str)] = &[(
+    "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/Natives/resources/Frameworks/libMoltenVK.dylib",
+    "libMoltenVK.dylib",
+)];
+const IOS_MOBILEGL_FILES: &[(&str, &str)] = &[
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/Natives/resources/Frameworks/libMobileGL.dylib",
+        "libMobileGL.dylib",
+    ),
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/Natives/resources/Frameworks/libMoltenVK.dylib",
+        "libMoltenVK.dylib",
+    ),
+];
+const IOS_MOBILEGLUES_PLUGIN_ZIP: &str = "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/renderer-repo/plugins/mobileglues-2.0.22.zip";
+const IOS_ZINK26_PLUGIN_ZIP: &str = "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/renderer-repo/plugins/zink26-26.3.1.zip";
+const IOS_MOBILEGL2611_PLUGIN_ZIP: &str = "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/renderer-repo/plugins/mobilegl2611-dev261101.zip";
+const IOS_ZINK25_FILES: &[(&str, &str)] = &[(
+    "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/Natives/resources/Frameworks/libOSMesa.8.dylib",
+    "libOSMesa.8.dylib",
+)];
+const IOS_METALLUM_FILES: &[(&str, &str)] = &[
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/Natives/resources/Frameworks/libmetallum.dylib",
+        "libmetallum.dylib",
+    ),
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/JavaApp/libs/others/metallum_agent.jar",
+        "metallum_agent.jar",
+    ),
+];
+const IOS_MITHRIL_FILES: &[(&str, &str)] = &[(
+    "https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/main/Natives/resources/Frameworks/libmithril.dylib",
+    "libmithril.dylib",
+)];
+const IOS_ANGLE_FILES: &[(&str, &str)] = &[
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/main/apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libtinygl4angle.dylib",
+        "libtinygl4angle.dylib",
+    ),
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/main/apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libEGL.dylib",
+        "libEGL.dylib",
+    ),
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/main/apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libGLESv2.dylib",
+        "libGLESv2.dylib",
+    ),
+];
+const IOS_NGGL4ES_FILES: &[(&str, &str)] = &[
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/main/apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libgl4eszl2.dylib",
+        "libgl4eszl2.dylib",
+    ),
+    (
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/main/apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libEGL.dylib",
+        "libEGL.dylib",
+    ),
+];
+
+/// 随包内置的主力渲染器；其余全部走在线按需下载。
 pub const BUNDLED_RENDERER_IDS_ANDROID: &[&str] = &["mobilegl", "zink", "nggl4es"];
-pub const BUNDLED_RENDERER_IDS_IOS: &[&str] = &["ios-mobilegl-moltenvk", "ios-zink", "ios-nggl4es"];
+pub const BUNDLED_RENDERER_IDS_IOS: &[&str] = &[
+    "ios-moltenvk",
+    "ios-mobilegl-moltenvk",
+    "ios-zink",
+    "ios-metallum",
+    "ios-mithril",
+    "ios-angle",
+    "ios-nggl4es",
+];
 
-/// 判断渲染器是否属于随包内置主力三件套（MobileGL / Zink / NGGL4ES）。
+/// 判断渲染器是否属于随包内置渲染器。
 pub fn is_bundled_renderer(id: &str) -> bool {
+    let _ = (PRISMA2_RAW_BASE, QUARTZ_IOS_NATIVES_RAW);
     BUNDLED_RENDERER_IDS_ANDROID.contains(&id) || BUNDLED_RENDERER_IDS_IOS.contains(&id)
 }
 
-/// iOS 渲染器目录：MobileGL / Zink / NGGL4ES 随包内置，其余走在线下载。
+/// 当前平台专属渲染器目录（Android 与 iOS 严格分离）。
+pub fn catalog_for_current_platform() -> &'static [RendererSpec] {
+    #[cfg(target_os = "ios")]
+    {
+        catalog_ios()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        catalog()
+    }
+}
+
+/// 当前平台默认渲染器 ID。
+pub fn default_active_id() -> &'static str {
+    #[cfg(target_os = "ios")]
+    {
+        "ios-mobilegl-moltenvk"
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        "gl4es"
+    }
+}
+
+/// iOS 专属渲染器目录（收录 Prisma-Minecraft-iOS-Launcher2 全部渲染器与插件仓库，均支持在线下载）。
 pub fn catalog_ios() -> &'static [RendererSpec] {
     &[
         RendererSpec {
+            id: "ios-moltenvk",
+            name: "MoltenVK (原生 Vulkan 1.4.3)",
+            egl_lib: "libMoltenVK.dylib",
+            gl_lib: "libMoltenVK.dylib",
+            note: "MC 26.2+/26.3+/26.4 原生 Vulkan 后端直通 Apple Metal（零 GL 转译开销）",
+            source: Some(PackSource::Raw(IOS_MOLTENVK_FILES)),
+            preload: &[],
+            size_hint: "~16 MB（内置 / 在线下载）",
+            rev: 1,
+        },
+        RendererSpec {
             id: "ios-mobilegl-moltenvk",
-            name: "MobileGL (MoltenVK)",
+            name: "MobileGL (dev261207 / Vulkan)",
             egl_lib: "libMobileGL.dylib",
             gl_lib: "libMobileGL.dylib",
-            note: "桌面 GL→MoltenVK Vulkan 直连（随包内置主力档，支持 FSR 1.0）",
-            source: Some(PackSource::ZipExtract(IOS_MOBILEGL_ZIP, &[])),
+            note: "Prisma2 最新桌面 GL→MoltenVK 直连（1.17–26.4 通用主力档）",
+            source: Some(PackSource::Raw(IOS_MOBILEGL_FILES)),
             preload: &[],
-            size_hint: "随包内置 / 在线下载",
+            size_hint: "~20 MB（内置 / 在线下载）",
+            rev: 2,
+        },
+        RendererSpec {
+            id: "ios-mobileglues",
+            name: "MobileGlues (插件 2.0.22)",
+            egl_lib: "libmobileglues.dylib",
+            gl_lib: "libmobileglues.dylib",
+            note: "Prisma2 渲染器插件仓库：GLSL→SPIR-V→Metal，高版本光影与 Mod 兼容",
+            source: Some(PackSource::ZipExtract(
+                IOS_MOBILEGLUES_PLUGIN_ZIP,
+                &[("libmobileglues.dylib", "libmobileglues.dylib")],
+            )),
+            preload: &[],
+            size_hint: "~1.5 MB（在线下载）",
+            rev: 1,
+        },
+        RendererSpec {
+            id: "ios-zink26",
+            name: "Zink Mesa 26.3.1 (插件)",
+            egl_lib: "libOSMesa26.dylib",
+            gl_lib: "libOSMesa26.dylib",
+            note: "Prisma2 渲染器插件仓库：新版 Mesa 26.3.1 Zink→MoltenVK（光影 / Sodium）",
+            source: Some(PackSource::ZipExtract(
+                IOS_ZINK26_PLUGIN_ZIP,
+                &[("libOSMesa26.dylib", "libOSMesa26.dylib")],
+            )),
+            preload: &[],
+            size_hint: "~3.6 MB（在线下载）",
             rev: 1,
         },
         RendererSpec {
             id: "ios-zink",
-            name: "Zink (iOS)",
-            egl_lib: "libEGL_mesa.dylib",
-            gl_lib: "libglxshim.dylib",
-            note: "GL4.6→Vulkan→Metal（Sodium/光影档，随包内置主力档）",
-            source: Some(PackSource::ZipExtract(IOS_ZINK_ZIP, &[])),
+            name: "Zink Mesa 25.0.7 (OSMesa)",
+            egl_lib: "libOSMesa.8.dylib",
+            gl_lib: "libOSMesa.8.dylib",
+            note: "经典 Mesa 25.0.7 Zink→MoltenVK（稳定兼容 GL4.1+ 与光影）",
+            source: Some(PackSource::Raw(IOS_ZINK25_FILES)),
             preload: &[],
-            size_hint: "随包内置 / 在线下载",
+            size_hint: "~8 MB（内置 / 在线下载）",
+            rev: 2,
+        },
+        RendererSpec {
+            id: "ios-mobilegl2611",
+            name: "MobileGL 2611 (插件 dev261101)",
+            egl_lib: "libMobileGL.dylib",
+            gl_lib: "libMobileGL.dylib",
+            note: "Prisma2 渲染器插件仓库：11 月稳定版 MobileGL（旧版回退档）",
+            source: Some(PackSource::ZipExtract(
+                IOS_MOBILEGL2611_PLUGIN_ZIP,
+                &[("libMobileGL.dylib", "libMobileGL.dylib")],
+            )),
+            preload: &[],
+            size_hint: "~4.9 MB（在线下载）",
+            rev: 1,
+        },
+        RendererSpec {
+            id: "ios-metallum",
+            name: "Metallum (原生 Metal)",
+            egl_lib: "libmetallum.dylib",
+            gl_lib: "libmetallum.dylib",
+            note: "OpenGL 直转 Apple Metal（自带 metallum_agent.jar，支持 Sodium/Iris）",
+            source: Some(PackSource::Raw(IOS_METALLUM_FILES)),
+            preload: &[],
+            size_hint: "~4 MB（内置 / 在线下载）",
+            rev: 1,
+        },
+        RendererSpec {
+            id: "ios-mithril",
+            name: "Mithril (Metal 渲染器)",
+            egl_lib: "libmithril.dylib",
+            gl_lib: "libmithril.dylib",
+            note: "轻量级 Apple Metal 桌面 GL 渲染器（实验性能档）",
+            source: Some(PackSource::Raw(IOS_MITHRIL_FILES)),
+            preload: &[],
+            size_hint: "~3 MB（内置 / 在线下载）",
+            rev: 1,
+        },
+        RendererSpec {
+            id: "ios-angle",
+            name: "ANGLE (Metal GLES)",
+            egl_lib: "libEGL.dylib",
+            gl_lib: "libtinygl4angle.dylib",
+            note: "TinyGL4ANGLE + MetalANGLE，兼容 GLES3 场景与中旧版本",
+            source: Some(PackSource::Raw(IOS_ANGLE_FILES)),
+            preload: &[],
+            size_hint: "~8 MB（内置 / 在线下载）",
             rev: 1,
         },
         RendererSpec {
             id: "ios-nggl4es",
-            name: "NGGL4ES (iOS)",
+            name: "NG-GL4ES (GL4ES-ZL2)",
             egl_lib: "libEGL.dylib",
             gl_lib: "libgl4eszl2.dylib",
-            note: "新一代 GL4ES 转译（随包内置兼容档，轻量省电）",
-            source: Some(PackSource::ZipExtract(IOS_NGGL4ES_ZIP, &[])),
+            note: "新一代 GL4ES 转译，1.16 及以下老版本首选（轻量省电）",
+            source: Some(PackSource::Raw(IOS_NGGL4ES_FILES)),
             preload: &[],
-            size_hint: "随包内置 / 在线下载",
-            rev: 1,
-        },
-        RendererSpec {
-            id: "ios-gl4es",
-            name: "GL4ES (iOS)",
-            egl_lib: "libgl4es.dylib",
-            gl_lib: "libgl4es.dylib",
-            note: "经典 GL2.1→GLES 转译兜底（按需在线下载）",
-            source: Some(PackSource::ZipExtract(IOS_GL4ES_ZIP, &[])),
-            preload: &[],
-            size_hint: "~3 MB（在线下载）",
-            rev: 1,
+            size_hint: "~3 MB（内置 / 在线下载）",
+            rev: 2,
         },
     ]
 }
@@ -555,25 +722,31 @@ fn active_file() -> PathBuf {
     paths::game_root().join("renderer.json")
 }
 
-/// 读取当前选中（落盘优先；默认 gl4es）。
+fn spec_for_current_platform(id: &str) -> Option<&'static RendererSpec> {
+    catalog_for_current_platform().iter().find(|s| s.id == id)
+}
+
+/// 读取当前平台选中的渲染器（Android 与 iOS 严格隔离）。
 pub fn active() -> String {
     if let Some(a) = ACTIVE.lock().ok().and_then(|g| g.clone()) {
-        return a;
+        if spec_for_current_platform(&a).is_some() {
+            return a;
+        }
     }
     if let Ok(text) = std::fs::read_to_string(active_file()) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(id) = v["id"].as_str() {
-                if spec_for_any(id).is_some() {
+                if spec_for_current_platform(id).is_some() {
                     *ACTIVE.lock().unwrap() = Some(id.to_string());
                     return id.to_string();
                 }
             }
         }
     }
-    "gl4es".to_string()
+    default_active_id().to_string()
 }
 
-/// 选中渲染器并落盘（id 必须在目录中）。
+/// 选中渲染器并落盘（仅允许选择当前平台目录中的渲染器）。
 pub fn set_active(id: &str) -> Result<()> {
     // v0.2.17：turnip 是 zink 的内部 Vulkan 驱动包（无 EGL 实现），
     // 选它会走坏 launch 流程 —— 明确拒绝。
@@ -582,8 +755,8 @@ pub fn set_active(id: &str) -> Result<()> {
             "turnip 是 zink 的内部 Vulkan 驱动包，不能作为渲染层直接使用".into(),
         ));
     }
-    if spec_for_any(id).is_none() {
-        return Err(Error::Other(format!("未知渲染器：{id}")));
+    if spec_for_current_platform(id).is_none() {
+        return Err(Error::Other(format!("当前平台不支持该渲染器：{id}")));
     }
     *ACTIVE.lock().unwrap() = Some(id.to_string());
     let json = serde_json::json!({ "id": id });
@@ -693,6 +866,40 @@ pub fn launch_env(id: &str) -> Vec<(String, String)> {
                 "LIB_MESA_NAME".into(),
                 paths::install_dir_abs("virgl", "libOSMesa_2121.so"),
             ),
+        ],
+        "ios-moltenvk" => vec![
+            ("POJAV_RENDERER".into(), "ios-moltenvk".into()),
+            ("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE".into(), "1".into()),
+        ],
+        "ios-mobilegl-moltenvk" | "ios-mobilegl2611" => vec![
+            ("POJAV_RENDERER".into(), id.into()),
+            ("MOBILEGL_BACKEND_TYPE".into(), "DirectVulkan".into()),
+        ],
+        "ios-mobileglues" => vec![
+            ("POJAV_RENDERER".into(), "ios-mobileglues".into()),
+            ("LIBGL_ES".into(), "3".into()),
+        ],
+        "ios-zink26" | "ios-zink" => vec![
+            ("POJAV_RENDERER".into(), id.into()),
+            ("GALLIUM_DRIVER".into(), "zink".into()),
+            ("MESA_GL_VERSION_OVERRIDE".into(), "4.1".into()),
+            ("MESA_GLSL_VERSION_OVERRIDE".into(), "410".into()),
+        ],
+        "ios-metallum" => vec![
+            ("POJAV_RENDERER".into(), "ios-metallum".into()),
+        ],
+        "ios-mithril" => vec![
+            ("POJAV_RENDERER".into(), "ios-mithril".into()),
+        ],
+        "ios-angle" => vec![
+            ("POJAV_RENDERER".into(), "ios-angle".into()),
+            ("LIBGL_ES".into(), "3".into()),
+        ],
+        "ios-nggl4es" => vec![
+            ("POJAV_RENDERER".into(), "ios-nggl4es".into()),
+            ("LIBGL_ES".into(), "3".into()),
+            ("LIBGL_GL".into(), "31".into()),
+            ("LIBGL_NORMALIZE".into(), "1".into()),
         ],
         _ => vec![],
     }
@@ -917,7 +1124,7 @@ async fn head_len_async(client: &reqwest::Client, url: &str) -> u64 {
 
 /// EGL 库加载前须预载的同目录依赖（空表 = 无）。
 pub fn preload_libs(id: &str) -> &'static [&'static str] {
-    spec_for(id).map(|s| s.preload).unwrap_or(&[])
+    spec_for_any(id).map(|s| s.preload).unwrap_or(&[])
 }
 
 /// v0.2.17：从 zip 提取 .so/.json（basename 匹配，任意目录层级）。
@@ -1760,13 +1967,20 @@ mod tests {
     #[test]
     fn ios_catalog_entries_exist() {
         for (id, egl, gl) in [
+            ("ios-moltenvk", "libMoltenVK.dylib", "libMoltenVK.dylib"),
             (
                 "ios-mobilegl-moltenvk",
                 "libMobileGL.dylib",
                 "libMobileGL.dylib",
             ),
-            ("ios-zink", "libEGL_mesa.dylib", "libglxshim.dylib"),
-            ("ios-gl4es", "libgl4es.dylib", "libgl4es.dylib"),
+            ("ios-mobileglues", "libmobileglues.dylib", "libmobileglues.dylib"),
+            ("ios-zink26", "libOSMesa26.dylib", "libOSMesa26.dylib"),
+            ("ios-zink", "libOSMesa.8.dylib", "libOSMesa.8.dylib"),
+            ("ios-mobilegl2611", "libMobileGL.dylib", "libMobileGL.dylib"),
+            ("ios-metallum", "libmetallum.dylib", "libmetallum.dylib"),
+            ("ios-mithril", "libmithril.dylib", "libmithril.dylib"),
+            ("ios-angle", "libEGL.dylib", "libtinygl4angle.dylib"),
+            ("ios-nggl4es", "libEGL.dylib", "libgl4eszl2.dylib"),
         ] {
             let spec = spec_for_ios_renderer(id).unwrap_or_else(|| panic!("缺 {id}"));
             assert_eq!(spec.egl_lib, egl, "{id} egl_lib 漂移");
@@ -1778,14 +1992,20 @@ mod tests {
         }
     }
 
-    /// M-i2 诚实原则：iOS 条目全部 `source: None`（= 待收编语义，与现有
-    /// 「specAvailable = source.is_some()」UI 表达一致）→
-    /// ios_renderer_available 恒 false、download_and_install 走
-    /// 「下载源待接入」分支 —— 绝不伪造下载源/SHA256/字节大小；收编后把
-    /// source 换成真实 PackSource 本测试先红提示翻转断言。
     #[test]
     fn ios_entries_online_downloadable() {
-        for id in ["ios-mobilegl-moltenvk", "ios-zink", "ios-nggl4es", "ios-gl4es"] {
+        for id in [
+            "ios-moltenvk",
+            "ios-mobilegl-moltenvk",
+            "ios-mobileglues",
+            "ios-zink26",
+            "ios-zink",
+            "ios-mobilegl2611",
+            "ios-metallum",
+            "ios-mithril",
+            "ios-angle",
+            "ios-nggl4es",
+        ] {
             let spec = spec_for_ios_renderer(id).unwrap();
             assert!(spec.source.is_some(), "{id} 必须配置在线下载源");
             assert!(ios_renderer_downloadable(id), "{id} 必须支持在线下载");

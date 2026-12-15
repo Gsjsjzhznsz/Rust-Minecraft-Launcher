@@ -3,8 +3,15 @@ use std::path::{Path, PathBuf};
 
 pub fn egl_lib_for_pack(pack_id: &str) -> Option<&'static str> {
     match pack_id {
+        "ios-moltenvk" => Some("libMoltenVK.dylib"),
         "ios-mobilegl-moltenvk" => Some("libMobileGL.dylib"),
-        "ios-zink" => Some("libEGL_mesa.dylib"),
+        "ios-mobileglues" => Some("libmobileglues.dylib"),
+        "ios-zink26" => Some("libOSMesa26.dylib"),
+        "ios-zink" => Some("libOSMesa.8.dylib"),
+        "ios-mobilegl2611" => Some("libMobileGL.dylib"),
+        "ios-metallum" => Some("libmetallum.dylib"),
+        "ios-mithril" => Some("libmithril.dylib"),
+        "ios-angle" => Some("libEGL.dylib"),
         "ios-nggl4es" => Some("libEGL.dylib"),
         "ios-gl4es" => Some("libgl4es.dylib"),
         _ => None,
