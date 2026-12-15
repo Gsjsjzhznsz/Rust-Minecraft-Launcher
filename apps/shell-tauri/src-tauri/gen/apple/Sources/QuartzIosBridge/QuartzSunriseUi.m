@@ -435,20 +435,30 @@ static long g_sunrise_touch_seq = 0;
 static UIView *g_sunrise_view = nil;
 
 static UIWindow *quartz_sunrise_key_window(void) {
+    UIWindow *fallback = nil;
     if (@available(iOS 13.0, *)) {
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]]
-                && scene.activationState == UISceneActivationStateForegroundActive) {
-                UIWindowScene *ws = (UIWindowScene *)scene;
-                if (@available(iOS 15.0, *)) {
-                    if (ws.keyWindow) return ws.keyWindow;
-                }
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            UIWindow *cand = nil;
+            if (@available(iOS 15.0, *)) {
+                cand = ws.keyWindow ?: ws.windows.firstObject;
+            } else {
                 for (UIWindow *w in ws.windows) {
-                    if (w.isKeyWindow) return w;
+                    if (w.isKeyWindow) { cand = w; break; }
                 }
+                if (!cand) cand = ws.windows.firstObject;
+            }
+            if (!cand) continue;
+            if (scene.activationState == UISceneActivationStateForegroundActive) {
+                return cand;
+            }
+            if (!fallback && scene.activationState == UISceneActivationStateForegroundInactive) {
+                fallback = cand;
             }
         }
     }
+    if (fallback) return fallback;
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     return [UIApplication sharedApplication].keyWindow;
@@ -489,6 +499,7 @@ void *quartz_sunrise_ui_start(void) {
         layer.framebufferOnly = YES;
         layer.frame = view.bounds;
         [window addSubview:view];
+        [window bringSubviewToFront:view];
         g_sunrise_view = view;
         view_ptr = (__bridge void *)view;
     });

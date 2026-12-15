@@ -199,6 +199,7 @@ jobs:
           cargo build --workspace --target aarch64-apple-ios --release
           LIB=target/aarch64-apple-ios/release/libsunrise_embed.dylib
           test -f "$LIB"
+          strip -x "$LIB"
           install_name_tool -id @rpath/libsunrise_embed.dylib "$LIB"
           codesign --force --sign - "$LIB"
           OUT=/tmp/sunrise-ios-arm64.zip

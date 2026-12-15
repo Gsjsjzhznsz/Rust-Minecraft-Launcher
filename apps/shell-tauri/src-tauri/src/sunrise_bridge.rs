@@ -202,15 +202,22 @@ pub async fn sunrise_embed_launch(
         "[SUNRISE-iOS] preparing DyldLVBypass + dlopen {}",
         dylib_path.display()
     ));
-    let api = embed_ffi::load(&dylib_path)?;
+    let dylib_for_load = dylib_path.clone();
+    let api = tauri::async_runtime::spawn_blocking(move || embed_ffi::load(&dylib_for_load))
+        .await
+        .map_err(|e| format!("Sunrise 加载线程异常：{e}"))??;
+    crate::launcher_log("[SUNRISE-iOS] dlopen + dlsym ok; creating Metal overlay");
 
     // 画布先行：无 keyWindow / 无 Metal 设备直接报错，不进引擎。
     let view = unsafe { quartz_sunrise_ui_start() };
     if view.is_null() {
+        crate::launcher_log("[SUNRISE-iOS] quartz_sunrise_ui_start returned NULL");
         return Err("启动失败：无法创建 Metal 渲染层（检查设备 Metal 支持）".into());
     }
+    crate::launcher_log(&format!("[SUNRISE-iOS] ui_start ok view={view:p}"));
     let layer = unsafe { quartz_sunrise_ui_layer() };
     if layer.is_null() {
+        crate::launcher_log("[SUNRISE-iOS] quartz_sunrise_ui_layer returned NULL");
         let _ = unsafe { quartz_sunrise_ui_stop() };
         return Err("启动失败：无法获取 CAMetalLayer 指针".into());
     }

@@ -264,6 +264,12 @@ static void *qHookedMmap(void *addr, size_t len, int prot, int flags, int fd, of
                            VM_PROT_READ | VM_PROT_WRITE);
                 memcpy((void *)mirrored, memoryLoadedFile, len);
                 vm_deallocate(mach_task_self(), mirrored, len);
+            } else {
+                QLOG(@"[DyldLVBypass] qHookedMmap vm_remap failed (ret=%d len=%zu)", ret, len);
+                munmap(memoryLoadedFile, len);
+                munmap(map, len);
+                errno = ENOMEM;
+                return MAP_FAILED;
             }
         }
         munmap(memoryLoadedFile, len);
