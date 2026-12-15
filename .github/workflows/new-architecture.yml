@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q6L：Centralize iOS runtime policy and guard against device-specific routing'
+run-name: '⚠️[PrivateTest]⚠️Q6M：Request a live StikDebug session from Quartz'
 on:
   push:
     branches: ['新架构']
@@ -60,7 +60,7 @@ jobs:
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q6L.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q6M.js
           cp "$RUNNER_TEMP/Amethyst-LICENSE.txt" Amethyst-LICENSE.txt
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
@@ -309,7 +309,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q6M.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           cp "$RUNNER_TEMP/liblwjgl_opengl.dylib" "$APPDIR/Frameworks/"
@@ -354,6 +354,7 @@ jobs:
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT"
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q6M[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -363,10 +364,10 @@ jobs:
           shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: Quartz-Q6L-IPA
+          name: Quartz-Q6M-IPA
           path: |
             Quartz-*.ipa
-            Quartz-JRE17-Q6L.js
+            Quartz-JRE17-Q6M.js
             Amethyst-LICENSE.txt
           if-no-files-found: error
           compression-level: 0
