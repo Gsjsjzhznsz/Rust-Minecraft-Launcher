@@ -84,6 +84,10 @@ pub fn document(jar_path: &Path) -> Result<(Value, Coverage), String> {
     root.insert("states".to_string(), Value::Array(states.clone()));
     root.insert("items".to_string(), items);
     root.insert("fluids".to_string(), fluids);
+    root.insert(
+        "fluid_state_definitions".to_string(),
+        vanilla_fluid_state_definitions(),
+    );
     // The fire section carries one lambda identity string (`shapes`); normalize it
     // so the document is stable across JVM runs.
     root.insert(
@@ -136,4 +140,53 @@ pub fn section_sizes(document: &Value) -> BTreeMap<&'static str, usize> {
     out.insert("fluids", json_len(json_get(document, "fluids")));
     out.insert("fire", json_len(json_get(document, "fire")));
     out
+}
+
+/// Vanilla fluid state definitions matching `VanillaBlockBehaviourExporter.java`
+/// and validated by `sunrise_world::fluid_definitions::load`.
+pub fn vanilla_fluid_state_definitions() -> Value {
+    serde_json::json!({
+        "minecraft:empty": {
+            "properties": {},
+            "default": { "id": "minecraft:empty" }
+        },
+        "minecraft:flowing_water": {
+            "properties": {
+                "falling": ["true", "false"],
+                "level": ["1", "2", "3", "4", "5", "6", "7", "8"]
+            },
+            "default": {
+                "id": "minecraft:flowing_water",
+                "properties": { "falling": "false", "level": "1" }
+            }
+        },
+        "minecraft:water": {
+            "properties": {
+                "falling": ["true", "false"]
+            },
+            "default": {
+                "id": "minecraft:water",
+                "properties": { "falling": "false" }
+            }
+        },
+        "minecraft:flowing_lava": {
+            "properties": {
+                "falling": ["true", "false"],
+                "level": ["1", "2", "3", "4", "5", "6", "7", "8"]
+            },
+            "default": {
+                "id": "minecraft:flowing_lava",
+                "properties": { "falling": "false", "level": "1" }
+            }
+        },
+        "minecraft:lava": {
+            "properties": {
+                "falling": ["true", "false"]
+            },
+            "default": {
+                "id": "minecraft:lava",
+                "properties": { "falling": "false" }
+            }
+        }
+    })
 }

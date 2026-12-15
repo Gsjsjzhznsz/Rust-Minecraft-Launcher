@@ -43,6 +43,7 @@ fn prepared_root() -> Result<std::path::PathBuf, String> {
             root.display()
         ));
     }
+    let _ = quartz_core::sunrise::ensure_fluid_state_definitions(&root);
     Ok(root)
 }
 

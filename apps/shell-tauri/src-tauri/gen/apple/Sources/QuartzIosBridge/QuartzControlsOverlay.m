@@ -427,7 +427,7 @@ static NSDictionary *q_ios_default_layout(void) {
         self.font = [UIFont boldSystemFontOfSize:MAX(7.0, MIN(28.0, ts))];
         self.adjustsFontSizeToFitWidth = YES;
         self.minimumScaleFactor = 0.65;
-        self.numberOfLines = 1;
+        self.numberOfLines = 0;
         self.clipsToBounds = YES;
 
         _normalBg = q_ios_color_from_hex(spec[@"bgColor"]) ?: [UIColor colorWithRed:0.07 green:0.09 blue:0.14 alpha:0.72];
