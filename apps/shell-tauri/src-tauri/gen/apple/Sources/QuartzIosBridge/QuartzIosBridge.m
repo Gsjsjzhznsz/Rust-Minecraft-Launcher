@@ -1042,6 +1042,8 @@ extern void quartz_ios_host_appkit_install(void);
 
 int quartz_ios_surface_create(int width, int height);
 
+static UIWindow *quartz_active_key_window(void);
+
 int quartz_ios_ensure_dyldlv(char *err_buf, int err_cap) {
     @autoreleasepool {
         int qdlv = quartz_dyldlv_prepare();
@@ -1134,13 +1136,25 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
         }
         // DyldLVBypass 就绪后按屏幕像素建 CAMetalLayer 并注册给 Rust 桥，再进入 JLI。
         @autoreleasepool {
-            CGFloat scale = UIScreen.mainScreen.scale ?: 1.0;
-            CGSize points = UIScreen.mainScreen.bounds.size;
+            __block CGFloat scale = 1.0;
+            __block CGSize points = CGSizeZero;
+            void (^readWin)(void) = ^{
+                UIWindow *win = quartz_active_key_window();
+                if (win && win.bounds.size.width >= 1.0 && win.bounds.size.height >= 1.0) {
+                    scale = win.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
+                    points = win.bounds.size;
+                } else {
+                    scale = [UIScreen mainScreen].scale ?: 1.0;
+                    points = [UIScreen mainScreen].bounds.size;
+                }
+            };
+            if ([NSThread isMainThread]) readWin();
+            else dispatch_sync(dispatch_get_main_queue(), readWin);
             int pw = (int)lround(points.width * scale);
             int ph = (int)lround(points.height * scale);
             if (pw < 1 || ph < 1) { pw = 1280; ph = 720; }
             int src = quartz_ios_surface_create(pw, ph);
-            QLOG(@"[QuartzIosBridge] pre-JLI surface create %dx%d px -> %d", pw, ph, src);
+            QLOG(@"[QuartzIosBridge] pre-JLI surface create %dx%d px (scale=%.2f) -> %d", pw, ph, scale, src);
         }
         BOOL hasTxm = DeviceHasTXM();
         setenv("XNU_HAS_TXM", hasTxm ? "1" : "0", 1);
@@ -1619,6 +1633,22 @@ static void quartz_load_touch_settings(void) {
                 quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
             }
             gQuartzPrimaryTouchId = NULL;
+        }
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat scale = self.window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
+    CGSize sz = self.bounds.size;
+    int pw = (int)lround(sz.width * scale);
+    int ph = (int)lround(sz.height * scale);
+    if (pw > 0 && ph > 0) {
+        CAMetalLayer *ml = (CAMetalLayer *)self.layer;
+        ml.contentsScale = scale;
+        if ((int)lround(ml.drawableSize.width) != pw || (int)lround(ml.drawableSize.height) != ph) {
+            ml.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
+            quartz_bridge_send_screen_size(pw, ph);
         }
     }
 }

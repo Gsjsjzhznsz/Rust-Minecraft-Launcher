@@ -221,7 +221,7 @@
 <section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>设置</h2>
-    <p class="page-sub">配置游戏内存、版本隔离、渲染器、Java 运行时、外观主题与下载镜像源。</p>
+    <p class="page-sub">内存、渲染器、Java、主题与下载源。</p>
   </div>
 
   <div class="set-layout rise" style="--i:1">
@@ -309,7 +309,7 @@
               </button>
             {/each}
           </div>
-          <p class="hint">适用于游戏本体、资源与渲染层下载；网络不稳定时可调低线程数。</p>
+          <p class="hint">网络不稳定时可适当调低。</p>
 
           <div class="set-switch-row" style="margin-top:12px">
             <div class="set-switch-info">
@@ -339,7 +339,7 @@
             <Icon name="console" />
             <h3>自定义 JVM 参数</h3>
           </div>
-          <p class="page-sub">每行一条附加参数；-Xmx 已由内存设置自动管理，无需重复填写。</p>
+          <p class="page-sub">每行一条，-Xmx 由内存设置自动管理。</p>
           <textarea
             class="tree"
             rows="3"
@@ -361,7 +361,7 @@
             <h3>游戏文件完整性</h3>
             <span class="badge badge-{settingsState.assetsBadge.cls}">{settingsState.assetsBadge.text}</span>
           </div>
-          <p class="page-sub">每次启动游戏前会自动校验并补全缺失资源，也可在此手动触发修复。</p>
+          <p class="page-sub">启动前自动补全缺失资源，也可手动修复。</p>
           <div class="kv"><span class="kv-key">资产索引</span><span class="kv-val">{settingsState.assetsIndex}</span></div>
           <div class="kv"><span class="kv-key">对象文件</span><span class="kv-val">{settingsState.assetsObjects}</span></div>
           <button class="btn btn-sm btn-primary" style="margin-top:8px" onclick={repairAssets}>
@@ -422,7 +422,7 @@
             visible={rendererState.visible}
             status={null}
           />
-          <p class="hint">需要针对单个版本覆盖渲染器时，请前往「版本管理 → 设置 → 概览」。</p>
+          <p class="hint">单版本覆盖请在「版本管理」中设置。</p>
         </div>
 
         <div class="card panel rise" style="--i:2">
@@ -520,7 +520,7 @@
             </span>
           </div>
           <p class="page-sub">
-            支持蓝牙 / OTG 实体键盘与鼠标直连游戏，纯 Rust 统一完成 Android KeyEvent 与 iOS USB HID → GLFW 键码映射。
+            支持蓝牙或 OTG 外接键盘与鼠标直连游戏。
           </p>
           <div class="kv kv-row">
             <span class="kv-key">启用实体键鼠</span>
@@ -626,7 +626,7 @@
             <span class="badge badge-dim">实时生效</span>
           </div>
           <p class="page-sub">
-            内置 28 套设计语言与明暗主题，点击卡片即时切换全站外观。
+            28 套明暗主题，点选即时生效。
           </p>
           <ThemePicker />
         </div>
@@ -719,7 +719,7 @@
           <div class="set-switch-row">
             <div class="set-switch-info">
               <div class="set-switch-title">详细启动日志</div>
-              <div class="set-switch-sub">记录完整 JVM 参数与渲染器初始化链路，便于排查黑屏或崩溃</div>
+              <div class="set-switch-sub">记录详细启动与渲染日志，便于排查问题</div>
             </div>
             <button
               type="button"
@@ -742,7 +742,7 @@
             <span class="badge badge-{mirrorBadge.cls}">{mirrorBadge.text}</span>
           </div>
           <p class="page-sub">
-            镜像档位下优先使用国内高速镜像（BMCLAPI / MCIM），失败时自动回退官方源。
+            优先国内高速镜像，失败自动回退官方源。
           </p>
           <div class="kv"><span class="kv-key">游戏源（版本清单 / 依赖库 / 资源）</span></div>
           <div class="chip-row">
@@ -799,7 +799,7 @@
             <h3>Java 运行时管理</h3>
           </div>
           <p class="page-sub">
-            启动游戏时会自动匹配并下载对应版本的 Java 运行时；也可在此提前下载或从 <code>quartz-game/jre-import/</code> 本地导入。
+            启动时自动按需下载，也支持提前下载或从 <code>quartz-game/jre-import/</code> 导入。
           </p>
           {#if javaState.list === null}
             <div class="list-note">检测中…</div>
