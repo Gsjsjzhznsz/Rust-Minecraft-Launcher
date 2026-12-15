@@ -26,9 +26,7 @@ on:
       - 'rust-toolchain.toml'
       - 'crates/quartz-core/**'
       - 'crates/quartz-app/**'
-      - 'crates/quartz-rustmc/**'
       - 'crates/quartz-bridge/**'
-      - 'crates/rustmc-native/**'
       - 'apps/shell-tauri/**'
       - '!apps/shell-tauri/src-tauri/gen/apple/**'
       - 'scripts/ensure-toolchain.sh'
@@ -68,13 +66,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: 缓存·Rust MC 引擎预编译产物（librustmc.so）
-        id: rustmc-so-cache
-        uses: actions/cache@v4
-        with:
-          path: apps/shell-tauri/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/librustmc.so
-          key: android-rustmc-so-v1-${{ hashFiles('crates/rustmc-native/**', 'crates/quartz-rustmc/**', 'Cargo.toml', 'Cargo.lock') }}
 
       - name: 缓存·内置三渲染器（MobileGL / Zink / NGGL4ES）
         id: renderers-cache
