@@ -15,8 +15,8 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 #define G(...) LOAD(g,__VA_ARGS__)
 #define CHECK(call) if (!(call)) { LOG(@"EGL fail %s error=%x",#call,eglGetError()); goto done; }
 
-extern int quartz_q6_touches(void);
-typedef int (*QuartzGLCheck)(void *,void *,void *,void *,void *,int);
+extern uint64_t quartz_q6_pointer(void);
+typedef int (*QuartzGLCheck)(void *,void *,void *,void *,void *,uint64_t);
 static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void *user) {
     LOG(@"BEGIN %@ %@", desktop?@"GL32_CORE":@"ES3",layer?@"window":@"pbuffer");
     NSString *dir = NSBundle.mainBundle.privateFrameworksPath;
@@ -136,11 +136,12 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
     glClearColor(.04f,.08f,.2f,1);
     int lastTouch=-1;
     for(;frames<(layer?150:2);frames++){
-        int taps=quartz_q6_touches();
+        uint64_t pointer=quartz_q6_pointer();
+        int taps=(int)(pointer>>32);
         glUniform1f(loc,frames*.055f);
         if(!check || !check(user,(void *)glGetString,(void *)glClearColor,
-                            (void *)glClear,(void *)glDrawArrays,taps)){
-            LOG(@"Q6d LWJGL draw failed frame=%d",frames);
+                            (void *)glClear,(void *)glDrawArrays,pointer)){
+            LOG(@"Q6f LWJGL draw failed frame=%d",frames);
             break;
         }
         BOOL edge=frames==0||frames==(layer?149:1);
@@ -150,7 +151,7 @@ static int runAngle(CAMetalLayer *layer, BOOL desktop, QuartzGLCheck check, void
             glReadPixels(1,1,1,1,0x1908,0x1401,q);
             BOOL valid=(desktop?(p[0]>245&&p[1]<10):(p[0]<10&&p[1]>245))&&p[2]>245&&q[2]>35&&q[2]<70&&((taps&1)?q[1]>105:q[1]<35);
             if(valid && edge) verified++;
-            LOG(@"Q6e transitions=%d",taps);
+            LOG(@"Q6f transitions=%d",taps);
             lastTouch=taps;
             LOG(@"DRAW %d center=%u,%u,%u corner=%u,%u,%u %@",frames,p[0],p[1],p[2],q[0],q[1],q[2],
                 valid?@"OK":@"FAIL");

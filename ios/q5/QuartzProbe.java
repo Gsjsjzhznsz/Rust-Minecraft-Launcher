@@ -5,7 +5,7 @@ public final class QuartzProbe {
     private static PrintWriter output;
     private static String[] files;
     private static java.lang.reflect.Method drawFrame;
-    private static boolean checkGL(long address,long color,long clear,long draw,int taps) {
+    private static boolean checkGL(long address,long color,long clear,long draw,long pointer) {
         try {
             if (drawFrame == null) {
                 net.kdt.pojavlaunch.PojavClassLoader loader =
@@ -17,9 +17,9 @@ public final class QuartzProbe {
                 output.println("Q6b LWJGL_BEGIN");
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
                 output.println("Q6b LWJGL_GL_VERSION=" + version);
-                drawFrame = check.getMethod("draw",long.class,long.class,long.class,int.class);
+                drawFrame = check.getMethod("draw",long.class,long.class,long.class,long.class);
             }
-            drawFrame.invoke(null,color,clear,draw,taps);
+            drawFrame.invoke(null,color,clear,draw,pointer);
             return true;
         } catch (Throwable failure) {
             output.println("Q6b LWJGL_FAIL");
@@ -55,7 +55,13 @@ public final class QuartzProbe {
                     output = log;
                     files = args;
                     log.println("Q6 JNI_RENDER_BEGIN");
-                    java.util.concurrent.FutureTask<Integer> task = new java.util.concurrent.FutureTask<>(QuartzProbe::render);
+                    java.util.concurrent.FutureTask<Integer> task = new java.util.concurrent.FutureTask<>(() -> {
+                        try { return render(); }
+                        finally {
+                            if (drawFrame != null)
+                                drawFrame.getDeclaringClass().getMethod("finish").invoke(null);
+                        }
+                    });
                     new Thread(task, "Quartz-Render").start();
                     int result = task.get();
                     log.println("Q6 JNI_RENDER_RETURN=" + result);
