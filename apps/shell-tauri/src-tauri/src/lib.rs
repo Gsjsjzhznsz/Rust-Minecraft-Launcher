@@ -2957,6 +2957,21 @@ fn clear_account_skin(uuid: String) -> Result<(), String> {
 /// 无 CSP/CORS 概念、http/https 通吃、无体积门槛，且与启动链
 /// sync_account_skin 同源（落盘后 3D 预览/账号卡/启动注入三处一致）。
 /// 返回附 source（local|server|none）与 note（失败原因，来源徽章下方展示）。
+/// 读取本机已下载的官方 client.jar 内的原版 Steve / Alex 皮肤（带本地缓存），
+/// 未下载任何游戏客户端时返回 null，由前端回退到像素纹理兜底图。
+#[tauri::command]
+fn get_default_skins() -> serde_json::Value {
+    let encode = |slim: bool| -> Option<String> {
+        let bytes = quartz_core::skin::read_vanilla_default_skin(slim)?;
+        let b64s = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Some(format!("data:image/png;base64,{b64s}"))
+    };
+    json!({
+        "steve": encode(false),
+        "alex": encode(true),
+    })
+}
+
 #[tauri::command]
 async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
     let store = auth::load_store().map_err(|e| e.to_string())?;
@@ -7215,6 +7230,7 @@ pub fn run() {
             proxy_icon,
             save_version_isolation,
             save_download_threads,
+            get_default_skins,
             get_account_skin,
             clear_account_skin,
             set_account_skin,
