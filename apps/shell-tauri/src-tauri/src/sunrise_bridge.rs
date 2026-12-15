@@ -18,6 +18,7 @@ extern "C" {
     fn quartz_sunrise_ui_size(out_w: *mut f64, out_h: *mut f64) -> c_int;
     fn quartz_ios_install_crash_hooks(stage: *const c_char);
     fn quartz_ios_redirect_stderr(path: *const c_char);
+    fn quartz_ios_set_log_file(path: *const c_char);
     fn quartz_ios_ensure_dyldlv(err_buf: *mut c_char, err_cap: c_int) -> c_int;
 }
 
@@ -177,11 +178,30 @@ pub async fn sunrise_embed_launch(
         return Err("另一项 Sunrise 任务进行中".into());
     }
 
+    let engine_log = quartz_core::paths::logs_dir().join("sunrise-engine.log");
+    if let Some(parent) = engine_log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(log_c) = cstr(&engine_log.to_string_lossy()) {
+        unsafe { quartz_ios_set_log_file(log_c.as_ptr()) };
+    }
+    if let Ok(stage_c) = cstr("sunrise-dlopen") {
+        unsafe { quartz_ios_install_crash_hooks(stage_c.as_ptr()) };
+    }
+    let stderr_log = quartz_core::paths::logs_dir().join("sunrise-stderr.log");
+    if let Ok(stderr_c) = cstr(&stderr_log.to_string_lossy()) {
+        unsafe { quartz_ios_redirect_stderr(stderr_c.as_ptr()) };
+    }
+
     // 在线按需获取 libsunrise_embed.dylib（已落盘则直接复用）
     let engine_dir = quartz_core::sunrise::ensure_ios_engine(&quartz_core::meta::http_client())
         .await
         .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
     let dylib_path = engine_dir.join("libsunrise_embed.dylib");
+    crate::launcher_log(&format!(
+        "[SUNRISE-iOS] preparing DyldLVBypass + dlopen {}",
+        dylib_path.display()
+    ));
     let api = embed_ffi::load(&dylib_path)?;
 
     // 画布先行：无 keyWindow / 无 Metal 设备直接报错，不进引擎。
@@ -211,16 +231,8 @@ pub async fn sunrise_embed_launch(
     let resources_c = cstr(&resources.to_string_lossy())?;
     let home_c = cstr(&home.to_string_lossy())?;
     let game_dir_c = cstr(&game_dir.to_string_lossy())?;
-    let engine_log = quartz_core::paths::logs_dir().join("sunrise-engine.log");
-    if let Some(parent) = engine_log.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(stage_c) = cstr("sunrise-launch") {
         unsafe { quartz_ios_install_crash_hooks(stage_c.as_ptr()) };
-    }
-    let stderr_log = quartz_core::paths::logs_dir().join("sunrise-stderr.log");
-    if let Ok(stderr_c) = cstr(&stderr_log.to_string_lossy()) {
-        unsafe { quartz_ios_redirect_stderr(stderr_c.as_ptr()) };
     }
     crate::launcher_log(&format!(
         "[SUNRISE-iOS] start dylib={} resources={} home={} game_dir={} layer={:p} size={}x{}",

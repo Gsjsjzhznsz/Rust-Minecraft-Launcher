@@ -304,7 +304,7 @@ mod ios_impl {
     use jni_sys::{jint, JavaVM, JNI_OK};
     use std::collections::HashMap;
     use std::ffi::{c_char, c_void, CStr, CString};
-    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
 
     pub fn log(line: &str) {
@@ -365,10 +365,20 @@ mod ios_impl {
         queue: Mutex<Vec<IosEvent>>,
         pump_buf: Mutex<Vec<IosEvent>>,
         cursor: Mutex<(f64, f64)>,
+        upd_mouse: AtomicBool,
         saved_w: AtomicI32,
         saved_h: AtomicI32,
         upd_monitor: AtomicBool,
         monitor_consumed: AtomicBool,
+        cb_char: AtomicUsize,
+        cb_char_mods: AtomicUsize,
+        cb_cursor_enter: AtomicUsize,
+        cb_cursor_pos: AtomicUsize,
+        cb_framebuffer_size: AtomicUsize,
+        cb_key: AtomicUsize,
+        cb_mouse_button: AtomicUsize,
+        cb_scroll: AtomicUsize,
+        cb_window_size: AtomicUsize,
         windows: Mutex<HashMap<usize, Arc<RenderWindow>>>,
         main_window: Mutex<Option<usize>>,
     }
@@ -386,10 +396,20 @@ mod ios_impl {
             queue: Mutex::new(Vec::new()),
             pump_buf: Mutex::new(Vec::new()),
             cursor: Mutex::new((0.0, 0.0)),
+            upd_mouse: AtomicBool::new(false),
             saved_w: AtomicI32::new(0),
             saved_h: AtomicI32::new(0),
             upd_monitor: AtomicBool::new(false),
             monitor_consumed: AtomicBool::new(false),
+            cb_char: AtomicUsize::new(0),
+            cb_char_mods: AtomicUsize::new(0),
+            cb_cursor_enter: AtomicUsize::new(0),
+            cb_cursor_pos: AtomicUsize::new(0),
+            cb_framebuffer_size: AtomicUsize::new(0),
+            cb_key: AtomicUsize::new(0),
+            cb_mouse_button: AtomicUsize::new(0),
+            cb_scroll: AtomicUsize::new(0),
+            cb_window_size: AtomicUsize::new(0),
             windows: Mutex::new(HashMap::new()),
             main_window: Mutex::new(None),
         })
@@ -413,6 +433,7 @@ mod ios_impl {
         match ev.typ {
             EVENT_TYPE_CURSOR_POS => {
                 *s.cursor.lock().unwrap() = (ev.dx, ev.dy);
+                s.upd_mouse.store(true, Ordering::Release);
             }
             EVENT_TYPE_WINDOW_SIZE | EVENT_TYPE_FRAMEBUFFER_SIZE => {
                 s.saved_w.store(ev.i1, Ordering::Release);
@@ -1122,7 +1143,7 @@ mod ios_impl {
         static SWAP_COUNT: AtomicU32 = AtomicU32::new(0);
         guard!({
             let n = SWAP_COUNT.fetch_add(1, Ordering::Relaxed);
-            if n < 3 {
+            if n < 3 || n == 9 || n == 59 || (n > 0 && n % 600 == 0) {
                 log(&format!("pojavSwapBuffers：第 {} 次", n + 1));
             }
             let s = state();
@@ -1264,22 +1285,107 @@ mod ios_impl {
     /// 不经本派发，由 natives 直读 state（cursor 等）—— 两条路径的实机判别
     /// 属 jar 对齐工作。
     #[export_name = "pojavPumpEvents"]
-    pub extern "C" fn pojav_pump_events(_window: *mut c_void) {
+    pub extern "C" fn pojav_pump_events(window: *mut c_void) {
         guard!({
             static PUMP_LOGGED: AtomicBool = AtomicBool::new(false);
             let s = state();
-            let events: Vec<IosEvent> = std::mem::take(&mut *s.pump_buf.lock().unwrap());
+            // lwjgl-ios.jar 的 glfwPollEvents 直调 pojavPumpEvents 而不调 pojavStartPumping，
+            // 因此此处必须同时消费 pump_buf 与 queue，避免事件永久滞留 queue。
+            let mut events: Vec<IosEvent> = std::mem::take(&mut *s.pump_buf.lock().unwrap());
+            {
+                let mut q = s.queue.lock().unwrap();
+                if !q.is_empty() {
+                    events.append(&mut *q);
+                }
+            }
+            if s.upd_mouse.swap(false, Ordering::AcqRel) {
+                let cb = s.cb_cursor_pos.load(Ordering::Acquire);
+                if cb != 0 {
+                    let (cx, cy) = *s.cursor.lock().unwrap();
+                    let f: unsafe extern "C" fn(*mut c_void, f64, f64) =
+                        unsafe { std::mem::transmute(cb) };
+                    unsafe { f(window, cx, cy) };
+                }
+            }
+            if s.upd_monitor.swap(false, Ordering::AcqRel) {
+                let w = s.saved_w.load(Ordering::Acquire);
+                let h = s.saved_h.load(Ordering::Acquire);
+                if w > 0 && h > 0 {
+                    let cb_win = s.cb_window_size.load(Ordering::Acquire);
+                    if cb_win != 0 {
+                        let f: unsafe extern "C" fn(*mut c_void, c_int, c_int) =
+                            unsafe { std::mem::transmute(cb_win) };
+                        unsafe { f(window, w, h) };
+                    }
+                    let cb_fb = s.cb_framebuffer_size.load(Ordering::Acquire);
+                    if cb_fb != 0 {
+                        let f: unsafe extern "C" fn(*mut c_void, c_int, c_int) =
+                            unsafe { std::mem::transmute(cb_fb) };
+                        unsafe { f(window, w, h) };
+                    }
+                    s.monitor_consumed.store(true, Ordering::Release);
+                }
+            }
             if !events.is_empty() && !PUMP_LOGGED.swap(true, Ordering::Relaxed) {
-                if s.rt_vm.load(Ordering::Acquire).is_null() {
-                    log(&format!(
-                        "pump：{} 帧事件已消费（Java 回调派发待 jar natives 对齐；rt_vm 未注入）",
-                        events.len()
-                    ));
-                } else {
-                    log(&format!(
-                        "pump：{} 帧事件已消费（直调链待 jar 类布局对齐）",
-                        events.len()
-                    ));
+                log(&format!(
+                    "pump：首次派发 {} 帧事件（mouse_cb={:#x} key_cb={:#x} cursor_cb={:#x}）",
+                    events.len(),
+                    s.cb_mouse_button.load(Ordering::Acquire),
+                    s.cb_key.load(Ordering::Acquire),
+                    s.cb_cursor_pos.load(Ordering::Acquire),
+                ));
+            }
+            for ev in events {
+                match ev.typ {
+                    EVENT_TYPE_MOUSE_BUTTON => {
+                        let cb = s.cb_mouse_button.load(Ordering::Acquire);
+                        if cb != 0 {
+                            let f: unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int) =
+                                unsafe { std::mem::transmute(cb) };
+                            unsafe { f(window, ev.i1, ev.i2, ev.i3) };
+                        }
+                    }
+                    EVENT_TYPE_KEY => {
+                        let cb = s.cb_key.load(Ordering::Acquire);
+                        if cb != 0 {
+                            let f: unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int) =
+                                unsafe { std::mem::transmute(cb) };
+                            unsafe { f(window, ev.i1, ev.i2, ev.i3, ev.i4) };
+                        }
+                    }
+                    EVENT_TYPE_CHAR => {
+                        let cb = s.cb_char.load(Ordering::Acquire);
+                        if cb != 0 {
+                            let f: unsafe extern "C" fn(*mut c_void, u32) =
+                                unsafe { std::mem::transmute(cb) };
+                            unsafe { f(window, ev.i1 as u32) };
+                        }
+                    }
+                    EVENT_TYPE_CHAR_MODS => {
+                        let cb = s.cb_char_mods.load(Ordering::Acquire);
+                        if cb != 0 {
+                            let f: unsafe extern "C" fn(*mut c_void, u32, c_int) =
+                                unsafe { std::mem::transmute(cb) };
+                            unsafe { f(window, ev.i1 as u32, ev.i2) };
+                        }
+                    }
+                    EVENT_TYPE_SCROLL => {
+                        let cb = s.cb_scroll.load(Ordering::Acquire);
+                        if cb != 0 {
+                            let f: unsafe extern "C" fn(*mut c_void, f64, f64) =
+                                unsafe { std::mem::transmute(cb) };
+                            unsafe { f(window, ev.dx, ev.dy) };
+                        }
+                    }
+                    EVENT_TYPE_CURSOR_ENTER => {
+                        let cb = s.cb_cursor_enter.load(Ordering::Acquire);
+                        if cb != 0 {
+                            let f: unsafe extern "C" fn(*mut c_void, c_int) =
+                                unsafe { std::mem::transmute(cb) };
+                            unsafe { f(window, ev.i1) };
+                        }
+                    }
+                    _ => {}
                 }
             }
         });
@@ -1589,8 +1695,8 @@ mod ios_impl {
         if !s.input_ready.load(Ordering::Acquire) {
             return;
         }
-        // iOS 版回调槽未接（jar natives 对齐前恒缺）→ char_mods_cb_registered=false
-        dispatch_event(encode_char(codepoint, mods, false));
+        let has_char_mods = s.cb_char_mods.load(Ordering::Acquire) != 0;
+        dispatch_event(encode_char(codepoint, mods, has_char_mods));
     }
 
     #[no_mangle]
@@ -1609,6 +1715,48 @@ mod ios_impl {
 
     pub(crate) static QUARTZ_IOS_GRABBED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
+
+    pub(crate) fn swap_cb_char(ptr: usize) -> usize {
+        state().cb_char.swap(ptr, Ordering::AcqRel)
+    }
+    pub(crate) fn swap_cb_char_mods(ptr: usize) -> usize {
+        state().cb_char_mods.swap(ptr, Ordering::AcqRel)
+    }
+    pub(crate) fn swap_cb_cursor_enter(ptr: usize) -> usize {
+        state().cb_cursor_enter.swap(ptr, Ordering::AcqRel)
+    }
+    pub(crate) fn swap_cb_cursor_pos(ptr: usize) -> usize {
+        state().cb_cursor_pos.swap(ptr, Ordering::AcqRel)
+    }
+    pub(crate) fn swap_cb_framebuffer_size(ptr: usize) -> usize {
+        let s = state();
+        let prev = s.cb_framebuffer_size.swap(ptr, Ordering::AcqRel);
+        if ptr != 0 && s.saved_w.load(Ordering::Acquire) > 0 && s.saved_h.load(Ordering::Acquire) > 0 {
+            s.upd_monitor.store(true, Ordering::Release);
+        }
+        prev
+    }
+    pub(crate) fn swap_cb_key(ptr: usize) -> usize {
+        state().cb_key.swap(ptr, Ordering::AcqRel)
+    }
+    pub(crate) fn swap_cb_mouse_button(ptr: usize) -> usize {
+        state().cb_mouse_button.swap(ptr, Ordering::AcqRel)
+    }
+    pub(crate) fn swap_cb_scroll(ptr: usize) -> usize {
+        state().cb_scroll.swap(ptr, Ordering::AcqRel)
+    }
+    pub(crate) fn swap_cb_window_size(ptr: usize) -> usize {
+        let s = state();
+        let prev = s.cb_window_size.swap(ptr, Ordering::AcqRel);
+        if ptr != 0 && s.saved_w.load(Ordering::Acquire) > 0 && s.saved_h.load(Ordering::Acquire) > 0 {
+            s.upd_monitor.store(true, Ordering::Release);
+        }
+        prev
+    }
+    pub(crate) fn set_cursor_pos(x: f64, y: f64) {
+        let s = state();
+        *s.cursor.lock().unwrap() = (x, y);
+    }
 
     /// 返回游戏当前是否处于第一人称鼠标抓取态（1=游戏内 / 0=菜单UI）。
     #[no_mangle]
@@ -1837,47 +1985,65 @@ mod ios_jni {
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCharCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_char(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCharModsCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_char_mods(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCursorEnterCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_cursor_enter(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetCursorPosCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_cursor_pos(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetFramebufferSizeCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_framebuffer_size(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetKeyCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_key(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetMouseButtonCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_mouse_button(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetScrollCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_scroll(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetWindowSizeCallback(
         _env: Env, _class: Class, _window: JLong, ptr: JLong,
-    ) -> JLong { ptr }
+    ) -> JLong {
+        crate::pojav::ios_impl::swap_cb_window_size(ptr as usize) as JLong
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_nglfwSetShowingWindow(
@@ -1896,8 +2062,10 @@ mod ios_jni {
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos(
-        _env: Env, _class: Class, _window: JLong, _xpos: f64, _ypos: f64,
-    ) {}
+        _env: Env, _class: Class, _window: JLong, xpos: f64, ypos: f64,
+    ) {
+        crate::pojav::ios_impl::set_cursor_pos(xpos, ypos);
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_lwjgl_glfw_CallbackBridge_nativeClipboard(
