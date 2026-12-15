@@ -19,7 +19,14 @@ export declare class Object3DLike {
   rotation: { x: number; y: number; z: number };
 }
 
+export declare class SkinObject {
+  modelType: "default" | "slim";
+  setInnerLayerVisible(visible: boolean): void;
+  setOuterLayerVisible(visible: boolean): void;
+}
+
 export declare class PlayerObject {
+  readonly skin: SkinObject;
   /** 背部装备显隐："cape" 披风 / "elytra" 鞘翅 / null 无（loadCape 成功后自动置 "cape"） */
   backEquipment: "cape" | "elytra" | null;
 }
@@ -47,9 +54,15 @@ export declare class SkinViewer {
   /** 玩家模型根节点（披风/正背面视角切换直接拨它的 rotation.y） */
   readonly playerWrapper: Object3DLike;
   readonly playerObject: PlayerObject;
-  /** 皮肤 URL / data URL（setter 触发重载；64x32 老皮肤自动镜像补左手） */
-  skin: string | null;
-  model: "default" | "slim";
+  /** 装载皮肤：null = resetSkin；字符串（http/data URL）异步解码并应用模型与 3D 外层 */
+  loadSkin(
+    source: string | null,
+    options?: {
+      model?: "auto-detect" | "default" | "slim";
+      makeVisible?: boolean;
+      ears?: boolean | "load-only";
+    },
+  ): Promise<void> | void;
   fov: number;
   zoom: number;
   autoRotate: boolean;

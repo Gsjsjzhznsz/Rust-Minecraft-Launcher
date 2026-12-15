@@ -3608,38 +3608,9 @@ async fn sunrise_download(
         let fwd_app = app2.clone();
         let forwarder = tokio::spawn(async move {
             let mut done: u64 = 0;
+            let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
             while let Some(ev) = rx.recv().await {
                 match &ev {
-                    quartz_core::download::ProgressEvent::TaskDone { label, bytes } => {
-                        done += 1;
-                        let _ = fwd_app.emit(
-                            "sunrise://progress",
-                            &json!({
-                                "stage": "下载完成",
-                                "current": done,
-                                "total": 0,
-                                "file": label,
-                                "bytes": bytes,
-                                "done": false,
-                                "error": serde_json::Value::Null,
-                            }),
-                        );
-                    }
-                    quartz_core::download::ProgressEvent::TaskSkipped { label } => {
-                        done += 1;
-                        let _ = fwd_app.emit(
-                            "sunrise://progress",
-                            &json!({
-                                "stage": "已就绪（跳过）",
-                                "current": done,
-                                "total": 0,
-                                "file": label,
-                                "bytes": 0,
-                                "done": false,
-                                "error": serde_json::Value::Null,
-                            }),
-                        );
-                    }
                     quartz_core::download::ProgressEvent::TaskFailed { label, error } => {
                         let _ = fwd_app.emit(
                             "sunrise://progress",
@@ -3653,20 +3624,63 @@ async fn sunrise_download(
                                 "error": error,
                             }),
                         );
+                        last_emit = std::time::Instant::now();
+                    }
+                    quartz_core::download::ProgressEvent::TaskDone { label, bytes } => {
+                        done += 1;
+                        let now = std::time::Instant::now();
+                        if now.duration_since(last_emit) >= std::time::Duration::from_millis(100) {
+                            last_emit = now;
+                            let _ = fwd_app.emit(
+                                "sunrise://progress",
+                                &json!({
+                                    "stage": "下载完成",
+                                    "current": done,
+                                    "total": 0,
+                                    "file": label,
+                                    "bytes": bytes,
+                                    "done": false,
+                                    "error": serde_json::Value::Null,
+                                }),
+                            );
+                        }
+                    }
+                    quartz_core::download::ProgressEvent::TaskSkipped { label } => {
+                        done += 1;
+                        let now = std::time::Instant::now();
+                        if now.duration_since(last_emit) >= std::time::Duration::from_millis(100) {
+                            last_emit = now;
+                            let _ = fwd_app.emit(
+                                "sunrise://progress",
+                                &json!({
+                                    "stage": "已就绪（跳过）",
+                                    "current": done,
+                                    "total": 0,
+                                    "file": label,
+                                    "bytes": 0,
+                                    "done": false,
+                                    "error": serde_json::Value::Null,
+                                }),
+                            );
+                        }
                     }
                     quartz_core::download::ProgressEvent::TaskStart { label } => {
-                        let _ = fwd_app.emit(
-                            "sunrise://progress",
-                            &json!({
-                                "stage": "下载中",
-                                "current": done,
-                                "total": 0,
-                                "file": label,
-                                "bytes": 0,
-                                "done": false,
-                                "error": serde_json::Value::Null,
-                            }),
-                        );
+                        let now = std::time::Instant::now();
+                        if now.duration_since(last_emit) >= std::time::Duration::from_millis(100) {
+                            last_emit = now;
+                            let _ = fwd_app.emit(
+                                "sunrise://progress",
+                                &json!({
+                                    "stage": "下载中",
+                                    "current": done,
+                                    "total": 0,
+                                    "file": label,
+                                    "bytes": 0,
+                                    "done": false,
+                                    "error": serde_json::Value::Null,
+                                }),
+                            );
+                        }
                     }
                 }
             }
@@ -3995,64 +4009,82 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
                     .await
                     .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
             }
-            // ① 资产全量下载（幂等；重跑续传）
-            emit("一键 1/3：下载游戏与资产（已有自动跳过）", "", None, false);
-            let (tx, mut rx) =
-                tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
-            let fwd_app = app2.clone();
-            let forwarder = tokio::spawn(async move {
-                let mut done: u64 = 0;
-                while let Some(ev) = rx.recv().await {
-                    let (stage, file, err) = match &ev {
-                        quartz_core::download::ProgressEvent::TaskStart { label } => {
-                            ("一键 下载中", label.clone(), None)
+            // ① 资产下载：若已通过一次完整校验（store-verified.json）则直接跳过，避免重复全量重检；
+            //    iOS 走纯 Rust 无 JIT 导出仅需 client.jar + assets，无需下载 server.jar 与 libraries（省 ~150MB）。
+            let is_ios = quartz_core::platform::host_os() == quartz_core::platform::HostOs::Ios;
+            let need_server = !is_ios;
+            let need_libs = !is_ios;
+            if quartz_core::sunrise::is_store_verified(need_server, need_libs) {
+                emit("一键 1/2：资源已校验就绪（跳过重复检查）", "", None, false);
+            } else {
+                emit("一键 1/2：下载游戏与资产（已有自动跳过）", "", None, false);
+                let (tx, mut rx) =
+                    tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
+                let fwd_app = app2.clone();
+                let forwarder = tokio::spawn(async move {
+                    let mut done: u64 = 0;
+                    let mut last_emit =
+                        std::time::Instant::now() - std::time::Duration::from_secs(1);
+                    while let Some(ev) = rx.recv().await {
+                        let (stage, file, err, force) = match &ev {
+                            quartz_core::download::ProgressEvent::TaskStart { label } => {
+                                ("一键 下载中", label.clone(), None, false)
+                            }
+                            quartz_core::download::ProgressEvent::TaskDone { label, .. } => {
+                                done += 1;
+                                ("一键 下载完成", label.clone(), None, false)
+                            }
+                            quartz_core::download::ProgressEvent::TaskSkipped { label } => {
+                                done += 1;
+                                ("一键 已就绪（跳过）", label.clone(), None, false)
+                            }
+                            quartz_core::download::ProgressEvent::TaskFailed { label, error } => (
+                                "一键 任务失败（可重试）",
+                                label.clone(),
+                                Some(error.clone()),
+                                true,
+                            ),
+                        };
+                        let now = std::time::Instant::now();
+                        if force
+                            || now.duration_since(last_emit)
+                                >= std::time::Duration::from_millis(100)
+                        {
+                            last_emit = now;
+                            let _ = fwd_app.emit(
+                                "sunrise://progress",
+                                &json!({
+                                    "stage": stage, "current": done, "total": 0,
+                                    "file": file, "bytes": 0, "done": false,
+                                    "error": err.map(serde_json::Value::String)
+                                                .unwrap_or(serde_json::Value::Null),
+                                }),
+                            );
                         }
-                        quartz_core::download::ProgressEvent::TaskDone { label, .. } => {
-                            done += 1;
-                            ("一键 下载完成", label.clone(), None)
-                        }
-                        quartz_core::download::ProgressEvent::TaskSkipped { label } => {
-                            done += 1;
-                            ("一键 已就绪（跳过）", label.clone(), None)
-                        }
-                        quartz_core::download::ProgressEvent::TaskFailed { label, error } => (
-                            "一键 任务失败（可重试）",
-                            label.clone(),
-                            Some(error.clone()),
-                        ),
-                    };
-                    let _ = fwd_app.emit(
-                        "sunrise://progress",
-                        &json!({
-                            "stage": stage, "current": done, "total": 0,
-                            "file": file, "bytes": 0, "done": false,
-                            "error": err.map(serde_json::Value::String)
-                                        .unwrap_or(serde_json::Value::Null),
-                        }),
+                    }
+                });
+                let store = quartz_core::sunrise::ensure_store_with_opts(
+                    &client,
+                    need_server,
+                    need_libs,
+                    quartz_core::settings::effective_download_concurrency(),
+                    tx,
+                )
+                .await;
+                let _ = forwarder.await;
+                let summary =
+                    store.map_err(|e| format!("资产下载失败：{e}（可重跑一键，断点续传）"))?;
+                if summary.failed > 0 {
+                    emit(
+                        &format!("一键 1/2：资产缺 {} 项（重跑一键续传可补）", summary.failed),
+                        "",
+                        None,
+                        false,
                     );
                 }
-            });
-            let store = quartz_core::sunrise::ensure_store(
-                &client,
-                true,
-                quartz_core::settings::effective_download_concurrency(),
-                tx,
-            )
-            .await;
-            let _ = forwarder.await;
-            store.map_err(|e| format!("资产下载失败：{e}（可重跑一键，断点续传）"))?;
-            let st = quartz_core::sunrise::status();
-            let missing = st.assets_total.saturating_sub(st.assets_ready);
-            if missing > 0 {
-                emit(
-                    &format!("一键 1/3：资产缺 {missing} 项（重跑一键续传可补）"),
-                    "",
-                    None,
-                    false,
-                );
             }
-            // ② 已修补 → 直接完成
-            if quartz_core::sunrise::status().prepared {
+            // ② 已修补 → 直接完成（直接检测 manifest 文件，不再全盘扫 5000+ 资产）
+            if quartz_core::sunrise::resources_manifest_path().is_file() {
                 return Ok("一键完成（修补产物已就绪）");
             }
             // ③ 设备端本地修补（合规路线：Android 走本地 JDK + sunrise-prepare，iOS 走纯 Swift 无 JIT 导出）
@@ -6861,8 +6893,6 @@ async fn launch_game(
     ensure_assets_ready(&version_id, &app).await?;
     #[cfg(target_os = "android")]
     {
-        emit_launch_phase(&app, "lwjgl", "检查 LWJGL 安卓包", 30.0, "");
-        ensure_lwjgl_pack(&app).await?;
         emit_launch_phase(&app, "renderer", "检查渲染层", 45.0, "");
         ensure_renderer(&app).await?;
         // v0.2.17：骁龙（KGSL）+ zink 时预取 Turnip 开源驱动包

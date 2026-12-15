@@ -35,6 +35,8 @@ struct State {
     seq: u32,
     file: Option<File>,
     path: PathBuf,
+    /// 已写入字节数（避免每写一行都 stat 磁盘检查轮转）。
+    written_bytes: u64,
     /// 最近一次清理的日期（跨天才再清，避免每次写入都扫描目录）。
     last_cleanup_day: String,
 }
@@ -116,11 +118,17 @@ pub fn init() {
             if file.is_some() {
                 note_ok(ok_dir);
             }
+            let written_bytes = file
+                .as_ref()
+                .and_then(|f| f.metadata().ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
             *guard = Some(State {
                 day,
                 seq: 0,
                 file,
                 path,
+                written_bytes,
                 last_cleanup_day: String::new(),
             });
         }
@@ -170,6 +178,12 @@ pub fn reinit() {
     } else {
         None
     };
+    st.written_bytes = st
+        .file
+        .as_ref()
+        .and_then(|f| f.metadata().ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
     st.path = path;
     st.day = day;
     drop(guard);
@@ -258,6 +272,11 @@ fn write_line(level: &str, cat: &str, msg: &str) {
         if file.is_some() {
             note_ok(ok_dir);
         }
+        st.written_bytes = file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
         st.file = file;
         st.path = path;
         st.seq = 0;
@@ -283,29 +302,35 @@ fn write_line(level: &str, cat: &str, msg: &str) {
         st.file = file;
     }
 
-    // 大小轮转：超阈值切序号文件。
-    if let Ok(meta) = std::fs::metadata(&st.path) {
-        if meta.len() > ROTATE_BYTES {
-            st.seq += 1;
-            let seq = st.seq;
-            let mut next = st.path.clone();
-            let name = next
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "launcher.log".into());
-            let dotted = name.replace(".log", &format!(".{seq}.log"));
-            next.set_file_name(dotted);
-            st.file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&next)
-                .ok();
-            st.path = next;
-        }
+    // 大小轮转：按内存计数判断，超阈值才切序号文件（省去每行 stat 系统调用）。
+    if st.written_bytes > ROTATE_BYTES {
+        st.seq += 1;
+        let seq = st.seq;
+        let mut next = st.path.clone();
+        let name = next
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "launcher.log".into());
+        let dotted = name.replace(".log", &format!(".{seq}.log"));
+        next.set_file_name(dotted);
+        st.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&next)
+            .ok();
+        st.written_bytes = st
+            .file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        st.path = next;
     }
 
     if let Some(f) = st.file.as_mut() {
-        if writeln!(f, "[{stamp}] [{level}] [{cat}] {msg}").is_ok() {
+        let line = format!("[{stamp}] [{level}] [{cat}] {msg}\n");
+        if f.write_all(line.as_bytes()).is_ok() {
+            st.written_bytes = st.written_bytes.saturating_add(line.len() as u64);
             let _ = f.flush();
         }
     }
