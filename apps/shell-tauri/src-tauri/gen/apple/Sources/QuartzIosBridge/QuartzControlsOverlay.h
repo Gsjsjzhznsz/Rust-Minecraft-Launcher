@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (float)quartzCursorSensitivity;
 - (void)quartzSetCursorSensitivity:(float)val;
 - (void)quartzDispatchPassThroughDeltaX:(CGFloat)dx deltaY:(CGFloat)dy;
+@optional
+- (void)quartzToggleManualGrabbed;
 @end
 
 /// iOS 原生游戏内虚拟控件叠加层（与 Android GameControls.kt 同构）：

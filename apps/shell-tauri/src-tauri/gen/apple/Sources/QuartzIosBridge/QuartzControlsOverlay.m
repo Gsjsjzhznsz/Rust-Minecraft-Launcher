@@ -173,36 +173,48 @@ static UIColor * _Nullable q_ios_color_from_hex(NSString * _Nullable hex) {
 static NSDictionary *q_ios_default_layout(void) {
     return @{
         @"id": @"default",
-        @"name": @"默认布局（摇杆版）",
+        @"name": @"基岩新触控（默认）",
         @"canvas": @[@1280, @720],
+        @"layers": @[
+            @{ @"id": @"tools", @"name": @"快捷工具栏", @"defaultVisible": @NO }
+        ],
         @"buttons": @[
-            @{ @"id": @"esc",   @"kind": @"key", @"key": @256, @"label": @"Esc",  @"x": @1226, @"y": @10,  @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"bag",   @"kind": @"key", @"key": @69,  @"label": @"背包", @"x": @1172, @"y": @10,  @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"chat",  @"kind": @"key", @"key": @84,  @"label": @"聊天", @"x": @1118, @"y": @10,  @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"ime",   @"kind": @"special", @"action": @"ime", @"label": @"键盘", @"x": @1064, @"y": @10, @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"mouse", @"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @1010, @"y": @10, @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"sens",  @"kind": @"special", @"action": @"sensitivity", @"label": @"灵敏度", @"x": @956, @"y": @10, @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"sprint",@"kind": @"special", @"action": @"sprint", @"label": @"疾跑", @"x": @8, @"y": @10, @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"debug", @"kind": @"key", @"key": @292, @"label": @"调试", @"x": @8, @"y": @56,  @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"persp", @"kind": @"key", @"key": @294, @"label": @"视角", @"x": @8, @"y": @102, @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"pick",  @"kind": @"special", @"action": @"pick", @"label": @"取方", @"x": @8, @"y": @148, @"w": @46, @"h": @40, @"visibility": @"both" },
-            @{ @"id": @"stick", @"kind": @"joystick", @"label": @"摇杆", @"x": @18, @"y": @528, @"w": @132, @"h": @132, @"visibility": @"game", @"forwardLock": @YES },
-            @{ @"id": @"jump",  @"kind": @"key", @"key": @32,  @"label": @"跳跃", @"x": @1096, @"y": @516, @"w": @96, @"h": @50, @"visibility": @"game", @"passThrough": @YES },
-            @{ @"id": @"sneak", @"kind": @"key", @"key": @340, @"label": @"潜行", @"x": @1096, @"y": @572, @"w": @96, @"h": @50, @"visibility": @"game", @"toggle": @YES },
-            @{ @"id": @"drop",  @"kind": @"key", @"key": @81,  @"label": @"丢弃", @"x": @1096, @"y": @628, @"w": @46, @"h": @40, @"visibility": @"game" },
-            @{ @"id": @"offh",  @"kind": @"key", @"key": @70,  @"label": @"副手", @"x": @1150, @"y": @628, @"w": @46, @"h": @40, @"visibility": @"game" },
-            @{ @"id": @"atk",   @"kind": @"mouse", @"mouseButton": @0, @"hold": @YES, @"label": @"攻击", @"x": @1096, @"y": @672, @"w": @96, @"h": @40, @"visibility": @"game" },
-            @{ @"id": @"whu",   @"kind": @"scroll", @"scrollDelta": @1, @"label": @"▲", @"x": @369, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game" },
-            @{ @"id": @"h1",    @"kind": @"key", @"key": @49, @"label": @"1", @"x": @421, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"h2",    @"kind": @"key", @"key": @50, @"label": @"2", @"x": @471, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"h3",    @"kind": @"key", @"key": @51, @"label": @"3", @"x": @521, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"h4",    @"kind": @"key", @"key": @52, @"label": @"4", @"x": @571, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"h5",    @"kind": @"key", @"key": @53, @"label": @"5", @"x": @621, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"h6",    @"kind": @"key", @"key": @54, @"label": @"6", @"x": @671, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"h7",    @"kind": @"key", @"key": @55, @"label": @"7", @"x": @721, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"h8",    @"kind": @"key", @"key": @56, @"label": @"8", @"x": @771, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"h9",    @"kind": @"key", @"key": @57, @"label": @"9", @"x": @821, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game", @"swipeable": @YES },
-            @{ @"id": @"whd",   @"kind": @"scroll", @"scrollDelta": @(-1), @"label": @"▼", @"x": @871, @"y": @660, @"w": @46, @"h": @40, @"visibility": @"game" },
+            // 菜单态精简顶栏（绝不遮挡语言搜索栏与居中标题按钮）
+            @{ @"id": @"esc_m",   @"kind": @"key",     @"key": @256, @"label": @"返回", @"x": @14,   @"y": @12, @"w": @56, @"h": @38, @"visibility": @"menu", @"cornerRadius": @19, @"opacity": @0.88 },
+            @{ @"id": @"mouse_m", @"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @1126, @"y": @12, @"w": @68, @"h": @38, @"visibility": @"menu", @"cornerRadius": @19, @"opacity": @0.88 },
+            @{ @"id": @"ime_m",   @"kind": @"special", @"action": @"ime", @"label": @"键盘", @"x": @1202, @"y": @12, @"w": @62, @"h": @38, @"visibility": @"menu", @"cornerRadius": @19, @"opacity": @0.88 },
+
+            // 游戏态顶部居中基岩风轻薄条
+            @{ @"id": @"pause",    @"kind": @"key",     @"key": @256, @"label": @"暂停", @"x": @500, @"y": @12, @"w": @52, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.84 },
+            @{ @"id": @"chat",     @"kind": @"key",     @"key": @84,  @"label": @"聊天", @"x": @560, @"y": @12, @"w": @52, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.84 },
+            @{ @"id": @"persp",    @"kind": @"key",     @"key": @294, @"label": @"视角", @"x": @620, @"y": @12, @"w": @52, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.84 },
+            @{ @"id": @"tools",    @"kind": @"special", @"action": @"layer_toggle", @"targetLayer": @"tools", @"label": @"工具", @"x": @680, @"y": @12, @"w": @56, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.84 },
+            @{ @"id": @"gui_hide", @"kind": @"special", @"action": @"gui_toggle", @"label": @"隐藏", @"x": @744, @"y": @12, @"w": @46, @"h": @36, @"visibility": @"game", @"cornerRadius": @18, @"opacity": @0.78 },
+
+            // 展开式快捷工具抽屉（默认收起，点击「工具」展开）
+            @{ @"id": @"offh",   @"kind": @"key",     @"key": @70,  @"label": @"副手",   @"x": @380, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"drop",   @"kind": @"key",     @"key": @81,  @"label": @"丢弃",   @"x": @444, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"pick",   @"kind": @"special", @"action": @"pick", @"label": @"取方", @"x": @508, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"debug",  @"kind": @"key",     @"key": @292, @"label": @"F3",     @"x": @572, @"y": @56, @"w": @52, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"tab",    @"kind": @"key",     @"key": @258, @"label": @"列表",   @"x": @632, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"hud",    @"kind": @"key",     @"key": @290, @"label": @"HUD",    @"x": @696, @"y": @56, @"w": @54, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"shot",   @"kind": @"key",     @"key": @291, @"label": @"截图",   @"x": @758, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"ime_g",  @"kind": @"special", @"action": @"ime", @"label": @"键盘", @"x": @822, @"y": @56, @"w": @56, @"h": @36, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"whu",    @"kind": @"scroll",  @"scrollDelta": @1,    @"label": @"上格", @"x": @512, @"y": @98, @"w": @56, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"whd",    @"kind": @"scroll",  @"scrollDelta": @(-1), @"label": @"下格", @"x": @576, @"y": @98, @"w": @56, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"sens_g", @"kind": @"special", @"action": @"sensitivity", @"label": @"灵敏度", @"x": @640, @"y": @98, @"w": @68, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+            @{ @"id": @"mouse_g",@"kind": @"special", @"action": @"mouse_toggle", @"label": @"鼠标", @"x": @716, @"y": @98, @"w": @64, @"h": @34, @"visibility": @"game", @"layer": @"tools", @"cornerRadius": @14, @"opacity": @0.86 },
+
+            // 左下：基岩版大号拟物摇杆（上推锁定疾跑）+ 独立疾跑胶囊
+            @{ @"id": @"sprint", @"kind": @"special",  @"action": @"sprint", @"label": @"疾跑", @"x": @92, @"y": @416, @"w": @60,  @"h": @40,  @"visibility": @"game", @"cornerRadius": @20, @"opacity": @0.84 },
+            @{ @"id": @"stick",  @"kind": @"joystick", @"label": @"摇杆",    @"x": @34, @"y": @472, @"w": @176, @"h": @176, @"visibility": @"game", @"forwardLock": @YES, @"opacity": @0.88 },
+
+            // 右下：基岩版新触控拇指弧形动作簇（攻击/使用/跳跃均支持按住划屏转视角）
+            @{ @"id": @"use",   @"kind": @"mouse", @"mouseButton": @1, @"hold": @NO, @"label": @"使用", @"x": @1046, @"y": @472, @"w": @80, @"h": @80, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @40, @"pressedBgColor": @"#D9059669", @"opacity": @0.86 },
+            @{ @"id": @"atk",   @"kind": @"mouse", @"mouseButton": @0, @"hold": @NO, @"label": @"攻击", @"x": @1146, @"y": @452, @"w": @84, @"h": @84, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @42, @"pressedBgColor": @"#D9E11D48", @"opacity": @0.86 },
+            @{ @"id": @"sneak", @"kind": @"key",   @"key": @340, @"label": @"潜行", @"x": @1046, @"y": @572, @"w": @76, @"h": @76, @"visibility": @"game", @"toggle": @YES, @"cornerRadius": @38, @"opacity": @0.86 },
+            @{ @"id": @"jump",  @"kind": @"key",   @"key": @32,  @"label": @"跳跃", @"x": @1144, @"y": @556, @"w": @88, @"h": @88, @"visibility": @"game", @"passThrough": @YES, @"cornerRadius": @44, @"opacity": @0.88 },
+            @{ @"id": @"bag",   @"kind": @"key",   @"key": @69,  @"label": @"背包", @"x": @970,  @"y": @632, @"w": @58, @"h": @46, @"visibility": @"game", @"cornerRadius": @16, @"opacity": @0.84 },
         ]
     };
 }
@@ -239,36 +251,70 @@ static NSDictionary *q_ios_default_layout(void) {
     if (!ctx) return;
     CGFloat cx = rect.size.width * 0.5;
     CGFloat cy = rect.size.height * 0.5;
-    CGFloat r = MIN(cx, cy) * 0.86;
+    CGFloat r = MIN(cx, cy) * 0.88;
 
-    // 外圈背景 + 边框
+    // 基岩新触控风格：外圈磨砂底盘 + 细腻白边 + 内引导环
     CGRect ringRect = CGRectMake(cx - r, cy - r, r * 2, r * 2);
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.12 green:0.16 blue:0.24 alpha:0.60].CGColor);
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.06 green:0.09 blue:0.15 alpha:0.50].CGColor);
     CGContextFillEllipseInRect(ctx, ringRect);
-    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.40].CGColor);
-    CGContextSetLineWidth(ctx, 1.5);
+    UIColor *ringStroke = _forwardLocked
+        ? [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.78]
+        : [UIColor colorWithWhite:1.0 alpha:0.36];
+    CGContextSetStrokeColorWithColor(ctx, ringStroke.CGColor);
+    CGContextSetLineWidth(ctx, 1.6);
     CGContextStrokeEllipseInRect(ctx, ringRect);
 
-    // 四向提示点
-    CGFloat dotR = 2.5;
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.45].CGColor);
-    CGPoint dots[4] = {
-        {cx, cy - r * 0.72}, {cx, cy + r * 0.72},
-        {cx - r * 0.72, cy}, {cx + r * 0.72, cy}
-    };
-    for (int i = 0; i < 4; i++) {
-        CGContextFillEllipseInRect(ctx, CGRectMake(dots[i].x - dotR, dots[i].y - dotR, dotR * 2, dotR * 2));
-    }
+    CGFloat innerR = r * 0.56;
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.14].CGColor);
+    CGContextSetLineWidth(ctx, 1.0);
+    CGContextStrokeEllipseInRect(ctx, CGRectMake(cx - innerR, cy - innerR, innerR * 2, innerR * 2));
 
-    // 拇指圆点
-    CGFloat tr = r * 0.40;
+    // 四向微型三角指示（基岩版方向提示）
+    CGFloat triD = r * 0.76;
+    CGFloat triS = MAX(4.0, r * 0.085);
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.46].CGColor);
+    // 上
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, cx, cy - triD - triS);
+    CGContextAddLineToPoint(ctx, cx - triS, cy - triD + triS * 0.6);
+    CGContextAddLineToPoint(ctx, cx + triS, cy - triD + triS * 0.6);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+    // 下
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, cx, cy + triD + triS);
+    CGContextAddLineToPoint(ctx, cx - triS, cy + triD - triS * 0.6);
+    CGContextAddLineToPoint(ctx, cx + triS, cy + triD - triS * 0.6);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+    // 左
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, cx - triD - triS, cy);
+    CGContextAddLineToPoint(ctx, cx - triD + triS * 0.6, cy - triS);
+    CGContextAddLineToPoint(ctx, cx - triD + triS * 0.6, cy + triS);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+    // 右
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, cx + triD + triS, cy);
+    CGContextAddLineToPoint(ctx, cx + triD - triS * 0.6, cy - triS);
+    CGContextAddLineToPoint(ctx, cx + triD - triS * 0.6, cy + triS);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+
+    // 拇指摇杆帽（带高光描边；疾跑锁定呈现天青发光态）
+    CGFloat tr = r * 0.36;
     CGFloat tx = cx + _thumbOffset.x;
     CGFloat ty = cy + _thumbOffset.y;
+    CGRect thumbRect = CGRectMake(tx - tr, ty - tr, tr * 2, tr * 2);
     UIColor *thumbCol = _forwardLocked
-        ? [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.88]
-        : [UIColor colorWithRed:0.62 green:0.76 blue:0.84 alpha:0.82];
+        ? [UIColor colorWithRed:0.14 green:0.68 blue:0.96 alpha:0.90]
+        : [UIColor colorWithRed:0.92 green:0.95 blue:0.98 alpha:0.80];
     CGContextSetFillColorWithColor(ctx, thumbCol.CGColor);
-    CGContextFillEllipseInRect(ctx, CGRectMake(tx - tr, ty - tr, tr * 2, tr * 2));
+    CGContextFillEllipseInRect(ctx, thumbRect);
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.70].CGColor);
+    CGContextSetLineWidth(ctx, 1.5);
+    CGContextStrokeEllipseInRect(ctx, thumbRect);
 }
 
 - (void)setKey:(int)glfw on:(BOOL)on {
@@ -454,8 +500,8 @@ static NSDictionary *q_ios_default_layout(void) {
             cr = maxR;
             if (mask != 0) self.layer.maskedCorners = mask;
         }
-        CGFloat sw = [spec[@"strokeWidth"] isKindOfClass:[NSNumber class]] ? [spec[@"strokeWidth"] doubleValue] : 1.1;
-        self.layer.cornerRadius = MAX(0.0, MIN(32.0, cr));
+        CGFloat sw = [spec[@"strokeWidth"] isKindOfClass:[NSNumber class]] ? [spec[@"strokeWidth"] doubleValue] : 1.25;
+        self.layer.cornerRadius = MAX(0.0, MIN(48.0, cr));
         self.layer.borderWidth = MAX(0.0, MIN(6.0, sw));
         if ([spec[@"opacity"] isKindOfClass:[NSNumber class]]) {
             self.alpha = MAX(0.1, MIN(1.0, [spec[@"opacity"] doubleValue]));
@@ -464,11 +510,29 @@ static NSDictionary *q_ios_default_layout(void) {
     return self;
 }
 
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if ([_spec[@"cornerRadius"] isKindOfClass:[NSNumber class]] && ![_spec[@"cornerRadii"] isKindOfClass:[NSArray class]]) {
+        CGFloat specW = MAX(1.0, [_spec[@"w"] doubleValue]);
+        CGFloat specH = MAX(1.0, [_spec[@"h"] doubleValue]);
+        CGFloat specCr = [_spec[@"cornerRadius"] doubleValue];
+        CGFloat minSpec = MIN(specW, specH);
+        CGFloat minActual = MIN(self.bounds.size.width, self.bounds.size.height);
+        if (minActual > 0.0) {
+            if (specCr >= minSpec * 0.45) {
+                self.layer.cornerRadius = minActual * 0.5;
+            } else {
+                self.layer.cornerRadius = MIN(minActual * 0.5, specCr * (minActual / minSpec));
+            }
+        }
+    }
+}
+
 - (void)applyVisualActive:(BOOL)active {
     self.backgroundColor = active ? _activeBg : _normalBg;
     self.layer.borderColor = (active ? _activeBorder : _normalBorder).CGColor;
     self.textColor = active ? _activeText : _normalText;
-    self.transform = active ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
+    self.transform = active ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -642,7 +706,7 @@ static NSDictionary *q_ios_default_layout(void) {
 }
 
 - (void)setupMenuPanel {
-    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 168, 310)];
+    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 174, 352)];
     _menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.92];
     _menuPanel.layer.cornerRadius = 14;
     _menuPanel.layer.borderWidth = 1.0;
@@ -651,6 +715,7 @@ static NSDictionary *q_ios_default_layout(void) {
 
     NSArray<NSArray *> *rows = @[
         @[@"虚拟鼠标开关", @"toggleMouse"],
+        @[@"切换操控/菜单模式", @"toggleGrabMode"],
         @[@"触控灵敏度", @"openSens"],
         @[@"唤起软键盘", @"openIme"],
         @[@"MC 截图 (F2)", @"screenshot"],
@@ -725,6 +790,15 @@ static NSDictionary *q_ios_default_layout(void) {
         d[@"virtualMouseEnabled"] = @(next);
     });
     [self syncVirtualMouseBadge:next];
+}
+
+- (void)toggleGrabMode {
+    [self closeMenu];
+    if ([self.surfaceDelegate respondsToSelector:@selector(quartzToggleManualGrabbed)]) {
+        [self.surfaceDelegate quartzToggleManualGrabbed];
+    } else {
+        [self setGrabbed:!_isGrabbed];
+    }
 }
 
 - (void)openIme {

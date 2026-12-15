@@ -409,8 +409,8 @@
 
     <div class="layout-row classic">
       <div class="layout-info">
-        <b>经典布局</b>
-        <span class="dim">内置流式排布（v0.2.3 起的默认）</span>
+        <b>基岩新触控（默认）</b>
+        <span class="dim">内置基岩版新触控排布（左摇杆 + 右弧形跳跃/潜行/攻击/使用 + 顶部工具抽屉）</span>
       </div>
       <button
         class="btn btn-sm {controlsState.activeId === null ? 'btn-primary' : 'btn-ghost'}"
@@ -440,7 +440,7 @@
     {/each}
 
     <div class="ops-row">
-      <button class="btn btn-sm btn-primary" onclick={() => void newLayoutFromDefaultAsync()}>从默认新建（摇杆）</button>
+      <button class="btn btn-sm btn-primary" onclick={() => void newLayoutFromDefaultAsync()}>从基岩新触控默认新建</button>
       <button class="btn btn-sm btn-ghost" onclick={() => (showImport = !showImport)}>导入他端控件（Pojav / FCL / ZL2 / JSON）</button>
       {#if controlsState.loading}<span class="dim">加载中…</span>{/if}
     </div>

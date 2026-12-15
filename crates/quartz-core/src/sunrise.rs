@@ -291,7 +291,7 @@ pub const IOS_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.15-pr59-8be3979f";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.15-pr66-grabbed";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
@@ -744,10 +744,13 @@ pub fn ensure_creative_inventory_schema4(resources_root: &Path) -> Result<bool> 
 fn ensure_indexed_assets_restored(resources_root: &Path) -> Result<bool> {
     let pano0 = resources_root
         .join("assets/minecraft/textures/gui/title/background/panorama_0.png");
-    let needs_restore = match std::fs::metadata(&pano0) {
+    let pack_meta = resources_root.join("assets/pack.mcmeta");
+    let zh_cn = resources_root.join("assets/minecraft/lang/zh_cn.json");
+    let pano_missing = match std::fs::metadata(&pano0) {
         Ok(m) => m.len() < 1024,
         Err(_) => true,
     };
+    let needs_restore = pano_missing || !pack_meta.is_file() || !zh_cn.is_file();
     if !needs_restore {
         return Ok(false);
     }
@@ -778,7 +781,8 @@ fn ensure_indexed_assets_restored(resources_root: &Path) -> Result<bool> {
     };
     let mut restored = 0usize;
     for (key, meta) in objects {
-        let wanted = key.starts_with("minecraft/textures/gui/title/background/")
+        let wanted = key == "pack.mcmeta"
+            || key.starts_with("minecraft/textures/gui/title/background/")
             || key.starts_with("minecraft/lang/")
             || key.starts_with("minecraft/font/")
             || key.starts_with("minecraft/resourcepacks/");
