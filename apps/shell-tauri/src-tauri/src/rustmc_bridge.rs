@@ -61,27 +61,7 @@ use tauri::AppHandle;
 // 契约只冻结 ABI 形参，pub fn 签名不受冻结保证（rustmc_launch 的 iOS
 // 分支同理）。Android 上壳层链接的 rlib 副本与 NativeActivity 装载的
 // librustmc.so 是两份独立实例，壳层进程内直调不会与引擎实例串状态。
-#[cfg(any(target_os = "android", target_os = "ios"))]
-extern "C" {
-    fn rustmc_slp_ping(host_json: *const c_char, out_json: *mut c_char, out_len: c_int) -> c_int;
-}
-
-// iOS UI 胶水（gen/apple/Sources/QuartzIosBridge/QuartzRustMcUi.m 导出，
-// libapp.a 同链接单元，链接期符号解析 —— 与 ios_bridge.rs 的 ObjC 声明同款）。
-#[cfg(target_os = "ios")]
-extern "C" {
-    /// 主线程同步：建全屏 CAMetalLayer 画布视图盖在 keyWindow 之上，返回
-    /// 视图句柄（引擎经 raw-window-handle UiKit 口径建 Surface，其 backing
-    /// layer 即 CAMetalLayer）；失败（无 keyWindow / 无 Metal 设备 / 已在运行）返回 NULL。
-    fn quartz_rustmc_ui_start() -> *mut c_void;
-    /// 主线程移除引擎画布视图并清引用；无可移除视图返回非 0。
-    fn quartz_rustmc_ui_stop() -> c_int;
-}
-
-#[cfg(target_os = "ios")]
-use std::ffi::c_void;
-#[cfg(any(target_os = "android", target_os = "ios"))]
-use std::ffi::{c_char, c_int, CStr, CString};
+// 旧版 quartz-rustmc / librustmc.so 已退役；当前 Rust MC 统一使用 Sunrise 26.3 引擎。
 
 // ---------------------------------------------------------------------------
 // 路径与文件 helpers（quartz-core paths 唯一权威派生）
@@ -365,211 +345,21 @@ fn watch_rustmc_engine_status() {
 /// PathClassLoader 委托链可达，任何线程正确；与 sunrise 链代码同款，
 /// 排查体验一致）。
 #[cfg(target_os = "android")]
-fn android_launch(cfg_json: &str) -> Result<(), String> {
-    use jni::objects::{AutoLocal, JValue};
-    crate::with_jni_detailed(|env, ctx| {
-        // ① filesDir 解析 + 配置镜像（每步错误带操作标签透传 UI）。
-        let file = env
-            .call_method(ctx, "getFilesDir", "()Ljava/io/File;", &[])
-            .map_err(|e| format!("getFilesDir 调用失败：{e}"))?
-            .l()
-            .map_err(|e| format!("getFilesDir 返回转换失败：{e}"))?;
-        if file.is_null() {
-            return Err("getFilesDir 返回 null（存储不可用）".into());
-        }
-        let path = env
-            .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])
-            .map_err(|e| format!("getAbsolutePath 调用失败：{e}"))?
-            .l()
-            .map_err(|e| format!("getAbsolutePath 返回转换失败：{e}"))?;
-        let files_dir: String = env
-            .get_string((&path).into())
-            .map_err(|e| format!("filesDir 字符串转换失败：{e}"))?
-            .into();
-        if files_dir.is_empty() {
-            return Err("getFilesDir 返回空路径（存储不可用）".into());
-        }
-        let mirror = std::path::Path::new(&files_dir).join("rustmc-launch.json");
-        std::fs::write(&mirror, cfg_json)
-            .map_err(|e| format!("写入内部目录 {} 失败：{e}", mirror.display()))?;
-
-        // ② Intent(Context, Class<android.app.NativeActivity>)：显式组件，
-        //    落到本应用 Manifest 里声明的框架类 NativeActivity。类装载统一
-        //    走 context ClassLoader（见函数头注释）。
-        let loader = env
-            .call_method(ctx, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
-            .map_err(|e| format!("getClassLoader 调用失败：{e}"))?
-            .l()
-            .map_err(|e| format!("getClassLoader 返回转换失败：{e}"))?;
-        let act_name = env
-            .new_string("android.app.NativeActivity")
-            .map_err(|e| format!("Activity 类名构造失败：{e}"))?;
-        let cls_obj = env
-            .call_method(
-                &loader,
-                "loadClass",
-                "(Ljava/lang/String;)Ljava/lang/Class;",
-                &[JValue::Object(&act_name)],
-            )
-            .map_err(|e| format!("loadClass(NativeActivity) 失败：{e}"))?
-            .l()
-            .map_err(|e| format!("loadClass 返回转换失败：{e}"))?;
-        let cls = AutoLocal::new(cls_obj, env);
-
-        // ③ NEW_TASK + startActivity（Application context 必须带 flag）。
-        let intent = env
-            .new_object(
-                "android/content/Intent",
-                "(Landroid/content/Context;Ljava/lang/Class;)V",
-                &[JValue::Object(ctx), JValue::Object(&cls)],
-            )
-            .map_err(|e| format!("Intent 构造失败：{e}"))?;
-        env.call_method(
-            &intent,
-            "addFlags",
-            "(I)Landroid/content/Intent;",
-            &[JValue::Int(0x1000_0000)],
-        )
-        .map_err(|e| format!("addFlags(NEW_TASK) 失败：{e}"))?;
-        env.call_method(
-            ctx,
-            "startActivity",
-            "(Landroid/content/Intent;)V",
-            &[JValue::Object(&intent)],
-        )
-        .map_err(|e| format!("startActivity 调用失败：{e}"))?;
-        Ok(())
-    })
-    .map_err(|e| format!("启动 NativeActivity（Rust MC）失败：{e}"))
+fn android_launch(_cfg_json: &str) -> Result<(), String> {
+    Err("旧版 Rust MC 引擎（librustmc.so）已移除，请使用 Sunrise 26.3 引擎启动".into())
 }
 
-/// iOS 启动链：ObjC UI 胶水建全屏 CAMetalLayer → 层句柄交给引擎建 wgpu
-/// Surface（引擎线程自驱渲染主循环；本调用为异步启动语义，进度经
-/// engine-status.json 上报，UI 轮询呈现）。
 #[cfg(target_os = "ios")]
-fn ios_launch(cfg_json: &str) -> Result<(), String> {
-    // ① 层句柄先行：无 keyWindow / 无 Metal 设备直接报错，不进引擎。
-    let layer = unsafe { quartz_rustmc_ui_start() };
-    if layer.is_null() {
-        return Err("启动失败：无法创建 Metal 渲染层（检查设备 Metal 支持）".into());
-    }
-
-    // ② 冻结 C ABI 直调（quartz_rustmc::rustmc_ios_start，pub extern "C"）。
-    //    若引擎侧最终声明为 unsafe extern "C"，集成编译在此行补 unsafe 即可。
-    let cfg_cstr = match CString::new(cfg_json) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = unsafe { quartz_rustmc_ui_stop() };
-            return Err(format!("启动配置含非法字节：{e}"));
-        }
-    };
-    let mut err_buf = vec![0i8; 1024];
-    let rc = quartz_rustmc::rustmc_ios_start(
-        layer,
-        cfg_cstr.as_ptr(),
-        err_buf.as_mut_ptr() as *mut c_char,
-        err_buf.len() as c_int,
-    );
-    if rc == 1 {
-        // 「引擎已在运行」：状态文件陈旧自愈/僵尸句柄漏网（如上一局线程
-        // 卡死孤儿化后未走停止链路）。补一次有界停止 + 强制复位，再重试
-        // 一次启动 —— 用户不该被要求「先停止再启动」两步走。
-        let _ = quartz_rustmc::rustmc_ios_stop();
-        let _ = unsafe { quartz_rustmc_ui_stop() };
-        let f = json!({
-            "state": "stopped",
-            "backend": "unknown",
-            "fps": 0.0,
-            "chunks_loaded": 0,
-            "chunks_pending": 0,
-            "error": serde_json::Value::Null,
-            "uptime_s": 0.0,
-        });
-        let _ = std::fs::write(data_dir().join("engine-status.json"), f.to_string());
-        // 画布可能已随 stop 链路摘除：重新建层再试。
-        let layer = unsafe { quartz_rustmc_ui_start() };
-        if layer.is_null() {
-            return Err("启动失败：无法创建 Metal 渲染层（检查设备 Metal 支持）".into());
-        }
-        let mut err_buf = vec![0i8; 1024];
-        let rc = quartz_rustmc::rustmc_ios_start(
-            layer,
-            cfg_cstr.as_ptr(),
-            err_buf.as_mut_ptr() as *mut c_char,
-            err_buf.len() as c_int,
-        );
-        if rc != 0 {
-            let err = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) }
-                .to_string_lossy()
-                .to_string();
-            let _ = unsafe { quartz_rustmc_ui_stop() };
-            return Err(if err.is_empty() {
-                format!("引擎启动失败（rustmc_ios_start rc={rc}）")
-            } else {
-                format!("引擎启动失败：{err}")
-            });
-        }
-        return Ok(());
-    }
-    if rc != 0 {
-        let err = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) }
-            .to_string_lossy()
-            .to_string();
-        // 引擎没起来：摘掉刚盖上的 Metal 层，避免残留在 keyWindow 顶层。
-        let _ = unsafe { quartz_rustmc_ui_stop() };
-        return Err(if err.is_empty() {
-            format!("引擎启动失败（rustmc_ios_start rc={rc}）")
-        } else {
-            format!("引擎启动失败：{err}")
-        });
-    }
-    Ok(())
+fn ios_launch(_cfg_json: &str) -> Result<(), String> {
+    Err("旧版 Rust MC 引擎（quartz-rustmc）已移除，请使用 Sunrise 26.3 引擎启动".into())
 }
 
-/// 停止 Rust MC 引擎。
-/// - iOS：先引擎后 UI（引擎线程持有层句柄建 Surface，顺序反了会摘掉正在
-///   渲染的层）；ui_stop 非 0 仅说明「无可摘视图」，不作为失败。
-///   v0.2.62 热修：① 命令改 async + spawn_blocking —— 同步命令在 iOS 主
-///   线程执行，而停止链路要 join 引擎线程、摘画布又要 dispatch_sync 主
-///   队列，主线程等引擎、引擎等主队列 = 自死锁；② rustmc_ios_stop 已改
-///   有界等待（3s），超时返回 rc=2 孤儿化卡死线程 —— 此时强制把
-///   engine-status.json 复位为 stopped（卡死线程不再写盘，本次覆写即
-///   最终态），并照常摘画布：UI 立即解锁再启动，不留下「点了停止仍
-///   运行中」的死局。
-/// - Android：恒 Ok —— 引擎随 NativeActivity 返回键自毁：系统销毁
-///   Activity 时 ANativeActivity.onDestroy 触发引擎停机并卸载 cdylib，
-///   壳层进程没有（也不应有）停止通道。
-/// - 桌面：无原生引擎，无事可做，恒 Ok。
 #[tauri::command]
 pub async fn rustmc_stop(app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "ios")]
         {
             let _ = &app;
-            let rc = quartz_rustmc::rustmc_ios_stop();
-            let ui_rc = unsafe { quartz_rustmc_ui_stop() };
-            if rc == 2 {
-                // 引擎线程卡死孤儿化：强制复位运行态。孤儿线程日后若从卡点
-                // 返回会看到 stop 标记自行退出，不会覆盖本文件（退出路径写
-                // 的也是 stopped）。
-                let f = json!({
-                    "state": "stopped",
-                    "backend": "unknown",
-                    "fps": 0.0,
-                    "chunks_loaded": 0,
-                    "chunks_pending": 0,
-                    "error": serde_json::Value::Null,
-                    "uptime_s": 0.0,
-                });
-                let _ = std::fs::write(data_dir().join("engine-status.json"), f.to_string());
-                return Ok(());
-            }
-            if rc != 0 {
-                let msg = format!("引擎停止失败（rustmc_ios_stop rc={rc}，ui_stop rc={ui_rc}）");
-                crate::launcher_log(&msg);
-                return Err(msg);
-            }
-            crate::launcher_log("Rust MC 原生引擎停止完成（iOS）");
             Ok(())
         }
         #[cfg(target_os = "android")]
@@ -631,38 +421,8 @@ fn parse_host_port(input: &str) -> Option<(String, u16)> {
 pub async fn rustmc_ping(server: String) -> Result<serde_json::Value, String> {
     let (host, port) = parse_host_port(&server)
         .ok_or_else(|| "地址格式应为 host:port（如 mc.example.com:25565）".to_string())?;
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let host_json = serde_json::to_string(&json!({ "host": host, "port": port }))
-            .map_err(|e| format!("测连参数序列化失败：{e}"))?;
-        tauri::async_runtime::spawn_blocking(move || {
-            let host_c = CString::new(host_json).map_err(|e| format!("测连参数含非法字节：{e}"))?;
-            let mut out = vec![0i8; 4096];
-            let rc = unsafe {
-                rustmc_slp_ping(
-                    host_c.as_ptr(),
-                    out.as_mut_ptr() as *mut c_char,
-                    out.len() as c_int,
-                )
-            };
-            if rc != 0 {
-                return Err(format!(
-                    "测连失败（SLP rc={rc}）：服务器不可达或非 Java 版端口"
-                ));
-            }
-            let text = unsafe { CStr::from_ptr(out.as_ptr() as *const c_char) }
-                .to_string_lossy()
-                .to_string();
-            serde_json::from_str(&text).map_err(|e| format!("测连返回解析失败：{e}"))
-        })
-        .await
-        .map_err(|e| format!("测连任务调度失败：{e}"))?
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        let _ = (host, port);
-        Err("Rust MC 原生引擎仅支持 Android/iOS（桌面壳层无 SLP 测速）".into())
-    }
+    let _ = (host, port);
+    Err("旧版 Rust MC SLP 测速已随 librustmc 移除，请使用联机页测速".into())
 }
 
 // ---------------------------------------------------------------------------

@@ -26,7 +26,6 @@ on:
       - 'rust-toolchain.toml'
       - 'crates/quartz-core/**'
       - 'crates/quartz-app/**'
-      - 'crates/quartz-rustmc/**'
       - 'crates/quartz-ios-host/**'
       - 'crates/quartz-uikit-ffi/**'
       - 'apps/shell-tauri/**'
@@ -86,7 +85,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
-          key: ios-libapp-v1-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/quartz-core/**', 'crates/quartz-app/**', 'crates/quartz-rustmc/**', 'crates/quartz-ios-host/**', 'apps/shell-tauri/src-tauri/src/**', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/Cargo.lock', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/src-tauri/tauri.conf.json', 'apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package.json', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json') }}
+          key: ios-libapp-v1-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/quartz-core/**', 'crates/quartz-app/**', 'crates/quartz-ios-host/**', 'apps/shell-tauri/src-tauri/src/**', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/Cargo.lock', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/src-tauri/tauri.conf.json', 'apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package.json', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json') }}
 
       # ---- 工具链 ----
       - name: Rust stable + iOS target
