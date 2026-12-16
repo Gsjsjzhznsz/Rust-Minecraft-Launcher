@@ -228,7 +228,8 @@ pub fn asset_index_task(
         source: crate::download::Source::Url(idx.url.clone()),
         dest: assets_root.join("indexes").join(format!("{}.json", idx.id)),
         hash: idx.sha1.clone().map(HashSpec::sha1),
-        size: idx.total_size,
+        // 必须是索引 JSON 自身字节数（idx.size），切勿用 idx.total_size（后者是全部资源对象总计 ~465MB）。
+        size: idx.size,
         label: format!("asset-index:{}", idx.id),
     })
 }
@@ -500,6 +501,27 @@ fn array_contains_exact(arr: &[Value], needle: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn asset_index_task_uses_index_file_size_not_total_size() {
+        let ver: VersionJson = serde_json::from_str(
+            r#"{
+                "id": "26.3",
+                "type": "release",
+                "assetIndex": {
+                    "id": "34",
+                    "sha1": "0123456789abcdef0123456789abcdef01234567",
+                    "size": 597235,
+                    "totalSize": 487865386,
+                    "url": "https://piston-meta.mojang.com/v1/packages/0123/34.json"
+                }
+            }"#,
+        )
+        .unwrap();
+        let task = asset_index_task(&ver, std::path::Path::new("/tmp/assets")).unwrap();
+        assert_eq!(task.size, Some(597235));
+        assert_eq!(task.dest, std::path::PathBuf::from("/tmp/assets/indexes/34.json"));
+    }
 
     #[test]
     fn maven_path_basic() {

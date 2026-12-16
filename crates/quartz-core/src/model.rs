@@ -179,6 +179,9 @@ pub struct AssetIndexMeta {
     pub url: String,
     #[serde(default)]
     pub sha1: Option<String>,
+    /// 索引 JSON 文件自身字节数（注意：区别于 totalSize，后者是全部资源对象总大小）。
+    #[serde(default)]
+    pub size: Option<u64>,
     #[serde(default)]
     pub total_size: Option<u64>,
 }
