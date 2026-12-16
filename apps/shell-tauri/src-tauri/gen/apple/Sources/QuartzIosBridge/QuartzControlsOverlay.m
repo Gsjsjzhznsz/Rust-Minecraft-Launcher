@@ -645,6 +645,143 @@ static NSDictionary *q_ios_default_layout(void) {
 @end
 
 // ---------------------------------------------------------------------------
+// QuartzFloatingBallView — 极简描边石英晶体悬浮球（v0.3.0）
+// ---------------------------------------------------------------------------
+
+@interface QuartzFloatingBallView : UIView
+@property (nonatomic, assign) BOOL menuOpen;
+@property (nonatomic, assign) BOOL locked;
+@property (nonatomic, assign) BOOL controlsHidden;
+@end
+
+@implementation QuartzFloatingBallView {
+    CAShapeLayer *_ringLayer;
+    CAShapeLayer *_iconLayer;
+    CAShapeLayer *_facetLayer;
+    CAShapeLayer *_dotLayer;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor colorWithRed:0.063 green:0.067 blue:0.086 alpha:0.86];
+        self.layer.cornerRadius = frame.size.width * 0.5;
+        self.clipsToBounds = NO;
+
+        _ringLayer = [CAShapeLayer layer];
+        _ringLayer.fillColor = [UIColor clearColor].CGColor;
+        _ringLayer.lineWidth = 1.25;
+        [self.layer addSublayer:_ringLayer];
+
+        _facetLayer = [CAShapeLayer layer];
+        _facetLayer.fillColor = [UIColor clearColor].CGColor;
+        _facetLayer.strokeColor = [UIColor colorWithRed:0.58 green:0.64 blue:0.72 alpha:0.46].CGColor;
+        _facetLayer.lineWidth = 1.0;
+        _facetLayer.lineCap = kCALineCapRound;
+        [self.layer addSublayer:_facetLayer];
+
+        _iconLayer = [CAShapeLayer layer];
+        _iconLayer.fillColor = [UIColor clearColor].CGColor;
+        _iconLayer.lineWidth = 1.55;
+        _iconLayer.lineCap = kCALineCapRound;
+        _iconLayer.lineJoin = kCALineJoinRound;
+        [self.layer addSublayer:_iconLayer];
+
+        _dotLayer = [CAShapeLayer layer];
+        _dotLayer.strokeColor = [UIColor clearColor].CGColor;
+        [self.layer addSublayer:_dotLayer];
+    }
+    return self;
+}
+
+- (void)setMenuOpen:(BOOL)menuOpen {
+    if (_menuOpen == menuOpen) return;
+    _menuOpen = menuOpen;
+    [self redrawVector];
+}
+
+- (void)setLocked:(BOOL)locked {
+    if (_locked == locked) return;
+    _locked = locked;
+    [self redrawVector];
+}
+
+- (void)setControlsHidden:(BOOL)controlsHidden {
+    if (_controlsHidden == controlsHidden) return;
+    _controlsHidden = controlsHidden;
+    [self redrawVector];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.layer.cornerRadius = MIN(self.bounds.size.width, self.bounds.size.height) * 0.5;
+    [self redrawVector];
+}
+
+- (void)redrawVector {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w < 8.0 || h < 8.0) return;
+    CGFloat cx = w * 0.5;
+    CGFloat cy = h * 0.5;
+    CGFloat r = MIN(cx, cy) - 1.5;
+
+    _ringLayer.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r, cy - r, r * 2.0, r * 2.0)].CGPath;
+    _ringLayer.strokeColor = _menuOpen
+        ? [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.85].CGColor
+        : [UIColor colorWithWhite:1.0 alpha:0.30].CGColor;
+
+    _iconLayer.strokeColor = _menuOpen
+        ? [UIColor colorWithRed:0.49 green:0.83 blue:0.99 alpha:1.0].CGColor
+        : [UIColor colorWithRed:0.89 green:0.91 blue:0.94 alpha:1.0].CGColor;
+
+    if (_menuOpen) {
+        CGFloat d = r * 0.34;
+        UIBezierPath *xPath = [UIBezierPath bezierPath];
+        [xPath moveToPoint:CGPointMake(cx - d, cy - d)];
+        [xPath addLineToPoint:CGPointMake(cx + d, cy + d)];
+        [xPath moveToPoint:CGPointMake(cx + d, cy - d)];
+        [xPath addLineToPoint:CGPointMake(cx - d, cy + d)];
+        _iconLayer.path = xPath.CGPath;
+        _facetLayer.path = NULL;
+    } else {
+        CGFloat rx = r * 0.42;
+        CGFloat ry = r * 0.50;
+        CGFloat midY = cy - ry * 0.14;
+        UIBezierPath *crystal = [UIBezierPath bezierPath];
+        [crystal moveToPoint:CGPointMake(cx, cy - ry)];
+        [crystal addLineToPoint:CGPointMake(cx + rx, midY)];
+        [crystal addLineToPoint:CGPointMake(cx + rx * 0.68, cy + ry * 0.68)];
+        [crystal addLineToPoint:CGPointMake(cx, cy + ry)];
+        [crystal addLineToPoint:CGPointMake(cx - rx * 0.68, cy + ry * 0.68)];
+        [crystal addLineToPoint:CGPointMake(cx - rx, midY)];
+        [crystal closePath];
+        _iconLayer.path = crystal.CGPath;
+
+        UIBezierPath *facet = [UIBezierPath bezierPath];
+        [facet moveToPoint:CGPointMake(cx, cy - ry)];
+        [facet addLineToPoint:CGPointMake(cx, cy + ry)];
+        [facet moveToPoint:CGPointMake(cx - rx, midY)];
+        [facet addLineToPoint:CGPointMake(cx + rx, midY)];
+        _facetLayer.path = facet.CGPath;
+    }
+
+    if (_locked || _controlsHidden) {
+        CGFloat dx = cx + r * 0.56;
+        CGFloat dy = cy - r * 0.56;
+        CGFloat dr = 2.6;
+        _dotLayer.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(dx - dr, dy - dr, dr * 2.0, dr * 2.0)].CGPath;
+        _dotLayer.fillColor = _locked
+            ? [UIColor colorWithRed:0.96 green:0.62 blue:0.04 alpha:1.0].CGColor
+            : [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0].CGColor;
+    } else {
+        _dotLayer.path = NULL;
+    }
+}
+
+@end
+
+// ---------------------------------------------------------------------------
 // QuartzControlsOverlay 主容器
 // ---------------------------------------------------------------------------
 
@@ -663,10 +800,35 @@ static NSDictionary *q_ios_default_layout(void) {
     NSMutableArray<QuartzControlButtonView *> *_mouseToggleButtons;
     __weak QuartzControlButtonView *_activeSwipeBtn;
     UITextField *_hiddenInput;
+    UIView *_menuBackdrop;
     UIView *_menuPanel;
-    UIButton *_menuBall;
-    BOOL _menuBallMoved;
+    UIScrollView *_menuScroll;
+    QuartzFloatingBallView *_menuBall;
     BOOL _menuOpen;
+    BOOL _ballDragging;
+    BOOL _ballTucked;
+    CGFloat _ballNormX;
+    CGFloat _ballNormY;
+    BOOL _ballAutoSnap;
+    BOOL _ballAutoHide;
+    BOOL _ballLocked;
+    CGFloat _controlsOpacity;
+    BOOL _holdLeft;
+    UILabel *_menuModeBadge;
+    UIButton *_menuHideBtn;
+    UIButton *_menuVmBtn;
+    UIButton *_menuGrabBtn;
+    UIButton *_menuSprintBtn;
+    UIButton *_menuHoldBtn;
+    UIButton *_menuSnapBtn;
+    UIButton *_menuAutoHideBtn;
+    UIButton *_menuLockBtn;
+    UILabel *_menuLookLabel;
+    UISlider *_menuLookSlider;
+    UILabel *_menuCursorLabel;
+    UISlider *_menuCursorSlider;
+    UILabel *_menuOpacityLabel;
+    UISlider *_menuOpacitySlider;
     BOOL _viewportExact;
     BOOL _hasAttemptedResolve;
     CGSize _lastResolvedSize;
@@ -682,6 +844,7 @@ static NSDictionary *q_ios_default_layout(void) {
         _items = [NSMutableArray array];
         _layerVisible = [NSMutableDictionary dictionary];
         _mouseToggleButtons = [NSMutableArray array];
+        [self loadBallSettings];
         [self setupHiddenInput];
         [self setupMenuPanel];
         [self setupMenuBall];
@@ -728,73 +891,386 @@ static NSDictionary *q_ios_default_layout(void) {
     return NO;
 }
 
+- (void)loadBallSettings {
+    NSString *path = [[[q_ios_game_root() stringByAppendingPathComponent:@"minecraft"]
+        stringByAppendingPathComponent:@"config"]
+        stringByAppendingPathComponent:@"quartz-settings.json"];
+    NSDictionary *cfg = q_ios_read_json_file(path);
+    _ballNormX = cfg[@"ballNormX"] ? MIN(MAX(0.0, [cfg[@"ballNormX"] doubleValue]), 1.0) : 1.0;
+    _ballNormY = cfg[@"ballNormY"] ? MIN(MAX(0.0, [cfg[@"ballNormY"] doubleValue]), 1.0) : 0.28;
+    _ballAutoSnap = cfg[@"ballAutoSnap"] ? [cfg[@"ballAutoSnap"] boolValue] : YES;
+    _ballAutoHide = cfg[@"ballAutoHide"] ? [cfg[@"ballAutoHide"] boolValue] : YES;
+    _ballLocked = cfg[@"ballLocked"] ? [cfg[@"ballLocked"] boolValue] : NO;
+    _controlsOpacity = cfg[@"controlsOpacity"] ? MIN(MAX(0.15, [cfg[@"controlsOpacity"] doubleValue]), 1.0) : 1.0;
+}
+
+- (void)saveBallSettings {
+    CGFloat nx = _ballNormX;
+    CGFloat ny = _ballNormY;
+    BOOL snap = _ballAutoSnap;
+    BOOL autoHide = _ballAutoHide;
+    BOOL locked = _ballLocked;
+    CGFloat op = _controlsOpacity;
+    q_ios_update_settings(^(NSMutableDictionary *d) {
+        d[@"ballNormX"] = @(round(nx * 1000.0) / 1000.0);
+        d[@"ballNormY"] = @(round(ny * 1000.0) / 1000.0);
+        d[@"ballAutoSnap"] = @(snap);
+        d[@"ballAutoHide"] = @(autoHide);
+        d[@"ballLocked"] = @(locked);
+        d[@"controlsOpacity"] = @(round(op * 100.0) / 100.0);
+    });
+}
+
+- (void)applyControlsOpacity {
+    CGFloat factor = MIN(MAX(0.15, _controlsOpacity), 1.0);
+    for (UIView *v in _items) {
+        NSDictionary *spec = [v isKindOfClass:[QuartzControlButtonView class]]
+            ? ((QuartzControlButtonView *)v).spec
+            : (NSDictionary *)[v.layer valueForKey:@"quartzSpec"];
+        CGFloat base = (spec && spec[@"opacity"]) ? [spec[@"opacity"] doubleValue] : 1.0;
+        v.alpha = MIN(MAX(0.1, base * factor), 1.0);
+    }
+}
+
+- (UIButton *)makeMenuPillWithTitle:(NSString *)title
+                             action:(SEL)action
+                             danger:(BOOL)danger {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.layer.cornerRadius = 10.0;
+    b.layer.borderWidth = 1.0;
+    b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    b.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self styleMenuPill:b title:title active:NO danger:danger];
+    return b;
+}
+
+- (void)styleMenuPill:(UIButton *)b title:(NSString *)title active:(BOOL)active danger:(BOOL)danger {
+    if (!b) return;
+    if (title) [b setTitle:title forState:UIControlStateNormal];
+    if (danger) {
+        b.backgroundColor = [UIColor colorWithRed:0.94 green:0.27 blue:0.27 alpha:0.20];
+        b.layer.borderColor = [UIColor colorWithRed:0.94 green:0.27 blue:0.27 alpha:0.65].CGColor;
+        [b setTitleColor:[UIColor colorWithRed:0.99 green:0.65 blue:0.65 alpha:1.0] forState:UIControlStateNormal];
+    } else if (active) {
+        b.backgroundColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.24];
+        b.layer.borderColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.80].CGColor;
+        [b setTitleColor:[UIColor colorWithRed:0.88 green:0.95 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    } else {
+        b.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.133 alpha:0.86];
+        b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        [b setTitleColor:[UIColor colorWithRed:0.89 green:0.91 blue:0.94 alpha:1.0] forState:UIControlStateNormal];
+    }
+}
+
 - (void)setupMenuPanel {
-    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 174, 352)];
-    _menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.92];
-    _menuPanel.layer.cornerRadius = 14;
-    _menuPanel.layer.borderWidth = 1.0;
-    _menuPanel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+    _menuBackdrop = [[UIView alloc] initWithFrame:self.bounds];
+    _menuBackdrop.backgroundColor = [UIColor colorWithRed:0.024 green:0.031 blue:0.051 alpha:0.42];
+    _menuBackdrop.hidden = YES;
+    UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeMenu)];
+    [_menuBackdrop addGestureRecognizer:bgTap];
+    [self addSubview:_menuBackdrop];
+
+    CGFloat panelW = 340.0;
+    CGFloat innerW = panelW - 24.0;
+    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, panelW, 330.0)];
+    _menuPanel.backgroundColor = [UIColor colorWithRed:0.063 green:0.067 blue:0.086 alpha:0.94];
+    _menuPanel.layer.cornerRadius = 16.0;
+    _menuPanel.layer.borderWidth = 1.1;
+    _menuPanel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
     _menuPanel.hidden = YES;
 
-    NSArray<NSArray *> *rows = @[
-        @[@"虚拟鼠标开关", @"toggleMouse"],
-        @[@"切换操控/菜单模式", @"toggleGrabMode"],
-        @[@"触控灵敏度", @"openSens"],
-        @[@"唤起软键盘", @"openIme"],
-        @[@"MC 截图 (F2)", @"screenshot"],
-        @[@"切回启动器", @"minimizeToLauncher"],
-        @[@"结束游戏", @"stopGame"],
-        @[@"收起菜单", @"closeMenu"]
-    ];
-    CGFloat y = 10;
-    for (NSArray *row in rows) {
-        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-        b.frame = CGRectMake(10, y, 148, 36);
-        b.backgroundColor = [UIColor colorWithRed:0.14 green:0.19 blue:0.27 alpha:0.9];
-        b.layer.cornerRadius = 9;
-        b.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-        [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [b setTitle:row[0] forState:UIControlStateNormal];
-        SEL sel = NSSelectorFromString(row[1]);
-        [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
-        [_menuPanel addSubview:b];
-        y += 42;
-    }
+    // 顶栏
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 160, 22)];
+    titleLbl.text = @"Quartz 悬浮菜单";
+    titleLbl.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    titleLbl.textColor = [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
+    [_menuPanel addSubview:titleLbl];
+
+    _menuModeBadge = [[UILabel alloc] initWithFrame:CGRectMake(panelW - 126, 13, 84, 20)];
+    _menuModeBadge.text = @"菜单光标";
+    _menuModeBadge.textAlignment = NSTextAlignmentCenter;
+    _menuModeBadge.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
+    _menuModeBadge.textColor = [UIColor colorWithRed:0.49 green:0.83 blue:0.99 alpha:1.0];
+    _menuModeBadge.backgroundColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.16];
+    _menuModeBadge.layer.cornerRadius = 8.0;
+    _menuModeBadge.layer.masksToBounds = YES;
+    _menuModeBadge.layer.borderWidth = 0.8;
+    _menuModeBadge.layer.borderColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.45].CGColor;
+    _menuModeBadge.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [_menuPanel addSubview:_menuModeBadge];
+
+    UIButton *closeX = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeX.frame = CGRectMake(panelW - 36, 9, 28, 28);
+    closeX.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    closeX.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    [closeX setTitle:@"✕" forState:UIControlStateNormal];
+    [closeX setTitleColor:[UIColor colorWithRed:0.58 green:0.64 blue:0.72 alpha:1.0] forState:UIControlStateNormal];
+    [closeX addTarget:self action:@selector(closeMenu) forControlEvents:UIControlEventTouchUpInside];
+    [_menuPanel addSubview:closeX];
+
+    _menuScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 42, innerW, 276)];
+    _menuScroll.showsVerticalScrollIndicator = NO;
+    [_menuPanel addSubview:_menuScroll];
+
+    __block CGFloat y = 2.0;
+    void (^addSection)(NSString *) = ^(NSString *text) {
+        UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 18)];
+        sec.text = text;
+        sec.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+        sec.textColor = [UIColor colorWithRed:0.55 green:0.59 blue:0.66 alpha:1.0];
+        [_menuScroll addSubview:sec];
+        y += 22.0;
+    };
+    void (^layoutRow)(NSArray<UIButton *> *, CGFloat) = ^(NSArray<UIButton *> *btns, CGFloat h) {
+        CGFloat gap = 6.0;
+        CGFloat bw = (innerW - gap * (btns.count - 1)) / (CGFloat)btns.count;
+        for (NSUInteger i = 0; i < btns.count; i++) {
+            UIButton *b = btns[i];
+            b.frame = CGRectMake(i * (bw + gap), y, bw, h);
+            [_menuScroll addSubview:b];
+        }
+        y += h + 6.0;
+    };
+
+    // 1. 快捷按键（FCL / ZL2 常用 8 键）
+    addSection(@"快捷按键");
+    layoutRow(@[
+        [self makeMenuPillWithTitle:@"Esc 暂停" action:@selector(quickKeyEsc) danger:NO],
+        [self makeMenuPillWithTitle:@"F3 调试" action:@selector(quickKeyF3) danger:NO],
+        [self makeMenuPillWithTitle:@"F5 视角" action:@selector(quickKeyF5) danger:NO],
+        [self makeMenuPillWithTitle:@"Tab 列表" action:@selector(quickKeyTab) danger:NO]
+    ], 32.0);
+    layoutRow(@[
+        [self makeMenuPillWithTitle:@"F1 藏HUD" action:@selector(quickKeyF1) danger:NO],
+        [self makeMenuPillWithTitle:@"F2 截图" action:@selector(screenshot) danger:NO],
+        [self makeMenuPillWithTitle:@"聊天+键盘" action:@selector(quickChatAndIme) danger:NO],
+        [self makeMenuPillWithTitle:@"软键盘" action:@selector(openIme) danger:NO]
+    ], 32.0);
+
+    // 2. 操控与模式开关
+    y += 4.0;
+    addSection(@"操控与模式");
+    _menuHideBtn = [self makeMenuPillWithTitle:@"按键·显示" action:@selector(toggleGuiHiddenFromMenu) danger:NO];
+    _menuVmBtn = [self makeMenuPillWithTitle:@"虚拟鼠标" action:@selector(toggleMouse) danger:NO];
+    _menuGrabBtn = [self makeMenuPillWithTitle:@"切换模式" action:@selector(toggleGrabMode) danger:NO];
+    layoutRow(@[_menuHideBtn, _menuVmBtn, _menuGrabBtn], 34.0);
+
+    _menuSprintBtn = [self makeMenuPillWithTitle:@"自动疾跑" action:@selector(toggleSprintFromMenu) danger:NO];
+    _menuHoldBtn = [self makeMenuPillWithTitle:@"持续攻击" action:@selector(toggleHoldLeftFromMenu) danger:NO];
+    UIButton *layoutBtn = [self makeMenuPillWithTitle:@"切换布局" action:@selector(openLayoutPicker) danger:NO];
+    layoutRow(@[_menuSprintBtn, _menuHoldBtn, layoutBtn], 34.0);
+
+    // 3. 实时参数滑块
+    y += 4.0;
+    addSection(@"实时调节");
+    _menuLookLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 16)];
+    _menuLookLabel.font = [UIFont systemFontOfSize:11.0];
+    _menuLookLabel.textColor = [UIColor colorWithRed:0.80 green:0.84 blue:0.88 alpha:1.0];
+    [_menuScroll addSubview:_menuLookLabel];
+    y += 18.0;
+    _menuLookSlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 28)];
+    _menuLookSlider.minimumValue = 0.2f;
+    _menuLookSlider.maximumValue = 3.0f;
+    _menuLookSlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
+    [_menuLookSlider addTarget:self action:@selector(onLookSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [_menuLookSlider addTarget:self action:@selector(onSensSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [_menuScroll addSubview:_menuLookSlider];
+    y += 32.0;
+
+    _menuCursorLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 16)];
+    _menuCursorLabel.font = [UIFont systemFontOfSize:11.0];
+    _menuCursorLabel.textColor = [UIColor colorWithRed:0.80 green:0.84 blue:0.88 alpha:1.0];
+    [_menuScroll addSubview:_menuCursorLabel];
+    y += 18.0;
+    _menuCursorSlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 28)];
+    _menuCursorSlider.minimumValue = 0.2f;
+    _menuCursorSlider.maximumValue = 3.0f;
+    _menuCursorSlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
+    [_menuCursorSlider addTarget:self action:@selector(onCursorSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [_menuCursorSlider addTarget:self action:@selector(onSensSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [_menuScroll addSubview:_menuCursorSlider];
+    y += 32.0;
+
+    _menuOpacityLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 16)];
+    _menuOpacityLabel.font = [UIFont systemFontOfSize:11.0];
+    _menuOpacityLabel.textColor = [UIColor colorWithRed:0.80 green:0.84 blue:0.88 alpha:1.0];
+    [_menuScroll addSubview:_menuOpacityLabel];
+    y += 18.0;
+    _menuOpacitySlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 28)];
+    _menuOpacitySlider.minimumValue = 0.15f;
+    _menuOpacitySlider.maximumValue = 1.0f;
+    _menuOpacitySlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
+    [_menuOpacitySlider addTarget:self action:@selector(onOpacitySliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [_menuOpacitySlider addTarget:self action:@selector(onOpacitySliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [_menuScroll addSubview:_menuOpacitySlider];
+    y += 34.0;
+
+    // 4. 悬浮球体验
+    addSection(@"悬浮球设置");
+    _menuSnapBtn = [self makeMenuPillWithTitle:@"贴边吸附" action:@selector(toggleBallSnap) danger:NO];
+    _menuAutoHideBtn = [self makeMenuPillWithTitle:@"闲置半隐" action:@selector(toggleBallAutoHide) danger:NO];
+    _menuLockBtn = [self makeMenuPillWithTitle:@"锁定位置" action:@selector(toggleBallLock) danger:NO];
+    UIButton *resetBallBtn = [self makeMenuPillWithTitle:@"归位" action:@selector(resetBallPosition) danger:NO];
+    layoutRow(@[_menuSnapBtn, _menuAutoHideBtn, _menuLockBtn, resetBallBtn], 32.0);
+
+    // 5. 会话与系统工具
+    y += 4.0;
+    addSection(@"会话与工具");
+    layoutRow(@[
+        [self makeMenuPillWithTitle:@"联机状态" action:@selector(showMpPanel) danger:NO],
+        [self makeMenuPillWithTitle:@"返回启动器" action:@selector(minimizeToLauncher) danger:NO],
+        [self makeMenuPillWithTitle:@"结束游戏" action:@selector(confirmStopGame) danger:YES]
+    ], 34.0);
+
+    _menuScroll.contentSize = CGSizeMake(innerW, y + 6.0);
     [self addSubview:_menuPanel];
 }
 
 - (void)setupMenuBall {
-    _menuBall = [UIButton buttonWithType:UIButtonTypeSystem];
-    _menuBall.frame = CGRectMake(0, 0, 40, 40);
-    _menuBall.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.84];
-    _menuBall.layer.cornerRadius = 20.0;
-    _menuBall.layer.borderWidth = 1.2;
-    _menuBall.layer.borderColor = [UIColor colorWithRed:0.38 green:0.53 blue:0.58 alpha:0.65].CGColor;
-    _menuBall.titleLabel.font = [UIFont boldSystemFontOfSize:17.0];
-    [_menuBall setTitle:@"☰" forState:UIControlStateNormal];
-    [_menuBall setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [_menuBall addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
+    _menuBall = [[QuartzFloatingBallView alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
+    _menuBall.locked = _ballLocked;
+    _menuBall.controlsHidden = _guiHidden;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggleMenu)];
+    [_menuBall addGestureRecognizer:tap];
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onMenuBallPan:)];
     [_menuBall addGestureRecognizer:pan];
     [self addSubview:_menuBall];
 }
 
-- (void)onMenuBallPan:(UIPanGestureRecognizer *)pan {
-    CGPoint delta = [pan translationInView:self];
-    [pan setTranslation:CGPointZero inView:self];
+- (CGRect)safeBallCenterBounds {
     UIEdgeInsets safe = UIEdgeInsetsZero;
     if (@available(iOS 11.0, *)) {
         safe = self.safeAreaInsets;
     }
-    CGFloat minX = safe.left + 24.0;
-    CGFloat maxX = MAX(minX, self.bounds.size.width - safe.right - 24.0);
-    CGFloat minY = safe.top + 24.0;
-    CGFloat maxY = MAX(minY, self.bounds.size.height - safe.bottom - 24.0);
+    CGFloat half = 22.0;
+    CGFloat margin = 8.0;
+    CGFloat minX = safe.left + half + margin;
+    CGFloat maxX = MAX(minX, self.bounds.size.width - safe.right - half - margin);
+    CGFloat minY = safe.top + half + margin;
+    CGFloat maxY = MAX(minY, self.bounds.size.height - safe.bottom - half - margin);
+    return CGRectMake(minX, minY, maxX - minX, maxY - minY);
+}
+
+- (void)applyBallNormalizedPositionAnimated:(BOOL)animated {
+    if (!_menuBall || _ballDragging || self.bounds.size.width < 80.0 || self.bounds.size.height < 80.0) return;
+    CGRect r = [self safeBallCenterBounds];
+    CGPoint target = CGPointMake(
+        r.origin.x + MIN(MAX(0.0, _ballNormX), 1.0) * r.size.width,
+        r.origin.y + MIN(MAX(0.0, _ballNormY), 1.0) * r.size.height
+    );
+    _ballTucked = NO;
+    if (animated) {
+        [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            self->_menuBall.center = target;
+            self->_menuBall.alpha = 1.0;
+        } completion:nil];
+    } else {
+        _menuBall.center = target;
+    }
+}
+
+- (void)wakeBall {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(applyBallIdleHide) object:nil];
+    if (_ballTucked || _menuBall.alpha < 0.99) {
+        _ballTucked = NO;
+        [self applyBallNormalizedPositionAnimated:YES];
+    }
+}
+
+- (void)scheduleBallIdleHide {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(applyBallIdleHide) object:nil];
+    if (!_ballAutoHide || _menuOpen) return;
+    [self performSelector:@selector(applyBallIdleHide) withObject:nil afterDelay:3.2];
+}
+
+- (void)applyBallIdleHide {
+    if (!_ballAutoHide || _ballDragging || _menuOpen || !_menuBall) return;
+    CGRect r = [self safeBallCenterBounds];
+    CGFloat cx = r.origin.x + MIN(MAX(0.0, _ballNormX), 1.0) * r.size.width;
+    CGFloat cy = r.origin.y + MIN(MAX(0.0, _ballNormY), 1.0) * r.size.height;
+    CGFloat tuck = 0.0;
+    if (_ballNormX <= 0.08) tuck = -12.0;
+    else if (_ballNormX >= 0.92) tuck = 12.0;
+    _ballTucked = YES;
+    [UIView animateWithDuration:0.26 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_menuBall.center = CGPointMake(cx + tuck, cy);
+        self->_menuBall.alpha = 0.42;
+    } completion:nil];
+}
+
+- (void)onMenuBallPan:(UIPanGestureRecognizer *)pan {
+    if (_ballLocked) return;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        [self wakeBall];
+        _ballDragging = YES;
+    }
+    CGPoint delta = [pan translationInView:self];
+    [pan setTranslation:CGPointZero inView:self];
+    CGRect r = [self safeBallCenterBounds];
+    CGFloat minX = r.origin.x;
+    CGFloat maxX = r.origin.x + r.size.width;
+    CGFloat minY = r.origin.y;
+    CGFloat maxY = r.origin.y + r.size.height;
     CGPoint c = _menuBall.center;
     c.x = MIN(MAX(minX, c.x + delta.x), maxX);
     c.y = MIN(MAX(minY, c.y + delta.y), maxY);
     _menuBall.center = c;
-    _menuBallMoved = YES;
+    _ballNormX = (r.size.width > 1.0) ? ((c.x - minX) / r.size.width) : 1.0;
+    _ballNormY = (r.size.height > 1.0) ? ((c.y - minY) / r.size.height) : 0.28;
+
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        _ballDragging = NO;
+        if (_ballAutoSnap) {
+            _ballNormX = (_ballNormX < 0.5) ? 0.0 : 1.0;
+        }
+        [self applyBallNormalizedPositionAnimated:YES];
+        [self saveBallSettings];
+        [self scheduleBallIdleHide];
+    }
+}
+
+- (void)layoutMenuPanelInBounds {
+    if (!_menuPanel || self.bounds.size.width < 80.0 || self.bounds.size.height < 80.0) return;
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        safe = self.safeAreaInsets;
+    }
+    _menuBackdrop.frame = self.bounds;
+    CGFloat availW = MAX(240.0, self.bounds.size.width - safe.left - safe.right - 24.0);
+    CGFloat availH = MAX(200.0, self.bounds.size.height - safe.top - safe.bottom - 24.0);
+    CGFloat panelW = MIN(340.0, availW);
+    CGFloat panelH = MIN(340.0, availH);
+    _menuPanel.bounds = CGRectMake(0, 0, panelW, panelH);
+    _menuPanel.center = CGPointMake(
+        safe.left + (self.bounds.size.width - safe.left - safe.right) * 0.5,
+        safe.top + (self.bounds.size.height - safe.top - safe.bottom) * 0.5
+    );
+    _menuScroll.frame = CGRectMake(12, 42, panelW - 24.0, MAX(120.0, panelH - 54.0));
+}
+
+- (void)refreshMenuPanelState {
+    BOOL vmOn = [self.surfaceDelegate quartzIsVirtualMouseEnabled];
+    NSString *prefix = _sunriseMode ? @"Sunrise · " : @"";
+    _menuModeBadge.text = [prefix stringByAppendingString:(_isGrabbed ? @"游戏操控" : @"菜单光标")];
+    [self styleMenuPill:_menuHideBtn title:(_guiHidden ? @"按键·已藏" : @"按键·显示") active:_guiHidden danger:NO];
+    [self styleMenuPill:_menuVmBtn title:(vmOn ? @"虚拟鼠标·开" : @"虚拟鼠标·关") active:vmOn danger:NO];
+    [self styleMenuPill:_menuGrabBtn title:(_isGrabbed ? @"切菜单态" : @"切操控态") active:_isGrabbed danger:NO];
+    [self styleMenuPill:_menuSprintBtn title:(_sprinting ? @"疾跑·锁定" : @"自动疾跑") active:_sprinting danger:NO];
+    [self styleMenuPill:_menuHoldBtn title:(_holdLeft ? @"攻击·锁定" : @"持续攻击") active:_holdLeft danger:NO];
+    [self styleMenuPill:_menuSnapBtn title:(_ballAutoSnap ? @"贴边·开" : @"贴边·关") active:_ballAutoSnap danger:NO];
+    [self styleMenuPill:_menuAutoHideBtn title:(_ballAutoHide ? @"半隐·开" : @"半隐·关") active:_ballAutoHide danger:NO];
+    [self styleMenuPill:_menuLockBtn title:(_ballLocked ? @"位置·锁" : @"锁定位置") active:_ballLocked danger:NO];
+
+    float look = [self.surfaceDelegate quartzLookSensitivity];
+    float cur = [self.surfaceDelegate quartzCursorSensitivity];
+    _menuLookLabel.text = [NSString stringWithFormat:@"视角灵敏度：%.2fx", look];
+    _menuLookSlider.value = MIN(MAX(0.2f, look), 3.0f);
+    _menuCursorLabel.text = [NSString stringWithFormat:@"光标灵敏度：%.2fx", cur];
+    _menuCursorSlider.value = MIN(MAX(0.2f, cur), 3.0f);
+    _menuOpacityLabel.text = [NSString stringWithFormat:@"按键透明度：%d%%", (int)round(_controlsOpacity * 100.0)];
+    _menuOpacitySlider.value = (float)_controlsOpacity;
 }
 
 - (void)setSunriseMode:(BOOL)sunriseMode {
@@ -806,6 +1282,177 @@ static NSDictionary *q_ios_default_layout(void) {
     }
 }
 
+- (void)quickKeyTap:(int)glfw {
+    [self closeMenu];
+    q_ios_send_key(_sunriseMode, glfw, 1);
+    q_ios_send_key(_sunriseMode, glfw, 0);
+}
+
+- (void)quickKeyEsc { [self quickKeyTap:256]; }
+- (void)quickKeyF1  { [self quickKeyTap:290]; }
+- (void)quickKeyF3  { [self quickKeyTap:292]; }
+- (void)quickKeyF5  { [self quickKeyTap:294]; }
+- (void)quickKeyTab { [self quickKeyTap:258]; }
+
+- (void)quickChatAndIme {
+    [self closeMenu];
+    q_ios_send_key(_sunriseMode, 84, 1);
+    q_ios_send_key(_sunriseMode, 84, 0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(90 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        [self openIme];
+    });
+}
+
+- (void)toggleGuiHiddenFromMenu {
+    _guiHidden = !_guiHidden;
+    _menuBall.controlsHidden = _guiHidden;
+    [self refreshVisibility];
+    [self refreshMenuPanelState];
+}
+
+- (void)toggleSprintFromMenu {
+    _sprinting = !_sprinting;
+    q_ios_send_key(_sunriseMode, 341, _sprinting ? 1 : 0);
+    [self refreshMenuPanelState];
+}
+
+- (void)toggleHoldLeftFromMenu {
+    _holdLeft = !_holdLeft;
+    q_ios_send_mouse(_sunriseMode, 0, _holdLeft ? 1 : 0);
+    [self refreshMenuPanelState];
+}
+
+- (void)onLookSliderChanged:(UISlider *)slider {
+    float v = slider.value;
+    [self.surfaceDelegate quartzSetLookSensitivity:v];
+    _menuLookLabel.text = [NSString stringWithFormat:@"视角灵敏度：%.2fx", v];
+}
+
+- (void)onCursorSliderChanged:(UISlider *)slider {
+    float v = slider.value;
+    [self.surfaceDelegate quartzSetCursorSensitivity:v];
+    _menuCursorLabel.text = [NSString stringWithFormat:@"光标灵敏度：%.2fx", v];
+}
+
+- (void)onSensSliderFinished:(UISlider *)slider {
+    (void)slider;
+    float lv = _menuLookSlider.value;
+    float cv = _menuCursorSlider.value;
+    q_ios_update_settings(^(NSMutableDictionary *d) {
+        d[@"lookSensitivity"] = @(round(lv * 100.0) / 100.0);
+        d[@"cursorSensitivity"] = @(round(cv * 100.0) / 100.0);
+    });
+}
+
+- (void)onOpacitySliderChanged:(UISlider *)slider {
+    _controlsOpacity = MIN(MAX(0.15, slider.value), 1.0);
+    _menuOpacityLabel.text = [NSString stringWithFormat:@"按键透明度：%d%%", (int)round(_controlsOpacity * 100.0)];
+    [self applyControlsOpacity];
+}
+
+- (void)onOpacitySliderFinished:(UISlider *)slider {
+    (void)slider;
+    [self saveBallSettings];
+}
+
+- (void)toggleBallSnap {
+    _ballAutoSnap = !_ballAutoSnap;
+    if (_ballAutoSnap) {
+        _ballNormX = (_ballNormX < 0.5) ? 0.0 : 1.0;
+        [self applyBallNormalizedPositionAnimated:YES];
+    }
+    [self saveBallSettings];
+    [self refreshMenuPanelState];
+}
+
+- (void)toggleBallAutoHide {
+    _ballAutoHide = !_ballAutoHide;
+    [self saveBallSettings];
+    [self refreshMenuPanelState];
+}
+
+- (void)toggleBallLock {
+    _ballLocked = !_ballLocked;
+    _menuBall.locked = _ballLocked;
+    [self saveBallSettings];
+    [self refreshMenuPanelState];
+}
+
+- (void)resetBallPosition {
+    _ballNormX = 1.0;
+    _ballNormY = 0.28;
+    [self applyBallNormalizedPositionAnimated:YES];
+    [self saveBallSettings];
+}
+
+- (void)openLayoutPicker {
+    UIViewController *vc = self.window.rootViewController;
+    if (!vc) return;
+    NSString *ctrlDir = [q_ios_game_root() stringByAppendingPathComponent:@"controls"];
+    NSDictionary *ptr = q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:@"active.json"]);
+    NSString *currentId = ([ptr[@"id"] isKindOfClass:[NSString class]] && [ptr[@"id"] length] > 0) ? ptr[@"id"] : @"classic";
+
+    NSMutableArray<NSArray<NSString *> *> *choices = [NSMutableArray array];
+    [choices addObject:@[@"classic", @"内置默认布局"]];
+    NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:ctrlDir error:nil];
+    for (NSString *fn in [files sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
+        if (![fn hasSuffix:@".json"] || [fn isEqualToString:@"active.json"] || [fn hasSuffix:@".resolved.json"]) continue;
+        NSString *lid = [fn substringToIndex:fn.length - 5];
+        if (lid.length == 0 || [lid isEqualToString:@"classic"]) continue;
+        NSDictionary *obj = q_ios_read_json_file([ctrlDir stringByAppendingPathComponent:fn]);
+        NSString *name = ([obj[@"name"] isKindOfClass:[NSString class]] && [obj[@"name"] length] > 0) ? obj[@"name"] : lid;
+        [choices addObject:@[lid, name]];
+    }
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"切换控件布局"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSArray<NSString *> *item in choices) {
+        NSString *lid = item[0];
+        NSString *label = [lid isEqualToString:currentId] ? [@"✓ " stringByAppendingString:item[1]] : item[1];
+        [alert addAction:[UIAlertAction actionWithTitle:label
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction * _Nonnull action) {
+            (void)action;
+            [[NSFileManager defaultManager] createDirectoryAtPath:ctrlDir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSData *out = [NSJSONSerialization dataWithJSONObject:@{@"id": lid} options:NSJSONWritingPrettyPrinted error:nil];
+            if (out) [out writeToFile:[ctrlDir stringByAppendingPathComponent:@"active.json"] atomically:YES];
+            [self reloadLayout];
+            [self closeMenu];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    alert.popoverPresentationController.sourceView = _menuPanel;
+    alert.popoverPresentationController.sourceRect = _menuPanel.bounds;
+    [vc presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showMpPanel {
+    UIViewController *vc = self.window.rootViewController;
+    if (!vc) return;
+    NSString *mpPath = [q_ios_game_root() stringByAppendingPathComponent:@"multiplayer-status.json"];
+    NSDictionary *status = q_ios_read_json_file(mpPath) ?: @{};
+    BOOL running = [status[@"running"] boolValue];
+    int peers = [status[@"peers"] intValue];
+    BOOL forwarded = [status[@"forwarded"] boolValue];
+    int port = [status[@"localPort"] intValue];
+    NSString *addr = (port >= 1 && port <= 65535) ? [NSString stringWithFormat:@"127.0.0.1:%d", port] : @"未配置";
+    NSString *msg = [NSString stringWithFormat:@"联机内核：%@
+组网对端：%d 个
+端口转发：%@
+直连地址：%@",
+        running ? @"运行中" : @"已停止", peers, forwarded ? @"已就位" : @"未就位", addr];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"联机（EasyTier）"
+                                                                   message:msg
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"复制直连地址" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        [UIPasteboard generalPasteboard].string = addr;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [vc presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)toggleMouse {
     BOOL next = ![self.surfaceDelegate quartzIsVirtualMouseEnabled];
     [self.surfaceDelegate quartzSetVirtualMouseEnabled:next];
@@ -813,18 +1460,20 @@ static NSDictionary *q_ios_default_layout(void) {
         d[@"virtualMouseEnabled"] = @(next);
     });
     [self syncVirtualMouseBadge:next];
+    [self refreshMenuPanelState];
 }
 
 - (void)toggleGrabMode {
-    [self closeMenu];
     if ([self.surfaceDelegate respondsToSelector:@selector(quartzToggleManualGrabbed)]) {
         [self.surfaceDelegate quartzToggleManualGrabbed];
     } else {
         [self setGrabbed:!_isGrabbed];
     }
+    [self refreshMenuPanelState];
 }
 
 - (void)openIme {
+    [self closeMenu];
     if ([_hiddenInput isFirstResponder]) {
         [_hiddenInput resignFirstResponder];
     } else {
@@ -833,13 +1482,29 @@ static NSDictionary *q_ios_default_layout(void) {
 }
 
 - (void)screenshot {
-    q_ios_send_key(_sunriseMode, 291, 1);
-    q_ios_send_key(_sunriseMode, 291, 0);
+    [self quickKeyTap:291];
 }
 
 - (void)minimizeToLauncher {
     [self closeMenu];
     quartz_ios_minimize_game_to_launcher();
+}
+
+- (void)confirmStopGame {
+    UIViewController *vc = self.window.rootViewController;
+    if (!vc) {
+        [self stopGame];
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"结束当前游戏？"
+                                                                   message:@"建议先在游戏内保存进度，确认强制退出游戏进程吗？"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"确认结束" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        [self stopGame];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [vc presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)stopGame {
@@ -849,45 +1514,37 @@ static NSDictionary *q_ios_default_layout(void) {
 
 - (void)closeMenu {
     _menuOpen = NO;
+    _menuBackdrop.hidden = YES;
     _menuPanel.hidden = YES;
+    _menuBall.menuOpen = NO;
+    [self scheduleBallIdleHide];
 }
 
 - (void)toggleMenu {
-    _menuOpen = !_menuOpen;
-    _menuPanel.hidden = !_menuOpen;
     if (_menuOpen) {
-        _menuPanel.center = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
-        [self bringSubviewToFront:_menuBall];
-    [self bringSubviewToFront:_menuPanel];
+        [self closeMenu];
+        return;
     }
+    [self wakeBall];
+    _menuOpen = YES;
+    _menuBall.menuOpen = YES;
+    [self layoutMenuPanelInBounds];
+    [self refreshMenuPanelState];
+    _menuBackdrop.hidden = NO;
+    _menuPanel.hidden = NO;
+    [self bringSubviewToFront:_menuBackdrop];
+    [self bringSubviewToFront:_menuPanel];
+    [self bringSubviewToFront:_menuBall];
+    _menuPanel.alpha = 0.0;
+    _menuPanel.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    [UIView animateWithDuration:0.15 animations:^{
+        self->_menuPanel.alpha = 1.0;
+        self->_menuPanel.transform = CGAffineTransformIdentity;
+    }];
 }
 
 - (void)openSens {
-    [self closeMenu];
-    UIViewController *vc = self.window.rootViewController;
-    if (!vc) return;
-    float look = [self.surfaceDelegate quartzLookSensitivity];
-    float cur = [self.surfaceDelegate quartzCursorSensitivity];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"触控灵敏度"
-                                                                   message:[NSString stringWithFormat:@"当前：视角 %.2f · 鼠标 %.2f\n选择预设倍率：", look, cur]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    NSArray<NSNumber *> *presets = @[@0.6f, @1.0f, @1.4f, @2.0f];
-    for (NSNumber *p in presets) {
-        float val = p.floatValue;
-        [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%.1fx", val]
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(UIAlertAction * _Nonnull action) {
-            (void)action;
-            [self.surfaceDelegate quartzSetLookSensitivity:val];
-            [self.surfaceDelegate quartzSetCursorSensitivity:val];
-            q_ios_update_settings(^(NSMutableDictionary *d) {
-                d[@"lookSensitivity"] = @(val);
-                d[@"cursorSensitivity"] = @(val);
-            });
-        }]];
-    }
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [vc presentViewController:alert animated:YES completion:nil];
+    if (!_menuOpen) [self toggleMenu];
 }
 
 // ---------------------------------------------------------------------------
@@ -973,8 +1630,10 @@ static NSDictionary *q_ios_default_layout(void) {
             [_items addObject:v];
         }
     }
-    [self bringSubviewToFront:_menuBall];
+    [self applyControlsOpacity];
+    [self bringSubviewToFront:_menuBackdrop];
     [self bringSubviewToFront:_menuPanel];
+    [self bringSubviewToFront:_menuBall];
     if (requestLayout) {
         [self setNeedsLayout];
     }
@@ -1309,11 +1968,11 @@ static NSDictionary *q_ios_default_layout(void) {
     if (@available(iOS 11.0, *)) {
         safe = self.safeAreaInsets;
     }
-    if (_menuBall && !_menuBallMoved && self.bounds.size.width > 80.0 && self.bounds.size.height > 80.0) {
-        CGFloat bx = MAX(safe.left + 24.0, self.bounds.size.width - safe.right - 28.0);
-        CGFloat by = self.bounds.size.height * 0.5;
-        _menuBall.center = CGPointMake(bx, by);
+    if (_menuBall && !_ballDragging && self.bounds.size.width > 80.0 && self.bounds.size.height > 80.0) {
+        [self applyBallNormalizedPositionAnimated:NO];
+        if (!_menuOpen) [self scheduleBallIdleHide];
     }
+    [self layoutMenuPanelInBounds];
     if (self.bounds.size.width >= 320.0 && self.bounds.size.height >= 200.0) {
         BOOL sizeChanged = fabs(self.bounds.size.width - _lastResolvedSize.width) > 1.0
             || fabs(self.bounds.size.height - _lastResolvedSize.height) > 1.0
@@ -1383,6 +2042,7 @@ static NSDictionary *q_ios_default_layout(void) {
     if (_isGrabbed == grabbed) return;
     _isGrabbed = grabbed;
     [self refreshVisibility];
+    if (_menuOpen) [self refreshMenuPanelState];
 }
 
 - (void)syncVirtualMouseBadge:(BOOL)enabled {

@@ -152,6 +152,93 @@ object ControlLayoutStore {
         }
     }
 
+    /** 悬浮球与按键体验配置（持久化在 quartz-settings.json）。 */
+    data class FloatingBallConfig(
+        val normX: Float = 1.0f,
+        val normY: Float = 0.28f,
+        val autoSnap: Boolean = true,
+        val autoHide: Boolean = true,
+        val locked: Boolean = false,
+        val controlsOpacity: Float = 1.0f,
+    )
+
+    fun readFloatingBallConfig(context: Context): FloatingBallConfig {
+        return try {
+            val f = File(File(gameRoot(context), ".minecraft/config"), "quartz-settings.json")
+            val o = JSONObject(f.readText())
+            FloatingBallConfig(
+                normX = o.optDouble("ballNormX", 1.0).toFloat().coerceIn(0f, 1f),
+                normY = o.optDouble("ballNormY", 0.28).toFloat().coerceIn(0f, 1f),
+                autoSnap = o.optBoolean("ballAutoSnap", true),
+                autoHide = o.optBoolean("ballAutoHide", true),
+                locked = o.optBoolean("ballLocked", false),
+                controlsOpacity = o.optDouble("controlsOpacity", 1.0).toFloat().coerceIn(0.15f, 1.0f),
+            )
+        } catch (_: Exception) {
+            FloatingBallConfig()
+        }
+    }
+
+    fun writeFloatingBallConfig(context: Context, cfg: FloatingBallConfig) {
+        updateSettings(context) { o ->
+            o.put("ballNormX", Math.round(cfg.normX.coerceIn(0f, 1f).toDouble() * 1000) / 1000.0)
+            o.put("ballNormY", Math.round(cfg.normY.coerceIn(0f, 1f).toDouble() * 1000) / 1000.0)
+            o.put("ballAutoSnap", cfg.autoSnap)
+            o.put("ballAutoHide", cfg.autoHide)
+            o.put("ballLocked", cfg.locked)
+            o.put("controlsOpacity", Math.round(cfg.controlsOpacity.coerceIn(0.15f, 1.0f).toDouble() * 100) / 100.0)
+        }
+    }
+
+    /** 读取当前激活布局 ID（缺省为 classic）。 */
+    fun readActiveLayoutId(context: Context): String {
+        return try {
+            val ptr = File(File(gameRoot(context), "controls"), "active.json")
+            if (!ptr.isFile) return "classic"
+            JSONObject(ptr.readText()).optString("id", "classic").ifBlank { "classic" }
+        } catch (_: Exception) {
+            "classic"
+        }
+    }
+
+    /** 列出可用控件布局（id -> 显示名称）。 */
+    fun listAvailableLayouts(context: Context): List<Pair<String, String>> {
+        val out = mutableListOf("classic" to "内置默认布局")
+        try {
+            val dir = File(gameRoot(context), "controls")
+            val files = dir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".json") && it.name != "active.json" && !it.name.endsWith(".resolved.json") }
+                ?.sortedBy { it.name.lowercase() }
+                ?: emptyList()
+            for (f in files) {
+                val id = f.name.removeSuffix(".json")
+                if (id.isBlank() || id == "classic") continue
+                val label = try {
+                    JSONObject(f.readText()).optString("name", id).ifBlank { id }
+                } catch (_: Exception) {
+                    id
+                }
+                out.add(id to label)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "listAvailableLayouts failed: ${e.message}")
+        }
+        return out
+    }
+
+    /** 写回当前激活布局 ID。 */
+    fun writeActiveLayoutId(context: Context, id: String) {
+        try {
+            val dir = File(gameRoot(context), "controls")
+            dir.mkdirs()
+            val ptr = File(dir, "active.json")
+            val obj = JSONObject().put("id", id)
+            ptr.writeText(obj.toString(2))
+        } catch (e: Exception) {
+            Log.w(TAG, "writeActiveLayoutId failed: ${e.message}")
+        }
+    }
+
     private fun updateSettings(context: Context, mutate: (JSONObject) -> Unit) {
         try {
             val config = File(gameRoot(context), ".minecraft/config")
