@@ -202,6 +202,41 @@ jobs:
           key: ios-jres-stage-v1-20260708-20260710-20260712
           restore-keys: ios-jres-stage-v1-
 
+      - name: 缓存·iOS JNA 原生库与兼容 Agent
+        id: ios-jna-cache
+        uses: actions/cache@v4
+        with:
+          path: .ios-jna-stage
+          key: ios-jna-stage-v1-5.13.0-5.19.1-${{ hashFiles('scripts/ios-tools/build_jnidispatch_ios.sh', 'scripts/ios-tools/QuartzIosCompatAgent.java') }}
+
+      - name: 构建 iOS JNA（ABI 6/7）与 MacosUtil 兼容 Agent
+        if: steps.ios-jna-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          STAGE="$PWD/.ios-jna-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/jna/6" "$STAGE/jna/7"
+          if [ -z "${JAVA_HOME:-}" ] || [ ! -f "${JAVA_HOME}/include/jni.h" ]; then
+            if [ -n "${JAVA_HOME_17_X64:-}" ] && [ -f "${JAVA_HOME_17_X64}/include/jni.h" ]; then
+              export JAVA_HOME="$JAVA_HOME_17_X64"
+            elif [ -n "${JAVA_HOME_21_X64:-}" ] && [ -f "${JAVA_HOME_21_X64}/include/jni.h" ]; then
+              export JAVA_HOME="$JAVA_HOME_21_X64"
+            else
+              export JAVA_HOME="$(/usr/libexec/java_home)"
+            fi
+          fi
+          echo "Using JAVA_HOME=$JAVA_HOME"
+          JNA_TAG=5.13.0 bash scripts/ios-tools/build_jnidispatch_ios.sh "$STAGE/jna/6/libjnidispatch.dylib"
+          JNA_TAG=5.19.1 bash scripts/ios-tools/build_jnidispatch_ios.sh "$STAGE/jna/7/libjnidispatch.dylib"
+
+          AGENT_WORK="$(mktemp -d)"
+          mkdir -p "$AGENT_WORK/classes"
+          "$JAVA_HOME/bin/javac" --release 8 -d "$AGENT_WORK/classes" scripts/ios-tools/QuartzIosCompatAgent.java
+          printf 'Manifest-Version: 1.0\nPremain-Class: quartz.ios.QuartzIosCompatAgent\nCan-Redefine-Classes: false\nCan-Retransform-Classes: false\n' > "$AGENT_WORK/MANIFEST.MF"
+          "$JAVA_HOME/bin/jar" cfm "$STAGE/quartz-ios-compat-agent.jar" "$AGENT_WORK/MANIFEST.MF" -C "$AGENT_WORK/classes" .
+          rm -rf "$AGENT_WORK"
+          ls -lh "$STAGE/jna/6/libjnidispatch.dylib" "$STAGE/jna/7/libjnidispatch.dylib" "$STAGE/quartz-ios-compat-agent.jar"
+
       # ---- UI 构建（frontendDist，必须先于 cargo build）----
       - name: 构建 UI（ui/dist）
         if: steps.libapp-cache.outputs.cache-hit != 'true' && steps.ui-cache.outputs.cache-hit != 'true'
@@ -312,6 +347,13 @@ jobs:
           }
           rm -rf "$APPDIR/ios-lwjgl"
           cp -R apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl "$APPDIR/ios-lwjgl"
+          # 注入 iOS arm64 libjnidispatch.dylib（ABI 6 / ABI 7）与 MacosUtil 兼容 Agent，
+          # 随后随下方循环一并完成 ldid -S 伪签（AltStore/SideStore 导入重签会自动覆盖）。
+          test -f .ios-jna-stage/jna/6/libjnidispatch.dylib || { echo "::error::缺少 iOS JNA ABI 6 libjnidispatch.dylib"; exit 1; }
+          test -f .ios-jna-stage/jna/7/libjnidispatch.dylib || { echo "::error::缺少 iOS JNA ABI 7 libjnidispatch.dylib"; exit 1; }
+          test -f .ios-jna-stage/quartz-ios-compat-agent.jar || { echo "::error::缺少 quartz-ios-compat-agent.jar"; exit 1; }
+          cp -R .ios-jna-stage/jna "$APPDIR/ios-lwjgl/jna"
+          cp .ios-jna-stage/quartz-ios-compat-agent.jar "$APPDIR/ios-lwjgl/quartz-ios-compat-agent.jar"
 
           # iOS LWJGL pack（Prisma/Amethyst 同源 Mach-O iOS dylib）：AMFI 要求
           # 每个 dylib 有签名；ad-hoc 伪签可被 AltStore/TrollStore 重签覆盖。
