@@ -9,6 +9,9 @@
     togglePlugin,
     removePlugin,
     installSamplePlugin,
+    listPluginRepo,
+    installRepoPlugin,
+    type BuiltinPluginCatalogItem,
     createBlankPlugin,
     openPluginPage,
     clearPluginLogs,
@@ -20,7 +23,10 @@
   import { hookState, clearHookTrace, runHookFilter } from "../plugins/hook-engine.svelte";
   import { toast } from "../store.svelte";
 
-  type Tab = "list" | "env" | "editor" | "wasm" | "hooks";
+  type Tab = "list" | "repo" | "env" | "editor" | "wasm" | "hooks";
+  let repoItems = $state<BuiltinPluginCatalogItem[]>([]);
+  let repoCategory = $state<string>("全部");
+  let installingRepoId = $state<string | null>(null);
   let tab = $state<Tab>("list");
 
   // 新建空白插件
@@ -76,7 +82,36 @@
   $effect(() => {
     void refreshPluginList();
     void loadBackendHooks();
+    void loadRepoCatalog();
   });
+
+  async function loadRepoCatalog() {
+    repoItems = await listPluginRepo();
+  }
+
+  const repoCategories = $derived([
+    "全部",
+    ...Array.from(new Set(repoItems.map((i) => i.category))),
+  ]);
+
+  const filteredRepoItems = $derived(
+    repoCategory === "全部" ? repoItems : repoItems.filter((i) => i.category === repoCategory),
+  );
+
+  const installedIds = $derived(new Set(pluginState.list.map((p) => p.id)));
+
+  async function handleInstallRepo(id: string, name: string) {
+    installingRepoId = id;
+    try {
+      await installRepoPlugin(id);
+      await loadBackendHooks();
+      toast(`已安装并热重载插件：${name}`, "ok");
+    } catch (e) {
+      toast(`安装失败：${String(e)}`, "err");
+    } finally {
+      installingRepoId = null;
+    }
+  }
 
   async function loadBackendHooks() {
     try {
@@ -439,6 +474,16 @@
       </button>
       <button
         class="chip ps-tab-chip"
+        class:active={tab === "repo"}
+        onclick={() => {
+          tab = "repo";
+          if (repoItems.length === 0) void loadRepoCatalog();
+        }}
+      >
+        <Icon name="download" size="xs" /><span>插件仓库 ({repoItems.length})</span>
+      </button>
+      <button
+        class="chip ps-tab-chip"
         class:active={tab === "env"}
         onclick={() => {
           tab = "env";
@@ -564,6 +609,60 @@
           {/each}
         </div>
       {/if}
+    </div>
+  {:else if tab === "repo"}
+    <div class="card panel">
+      <div class="card-title-row">
+        <span class="icon-chip"><Icon name="download" size="sm" /></span>
+        <h3>内置官方插件仓库</h3>
+        <span class="badge ok">{repoItems.length} 款可用</span>
+      </div>
+      <p class="page-sub">
+        所有官方插件均支持一键安装、零刷新热重载与独立卸载；涵盖 JVM GC 调优、Sunrise 移动端防卡顿、BMCLAPI 镜像加速、崩溃规则包与极简描边主题工坊。
+      </p>
+
+      <div class="ps-tabs" style="margin-bottom: 12px;">
+        {#each repoCategories as cat (cat)}
+          <button
+            class="chip ps-tab-chip"
+            class:active={repoCategory === cat}
+            onclick={() => (repoCategory = cat)}
+          >
+            {cat}
+          </button>
+        {/each}
+      </div>
+
+      <div class="ps-list">
+        {#each filteredRepoItems as item (item.id)}
+          {@const installed = installedIds.has(item.id)}
+          <div class="ps-item">
+            <div class="ps-item-head">
+              <div>
+                <b class="ps-name" data-no-i18n>{item.name}</b>
+                <span class="badge">{item.category}</span>
+                {#if item.hasWasm}<span class="badge ok">WASM</span>{/if}
+                {#if installed}<span class="badge ok">已安装</span>{/if}
+              </div>
+              <button
+                class="btn btn-sm {installed ? 'btn-ghost' : 'btn-primary'}"
+                disabled={installingRepoId === item.id}
+                onclick={() => void handleInstallRepo(item.id, item.name)}
+              >
+                {installingRepoId === item.id ? "安装中…" : installed ? "重新安装" : "一键安装"}
+              </button>
+            </div>
+            <p class="ps-desc">{item.description}</p>
+            <div class="ps-meta">
+              <span>ID: {item.id}</span>
+              <span>v{item.version} · {item.author}</span>
+              {#each item.tags as tg (tg)}
+                <span class="badge">{tg}</span>
+              {/each}
+            </div>
+          </div>
+        {/each}
+      </div>
     </div>
   {:else if tab === "env"}
     <div class="card panel">

@@ -1206,6 +1206,631 @@ pub fn install_runtime_zip(kind: &str, zip_bytes: &[u8]) -> Result<DetectedRunti
         .ok_or_else(|| format!("已解压至 {}，但未识别环境类型 {kind}", target_dir.display()))
 }
 
+
+/// 内置官方插件仓库条目描述。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinPluginCatalogItem {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub category: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub has_wasm: bool,
+    pub hooks: Vec<String>,
+}
+
+/// 返回内置官方插件仓库列表（7 款实用插件，支持一键安装与热重载）。
+pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
+    vec![
+        BuiltinPluginCatalogItem {
+            id: "quartz-jvm-tuner".into(),
+            name: "JVM 性能调优大师".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "性能".into(),
+            description: "基于 WASM 内存预算计算与 G1GC / 低内存 / 高帧率三档预设，自动向 Java 启动参数注入低卡顿 GC 调优项。".into(),
+            tags: vec!["WASM".into(), "JVM Hook".into(), "GC 调优".into()],
+            has_wasm: true,
+            hooks: vec!["backend:jvm_args".into(), "ui:home_widgets".into(), "ui:page".into()],
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-sunrise-optimizer".into(),
+            name: "Sunrise 移动端防卡顿助手".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "Sunrise".into(),
+            description: "针对安卓 / iOS 设备一键下发 Sunrise 低视距、低模拟距离与省电渲染选项，缓解创建世界卡顿与内存峰值。".into(),
+            tags: vec!["Sunrise".into(), "防卡顿".into(), "Hook".into()],
+            has_wasm: false,
+            hooks: vec!["backend:sunrise_options".into(), "backend:crash_rules".into(), "ui:page".into()],
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-mirror-booster".into(),
+            name: "国内镜像与下载加速引擎".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "网络".into(),
+            description: "通过后端 URL 重写 Hook 将 Mojang、Fabric 与 Maven 官方地址自动切换至 BMCLAPI 高速镜像，支持一键启停。".into(),
+            tags: vec!["BMCLAPI".into(), "URL Hook".into(), "下载加速".into()],
+            has_wasm: false,
+            hooks: vec!["backend:url_rewrite".into(), "ui:home_widgets".into(), "ui:page".into()],
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-crash-doctor".into(),
+            name: "扩展崩溃诊断规则包".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "诊断".into(),
+            description: "内置 8 条高频崩溃规则（Sodium/Iris 冲突、Mixin 注入失败、Java 主版本错配、Vulkan/EGL 丢失、Sunrise 世界生成 OOM 等）。".into(),
+            tags: vec!["崩溃分析".into(), "正则规则".into(), "Hook".into()],
+            has_wasm: false,
+            hooks: vec!["crash:after_analyze".into(), "backend:crash_rules".into()],
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-theme-studio".into(),
+            name: "极简描边主题工坊".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "外观".into(),
+            description: "零刷新 CSS 热重载配色器：内置黑曜冰蓝、暗夜翡翠、极光紫晶、琥珀流金、纯白极简 5 套描边主题与顶栏一键切换。".into(),
+            tags: vec!["CSS 热重载".into(), "主题".into(), "UI".into()],
+            has_wasm: false,
+            hooks: vec!["ui:topbar".into(), "ui:page".into()],
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-launch-guard".into(),
+            name: "启动统计与 IPC 审计器".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "工具".into(),
+            description: "实时拦截并统计启动器 IPC 调用与启动次数、最近版本与耗时，在主页展示轻量数据面板并写入独立存储。".into(),
+            tags: vec!["IPC Hook".into(), "统计".into(), "持久化".into()],
+            has_wasm: false,
+            hooks: vec!["ipc:before".into(), "ui:home_widgets".into()],
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-demo-powerpack".into(),
+            name: "Quartz PowerPack (WASM + Hook 示例)".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "开发".into(),
+            description: "官方全链路开发脚手架：演示前端热重载 UI 注入、真实 WebAssembly 计算、IPC Hook 拦截与原生后端补丁。".into(),
+            tags: vec!["WASM".into(), "开发模板".into(), "全权限".into()],
+            has_wasm: true,
+            hooks: vec!["ipc:before".into(), "crash:after_analyze".into(), "ui:home_widgets".into()],
+        },
+    ]
+}
+
+fn write_builtin_plugin(
+    manifest: PluginManifest,
+    js_code: &str,
+    css_code: &str,
+    wasm_bytes: Option<&[u8]>,
+) -> Result<PluginBundle, String> {
+    validate_plugin_id(&manifest.id)?;
+    let dir = plugins_dir().join(&manifest.id);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建插件目录失败：{e}"))?;
+    fs::write(
+        dir.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(dir.join("index.js"), js_code).map_err(|e| e.to_string())?;
+    fs::write(dir.join("style.css"), css_code).map_err(|e| e.to_string())?;
+    if let Some(wasm) = wasm_bytes {
+        validate_wasm_bytes(wasm)?;
+        fs::write(dir.join("main.wasm"), wasm).map_err(|e| e.to_string())?;
+    }
+    let mut st = read_state_file();
+    st.disabled.remove(&manifest.id);
+    let _ = write_state_file(&st);
+    load_plugin_bundle(&manifest.id)
+}
+
+/// 按仓库 ID 一键安装内置插件。
+pub fn install_builtin_plugin(id: &str) -> Result<PluginBundle, String> {
+    match id {
+        "quartz-demo-powerpack" => create_sample_plugin(),
+        "quartz-jvm-tuner" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-jvm-tuner".into(),
+                name: "JVM 性能调优大师".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "基于 WASM 内存计算与 G1GC / 低内存 / 高帧率三档预设，自动向 Java 启动参数注入低卡顿 GC 调优项。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: Some("main.wasm".into()),
+                permissions: vec!["hooks".into(), "ui".into(), "wasm".into(), "backend".into(), "storage".into()],
+                hooks: vec!["backend:jvm_args".into(), "ui:home_widgets".into(), "ui:page".into()],
+                environments: vec![PluginEnvRequirement { kind: "jre".into(), min_version: Some("17".into()), optional: true }],
+                renderers: Vec::new(),
+            },
+            r##"// JVM 性能调优大师（WASM 内存计算 + 原生 JVM 参数 Hook）
+const PRESETS = {
+  mobile_low: {
+    label: "移动端低内存 (2–4GB 设备)",
+    args: [
+      "-XX:+UseG1GC",
+      "-XX:MaxGCPauseMillis=45",
+      "-XX:G1NewSizePercent=20",
+      "-XX:G1ReservePercent=15",
+      "-XX:G1HeapRegionSize=16M",
+      "-Dfml.ignoreInvalidMinecraftCertificates=true",
+    ],
+  },
+  balanced_g1: {
+    label: "均衡 G1GC (推荐)",
+    args: [
+      "-XX:+UseG1GC",
+      "-XX:+UnlockExperimentalVMOptions",
+      "-XX:G1NewSizePercent=20",
+      "-XX:G1ReservePercent=20",
+      "-XX:MaxGCPauseMillis=50",
+      "-XX:G1HeapRegionSize=32M",
+      "-XX:+ParallelRefProcEnabled",
+      "-Dfml.ignoreInvalidMinecraftCertificates=true",
+    ],
+  },
+  high_fps: {
+    label: "高帧率低停顿 (大内存设备)",
+    args: [
+      "-XX:+UseG1GC",
+      "-XX:+UnlockExperimentalVMOptions",
+      "-XX:G1NewSizePercent=30",
+      "-XX:G1ReservePercent=20",
+      "-XX:MaxGCPauseMillis=35",
+      "-XX:G1HeapRegionSize=32M",
+      "-XX:+AlwaysPreTouch",
+      "-XX:+ParallelRefProcEnabled",
+    ],
+  },
+};
+
+export async function activate(ctx) {
+  const saved = (await ctx.storage.get()) || {};
+  let activeKey = PRESETS[saved.preset] ? saved.preset : "balanced_g1";
+  const recRam = ctx.wasm?.exports?.calc_recommended_ram_mb?.(2048) ?? 2560;
+
+  async function applyPreset(key) {
+    activeKey = PRESETS[key] ? key : "balanced_g1";
+    const p = PRESETS[activeKey];
+    await ctx.storage.set({ preset: activeKey });
+    await ctx.backend.setHooks({
+      extraJvmArgs: p.args,
+      removeJvmArgs: [],
+      extraEnv: { QUARTZ_JVM_TUNER_PRESET: activeKey },
+      urlRewrites: [],
+      sunriseOptions: {},
+      customCrashRules: [],
+    });
+    ctx.log(`已应用 JVM 预设：${p.label}（注入 ${p.args.length} 条参数）`);
+    ctx.ui.addHomeWidget({
+      id: "jvm-tuner-card",
+      title: "JVM 性能调优大师",
+      badge: p.label,
+      html: `<p style="margin:0;font-size:12.5px;opacity:.88">已注入 <b>${p.args.length}</b> 条 G1GC 调优参数 · WASM 建议堆内存 <b>${recRam} MB</b></p>`,
+    });
+  }
+
+  await applyPreset(activeKey);
+
+  ctx.ui.addPage({
+    id: "tuner",
+    title: "JVM 调优大师",
+    mount(el) {
+      el.innerHTML = `
+        <div class="qt-plugin-box">
+          <h3>JVM 性能调优大师</h3>
+          <p class="qt-sub">WASM 推荐堆内存：<b>${recRam} MB</b>，选择预设后立即同步到原生启动参数 Hook：</p>
+          <div class="qt-btn-row">
+            ${Object.entries(PRESETS).map(([k, v]) => `<button data-preset="${k}" class="qt-pill ${k === activeKey ? "on" : ""}">${v.label}</button>`).join("")}
+          </div>
+          <pre class="qt-pre" id="qt-jvm-args"></pre>
+        </div>`;
+      const pre = el.querySelector("#qt-jvm-args");
+      const refresh = () => {
+        if (pre) pre.textContent = PRESETS[activeKey].args.join("\n");
+        el.querySelectorAll("button[data-preset]").forEach((b) => {
+          b.classList.toggle("on", b.getAttribute("data-preset") === activeKey);
+        });
+      };
+      refresh();
+      el.querySelectorAll("button[data-preset]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await applyPreset(btn.getAttribute("data-preset"));
+          refresh();
+          ctx.toast("JVM 调优预设已生效", "ok");
+        });
+      });
+    },
+  });
+}
+"##,
+            ".qt-plugin-box{padding:14px;border:1px solid rgba(255,255,255,.14);border-radius:12px;background:rgba(16,17,22,.82)}.qt-sub{font-size:12.5px;opacity:.8;margin:6px 0 12px}.qt-btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.qt-pill{padding:6px 12px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:transparent;color:inherit;cursor:pointer;font-size:12px}.qt-pill.on{border-color:#38bdf8;background:rgba(56,189,248,.18);color:#e0f2fe}.qt-pre{margin:0;padding:10px;border-radius:8px;background:rgba(0,0,0,.35);font-size:11.5px;overflow:auto}\n",
+            Some(SAMPLE_PLUGIN_WASM),
+        ),
+        "quartz-sunrise-optimizer" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-sunrise-optimizer".into(),
+                name: "Sunrise 移动端防卡顿助手".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "一键下发 Sunrise 视距、模拟距离与省电渲染选项，缓解移动端创建世界卡顿与内存峰值。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                permissions: vec!["hooks".into(), "ui".into(), "backend".into(), "storage".into()],
+                hooks: vec!["backend:sunrise_options".into(), "backend:crash_rules".into(), "ui:home_widgets".into(), "ui:page".into()],
+                environments: Vec::new(),
+                renderers: Vec::new(),
+            },
+            r##"// Sunrise 移动端防卡顿助手
+const PROFILES = {
+  mobile_safe: {
+    label: "极速防卡死 (6 视距 / 4 模拟 / 省电开)",
+    opts: { renderDistance: "6", simulationDistance: "4", batteryMode: "true", entityShadows: "false", clouds: "fast" },
+  },
+  balanced: {
+    label: "均衡流畅 (8 视距 / 6 模拟)",
+    opts: { renderDistance: "8", simulationDistance: "6", batteryMode: "false", entityShadows: "true", clouds: "fast" },
+  },
+  visual: {
+    label: "高画质 (12 视距 / 8 模拟)",
+    opts: { renderDistance: "12", simulationDistance: "8", batteryMode: "false", entityShadows: "true", clouds: "fancy" },
+  },
+};
+
+export async function activate(ctx) {
+  const saved = (await ctx.storage.get()) || {};
+  let profile = PROFILES[saved.profile] ? saved.profile : "mobile_safe";
+
+  async function applyProfile(key) {
+    profile = PROFILES[key] ? key : "mobile_safe";
+    const p = PROFILES[profile];
+    await ctx.storage.set({ profile });
+    await ctx.backend.setHooks({
+      extraJvmArgs: [],
+      removeJvmArgs: [],
+      extraEnv: { QUARTZ_SUNRISE_PROFILE: profile },
+      urlRewrites: [],
+      sunriseOptions: p.opts,
+      customCrashRules: [
+        {
+          id: "sunrise-worldgen-stall",
+          title: "Sunrise 移动端世界生成/IO 卡顿",
+          pattern: "world_rest_common|chunk.*timeout|OutOfMemory|VK_ERROR_OUT_OF_DEVICE_MEMORY",
+          suggestion: "建议在 Sunrise 设置中开启省电模式，并将视距降至 6、模拟距离降至 4，避免首次生成出生点区块时触发安卓 FUSE IO 瓶颈或显存溢出。",
+          severity: "warn",
+        },
+      ],
+    });
+    ctx.ui.addHomeWidget({
+      id: "sunrise-opt-card",
+      title: "Sunrise 防卡顿助手",
+      badge: p.opts.renderDistance + " 视距",
+      html: `<p style="margin:0;font-size:12.5px;opacity:.88">当前方案：<b>${p.label}</b>（同步注入 Sunrise 选项与 OOM 诊断规则）</p>`,
+    });
+  }
+
+  await applyProfile(profile);
+
+  ctx.ui.addPage({
+    id: "sunrise-opt",
+    title: "Sunrise 防卡顿",
+    mount(el) {
+      el.innerHTML = `
+        <div class="sr-opt-box">
+          <h3>Sunrise 移动端防卡顿方案</h3>
+          <p class="sr-sub">针对安卓 / iOS 首次创建世界区块生成慢、FUSE 存储延迟高的问题，一键切换推荐档位：</p>
+          <div class="sr-row">
+            ${Object.entries(PROFILES).map(([k, v]) => `<button data-k="${k}" class="sr-btn ${k === profile ? "on" : ""}">${v.label}</button>`).join("")}
+          </div>
+        </div>`;
+      el.querySelectorAll("button[data-k]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await applyProfile(btn.getAttribute("data-k"));
+          el.querySelectorAll("button[data-k]").forEach((b) => b.classList.toggle("on", b.getAttribute("data-k") === profile));
+          ctx.toast("Sunrise 优化方案已下发", "ok");
+        });
+      });
+    },
+  });
+}
+"##,
+            ".sr-opt-box{padding:14px;border:1px solid rgba(255,255,255,.14);border-radius:12px;background:rgba(16,17,22,.82)}.sr-sub{font-size:12.5px;opacity:.82;margin:6px 0 12px}.sr-row{display:flex;flex-direction:column;gap:8px}.sr-btn{text-align:left;padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.16);background:transparent;color:inherit;cursor:pointer;font-size:12.5px}.sr-btn.on{border-color:#38bdf8;background:rgba(56,189,248,.16);color:#e0f2fe}\n",
+            None,
+        ),
+        "quartz-mirror-booster" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-mirror-booster".into(),
+                name: "国内镜像与下载加速引擎".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "自动将 Mojang、Fabric 与 Maven 域名重写至 BMCLAPI 高速镜像，显著提升国内网络下载速度。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                permissions: vec!["hooks".into(), "ui".into(), "backend".into(), "storage".into()],
+                hooks: vec!["backend:url_rewrite".into(), "ui:home_widgets".into(), "ui:page".into()],
+                environments: Vec::new(),
+                renderers: Vec::new(),
+            },
+            r##"// 国内镜像与下载加速引擎（URL 重写 Hook）
+const BMCL_RULES = [
+  { from: "https://piston-meta.mojang.com", to: "https://bmclapi2.bangbang93.com" },
+  { from: "https://launchermeta.mojang.com", to: "https://bmclapi2.bangbang93.com" },
+  { from: "https://piston-data.mojang.com", to: "https://bmclapi2.bangbang93.com" },
+  { from: "https://resources.download.minecraft.net", to: "https://bmclapi2.bangbang93.com/assets" },
+  { from: "https://libraries.minecraft.net", to: "https://bmclapi2.bangbang93.com/maven" },
+  { from: "https://maven.fabricmc.net", to: "https://bmclapi2.bangbang93.com/maven" },
+];
+
+export async function activate(ctx) {
+  const saved = (await ctx.storage.get()) || {};
+  let enabled = saved.enabled !== false;
+
+  async function sync() {
+    await ctx.storage.set({ enabled });
+    await ctx.backend.setHooks({
+      extraJvmArgs: [],
+      removeJvmArgs: [],
+      extraEnv: {},
+      urlRewrites: enabled ? BMCL_RULES : [],
+      sunriseOptions: {},
+      customCrashRules: [],
+    });
+    ctx.ui.addHomeWidget({
+      id: "mirror-booster-card",
+      title: "下载加速引擎",
+      badge: enabled ? "BMCLAPI 已启用" : "已暂停",
+      html: `<p style="margin:0;font-size:12.5px;opacity:.85">${enabled ? `已挂载 ${BMCL_RULES.length} 条 Mojang/Fabric 镜像重写规则` : "当前直连官方下载源"}</p>`,
+    });
+  }
+
+  await sync();
+
+  ctx.ui.addTopbarWidget({
+    id: "mirror-toggle",
+    label: enabled ? "镜像·开" : "镜像·关",
+    title: "一键切换 BMCLAPI 下载加速镜像",
+    onClick: async () => {
+      enabled = !enabled;
+      await sync();
+      ctx.toast(enabled ? "已开启 BMCLAPI 镜像加速" : "已切回官方直连源", "ok");
+    },
+  });
+}
+"##,
+            "/* 镜像加速插件无需额外全局样式 */\n",
+            None,
+        ),
+        "quartz-crash-doctor" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-crash-doctor".into(),
+                name: "扩展崩溃诊断规则包".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "注入 8 条高频 Java / 模组 / 渲染器 / Sunrise 崩溃正则规则，精准定位闪退根因。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                permissions: vec!["hooks".into(), "ui".into(), "backend".into()],
+                hooks: vec!["crash:after_analyze".into(), "backend:crash_rules".into(), "ui:home_widgets".into()],
+                environments: Vec::new(),
+                renderers: Vec::new(),
+            },
+            r##"// 扩展崩溃诊断规则包（8 条社区高频规则）
+const RULES = [
+  {
+    id: "doc-java-version",
+    title: "Java 运行时主版本不匹配",
+    pattern: "UnsupportedClassVersionError|compiled by a more recent version of the Java Runtime",
+    suggestion: "当前所选 Java 版本过低：1.17 需 Java 16+，1.18–1.20.4 需 Java 17，1.20.5+ 需 Java 21，请在设置中切换对应 JRE。",
+    severity: "fatal",
+  },
+  {
+    id: "doc-oom-heap",
+    title: "Java 堆内存溢出 (OutOfMemoryError)",
+    pattern: "java\\.lang\\.OutOfMemoryError|GC overhead limit exceeded",
+    suggestion: "适当提高启动器分配内存（大型整合包建议 3072–4096MB），或减少高分辨率材质包与视距。",
+    severity: "fatal",
+  },
+  {
+    id: "doc-mixin-fail",
+    title: "模组 Mixin 注入冲突",
+    pattern: "MixinApplyError|InvalidMixinException|Critical injection failure",
+    suggestion: "存在模组版本与当前 Minecraft / Fabric / NeoForge 版本不兼容，请检查报错日志中指向的模组名称并更新或移除冲突模组。",
+    severity: "error",
+  },
+  {
+    id: "doc-missing-dep",
+    title: "缺少前置模组依赖",
+    pattern: "ModResolutionException|Missing or unsupported mandatory dependencies|Requires version .* of mod",
+    suggestion: "请根据日志提示安装缺失的前置库（如 Fabric API、Cloth Config、GeckoLib、Architectury 等）。",
+    severity: "error",
+  },
+  {
+    id: "doc-sodium-iris",
+    title: "Sodium / Iris 渲染器不兼容",
+    pattern: "net\\.caffeinemc\\.mods\\.sodium|net\\.irisshaders\\.iris.*IllegalStateException|GL_INVALID_OPERATION",
+    suggestion: "移动端 OpenGL ES 翻译层下部分光影或 Sodium 特性不受支持，建议切换 MobileGL / Zink 渲染器或关闭光影重试。",
+    severity: "error",
+  },
+  {
+    id: "doc-vulkan-lost",
+    title: "Vulkan / EGL 渲染上下文丢失",
+    pattern: "VK_ERROR_DEVICE_LOST|EGL_BAD_SURFACE|EGL_CONTEXT_LOST|GLFW error 65542",
+    suggestion: "切换备选渲染器（MobileGL / NGGL4ES / Zink），或在系统后台关闭省电限制避免切屏回收显存。",
+    severity: "fatal",
+  },
+  {
+    id: "doc-auth-expired",
+    title: "登录会话令牌已过期",
+    pattern: "InvalidCredentialsException|Failed to fetch user properties|Invalid session",
+    suggestion: "前往「账号」页重新刷新正版或外置登录（Authlib）令牌后再启动游戏。",
+    severity: "warn",
+  },
+  {
+    id: "doc-sunrise-shader",
+    title: "Sunrise 着色器或管线校验异常",
+    pattern: "Error while parsing WGSL|Invalid ShaderModule|Sunrise renderer.*panic",
+    suggestion: "当前设备 GPU 驱动对部分 WGSL 特性较严格，建议更新至最新 Sunrise 引擎产物并附上 sunrise-engine.log 反馈。",
+    severity: "error",
+  },
+];
+
+export async function activate(ctx) {
+  await ctx.backend.setHooks({
+    extraJvmArgs: [],
+    removeJvmArgs: [],
+    extraEnv: {},
+    urlRewrites: [],
+    sunriseOptions: {},
+    customCrashRules: RULES,
+  });
+
+  ctx.hooks.register("crash:after_analyze", (report) => {
+    if (report?.headline) {
+      ctx.log(`崩溃医生已复核：${report.headline}（命中 ${report.findings?.length ?? 0} 条线索）`);
+    }
+    return report;
+  }, { priority: 60 });
+
+  ctx.ui.addHomeWidget({
+    id: "crash-doctor-card",
+    title: "崩溃诊断规则包",
+    badge: `${RULES.length} 条规则`,
+    html: `<p style="margin:0;font-size:12.5px;opacity:.85">已激活 Java 版本、Mixin 冲突、OOM、Vulkan/EGL 与 Sunrise 专项诊断规则。</p>`,
+  });
+}
+"##,
+            "/* 崩溃诊断规则包无额外样式 */\n",
+            None,
+        ),
+        "quartz-theme-studio" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-theme-studio".into(),
+                name: "极简描边主题工坊".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "零刷新 CSS 热重载配色器：5 套暗黑描边色系一键切换并持久化保存。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                permissions: vec!["ui".into(), "storage".into()],
+                hooks: vec!["ui:topbar".into(), "ui:page".into()],
+                environments: Vec::new(),
+                renderers: Vec::new(),
+            },
+            r##"// 极简描边主题工坊（实时 CSS 变量热重载）
+const THEMES = [
+  { id: "obsidian", name: "黑曜冰蓝", accent: "#38bdf8", border: "rgba(125,211,252,0.22)" },
+  { id: "emerald", name: "暗夜翡翠", accent: "#34d399", border: "rgba(52,211,153,0.24)" },
+  { id: "amethyst", name: "极光紫晶", accent: "#a78bfa", border: "rgba(167,139,250,0.26)" },
+  { id: "amber", name: "琥珀流金", accent: "#f59e0b", border: "rgba(245,158,11,0.24)" },
+  { id: "mono", name: "纯白极简", accent: "#e2e8f0", border: "rgba(255,255,255,0.22)" },
+];
+
+export async function activate(ctx) {
+  const saved = (await ctx.storage.get()) || {};
+  let idx = Math.max(0, THEMES.findIndex((t) => t.id === saved.themeId));
+
+  function applyTheme(i) {
+    idx = i % THEMES.length;
+    const t = THEMES[idx];
+    document.documentElement.style.setProperty("--accent", t.accent);
+    document.documentElement.style.setProperty("--line-strong", t.border);
+    void ctx.storage.set({ themeId: t.id });
+    ctx.log(`已切换极简描边配色：${t.name}`);
+  }
+
+  applyTheme(idx);
+
+  ctx.ui.addTopbarWidget({
+    id: "theme-cycle",
+    label: `配色·${THEMES[idx].name}`,
+    title: "点击循环切换极简描边主题色",
+    onClick: () => {
+      applyTheme(idx + 1);
+      ctx.toast(`已切换主题配色：${THEMES[idx].name}`, "ok");
+    },
+  });
+
+  ctx.ui.addPage({
+    id: "themes",
+    title: "主题工坊",
+    mount(el) {
+      el.innerHTML = `<div class="ts-wrap"><h3>极简描边主题工坊</h3><div class="ts-grid">${
+        THEMES.map((t, i) => `<button data-i="${i}" class="ts-card"><span class="ts-dot" style="background:${t.accent}"></span><b>${t.name}</b></button>`).join("")
+      }</div></div>`;
+      el.querySelectorAll("button[data-i]").forEach((b) => {
+        b.addEventListener("click", () => {
+          applyTheme(Number(b.getAttribute("data-i")));
+          ctx.toast(`已切换主题：${THEMES[idx].name}`, "ok");
+        });
+      });
+    },
+  });
+}
+"##,
+            ".ts-wrap{padding:14px;border:1px solid rgba(255,255,255,.14);border-radius:12px;background:rgba(16,17,22,.82)}.ts-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-top:10px}.ts-card{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.16);background:transparent;color:inherit;cursor:pointer}.ts-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0}\n",
+            None,
+        ),
+        "quartz-launch-guard" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-launch-guard".into(),
+                name: "启动统计与 IPC 审计器".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "实时统计启动次数、最近启动版本与引擎类型，并在主页展示数据概览卡片。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                permissions: vec!["hooks".into(), "ipc".into(), "ui".into(), "storage".into()],
+                hooks: vec!["ipc:before".into(), "ui:home_widgets".into()],
+                environments: Vec::new(),
+                renderers: Vec::new(),
+            },
+            r##"// 启动统计与 IPC 审计器
+export async function activate(ctx) {
+  const stats = Object.assign({ launches: 0, lastTarget: "暂无记录", lastAt: "-" }, (await ctx.storage.get()) || {});
+
+  function renderWidget() {
+    ctx.ui.addHomeWidget({
+      id: "launch-guard-card",
+      title: "启动统计",
+      badge: `累计 ${stats.launches} 次`,
+      html: `<p style="margin:0;font-size:12.5px;opacity:.86">最近启动：<b>${stats.lastTarget}</b> · 时间：${stats.lastAt}</p>`,
+    });
+  }
+
+  renderWidget();
+
+  ctx.hooks.register("ipc:before", (req) => {
+    if (req.cmd === "launch_game" || req.cmd === "sunrise_native_launch" || req.cmd === "sunrise_embed_launch") {
+      stats.launches += 1;
+      stats.lastTarget = req.cmd === "launch_game" ? (req.args?.versionId || "Java") : "Sunrise 26.3";
+      stats.lastAt = new Date().toLocaleTimeString();
+      void ctx.storage.set(stats);
+      renderWidget();
+      ctx.log(`记录启动 #${stats.launches}：${stats.lastTarget}`);
+    }
+    return req;
+  }, { priority: 80 });
+}
+"##,
+            "/* 启动统计插件样式 */\n",
+            None,
+        ),
+        _ => Err(format!("内置插件仓库中未找到插件：{id}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1289,6 +1914,18 @@ mod tests {
         assert!(snap.runtimes.iter().any(|r| r.kind == "node"));
         assert!(snap.runtimes.iter().any(|r| r.kind == "go"));
         assert!(snap.renderers.iter().any(|r| r.id == "custom-molten-dev" && r.custom));
+
+        // 测试内置插件仓库列表与全量一键安装
+        let catalog = list_builtin_plugin_catalog();
+        assert!(catalog.len() >= 7);
+        for item in &catalog {
+            let b = install_builtin_plugin(&item.id).expect("install builtin plugin");
+            assert_eq!(b.manifest.id, item.id);
+            assert!(b.js_code.as_deref().unwrap_or("").contains("activate"));
+            if item.has_wasm {
+                assert!(b.wasm_base64.is_some());
+            }
+        }
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -28,6 +28,18 @@ export interface PluginManifest {
   hooks: string[];
 }
 
+export interface BuiltinPluginCatalogItem {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  category: string;
+  description: string;
+  tags: string[];
+  hasWasm: boolean;
+  hooks: string[];
+}
+
 export interface PluginSummary {
   id: string;
   name: string;
@@ -595,6 +607,21 @@ export async function removePlugin(id: string) {
   pluginState.runtimes = next;
   await refreshPluginList();
   toast(`已卸载插件 ${id}`, "ok");
+}
+
+export async function listPluginRepo(): Promise<BuiltinPluginCatalogItem[]> {
+  try {
+    return await invoke<BuiltinPluginCatalogItem[]>("plugin_list_repo");
+  } catch {
+    return [];
+  }
+}
+
+export async function installRepoPlugin(id: string) {
+  const bundle = await invoke<PluginBundle>("plugin_install_repo", { id });
+  await refreshPluginList();
+  await loadOrHotReloadPlugin(bundle.manifest.id, false);
+  return bundle;
 }
 
 export async function installSamplePlugin() {
