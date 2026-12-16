@@ -148,6 +148,46 @@
 
   let shotViewer = $state<{ name: string; url: string } | null>(null);
   let shotLoading = $state(false);
+  let contentImportEl = $state<HTMLInputElement | null>(null);
+  let contentImporting = $state(false);
+
+  async function onImportLocalContent(e: Event, instanceId: string) {
+    const input = e.target as HTMLInputElement;
+    const files = input.files;
+    if (!files || files.length === 0) return;
+    if (
+      vTab !== "mods" &&
+      vTab !== "resourcepacks" &&
+      vTab !== "shaderpacks" &&
+      vTab !== "saves" &&
+      vTab !== "screenshots"
+    ) {
+      return;
+    }
+    contentImporting = true;
+    let okCount = 0;
+    try {
+      for (const file of Array.from(files)) {
+        const buf = await file.arrayBuffer();
+        await invoke("import_content_bytes_cmd", {
+          kind: vTab,
+          filename: file.name,
+          bytes: Array.from(new Uint8Array(buf)),
+          instanceId,
+        });
+        okCount += 1;
+      }
+      if (okCount > 0) {
+        toast(`已导入 ${okCount} 个文件`, "ok");
+        await refreshContent();
+      }
+    } catch (err) {
+      toast(`导入失败：${String(err)}`, "err");
+    } finally {
+      contentImporting = false;
+      input.value = "";
+    }
+  }
 
   function shotPortal(node: HTMLElement) {
     document.body.appendChild(node);
@@ -623,13 +663,27 @@
                       {/if}
                     </div>
                   {:else}
-                    <div class="kv">
+                    <div class="kv kv-row">
                       <span class="kv-key">作用域</span>
                       <span class="kv-val">
                         {instancesState.selectedId === inst.id
                           ? `版本 ${inst.name}`
                           : "切到该版本后生效（点击版本行即可选中）"}
                       </span>
+                      <input
+                        bind:this={contentImportEl}
+                        type="file"
+                        multiple
+                        style="display:none"
+                        onchange={(e) => onImportLocalContent(e, inst.id)}
+                      />
+                      <button
+                        class="btn btn-sm btn-primary"
+                        disabled={contentImporting}
+                        onclick={() => contentImportEl?.click()}
+                      >
+                        {contentImporting ? "导入中…" : "+ 导入本地文件"}
+                      </button>
                     </div>
                     <div class="version-list">
                       {#if contentState.error}
@@ -658,7 +712,7 @@
                               {/if}
                             </span>
                             <span class="v-actions">
-                              {#if vTab === "mods" && !item.isDir}
+                              {#if (vTab === "mods" || vTab === "resourcepacks" || vTab === "shaderpacks") && !item.isDir}
                                 <button class="btn btn-sm" onclick={() => toggleContent(item.name)}>
                                   {item.disabled ? "启用" : "禁用"}
                                 </button>
@@ -679,8 +733,8 @@
                         {/each}
                       {/if}
                     </div>
-                    {#if vTab === "mods"}
-                      <p class="hint">禁用仅重命名文件，随时可恢复。</p>
+                    {#if vTab === "mods" || vTab === "resourcepacks" || vTab === "shaderpacks"}
+                      <p class="hint">禁用仅重命名为 .disabled，随时可恢复；可直接导入本地 .jar / .zip 文件。</p>
                     {/if}
                   {/if}
                 </div>

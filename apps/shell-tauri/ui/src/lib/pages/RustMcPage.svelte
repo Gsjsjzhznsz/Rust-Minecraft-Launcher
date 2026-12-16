@@ -1,46 +1,96 @@
 <script lang="ts">
-  /* v0.2.68 重做：Rust 26.3 一键启动页（单按钮）。
-     用户裁定（2026-12-08）：「rust能不能就只有一个按钮，就是启动rust 26.3。
-     没有其他的东西，一键配置完成」；并批评此前方案「完全没有看过其他移动端
-     的启动器，纯靠猜」——本轮改为对齐真实启动器的实证做法：
-     - PojavLauncher iOS（PojavLauncherTeam/PojavLauncher_iOS，主界面即一个
-       "Play" 按钮，LauncherNavigationController.m:80-90/287-299：点击后静默
-       完成账号校验 → 资源下载 → JIT → 启动 JVM，全程无其它按钮）；
-     - FCL/ZL2/Pojav 安卓编排（docs/OTHER-LAUNCHERS-SCAN.md + 三仓库源码
-       复核）：「缺了就补」的幂等自愈链 —— 已就绪项 sha1 校验直接跳过；
-     - NCLR（NativeCraftLauncherRust/NCLR）：Horizon/sunrise 系 Rust 引擎
-       在 iOS/安卓原生运行的先例（staticlib + C ABI + 设备端 exporter）。
-     页面 = 一个按钮 + 进度行 + 状态行，仅此三样：
-     - 一键配置：sunrise_one_click（后端既有编排：①资产全量下载幂等续传；
-       ②已修补直接完成；③CI 预构建修补产物免 JDK 导入；④回退设备端修补
-       自动补装 JDK），进度经 sunrise://progress 事件呈现；
-     - 启动：iOS = 进程内 embed 桥（sunrise_embed_launch，CAMetalLayer +
-       引擎线程）；安卓 = NativeActivity（sunrise_native_launch，crates/
-       sunrise-native cdylib，链路与 librustmc.so 同构）；桌面 = 独立进程
-       sunrise_launch；
-     - 停止：运行中同一按钮变「停止」（iOS embed_stop / 安卓 finishInstance /
-       桌面引擎窗口自带关闭）。 */
+  /* Rust 26.3 一键启动页 + 可折叠高级选项 + 可折叠资源管理面板。
+     保持顶部单按钮一键启动体验清爽，同时通过两个折叠面板暴露 Sunrise
+     真实生效的引擎配置（options.txt / sunrise-graphics.txt / sunrise-extras.txt）
+     与原生资源管理（mods / resourcepacks / shaderpacks / saves / screenshots）。 */
 
   import { invoke } from "@tauri-apps/api/core";
-  import { envState, setSubTitle, toast, appendLog } from "../store.svelte";
+  import {
+    accountsState,
+    envState,
+    setSubTitle,
+    toast,
+    appendLog,
+  } from "../store.svelte";
 
   type EngineStateT = { state: string; secs: number; error: string | null };
 
-  /* v0.2.69：启动/停止/失败全链写入日志页控制台（launchState.lines）——
-     真机实锤：JNI 错误只在页面状态行一闪而过，用户切到「日志查看」页
-     看到的仍是游戏 JVM 日志，启动器自身的错误完全无处可查。 */
+  type SunriseOptions = {
+    renderDistance: number;
+    simulationDistance: number;
+    maxFps: number;
+    vsync: boolean;
+    fov: number;
+    guiScale: number;
+    graphicsPreset: string;
+    clouds: string;
+    particles: number;
+    smoothLighting: boolean;
+    entityShadows: boolean;
+    mipmapLevels: number;
+    gamma: number;
+    lang: string;
+
+    preset: string;
+    lodDistance: number;
+    farDetail: string;
+    resolutionScale: number;
+    dynamicResolution: boolean;
+    targetFps: number;
+    caveCulling: boolean;
+    gpuCulling: string;
+    entityCulling: string;
+    particleCulling: string;
+    leafCulling: string;
+    workers: number;
+    parallelTick: string;
+    fxaa: boolean;
+    taa: boolean;
+    upscaling: string;
+    frameGeneration: string;
+    hdr: string;
+    batteryMode: boolean;
+    batchTranslucent: boolean;
+    shadowCache: boolean;
+    sky: boolean;
+    fog: boolean;
+    weather: boolean;
+    animatedTextures: boolean;
+    pickedShaderPack: string;
+
+    fullbright: boolean;
+    dynamicLights: boolean;
+    hideBlockParticles: boolean;
+    sort: boolean;
+    mouseTweaks: boolean;
+    pregen: boolean;
+
+    availableShaderPacks: string[];
+  };
+
+  type ContentEntry = {
+    name: string;
+    sizeBytes: number;
+    isDir: boolean;
+    modifiedAt: number;
+    disabled: boolean;
+  };
+
+  type ResTab = "mods" | "resourcepacks" | "shaderpacks" | "saves" | "screenshots";
+
+  function bytes(n: number): string {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
   function rustLog(source: string, line: string) {
     appendLog(source, `[Rust 26.3] ${line}`);
-    // v0.2.77：同步落盘 launcher-YYYYMMDD.log —— appendLog 只是内存控制台，
-    // 重启即丢；「一键配置失败 / 引擎启动失败」此前在日志页完全无据可查
-    // （实锤：12/5 后用户日志零新增，Rust 尝试全部消失）。失败静默：
-    // 日志不能拖垮启动链路，UI 状态卡仍是主诊断通道。
     void invoke("log_event", { cat: "RUST", msg: `[Rust 26.3] ${line}` }).catch(() => {});
   }
 
-  /* ---- 运行平台判定：优先消费后端 app_meta.os（Rust std::env::consts::OS），
-     兜底 UA + iPadOS 13+ 桌面模式 UA（Macintosh + maxTouchPoints > 1），
-     避免 iPad WKWebView 报 MacIntel 被误判为桌面独立进程。 ---- */
+  /* ---- 平台判定 ---- */
   const uaPlatform = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const isIpadDesktopUa =
     typeof navigator !== "undefined" &&
@@ -56,7 +106,12 @@
   );
   const isMobile = $derived(isAndroid || isIos);
 
-  /* ---- 页面状态机：idle → configuring → starting → running ⇄ stopping ---- */
+  /* ---- 当前活动账号 ---- */
+  const activeAccount = $derived(
+    accountsState.list.find((a) => a.active) ?? accountsState.list[0] ?? null,
+  );
+
+  /* ---- 启动状态机 ---- */
   let phase = $state<"idle" | "configuring" | "starting" | "running" | "stopping">("idle");
   let stage = $state("");
   let stageFile = $state("");
@@ -70,6 +125,209 @@
     resolve: () => void;
     reject: (err: Error) => void;
   } | null = null;
+
+  /* ---- 高级选项面板 ---- */
+  let optionsOpen = $state(false);
+  let optTab = $state<"video" | "perf" | "effects" | "extras">("video");
+  let opts = $state<SunriseOptions | null>(null);
+  let optLoading = $state(false);
+  let optSaving = $state(false);
+  let optDirty = $state(false);
+
+  async function loadOptions() {
+    optLoading = true;
+    try {
+      opts = await invoke<SunriseOptions>("sunrise_get_options");
+      optDirty = false;
+    } catch (e) {
+      toast(`读取 Sunrise 选项失败：${String(e)}`, "err");
+    } finally {
+      optLoading = false;
+    }
+  }
+
+  async function toggleOptionsPanel() {
+    optionsOpen = !optionsOpen;
+    if (optionsOpen && !opts) {
+      await loadOptions();
+    }
+  }
+
+  async function saveOptions() {
+    if (!opts) return;
+    optSaving = true;
+    try {
+      opts = await invoke<SunriseOptions>("sunrise_save_options", { options: opts });
+      optDirty = false;
+      toast("Sunrise 高级选项已保存（下次启动生效）", "ok");
+    } catch (e) {
+      toast(`保存失败：${String(e)}`, "err");
+    } finally {
+      optSaving = false;
+    }
+  }
+
+  function applyQuickPreset(mode: "mobile_smooth" | "balanced" | "quality") {
+    if (!opts) return;
+    if (mode === "mobile_smooth") {
+      opts.preset = "performance";
+      opts.renderDistance = 8;
+      opts.simulationDistance = 6;
+      opts.resolutionScale = 75;
+      opts.dynamicResolution = true;
+      opts.targetFps = 60;
+      opts.maxFps = 60;
+      opts.graphicsPreset = "fast";
+      opts.clouds = "false";
+      opts.particles = 1;
+      opts.entityShadows = false;
+      opts.caveCulling = true;
+      opts.gpuCulling = "auto";
+      opts.entityCulling = "async";
+      opts.particleCulling = "async";
+      opts.leafCulling = "solid";
+      opts.batteryMode = true;
+    } else if (mode === "balanced") {
+      opts.preset = "balanced";
+      opts.renderDistance = 12;
+      opts.simulationDistance = 8;
+      opts.resolutionScale = 100;
+      opts.dynamicResolution = false;
+      opts.targetFps = 60;
+      opts.maxFps = 120;
+      opts.graphicsPreset = "fancy";
+      opts.clouds = "fast";
+      opts.particles = 0;
+      opts.entityShadows = true;
+      opts.caveCulling = true;
+      opts.gpuCulling = "auto";
+      opts.entityCulling = "async";
+      opts.particleCulling = "async";
+      opts.leafCulling = "hidden";
+      opts.batteryMode = false;
+    } else {
+      opts.preset = "quality";
+      opts.renderDistance = 16;
+      opts.simulationDistance = 12;
+      opts.resolutionScale = 100;
+      opts.dynamicResolution = false;
+      opts.targetFps = 60;
+      opts.maxFps = 260;
+      opts.graphicsPreset = "fabulous";
+      opts.clouds = "true";
+      opts.particles = 0;
+      opts.smoothLighting = true;
+      opts.entityShadows = true;
+      opts.fxaa = true;
+      opts.batteryMode = false;
+    }
+    optDirty = true;
+  }
+
+  /* ---- 资源管理面板（__sunrise__ 作用域） ---- */
+  let resourcesOpen = $state(false);
+  let resTab = $state<ResTab>("mods");
+  let resList = $state<ContentEntry[]>([]);
+  let resLoading = $state(false);
+  let resImporting = $state(false);
+  let fileInputEl = $state<HTMLInputElement | null>(null);
+
+  const RES_TABS: { id: ResTab; label: string; accept: string }[] = [
+    { id: "mods", label: "模组", accept: ".smod,.jar,.zip" },
+    { id: "resourcepacks", label: "资源包", accept: ".zip" },
+    { id: "shaderpacks", label: "光影", accept: ".zip" },
+    { id: "saves", label: "存档", accept: ".zip" },
+    { id: "screenshots", label: "截图", accept: ".png,.jpg,.jpeg,.webp" },
+  ];
+
+  async function loadResources(kind: ResTab = resTab) {
+    resLoading = true;
+    try {
+      resList = await invoke<ContentEntry[]>("list_content_cmd", {
+        kind,
+        instanceId: "__sunrise__",
+      });
+    } catch (e) {
+      toast(`读取资源列表失败：${String(e)}`, "err");
+      resList = [];
+    } finally {
+      resLoading = false;
+    }
+  }
+
+  async function toggleResourcesPanel() {
+    resourcesOpen = !resourcesOpen;
+    if (resourcesOpen) {
+      await loadResources(resTab);
+    }
+  }
+
+  async function switchResTab(tab: ResTab) {
+    resTab = tab;
+    await loadResources(tab);
+  }
+
+  async function toggleResItem(name: string) {
+    try {
+      await invoke("toggle_content_cmd", {
+        kind: resTab,
+        name,
+        instanceId: "__sunrise__",
+      });
+      await loadResources(resTab);
+    } catch (e) {
+      toast(`切换失败：${String(e)}`, "err");
+    }
+  }
+
+  async function deleteResItem(name: string) {
+    try {
+      await invoke("delete_content_cmd", {
+        kind: resTab,
+        name,
+        instanceId: "__sunrise__",
+      });
+      toast(`已删除 ${name}`, "ok");
+      await loadResources(resTab);
+      if (resTab === "shaderpacks" && opts) {
+        await loadOptions();
+      }
+    } catch (e) {
+      toast(`删除失败：${String(e)}`, "err");
+    }
+  }
+
+  async function onImportFiles(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const files = input.files;
+    if (!files || files.length === 0) return;
+    resImporting = true;
+    let okCount = 0;
+    try {
+      for (const file of Array.from(files)) {
+        const buf = await file.arrayBuffer();
+        await invoke("import_content_bytes_cmd", {
+          kind: resTab,
+          filename: file.name,
+          bytes: Array.from(new Uint8Array(buf)),
+          instanceId: "__sunrise__",
+        });
+        okCount += 1;
+      }
+      if (okCount > 0) {
+        toast(`已导入 ${okCount} 个文件到 Sunrise/${resTab}`, "ok");
+        await loadResources(resTab);
+        if (resTab === "shaderpacks" && opts) {
+          await loadOptions();
+        }
+      }
+    } catch (err) {
+      toast(`导入失败：${String(err)}`, "err");
+    } finally {
+      resImporting = false;
+      input.value = "";
+    }
+  }
 
   const ENGINE_LABELS: Record<string, string> = {
     starting: "引擎启动中",
@@ -93,13 +351,18 @@
             : "▶ 启动 Rust 26.3",
   );
 
-  const btnDisabled = $derived(phase === "configuring" || phase === "starting" || phase === "stopping");
+  const btnDisabled = $derived(
+    phase === "configuring" || phase === "starting" || phase === "stopping",
+  );
 
   const progPercent = $derived(
     progTotal > 0 ? Math.min(100, Math.round((progCur / progTotal) * 100)) : null,
   );
 
   async function startRust() {
+    if (opts && optDirty) {
+      await saveOptions();
+    }
     phase = "configuring";
     stageErr = "";
     stage = "一键配置：下载游戏与修补产物（已有部分自动跳过）";
@@ -108,9 +371,6 @@
     progTotal = 0;
     rustLog("quartz", "一键配置开始（下载游戏与修补产物，已有部分自动跳过）");
     try {
-      // ① 一键配置（后端幂等编排：缺了就补，已就绪直接跳过 —— 后端在后台任务执行
-      //    下载与本地导出，必须等待 sunrise://progress 终态 done=true 才算完成，
-      //    否则会立即抢跑启动并导致下载锁未释放、后续重试全被拒）
       const waitDone = new Promise<void>((resolve, reject) => {
         oneClickWaiter = { resolve, reject };
       });
@@ -124,10 +384,12 @@
       stage = "";
       return;
     }
-    // ② 启动引擎（按平台分派；iOS 进程内 / 安卓 NativeActivity / 桌面独立进程）
     phase = "starting";
     stage = "启动 Rust 26.3 引擎…";
-    rustLog("quartz", `一键配置完成，启动引擎（${isIos ? "iOS 进程内" : isAndroid ? "安卓 NativeActivity" : "桌面独立进程"}）…`);
+    rustLog(
+      "quartz",
+      `一键配置完成，启动引擎（${isIos ? "iOS 进程内" : isAndroid ? "安卓 NativeActivity" : "桌面独立进程"}）…`,
+    );
     try {
       if (isIos) {
         await invoke("sunrise_embed_launch", {});
@@ -157,7 +419,6 @@
       } else if (isAndroid) {
         await invoke("sunrise_native_stop", {});
       }
-      // 桌面：引擎是独立窗口进程，用户直接关窗口；无壳层停止命令。
       rustLog("quartz", "已请求停止引擎");
     } catch (e) {
       stageErr = String(e);
@@ -174,14 +435,14 @@
       await stopRust();
       return;
     }
-    if (phase !== "idle") return; // configuring/starting/stopping 期间不可点
+    if (phase !== "idle") return;
     await startRust();
   }
 
   function startEnginePolling() {
     if (enginePoll) return;
     enginePoll = setInterval(async () => {
-      if (!isMobile) return; // 桌面引擎无状态命令（独立进程）
+      if (!isMobile) return;
       try {
         engine = (await invoke(
           isIos ? "sunrise_embed_state" : "sunrise_native_state",
@@ -216,7 +477,6 @@
     }
   }
 
-  /* 一键配置进度：sunrise://progress（stage/current/total/file/done/error） */
   function handleProgress(p: Record<string, unknown>) {
     if (typeof p.stage === "string" && p.stage) stage = p.stage;
     stageFile = typeof p.file === "string" ? p.file : "";
@@ -269,10 +529,28 @@
   });
 </script>
 
-<section class="page">
+<section class="page rust-page">
   <div class="rust-hero card panel">
     <h2 class="rust-title">Rust 26.3</h2>
     <p class="rust-sub">原生 Rust 引擎 · 无 JVM · 无 JIT · 一键自动配置</p>
+
+    {#if activeAccount}
+      <div class="acct-pill">
+        <span class="acct-name">玩家：{activeAccount.name}</span>
+        <span class="badge">
+          {activeAccount.kind === "authlib"
+            ? "外置登录"
+            : activeAccount.kind === "microsoft"
+              ? "微软正版"
+              : "离线账号"}
+        </span>
+      </div>
+      {#if activeAccount.kind === "authlib"}
+        <p class="acct-note">
+          启动时会自动同步角色名到 Sunrise；外置皮肤与外置正版验证仅 Java 版生效（Sunrise 上游暂不支持 authlib-injector）。
+        </p>
+      {/if}
+    {/if}
 
     <button
       class="btn btn-primary rust-launch"
@@ -284,7 +562,13 @@
     </button>
 
     {#if progPercent !== null && (phase === "configuring" || phase === "starting")}
-      <div class="rust-progress" role="progressbar" aria-valuenow={progPercent} aria-valuemin="0" aria-valuemax="100">
+      <div
+        class="rust-progress"
+        role="progressbar"
+        aria-valuenow={progPercent}
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
         <div class="rust-progress-bar" style={`width: ${progPercent}%`}></div>
       </div>
     {:else if phase === "configuring" || phase === "starting"}
@@ -317,18 +601,596 @@
       首次启动需下载引擎与资源，支持断点续传。
     </p>
   </div>
+
+  <!-- 折叠面板 1：Sunrise 引擎高级选项 -->
+  <div class="rust-drawer card panel">
+    <button class="drawer-head" onclick={toggleOptionsPanel}>
+      <span class="drawer-title">⚙ Sunrise 引擎高级选项</span>
+      <span class="drawer-sub">画质 · 分辨率缩放 · 剔除优化 · 光影 · 扩展</span>
+      <span class="drawer-arrow">{optionsOpen ? "收起 ▲" : "展开 ▼"}</span>
+    </button>
+
+    {#if optionsOpen}
+      <div class="drawer-body">
+        {#if optLoading || !opts}
+          <p class="list-note">读取配置中…</p>
+        {:else}
+          <div class="preset-row">
+            <span class="preset-label">一键预设：</span>
+            <button class="btn btn-sm" onclick={() => applyQuickPreset("mobile_smooth")}>
+              移动端流畅
+            </button>
+            <button class="btn btn-sm" onclick={() => applyQuickPreset("balanced")}>
+              均衡画质
+            </button>
+            <button class="btn btn-sm" onclick={() => applyQuickPreset("quality")}>
+              高画质
+            </button>
+          </div>
+
+          <div class="chip-row">
+            <button
+              class="chip"
+              class:active={optTab === "video"}
+              onclick={() => (optTab = "video")}
+            >
+              画质与视距
+            </button>
+            <button
+              class="chip"
+              class:active={optTab === "perf"}
+              onclick={() => (optTab = "perf")}
+            >
+              性能与剔除
+            </button>
+            <button
+              class="chip"
+              class:active={optTab === "effects"}
+              onclick={() => (optTab = "effects")}
+            >
+              超分与光影
+            </button>
+            <button
+              class="chip"
+              class:active={optTab === "extras"}
+              onclick={() => (optTab = "extras")}
+            >
+              便捷扩展
+            </button>
+          </div>
+
+          {#if optTab === "video"}
+            <div class="opt-grid">
+              <label class="opt-item">
+                <span>渲染距离（视距）：<b>{opts.renderDistance} 区块</b></span>
+                <input
+                  type="range"
+                  min="2"
+                  max="64"
+                  step="1"
+                  bind:value={opts.renderDistance}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>模拟距离：<b>{opts.simulationDistance} 区块</b></span>
+                <input
+                  type="range"
+                  min="5"
+                  max="32"
+                  step="1"
+                  bind:value={opts.simulationDistance}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>分辨率缩放：<b>{opts.resolutionScale}%</b></span>
+                <input
+                  type="range"
+                  min="50"
+                  max="200"
+                  step="5"
+                  bind:value={opts.resolutionScale}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>最大帧率：<b>{opts.maxFps >= 260 ? "无限制" : `${opts.maxFps} FPS`}</b></span>
+                <input
+                  type="range"
+                  min="10"
+                  max="260"
+                  step="10"
+                  bind:value={opts.maxFps}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>视野（FOV）：<b>{opts.fov}°</b></span>
+                <input
+                  type="range"
+                  min="30"
+                  max="110"
+                  step="1"
+                  bind:value={opts.fov}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>亮度：<b>{Math.round(opts.gamma * 100)}%</b></span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  bind:value={opts.gamma}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>界面缩放（GUI Scale）</span>
+                <select bind:value={opts.guiScale} onchange={() => (optDirty = true)}>
+                  <option value={0}>自动</option>
+                  <option value={1}>1x</option>
+                  <option value={2}>2x</option>
+                  <option value={3}>3x</option>
+                  <option value={4}>4x</option>
+                  <option value={5}>5x</option>
+                  <option value={6}>6x</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>图像品质</span>
+                <select bind:value={opts.graphicsPreset} onchange={() => (optDirty = true)}>
+                  <option value="fast">流畅（Fast）</option>
+                  <option value="fancy">高品质（Fancy）</option>
+                  <option value="fabulous">极佳（Fabulous）</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>云层渲染</span>
+                <select bind:value={opts.clouds} onchange={() => (optDirty = true)}>
+                  <option value="false">关闭</option>
+                  <option value="fast">流畅（平面）</option>
+                  <option value="true">高品质（立体）</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>粒子效果</span>
+                <select bind:value={opts.particles} onchange={() => (optDirty = true)}>
+                  <option value={0}>全部</option>
+                  <option value={1}>少量</option>
+                  <option value={2}>最少</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>Mipmap 级别：<b>{opts.mipmapLevels}</b></span>
+                <input
+                  type="range"
+                  min="0"
+                  max="4"
+                  step="1"
+                  bind:value={opts.mipmapLevels}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-check">
+                <input type="checkbox" bind:checked={opts.vsync} onchange={() => (optDirty = true)} />
+                <span>垂直同步（VSync）</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.smoothLighting}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>平滑光照（AO）</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.entityShadows}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>实体阴影</span>
+              </label>
+            </div>
+          {:else if optTab === "perf"}
+            <div class="opt-grid">
+              <label class="opt-item">
+                <span>Sunrise 画质档位</span>
+                <select bind:value={opts.preset} onchange={() => (optDirty = true)}>
+                  <option value="full_performance">极致性能</option>
+                  <option value="performance">性能优先</option>
+                  <option value="balanced">均衡</option>
+                  <option value="quality">画质优先</option>
+                  <option value="ultra">极致画质</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>LOD 远景距离：<b>{opts.lodDistance === 0 ? "关闭" : `${opts.lodDistance} 区块`}</b></span>
+                <input
+                  type="range"
+                  min="0"
+                  max="256"
+                  step="8"
+                  bind:value={opts.lodDistance}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>远景细节</span>
+                <select bind:value={opts.farDetail} onchange={() => (optDirty = true)}>
+                  <option value="full">完整</option>
+                  <option value="reduced">精简（省性能）</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>目标帧率（动态分辨率）：<b>{opts.targetFps} FPS</b></span>
+                <input
+                  type="range"
+                  min="30"
+                  max="120"
+                  step="10"
+                  bind:value={opts.targetFps}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>GPU 剔除</span>
+                <select bind:value={opts.gpuCulling} onchange={() => (optDirty = true)}>
+                  <option value="false">关闭</option>
+                  <option value="auto">自动</option>
+                  <option value="true">强制开启</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>实体剔除</span>
+                <select bind:value={opts.entityCulling} onchange={() => (optDirty = true)}>
+                  <option value="off">关闭</option>
+                  <option value="sync">同步</option>
+                  <option value="async">异步（推荐）</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>粒子剔除</span>
+                <select bind:value={opts.particleCulling} onchange={() => (optDirty = true)}>
+                  <option value="off">关闭</option>
+                  <option value="sync">同步</option>
+                  <option value="async">异步（推荐）</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>树叶剔除</span>
+                <select bind:value={opts.leafCulling} onchange={() => (optDirty = true)}>
+                  <option value="off">关闭</option>
+                  <option value="hidden">隐藏背面</option>
+                  <option value="solid">实心化</option>
+                  <option value="solid_aggressive">激进实心</option>
+                  <option value="hollow">空心</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>工作线程数：<b>{opts.workers === 0 ? "自动" : opts.workers}</b></span>
+                <input
+                  type="range"
+                  min="0"
+                  max="16"
+                  step="1"
+                  bind:value={opts.workers}
+                  oninput={() => (optDirty = true)}
+                />
+              </label>
+
+              <label class="opt-item">
+                <span>并行刻（Parallel Tick）</span>
+                <select bind:value={opts.parallelTick} onchange={() => (optDirty = true)}>
+                  <option value="off">关闭</option>
+                  <option value="auto">自动</option>
+                  <option value="on">开启</option>
+                </select>
+              </label>
+
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.dynamicResolution}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>动态分辨率（保帧率）</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.caveCulling}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>洞穴剔除</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.batteryMode}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>移动端省电模式</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.batchTranslucent}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>半透明批处理</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.shadowCache}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>阴影缓存</span>
+              </label>
+            </div>
+          {:else if optTab === "effects"}
+            <div class="opt-grid">
+              <label class="opt-item">
+                <span>光影包（shaderpacks/）</span>
+                <select bind:value={opts.pickedShaderPack} onchange={() => (optDirty = true)}>
+                  <option value="">不使用光影</option>
+                  {#each opts.availableShaderPacks as sp (sp)}
+                    <option value={sp}>{sp}</option>
+                  {/each}
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>超分辨率（Upscaling）</span>
+                <select bind:value={opts.upscaling} onchange={() => (optDirty = true)}>
+                  <option value="native">原生</option>
+                  <option value="quality">质量</option>
+                  <option value="balanced">均衡</option>
+                  <option value="performance">性能</option>
+                  <option value="ultraPerformance">超高性能</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>帧生成</span>
+                <select bind:value={opts.frameGeneration} onchange={() => (optDirty = true)}>
+                  <option value="off">关闭</option>
+                  <option value="fsr3.1">FSR 3.1</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>HDR 显示</span>
+                <select bind:value={opts.hdr} onchange={() => (optDirty = true)}>
+                  <option value="false">关闭</option>
+                  <option value="auto">自动</option>
+                  <option value="true">开启</option>
+                </select>
+              </label>
+
+              <label class="opt-check">
+                <input type="checkbox" bind:checked={opts.fxaa} onchange={() => (optDirty = true)} />
+                <span>FXAA 抗锯齿</span>
+              </label>
+              <label class="opt-check">
+                <input type="checkbox" bind:checked={opts.taa} onchange={() => (optDirty = true)} />
+                <span>TAA 时域抗锯齿</span>
+              </label>
+              <label class="opt-check">
+                <input type="checkbox" bind:checked={opts.sky} onchange={() => (optDirty = true)} />
+                <span>天空渲染</span>
+              </label>
+              <label class="opt-check">
+                <input type="checkbox" bind:checked={opts.fog} onchange={() => (optDirty = true)} />
+                <span>雾效</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.weather}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>雨雪天气</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.animatedTextures}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>动态材质动画</span>
+              </label>
+            </div>
+          {:else}
+            <div class="opt-grid">
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.fullbright}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>全亮（夜视 Gamma 增强）</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.dynamicLights}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>手持动态光源（火把照明）</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.hideBlockParticles}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>隐藏破坏方块粒子</span>
+              </label>
+              <label class="opt-check">
+                <input type="checkbox" bind:checked={opts.sort} onchange={() => (optDirty = true)} />
+                <span>一键背包/箱子整理</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.mouseTweaks}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>鼠标手势拖拽整理（Mouse Tweaks）</span>
+              </label>
+              <label class="opt-check">
+                <input
+                  type="checkbox"
+                  bind:checked={opts.pregen}
+                  onchange={() => (optDirty = true)}
+                />
+                <span>区块预生成</span>
+              </label>
+            </div>
+          {/if}
+
+          <div class="drawer-actions">
+            <button
+              class="btn btn-sm btn-primary"
+              disabled={optSaving}
+              onclick={saveOptions}
+            >
+              {optSaving ? "保存中…" : optDirty ? "保存修改 *" : "保存配置"}
+            </button>
+            <button class="btn btn-sm btn-ghost" onclick={loadOptions}>重新读取</button>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <!-- 折叠面板 2：Sunrise 资源管理 -->
+  <div class="rust-drawer card panel">
+    <button class="drawer-head" onclick={toggleResourcesPanel}>
+      <span class="drawer-title">📦 Sunrise 资源管理</span>
+      <span class="drawer-sub">模组 · 资源包 · 光影 · 存档 · 截图（支持本地导入）</span>
+      <span class="drawer-arrow">{resourcesOpen ? "收起 ▲" : "展开 ▼"}</span>
+    </button>
+
+    {#if resourcesOpen}
+      <div class="drawer-body">
+        <div class="chip-row">
+          {#each RES_TABS as t (t.id)}
+            <button
+              class="chip"
+              class:active={resTab === t.id}
+              onclick={() => switchResTab(t.id)}
+            >
+              {t.label}
+            </button>
+          {/each}
+        </div>
+
+        <div class="res-toolbar">
+          <input
+            bind:this={fileInputEl}
+            type="file"
+            multiple
+            accept={RES_TABS.find((t) => t.id === resTab)?.accept ?? "*"}
+            style="display:none"
+            onchange={onImportFiles}
+          />
+          <button
+            class="btn btn-sm btn-primary"
+            disabled={resImporting}
+            onclick={() => fileInputEl?.click()}
+          >
+            {resImporting ? "导入中…" : "+ 导入本地文件"}
+          </button>
+          <button class="btn btn-sm btn-ghost" onclick={() => loadResources(resTab)}>
+            刷新
+          </button>
+          <span class="res-count">共 {resList.length} 项</span>
+        </div>
+
+        <div class="version-list">
+          {#if resLoading}
+            <div class="list-note">读取中…</div>
+          {:else if resList.length === 0}
+            <div class="list-note">
+              暂无文件，可点上方「导入本地文件」或前往「下载 → Rust 模组」安装
+            </div>
+          {:else}
+            {#each resList as item (item.name)}
+              <div class="v-row">
+                <span class="v-name" style="min-width:auto" class:disabled-item={item.disabled}>
+                  {item.name}
+                </span>
+                <span class="v-badges">
+                  {bytes(item.sizeBytes)}
+                  {#if item.disabled}
+                    <span class="badge badge-warn">已禁用</span>
+                  {/if}
+                </span>
+                <span class="v-actions">
+                  {#if (resTab === "mods" || resTab === "resourcepacks" || resTab === "shaderpacks") && !item.isDir}
+                    <button class="btn btn-sm" onclick={() => toggleResItem(item.name)}>
+                      {item.disabled ? "启用" : "禁用"}
+                    </button>
+                  {/if}
+                  <button
+                    class="btn btn-sm btn-danger"
+                    onclick={() => deleteResItem(item.name)}
+                  >
+                    删除
+                  </button>
+                </span>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    {/if}
+  </div>
 </section>
 
 <style>
+  .rust-page {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    align-items: center;
+  }
   .rust-hero {
     display: flex;
     flex-direction: column;
     align-items: center;
     text-align: center;
     gap: 10px;
-    padding: 34px 22px;
-    max-width: 560px;
-    margin: 0 auto;
+    padding: 30px 22px;
+    width: 100%;
+    max-width: 680px;
   }
   .rust-title {
     margin: 0;
@@ -336,9 +1198,28 @@
     letter-spacing: 0.5px;
   }
   .rust-sub {
-    margin: 0 0 10px;
+    margin: 0 0 4px;
     color: var(--text-dim);
     font-size: 13px;
+  }
+  .acct-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--bg-inset);
+    font-size: 12.5px;
+  }
+  .acct-name {
+    font-weight: 600;
+  }
+  .acct-note {
+    margin: 0;
+    max-width: 480px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--text-faint);
   }
   .rust-launch {
     width: 100%;
@@ -347,6 +1228,7 @@
     font-size: 17px;
     font-weight: 600;
     border-radius: 12px;
+    margin-top: 4px;
   }
   .rust-launch:disabled {
     opacity: 0.6;
@@ -398,10 +1280,114 @@
     max-width: 100%;
   }
   .rust-hint {
-    margin: 10px 0 0;
+    margin: 6px 0 0;
     font-size: 12px;
     line-height: 1.7;
     color: var(--text-dim);
     opacity: 0.85;
+  }
+
+  /* 折叠抽屉 */
+  .rust-drawer {
+    width: 100%;
+    max-width: 680px;
+    padding: 0;
+    overflow: hidden;
+  }
+  .drawer-head {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 18px;
+    background: transparent;
+    border: 0;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+  }
+  .drawer-head:hover {
+    background: var(--bg-hover);
+  }
+  .drawer-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .drawer-sub {
+    font-size: 12px;
+    color: var(--text-faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .drawer-arrow {
+    font-size: 12px;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .drawer-body {
+    padding: 4px 18px 18px;
+    border-top: var(--border-w) solid var(--border-dim);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .preset-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .preset-label {
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  .opt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px 16px;
+  }
+  .opt-item {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  .opt-item b {
+    color: var(--text);
+  }
+  .opt-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text);
+    cursor: pointer;
+    padding: 4px 0;
+  }
+  .drawer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: var(--border-w) solid var(--border-dim);
+  }
+  .res-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .res-count {
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .disabled-item {
+    opacity: 0.55;
+    text-decoration: line-through;
   }
 </style>

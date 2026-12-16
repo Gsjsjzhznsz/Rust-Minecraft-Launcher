@@ -177,6 +177,9 @@ pub async fn sunrise_embed_launch(
     let game_dir = quartz_core::sunrise::dir().join("game");
     let _ = std::fs::create_dir_all(&home);
     let _ = std::fs::create_dir_all(&game_dir);
+    if let Ok(Some(name)) = quartz_core::sunrise::sync_active_account(&game_dir) {
+        crate::launcher_log(&format!("[SUNRISE-iOS] synced active player name: {name}"));
+    }
     if state.downloading.lock().map_err(|e| e.to_string())?.clone() {
         return Err("另一项 Sunrise 任务进行中".into());
     }

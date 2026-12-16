@@ -4,7 +4,7 @@
 //! 目录来源：全局 .minecraft 标准目录；实例隔离模式下传 instance_dir，
 //! 内容落到 <instance>/mods 等（与 FCL 的版本隔离语义一致）。
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -165,6 +165,46 @@ fn dir_size(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+/// 将本地文件字节导入到指定资源目录（mods / resourcepacks / shaderpacks / saves 等）。
+/// 自动校验文件名防止路径穿越；若已存在同名文件则覆盖写入。
+pub fn import_content_bytes(
+    kind: ContentKind,
+    filename: &str,
+    bytes: &[u8],
+    instance_dir: Option<&Path>,
+) -> Result<ContentEntry> {
+    let clean = filename.trim();
+    if clean.is_empty()
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.contains("..")
+        || clean.starts_with('.')
+    {
+        return Err(Error::Other(format!("非法文件名：{filename}")));
+    }
+    if bytes.is_empty() {
+        return Err(Error::Other("导入的文件内容为空".into()));
+    }
+    let dir = content_dir(kind, instance_dir);
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(clean);
+    std::fs::write(&target, bytes)?;
+    let modified_at = std::fs::metadata(&target)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Ok(ContentEntry {
+        name: clean.to_string(),
+        kind,
+        size_bytes: bytes.len() as u64,
+        disabled: clean.ends_with(".disabled"),
+        is_dir: false,
+        modified_at,
+    })
 }
 
 #[cfg(test)]
