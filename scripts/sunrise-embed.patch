@@ -369,7 +369,7 @@ index c8bae1bf..ce98410b 100644
      /// The shader modules, layouts and pipelines kept for the next renderer on
      /// this device ([`reuse`]).
 diff --git a/crates/sunrise-client-render/src/gfx/device.rs b/crates/sunrise-client-render/src/gfx/device.rs
-index 20221448..ce871551 100644
+index 20221448..e32cfa86 100644
 --- a/crates/sunrise-client-render/src/gfx/device.rs
 +++ b/crates/sunrise-client-render/src/gfx/device.rs
 @@ -92,11 +92,15 @@ pub(crate) fn backend_order(
@@ -389,13 +389,14 @@ index 20221448..ce871551 100644
          GraphicsApi::Auto if windows && arch == "aarch64" => {
              vec![Backends::DX12, Backends::VULKAN, Backends::GL]
          }
-@@ -119,8 +123,41 @@ fn backends_name(backends: wgpu::Backends) -> &'static str {
+@@ -119,8 +123,42 @@ fn backends_name(backends: wgpu::Backends) -> &'static str {
  pub(crate) fn is_software(kind: wgpu::DeviceType) -> bool {
      kind == wgpu::DeviceType::Cpu
  }
 +/// What the renderer presents into. A desktop window owns its `winit::window::Window`;
 +/// an embedded host (iOS CAMetalLayer, Android Surface) owns a raw target the
 +/// windowless game draws into.
++#[derive(Clone)]
 +pub enum SurfaceSource {
 +    Window(Arc<Window>),
 +    External {
@@ -422,7 +423,7 @@ index 20221448..ce871551 100644
 +}
 +
 +/// The host's surface maker ([`SurfaceSource::External`]).
-+pub type MakeExternalSurface = Box<
++pub type MakeExternalSurface = Arc<
 +    dyn Fn(&wgpu::Instance) -> std::result::Result<wgpu::Surface<'static>, String> + Send + Sync,
 +>;
 +
@@ -432,7 +433,7 @@ index 20221448..ce871551 100644
      pub(crate) instance: wgpu::Instance,
      pub(crate) surface: Option<wgpu::Surface<'static>>,
      pub(crate) adapter: wgpu::Adapter,
-@@ -262,7 +299,7 @@ pub(crate) const LINEAR_FRAME: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16
+@@ -262,7 +300,7 @@ pub(crate) const LINEAR_FRAME: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16
  /// Offscreen rendering needs no surface, so it can use a GPU the window's
  /// display cannot present from (a headless compositor).
  pub(super) async fn open_device(
@@ -441,7 +442,7 @@ index 20221448..ce871551 100644
      offscreen: bool,
      api: GraphicsApi,
      layers: u32,
-@@ -276,7 +313,7 @@ pub(super) async fn open_device(
+@@ -276,7 +314,7 @@ pub(super) async fn open_device(
          sunrise_system::machine_arch(),
          wgpu_backend,
      ) {
@@ -450,7 +451,7 @@ index 20221448..ce871551 100644
              Ok(opened) => {
                  if let Some(first) = &first {
                      log::warn!(
-@@ -326,7 +363,7 @@ pub(crate) fn device_search(
+@@ -326,7 +364,7 @@ pub(crate) fn device_search(
  /// `open_device` on `order`'s backends in turn, taking an adapter of the CPU type
  /// (software rendering) only when `allow_cpu`.
  async fn open_device_with(
@@ -459,7 +460,7 @@ index 20221448..ce871551 100644
      offscreen: bool,
      order: &[wgpu::Backends],
      layers: u32,
-@@ -338,7 +375,7 @@ async fn open_device_with(
+@@ -338,7 +376,7 @@ async fn open_device_with(
          if attempt > 0 {
              log::warn!("Sunrise renderer: trying {name} ({})", failures.join("; "));
          }
@@ -468,7 +469,7 @@ index 20221448..ce871551 100644
              Ok(opened) => return Ok(opened),
              Err(e) => failures.push(e),
          }
-@@ -359,19 +396,19 @@ enum NoDevice {
+@@ -359,19 +397,19 @@ enum NoDevice {
  /// all they get). Returns why the backend gave no device.
  async fn open_with_retry(
      backends: wgpu::Backends,
@@ -491,7 +492,7 @@ index 20221448..ce871551 100644
                  Ok(opened) => {
                      let info = opened.adapter.get_info();
                      if is_broken_haswell_vulkan(&info) {
-@@ -417,23 +454,24 @@ pub(crate) fn is_broken_haswell_vulkan(info: &wgpu::AdapterInfo) -> bool {
+@@ -417,23 +455,24 @@ pub(crate) fn is_broken_haswell_vulkan(info: &wgpu::AdapterInfo) -> bool {
  /// software adapter is taken only when `allow_cpu`.
  async fn open_backend(
      backends: wgpu::Backends,
@@ -519,7 +520,7 @@ index 20221448..ce871551 100644
          Ok(found) => found,
          Err(NoDevice::Failed(e)) => return Err(NoDevice::Failed(format!("{name} surface: {e}"))),
          Err(NoDevice::NoAdapter(e)) => return Err(NoDevice::NoAdapter(format!("{name}: {e}"))),
-@@ -452,7 +490,7 @@ async fn open_backend(
+@@ -452,7 +491,7 @@ async fn open_backend(
      // goes wrong keeps the FXC instance.
      let forced = dx12_compiler::forced();
      let dxc = if dx12_compiler::wants_dxc(&adapter.get_info(), forced) {
@@ -528,7 +529,7 @@ index 20221448..ce871551 100644
      } else {
          None
      };
-@@ -472,8 +510,9 @@ async fn open_backend(
+@@ -472,8 +511,9 @@ async fn open_backend(
      // that can is tried before the next backend (#13493).
      let mut tried = Vec::new();
      let mut adapter = adapter;
@@ -539,7 +540,7 @@ index 20221448..ce871551 100644
              Ok(adapted) => {
                  return Ok(Opened {
                      instance,
-@@ -521,22 +560,24 @@ async fn open_backend(
+@@ -521,22 +561,24 @@ async fn open_backend(
          );
      }
  }
@@ -571,7 +572,7 @@ index 20221448..ce871551 100644
      };
      let adapter = instance
          .request_adapter(&wgpu::RequestAdapterOptions {
-@@ -555,7 +596,7 @@ async fn surface_and_adapter(
+@@ -555,7 +597,7 @@ async fn surface_and_adapter(
  /// offers another GPU: the FXC instance stays.
  async fn open_dxc(
      fxc: &wgpu::AdapterInfo,
@@ -580,7 +581,7 @@ index 20221448..ce871551 100644
      offscreen: bool,
      open: impl FnOnce(wgpu::Dx12Compiler) -> wgpu::Instance,
  ) -> Option<(
-@@ -571,7 +612,7 @@ async fn open_dxc(
+@@ -571,7 +613,7 @@ async fn open_dxc(
          return None;
      };
      let instance = open(dx12_compiler::dxc(&dll));
@@ -589,7 +590,7 @@ index 20221448..ce871551 100644
          Ok((surface, adapter)) if dx12_compiler::same_adapter(fxc, &adapter.get_info()) => {
              log::info!(
                  "Sunrise renderer: DirectX 12 compiles shaders with DXC ({}) on this integrated GPU",
-@@ -595,8 +636,8 @@ async fn open_dxc(
+@@ -595,8 +637,8 @@ async fn open_dxc(
  const NO_GPU_DRIVER: &str = "No graphics driver with Vulkan, DirectX 12 or OpenGL found: Sunrise needs \
       a GPU driver with one of them. Install the latest driver for your NVIDIA, AMD or Intel GPU and \
       start the game again";
@@ -767,10 +768,30 @@ index 4b567e57..0a700370 100644
              device,
              reuse,
 diff --git a/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs b/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
-index f5444f2d..cb06a6f6 100644
+index f5444f2d..c790764b 100644
 --- a/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
 +++ b/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
-@@ -31,7 +31,15 @@ impl Renderer {
+@@ -1,6 +1,19 @@
+ use super::*;
+ 
+ impl Renderer {
++    /// Reconstruct the [`SurfaceSource`] backing this renderer (desktop window or embedded
++    /// external surface) so resource pack reloads and render-setting rebuilds can replace the
++    /// renderer on the same host surface.
++    pub fn surface_source(&self) -> Option<SurfaceSource> {
++        if let Some(window) = &self.window {
++            Some(SurfaceSource::Window(window.clone()))
++        } else {
++            self.external_surface.as_ref().map(|make| SurfaceSource::External {
++                make: make.clone(),
++                size: [self.config.width.max(1), self.config.height.max(1)],
++            })
++        }
++    }
+     /// Hand the window surface over to the renderer that replaces this one on
+     /// the same device (it takes `spare_surface`).
+     #[sunrise_mod_api_macros::replaceable]
+@@ -31,7 +44,15 @@ impl Renderer {
          self.surface = None;
          let surface = match spare {
              Some(surface) => surface,
@@ -835,10 +856,10 @@ index 268d9743..4576e2e8 100644
              )
 diff --git a/crates/sunrise-client/src/embed.rs b/crates/sunrise-client/src/embed.rs
 new file mode 100644
-index 00000000..212ef1cb
+index 00000000..56ba78b2
 --- /dev/null
 +++ b/crates/sunrise-client/src/embed.rs
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,230 @@
 +//! In-process embedding for hosts with no winit loop (`docs/SUNRISE.md`'s stage two:
 +//! iOS CAMetalLayer, Android Surface). `run_with`'s synchronous path parks the
 +//! [`ClientGame`] here instead of running its loop; the host drives it with an
@@ -1000,6 +1021,9 @@ index 00000000..212ef1cb
 +        self.ctl.flow.set(ControlFlow::Poll);
 +        self.game.idle(&self.ctl);
 +        if self.ctl.exit.get() {
++            if let Some(err) = self.game.embed_error() {
++                log::error!("sunrise-embed: game exited with error: {err}");
++            }
 +            return Step::Exit;
 +        }
 +        Step::Continue(
@@ -1178,7 +1202,7 @@ index f08ae344..1e0feb4c 100644
      logging::flush();
  }
 diff --git a/crates/sunrise-client/src/game.rs b/crates/sunrise-client/src/game.rs
-index d6afde9d..c0185a15 100644
+index d6afde9d..054cb211 100644
 --- a/crates/sunrise-client/src/game.rs
 +++ b/crates/sunrise-client/src/game.rs
 @@ -145,7 +145,7 @@ pub mod points {
@@ -1199,16 +1223,30 @@ index d6afde9d..c0185a15 100644
      /// Shared with an integrated server; `collision` and `motion` borrow from it.
      res: Arc<Resources>,
      rest_loader: Option<WorldRestLoader>,
-@@ -7639,7 +7639,7 @@ impl Game<'_> {
+@@ -7617,10 +7617,9 @@ impl Game<'_> {
+             return Err("the graphics device was lost again after recovery".into());
+         }
+         self.last_device_recovery = Some(now);
+-        let window = self
+-            .window
+-            .clone()
+-            .ok_or("no window for graphics recovery")?;
++        let source = self
++            .surface_source()
++            .ok_or("no surface for graphics recovery")?;
+         log::warn!("Sunrise: rebuilding the renderer after graphics device loss");
+         // Drop the old surface and device before opening another on this window.
+         let mut old = self
+@@ -7639,7 +7638,7 @@ impl Game<'_> {
          let display = old.display_reading();
          drop(old);
          let mut renderer = build_renderer(
 -            window,
-+            sunrise_client::gfx::SurfaceSource::Window(window),
++            source,
              self.options.offscreen,
              &self.pack,
              &self.gui,
-@@ -11782,9 +11782,14 @@ pub(crate) fn run_with(
+@@ -11782,9 +11781,14 @@ pub(crate) fn run_with(
      } else {
          Audio::with_device(&loaded.pack.source, &early_settings.sound_device)
      };
@@ -1225,7 +1263,7 @@ index d6afde9d..c0185a15 100644
          loaded.pack,
          gui,
          options,
-@@ -11806,6 +11811,38 @@ pub(crate) fn run_with(
+@@ -11806,6 +11810,38 @@ pub(crate) fn run_with(
                  sunrise_client::options_file::V::Bool(true),
              );
              game.settings.save(&Game::options_path());
@@ -1265,18 +1303,60 @@ index d6afde9d..c0185a15 100644
          run_event_loop(game)?;
      }
 diff --git a/crates/sunrise-client/src/game/interface/render_settings.rs b/crates/sunrise-client/src/game/interface/render_settings.rs
-index fd6d8215..cedad66d 100644
+index fd6d8215..dc75efad 100644
 --- a/crates/sunrise-client/src/game/interface/render_settings.rs
 +++ b/crates/sunrise-client/src/game/interface/render_settings.rs
-@@ -30,7 +30,7 @@ impl Game<'_> {
+@@ -23,14 +23,22 @@ impl<K: PartialEq> FrameAttempt<K> {
+ }
+ 
+ impl Game<'_> {
++    /// Surface source for rebuilding the renderer: desktop winit window, or the embedded
++    /// host's external surface (iOS CAMetalLayer / Android ANativeWindow).
++    pub(super) fn surface_source(&self) -> Option<sunrise_client::gfx::SurfaceSource> {
++        self.window
++            .clone()
++            .map(sunrise_client::gfx::SurfaceSource::Window)
++            .or_else(|| self.renderer.as_ref().and_then(|r| r.surface_source()))
++    }
+     pub(super) fn renderer_for(
+         &self,
+-        window: Arc<Window>,
++        source: sunrise_client::gfx::SurfaceSource,
+         pack: &PackResources,
          gui: &UiResources,
      ) -> Result<Renderer> {
          build_renderer(
 -            window,
-+            sunrise_client::gfx::SurfaceSource::Window(window),
++            source,
              self.options.offscreen,
              pack,
              gui,
+@@ -100,14 +108,14 @@ impl Game<'_> {
+     /// pipelines that come out the same and the world the old one holds (`Renderer::take_world`):
+     /// only what draws in the frame is made again, and no section is meshed again.
+     fn rebuild_renderer(&mut self) -> Result<()> {
+-        let Some(window) = self.window.clone() else {
++        let Some(source) = self.surface_source() else {
+             return Ok(());
+         };
+         let started = std::time::Instant::now();
+         if let Some(renderer) = &mut self.renderer {
+             renderer.release_surface();
+         }
+-        let mut renderer = match self.renderer_for(window, &self.pack, &self.gui) {
++        let mut renderer = match self.renderer_for(source, &self.pack, &self.gui) {
+             Ok(renderer) => renderer,
+             Err(error) => {
+                 if let Some(renderer) = &mut self.renderer {
+@@ -240,7 +248,7 @@ impl Game<'_> {
+     }
+ 
+     pub(super) fn new_renderer(&self, window: Arc<Window>) -> Result<Renderer> {
+-        self.renderer_for(window, &self.pack, &self.gui)
++        self.renderer_for(sunrise_client::gfx::SurfaceSource::Window(window), &self.pack, &self.gui)
+     }
+ 
+     /// A renderer made again from the resources loaded takes over: what named the old one's
 diff --git a/crates/sunrise-client/src/game/runtime/control.rs b/crates/sunrise-client/src/game/runtime/control.rs
 index 90b602bc..a68a5863 100644
 --- a/crates/sunrise-client/src/game/runtime/control.rs
@@ -1318,10 +1398,10 @@ index 90b602bc..a68a5863 100644
      if let Some(code) = sunrise_client::keybinds::key_code(&name) {
 diff --git a/crates/sunrise-client/src/game/runtime/embed.rs b/crates/sunrise-client/src/game/runtime/embed.rs
 new file mode 100644
-index 00000000..8360743b
+index 00000000..9f14b2d9
 --- /dev/null
 +++ b/crates/sunrise-client/src/game/runtime/embed.rs
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,274 @@
 +//! Synthetic input for an embedded host: a game with no window and no winit loop
 +//! (docs/SUNRISE.md's stage two — iOS CAMetalLayer, Android Surface). The host drives
 +//! [`ClientGame::idle`] on its own loop (the headless loop's shape) and calls these
@@ -1591,6 +1671,10 @@ index 00000000..8360743b
 +    pub(crate) fn embed_is_grabbed(&self) -> bool {
 +        self.title.is_none() && self.screen == Screen::Playing
 +    }
++
++    pub(crate) fn embed_error(&self) -> Option<String> {
++        self.error.as_ref().map(|e| e.to_string())
++    }
 +}
 diff --git a/crates/sunrise-client/src/game/runtime/event_loop.rs b/crates/sunrise-client/src/game/runtime/event_loop.rs
 index 03239972..771685e9 100644
@@ -1728,15 +1812,21 @@ index f13d544b..7412d125 100644
              let action = match (event.state, event.repeat) {
                  (winit::event::ElementState::Released, _) => mod_api::KeyAction::Release,
 diff --git a/crates/sunrise-client/src/game/world/packs/mod.rs b/crates/sunrise-client/src/game/world/packs/mod.rs
-index c4fd05e7..e7d6a120 100644
+index c4fd05e7..f1df7932 100644
 --- a/crates/sunrise-client/src/game/world/packs/mod.rs
 +++ b/crates/sunrise-client/src/game/world/packs/mod.rs
-@@ -519,7 +519,7 @@ impl Game<'_> {
-             .clone()
-             .map(|window| {
+@@ -515,11 +515,10 @@ impl Game<'_> {
+             renderer.release_surface();
+         }
+         let renderer = match self
+-            .window
+-            .clone()
+-            .map(|window| {
++            .surface_source()
++            .map(|source| {
                  build_renderer(
 -                    window,
-+                    sunrise_client::gfx::SurfaceSource::Window(window),
++                    source,
                      self.options.offscreen,
                      &pack,
                      &gui,
@@ -1844,7 +1934,7 @@ index 77dad598..1051208f 100644
      #[test]
      fn the_frame_average_is_sent_as_unknown() {
 diff --git a/crates/sunrise-mod-package/src/manifest.rs b/crates/sunrise-mod-package/src/manifest.rs
-index fe6a67c9..4061673b 100644
+index fe6a67c9..0bd9032a 100644
 --- a/crates/sunrise-mod-package/src/manifest.rs
 +++ b/crates/sunrise-mod-package/src/manifest.rs
 @@ -27,6 +27,8 @@ use std::{
@@ -1894,7 +1984,25 @@ index fe6a67c9..4061673b 100644
              if text.len() as u64 > MAX_MANIFEST {
                  return Err(format!("{MANIFEST}: over {} MiB", MAX_MANIFEST >> 20));
              }
-@@ -1121,8 +1130,15 @@ impl Package {
+@@ -1056,8 +1065,16 @@ impl Package {
+             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+             let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+             let mode = entry.unix_mode().unwrap_or_default();
+-            entries.push((name.clone(), entry.size(), entry.is_dir()));
+             let first = name.split('/').next().unwrap_or("");
++            if matches!(
++                first,
++                "tests" | "test" | "docs" | "scripts" | "tools" | ".git" | ".github" | "__MACOSX"
++            ) || name == ".DS_Store"
++                || name.ends_with("/.DS_Store")
++            {
++                continue;
++            }
++            entries.push((name.clone(), entry.size(), entry.is_dir()));
+             if matches!(
+                 first,
+                 "sunrise-native.json" | "horizon-mixin.toml" | "native" | "rust"
+@@ -1121,8 +1138,15 @@ impl Package {
              }
          }
          let mut toml = String::new();
@@ -1912,7 +2020,7 @@ index fe6a67c9..4061673b 100644
              .take(MAX_MANIFEST + 1)
              .read_to_string(&mut toml)
              .map_err(|e| format!("{MANIFEST}: {e}"))?;
-@@ -1161,6 +1177,7 @@ impl Package {
+@@ -1161,6 +1185,7 @@ impl Package {
                  }
                  if !directory {
                      if name != MANIFEST
@@ -1920,7 +2028,7 @@ index fe6a67c9..4061673b 100644
                          && name != crate::layouts::FILE
                          && name != USES_FILE
                          && name != "icon.png"
-@@ -1604,7 +1621,7 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
+@@ -1604,7 +1629,7 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
      let mut found: Vec<PathBuf> = read
          .flatten()
          .map(|e| e.path())
@@ -1929,6 +2037,31 @@ index fe6a67c9..4061673b 100644
          .collect();
      found.sort();
      found
+@@ -2481,6 +2506,24 @@ issues = \"http://example.org/issues\"
+         }
+     }
+ 
++    #[test]
++    fn archive_auxiliary_test_scripts_are_ignored() {
++        use std::io::Write;
++        let root = std::env::temp_dir().join(format!("sunrise-mods-aux-{}", std::process::id()));
++        std::fs::create_dir_all(&root).unwrap();
++        let path = root.join("ae2.smod");
++        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
++        let options = zip::write::SimpleFileOptions::default().system(zip::System::Unix);
++        zip.start_file(MANIFEST, options).unwrap();
++        zip.write_all(EXAMPLE.as_bytes()).unwrap();
++        zip.start_file("tests/addons/advanced_ae/ingame.sh", options.unix_permissions(0o755))
++            .unwrap();
++        zip.write_all(b"#!/bin/sh\necho ok\n").unwrap();
++        zip.finish().unwrap();
++        assert_eq!(Package::read(&path).unwrap().manifest.id, "ruby");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn archive_links_and_executable_modes_are_refused() {
+         use std::io::Write;
 diff --git a/crates/sunrise-mod-package/src/manifest/wasm.rs b/crates/sunrise-mod-package/src/manifest/wasm.rs
 index 9e33d874..f7fb7c1b 100644
 --- a/crates/sunrise-mod-package/src/manifest/wasm.rs

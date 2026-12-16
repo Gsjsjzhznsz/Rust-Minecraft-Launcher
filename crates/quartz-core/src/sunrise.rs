@@ -468,7 +468,7 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.17-pr100-wasm-std";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.17-pr102-pack-reload-surface";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
