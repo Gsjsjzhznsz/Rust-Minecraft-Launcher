@@ -7291,7 +7291,7 @@ async fn launch_game(
         if needs_auth {
             if let Ok(Some(acc)) = auth::active_account() {
                 let client = meta::http_client();
-                if let Some(server) = acc.auth_server.as_deref() {
+                if let Some(server) = acc.authlib_server.as_deref() {
                     if let Some(b64) = auth::authlib::prefetch_metadata_b64(&client, server).await {
                         authlib_prefetched = Some(b64);
                         let _ = app.emit(
