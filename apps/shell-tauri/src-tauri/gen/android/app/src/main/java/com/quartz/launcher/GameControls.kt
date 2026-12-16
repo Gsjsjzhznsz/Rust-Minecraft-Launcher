@@ -5,10 +5,15 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.content.res.ColorStateList
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.animation.DecelerateInterpolator
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -21,6 +26,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import org.json.JSONObject
@@ -100,12 +106,35 @@ class GameControls(
     /** 右下动作键（跳跃/潜行/丢弃/副手/攻击，仅 grab 模式显示）。 */
     private val actions: LinearLayout
 
-    // ---- v0.2.43 游戏内悬浮球 + 菜单（对标 FCL MenuView / ZL2 GameBall）----
-    // 同 Activity overlay 层内实现（GameControls 兄弟子视图），无需
-    // SYSTEM_ALERT_WINDOW 权限；拖拽移动，轻点展开：返回启动器/键盘/截图/
-    // 灵敏度/联机状态（读 game_root/multiplayer-status.json，Rust 心跳刷新）。
-    private lateinit var menuBall: View
+    // ---- v0.2.43 -> v0.3.0 游戏内悬浮球 + FCL/ZL2 融合菜单 ----
+    // 采用安全区归一化坐标（0..1）+ TOP|START 零边距定位，彻底消除 insets/旋转/
+    // Gravity 混用导致的偏移；支持磁吸贴边、闲置半隐、位置锁定与实时参数滑块。
+    private lateinit var menuBackdrop: View
+    private lateinit var menuBall: QuartzFloatingBallView
     private lateinit var menuPanel: LinearLayout
+    private var ballConfig = ControlLayoutStore.FloatingBallConfig()
+    private var ballDragging = false
+    private var ballTucked = false
+    private val ballIdleHandler = Handler(Looper.getMainLooper())
+    private val ballIdleRunnable = Runnable { applyBallIdleHide() }
+    private val layoutBaseAlphas = mutableMapOf<View, Float>()
+
+    // 菜单内动态状态控件引用（展开或状态变化时同步刷新）
+    private var menuModeBadge: TextView? = null
+    private var menuHideBtn: TextView? = null
+    private var menuVmBtn: TextView? = null
+    private var menuGrabBtn: TextView? = null
+    private var menuSprintBtn: TextView? = null
+    private var menuHoldBtn: TextView? = null
+    private var menuSnapBtn: TextView? = null
+    private var menuAutoHideBtn: TextView? = null
+    private var menuLockBtn: TextView? = null
+    private var menuLookLabel: TextView? = null
+    private var menuLookSeek: SeekBar? = null
+    private var menuCursorLabel: TextView? = null
+    private var menuCursorSeek: SeekBar? = null
+    private var menuOpacityLabel: TextView? = null
+    private var menuOpacitySeek: SeekBar? = null
 
     init {
         // v0.2.9：光标允许画进 padding 区（状态栏/手势条上层），边缘触摸不裁剪
@@ -164,6 +193,10 @@ class GameControls(
             if (!cursorFollowed && cursorView.visibility == View.VISIBLE) centerCursor()
             if (activeLayout != null && width >= 320 && height >= 200) {
                 post { repositionLayoutButtons() }
+            }
+            post {
+                applyBallNormalizedPosition(animate = false)
+                layoutMenuPanel()
             }
             insets
         }
@@ -272,11 +305,29 @@ class GameControls(
         // 以默认 VISIBLE 状态叠在菜单上（实机截图确认）。
         setGrabbed(false)
 
-        // ---- v0.2.43：悬浮球 + 菜单（最后加入保证 Z 序在所有控件之上）----
+        // ---- v0.3.0：悬浮球 + FCL/ZL2 融合菜单（最后加入保证 Z 序置顶）----
+        ballConfig = ControlLayoutStore.readFloatingBallConfig(context)
+        menuBackdrop = View(context).apply {
+            setBackgroundColor(0x6606080D)
+            layoutParams = LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            elevation = dp(11).toFloat()
+            visibility = View.GONE
+            setOnClickListener { setMenuPanelOpen(false) }
+        }
         menuPanel = buildMenuPanel()
         menuBall = makeMenuBall()
+        addView(menuBackdrop)
         addView(menuPanel)
         addView(menuBall)
+        applyControlsOpacity()
+        post {
+            applyBallNormalizedPosition(animate = false)
+            layoutMenuPanel()
+            scheduleBallIdleHide()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -284,6 +335,10 @@ class GameControls(
         // v0.2.41：JSON 布局按钮坐标按新内容区重算（画布等比缩放）
         if (activeLayout != null && w > 0 && h > 0) {
             repositionLayoutButtons()
+        }
+        if (w > 0 && h > 0) {
+            applyBallNormalizedPosition(animate = false)
+            layoutMenuPanel()
         }
         if (cursorView.visibility != View.VISIBLE) return
         if (!cursorFollowed) {
@@ -349,6 +404,9 @@ class GameControls(
             ?: ControlLayoutStore.readVirtualMouseEnabled(context)
         cursorView.visibility = if (!grabbed && vmOn) View.VISIBLE else View.GONE
         refreshButtonVisibilities(grabbed)
+        if (::menuPanel.isInitialized && menuPanel.visibility == View.VISIBLE) {
+            refreshMenuPanelState()
+        }
         // 始终保持容器 alpha = 1f，避免 Android 在 SurfaceView 上方创建全屏离屏合成层导致虚拟鼠标开启后画面发白
     }
 
@@ -383,6 +441,7 @@ class GameControls(
             tv.text = if (enabled) "$base·开" else "$base·关"
             tv.background = keyStyle(active = enabled)
         }
+        refreshMenuPanelState()
     }
 
     /** 切换虚拟鼠标（开=触控板相对拖动+轻点点击；关=直接触碰）并持久化。 */
@@ -546,6 +605,7 @@ class GameControls(
         val buttons = ControlLayoutStore.parseButtons(layout)
         layoutButtons.forEach { removeView(it.view) }
         layoutButtons.clear()
+        layoutBaseAlphas.clear()
         val scale = layoutScale()
         val contentW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         val contentH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
@@ -565,11 +625,14 @@ class GameControls(
                     topMargin = anchoredY(b.optInt("y", 0), h, scale, contentH)
                 }
             }
-            view.alpha = b.optDouble("opacity", 1.0).toFloat().coerceIn(0.1f, 1.0f)
+            val baseAlpha = b.optDouble("opacity", 1.0).toFloat().coerceIn(0.1f, 1.0f)
+            layoutBaseAlphas[view] = baseAlpha
+            view.alpha = (baseAlpha * ballConfig.controlsOpacity).coerceIn(0.1f, 1.0f)
             view.elevation = dp(4).toFloat()
             addView(view)
             layoutButtons.add(entry)
         }
+        bringMenuViewsToFront()
         setGrabbed(if (GameIpc.sunriseDirect) isGrabbedState else GameHost.grabbed)
     }
 
@@ -1309,56 +1372,164 @@ class GameControls(
     }
 
     // =====================================================================
-    // v0.2.43 游戏内悬浮球 + 菜单
+    // v0.3.0 游戏内悬浮球 + FCL / ZL2 融合极简描边菜单
     // =====================================================================
 
-    /** 悬浮球（可拖拽；轻点展开/收起菜单）。 */
-    private fun makeMenuBall(): View {
-        val ball = TextView(context).apply {
-            text = "☰"
-            gravity = Gravity.CENTER
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x99202A3C.toInt())
-                setStroke(dp(1), 0x66628895.toInt())
+    private fun bringMenuViewsToFront() {
+        if (::menuBackdrop.isInitialized) menuBackdrop.bringToFront()
+        if (::menuPanel.isInitialized) menuPanel.bringToFront()
+        if (::menuBall.isInitialized) menuBall.bringToFront()
+    }
+
+    private fun applyControlsOpacity() {
+        val factor = ballConfig.controlsOpacity.coerceIn(0.15f, 1.0f)
+        if (layoutButtons.isNotEmpty()) {
+            for (entry in layoutButtons) {
+                val base = layoutBaseAlphas[entry.view] ?: 1.0f
+                entry.view.alpha = (base * factor).coerceIn(0.1f, 1.0f)
             }
-            layoutParams = LayoutParams(dp(42), dp(42), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                rightMargin = dp(2)
+        } else {
+            for (v in classicViews) {
+                v.alpha = factor
             }
-            elevation = dp(10).toFloat()
+        }
+    }
+
+    /** 悬浮球安全区可移动范围（容器绝对坐标，扣除刘海/状态栏/手势条）。 */
+    private fun safeBallBounds(): RectF {
+        val ballSize = dp(44).toFloat()
+        val margin = dp(8).toFloat()
+        val minX = paddingLeft + margin
+        val maxX = (width - paddingRight - margin - ballSize).coerceAtLeast(minX)
+        val minY = paddingTop + margin
+        val maxY = (height - paddingBottom - margin - ballSize).coerceAtLeast(minY)
+        return RectF(minX, minY, maxX, maxY)
+    }
+
+    /** 按归一化安全区坐标 (0..1) 精确放置悬浮球（彻底解决 insets / 旋转偏移）。 */
+    private fun applyBallNormalizedPosition(animate: Boolean) {
+        if (!::menuBall.isInitialized || width <= 0 || height <= 0 || ballDragging) return
+        val bounds = safeBallBounds()
+        val absX = bounds.left + ballConfig.normX.coerceIn(0f, 1f) * (bounds.right - bounds.left)
+        val absY = bounds.top + ballConfig.normY.coerceIn(0f, 1f) * (bounds.bottom - bounds.top)
+        // LayoutParams 为 Gravity.TOP|START 且零边距 -> view.left=paddingLeft, view.top=paddingTop
+        val targetTx = absX - paddingLeft
+        val targetTy = absY - paddingTop
+        menuBall.animate().cancel()
+        if (animate) {
+            menuBall.animate()
+                .translationX(targetTx)
+                .translationY(targetTy)
+                .alpha(1f)
+                .setDuration(200)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            menuBall.translationX = targetTx
+            menuBall.translationY = targetTy
+        }
+        ballTucked = false
+    }
+
+    private fun wakeBall() {
+        ballIdleHandler.removeCallbacks(ballIdleRunnable)
+        if (!::menuBall.isInitialized) return
+        if (ballTucked || menuBall.alpha < 0.99f) {
+            ballTucked = false
+            applyBallNormalizedPosition(animate = true)
+            menuBall.animate().alpha(1f).setDuration(140).start()
+        }
+    }
+
+    private fun scheduleBallIdleHide() {
+        ballIdleHandler.removeCallbacks(ballIdleRunnable)
+        if (!ballConfig.autoHide || !::menuPanel.isInitialized || menuPanel.visibility == View.VISIBLE) return
+        ballIdleHandler.postDelayed(ballIdleRunnable, 3200L)
+    }
+
+    private fun applyBallIdleHide() {
+        if (!ballConfig.autoHide || ballDragging || !::menuBall.isInitialized) return
+        if (::menuPanel.isInitialized && menuPanel.visibility == View.VISIBLE) return
+        val bounds = safeBallBounds()
+        val absX = bounds.left + ballConfig.normX.coerceIn(0f, 1f) * (bounds.right - bounds.left)
+        val absY = bounds.top + ballConfig.normY.coerceIn(0f, 1f) * (bounds.bottom - bounds.top)
+        val tuckOffset = when {
+            ballConfig.normX <= 0.08f -> -dp(12).toFloat()
+            ballConfig.normX >= 0.92f -> dp(12).toFloat()
+            else -> 0f
+        }
+        ballTucked = true
+        menuBall.animate()
+            .translationX(absX - paddingLeft + tuckOffset)
+            .translationY(absY - paddingTop)
+            .alpha(0.42f)
+            .setDuration(260)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    /** 悬浮球（极简描边石英晶体图标；精确安全区拖拽 + 磁吸贴边 + 闲置半隐）。 */
+    private fun makeMenuBall(): QuartzFloatingBallView {
+        val ball = QuartzFloatingBallView(context).apply {
+            layoutParams = LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.START)
+            elevation = dp(14).toFloat()
+            isLocked = ballConfig.locked
+            isControlsHidden = guiHidden
         }
         var downRawX = 0f
         var downRawY = 0f
-        var baseTx = 0f
-        var baseTy = 0f
+        var startAbsX = 0f
+        var startAbsY = 0f
         var moved = false
         ball.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     parent?.requestDisallowInterceptTouchEvent(true)
+                    wakeBall()
                     downRawX = ev.rawX
                     downRawY = ev.rawY
-                    baseTx = v.translationX
-                    baseTy = v.translationY
+                    startAbsX = paddingLeft + v.translationX
+                    startAbsY = paddingTop + v.translationY
                     moved = false
+                    v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (ballConfig.locked) return@setOnTouchListener true
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
                     if (moved || kotlin.math.abs(dx) > dp(6) || kotlin.math.abs(dy) > dp(6)) {
                         moved = true
-                        v.translationX = baseTx + dx
-                        v.translationY = baseTy + dy
+                        ballDragging = true
+                        val bounds = safeBallBounds()
+                        val nx = (startAbsX + dx).coerceIn(bounds.left, bounds.right)
+                        val ny = (startAbsY + dy).coerceIn(bounds.top, bounds.bottom)
+                        v.translationX = nx - paddingLeft
+                        v.translationY = ny - paddingTop
+                        val spanX = (bounds.right - bounds.left).coerceAtLeast(1f)
+                        val spanY = (bounds.bottom - bounds.top).coerceAtLeast(1f)
+                        ballConfig = ballConfig.copy(
+                            normX = ((nx - bounds.left) / spanX).coerceIn(0f, 1f),
+                            normY = ((ny - bounds.top) / spanY).coerceIn(0f, 1f),
+                        )
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!moved) toggleMenuPanel()
-                    clampBall()
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                    if (!moved) {
+                        ballDragging = false
+                        toggleMenuPanel()
+                    } else {
+                        ballDragging = false
+                        if (ballConfig.autoSnap) {
+                            val snappedX = if (ballConfig.normX < 0.5f) 0f else 1f
+                            ballConfig = ballConfig.copy(normX = snappedX)
+                        }
+                        applyBallNormalizedPosition(animate = true)
+                        ControlLayoutStore.writeFloatingBallConfig(context, ballConfig)
+                        scheduleBallIdleHide()
+                    }
                     true
                 }
                 else -> false
@@ -1367,82 +1538,464 @@ class GameControls(
         return ball
     }
 
-    /** 菜单面板（球左侧弹出；按钮垂直列）。 */
+    /** 极简描边小标签样式（菜单内快捷按键 / 开关胶囊）。 */
+    private fun menuPillStyle(active: Boolean = false, danger: Boolean = false): GradientDrawable =
+        GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            val fill = when {
+                danger -> 0x33EF4444
+                active -> 0x3838BDF8
+                else -> 0xCC161922.toInt()
+            }
+            val stroke = when {
+                danger -> 0xAAEF4444.toInt()
+                active -> 0xCC38BDF8.toInt()
+                else -> 0x33FFFFFF
+            }
+            setColor(fill)
+            setStroke((1.0f * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
+        }
+
+    private fun makeMenuSectionTitle(title: String): TextView =
+        TextView(context).apply {
+            text = title
+            textSize = 10.5f
+            letterSpacing = 0.08f
+            setTextColor(0xFF8B95A8.toInt())
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(2), dp(8), dp(2), dp(4))
+        }
+
+    private fun makeMenuPill(
+        label: String,
+        active: Boolean = false,
+        danger: Boolean = false,
+        heightDp: Int = 34,
+        onClick: () -> Unit
+    ): TextView =
+        TextView(context).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 11.5f
+            maxLines = 1
+            setTextColor(
+                when {
+                    danger -> 0xFFFCA5A5.toInt()
+                    active -> 0xFFE0F2FE.toInt()
+                    else -> 0xFFE2E8F0.toInt()
+                }
+            )
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = menuPillStyle(active = active, danger = danger)
+            setPadding(dp(6), 0, dp(6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(heightDp), 1f).apply {
+                setMargins(dp(3), dp(3), dp(3), dp(3))
+            }
+            setOnClickListener { onClick() }
+        }
+
+    private fun styleMenuPill(tv: TextView?, label: String, active: Boolean, danger: Boolean = false) {
+        tv ?: return
+        tv.text = label
+        tv.background = menuPillStyle(active = active, danger = danger)
+        tv.setTextColor(
+            when {
+                danger -> 0xFFFCA5A5.toInt()
+                active -> 0xFFE0F2FE.toInt()
+                else -> 0xFFE2E8F0.toInt()
+            }
+        )
+    }
+
+    private fun tapGlfwKey(glfw: Int) {
+        GameIpc.key(glfw, 0, 1, 0)
+        GameIpc.key(glfw, 0, 0, 0)
+    }
+
+    private fun layoutMenuPanel() {
+        if (!::menuPanel.isInitialized || width <= 0 || height <= 0) return
+        val contentW = (width - paddingLeft - paddingRight).coerceAtLeast(dp(220))
+        val contentH = (height - paddingTop - paddingBottom).coerceAtLeast(dp(180))
+        val targetW = minOf(dp(360), contentW - dp(24)).coerceAtLeast(dp(220))
+        val maxH = (contentH - dp(24)).coerceAtLeast(dp(180))
+        val lp = menuPanel.layoutParams as? LayoutParams ?: return
+        if (lp.width != targetW) {
+            lp.width = targetW
+            menuPanel.layoutParams = lp
+        }
+        val scroll = menuPanel.getChildAt(1)
+        if (scroll is ScrollView) {
+            val slp = scroll.layoutParams as? LinearLayout.LayoutParams
+            val scrollMaxH = (maxH - dp(54)).coerceAtLeast(dp(120))
+            if (slp != null && slp.height != scrollMaxH) {
+                slp.height = scrollMaxH
+                scroll.layoutParams = slp
+            }
+        }
+    }
+
+    /** FCL + ZL2 融合极简描边悬浮菜单（居中自适应 + 内部滚动，适配所有横竖屏）。 */
     private fun buildMenuPanel(): LinearLayout {
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setColor(0xE6141A26.toInt())
-                setStroke(dp(1), 0x66628895.toInt())
+                cornerRadius = dp(16).toFloat()
+                setColor(0xF0101116.toInt())
+                setStroke((1.1f * resources.displayMetrics.density).toInt().coerceAtLeast(1), 0x3DFFFFFF)
             }
-            setPadding(dp(5), dp(5), dp(5), dp(5))
-            layoutParams = LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER_VERTICAL or Gravity.END
-            ).apply {
-                rightMargin = dp(46)
-            }
-            elevation = dp(12).toFloat()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LayoutParams(dp(348), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            elevation = dp(13).toFloat()
             visibility = View.GONE
+            isClickable = true
         }
-        fun addBtn(label: String, onClick: () -> Unit) {
-            val b = baseButton(label)
-            b.layoutParams = LinearLayout.LayoutParams(dp(96), dp(42)).apply {
-                setMargins(dp(3), dp(3), dp(3), dp(3))
+
+        // 顶栏：极简标题 + 实时模式徽标 + 关闭按钮
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(6))
+        }
+        val title = TextView(context).apply {
+            text = "Quartz 悬浮菜单"
+            textSize = 13.5f
+            setTextColor(0xFFF8FAFC.toInt())
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val modeBadge = TextView(context).apply {
+            text = "菜单模式"
+            textSize = 10.5f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(0x2638BDF8)
+                setStroke(1, 0x6638BDF8)
             }
-            b.setOnClickListener { onClick() }
-            panel.addView(b)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
         }
-        addBtn("返回启动器") {
-            panel.visibility = View.GONE
-            if (GameIpc.sdlDirect || GameIpc.sunriseDirect) {
-                try {
-                    val i = android.content.Intent(context, MainActivity::class.java).apply {
-                        addFlags(
-                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                                android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                        )
+        menuModeBadge = modeBadge
+        val closeBtn = TextView(context).apply {
+            text = "✕"
+            gravity = Gravity.CENTER
+            textSize = 13f
+            setTextColor(0xFF94A3B8.toInt())
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                leftMargin = dp(8)
+            }
+            setOnClickListener { setMenuPanelOpen(false) }
+        }
+        header.addView(title)
+        header.addView(modeBadge)
+        header.addView(closeBtn)
+        panel.addView(header)
+
+        // 中部可滚动内容区
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(260)
+            )
+        }
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        // 1. FCL/ZL2 快捷按键条（两行 8 键）
+        body.addView(makeMenuSectionTitle("快捷按键"))
+        body.addView(row().apply {
+            addView(makeMenuPill("Esc 暂停") { setMenuPanelOpen(false); tapGlfwKey(256) })
+            addView(makeMenuPill("F3 调试") { setMenuPanelOpen(false); tapGlfwKey(292) })
+            addView(makeMenuPill("F5 视角") { setMenuPanelOpen(false); tapGlfwKey(294) })
+            addView(makeMenuPill("Tab 列表") { setMenuPanelOpen(false); tapGlfwKey(258) })
+        })
+        body.addView(row().apply {
+            addView(makeMenuPill("F1 藏HUD") { setMenuPanelOpen(false); tapGlfwKey(290) })
+            addView(makeMenuPill("F2 截图") { setMenuPanelOpen(false); tapGlfwKey(291) })
+            addView(makeMenuPill("聊天+键盘") {
+                setMenuPanelOpen(false)
+                tapGlfwKey(84)
+                postDelayed({ toggleIme() }, 90L)
+            })
+            addView(makeMenuPill("软键盘") { setMenuPanelOpen(false); toggleIme() })
+        })
+
+        // 2. 操控与模式开关（FCL + ZL2 常用功能）
+        body.addView(makeMenuSectionTitle("操控与模式"))
+        body.addView(row().apply {
+            menuHideBtn = makeMenuPill("隐藏按键") {
+                guiHidden = !guiHidden
+                menuBall.isControlsHidden = guiHidden
+                refreshButtonVisibilities()
+                refreshMenuPanelState()
+            }
+            menuVmBtn = makeMenuPill("虚拟鼠标") {
+                toggleVirtualMouse()
+                refreshMenuPanelState()
+            }
+            menuGrabBtn = makeMenuPill("切换模式") {
+                setGrabbed(!isGrabbedState)
+                refreshMenuPanelState()
+            }
+            addView(menuHideBtn)
+            addView(menuVmBtn)
+            addView(menuGrabBtn)
+        })
+        body.addView(row().apply {
+            menuSprintBtn = makeMenuPill("自动疾跑") {
+                sprinting = !sprinting
+                forwardKey(KeyEvent.KEYCODE_CTRL_LEFT, if (sprinting) 1 else 0)
+                refreshMenuPanelState()
+            }
+            menuHoldBtn = makeMenuPill("持续攻击") {
+                holdLeft = !holdLeft
+                GameIpc.mouse(0, if (holdLeft) 1 else 0, 0)
+                refreshMenuPanelState()
+            }
+            addView(menuSprintBtn)
+            addView(menuHoldBtn)
+            addView(makeMenuPill("切换布局") { showLayoutPickerDialog() })
+        })
+
+        // 3. 实时参数滑块（灵敏度 + 按键透明度）
+        body.addView(makeMenuSectionTitle("实时调节"))
+        fun addInlineSlider(
+            labelPrefix: String,
+            maxSteps: Int,
+            onProgress: (Int) -> Unit,
+            onStop: () -> Unit
+        ): Pair<TextView, SeekBar> {
+            val lbl = TextView(context).apply {
+                text = labelPrefix
+                textSize = 11f
+                setTextColor(0xFFCBD5E1.toInt())
+                setPadding(dp(4), dp(4), dp(4), 0)
+            }
+            val sb = SeekBar(context).apply {
+                max = maxSteps
+                thumbTintList = ColorStateList.valueOf(0xFF38BDF8.toInt())
+                progressTintList = ColorStateList.valueOf(0xFF38BDF8.toInt())
+                progressBackgroundTintList = ColorStateList.valueOf(0x33FFFFFF)
+                setPadding(dp(8), dp(2), dp(8), dp(4))
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (fromUser) onProgress(progress)
                     }
-                    context.startActivity(i)
-                } catch (_: Throwable) {}
-            } else {
-                MainActivity.minimizeGameSurfaceStatic()
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) { onStop() }
+                })
             }
+            body.addView(lbl)
+            body.addView(sb)
+            return lbl to sb
         }
-        addBtn("结束游戏") { GameIpc.stopGame() }
-        val vmBtn = mouseToggleButton("虚拟鼠标")
-        vmBtn.layoutParams = LinearLayout.LayoutParams(dp(96), dp(42)).apply {
-            setMargins(dp(3), dp(3), dp(3), dp(3))
-        }
-        panel.addView(vmBtn)
-        addBtn("键盘") { toggleIme() }
-        // GLFW_KEY_F2 = 291，MC 截图键
-        addBtn("截图") { GameIpc.key(291, 0, 1, 0); GameIpc.key(291, 0, 0, 0) }
-        addBtn("灵敏度") { showSensPanel() }
-        addBtn("联机") { showMpPanel() }
-        addBtn("收起") { panel.visibility = View.GONE }
+
+        val (lookLbl, lookSb) = addInlineSlider(
+            "视角灵敏度：1.00x", 280,
+            onProgress = { p ->
+                val v = 0.2f + p / 280f * 2.8f
+                val cur = gameView?.cursorSensitivity ?: ControlLayoutStore.readSensitivity(context).second
+                gameView?.lookSensitivity = v
+                onSensitivityChanged?.invoke(v, cur)
+                menuLookLabel?.text = "视角灵敏度：%.2fx".format(v)
+            },
+            onStop = {
+                val lv = 0.2f + (menuLookSeek?.progress ?: 80) / 280f * 2.8f
+                val cv = 0.2f + (menuCursorSeek?.progress ?: 80) / 280f * 2.8f
+                ControlLayoutStore.writeSensitivity(context, lv, cv)
+            }
+        )
+        menuLookLabel = lookLbl
+        menuLookSeek = lookSb
+
+        val (curLbl, curSb) = addInlineSlider(
+            "光标灵敏度：1.00x", 280,
+            onProgress = { p ->
+                val v = 0.2f + p / 280f * 2.8f
+                val look = gameView?.lookSensitivity ?: ControlLayoutStore.readSensitivity(context).first
+                gameView?.cursorSensitivity = v
+                onSensitivityChanged?.invoke(look, v)
+                menuCursorLabel?.text = "光标灵敏度：%.2fx".format(v)
+            },
+            onStop = {
+                val lv = 0.2f + (menuLookSeek?.progress ?: 80) / 280f * 2.8f
+                val cv = 0.2f + (menuCursorSeek?.progress ?: 80) / 280f * 2.8f
+                ControlLayoutStore.writeSensitivity(context, lv, cv)
+            }
+        )
+        menuCursorLabel = curLbl
+        menuCursorSeek = curSb
+
+        val (opLbl, opSb) = addInlineSlider(
+            "按键透明度：100%", 85,
+            onProgress = { p ->
+                val op = (0.15f + p / 100f).coerceIn(0.15f, 1.0f)
+                ballConfig = ballConfig.copy(controlsOpacity = op)
+                applyControlsOpacity()
+                menuOpacityLabel?.text = "按键透明度：${(op * 100).toInt()}%"
+            },
+            onStop = {
+                ControlLayoutStore.writeFloatingBallConfig(context, ballConfig)
+            }
+        )
+        menuOpacityLabel = opLbl
+        menuOpacitySeek = opSb
+
+        // 4. 悬浮球体验开关
+        body.addView(makeMenuSectionTitle("悬浮球设置"))
+        body.addView(row().apply {
+            menuSnapBtn = makeMenuPill("贴边吸附") {
+                ballConfig = ballConfig.copy(autoSnap = !ballConfig.autoSnap)
+                if (ballConfig.autoSnap) {
+                    ballConfig = ballConfig.copy(normX = if (ballConfig.normX < 0.5f) 0f else 1f)
+                    applyBallNormalizedPosition(animate = true)
+                }
+                ControlLayoutStore.writeFloatingBallConfig(context, ballConfig)
+                refreshMenuPanelState()
+            }
+            menuAutoHideBtn = makeMenuPill("闲置半隐") {
+                ballConfig = ballConfig.copy(autoHide = !ballConfig.autoHide)
+                ControlLayoutStore.writeFloatingBallConfig(context, ballConfig)
+                refreshMenuPanelState()
+            }
+            menuLockBtn = makeMenuPill("锁定位置") {
+                ballConfig = ballConfig.copy(locked = !ballConfig.locked)
+                menuBall.isLocked = ballConfig.locked
+                ControlLayoutStore.writeFloatingBallConfig(context, ballConfig)
+                refreshMenuPanelState()
+            }
+            addView(menuSnapBtn)
+            addView(menuAutoHideBtn)
+            addView(menuLockBtn)
+            addView(makeMenuPill("归位") {
+                ballConfig = ballConfig.copy(normX = 1.0f, normY = 0.28f)
+                applyBallNormalizedPosition(animate = true)
+                ControlLayoutStore.writeFloatingBallConfig(context, ballConfig)
+            })
+        })
+
+        // 5. 会话与系统工具
+        body.addView(makeMenuSectionTitle("会话与工具"))
+        body.addView(row().apply {
+            addView(makeMenuPill("联机状态") { showMpPanel() })
+            addView(makeMenuPill("返回启动器") {
+                setMenuPanelOpen(false)
+                if (GameIpc.sdlDirect || GameIpc.sunriseDirect) {
+                    try {
+                        val i = android.content.Intent(context, MainActivity::class.java).apply {
+                            addFlags(
+                                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            )
+                        }
+                        context.startActivity(i)
+                    } catch (_: Throwable) {}
+                } else {
+                    MainActivity.minimizeGameSurfaceStatic()
+                }
+            })
+            addView(makeMenuPill("结束游戏", danger = true) {
+                AlertDialog.Builder(context)
+                    .setTitle("结束当前游戏？")
+                    .setMessage("建议先在游戏内保存进度，确认强制退出游戏进程吗？")
+                    .setPositiveButton("确认结束") { _, _ ->
+                        setMenuPanelOpen(false)
+                        GameIpc.stopGame()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            })
+        })
+
+        scroll.addView(body)
+        panel.addView(scroll)
         return panel
     }
 
-    private fun toggleMenuPanel() {
-        menuPanel.visibility = if (menuPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+    private fun refreshMenuPanelState() {
+        val vmOn = gameView?.virtualMouseEnabled
+            ?: virtualMouseOverride
+            ?: ControlLayoutStore.readVirtualMouseEnabled(context)
+        val engineTag = if (GameIpc.sunriseDirect) "Sunrise · " else ""
+        menuModeBadge?.text = engineTag + if (isGrabbedState) "游戏操控" else "菜单光标"
+        styleMenuPill(menuHideBtn, if (guiHidden) "按键·已藏" else "按键·显示", active = guiHidden)
+        styleMenuPill(menuVmBtn, if (vmOn) "虚拟鼠标·开" else "虚拟鼠标·关", active = vmOn)
+        styleMenuPill(menuGrabBtn, if (isGrabbedState) "切菜单态" else "切操控态", active = isGrabbedState)
+        styleMenuPill(menuSprintBtn, if (sprinting) "疾跑·锁定" else "自动疾跑", active = sprinting)
+        styleMenuPill(menuHoldBtn, if (holdLeft) "攻击·锁定" else "持续攻击", active = holdLeft)
+        styleMenuPill(menuSnapBtn, if (ballConfig.autoSnap) "贴边·开" else "贴边·关", active = ballConfig.autoSnap)
+        styleMenuPill(menuAutoHideBtn, if (ballConfig.autoHide) "半隐·开" else "半隐·关", active = ballConfig.autoHide)
+        styleMenuPill(menuLockBtn, if (ballConfig.locked) "位置·锁" else "锁定位置", active = ballConfig.locked)
+
+        val (savedLook, savedCursor) = ControlLayoutStore.readSensitivity(context)
+        val lookVal = gameView?.lookSensitivity ?: savedLook
+        val cursorVal = gameView?.cursorSensitivity ?: savedCursor
+        menuLookLabel?.text = "视角灵敏度：%.2fx".format(lookVal)
+        menuLookSeek?.progress = ((lookVal - 0.2f) / 2.8f * 280f).toInt().coerceIn(0, 280)
+        menuCursorLabel?.text = "光标灵敏度：%.2fx".format(cursorVal)
+        menuCursorSeek?.progress = ((cursorVal - 0.2f) / 2.8f * 280f).toInt().coerceIn(0, 280)
+        val opPct = (ballConfig.controlsOpacity * 100f).toInt().coerceIn(15, 100)
+        menuOpacityLabel?.text = "按键透明度：${opPct}%"
+        menuOpacitySeek?.progress = (opPct - 15).coerceIn(0, 85)
     }
 
-    /** 悬浮球夹取回屏幕范围（拖拽后防越界）。 */
-    private fun clampBall() {
-        val lp = menuBall.layoutParams as? LayoutParams ?: return
-        val bw = lp.width
-        val bh = lp.height
-        if (width <= 0 || height <= 0 || bw <= 0 || bh <= 0) return
-        // base 位置由 gravity(END|CENTER_VERTICAL)+margin 决定
-        val baseX = width - paddingRight - lp.rightMargin - bw
-        val baseY = (height - bh) / 2
-        menuBall.translationX = menuBall.translationX
-            .coerceIn(-(baseX.toFloat()), (width - bw - baseX).toFloat())
-        menuBall.translationY = menuBall.translationY
-            .coerceIn(-(baseY.toFloat()), (height - bh - baseY).toFloat())
+    private fun showLayoutPickerDialog() {
+        val layouts = ControlLayoutStore.listAvailableLayouts(context)
+        val currentId = ControlLayoutStore.readActiveLayoutId(context)
+        val names = layouts.map { (id, label) -> if (id == currentId) "✓ $label" else label }.toTypedArray()
+        AlertDialog.Builder(context)
+            .setTitle("切换控件布局")
+            .setItems(names) { _, which ->
+                val (selectedId, _) = layouts[which]
+                ControlLayoutStore.writeActiveLayoutId(context, selectedId)
+                reloadControlLayoutFromDisk()
+                setMenuPanelOpen(false)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun reloadControlLayoutFromDisk() {
+        val layout = ControlLayoutStore.loadActiveLayout(context) ?: defaultBedrockLayout()
+        val buttons = ControlLayoutStore.parseButtons(layout)
+        if (buttons.isEmpty()) return
+        val canvas = layout.optJSONArray("canvas")
+        layoutCanvasW = canvas?.optInt(0, 1280)?.coerceAtLeast(320) ?: 1280
+        layoutCanvasH = canvas?.optInt(1, 720)?.coerceAtLeast(200) ?: 720
+        layerVisible.clear()
+        layerVisible.putAll(ControlLayoutStore.parseLayerDefaults(layout))
+        activeLayout = layout
+        viewportExact = false
+        lastResolvedW = 0
+        lastResolvedH = 0
+        resolveLayoutForCurrentViewport()
+        renderLayoutButtons()
+    }
+
+    private fun setMenuPanelOpen(open: Boolean) {
+        if (open) {
+            wakeBall()
+            layoutMenuPanel()
+            refreshMenuPanelState()
+            bringMenuViewsToFront()
+            menuBackdrop.visibility = View.VISIBLE
+            menuPanel.visibility = View.VISIBLE
+            menuPanel.alpha = 0f
+            menuPanel.scaleX = 0.94f
+            menuPanel.scaleY = 0.94f
+            menuPanel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).start()
+            menuBall.isMenuOpen = true
+        } else {
+            menuBackdrop.visibility = View.GONE
+            menuPanel.visibility = View.GONE
+            menuBall.isMenuOpen = false
+            scheduleBallIdleHide()
+        }
+    }
+
+    private fun toggleMenuPanel() {
+        setMenuPanelOpen(menuPanel.visibility != View.VISIBLE)
     }
 
     /** 联机面板：读 game_root/multiplayer-status.json（Rust start/stop/心跳
@@ -1786,5 +2339,103 @@ object GlfwKeys {
         91 -> "key.keyboard.left.bracket"
         93 -> "key.keyboard.right.bracket"
         else -> null
+    }
+}
+
+/**
+ * v0.3.0 极简描边悬浮球视图（黑曜石半透底 + 细描边石英晶体矢量图标）：
+ * - 常规态：绘制几何线框石英晶体；
+ * - 展开态：切换为极简细描边 × 关闭图标 + 冰蓝描边环；
+ * - 状态指示点：锁定位置显示琥珀小点，按键隐藏显示冰蓝小点。
+ */
+class QuartzFloatingBallView(context: Context) : View(context) {
+    var isMenuOpen: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    var isLocked: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    var isControlsHidden: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    private val density = resources.displayMetrics.density
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xD9101116.toInt()
+        style = Paint.Style.FILL
+    }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.25f * density
+    }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.55f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val facetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x7794A3B8
+        style = Paint.Style.STROKE
+        strokeWidth = 1.0f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val crystalPath = Path()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = minOf(cx, cy) - 1.5f * density
+
+        // 黑曜石半透圆底 + 极简细描边外环
+        canvas.drawCircle(cx, cy, r, bgPaint)
+        ringPaint.color = if (isMenuOpen) 0xCC38BDF8.toInt() else 0x4DFFFFFF
+        canvas.drawCircle(cx, cy, r, ringPaint)
+
+        iconPaint.color = if (isMenuOpen) 0xFF7DD3FC.toInt() else 0xFFE2E8F0.toInt()
+        if (isMenuOpen) {
+            val d = r * 0.34f
+            canvas.drawLine(cx - d, cy - d, cx + d, cy + d, iconPaint)
+            canvas.drawLine(cx + d, cy - d, cx - d, cy + d, iconPaint)
+        } else {
+            // 极简几何线框石英晶体
+            val rx = r * 0.42f
+            val ry = r * 0.50f
+            val midY = cy - ry * 0.14f
+            crystalPath.reset()
+            crystalPath.moveTo(cx, cy - ry)
+            crystalPath.lineTo(cx + rx, midY)
+            crystalPath.lineTo(cx + rx * 0.68f, cy + ry * 0.68f)
+            crystalPath.lineTo(cx, cy + ry)
+            crystalPath.lineTo(cx - rx * 0.68f, cy + ry * 0.68f)
+            crystalPath.lineTo(cx - rx, midY)
+            crystalPath.close()
+            canvas.drawPath(crystalPath, iconPaint)
+            // 内部细棱线
+            canvas.drawLine(cx, cy - ry, cx, cy + ry, facetPaint)
+            canvas.drawLine(cx - rx, midY, cx + rx, midY, facetPaint)
+        }
+
+        // 右上角微状态点（锁定=琥珀，隐藏按键=冰蓝）
+        if (isLocked || isControlsHidden) {
+            dotPaint.color = if (isLocked) 0xFFF59E0B.toInt() else 0xFF38BDF8.toInt()
+            canvas.drawCircle(cx + r * 0.56f, cy - r * 0.56f, 2.6f * density, dotPaint)
+        }
     }
 }
