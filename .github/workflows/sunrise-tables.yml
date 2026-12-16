@@ -128,20 +128,22 @@ jobs:
             --server-jar /tmp/mc-26.3/server.jar \
             --libraries-dir /tmp/mc-26.3/libraries
           /tmp/quartz-tables-pack "$WORK/resources" 26.3 /tmp/sunrise-tables-26.3.qzt
-          ls -lh /tmp/sunrise-tables-26.3.qzt
+          # 使用 -6 级别（字典 8 MiB，iOS/Android 解压仅需 ~9 MiB 内存，118 MB 可压缩至 ~1.6 MB）
+          xz -T0 -6 -k -f /tmp/sunrise-tables-26.3.qzt
+          ls -lh /tmp/sunrise-tables-26.3.qzt /tmp/sunrise-tables-26.3.qzt.xz
 
-      - name: 上传 sunrise-tables-26.3.qzt 到 runtime-assets 预发行版
+      - name: 上传 sunrise-tables-26.3.qzt(.xz) 到 runtime-assets 预发行版
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ! gh release view runtime-assets >/dev/null 2>&1; then
             gh release create runtime-assets --prerelease --title "Runtime Assets" --notes "Quartz 运行时资源统一入口"
           fi
-          gh release upload runtime-assets /tmp/sunrise-tables-26.3.qzt --clobber
+          gh release upload runtime-assets /tmp/sunrise-tables-26.3.qzt.xz /tmp/sunrise-tables-26.3.qzt --clobber
 
       - name: 上传 Artifact
         uses: actions/upload-artifact@v4
         with:
           name: sunrise-tables-26.3
-          path: /tmp/sunrise-tables-26.3.qzt
+          path: /tmp/sunrise-tables-26.3.qzt.xz
           retention-days: 14

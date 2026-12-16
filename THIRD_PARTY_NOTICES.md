@@ -29,12 +29,6 @@
   `Gsjsjzhznsz/horizon-26-3-web` 内容合规性核查中（见
   docs/EULA_COMPLIANCE.md §4.1 R1），整改完成前该通道的产物不得视为已授权分发。
 
-## 2b. hzr-export / hzr-device（third_party/hzr-export，设备端无 JIT 导出器）
-
-- 来源：https://github.com/NativeCraftLauncherRust/NCLR（`port/hzr-bytecode`、`port/hzr-fetch`、`port/hzr-pack`、`port/hzr-device`、`port/hzr-export` 及 `port/hzr-export-*` 共 19 个独立 MIT Crate）。
-- 许可：MIT License（各 crate `Cargo.toml` 声明 `license = "MIT"`）。
-- 用途：在 iOS 等无 JIT 平台上，直接从玩家本机自 Mojang 官方端点下载的 `client.jar` 与 `assets/` 在进程内生成 Sunrise 26.3 运行所需的 28 张原版派生表，不分发任何 Mojang 游戏文件。
-
 ## 3. ZalithLauncher 2 参考件（reference/zl2，仅参考，不参与编译）
 
 - 来源：https://github.com/ZalithLauncher/ZalithLauncher2
