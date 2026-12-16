@@ -39,8 +39,8 @@
     { id: "resourcepack", label: "资源包", icon: "palette" },
     { id: "saves", label: "存档", icon: "globe" },
     { id: "shaderpack", label: "光影包", icon: "sun", division: true },
-    { id: "controls", label: "控件中心", icon: "gamepad" },
-    { id: "plugins", label: "插件中心", icon: "spark", division: true },
+    { id: "controls", label: "控件", icon: "gamepad" },
+    { id: "plugins", label: "插件", icon: "spark", division: true },
     { id: "byid", label: "按ID下载", icon: "compass" },
     { id: "favorites", label: "收藏", icon: "star" },
   ];
@@ -150,11 +150,6 @@
 </script>
 
 <section class="page page-wide">
-  <div class="page-head rise" style="--i:0">
-    <h2>下载</h2>
-    <p class="page-sub">安装游戏版本、加载器、模组、资源包与光影。</p>
-  </div>
-
   <div class="dl-layout rise" style="--i:1">
     <nav class="dl-rail card panel" aria-label="下载分区">
       {#each rail as item (item.id)}
@@ -375,11 +370,9 @@
       {:else if tab === "controls"}
         <ControlManage />
       {:else if tab === "plugins"}
-        <PluginStudio />
+        <PluginStudio mode="download" />
       {:else if tab === "byid"}
-        <div class="card panel rise card-decorated" style="--i:1">
-          <StrokeDecor variant="corners" />
-          <StrokeDecor variant="watermark" icon="compass" />
+        <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
             <span class="icon-chip"><Icon name="compass" size="sm" /></span>
             <h3>按 ID 下载</h3>
@@ -404,9 +397,7 @@
         </div>
         <ModrinthPanel kind={byIdKind} />
       {:else if tab === "favorites"}
-        <div class="card panel rise card-decorated" style="--i:1">
-          <StrokeDecor variant="corners" />
-          <StrokeDecor variant="watermark" icon="star" />
+        <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
             <span class="icon-chip"><Icon name="star" size="sm" /></span>
             <h3>我的收藏</h3>
@@ -449,17 +440,17 @@
   .page-wide { width: 100%; }
   .dl-layout {
     display: flex;
-    gap: 14px;
+    gap: 12px;
     align-items: flex-start;
   }
   .dl-rail {
-    width: 104px;
+    width: 86px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
     align-items: stretch;
     gap: 4px;
-    padding: 10px 8px;
+    padding: 8px 6px;
     position: sticky;
     top: 12px;
   }
@@ -468,7 +459,7 @@
     flex-direction: column;
     align-items: center;
     gap: 4px;
-    padding: 9px 6px;
+    padding: 7px 4px;
     border: var(--border-w) solid transparent;
     border-radius: var(--r-md, 12px);
     background: transparent;
@@ -500,7 +491,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
   }
 
   /* 最新版本快捷推荐卡 */

@@ -69,8 +69,8 @@
   --purple-dim: rgba(124, 92, 214, 0.14);
 
   /* 形状（Atlas glass radius 24px） */
-  --r-lg: 24px;
-  --r-md: 18px;
+  --r-lg: 20px;
+  --r-md: 14px;
   --r-sm: 12px;
   --r-pill: 999px;
 
@@ -120,7 +120,7 @@
 
   /* 结构 */
   --sidebar-w: 232px;
-  --card-pad: 20px;
+  --card-pad: 16px;
 }
 
 /* 动画速度三档（参照实现 settings_launcher_animate_speed 同款：慢/标准/快，

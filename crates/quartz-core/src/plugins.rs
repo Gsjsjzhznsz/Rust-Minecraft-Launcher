@@ -1207,7 +1207,15 @@ pub fn install_runtime_zip(kind: &str, zip_bytes: &[u8]) -> Result<DetectedRunti
 }
 
 
-/// 内置官方插件仓库条目描述。
+/// 仓库在线插件清单地址（经 mirror 自动走国内 GitHub 镜像 + 直连回退）。
+pub const ONLINE_PLUGIN_REPO_URL: &str =
+    "https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/main/plugins/registry.json";
+
+fn default_plugin_source() -> String {
+    "builtin".to_string()
+}
+
+/// 官方插件仓库条目描述（兼容仓库在线清单与内置离线兜底）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuiltinPluginCatalogItem {
@@ -1217,9 +1225,79 @@ pub struct BuiltinPluginCatalogItem {
     pub author: String,
     pub category: String,
     pub description: String,
+    #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
     pub has_wasm: bool,
+    #[serde(default)]
     pub hooks: Vec<String>,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default = "default_plugin_source")]
+    pub source: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum OnlinePluginRegistryPayload {
+    Wrapped { plugins: Vec<BuiltinPluginCatalogItem> },
+    List(Vec<BuiltinPluginCatalogItem>),
+}
+
+/// 解析仓库在线插件索引 JSON 并与内置列表合并（在线条目优先，离线自动兜底）。
+pub fn merge_online_plugin_registry(raw_json: &str) -> Result<Vec<BuiltinPluginCatalogItem>, String> {
+    let parsed: OnlinePluginRegistryPayload =
+        serde_json::from_str(raw_json).map_err(|e| format!("解析在线插件清单失败：{e}"))?;
+    let mut online_items = match parsed {
+        OnlinePluginRegistryPayload::Wrapped { plugins } => plugins,
+        OnlinePluginRegistryPayload::List(plugins) => plugins,
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut merged = Vec::new();
+    for mut item in online_items.drain(..) {
+        if item.id.trim().is_empty() {
+            continue;
+        }
+        item.source = "online".to_string();
+        if seen.insert(item.id.clone()) {
+            merged.push(item);
+        }
+    }
+    for item in list_builtin_plugin_catalog() {
+        if seen.insert(item.id.clone()) {
+            merged.push(item);
+        }
+    }
+    Ok(merged)
+}
+
+/// 在线拉取 GitHub 仓库 `plugins/registry.json`（失败或离线时无感回退到本地内置清单）。
+pub async fn fetch_online_plugin_catalog(client: &reqwest::Client) -> Vec<BuiltinPluginCatalogItem> {
+    match crate::mirror::get_text(client, ONLINE_PLUGIN_REPO_URL).await {
+        Ok(text) => match merge_online_plugin_registry(&text) {
+            Ok(items) if !items.is_empty() => items,
+            _ => list_builtin_plugin_catalog(),
+        },
+        Err(_) => list_builtin_plugin_catalog(),
+    }
+}
+
+/// 安装仓库插件：若条目提供在线 `.zip`/`.qplugin` 下载地址则在线下载安装，否则安装对应官方内置包。
+pub async fn install_repo_plugin_online(
+    client: &reqwest::Client,
+    id: &str,
+    download_url: Option<&str>,
+) -> Result<PluginBundle, String> {
+    if let Some(url) = download_url.map(str::trim).filter(|u| !u.is_empty()) {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err("插件下载地址仅支持 http/https".into());
+        }
+        let bytes = crate::mirror::get_bytes(client, url)
+            .await
+            .map_err(|e| format!("在线下载插件失败：{e}"))?;
+        return import_plugin_zip(&bytes);
+    }
+    install_builtin_plugin(id)
 }
 
 /// 返回内置官方插件仓库列表（8 款实用插件，支持一键安装与热重载）。
@@ -1235,6 +1313,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             tags: vec!["垃圾清理".into(), "空间释放".into(), "安全扫描".into()],
             has_wasm: false,
             hooks: vec!["ui:home_widgets".into(), "ui:page".into()],
+            download_url: None,
+            source: "builtin".into(),
         },
         BuiltinPluginCatalogItem {
             id: "quartz-jvm-tuner".into(),
@@ -1246,6 +1326,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             tags: vec!["WASM".into(), "JVM Hook".into(), "GC 调优".into()],
             has_wasm: true,
             hooks: vec!["backend:jvm_args".into(), "ui:home_widgets".into(), "ui:page".into()],
+            download_url: None,
+            source: "builtin".into(),
         },
         BuiltinPluginCatalogItem {
             id: "quartz-sunrise-optimizer".into(),
@@ -1257,6 +1339,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             tags: vec!["Sunrise".into(), "防卡顿".into(), "Hook".into()],
             has_wasm: false,
             hooks: vec!["backend:sunrise_options".into(), "backend:crash_rules".into(), "ui:page".into()],
+            download_url: None,
+            source: "builtin".into(),
         },
         BuiltinPluginCatalogItem {
             id: "quartz-mirror-booster".into(),
@@ -1268,6 +1352,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             tags: vec!["BMCLAPI".into(), "URL Hook".into(), "下载加速".into()],
             has_wasm: false,
             hooks: vec!["backend:url_rewrite".into(), "ui:home_widgets".into(), "ui:page".into()],
+            download_url: None,
+            source: "builtin".into(),
         },
         BuiltinPluginCatalogItem {
             id: "quartz-crash-doctor".into(),
@@ -1279,6 +1365,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             tags: vec!["崩溃分析".into(), "正则规则".into(), "Hook".into()],
             has_wasm: false,
             hooks: vec!["crash:after_analyze".into(), "backend:crash_rules".into()],
+            download_url: None,
+            source: "builtin".into(),
         },
         BuiltinPluginCatalogItem {
             id: "quartz-theme-studio".into(),
@@ -1290,6 +1378,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             tags: vec!["CSS 热重载".into(), "主题".into(), "UI".into()],
             has_wasm: false,
             hooks: vec!["ui:topbar".into(), "ui:page".into()],
+            download_url: None,
+            source: "builtin".into(),
         },
         BuiltinPluginCatalogItem {
             id: "quartz-launch-guard".into(),
@@ -1301,6 +1391,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             tags: vec!["IPC Hook".into(), "统计".into(), "持久化".into()],
             has_wasm: false,
             hooks: vec!["ipc:before".into(), "ui:home_widgets".into()],
+            download_url: None,
+            source: "builtin".into(),
         },
         BuiltinPluginCatalogItem {
             id: "quartz-demo-powerpack".into(),
@@ -1312,6 +1404,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             tags: vec!["WASM".into(), "开发模板".into(), "全权限".into()],
             has_wasm: true,
             hooks: vec!["ipc:before".into(), "crash:after_analyze".into(), "ui:home_widgets".into()],
+            download_url: None,
+            source: "builtin".into(),
         },
     ]
 }
@@ -2157,6 +2251,14 @@ mod tests {
                 assert!(b.wasm_base64.is_some());
             }
         }
+
+        // 测试仓库在线清单解析与合并
+        let sample_online = r#"{"schemaVersion":1,"plugins":[{"id":"quartz-junk-cleaner","name":"启动器专业清理助手","version":"1.0.1","author":"Quartz Team","category":"维护","description":"online","tags":["在线"],"hasWasm":false,"hooks":["ui:page"]}]}"#;
+        let merged = merge_online_plugin_registry(sample_online).expect("merge online registry");
+        assert!(merged.len() >= 8);
+        assert_eq!(merged[0].id, "quartz-junk-cleaner");
+        assert_eq!(merged[0].source, "online");
+        assert_eq!(merged[0].version, "1.0.1");
 
         let _ = fs::remove_dir_all(&tmp);
     }
