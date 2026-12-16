@@ -1305,10 +1305,10 @@ async fn repair_assets(
 /// 的下载按钮 —— spawn 非阻塞路径 —— 反而可用）。同款修复：ensure_lwjgl_pack /
 /// ensure_renderer / ensure_turnip_pack 三处。
 async fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
-    let status = instance::count_missing_assets(version_id).map_err(|e| e.to_string())?;
+    let status = instance::count_missing_assets_strict(version_id).map_err(|e| e.to_string())?;
     if status.index_id.is_empty() {
         return Err(format!(
-            "版本 {version_id} 缺少资产索引（{version_id}.json 无 assetIndex 或索引文件未落盘），请重新下载该版本"
+            "版本 {version_id} 清单中未声明资产索引（assetIndex），请重新下载该版本"
         ));
     }
     if status.missing == 0 {
@@ -1396,6 +1396,85 @@ async fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), St
         })
         .map_err(|e| format!("资产自动补全失败（可在设置页手动重试）：{e}"))?;
     let _ = forwarder.await; // 排空进度事件（含 done/error 终态）
+    Ok(())
+}
+
+/// 启动前客户端主 JAR 完整性校验（存在性 + 字节数 + SHA-1），缺失或损坏则自动重下。
+async fn ensure_client_jar_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
+    let status = instance::check_client_jar(version_id)
+        .map_err(|e| format!("客户端主程序完整性检查失败：{e}"))?;
+    if status.valid {
+        return Ok(());
+    }
+    launcher_log(&format!(
+        "Java 启动前完整性校验：客户端 {}.jar 缺失或 SHA-1 不匹配（约 {}），自动修复",
+        status.version_id,
+        quartz_core::space::human_bytes(status.missing_bytes)
+    ));
+    app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: format!(
+                "[quartz] 检测到客户端 {}.jar 缺失或损坏（约 {}），启动前自动修复…",
+                status.version_id,
+                quartz_core::space::human_bytes(status.missing_bytes)
+            ),
+        },
+    )
+    .ok();
+    emit_launch_phase(
+        app,
+        "integrity",
+        "修复客户端主程序",
+        12.0,
+        &format!("{}.jar", status.version_id),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(64);
+    let app2 = app.clone();
+    let jar_label = format!("{}.jar", status.version_id);
+    let forwarder = tauri::async_runtime::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            if ev.stage == "error" {
+                emit_launch_phase(
+                    &app2,
+                    "error",
+                    "客户端主程序修复失败",
+                    100.0,
+                    &ev.error.clone().unwrap_or_default(),
+                );
+            } else if ev.stage == "done" {
+                emit_launch_phase(&app2, "integrity", "修复客户端主程序", 100.0, "完成");
+            } else {
+                emit_launch_phase(
+                    &app2,
+                    "integrity",
+                    "修复客户端主程序",
+                    ev.percent,
+                    &format!(
+                        "{} {}/{}",
+                        jar_label,
+                        quartz_core::space::human_bytes(ev.current),
+                        quartz_core::space::human_bytes(ev.total)
+                    ),
+                );
+            }
+        }
+    });
+    let client = meta::http_client();
+    let vid = version_id.to_string();
+    instance::repair_client_jar(&client, &vid, tx)
+        .await
+        .map_err(|e| format!("客户端主程序自动修复失败：{e}"))?;
+    let _ = forwarder.await;
+    app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: format!("[quartz] 客户端 {}.jar 修复完成", status.version_id),
+        },
+    )
+    .ok();
     Ok(())
 }
 
@@ -3212,6 +3291,13 @@ fn save_version_isolation(on: bool) -> Result<(), String> {
     let mut s = settings::load();
     s.version_isolation = Some(on);
     settings::save(&s).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_skip_integrity_check(on: bool) -> Result<(), String> {
+    settings::set_skip_integrity_check(on)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// v0.2.42 模组图标代理：后端拉取图片字节（跟随重定向 + 8s 超时 + UA），
@@ -5453,6 +5539,7 @@ fn get_settings() -> serde_json::Value {
         "downloadThreads": s.download_threads.unwrap_or(0),
         "versionIsolation": s.version_isolation.unwrap_or(false),
         "verboseLog": s.verbose_log.unwrap_or(false),
+        "skipIntegrityCheck": s.skip_integrity_check.unwrap_or(false),
     })
 }
 
@@ -7503,6 +7590,30 @@ async fn launch_game(
         let _ = lwjgl::upgrade_in_place();
         ensure_lwjgl_pack(&app).await?;
     }
+    let skip_integrity = settings::skip_integrity_check();
+    if skip_integrity {
+        launcher_log(&format!(
+            "Java 启动跳过完整性校验（用户已开启「跳过完整性校验」）：v{version_id}"
+        ));
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: "[quartz] 已开启「跳过完整性校验」，跳过启动前客户端/依赖库/资源文件校验".into(),
+            },
+        );
+    } else {
+        emit_launch_phase(&app, "integrity", "校验游戏文件完整性", 10.0, &version_id);
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: "[quartz] 正在校验游戏文件完整性（客户端 JAR / 依赖库 / 资源文件）…".into(),
+            },
+        );
+        // 客户端主 JAR 校验放在 build_plan_for 之前，缺失或 SHA-1 损坏时自动修复后再装配计划。
+        ensure_client_jar_ready(&version_id, &app).await?;
+    }
     let (version, mut plan, major) = build_plan_for(
         &version_id,
         instance_id.as_deref(),
@@ -7520,10 +7631,19 @@ async fn launch_game(
     if !runtime::is_installed(major) {
         return Err(format!("RUNTIME_MISSING:{major}"));
     }
-    // 依赖库与资源自动化：启动前 stat 扫描依赖库与资产完整性，缺失则阻塞补全
-    // （修复 Sunrise 共享仓库仅下载 26.3.jar/assets 未下 Java libraries 导致的 NoClassDefFoundError）。
-    ensure_libraries_ready(&version_id, &app).await?;
-    ensure_assets_ready(&version_id, &app).await?;
+    // 启动前完整性校验（参考 HMCL/PCL2/FCL）：校验依赖库（SHA-1/大小）与资源索引及对象（大小），
+    // 缺失或损坏则自动补全；若用户开启「跳过完整性校验」则跳过此步。
+    if !skip_integrity {
+        ensure_libraries_ready(&version_id, &app).await?;
+        ensure_assets_ready(&version_id, &app).await?;
+        let _ = app.emit(
+            "launch://log",
+            &LaunchLog {
+                source: "quartz".into(),
+                line: "[quartz] 游戏文件完整性校验通过".into(),
+            },
+        );
+    }
     #[cfg(target_os = "android")]
     {
         emit_launch_phase(&app, "renderer", "检查渲染层", 45.0, "");
@@ -7847,6 +7967,7 @@ pub fn run() {
             list_instances,
             proxy_icon,
             save_version_isolation,
+            save_skip_integrity_check,
             save_download_threads,
             get_default_skins,
             get_account_skin,

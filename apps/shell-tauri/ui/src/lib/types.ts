@@ -87,6 +87,7 @@ export type SettingsInfo = {
   downloadThreads?: number;
   versionIsolation?: boolean;
   verboseLog?: boolean;
+  skipIntegrityCheck?: boolean;
 };
 export type AssetsStatus = {
   indexPresent: boolean;

@@ -25,6 +25,7 @@
     saveMemorySetting,
     saveDownloadThreads,
     saveVersionIsolation,
+    saveSkipIntegrityCheck,
     saveVerboseLog,
     settingsState,
     switchRenderer,
@@ -366,7 +367,28 @@
             <h3>游戏文件完整性</h3>
             <span class="badge badge-{settingsState.assetsBadge.cls}">{settingsState.assetsBadge.text}</span>
           </div>
-          <p class="page-sub">启动前自动补全缺失资源，也可手动修复。</p>
+          <p class="page-sub">启动前自动校验客户端 JAR、依赖库与资源文件完整性并补全缺失/损坏文件，也可手动修复。</p>
+          <div class="set-switch-row" style="margin-top:8px;margin-bottom:10px">
+            <div class="set-switch-info">
+              <div class="set-switch-title">跳过完整性校验</div>
+              <div class="set-switch-sub">
+                {settingsState.skipIntegrityCheck
+                  ? "已开启：启动前跳过客户端、依赖库与资源文件校验（适合离线或自定义客户端）"
+                  : "已关闭（推荐）：启动前校验文件完整性并自动修复缺失或损坏项"}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              class="qz-switch"
+              class:on={settingsState.skipIntegrityCheck}
+              aria-checked={settingsState.skipIntegrityCheck}
+              aria-label="切换跳过完整性校验"
+              onclick={() => saveSkipIntegrityCheck(!settingsState.skipIntegrityCheck)}
+            >
+              <span class="qz-switch-thumb"></span>
+            </button>
+          </div>
           <div class="kv"><span class="kv-key">资产索引</span><span class="kv-val">{settingsState.assetsIndex}</span></div>
           <div class="kv"><span class="kv-key">对象文件</span><span class="kv-val">{settingsState.assetsObjects}</span></div>
           <button class="btn btn-sm btn-primary" style="margin-top:8px" onclick={repairAssets}>

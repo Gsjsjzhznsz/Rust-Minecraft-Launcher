@@ -12,6 +12,7 @@ pub fn get() -> Value {
         "downloadThreads": s.download_threads.unwrap_or(0),
         "effectiveDownloadConcurrency": settings::effective_download_concurrency(),
         "versionIsolation": s.version_isolation.unwrap_or(false),
+        "skipIntegrityCheck": s.skip_integrity_check.unwrap_or(false),
         "extraJvmArgs": s.extra_jvm_args,
         "selectedInstance": s.selected_instance,
         "gameSource": s.game_source.unwrap_or_else(|| "auto".into()),
@@ -38,6 +39,9 @@ pub fn update(v: &Value) -> Result<Value, String> {
     }
     if let Some(b) = v.get("versionIsolation").and_then(Value::as_bool) {
         s.version_isolation = Some(b);
+    }
+    if let Some(b) = v.get("skipIntegrityCheck").and_then(Value::as_bool) {
+        s.skip_integrity_check = Some(b);
     }
     if let Some(a) = v.get("extraJvmArgs").and_then(Value::as_array) {
         s.extra_jvm_args = a

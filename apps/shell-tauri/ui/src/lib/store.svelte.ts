@@ -1083,6 +1083,7 @@ export const settingsState = $state({
   downloadThreads: 0 as number,
   versionIsolation: false as boolean,
   verboseLog: false as boolean,
+  skipIntegrityCheck: false as boolean,
 });
 
 async function loadSettings() {
@@ -1095,6 +1096,7 @@ async function loadSettings() {
     settingsState.downloadThreads = s.downloadThreads ?? 0;
     settingsState.versionIsolation = s.versionIsolation ?? false;
     settingsState.verboseLog = s.verboseLog ?? false;
+    settingsState.skipIntegrityCheck = s.skipIntegrityCheck ?? false;
   } catch (e) {
     toast(String(e), "err");
   }
@@ -1139,6 +1141,21 @@ export async function saveVersionIsolation(on: boolean) {
       on
         ? "版本隔离已开启：每个版本的存档/模组/配置独立（下次启动生效）"
         : "版本隔离已关闭：各版本共用 .minecraft 存档/模组",
+      "ok",
+    );
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function saveSkipIntegrityCheck(on: boolean) {
+  try {
+    await invoke("save_skip_integrity_check", { on });
+    settingsState.skipIntegrityCheck = on;
+    toast(
+      on
+        ? "已开启跳过完整性校验：启动前不再检查客户端、依赖库与资源文件"
+        : "已开启启动前完整性校验：启动前将自动检查并修复缺失或损坏的游戏文件",
       "ok",
     );
   } catch (e) {

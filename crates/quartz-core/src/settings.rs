@@ -58,6 +58,9 @@ pub struct Settings {
     /// renderer/JLI 阶段。启动失败的关键错误始终记录，不受此开关影响。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verbose_log: Option<bool>,
+    /// 跳过启动前游戏文件完整性校验（默认 false = 启动前校验客户端 JAR、依赖库与资源文件并自动补全）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_integrity_check: Option<bool>,
 }
 
 /// 生效的下载并发数：设置 > 自动（数百并发量级，v0.2.66 对齐主流启动器）。
@@ -138,6 +141,9 @@ fn summarize(s: &Settings) -> String {
     if let Some(v) = s.version_isolation {
         parts.push(format!("版本隔离={v}"));
     }
+    if let Some(v) = s.skip_integrity_check {
+        parts.push(format!("跳过完整性校验={v}"));
+    }
     if let Some(v) = s.crash_analysis {
         parts.push(format!("崩溃分析={v}"));
     }
@@ -198,6 +204,18 @@ pub fn set_crash_analysis(enabled: bool) -> Result<Settings> {
     Ok(s)
 }
 
+/// 是否跳过启动前完整性校验（默认 false：执行校验与自动补全）。
+pub fn skip_integrity_check() -> bool {
+    load().skip_integrity_check.unwrap_or(false)
+}
+
+pub fn set_skip_integrity_check(skip: bool) -> Result<Settings> {
+    let mut s = load();
+    s.skip_integrity_check = Some(skip);
+    save(&s)?;
+    Ok(s)
+}
+
 pub fn set_sensitivity(look: Option<f32>, cursor: Option<f32>) -> Result<Settings> {
     let mut s = load();
     if let Some(v) = look {
@@ -221,5 +239,18 @@ mod tests {
         assert_eq!(text, "{}");
         let back: Settings = serde_json::from_str(&text).unwrap();
         assert!(back.extra_jvm_args.is_empty());
+        assert_eq!(back.skip_integrity_check, None);
+    }
+
+    #[test]
+    fn skip_integrity_check_roundtrip() {
+        let s = Settings {
+            skip_integrity_check: Some(true),
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(text.contains("\"skipIntegrityCheck\":true"));
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.skip_integrity_check, Some(true));
     }
 }

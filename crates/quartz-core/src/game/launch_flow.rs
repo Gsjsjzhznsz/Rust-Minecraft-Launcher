@@ -132,12 +132,41 @@ pub fn verify_account(account: Option<&crate::auth::Account>) -> StepResult {
     }
 }
 
-/// ③ 完整性校验并修复（stat-only 快扫 → 缺失才下载，幂等）。
+/// ③ 完整性校验并修复（客户端 JAR SHA-1 + 依赖库 SHA-1 + 资产索引与对象大小校验；缺失或损坏则自动补全）。
+/// 若用户开启「跳过完整性校验」设置，则直接跳过并放行。
 pub async fn verify_and_repair(
     client: &reqwest::Client,
     version_id: &str,
     task_id: &str,
 ) -> Result<StepResult> {
+    if crate::settings::skip_integrity_check() {
+        return Ok(StepResult {
+            step: LaunchStep::VerifyAndRepair,
+            ok: true,
+            detail: "已跳过完整性校验（设置已开启）".into(),
+            count: 0,
+            flags: vec!["skipped".into()],
+        });
+    }
+
+    let mut repaired_client: usize = 0;
+    let client_status = crate::instance::check_client_jar(version_id)?;
+    if !client_status.valid {
+        let tid = task_id.to_string();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::instance::DownloadProgress>(32);
+        let sys = TaskSystem::global();
+        let forwarder = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                sys.update(&tid, &ev.stage, ev.percent);
+            }
+        });
+        let res = crate::instance::repair_client_jar(client, version_id, tx).await;
+        let _ = forwarder.await;
+        if res? {
+            repaired_client = 1;
+        }
+    }
+
     let skip_lwjgl = cfg!(any(target_os = "ios", target_os = "android"));
     let lib_status = crate::instance::count_missing_libraries(version_id, skip_lwjgl)?;
     let mut repaired_libs: usize = 0;
@@ -155,46 +184,46 @@ pub async fn verify_and_repair(
         repaired_libs = res?;
     }
 
-    let status = crate::instance::count_missing_assets(version_id)?;
-    if status.missing == 0 {
-        return Ok(StepResult {
-            step: LaunchStep::VerifyAndRepair,
-            ok: true,
-            detail: if repaired_libs > 0 {
-                format!(
-                    "已补齐 {} 个缺失依赖库；资产完整（索引 {}，{} 个对象）",
-                    repaired_libs, status.index_id, status.total
-                )
-            } else {
-                format!(
-                    "资产与依赖库完整（索引 {}，{} 个对象）",
-                    status.index_id, status.total
-                )
-            },
-            count: repaired_libs as u64,
-            flags: vec![],
+    let status = crate::instance::count_missing_assets_strict(version_id)?;
+    let mut repaired_assets: usize = 0;
+    if status.missing > 0 {
+        let tid = task_id.to_string();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::instance::DownloadProgress>(64);
+        let sys = TaskSystem::global();
+        let forwarder = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                sys.update(&tid, &ev.stage, ev.percent);
+            }
         });
+        let res = crate::instance::repair_assets(client, version_id, tx).await;
+        let _ = forwarder.await;
+        repaired_assets = res?;
     }
-    let task_id = task_id.to_string();
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::instance::DownloadProgress>(64);
-    let sys = TaskSystem::global();
-    let forwarder = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            sys.update(&task_id, &ev.stage, ev.percent);
+
+    let total_repaired = repaired_client + repaired_libs + repaired_assets;
+    let detail = if total_repaired == 0 {
+        format!(
+            "游戏文件完整（客户端、{} 个依赖库、索引 {} 共 {} 个资源对象）",
+            lib_status.total, status.index_id, status.total
+        )
+    } else {
+        let mut parts = Vec::new();
+        if repaired_client > 0 {
+            parts.push("客户端主程序".to_string());
         }
-    });
-    let repaired = crate::instance::repair_assets(client, version_id, tx).await;
-    let _ = forwarder.await;
-    let repaired = repaired?;
+        if repaired_libs > 0 {
+            parts.push(format!("{repaired_libs} 个依赖库"));
+        }
+        if repaired_assets > 0 {
+            parts.push(format!("{repaired_assets} 个资源文件"));
+        }
+        format!("已校验并修复 {}", parts.join("、"))
+    };
     Ok(StepResult {
         step: LaunchStep::VerifyAndRepair,
         ok: true,
-        detail: if repaired_libs > 0 {
-            format!("补齐 {} 个依赖库与 {} 个资源文件", repaired_libs, repaired)
-        } else {
-            format!("补齐 {} 个缺失资源文件", repaired)
-        },
-        count: (repaired_libs + repaired) as u64,
+        detail,
+        count: total_repaired as u64,
         flags: vec![],
     })
 }
