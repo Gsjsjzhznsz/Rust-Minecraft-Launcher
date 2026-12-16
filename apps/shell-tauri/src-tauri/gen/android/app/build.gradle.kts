@@ -81,6 +81,9 @@ android {
             jniLibs.srcDir("quartz-jni")
         }
     }
+    packaging {
+        jniLibs.pickFirsts.add("**/libc++_shared.so")
+    }
 }
 
 kotlin {
