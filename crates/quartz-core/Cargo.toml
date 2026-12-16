@@ -24,3 +24,6 @@ hzr-device = { path = "../../third_party/hzr-export/hzr-device" }
 # unix（含 Android）：space::free_space 经 statvfs 探测分区可用空间
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[build-dependencies]
+cc = "1.11"

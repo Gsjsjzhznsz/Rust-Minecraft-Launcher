@@ -528,34 +528,75 @@ pub fn prepare_device_no_jit<F: Fn(usize, usize)>(on_progress: F) -> Result<()> 
     let objects_dir = assets_root.join("objects");
     let index_path = resolve_asset_index_path(&assets_root)?;
     let out = resources_dir();
-    hzr_device::assemble_from_jar_clean_with_progress(
+    let parent = out
+        .parent()
+        .ok_or_else(|| Error::Other(format!("无效资源目录：{}", out.display())))?;
+    let name = out
+        .file_name()
+        .ok_or_else(|| Error::Other(format!("无效资源目录名：{}", out.display())))?
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(parent)?;
+    let staging = parent.join(format!(".{name}.assembling"));
+    let previous = parent.join(format!(".{name}.previous"));
+    for leftover in [&staging, &previous] {
+        if leftover.exists() {
+            std::fs::remove_dir_all(leftover)?;
+        }
+    }
+    std::fs::create_dir_all(&staging)?;
+
+    // 1) 从 client.jar 生成 28 张原版派生表至临时目录
+    hzr_device::tables::generate_with_progress(&client_jar, &staging, &on_progress)
+        .map_err(|e| Error::Other(format!("设备端字节码表导出失败：{e}")))?;
+
+    // 2) 由原生 C++17 引擎（native/hzr-cpp，iOS/Android 共用）完成：
+    //    NBT 共享 states 尾表与 occlusion 键恢复、JAR/资产库 SHA-1 解包、
+    //    worldgen 19 包合成、facts/model-states/gameplay-facts 重建、
+    //    完整性校验、原子目录切换以及 Sunrise 26.3 清单与流体兼容补丁。
+    crate::hzr_cpp::restore_generated_tables(&staging)
+        .map_err(|e| Error::Other(format!("C++ NBT 尾表恢复失败：{e}")))?;
+    crate::hzr_cpp::finish_assembly(&staging, &client_jar, &index_path, &objects_dir)
+        .map_err(|e| Error::Other(format!("C++ 资源装配失败：{e}")))?;
+    crate::hzr_cpp::forget_shared(&staging)
+        .map_err(|e| Error::Other(format!("C++ 清理临时表失败：{e}")))?;
+    crate::hzr_cpp::verify_resource_tree(&staging)
+        .map_err(|e| Error::Other(format!("C++ 资源树校验失败：{e}")))?;
+    crate::hzr_cpp::swap_into_place(&staging, &out)
+        .map_err(|e| Error::Other(format!("C++ 原子切换资源目录失败：{e}")))?;
+    crate::hzr_cpp::write_sunrise_manifests_and_compat(&out, VANILLA_VERSION)
+        .map_err(|e| Error::Other(format!("C++ 写入 Sunrise 清单失败：{e}")))?;
+    let _ = ensure_prepared_compat(&out)?;
+    Ok(())
+}
+
+/// 纯 C++17 端到端 HZR3 资源包装配入口（iOS / Android 通用）：
+/// 当设备已有预打包 `ship.hzr3` 时，解包、SHA-256 校验、NBT 恢复、JAR/资产库提取、
+/// 派生表重建、完整性校验与原子切换 100% 在原生 C++17 引擎内完成。
+pub fn prepare_from_hzr3_bundle_cpp(bundle_hzr3: &Path) -> Result<crate::hzr_cpp::AssembledStats> {
+    let client_jar = client_jar_path();
+    if !client_jar.is_file() {
+        return Err(Error::Other(format!(
+            "sunrise: 找不到官方 client.jar（{}），请先完成官方资产下载",
+            client_jar.display()
+        )));
+    }
+    let assets_root = assets_dir();
+    let objects_dir = assets_root.join("objects");
+    let index_path = resolve_asset_index_path(&assets_root)?;
+    let out = resources_dir();
+    let stats = crate::hzr_cpp::assemble_bundle_clean(
+        bundle_hzr3,
         &client_jar,
         &index_path,
         &objects_dir,
         &out,
-        &on_progress,
     )
-    .map_err(|e| Error::Other(format!("设备端无 JIT 导出失败：{e}")))?;
-
-    // 补齐 Sunrise 26.3 清单与 stamp（与 sunrise-core prepared_profile::SCHEMA=7 / OUTPUT_VERSION=9 对齐）
-    let manifest = serde_json::json!({
-        "profile": "full",
-        "schema": 7,
-        "minecraft": VANILLA_VERSION,
-        "data_version": 5023,
-        "device_no_jit": true,
-    });
-    std::fs::write(
-        out.join("sunrise-resources.json"),
-        serde_json::to_vec_pretty(&manifest).map_err(|e| Error::Other(e.to_string()))?,
-    )?;
-    let stamp = serde_json::json!({ "output_version": 9 });
-    std::fs::write(
-        out.join("sunrise-prepare.json"),
-        serde_json::to_vec_pretty(&stamp).map_err(|e| Error::Other(e.to_string()))?,
-    )?;
+    .map_err(|e| Error::Other(format!("C++ HZR3 装配失败：{e}")))?;
+    crate::hzr_cpp::write_sunrise_manifests_and_compat(&out, VANILLA_VERSION)
+        .map_err(|e| Error::Other(format!("C++ 写入 Sunrise 清单失败：{e}")))?;
     let _ = ensure_prepared_compat(&out)?;
-    Ok(())
+    Ok(stats)
 }
 
 /// Vanilla 26.3 流体状态定义表，与上游 `VanillaBlockBehaviourExporter.java` 及

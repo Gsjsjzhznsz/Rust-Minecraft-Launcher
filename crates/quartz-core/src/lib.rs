@@ -31,6 +31,7 @@ pub mod error;
 pub mod eventlog;
 pub mod game;
 pub mod horizon;
+pub mod hzr_cpp;
 pub mod inputbus;
 pub mod instance;
 pub mod jvmops;
