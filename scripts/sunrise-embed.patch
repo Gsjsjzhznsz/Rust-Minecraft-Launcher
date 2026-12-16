@@ -1,3 +1,98 @@
+diff --git a/crates/cargo-sunrise-mod/src/wasm.rs b/crates/cargo-sunrise-mod/src/wasm.rs
+index fbba7d14..e3f977eb 100644
+--- a/crates/cargo-sunrise-mod/src/wasm.rs
++++ b/crates/cargo-sunrise-mod/src/wasm.rs
+@@ -178,6 +178,21 @@ fn toolchain() -> Result<Toolchain, String> {
+ }
+ 
+ /// The shared compiler policy for both mod members and the game's standard library.
++fn horizon_std_mode() -> bool {
++    std::env::var("SUNRISE_WASM_STD_HORIZON").ok().as_deref() == Some("1")
++}
++
++fn std_profile_and_flags(role: &str) -> (&'static str, &'static str) {
++    if role == "std" && horizon_std_mode() {
++        (
++            "horizon-wasm",
++            "-Crelocation-model=pic -Zshare-generics=n -Zdefault-visibility=hidden --cfg=horizon_shared_artifacts_v2",
++        )
++    } else {
++        (PROFILE, FLAGS)
++    }
++}
++
+ fn cargo_command(
+     action: &str,
+     role: &str,
+@@ -186,6 +201,7 @@ fn cargo_command(
+     toolchain: &Toolchain,
+ ) -> Result<Command, String> {
+     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
++    let (profile, flags) = std_profile_and_flags(role);
+     let mut command = pinned("cargo");
+     command
+         .args([
+@@ -194,18 +210,18 @@ fn cargo_command(
+             "--target",
+             TARGET,
+             "--profile",
+-            PROFILE,
++            profile,
+             "-Zbuild-std=std,panic_abort",
+         ])
+         .args([
+             "--config",
+-            &format!("profile.{PROFILE}.inherits=\"release\""),
++            &format!("profile.{profile}.inherits=\"release\""),
+         ])
+-        .args(["--config", &format!("profile.{PROFILE}.panic=\"abort\"")])
+-        .args(["--config", &format!("profile.{PROFILE}.codegen-units=1")])
++        .args(["--config", &format!("profile.{profile}.panic=\"abort\"")])
++        .args(["--config", &format!("profile.{profile}.codegen-units=1")])
+         .args([
+             "--config",
+-            &format!("profile.{PROFILE}.build-override.codegen-units=1"),
++            &format!("profile.{profile}.build-override.codegen-units=1"),
+         ])
+         .current_dir(root)
+         .env("CARGO_TARGET_DIR", target_dir)
+@@ -217,7 +233,7 @@ fn cargo_command(
+         .env("RUSTC_BOOTSTRAP", "1")
+         .env_remove("CARGO_ENCODED_RUSTFLAGS")
+         .env_remove("RUSTC_WORKSPACE_WRAPPER")
+-        .env("RUSTFLAGS", FLAGS)
++        .env("RUSTFLAGS", flags)
+         .env("CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER", &exe)
+         .env(LINK_ENV, role)
+         .env(LLD_ENV, &toolchain.lld);
+@@ -243,9 +259,17 @@ fn std_member(target_dir: &Path, toolchain: &Toolchain) -> Result<Vec<u8>, Strin
+         "[package]\nname = \"sunrise-wasm-std\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+     )
+     .map_err(|e| e.to_string())?;
++    let state_sym = if horizon_std_mode() {
++        "horizon_group_state"
++    } else {
++        "sunrise_group_state"
++    };
++    let (profile, _) = std_profile_and_flags("std");
+     std::fs::write(
+         dir.join("src/lib.rs"),
+-        "// The group's one std: linked whole and exported. The array is the group's shared state: word 0\n// points at its handler table, word 1 counts its cache budget, word 2 guards eviction, words 3.. are eviction callbacks\n// (`sunrise_mod_api::wire::guest`).\n#[unsafe(no_mangle)]\npub static sunrise_group_state: [core::sync::atomic::AtomicUsize; 32] =\n    [const { core::sync::atomic::AtomicUsize::new(0) }; 32];\n",
++        format!(
++            "// The group's one std: linked whole and exported.\n#[unsafe(no_mangle)]\npub static {state_sym}: [core::sync::atomic::AtomicUsize; 32] =\n    [const {{ core::sync::atomic::AtomicUsize::new(0) }}; 32];\n"
++        ),
+     )
+     .map_err(|e| e.to_string())?;
+     let mut command = cargo_command("rustc", "std", &dir, target_dir, toolchain)?;
+@@ -261,7 +285,7 @@ fn std_member(target_dir: &Path, toolchain: &Toolchain) -> Result<Vec<u8>, Strin
+     std::fs::read(
+         target_dir
+             .join(TARGET)
+-            .join(PROFILE)
++            .join(profile)
+             .join("sunrise_wasm_std.wasm"),
+     )
+     .map_err(|e| e.to_string())
 diff --git a/crates/sunrise-client-input/Cargo.toml b/crates/sunrise-client-input/Cargo.toml
 index 640e54c9..c24a6c0c 100644
 --- a/crates/sunrise-client-input/Cargo.toml
@@ -1945,10 +2040,143 @@ index 563d092b..2895cefa 100644
                      }
                  }
 diff --git a/crates/sunrise-mod-wasm/src/lib.rs b/crates/sunrise-mod-wasm/src/lib.rs
-index 93a850ea..49f71e2f 100644
+index 93a850ea..901931c2 100644
 --- a/crates/sunrise-mod-wasm/src/lib.rs
 +++ b/crates/sunrise-mod-wasm/src/lib.rs
-@@ -747,6 +747,19 @@ fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Re
+@@ -587,12 +587,24 @@ pub fn load_installed(
+             ..Loaded::default()
+         },
+         Ok(_) => {
+-            let std = read_std(
+-                std::env::current_exe().ok().as_deref(),
++            let exe = std::env::current_exe().ok();
++            let std = read_std_in(
++                STD_FILE,
++                "SUNRISE_WASM_STD",
++                exe.as_deref(),
+                 launch.private_home(),
++                player_dir,
+             );
+-            load_available_std(
++            let horizon_std = read_std_in(
++                HORIZON_STD_FILE,
++                "HORIZON_WASM_STD",
++                exe.as_deref(),
++                launch.private_home(),
++                player_dir,
++            );
++            load_available_std_with_horizon(
+                 std.as_deref(),
++                horizon_std.as_deref(),
+                 packages,
+                 Some(&cache),
+                 memory_cap_mib,
+@@ -616,9 +628,11 @@ pub fn load_installed(
+ }
+ 
+ const STD_FILE: &str = "sunrise-wasm-std.wasm";
++const HORIZON_STD_FILE: &str = "horizon-wasm-std.wasm";
+ 
+ /// The wasm std library: beside the executable, else in the private home, for a host whose
+ /// executable sits where nothing of the game's can be installed.
++#[cfg_attr(not(test), allow(dead_code))]
+ fn read_std(executable: Option<&Path>, private_home: Option<&Path>) -> Option<Vec<u8>> {
+     executable
+         .map(|exe| exe.with_file_name(STD_FILE))
+@@ -627,6 +641,47 @@ fn read_std(executable: Option<&Path>, private_home: Option<&Path>) -> Option<Ve
+         .find_map(|path| std::fs::read(path).ok())
+ }
+ 
++/// Mobile/embedded-aware std member lookup: checks env override, executable dir,
++/// private home, player/game dir, and sibling `engine/` / `bin/` directories.
++fn read_std_in(
++    file: &str,
++    env_key: &str,
++    executable: Option<&Path>,
++    private_home: Option<&Path>,
++    player_dir: &Path,
++) -> Option<Vec<u8>> {
++    let mut candidates = Vec::new();
++    if let Some(p) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
++        candidates.push(std::path::PathBuf::from(p));
++    }
++    if let Some(exe) = executable {
++        candidates.push(exe.with_file_name(file));
++    }
++    if let Some(home) = private_home {
++        candidates.push(home.join(file));
++    }
++    candidates.push(player_dir.join(file));
++    if let Some(parent) = player_dir.parent() {
++        candidates.push(parent.join(file));
++        candidates.push(parent.join("engine").join(file));
++        candidates.push(parent.join("bin").join(file));
++    }
++    candidates.into_iter().find_map(|path| std::fs::read(path).ok())
++}
++
++fn is_horizon_module(bytes: &[u8]) -> bool {
++    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
++        if let Ok(wasmparser::Payload::ImportSection(section)) = payload {
++            for import in section.into_imports().flatten() {
++                if import.module == "horizon" {
++                    return true;
++                }
++            }
++        }
++    }
++    false
++}
++
+ /// Loaded wasm entries are installed in the same dispatch list as native entries.
+ #[derive(Default)]
+ pub struct Loaded {
+@@ -709,6 +764,7 @@ fn initialize_modules(modules: &[WasmMod], inventory: &[mod_api::PackageInfo]) -
+     succeeded
+ }
+ 
++#[cfg_attr(not(test), allow(dead_code))]
+ fn load_available_std(
+     std: Option<&[u8]>,
+     packages: Vec<WasmPackage>,
+@@ -716,15 +772,33 @@ fn load_available_std(
+     memory_cap_mib: u32,
+     side: sunrise_mod_package::manifest::Side,
+ ) -> Loaded {
+-    match std {
+-        Some(std) => load_with_cache(std, packages, cache, memory_cap_mib, side),
+-        None => Loaded {
++    load_available_std_with_horizon(std, None, packages, cache, memory_cap_mib, side)
++}
++
++fn load_available_std_with_horizon(
++    std: Option<&[u8]>,
++    horizon_std: Option<&[u8]>,
++    packages: Vec<WasmPackage>,
++    cache: Option<&module_cache::ModuleCache>,
++    memory_cap_mib: u32,
++    side: sunrise_mod_package::manifest::Side,
++) -> Loaded {
++    match (std, horizon_std) {
++        (None, None) => Loaded {
+             refused: packages
+                 .into_iter()
+                 .map(|p| (p.manifest.id, Refusal::NoStd))
+                 .collect(),
+             ..Loaded::default()
+         },
++        (std, horizon_std) => load_with_cache_and_horizon(
++            std,
++            horizon_std,
++            packages,
++            cache,
++            memory_cap_mib,
++            side,
++        ),
+     }
+ }
+ 
+@@ -747,6 +821,19 @@ fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Re
          .filter_map(|(_, manifest)| manifest.wasm_memory_mib)
          .max()
      {
@@ -1968,6 +2196,51 @@ index 93a850ea..49f71e2f 100644
          Some(declared_mib) if declared_mib > cap_mib => Err(Refusal::Memory {
              group: manifests
                  .iter()
+@@ -767,6 +854,17 @@ fn load_with_cache(
+     cache: Option<&module_cache::ModuleCache>,
+     memory_cap_mib: u32,
+     side: sunrise_mod_package::manifest::Side,
++) -> Loaded {
++    load_with_cache_and_horizon(Some(std_member), None, packages, cache, memory_cap_mib, side)
++}
++
++fn load_with_cache_and_horizon(
++    std_member: Option<&[u8]>,
++    horizon_std_member: Option<&[u8]>,
++    packages: Vec<WasmPackage>,
++    cache: Option<&module_cache::ModuleCache>,
++    memory_cap_mib: u32,
++    side: sunrise_mod_package::manifest::Side,
+ ) -> Loaded {
+     // Each mod's imports are checked on their own, before any group forms: a mod whose items
+     // are gone is refused by name, and no mod that merely shares a library with it is.
+@@ -805,9 +903,25 @@ fn load_with_cache(
+         }
+     };
+     for indices in groups {
++        let uses_horizon = indices
++            .iter()
++            .any(|&i| is_horizon_module(&packages[i].module));
++        let chosen_std = if uses_horizon {
++            horizon_std_member.or(std_member)
++        } else {
++            std_member.or(horizon_std_member)
++        };
++        let Some(chosen_std) = chosen_std else {
++            loaded.refused.extend(
++                indices
++                    .into_iter()
++                    .map(|i| (packages[i].manifest.id.clone(), Refusal::NoStd)),
++            );
++            continue;
++        };
+         let mut members = vec![link::Member {
+             name: "libstd.so",
+-            module: std_member,
++            module: chosen_std,
+         }];
+         let names: Vec<_> = indices
+             .iter()
 diff --git a/crates/sunrise-mod-wasm/src/link.rs b/crates/sunrise-mod-wasm/src/link.rs
 index c57b95f6..b0714939 100644
 --- a/crates/sunrise-mod-wasm/src/link.rs
