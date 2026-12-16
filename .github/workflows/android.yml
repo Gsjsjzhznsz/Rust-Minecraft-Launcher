@@ -27,6 +27,7 @@ on:
       - 'crates/quartz-core/**'
       - 'crates/quartz-app/**'
       - 'crates/quartz-bridge/**'
+      - 'native/hzr-cpp/**'
       - 'apps/shell-tauri/**'
       - '!apps/shell-tauri/src-tauri/gen/apple/**'
       - 'scripts/ensure-toolchain.sh'
@@ -121,8 +122,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/my-project/.qz-cargo-target
-          key: cargo-target-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
-          restore-keys: cargo-target-
+          key: cargo-target-v2-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'crates/**/Cargo.toml', 'apps/shell-tauri/src-tauri/src/**', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'native/hzr-cpp/**') }}
+          restore-keys: |
+            cargo-target-v2-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}-
+            cargo-target-v2-
+            cargo-target-
       # ③ gradle（wrapper 下载 + 构建缓存）
       - name: 缓存·gradle
         uses: actions/cache@v4
@@ -192,15 +196,21 @@ jobs:
             rm -f "$TMP"
           }
 
-          dl_and_extract "renderer-mobilegl-aarch64.apk" "$OUT/mobilegl"
-          dl_and_extract "renderer-zink-aarch64.zip" "$OUT/zink"
-          dl_and_extract "renderer-nggl4es-aarch64.zip" "$OUT/nggl4es"
+          dl_and_extract "renderer-mobilegl-aarch64.apk" "$OUT/mobilegl" &
+          P1=$!
+          dl_and_extract "renderer-zink-aarch64.zip" "$OUT/zink" &
+          P2=$!
+          dl_and_extract "renderer-nggl4es-aarch64.zip" "$OUT/nggl4es" &
+          P3=$!
+          wait "$P1" "$P2" "$P3"
           du -sh "$OUT"/*
 
       - name: 构建（桥 + hook + 壳层 APK）
         env:
           # UI dist 缓存命中 → beforeBuildCommand 跳过 vite build（tauri.conf.json）
           QUARTZ_UI_SKIP: ${{ steps.ui-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          # 启用 Gradle 构建缓存与多核并行，关闭无用 daemon 节省内存
+          GRADLE_OPTS: "-Dorg.gradle.caching=true -Dorg.gradle.parallel=true -Dorg.gradle.daemon=false"
         run: sh scripts/build-android.sh
 
       # strip 壳层 so → repack → zipalign -P 16 → apksigner（repo 内 debug keystore）→ 验证

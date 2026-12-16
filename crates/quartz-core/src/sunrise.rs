@@ -179,9 +179,88 @@ pub fn dir() -> PathBuf {
     crate::paths::game_root().join("sunrise")
 }
 
-/// 官方布局 store（--minecraft-dir 指向这里）。
+/// 官方布局 store（--minecraft-dir 指向这里）：
+/// 直接复用启动器主 Java 版的 `.minecraft`（iOS 为 `minecraft`）仓库，
+/// 既可零重复下载直接复用已装 Java 26.3，也能让 Sunrise 下载的 26.3 自动出现在 Java 版本列表。
 pub fn store_dir() -> PathBuf {
+    crate::paths::minecraft_dir()
+}
+
+/// 旧版独立 Sunrise store 路径（`<game_root>/sunrise/minecraft/`），用于无损迁移复用与垃圾清理识别。
+pub fn legacy_store_dir() -> PathBuf {
     dir().join("minecraft")
+}
+
+fn merge_move_non_clobber(src: &Path, dst: &Path, moved: &mut usize) {
+    let Ok(rd) = std::fs::read_dir(src) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dst);
+    for entry in rd.flatten() {
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            if !dp.exists() {
+                if std::fs::rename(&sp, &dp).is_ok() {
+                    *moved += 1;
+                    continue;
+                }
+            }
+            merge_move_non_clobber(&sp, &dp, moved);
+        } else if !dp.exists() {
+            if std::fs::rename(&sp, &dp).is_ok() {
+                *moved += 1;
+            } else if std::fs::copy(&sp, &dp).is_ok() {
+                let _ = std::fs::remove_file(&sp);
+                *moved += 1;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(src);
+}
+
+/// 将旧版 `<game_root>/sunrise/minecraft/` 中的 26.3 版本、资产与依赖库无损迁移至共享 `.minecraft/`。
+/// 绝不覆盖目标已存在的较新文件，幂等且可安全重复调用。
+pub fn migrate_legacy_store_if_needed() -> usize {
+    let legacy = legacy_store_dir();
+    let shared = store_dir();
+    if !legacy.is_dir() || legacy == shared {
+        return 0;
+    }
+    let mut moved = 0usize;
+    for sub in [
+        format!("versions/{VANILLA_VERSION}"),
+        "assets/indexes".to_string(),
+        "assets/objects".to_string(),
+        "libraries".to_string(),
+    ] {
+        let src = legacy.join(&sub);
+        if src.is_dir() {
+            let dst = shared.join(&sub);
+            merge_move_non_clobber(&src, &dst, &mut moved);
+        }
+    }
+    // 清理已经迁空的旧目录壳
+    for empty in ["versions", "assets", ""] {
+        let p = if empty.is_empty() {
+            legacy.clone()
+        } else {
+            legacy.join(empty)
+        };
+        let _ = std::fs::remove_dir(&p);
+    }
+    if moved > 0 {
+        #[cfg(not(test))]
+        crate::eventlog::event(
+            "SUNRISE",
+            &format!(
+                "已将旧版 sunrise/minecraft 中的 {} 项 26.3 资产无损迁移至共享游戏仓库 {}",
+                moved,
+                shared.display()
+            ),
+        );
+    }
+    moved
 }
 
 pub fn version_dir() -> PathBuf {
@@ -569,6 +648,7 @@ pub fn prepare_device_no_jit<F: Fn(usize, usize)>(on_progress: F) -> Result<()> 
 /// 当设备已有预打包 `ship.hzr3` 时，解包、SHA-256 校验、NBT 恢复、JAR/资产库提取、
 /// 派生表重建、完整性校验与原子切换 100% 在原生 C++17 引擎内完成。
 pub fn prepare_from_hzr3_bundle_cpp(bundle_hzr3: &Path) -> Result<crate::hzr_cpp::AssembledStats> {
+    let _ = migrate_legacy_store_if_needed();
     let client_jar = client_jar_path();
     if !client_jar.is_file() {
         return Err(Error::Other(format!(
@@ -959,6 +1039,7 @@ pub fn ensure_prepare_kit() -> Result<()> {
             dir().join("research-lock.json"),
             dir().join("prepare").join("research-lock.json"),
         );
+        #[cfg(not(test))]
         crate::eventlog::event(
             "APP",
             &format!("sunrise 修补材料包已解包（kit sha1 {want}）"),
@@ -978,7 +1059,8 @@ fn ensure_prepare_materials_host() -> Result<()> {
             .iter()
             .find(|s| s.join("research-lock.json").is_file())
         {
-            crate::eventlog::event(
+            #[cfg(not(test))]
+        crate::eventlog::event(
                 "APP",
                 &format!("sunrise 修补材料已落位（源 {}）", src.display()),
             );
@@ -1125,6 +1207,7 @@ pub fn accept_manifest(pins: &Pins, text: &str) -> ManifestAccept {
 
 /// 拉取并校验版本 JSON，写入官方布局 store。本地已存在且校验通过直接复用，免重复联网。
 pub async fn fetch_version_json(client: &reqwest::Client) -> Result<(VersionJson, ManifestAccept)> {
+    let _ = migrate_legacy_store_if_needed();
     let pins = pins();
     let path = version_json_path();
     if let Ok(local_text) = tokio::fs::read_to_string(&path).await {
@@ -1336,6 +1419,7 @@ pub async fn ensure_store_with_opts(
     concurrency: usize,
     events: mpsc::Sender<ProgressEvent>,
 ) -> Result<ExecSummary> {
+    let _ = migrate_legacy_store_if_needed();
     let (vj, _accept) = fetch_version_json(client).await?;
     let asset_tasks = fetch_asset_index_and_tasks(client, &vj).await?;
     let mut tasks = jar_tasks(&vj, with_server);
@@ -2901,6 +2985,31 @@ mod tests {
             "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json"
         ));
         assert!(!JAVA_RUNTIMES_URL.contains("8265deaa"));
+    }
+
+    #[test]
+    fn shared_store_matches_java_layout_and_migrates_legacy() {
+        let tmp = std::env::temp_dir().join(format!("quartz_sunrise_shared_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        crate::paths::set_runtime_root(tmp.clone());
+
+        assert_eq!(store_dir(), crate::paths::minecraft_dir());
+        assert_eq!(version_json_path(), crate::paths::version_json(VANILLA_VERSION));
+        assert_eq!(client_jar_path(), crate::paths::version_jar(VANILLA_VERSION));
+
+        // 模拟旧版 sunrise/minecraft 中的 26.3 文件与资产
+        let legacy_ver = legacy_store_dir().join("versions").join(VANILLA_VERSION);
+        std::fs::create_dir_all(&legacy_ver).unwrap();
+        std::fs::write(legacy_ver.join(format!("{VANILLA_VERSION}.jar")), b"legacy-jar").unwrap();
+        std::fs::write(legacy_ver.join(format!("{VANILLA_VERSION}.json")), b"{}").unwrap();
+
+        let moved = migrate_legacy_store_if_needed();
+        assert!(moved >= 1, "应成功迁移旧版 26.3 仓库");
+        assert_eq!(std::fs::read(client_jar_path()).unwrap(), b"legacy-jar");
+        assert!(version_json_path().is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

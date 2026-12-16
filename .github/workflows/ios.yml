@@ -28,6 +28,7 @@ on:
       - 'crates/quartz-app/**'
       - 'crates/quartz-ios-host/**'
       - 'crates/quartz-uikit-ffi/**'
+      - 'native/hzr-cpp/**'
       - 'apps/shell-tauri/**'
       - '!apps/shell-tauri/src-tauri/gen/android/**'
       - '!apps/shell-tauri/src-tauri/bridge/**'
@@ -85,7 +86,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
-          key: ios-libapp-v1-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/quartz-core/**', 'crates/quartz-app/**', 'crates/quartz-ios-host/**', 'apps/shell-tauri/src-tauri/src/**', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/Cargo.lock', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/src-tauri/tauri.conf.json', 'apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package.json', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json') }}
+          key: ios-libapp-v1-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/quartz-core/**', 'crates/quartz-app/**', 'crates/quartz-ios-host/**', 'native/hzr-cpp/**', 'apps/shell-tauri/src-tauri/src/**', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/Cargo.lock', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/src-tauri/tauri.conf.json', 'apps/shell-tauri/ui/src/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package.json', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json') }}
 
       # ---- 工具链 ----
       - name: Rust stable + iOS target
@@ -95,6 +96,12 @@ jobs:
           rustup default "$RUST_VERSION"
           rustup target add aarch64-apple-ios
           rustc --version && cargo --version
+
+      - name: 缓存·ldid 签名工具
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/ldid-cache
+          key: ios-ldid-v2.1.5-procursus8-x86_64
 
       - name: 安装 xcodegen / ldid
         env:
@@ -113,7 +120,12 @@ jobs:
           # ldid 用官方预编译（3.2MB），避免 brew 在 Intel runner 上
           # 升级 openssl@3 时卡住/编译；失败才回落 brew。
           if ! command -v ldid >/dev/null; then
-            curl -L --retry 4 --max-time 180               -o /tmp/ldid-prebuilt               https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64               && install -m 0755 /tmp/ldid-prebuilt /usr/local/bin/ldid || true
+            mkdir -p ~/.local/ldid-cache
+            if [ -x ~/.local/ldid-cache/ldid ]; then
+              install -m 0755 ~/.local/ldid-cache/ldid /usr/local/bin/ldid
+            else
+              curl -L --retry 4 --max-time 180                 -o ~/.local/ldid-cache/ldid                 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64                 && chmod +x ~/.local/ldid-cache/ldid                 && install -m 0755 ~/.local/ldid-cache/ldid /usr/local/bin/ldid || true
+            fi
           fi
           if ! command -v ldid >/dev/null; then
             brew install ldid || true
@@ -165,7 +177,7 @@ jobs:
           path: apps/shell-tauri/src-tauri/target
           # key 绑源码内容（不是 lock/SHA）：同一份源码才能复用 target；
           # 源码变化必然 miss，避免把旧 target 的 mtime 抬新后误判 fresh。
-          key: ios-cargo-v4-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('apps/shell-tauri/src-tauri/**/*.rs', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/Cargo.toml', 'Cargo.lock', 'crates/**/*.rs', 'crates/**/Cargo.toml') }}
+          key: ios-cargo-v4-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('apps/shell-tauri/src-tauri/**/*.rs', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'apps/shell-tauri/Cargo.toml', 'Cargo.lock', 'crates/**/*.rs', 'crates/**/Cargo.toml', 'native/hzr-cpp/**') }}
           restore-keys: ios-cargo-v4-aarch64-apple-ios-
 
       # v0.2.80：target-touch 步已删（Android #4 双 run 实锤反向证据）——
@@ -235,6 +247,13 @@ jobs:
           cd apps/shell-tauri/src-tauri/gen/apple
           xcodegen generate
 
+      - name: 缓存·Xcode DerivedData
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/gen/apple/build
+          key: ios-xcode-derived-v1-${{ hashFiles('apps/shell-tauri/src-tauri/gen/apple/**', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+          restore-keys: ios-xcode-derived-v1-
+
       - name: xcodebuild（未签名，iphoneos）
         run: |
           cd apps/shell-tauri/src-tauri/gen/apple
@@ -250,6 +269,7 @@ jobs:
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath build \
+            -jobs "$(sysctl -n hw.ncpu)" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
             build 2>&1 | tee /tmp/xcodebuild.log | tail -40
@@ -297,9 +317,7 @@ jobs:
           # 每个 dylib 有签名；ad-hoc 伪签可被 AltStore/TrollStore 重签覆盖。
           if [ -d "$APPDIR/ios-lwjgl" ]; then
             find "$APPDIR/ios-lwjgl" -type f -print0 \
-              | while IFS= read -r -d '' f; do
-                  if file "$f" | grep -q 'Mach-O'; then ldid -S "$f"; fi
-                done
+              | xargs -0 -P "$(sysctl -n hw.ncpu)" -I {} sh -c 'if file "$1" | grep -q "Mach-O"; then ldid -S "$1"; fi' _ {}
           else
             echo "::error::ios-lwjgl pack 未进入 .app —— XcodeGen folder reference 配置失效"
             exit 1

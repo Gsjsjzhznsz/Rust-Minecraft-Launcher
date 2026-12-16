@@ -19,6 +19,7 @@
 //! 测试数据全部内嵌于 `fixtures`（合成样例，结构与真实清单一致，哈希为占位）。
 
 pub mod auth;
+pub mod cleaner;
 pub mod content;
 pub mod control_import;
 pub mod control_repo;

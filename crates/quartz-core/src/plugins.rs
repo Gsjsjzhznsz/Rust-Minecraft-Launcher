@@ -1222,9 +1222,20 @@ pub struct BuiltinPluginCatalogItem {
     pub hooks: Vec<String>,
 }
 
-/// 返回内置官方插件仓库列表（7 款实用插件，支持一键安装与热重载）。
+/// 返回内置官方插件仓库列表（8 款实用插件，支持一键安装与热重载）。
 pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
     vec![
+        BuiltinPluginCatalogItem {
+            id: "quartz-junk-cleaner".into(),
+            name: "启动器专业清理助手".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "维护".into(),
+            description: "专业分类扫描与一键清理：安全清理过期日志、崩溃转储、下载残留、Sunrise 装配临时目录与渲染缓存，严格保护存档、模组与活跃日志。".into(),
+            tags: vec!["垃圾清理".into(), "空间释放".into(), "安全扫描".into()],
+            has_wasm: false,
+            hooks: vec!["ui:home_widgets".into(), "ui:page".into()],
+        },
         BuiltinPluginCatalogItem {
             id: "quartz-jvm-tuner".into(),
             name: "JVM 性能调优大师".into(),
@@ -1825,6 +1836,226 @@ export async function activate(ctx) {
 }
 "##,
             "/* 启动统计插件样式 */\n",
+            None,
+        ),
+        "quartz-junk-cleaner" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-junk-cleaner".into(),
+                name: "启动器专业清理助手".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "专业分类扫描与一键清理：过期日志、崩溃转储、下载残留、Sunrise 装配临时目录与渲染缓存，严守存档与模组安全红线。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                permissions: vec!["ipc".into(), "ui".into(), "storage".into()],
+                hooks: vec!["ui:home_widgets".into(), "ui:page".into()],
+                environments: Vec::new(),
+                renderers: Vec::new(),
+            },
+            r##"// 启动器专业清理助手（安全扫描 + 分类清理）
+function fmtBytes(n) {
+  if (!n || n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+}
+
+function escHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+const ICONS = {
+  old_logs: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+  crash_dumps: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+  incomplete_downloads: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  sunrise_staging: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
+  launcher_caches: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>`,
+  crash_history: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+};
+
+export async function activate(ctx) {
+  const hist = Object.assign({ totalFreed: 0, lastFreed: 0, lastAt: "尚未清理" }, (await ctx.storage.get()) || {});
+  let lastReport = null;
+
+  function updateWidget() {
+    const scanText = lastReport
+      ? `可释放 <b>${fmtBytes(lastReport.safeBytes)}</b>（共 ${lastReport.totalFiles} 项）`
+      : `累计已释放 <b>${fmtBytes(hist.totalFreed)}</b> · 最近：${escHtml(hist.lastAt)}`;
+    ctx.ui.addHomeWidget({
+      id: "junk-cleaner-card",
+      title: "专业垃圾清理",
+      badge: lastReport ? fmtBytes(lastReport.totalBytes) : "就绪",
+      html: `<p style="margin:0;font-size:12.5px;opacity:.88">${scanText}</p>`,
+    });
+  }
+
+  updateWidget();
+
+  ctx.ui.registerPage({
+    id: "cleaner",
+    title: "垃圾清理",
+    mount(el) {
+      let report = lastReport;
+      let selected = new Set();
+      let busy = false;
+      let lastBanner = "";
+
+      function syncDefaultSelection(rep) {
+        selected = new Set();
+        for (const cat of rep?.categories || []) {
+          if (cat.defaultSelected && cat.fileCount > 0) {
+            selected.add(cat.id);
+          }
+        }
+      }
+
+      function selectedStats() {
+        let bytes = 0;
+        let files = 0;
+        for (const cat of report?.categories || []) {
+          if (selected.has(cat.id)) {
+            bytes += cat.totalBytes || 0;
+            files += cat.fileCount || 0;
+          }
+        }
+        return { bytes, files };
+      }
+
+      function render() {
+        const sel = selectedStats();
+        const cats = report?.categories || [];
+        el.innerHTML = `
+          <div class="qc-wrap">
+            <div class="qc-head">
+              <div>
+                <h3 class="qc-title">启动器专业清理助手</h3>
+                <p class="qc-sub">严格保护游戏存档、模组、资源包与最新活跃日志，仅清理冗余缓存与临时碎片。</p>
+              </div>
+              <div class="qc-actions">
+                <button class="qc-btn" id="qc-scan" ${busy ? "disabled" : ""}>${busy ? "扫描中…" : "重新扫描"}</button>
+                <button class="qc-btn primary" id="qc-clean" ${busy || sel.files === 0 ? "disabled" : ""}>一键清理 (${fmtBytes(sel.bytes)})</button>
+              </div>
+            </div>
+
+            <div class="qc-stats">
+              <div class="qc-stat">
+                <span class="qc-stat-k">发现可清理空间</span>
+                <strong class="qc-stat-v">${report ? fmtBytes(report.totalBytes) : "—"}</strong>
+              </div>
+              <div class="qc-stat">
+                <span class="qc-stat-k">安全推荐释放</span>
+                <strong class="qc-stat-v accent">${report ? fmtBytes(report.safeBytes) : "—"}</strong>
+              </div>
+              <div class="qc-stat">
+                <span class="qc-stat-k">累计已释放</span>
+                <strong class="qc-stat-v">${fmtBytes(hist.totalFreed)}</strong>
+              </div>
+            </div>
+
+            ${lastBanner ? `<div class="qc-banner">${escHtml(lastBanner)}</div>` : ""}
+
+            <div class="qc-list">
+              ${cats.length === 0 ? `<div class="qc-empty">${busy ? "正在扫描启动器目录…" : "点击「重新扫描」开始深度检测"}</div>` : cats.map((cat) => {
+                const checked = selected.has(cat.id);
+                const empty = cat.fileCount === 0;
+                const icon = ICONS[cat.id] || ICONS.launcher_caches;
+                const badge = cat.safety === "safe"
+                  ? `<span class="qc-badge safe">安全推荐</span>`
+                  : `<span class="qc-badge caution">按需清理</span>`;
+                const samples = (cat.samplePaths || []).length > 0
+                  ? `<div class="qc-samples">${cat.samplePaths.map((p) => `<code>${escHtml(p)}</code>`).join("")}</div>`
+                  : "";
+                return `
+                  <label class="qc-card ${checked ? "on" : ""} ${empty ? "empty" : ""}">
+                    <input type="checkbox" data-cat="${escHtml(cat.id)}" ${checked ? "checked" : ""} ${empty || busy ? "disabled" : ""} />
+                    <span class="qc-ico">${icon}</span>
+                    <div class="qc-meta">
+                      <div class="qc-row">
+                        <span class="qc-name">${escHtml(cat.name)}</span>
+                        ${badge}
+                        <span class="qc-size">${empty ? "已干净" : `${fmtBytes(cat.totalBytes)} · ${cat.fileCount} 项`}</span>
+                      </div>
+                      <div class="qc-desc">${escHtml(cat.description)}</div>
+                      ${samples}
+                    </div>
+                  </label>`;
+              }).join("")}
+            </div>
+          </div>`;
+
+        el.querySelector("#qc-scan")?.addEventListener("click", () => void doScan());
+        el.querySelector("#qc-clean")?.addEventListener("click", () => void doClean());
+        el.querySelectorAll("input[data-cat]").forEach((cb) => {
+          cb.addEventListener("change", () => {
+            const id = cb.getAttribute("data-cat");
+            if (!id) return;
+            if (cb.checked) selected.add(id);
+            else selected.delete(id);
+            render();
+          });
+        });
+      }
+
+      async function doScan() {
+        busy = true;
+        render();
+        try {
+          report = await ctx.ipc.invoke("cleaner_scan");
+          lastReport = report;
+          syncDefaultSelection(report);
+          updateWidget();
+          ctx.log(`扫描完成：共发现 ${report.totalFiles} 项，总计 ${fmtBytes(report.totalBytes)}`);
+        } catch (err) {
+          ctx.toast(`扫描失败：${err}`, "err");
+        } finally {
+          busy = false;
+          render();
+        }
+      }
+
+      async function doClean() {
+        const categories = Array.from(selected);
+        if (categories.length === 0) return;
+        busy = true;
+        render();
+        try {
+          const res = await ctx.ipc.invoke("cleaner_clean", { categories });
+          hist.totalFreed = (hist.totalFreed || 0) + (res.freedBytes || 0);
+          hist.lastFreed = res.freedBytes || 0;
+          hist.lastAt = new Date().toLocaleTimeString();
+          await ctx.storage.set(hist);
+          lastBanner = `清理完成：删除 ${res.removedFiles} 个文件，释放 ${fmtBytes(res.freedBytes)}${res.failedFiles ? `（${res.failedFiles} 项跳过）` : ""}`;
+          ctx.toast(lastBanner, "ok");
+          ctx.log(lastBanner);
+          report = await ctx.ipc.invoke("cleaner_scan");
+          lastReport = report;
+          syncDefaultSelection(report);
+          updateWidget();
+        } catch (err) {
+          ctx.toast(`清理失败：${err}`, "err");
+        } finally {
+          busy = false;
+          render();
+        }
+      }
+
+      render();
+      void doScan();
+    },
+  });
+}
+"##,
+            ".qc-wrap{padding:16px;border:1px solid rgba(255,255,255,.14);border-radius:14px;background:rgba(16,17,22,.82);display:flex;flex-direction:column;gap:14px}.qc-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px}.qc-title{margin:0;font-size:15px;font-weight:600}.qc-sub{margin:4px 0 0;font-size:12px;opacity:.75}.qc-actions{display:flex;gap:8px;flex-wrap:wrap}.qc-btn{padding:7px 13px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:transparent;color:inherit;font-size:12.5px;cursor:pointer}.qc-btn.primary{border-color:#38bdf8;background:rgba(56,189,248,.16);color:#e0f2fe}.qc-btn:disabled{opacity:.45;cursor:not-allowed}.qc-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.qc-stat{padding:10px 12px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:rgba(255,255,255,.03);display:flex;flex-direction:column;gap:4px}.qc-stat-k{font-size:11.5px;opacity:.72}.qc-stat-v{font-size:16px;font-weight:600}.qc-stat-v.accent{color:#34d399}.qc-banner{padding:9px 12px;border-radius:9px;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.1);font-size:12.5px}.qc-list{display:flex;flex-direction:column;gap:9px}.qc-card{display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border:1px solid rgba(255,255,255,.12);border-radius:11px;background:rgba(255,255,255,.02);cursor:pointer}.qc-card.on{border-color:rgba(56,189,248,.5);background:rgba(56,189,248,.06)}.qc-card.empty{opacity:.6}.qc-ico{width:18px;height:18px;flex-shrink:0;margin-top:2px;opacity:.85}.qc-ico svg{width:18px;height:18px;display:block}.qc-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}.qc-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.qc-name{font-size:13px;font-weight:600}.qc-badge{font-size:10.5px;padding:1px 7px;border-radius:999px;border:1px solid currentColor}.qc-badge.safe{color:#34d399}.qc-badge.caution{color:#fbbf24}.qc-size{margin-left:auto;font-size:12px;opacity:.85}.qc-desc{font-size:12px;opacity:.76;line-height:1.45}.qc-samples{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}.qc-samples code{font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(0,0,0,.32);opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qc-empty{text-align:center;padding:22px;font-size:12.5px;opacity:.7}\n",
             None,
         ),
         _ => Err(format!("内置插件仓库中未找到插件：{id}")),

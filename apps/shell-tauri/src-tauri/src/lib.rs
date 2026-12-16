@@ -5491,6 +5491,20 @@ fn plugin_create_sample() -> Result<quartz_core::plugins::PluginBundle, String> 
 }
 
 #[tauri::command]
+async fn cleaner_scan() -> Result<quartz_core::cleaner::CleanScanReport, String> {
+    tokio::task::spawn_blocking(quartz_core::cleaner::scan_junk)
+        .await
+        .map_err(|e| format!("垃圾扫描线程异常：{e}"))
+}
+
+#[tauri::command]
+async fn cleaner_clean(categories: Vec<String>) -> Result<quartz_core::cleaner::CleanResult, String> {
+    tokio::task::spawn_blocking(move || quartz_core::cleaner::clean_junk(&categories))
+        .await
+        .map_err(|e| format!("垃圾清理线程异常：{e}"))
+}
+
+#[tauri::command]
 fn plugin_list_repo() -> Vec<quartz_core::plugins::BuiltinPluginCatalogItem> {
     quartz_core::plugins::list_builtin_plugin_catalog()
 }
@@ -7848,6 +7862,8 @@ pub fn run() {
             rustmc_bridge::rustmc_ping,
             rustmc_bridge::rustmc_scan_mods,
             rustmc_bridge::rustmc_mod_registry,
+            cleaner_scan,
+            cleaner_clean,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
