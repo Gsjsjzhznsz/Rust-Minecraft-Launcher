@@ -1761,6 +1761,14 @@ index fe6a67c9..6e49842f 100644
  /// Executable components are not content and are refused in a `.smod`.
  pub const WASM: &str = "mod.wasm";
  /// The largest uses table ([`USES_FILE`]) a package may carry: what the surface crate reads.
+@@ -876,6 +878,6 @@ pub fn source_file(name: &str) -> bool {
+         || (name.starts_with("src/") && (name.ends_with(".rs") || name.ends_with(".toml")))
+         || (!name.contains('/')
+-            && ["README", "LICENSE", "LICENCE", "COPYING", "NOTICE"]
++            && ["README", "LICENSE", "LICENCE", "COPYING", "NOTICE", "CHANGELOG"]
+                 .iter()
+                 .any(|prefix| name.starts_with(prefix)))
+ }
 @@ -993,17 +995,24 @@ impl Package {
                  Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                  Err(e) => return Err(format!("icon.png: {e}")),
