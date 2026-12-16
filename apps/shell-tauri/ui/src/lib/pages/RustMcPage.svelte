@@ -249,7 +249,7 @@
   }
 
   const RES_TABS: { id: ResTab; label: string; accept: string }[] = [
-    { id: "mods", label: "模组", accept: ".smod,.jar,.zip" },
+    { id: "mods", label: "模组", accept: ".smod,.hmod,.jar,.zip" },
     { id: "resourcepacks", label: "资源包", accept: ".zip" },
     { id: "shaderpacks", label: "光影", accept: ".zip" },
     { id: "saves", label: "存档", accept: ".zip" },

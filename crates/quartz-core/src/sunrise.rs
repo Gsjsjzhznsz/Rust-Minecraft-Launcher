@@ -179,6 +179,16 @@ pub fn dir() -> PathBuf {
     crate::paths::game_root().join("sunrise")
 }
 
+/// Sunrise 引擎游戏数据目录：<game_root>/sunrise/game/。
+pub fn game_dir() -> PathBuf {
+    dir().join("game")
+}
+
+/// 判断给定目录是否为 Sunrise 引擎的 `--game-dir`。
+pub fn is_game_dir(path: &Path) -> bool {
+    path == game_dir()
+}
+
 /// 官方布局 store（--minecraft-dir 指向这里）：
 /// 直接复用启动器主 Java 版的 `.minecraft`（iOS 为 `minecraft`）仓库，
 /// 既可零重复下载直接复用已装 Java 26.3，也能让 Sunrise 下载的 26.3 自动出现在 Java 版本列表。
@@ -2326,6 +2336,7 @@ pub fn launch_command(opts: &LaunchOptions) -> Result<std::process::Command> {
     std::fs::create_dir_all(&home)?;
     std::fs::create_dir_all(&game_dir)?;
     let _ = sync_active_account(&game_dir);
+    let _ = sync_sunrise_mods(&game_dir);
     let mut cmd = std::process::Command::new(bin);
     cmd.current_dir(&home)
         .env("SUNRISE_HOME", &home)
@@ -2786,6 +2797,173 @@ pub fn save_options(game_dir: &Path, o: &SunriseOptions) -> Result<()> {
 // ---------------------------------------------------------------------------
 // 测试（离线，纯函数为主）
 // ---------------------------------------------------------------------------
+
+/// 从 `.smod` / `.hmod` 归档或解压目录中读取 `sunrise-mod.toml` / `horizon-mod.toml` 的 `id` 字段。
+fn extract_sunrise_mod_id(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let parse_toml_id = |text: &str| -> Option<String> {
+        for raw in text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.starts_with('[') {
+                // 仅读取顶层键，遇到表头（如 [native] / [wasm]）即停止
+                break;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "id" {
+                    let val = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+                    if !val.is_empty()
+                        && val
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+        None
+    };
+
+    if path.is_dir() {
+        for name in ["sunrise-mod.toml", "horizon-mod.toml"] {
+            let mf = path.join(name);
+            if mf.is_file() {
+                if let Ok(text) = std::fs::read_to_string(mf) {
+                    if let Some(id) = parse_toml_id(&text) {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    for name in ["sunrise-mod.toml", "horizon-mod.toml"] {
+        if let Ok(entry) = zip.by_name(name) {
+            let mut text = String::new();
+            let _ = entry.take(64 * 1024).read_to_string(&mut text);
+            if let Some(id) = parse_toml_id(&text) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn is_sunrise_mod_package(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".smod") || lower.ends_with(".hmod")
+}
+
+fn update_sunrise_mods_txt<F>(game_dir: &Path, mut update: F)
+where
+    F: FnMut(&mut Vec<String>),
+{
+    let list_path = game_dir.join("sunrise-mods.txt");
+    let orig = std::fs::read_to_string(&list_path).unwrap_or_default();
+    let mut lines: Vec<String> = orig.lines().map(str::to_string).collect();
+    let before = lines.clone();
+    update(&mut lines);
+    if lines != before {
+        let mut out = lines.join("\n");
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        let _ = std::fs::create_dir_all(game_dir);
+        let _ = std::fs::write(&list_path, out);
+    }
+}
+
+fn set_mod_line(lines: &mut Vec<String>, id: &str, enabled: bool, overwrite_existing: bool) {
+    let key = format!("mod.{id}:");
+    let target = format!("mod.{id}:{}", if enabled { "true" } else { "false" });
+    if let Some(pos) = lines.iter().position(|l| l.trim_start().starts_with(&key)) {
+        if overwrite_existing {
+            lines[pos] = target;
+        }
+    } else {
+        lines.push(target);
+    }
+}
+
+/// 迁移旧版 `<game_dir>/mods/` 至 `<game_dir>/sunrise-mods/`，并同步 `sunrise-mods.txt`。
+///
+/// Sunrise 引擎只扫描 `<game_dir>/sunrise-mods/`（且默认关闭所有外部模组，需 `sunrise-mods.txt`
+/// 中记录 `mod.<id>:true`）。本函数保证：
+/// 1) 此前误装到 `game/mods/` 的 `.smod`/`.hmod` 无损迁入 `game/sunrise-mods/`；
+/// 2) `sunrise-mods/` 中未 `.disabled` 的模组若尚未在 `sunrise-mods.txt` 记录，自动写入 `mod.<id>:true`；
+/// 3) 启动器中 `.disabled` 的模组在 `sunrise-mods.txt` 中同步为 `mod.<id>:false`。
+///
+/// 返回迁移的文件数。
+pub fn sync_sunrise_mods(game_dir: &Path) -> usize {
+    let legacy_mods = game_dir.join("mods");
+    let sunrise_mods = game_dir.join("sunrise-mods");
+    let mut moved = 0usize;
+    if legacy_mods.is_dir() {
+        merge_move_non_clobber(&legacy_mods, &sunrise_mods, &mut moved);
+        if moved > 0 {
+            #[cfg(not(test))]
+            crate::eventlog::event(
+                "SUNRISE",
+                &format!(
+                    "已将 {} 个模组从旧目录 game/mods 迁移至 game/sunrise-mods",
+                    moved
+                ),
+            );
+        }
+    }
+
+    let Ok(rd) = std::fs::read_dir(&sunrise_mods) else {
+        return moved;
+    };
+    let mut active_ids: Vec<String> = Vec::new();
+    let mut disabled_ids: Vec<String> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(base_name) = name.strip_suffix(".disabled") {
+            if is_sunrise_mod_package(base_name) || path.is_dir() {
+                if let Some(id) = extract_sunrise_mod_id(&path) {
+                    disabled_ids.push(id);
+                }
+            }
+        } else if is_sunrise_mod_package(&name)
+            || (path.is_dir()
+                && (path.join("sunrise-mod.toml").is_file()
+                    || path.join("horizon-mod.toml").is_file()))
+        {
+            if let Some(id) = extract_sunrise_mod_id(&path) {
+                active_ids.push(id);
+            }
+        }
+    }
+
+    if !active_ids.is_empty() || !disabled_ids.is_empty() {
+        update_sunrise_mods_txt(game_dir, |lines| {
+            for id in &active_ids {
+                set_mod_line(lines, id, true, false);
+            }
+            for id in &disabled_ids {
+                // 若文件已被重命名为 .disabled，同步禁用状态
+                set_mod_line(lines, id, false, true);
+            }
+        });
+    }
+    moved
+}
+
+/// 在 `sunrise-mods.txt` 中显式更新指定模组文件的启用状态（供启动器禁用/启用按钮调用）。
+pub fn set_sunrise_mod_enabled(game_dir: &Path, mod_file_name: &str, enabled: bool) {
+    let path = game_dir.join("sunrise-mods").join(mod_file_name);
+    let Some(id) = extract_sunrise_mod_id(&path) else {
+        return;
+    };
+    update_sunrise_mods_txt(game_dir, |lines| {
+        set_mod_line(lines, &id, enabled, true);
+    });
+}
 
 #[cfg(test)]
 mod tests {
@@ -3251,6 +3429,52 @@ mod tests {
         // 匹配当前版本戳 → 就绪
         std::fs::write(dir.join(IOS_ENGINE_VERSION_FILE), format!("{IOS_ENGINE_VERSION}\n")).unwrap();
         assert!(ios_engine_up_to_date(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_sunrise_mods_migrates_legacy_dir_and_enables_packages() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("qz-sunrise-mods-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let legacy = dir.join("mods");
+        std::fs::create_dir_all(&legacy).unwrap();
+
+        let make_zip = |path: &Path, manifest_name: &str, toml: &str| {
+            let f = std::fs::File::create(path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file(manifest_name, opts).unwrap();
+            zw.write_all(toml.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        };
+
+        make_zip(
+            &legacy.join("supercam-1.0.3.smod"),
+            "sunrise-mod.toml",
+            "id = \"supercam\"\nname = \"SuperCam\"\nversion = \"1.0.3\"\n",
+        );
+        make_zip(
+            &legacy.join("equivalent.hmod"),
+            "horizon-mod.toml",
+            "id = 'equivalent'\nname = 'Equivalent'\nversion = '0.1.0'\n",
+        );
+
+        let moved = sync_sunrise_mods(&dir);
+        assert_eq!(moved, 2);
+        assert!(dir.join("sunrise-mods/supercam-1.0.3.smod").is_file());
+        assert!(dir.join("sunrise-mods/equivalent.hmod").is_file());
+        assert!(!legacy.exists());
+
+        let txt = std::fs::read_to_string(dir.join("sunrise-mods.txt")).unwrap();
+        assert!(txt.contains("mod.supercam:true"), "got: {txt}");
+        assert!(txt.contains("mod.equivalent:true"), "got: {txt}");
+
+        set_sunrise_mod_enabled(&dir, "supercam-1.0.3.smod", false);
+        let txt2 = std::fs::read_to_string(dir.join("sunrise-mods.txt")).unwrap();
+        assert!(txt2.contains("mod.supercam:false"), "got: {txt2}");
+        assert!(txt2.contains("mod.equivalent:true"), "got: {txt2}");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

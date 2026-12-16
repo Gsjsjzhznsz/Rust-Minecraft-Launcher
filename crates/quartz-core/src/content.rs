@@ -59,7 +59,15 @@ pub struct ContentEntry {
 }
 
 /// 内容目录解析：instance_dir 有值 -> <instance>/<dir>，否则全局 <mc>/<dir>。
+/// Sunrise 引擎（`<game_root>/sunrise/game`）的模组目录为 `sunrise-mods` 而非 `mods`。
 pub fn content_dir(kind: ContentKind, instance_dir: Option<&Path>) -> PathBuf {
+    if kind == ContentKind::Mods {
+        if let Some(inst) = instance_dir {
+            if crate::sunrise::is_game_dir(inst) {
+                return inst.join("sunrise-mods");
+            }
+        }
+    }
     let base = instance_dir
         .map(Path::to_path_buf)
         .unwrap_or_else(crate::paths::minecraft_dir);
@@ -68,6 +76,13 @@ pub fn content_dir(kind: ContentKind, instance_dir: Option<&Path>) -> PathBuf {
 
 /// 列出某类内容（不存在目录返回空列表而非报错）。
 pub fn list_content(kind: ContentKind, instance_dir: Option<&Path>) -> Result<Vec<ContentEntry>> {
+    if kind == ContentKind::Mods {
+        if let Some(inst) = instance_dir {
+            if crate::sunrise::is_game_dir(inst) {
+                let _ = crate::sunrise::sync_sunrise_mods(inst);
+            }
+        }
+    }
     let dir = content_dir(kind, instance_dir);
     let mut out: Vec<ContentEntry> = Vec::new();
     let rd = match std::fs::read_dir(&dir) {
@@ -149,6 +164,17 @@ pub fn toggle_content(
         )));
     }
     std::fs::rename(&path, &dest)?;
+    if kind == ContentKind::Mods {
+        if let Some(inst) = instance_dir {
+            if crate::sunrise::is_game_dir(inst) {
+                crate::sunrise::set_sunrise_mod_enabled(
+                    inst,
+                    &new_name,
+                    !new_name.ends_with(".disabled"),
+                );
+            }
+        }
+    }
     Ok(new_name)
 }
 
@@ -191,6 +217,13 @@ pub fn import_content_bytes(
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(clean);
     std::fs::write(&target, bytes)?;
+    if kind == ContentKind::Mods {
+        if let Some(inst) = instance_dir {
+            if crate::sunrise::is_game_dir(inst) {
+                let _ = crate::sunrise::sync_sunrise_mods(inst);
+            }
+        }
+    }
     let modified_at = std::fs::metadata(&target)
         .ok()
         .and_then(|m| m.modified().ok())
