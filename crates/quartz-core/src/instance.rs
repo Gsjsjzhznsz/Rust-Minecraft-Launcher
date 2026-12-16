@@ -1235,6 +1235,125 @@ pub async fn repair_assets(
     Ok(missing)
 }
 
+/// 依赖库完整性快照：用于启动前自动补齐缺失的 Maven 库（如 Sunrise 共享仓库只下载了
+/// 26.3.jar 与 assets 而未下载 Java libraries，或安装中断导致 classpath 缺 jar）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LibraryStatus {
+    pub total: u64,
+    pub missing: u64,
+    pub missing_bytes: u64,
+}
+
+fn collect_required_library_tasks(
+    version_id: &str,
+    skip_lwjgl: bool,
+) -> Result<Vec<crate::download::DownloadTask>> {
+    let resolved = crate::meta::resolve_version_chain(version_id)?;
+    let ctx = standard_rules_ctx();
+    let libs_root = crate::paths::libraries_dir();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut tasks = Vec::new();
+    for task in crate::meta::collect_library_tasks(&resolved.version, &ctx, &libs_root) {
+        if skip_lwjgl && task.label.starts_with("lib:org.lwjgl") {
+            continue;
+        }
+        if seen.insert(task.dest.clone()) {
+            tasks.push(task);
+        }
+    }
+    Ok(tasks)
+}
+
+/// 扫描版本运行所需的全部依赖库（支持 inheritsFrom 继承链），返回总数与缺失数。
+pub fn count_missing_libraries(version_id: &str, skip_lwjgl: bool) -> Result<LibraryStatus> {
+    let tasks = collect_required_library_tasks(version_id, skip_lwjgl)?;
+    let total = tasks.len() as u64;
+    let mut missing: u64 = 0;
+    let mut missing_bytes: u64 = 0;
+    for t in &tasks {
+        if !t.dest.exists() {
+            missing += 1;
+            missing_bytes += t.size.unwrap_or(0);
+        }
+    }
+    Ok(LibraryStatus {
+        total,
+        missing,
+        missing_bytes,
+    })
+}
+
+/// 修复缺失依赖库：只下载本地不存在的 jar（SHA-1 校验，幂等）。
+/// 返回本次实际下载的库数量；进度经 mpsc 上报（stage=libraries）。
+pub async fn repair_libraries(
+    client: &reqwest::Client,
+    version_id: &str,
+    skip_lwjgl: bool,
+    progress: tokio::sync::mpsc::Sender<DownloadProgress>,
+) -> Result<usize> {
+    let all = collect_required_library_tasks(version_id, skip_lwjgl)?;
+    let tasks: Vec<crate::download::DownloadTask> =
+        all.into_iter().filter(|t| !t.dest.exists()).collect();
+    let missing = tasks.len();
+    if missing == 0 {
+        send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
+        return Ok(0);
+    }
+    let total: u64 = tasks.iter().filter_map(|t| t.size).sum();
+    crate::space::ensure_free(
+        &crate::paths::libraries_dir(),
+        total + 32 * 1024 * 1024,
+        &format!("补全依赖库（{} 个文件）", missing),
+    )
+    .map_err(crate::error::Error::Other)?;
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::download::ProgressEvent>(64);
+    let plan = crate::download::DownloadPlan::new(tasks);
+    let exec_client = client.clone();
+    let exec = tokio::spawn(async move {
+        crate::download::execute(&plan, &exec_client, effective_concurrency(), tx).await
+    });
+    let mut done_bytes: u64 = 0;
+    let mut done_count: u64 = 0;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            crate::download::ProgressEvent::TaskDone { bytes, .. } => {
+                done_bytes += bytes;
+                done_count += 1;
+            }
+            crate::download::ProgressEvent::TaskSkipped { .. } => {
+                done_count += 1;
+            }
+            crate::download::ProgressEvent::TaskFailed { label, error } => {
+                return Err(crate::error::Error::Other(format!(
+                    "依赖库补全失败（{label}）：{error}"
+                )));
+            }
+            crate::download::ProgressEvent::TaskStart { .. } => {}
+        }
+        let (cur, tot) = if total > 0 {
+            (done_bytes, total)
+        } else {
+            (done_count, missing as u64)
+        };
+        send_progress(
+            &progress,
+            download_progress("libraries", "", cur, tot, false, None),
+        )
+        .await;
+    }
+    let summary = exec
+        .await
+        .map_err(|e| crate::error::Error::Other(format!("下载执行器崩溃：{e}")))??;
+    if summary.failed > 0 {
+        return Err(crate::error::Error::Other(
+            "部分依赖库补全失败（已自动重试 3 次），可再次点击启动重试".into(),
+        ));
+    }
+    send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
+    Ok(missing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1399,6 +1399,97 @@ async fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), St
     Ok(())
 }
 
+/// 启动前依赖库完整性兜底：当版本是通过 Sunrise 共享仓库下载（只含 26.3.jar + assets，
+/// 不含 Java 版 libraries/）或历史安装中断导致 classpath 缺 jar 时，启动前自动补齐
+/// 全部缺失 Maven 库，避免 JVM 启动即报 NoClassDefFoundError。
+async fn ensure_libraries_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
+    let skip_lwjgl = cfg!(any(target_os = "ios", target_os = "android"));
+    let status = instance::count_missing_libraries(version_id, skip_lwjgl)
+        .map_err(|e| format!("依赖库完整性检查失败：{e}"))?;
+    if status.missing == 0 {
+        return Ok(());
+    }
+    launcher_log(&format!(
+        "Java 启动前补全依赖库：v{version_id} 缺失 {} 个库（约 {}）",
+        status.missing,
+        quartz_core::space::human_bytes(status.missing_bytes)
+    ));
+    app.emit(
+        "launch://log",
+        &LaunchLog {
+            source: "quartz".into(),
+            line: format!(
+                "[quartz] 检测到 {} 个缺失依赖库（约 {}），启动前自动补全…",
+                status.missing,
+                quartz_core::space::human_bytes(status.missing_bytes)
+            ),
+        },
+    )
+    .ok();
+    emit_launch_phase(
+        app,
+        "libraries",
+        "补全依赖库",
+        25.0,
+        &format!("缺失 {} 个库", status.missing),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
+    let app2 = app.clone();
+    let forwarder = tauri::async_runtime::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            if ev.stage == "error" {
+                emit_launch_phase(
+                    &app2,
+                    "error",
+                    "依赖库补全失败",
+                    100.0,
+                    &ev.error.clone().unwrap_or_default(),
+                );
+            } else if ev.stage == "done" {
+                emit_launch_phase(&app2, "libraries", "补全依赖库", 100.0, "完成");
+            } else {
+                emit_launch_phase(
+                    &app2,
+                    "libraries",
+                    "补全依赖库",
+                    ev.percent,
+                    &format!(
+                        "{}/{}",
+                        quartz_core::space::human_bytes(ev.current),
+                        quartz_core::space::human_bytes(ev.total)
+                    ),
+                );
+            }
+            let line = if ev.stage == "error" {
+                format!("[quartz] 依赖库补全错误：{}", ev.error.unwrap_or_default())
+            } else if ev.stage == "done" {
+                "[quartz] 依赖库补全完成".to_string()
+            } else {
+                format!(
+                    "[quartz] 依赖库补全 {}%（{}/{}）",
+                    ev.percent as u32,
+                    quartz_core::space::human_bytes(ev.current),
+                    quartz_core::space::human_bytes(ev.total)
+                )
+            };
+            let _ = app2.emit(
+                "launch://log",
+                &LaunchLog {
+                    source: "quartz".into(),
+                    line,
+                },
+            );
+        }
+    });
+    let client = meta::http_client();
+    let vid = version_id.to_string();
+    instance::repair_libraries(&client, &vid, skip_lwjgl, tx)
+        .await
+        .map_err(|e| format!("依赖库自动补全失败：{e}"))?;
+    let _ = forwarder.await;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 启动器事件日志（launcher-*.log 落盘）
 // ---------------------------------------------------------------------------
@@ -7429,7 +7520,9 @@ async fn launch_game(
     if !runtime::is_installed(major) {
         return Err(format!("RUNTIME_MISSING:{major}"));
     }
-    // 资源自动化（v9）：启动前 stat 扫描资产完整性，缺失则阻塞补全（进度写启动控制台）。
+    // 依赖库与资源自动化：启动前 stat 扫描依赖库与资产完整性，缺失则阻塞补全
+    // （修复 Sunrise 共享仓库仅下载 26.3.jar/assets 未下 Java libraries 导致的 NoClassDefFoundError）。
+    ensure_libraries_ready(&version_id, &app).await?;
     ensure_assets_ready(&version_id, &app).await?;
     #[cfg(target_os = "android")]
     {

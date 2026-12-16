@@ -138,16 +138,40 @@ pub async fn verify_and_repair(
     version_id: &str,
     task_id: &str,
 ) -> Result<StepResult> {
+    let skip_lwjgl = cfg!(any(target_os = "ios", target_os = "android"));
+    let lib_status = crate::instance::count_missing_libraries(version_id, skip_lwjgl)?;
+    let mut repaired_libs: usize = 0;
+    if lib_status.missing > 0 {
+        let tid = task_id.to_string();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::instance::DownloadProgress>(64);
+        let sys = TaskSystem::global();
+        let forwarder = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                sys.update(&tid, &ev.stage, ev.percent);
+            }
+        });
+        let res = crate::instance::repair_libraries(client, version_id, skip_lwjgl, tx).await;
+        let _ = forwarder.await;
+        repaired_libs = res?;
+    }
+
     let status = crate::instance::count_missing_assets(version_id)?;
     if status.missing == 0 {
         return Ok(StepResult {
             step: LaunchStep::VerifyAndRepair,
             ok: true,
-            detail: format!(
-                "资产完整（索引 {}，{} 个对象）",
-                status.index_id, status.total
-            ),
-            count: 0,
+            detail: if repaired_libs > 0 {
+                format!(
+                    "已补齐 {} 个缺失依赖库；资产完整（索引 {}，{} 个对象）",
+                    repaired_libs, status.index_id, status.total
+                )
+            } else {
+                format!(
+                    "资产与依赖库完整（索引 {}，{} 个对象）",
+                    status.index_id, status.total
+                )
+            },
+            count: repaired_libs as u64,
             flags: vec![],
         });
     }
@@ -165,8 +189,12 @@ pub async fn verify_and_repair(
     Ok(StepResult {
         step: LaunchStep::VerifyAndRepair,
         ok: true,
-        detail: format!("补齐 {} 个缺失资源文件", repaired),
-        count: repaired as u64,
+        detail: if repaired_libs > 0 {
+            format!("补齐 {} 个依赖库与 {} 个资源文件", repaired_libs, repaired)
+        } else {
+            format!("补齐 {} 个缺失资源文件", repaired)
+        },
+        count: (repaired_libs + repaired) as u64,
         flags: vec![],
     })
 }
