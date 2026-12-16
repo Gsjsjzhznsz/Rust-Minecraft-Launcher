@@ -186,7 +186,7 @@ fn make_external_surface(
     height: u32,
 ) -> sunrise_game::embed::ExternalSurface {
     sunrise_game::embed::ExternalSurface {
-        make: Box::new(move |instance: &wgpu::Instance| {
+        make: std::sync::Arc::new(move |_instance: &wgpu::Instance| {
             // 防闭包字段级拆分捕获：保持 RawTarget 整体（其 unsafe Send/Sync
             // 才能承载线程保证）。
             let _ = &target;
