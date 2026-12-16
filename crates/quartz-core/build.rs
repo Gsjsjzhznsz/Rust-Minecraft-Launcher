@@ -47,8 +47,10 @@ fn main() {
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "android" {
-        // Android APK already bundles libc++_shared.so in app/quartz-jni/
-        build.cpp_link_stdlib("c++_shared");
+        // Static C++ runtime avoids DT_NEEDED libc++_shared.so on libquartz_shell_lib.so,
+        // preventing `cargo tauri android` from symlinking a duplicate libc++_shared.so
+        // into src/main/jniLibs/ that collides with app/quartz-jni/.
+        build.cpp_link_stdlib("c++_static");
     }
 
     build.compile("hzr_cpp");
