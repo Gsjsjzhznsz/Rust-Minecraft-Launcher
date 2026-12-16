@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import Icon from "./Icon.svelte";
+  import StrokeDecor from "./StrokeDecor.svelte";
   import {
     pluginState,
     refreshPluginList,
@@ -83,6 +84,13 @@
     } catch {
       backendHooks = null;
     }
+  }
+
+  function runtimeIcon(kind: string): string {
+    if (kind === "jre") return "coffee";
+    if (kind === "rust" || kind === "go") return "cpu";
+    if (kind === "python") return "code";
+    return "terminal";
   }
 
   function parseKvLines(text: string): Record<string, string> {
@@ -409,49 +417,51 @@
 </script>
 
 <div class="ps-root">
-  <div class="card panel">
+  <div class="card panel card-decorated">
+    <StrokeDecor variant="corners" />
+    <StrokeDecor variant="watermark" icon="puzzle" />
     <div class="card-title-row">
-      <Icon name="spark" />
+      <span class="icon-chip"><Icon name="spark" size="sm" /></span>
       <h3>插件系统 · 热重载 / WASM / Hook / 运行环境</h3>
       <span class="badge" class:ok={hookState.ipcHookInstalled}>
         {hookState.ipcHookInstalled ? "全局 IPC Hook 已挂载" : "演示模式"}
       </span>
       <span class="title-spacer"></span>
-      <button class="btn btn-sm btn-ghost" onclick={() => void reloadAllActive()}>⚡ 全部热重载</button>
+      <button class="btn btn-sm btn-ghost" onclick={() => void reloadAllActive()}><Icon name="bolt" size="sm" /><span>全部热重载</span></button>
     </div>
     <p class="page-sub">
       支持前端 JS/CSS 零刷新热重载、跨平台零 JIT WebAssembly 模块、全权限 Hook 拦截，以及 JRE / Node / Go / Python / Rust / Deno / Bun 运行环境与渲染器扩展配置。
     </p>
 
     <div class="ps-tabs">
-      <button class="chip" class:active={tab === "list"} onclick={() => (tab = "list")}>
-        已安装 ({pluginState.list.length})
+      <button class="chip ps-tab-chip" class:active={tab === "list"} onclick={() => (tab = "list")}>
+        <Icon name="puzzle" size="xs" /><span>已安装 ({pluginState.list.length})</span>
       </button>
       <button
-        class="chip"
+        class="chip ps-tab-chip"
         class:active={tab === "env"}
         onclick={() => {
           tab = "env";
           if (!envSnapshot) void loadEnvironments();
         }}
       >
-        环境与渲染器
+        <Icon name="terminal" size="xs" /><span>环境与渲染器</span>
       </button>
-      <button class="chip" class:active={tab === "editor"} onclick={() => (tab = "editor")}>
-        热重载编辑器
+      <button class="chip ps-tab-chip" class:active={tab === "editor"} onclick={() => (tab = "editor")}>
+        <Icon name="code" size="xs" /><span>热重载编辑器</span>
       </button>
-      <button class="chip" class:active={tab === "wasm"} onclick={() => (tab = "wasm")}>
-        WASM 沙箱 ({wasmRuntimes.length})
+      <button class="chip ps-tab-chip" class:active={tab === "wasm"} onclick={() => (tab = "wasm")}>
+        <Icon name="package" size="xs" /><span>WASM 沙箱 ({wasmRuntimes.length})</span>
       </button>
       <button
-        class="chip"
+        class="chip ps-tab-chip"
         class:active={tab === "hooks"}
         onclick={() => {
           tab = "hooks";
           void loadBackendHooks();
         }}
       >
-        Hook 监控台 ({hookState.registrations.length})
+        <Icon name="link" size="xs" /><span>Hook 监控台 ({hookState.registrations.length})</span>
       </button>
     </div>
   </div>
@@ -541,7 +551,7 @@
                   disabled={!p.enabled}
                   onclick={() => void loadOrHotReloadPlugin(p.id, false)}
                 >
-                  ⚡ 热重载
+                  <Icon name="bolt" size="xs" /><span>热重载</span>
                 </button>
                 <button class="btn btn-sm btn-ghost" onclick={() => void openEditor(p.id)}>
                   编辑代码
@@ -579,7 +589,8 @@
             {@const ed = runtimeEdits[rt.kind]}
             <div class="ps-item">
               <div class="ps-item-head">
-                <div>
+                <div class="ps-icon-title">
+                  <span class="icon-chip"><Icon name={runtimeIcon(rt.kind)} size="sm" /></span>
                   <b class="ps-name" data-no-i18n>{rt.label}</b>
                   <span class="ps-ver" data-no-i18n>{rt.kind}</span>
                 </div>
@@ -681,7 +692,8 @@
           {#each envSnapshot.renderers as rd (rd.id)}
             <div class="ps-item">
               <div class="ps-item-head">
-                <div>
+                <div class="ps-icon-title">
+                  <span class="icon-chip"><Icon name="gpu" size="sm" /></span>
                   <b class="ps-name" data-no-i18n>{rd.name}</b>
                   <span class="ps-ver" data-no-i18n>{rd.id} · {rd.platform}</span>
                 </div>
@@ -752,7 +764,7 @@
             onchange={handleWasmUpload}
           />
           <button class="btn btn-sm btn-primary" disabled={saving} onclick={() => void saveAndHotReload()}>
-            {saving ? "热重载中…" : "⚡ 保存并热重载"}
+            <Icon name="bolt" size="xs" /><span>{saving ? "热重载中…" : "保存并热重载"}</span>
           </button>
         </div>
         <textarea class="ps-code" spellcheck="false" bind:value={editContent}></textarea>
@@ -858,6 +870,8 @@
 <style>
   .ps-root { display: flex; flex-direction: column; gap: 12px; }
   .ps-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .ps-tab-chip { display: inline-flex; align-items: center; gap: 5px; }
+  .ps-icon-title { display: inline-flex; align-items: center; gap: 8px; }
   .ps-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
   .ps-create-box { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
   .ps-create-box .input { flex: 1 1 180px; }

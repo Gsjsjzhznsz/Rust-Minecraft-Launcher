@@ -182,10 +182,37 @@ html, body {
 .icon {
   width: 20px; height: 20px;
   fill: none; stroke: currentColor;
-  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+  stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round;
+  flex-shrink: 0;
+  transition: transform var(--motion-fast) var(--ease-out), stroke-width var(--motion-fast) var(--ease-out);
+}
+.icon-xs { width: 13px; height: 13px; stroke-width: 1.75; }
+.icon-sm { width: 15px; height: 15px; stroke-width: 1.7; }
+.icon-lg { width: 26px; height: 26px; stroke-width: 1.5; }
+.icon-xl { width: 32px; height: 32px; stroke-width: 1.35; }
+
+/* 极简描边图标徽章与装饰卡片容器 */
+.icon-chip {
+  width: 28px; height: 28px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  color: var(--accent);
+  display: inline-flex; align-items: center; justify-content: center;
   flex-shrink: 0;
 }
-.icon-lg { width: 26px; height: 26px; }
+.icon-chip .icon { width: 15px; height: 15px; }
+.card-decorated {
+  position: relative;
+  overflow: hidden;
+  transition:
+    border-color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
+}
+.card-decorated:hover {
+  border-color: var(--border-strong);
+}
 
 ::selection { background: var(--selection-bg); }
 
