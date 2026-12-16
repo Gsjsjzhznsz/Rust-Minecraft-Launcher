@@ -10,6 +10,7 @@
     openCrashReport,
     deleteCrashReport,
     renderCrashText,
+    analyzeLatestCrash,
   } from "../store.svelte";
 
   const SEV_LABEL: Record<string, string> = {
@@ -59,7 +60,15 @@
         {SEV_LABEL[crashState.latest.severity] ?? crashState.latest.severity}
       </span>
     {/if}
+    {#if crashState.latest?.engine}
+      <span class="badge">{crashState.latest.engine === "sunrise" ? "Sunrise" : "Java"}</span>
+    {/if}
+    {#if crashState.latest?.recoveredFromPrevious}
+      <span class="badge sev-fatal">上次闪退恢复</span>
+    {/if}
     <span class="title-spacer"></span>
+    <button class="btn btn-sm btn-ghost" disabled={crashState.analyzing} onclick={() => void analyzeLatestCrash("java", false)}>分析 Java</button>
+    <button class="btn btn-sm btn-ghost" disabled={crashState.analyzing} onclick={() => void analyzeLatestCrash("sunrise", false)}>分析 Sunrise</button>
     <button class="btn btn-sm btn-ghost" onclick={() => void loadCrashHistory()}>刷新</button>
   </div>
 
@@ -69,8 +78,17 @@
       <div class="crash-meta">
         退出码 {crashState.latest.exitCode}（{crashState.latest.exitKind}） · 版本
         {crashState.latest.versionId || "-"} · 停在阶段「{crashState.latest.lastStage}」
+        {#if crashState.latest.officialReportFile}· 官方报告：{crashState.latest.officialReportFile}{/if}
         {#if crashState.latest.gameLogFile}· {crashState.latest.gameLogFile}{/if}
       </div>
+      {#if crashState.latest.suspectedMods && crashState.latest.suspectedMods.length}
+        <div class="suspected-mods">
+          <span>疑似模组/库：</span>
+          {#each crashState.latest.suspectedMods as mod}
+            <span class="pill" data-no-i18n>{mod}</span>
+          {/each}
+        </div>
+      {/if}
 
       {#if crashState.latest.findings.length}
         <div class="findings">

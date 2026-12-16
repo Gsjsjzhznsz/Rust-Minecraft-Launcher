@@ -243,6 +243,7 @@ pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
         if let Ok(Some(name)) = quartz_core::sunrise::sync_active_account(&game_dir) {
             crate::launcher_log(&format!("[SUNRISE-Android] synced active player name: {name}"));
         }
+        quartz_core::crash::mark_session_start("sunrise", "Sunrise 26.3");
         let (r, h, g) = (
             resources.to_string_lossy().into_owned(),
             home.to_string_lossy().into_owned(),
@@ -381,6 +382,7 @@ fn watch_engine_status() {
 /// 只查系统加载器，v0.2.69 实锤同款；其它平台 stub）。
 #[tauri::command]
 pub async fn sunrise_native_stop() -> Result<serde_json::Value, String> {
+    quartz_core::crash::mark_session_clean_exit();
     #[cfg(target_os = "android")]
     {
         let stopped = crate::with_jni(|env, ctx| {

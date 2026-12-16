@@ -6,6 +6,7 @@
   import TaskMenu from "./TaskMenu.svelte";
   import LaunchOverlay from "./LaunchOverlay.svelte";
   import FolderPanel from "./FolderPanel.svelte";
+  import CrashModal from "./CrashModal.svelte";
   import {
     showPage,
     goBack,
@@ -21,6 +22,9 @@
     toggleFolderPanel,
     closeFolderPanel,
     folderState,
+    checkUnhandledCrash,
+    crashState,
+    closeCrashModal,
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
   import { IS_DEMO } from "../demo";
@@ -88,6 +92,10 @@
 
   function onGlobalKeydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
+    if (crashState.modalOpen) {
+      closeCrashModal();
+      return;
+    }
     if (folderState.open) {
       closeFolderPanel();
       return;
@@ -102,6 +110,10 @@
       goBack();
     }
   }
+
+  $effect(() => {
+    void checkUnhandledCrash();
+  });
 
   let contentEl = $state<HTMLElement | null>(null);
   $effect(() => {
@@ -207,6 +219,7 @@
     <FolderPanel />
     <TaskMenu />
     <LaunchOverlay />
+    <CrashModal />
   </main>
 
   <nav class="bottom-nav" aria-label="导航栏">

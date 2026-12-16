@@ -795,7 +795,55 @@ export const crashState = $state({
   history: [] as CrashSummary[],
   /** 展开中的历史报告 id（点列表查看详情）。 */
   openId: null as string | null,
+  /** 全局崩溃诊断弹窗状态（上次闪退自动恢复或实时致命崩溃触发）。 */
+  modalOpen: false,
+  modalReport: null as CrashAnalysis | null,
+  analyzing: false,
 });
+
+export function openCrashModal(report: CrashAnalysis) {
+  crashState.latest = report;
+  crashState.seen = true;
+  crashState.modalReport = report;
+  crashState.modalOpen = true;
+}
+
+export function closeCrashModal() {
+  crashState.modalOpen = false;
+}
+
+let unhandledChecked = false;
+export async function checkUnhandledCrash() {
+  if (unhandledChecked) return;
+  unhandledChecked = true;
+  try {
+    const a = await invoke<CrashAnalysis | null>("check_unhandled_crash");
+    if (a) {
+      openCrashModal(a);
+      void loadCrashHistory();
+    }
+  } catch {
+    /* 冷启动检测失败不阻塞主界面 */
+  }
+}
+
+export async function analyzeLatestCrash(engine: "java" | "sunrise" = "java", showModal = true) {
+  if (crashState.analyzing) return null;
+  crashState.analyzing = true;
+  try {
+    const a = await invoke<CrashAnalysis>("analyze_latest_crash", { engine });
+    crashState.latest = a;
+    crashState.seen = true;
+    void loadCrashHistory();
+    if (showModal) openCrashModal(a);
+    return a;
+  } catch (e) {
+    toast(String(e), "err");
+    return null;
+  } finally {
+    crashState.analyzing = false;
+  }
+}
 
 export async function loadCrashHistory() {
   try {
@@ -842,7 +890,10 @@ export function renderCrashText(a: CrashAnalysis): string {
     renderer: "渲染", memory: "内存", java: "Java", mod: "模组",
     network: "网络", storage: "存储", launcher: "启动器", noise: "噪声", unknown: "未知",
   };
-  let s = `Quartz 崩溃分析 · ${a.createdAt} · 退出码 ${a.exitCode}（${a.exitKind}）\n结论：[${sevLabel[a.severity] ?? a.severity}] ${a.headline}\n版本：${a.versionId}\n阶段：${a.lastStage}\n`;
+  const engLabel = (a.engine ?? "java") === "sunrise" ? "Sunrise" : "Java";
+  let s = `Quartz 崩溃分析 [${engLabel}] · ${a.createdAt} · 退出码 ${a.exitCode}（${a.exitKind}）\n结论：[${sevLabel[a.severity] ?? a.severity}] ${a.headline}\n版本：${a.versionId}\n阶段：${a.lastStage}\n`;
+  if (a.officialReportFile) s += `官方报告：${a.officialReportFile}\n`;
+  if (a.suspectedMods && a.suspectedMods.length) s += `疑似模组/库：${a.suspectedMods.join(", ")}\n`;
   for (const f of a.findings) {
     s += `\n- [${sevLabel[f.severity] ?? f.severity}|${catLabel[f.category] ?? f.category}] ${f.title}（置信 ${f.confidence}）\n  依据：${f.detail}\n  建议：${f.suggestion}`;
   }
@@ -1827,8 +1878,9 @@ export async function initEvents() {
     crashState.latest = ev.payload;
     crashState.seen = true;
     if (ev.payload.severity === "fatal" || ev.payload.severity === "error") {
-      if (session.page !== "logs") showPage("logs");
-      toast(`崩溃分析：${ev.payload.headline}（详情见崩溃分析卡）`, "err");
+      openCrashModal(ev.payload);
+      void loadCrashHistory();
+      toast(`崩溃分析：${ev.payload.headline}`, "err");
     }
   });
   await listen<MigrateMsg>("quartz://migrate", (ev) => {
