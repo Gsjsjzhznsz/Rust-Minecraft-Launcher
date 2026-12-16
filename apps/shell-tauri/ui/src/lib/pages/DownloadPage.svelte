@@ -4,6 +4,7 @@
   import ControlManage from "../components/ControlManage.svelte";
   import PluginStudio from "../components/PluginStudio.svelte";
   import Icon from "../components/Icon.svelte";
+  import StrokeDecor from "../components/StrokeDecor.svelte";
   import {
     setSubTitle,
     downloadNav,
@@ -33,14 +34,14 @@
   let tab = $state<Tab>(downloadNav.tab as Tab);
   const rail: { id: Tab; label: string; icon: string; division?: boolean }[] = [
     { id: "game", label: "游戏", icon: "play" },
-    { id: "modpack", label: "整合包", icon: "folder", division: true },
-    { id: "mod", label: "模组", icon: "grid" },
-    { id: "resourcepack", label: "资源包", icon: "note" },
-    { id: "saves", label: "存档", icon: "file" },
-    { id: "shaderpack", label: "光影包", icon: "layers", division: true },
-    { id: "controls", label: "控件中心", icon: "settings" },
+    { id: "modpack", label: "整合包", icon: "box", division: true },
+    { id: "mod", label: "模组", icon: "puzzle" },
+    { id: "resourcepack", label: "资源包", icon: "palette" },
+    { id: "saves", label: "存档", icon: "globe" },
+    { id: "shaderpack", label: "光影包", icon: "sun", division: true },
+    { id: "controls", label: "控件中心", icon: "gamepad" },
     { id: "plugins", label: "插件中心", icon: "spark", division: true },
-    { id: "byid", label: "按ID下载", icon: "search" },
+    { id: "byid", label: "按ID下载", icon: "compass" },
     { id: "favorites", label: "收藏", icon: "star" },
   ];
 
@@ -376,9 +377,11 @@
       {:else if tab === "plugins"}
         <PluginStudio />
       {:else if tab === "byid"}
-        <div class="card panel rise" style="--i:1">
+        <div class="card panel rise card-decorated" style="--i:1">
+          <StrokeDecor variant="corners" />
+          <StrokeDecor variant="watermark" icon="compass" />
           <div class="card-title-row">
-            <Icon name="search" />
+            <span class="icon-chip"><Icon name="compass" size="sm" /></span>
             <h3>按 ID 下载</h3>
           </div>
           <p class="page-sub">输入项目 ID 或 Slug 直接查询版本列表（如 sodium；CurseForge 支持数字 ID）。</p>
@@ -401,9 +404,11 @@
         </div>
         <ModrinthPanel kind={byIdKind} />
       {:else if tab === "favorites"}
-        <div class="card panel rise" style="--i:1">
+        <div class="card panel rise card-decorated" style="--i:1">
+          <StrokeDecor variant="corners" />
+          <StrokeDecor variant="watermark" icon="star" />
           <div class="card-title-row">
-            <Icon name="star" />
+            <span class="icon-chip"><Icon name="star" size="sm" /></span>
             <h3>我的收藏</h3>
             <span class="badge badge-dim">{favoriteState.list.length} 项</span>
           </div>

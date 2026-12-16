@@ -49,13 +49,13 @@
 
   const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
     { id: "game", label: "游戏", icon: "play" },
-    { id: "renderer", label: "渲染器", icon: "cube" },
-    { id: "java", label: "Java 管理", icon: "layers" },
+    { id: "renderer", label: "渲染器", icon: "gpu" },
+    { id: "java", label: "Java 管理", icon: "coffee" },
     { id: "launcher", label: "启动器", icon: "settings", division: true },
-    { id: "controlmanage", label: "控制管理", icon: "grid" },
-    { id: "gamepad", label: "键鼠与手柄", icon: "console" },
-    { id: "plugins", label: "插件系统", icon: "spark", division: true },
-    { id: "about", label: "关于", icon: "check" },
+    { id: "controlmanage", label: "控制管理", icon: "sliders" },
+    { id: "gamepad", label: "键鼠与手柄", icon: "gamepad" },
+    { id: "plugins", label: "插件系统", icon: "puzzle", division: true },
+    { id: "about", label: "关于", icon: "info" },
   ];
   const secFullNames: Record<Sec, string> = {
     renderer: "渲染设置",

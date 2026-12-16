@@ -41,13 +41,25 @@
 
   const bottomNav = [
     { page: "home", label: "主页", icon: "home" },
-    { page: "versions", label: "版本", icon: "grid" },
+    { page: "versions", label: "版本", icon: "box" },
     { page: "download", label: "下载", icon: "download" },
-    { page: "multiplayer", label: "联机", icon: "cube" },
-    { page: "rustmc", label: "Rust MC", icon: "cpu" },
-    { page: "logs", label: "日志", icon: "file" },
+    { page: "multiplayer", label: "联机", icon: "globe" },
+    { page: "rustmc", label: "Rust MC", icon: "flame" },
+    { page: "logs", label: "日志", icon: "activity" },
     { page: "settings", label: "设置", icon: "settings" },
   ] as const;
+
+  const pageIcons: Record<string, string> = {
+    home: "quartz",
+    versions: "box",
+    download: "download",
+    accounts: "user",
+    settings: "settings",
+    logs: "activity",
+    multiplayer: "globe",
+    rustmc: "flame",
+    plugin_view: "puzzle",
+  };
 
   const parentTitles: Record<string, string> = {
     home: "Quartz",
@@ -141,6 +153,9 @@
           <Icon name="arrow-back" />
         </button>
       {/if}
+      <span class="topbar-brand-icon" aria-hidden="true">
+        <Icon name={pageIcons[session.page] ?? "quartz"} size="sm" />
+      </span>
       <span class="topbar-title">{titleText}</span>
     </div>
 
@@ -264,11 +279,24 @@
     flex-shrink: 1;
   }
   .topbar-pad { width: 8px; flex: none; }
+  .topbar-brand-icon {
+    width: 26px;
+    height: 26px;
+    margin-left: 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-inset);
+    color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
   .topbar-title {
     font-weight: 700;
     font-size: 15.5px;
     letter-spacing: 0.1px;
-    margin-left: 14px;
+    margin-left: 8px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

@@ -1,48 +1,103 @@
 <script lang="ts">
-  let { name, size = "" }: { name: string; size?: "" | "lg" } = $props();
+  let {
+    name,
+    size = "",
+    strokeWidth,
+  }: {
+    name: string;
+    size?: "" | "xs" | "sm" | "lg" | "xl";
+    strokeWidth?: number;
+  } = $props();
 
   const paths: Record<string, string> = {
-    home: '<path d="M3 10.5 12 3l9 7.5M5 9.5V21h14V9.5"/>',
-    download: '<path d="M12 3v12m0 0 5-5m-5 5-5-5M4 21h16"/>',
-    grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
-    layers: '<path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
-    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/>',
-    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
-    play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
-    console: '<path d="M4 5h16v14H4z"/><path d="m7 9 3 3-3 3M12 15h5"/>',
-    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
-    arrow: '<path d="M10 17l5-5-5-5"/>',
-    "arrow-back": '<path d="M14 7l-5 5 5 5"/>',
-    "chevron-down": '<path d="M6 9l6 6 6-6"/>',
-    cube: '<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 12l9-5M12 12v10M12 12L3 7"/>',
-    cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
-    file: '<path d="M6 3h9l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M9 12h7M9 16h7M9 8h2"/>',
-    note: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
-    bars: '<path d="M4 6h16M4 12h16M4 18h10"/>',
-    shield: '<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 12l9-5M12 12v10M12 12L3 7"/>',
-    refresh: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
-    check: '<path d="M5 13l4 4L19 7"/>',
-    stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+    /* 基础导航与核心 */
+    quartz:
+      '<path d="M12 2.5 19.5 8.5 12 21.5 4.5 8.5Z"/><path d="M4.5 8.5h15M12 2.5l-3.2 6L12 21.5l3.2-13Z"/>',
+    home: '<path d="M3 10.5 12 3l9 7.5M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9.5 21v-6.5h5V21"/>',
+    download: '<path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19.5h16"/>',
+    upload: '<path d="M12 15V3m0 0 4.5 4.5M12 3 7.5 7.5M4 19.5h16"/>',
+    grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
+    layers: '<path d="M12 2.5 2.5 7.5 12 12.5l9.5-5L12 2.5z"/><path d="m2.5 12.5 9.5 5 9.5-5M2.5 17 12 22l9.5-5"/>',
+    user: '<circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.5c0-3.8 3.4-6.2 7.5-6.2s7.5 2.4 7.5 6.2"/>',
+    settings:
+      '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.6m0 13.8v2.6M2.5 12h2.6m13.8 0h2.6M5.3 5.3l1.9 1.9m9.6 9.6 1.9 1.9M18.7 5.3l-1.9 1.9m-9.6 9.6-1.9 1.9"/>',
+    play: '<path d="M7.5 5.2v13.6L19 12 7.5 5.2z"/>',
+    console: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/>',
+    terminal: '<path d="m4.5 6.5 5.5 5.5-5.5 5.5M11.5 17.5h8"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    search: '<circle cx="11" cy="11" r="6.8"/><path d="m20 20-3.8-3.8"/>',
+    arrow: '<path d="M9.5 17.5 15 12 9.5 6.5"/>',
+    "arrow-back": '<path d="M14.5 6.5 9 12l5.5 5.5"/>',
+    "chevron-down": '<path d="M6.5 9.5 12 15l5.5-5.5"/>',
     "arrow-down": '<path d="M7 10l5 5 5-5"/>',
-    x: '<path d="M6 6l12 12M18 6L6 18"/>',
+
+    /* 游戏、模组、资源与引擎 */
+    cube: '<path d="M12 2.5 20.5 7.3v9.4L12 21.5 3.5 16.7V7.3z"/><path d="M12 12l8.5-4.7M12 12v9.5M12 12 3.5 7.3"/>',
+    box: '<path d="M12 2.8 20.5 7.5v9L12 21.2 3.5 16.5v-9z"/><path d="M12 12.2 20.5 7.5M12 12.2v9M12 12.2 3.5 7.5M7.8 5.2l8.4 4.6"/>',
+    cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/>',
+    gpu: '<rect x="3" y="6.5" width="18" height="11" rx="2"/><circle cx="9.5" cy="12" r="2.6"/><circle cx="16.5" cy="12" r="1.4"/><path d="M6 17.5v2.5M10 17.5v2.5M14 17.5v2.5"/>',
+    flame: '<path d="M12 2.8c1.5 2.5 4.8 4.4 4.8 8.7a4.8 4.8 0 1 1-9.6 0c0-1.7.7-3.2 1.7-4.4.1 1.3.9 2.2 2 2.5-.5-2.3.1-4.8 1.1-6.8z"/>',
+    puzzle:
+      '<path d="M9.5 4.5a2 2 0 1 1 4 0h3.5a1.5 1.5 0 0 1 1.5 1.5v3.5a2 2 0 1 1 0 4V17a1.5 1.5 0 0 1-1.5 1.5h-3.5a2 2 0 1 0-4 0H6A1.5 1.5 0 0 1 4.5 17v-3.5a2 2 0 1 0 0-4V6A1.5 1.5 0 0 1 6 4.5h3.5z"/>',
+    gamepad:
+      '<path d="M6.2 8.5h11.6a3.5 3.5 0 0 1 3.4 4.3l-.9 3.6a2.4 2.4 0 0 1-4.1 1l-1.7-1.9h-5l-1.7 1.9a2.4 2.4 0 0 1-4.1-1l-.9-3.6a3.5 3.5 0 0 1 3.4-4.3z"/><path d="M8 11v3M6.5 12.5h3M15.8 11.5h.01M17.5 13.2h.01"/>',
+    sliders:
+      '<path d="M4 6.5h16M4 12h16M4 17.5h16"/><circle cx="9" cy="6.5" r="2"/><circle cx="15.5" cy="12" r="2"/><circle cx="10.5" cy="17.5" r="2"/>',
+    palette:
+      '<path d="M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 1.4-3.4c-.6-.6-.2-1.6.6-1.6H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3z"/><circle cx="8" cy="10.5" r="1"/><circle cx="11.5" cy="7.5" r="1"/><circle cx="15.5" cy="9.5" r="1"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>',
+    globe:
+      '<circle cx="12" cy="12" r="8.8"/><path d="M3.5 12h17M12 3.2c2.5 2.5 3.8 5.5 3.8 8.8s-1.3 6.3-3.8 8.8c-2.5-2.5-3.8-5.5-3.8-8.8s1.3-6.3 3.8-8.8z"/>',
+    compass: '<circle cx="12" cy="12" r="8.8"/><path d="m15.8 8.2-2.2 5.4-5.4 2.2 2.2-5.4z"/>',
+    server:
+      '<rect x="3.5" y="4" width="17" height="6.5" rx="1.6"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.6"/><path d="M7 7.2h.01M7 16.8h.01M11 7.2h6M11 16.8h6"/>',
+
+    /* 插件、运行环境与开发工具 */
+    spark: '<path d="M12 2.5 14.1 9.2 20.8 11.3l-6.7 2.1L12 20.1l-2.1-6.7-6.7-2.1 6.7-2.1z"/><path d="M18.5 3.5v3M17 5h3"/>',
+    bolt: '<path d="M13.2 2.5 4.8 13.2h6.2L10.8 21.5l8.4-10.7H13z"/>',
+    code: '<path d="m8.5 7.5-4.5 4.5 4.5 4.5M15.5 7.5 20 12l-4.5 4.5M13.5 5.5l-3 13"/>',
+    package:
+      '<path d="M12 3 20 7.5v9L12 21 4 16.5v-9z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5M8 5.2l8 4.6"/>',
+    link: '<path d="M10 14a4.5 4.5 0 0 1 0-6.4l2.2-2.2a4.5 4.5 0 0 1 6.4 6.4l-1.4 1.4"/><path d="M14 10a4.5 4.5 0 0 1 0 6.4l-2.2 2.2a4.5 4.5 0 0 1-6.4-6.4l1.4-1.4"/>',
+    coffee:
+      '<path d="M4.5 9h11.5v5.5a4.5 4.5 0 0 1-4.5 4.5H9a4.5 4.5 0 0 1-4.5-4.5V9z"/><path d="M16 10h1.8a2.2 2.2 0 0 1 0 4.4H16M7 5.5c0-1 .8-1.5 0-2.5M10.5 5.5c0-1 .8-1.5 0-2.5M14 5.5c0-1 .8-1.5 0-2.5"/>',
+    activity: '<path d="M3 12h4l2.4-6.5 4.8 13L16.8 12H21"/>',
+    info: '<circle cx="12" cy="12" r="8.8"/><path d="M12 16v-4.5M12 8.2h.01"/>',
+    shield: '<path d="M12 2.8 19.5 6v5.5c0 4.7-3.2 8.2-7.5 9.7-4.3-1.5-7.5-5-7.5-9.7V6z"/><path d="m9 12 2 2 4.2-4.2"/>',
+
+    /* 文档、操作与状态 */
+    file: '<path d="M6 3h8.5L19.5 8v12.2a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v5.5h5.5M8.5 13h7M8.5 16.5h5"/>',
+    note: '<path d="M14 2.5H6a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8.5z"/><path d="M14 2.5v6h6"/>',
+    bars: '<path d="M4 6.5h16M4 12h16M4 17.5h10"/>',
+    refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.8-6.3"/><path d="M20.5 3.5v5.5H15"/>',
+    check: '<path d="M5 12.8 9.4 17.2 19 7.6"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="2.2"/>',
+    x: '<path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
-    more: '<circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
-    star: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.2 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/>',
-    spark: '<path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z"/>',
-    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M9 7V4h6v3"/>',
-    edit: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4 11.5-11.5z"/>',
+    more: '<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>',
+    star: '<path d="M12 3.2 14.7 8.7l6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/>',
+    trash: '<path d="M4.5 7h15M10 11v5.5M14 11v5.5M6.5 7l.9 12.2a1.8 1.8 0 0 0 1.8 1.8h5.6a1.8 1.8 0 0 0 1.8-1.8L17.5 7M9.2 7V4.2h5.6V7"/>',
+    edit: '<path d="M16.5 3.8a2.1 2.1 0 0 1 3 3L8.2 18.1l-4.2 1.1 1.1-4.2L16.5 3.8z"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
-    pin: '<path d="M12 17v5M9 4h6l1 6 3 2v2H5v-2l3-2 1-6z"/>',
-    swap: '<path d="M4 7h16m-4-4 4 4-4 4M20 17H4m4 4-4-4 4-4"/>',
-    group: '<circle cx="9" cy="9" r="3.5"/><path d="M9 13c-2.8 0-5 1.3-5 3v4h10v-4c0-1.7-2.2-3-5-3z"/><circle cx="16.5" cy="10" r="2.7"/><path d="M16.5 14.5c-.6 0-1.2.1-1.7.3.9.7 1.7 1.6 1.7 2.7v3h5v-2.5c0-1.9-2.5-3.5-5-3.5z"/>',
-    assignment: '<path d="M9 3h6v2H9z"/><path d="M7 5h2v-2h6v2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M9 12h6M9 16h6M9 8h3"/>',
-    pause: '<path d="M8 5v14M16 5v14"/>',
-    "zoom-in": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8.5 11h5M11 8.5v5"/>',
-    "zoom-out": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8.5 11h5"/>',
+    pin: '<path d="M12 17v4.5M9 4h6l1 6 3 2v2H5v-2l3-2 1-6z"/>',
+    swap: '<path d="M4 7.5h16m-3.8-3.8L20 7.5l-3.8 3.8M20 16.5H4m3.8 3.8L4 16.5l3.8-3.8"/>',
+    group:
+      '<circle cx="9" cy="8.5" r="3.2"/><path d="M3.8 19.5c0-2.8 2.3-4.6 5.2-4.6s5.2 1.8 5.2 4.6"/><circle cx="16.5" cy="9.5" r="2.5"/><path d="M16.5 14.5c2.2.2 4 1.6 4 4.2"/>',
+    assignment:
+      '<path d="M9 3.2h6v2.2H9z"/><path d="M7 5.2h2V3.2h6v2h2a1.8 1.8 0 0 1 1.8 1.8v12a1.8 1.8 0 0 1-1.8 1.8H7a1.8 1.8 0 0 1-1.8-1.8V7A1.8 1.8 0 0 1 7 5.2z"/><path d="M9 12h6M9 15.8h6M9 8.5h3"/>',
+    pause: '<path d="M8.5 5.5v13M15.5 5.5v13"/>',
+    "zoom-in": '<circle cx="11" cy="11" r="6.8"/><path d="m20 20-3.8-3.8"/><path d="M8.5 11h5M11 8.5v5"/>',
+    "zoom-out": '<circle cx="11" cy="11" r="6.8"/><path d="m20 20-3.8-3.8"/><path d="M8.5 11h5"/>',
     rotate: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4.4h-4.4"/>',
     camera: '<path d="M4 8.5h3.2L9 5.5h6l1.8 3H20a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.4"/>',
   };
 </script>
 
-<svg class="icon {size === 'lg' ? 'icon-lg' : ''}" viewBox="0 0 24 24">{@html paths[name] ?? ""}</svg>
+<svg
+  class="icon {size ? `icon-${size}` : ''}"
+  style={strokeWidth ? `stroke-width:${strokeWidth}` : undefined}
+  viewBox="0 0 24 24"
+  aria-hidden="true"
+>
+  {@html paths[name] ?? ""}
+</svg>

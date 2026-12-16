@@ -3,6 +3,7 @@
   import { cubicOut } from "svelte/easing";
   import { motionMs } from "../motion";
   import Icon from "../components/Icon.svelte";
+  import StrokeDecor from "../components/StrokeDecor.svelte";
   import { pluginState } from "../plugins/plugin-manager.svelte";
   import {
     launch,
@@ -224,12 +225,13 @@
   <div class="home-grid-area">
     <div class="home-section-head">
       <div class="home-section-title">
+        <span class="icon-chip"><Icon name="box" size="sm" /></span>
         <span>我的实例</span>
         <span class="badge badge-dim">{instances.length}</span>
       </div>
       <div class="home-section-actions">
         {#if hasHiddenCards}
-          <button class="btn btn-sm btn-ghost" onclick={restoreDefaultCards}>恢复卡片</button>
+          <button class="btn btn-sm btn-ghost" onclick={restoreDefaultCards}><Icon name="refresh" size="sm" /><span>恢复卡片</span></button>
         {/if}
         <button class="btn btn-sm btn-ghost" onclick={() => navigateToDownload("game")}>
           <Icon name="plus" />
@@ -239,7 +241,9 @@
     </div>
 
     {#if instances.length === 0 && visibleVersionCards.length === 0}
-      <div class="card panel home-empty">
+      <div class="card panel home-empty card-decorated">
+        <StrokeDecor variant="corners" />
+        <StrokeDecor variant="watermark" icon="cube" />
         <div class="home-empty-icon"><Icon name="download" size="lg" /></div>
         <div class="home-empty-title">还没有安装任何 Minecraft 版本</div>
         <p class="home-empty-sub">选择正式版或搭配 Fabric / Forge / NeoForge 加载器，一键完成下载与配置。</p>
@@ -252,7 +256,8 @@
 
     <div class="home-grid">
       {#each pluginState.homeWidgets as pw (pw.pluginId + ":" + pw.id)}
-        <div class="card panel home-card" data-plugin-widget={pw.pluginId}>
+        <div class="card panel home-card card-decorated" data-plugin-widget={pw.pluginId}>
+          <StrokeDecor variant="watermark" icon="spark" />
           <div class="home-card-head">
             <span class="home-card-icon"><Icon name="spark" /></span>
             <div class="home-card-title">
@@ -265,9 +270,11 @@
           <div class="home-card-desc">{@html pw.html}</div>
         </div>
       {/each}
-      <div class="card panel home-card">
+      <div class="card panel home-card card-decorated">
+        <StrokeDecor variant="corners" />
+        <StrokeDecor variant="watermark" icon="flame" />
         <div class="home-card-head">
-          <span class="home-card-icon"><Icon name="cpu" /></span>
+          <span class="home-card-icon"><Icon name="flame" /></span>
           <div class="home-card-title">
             <div class="home-card-name-row">
               <span class="home-card-name">Rust 26.3</span>
@@ -278,7 +285,7 @@
         </div>
         <p class="home-card-desc">一键自动配置、高级画质调优与原生模组/光影/资源包管理</p>
         <div class="home-card-actions">
-          <button class="btn btn-sm btn-ghost" onclick={() => showPage("versions")}>资源</button>
+          <button class="btn btn-sm btn-ghost" onclick={() => showPage("versions")}><Icon name="layers" size="sm" /><span>资源</span></button>
           <button class="btn btn-sm btn-primary home-card-play" onclick={() => showPage("rustmc")}>
             <Icon name="play" />
             <span>启动</span>
@@ -291,7 +298,7 @@
           {#if inst}
             {@const isCurrent = curInst?.id === inst.id}
             <div
-              class="card panel home-card home-card-selectable"
+              class="card panel home-card home-card-selectable card-decorated"
               class:is-current={isCurrent}
               role="button"
               tabindex="0"
@@ -304,6 +311,7 @@
                 }
               }}
             >
+              <StrokeDecor variant="watermark" icon="box" />
               <button class="home-card-close" aria-label="从主页隐藏卡片" title="从主页隐藏（不删除游戏）" onclick={(e) => { e.stopPropagation(); removeCard(card.id); }}>×</button>
               <div class="home-card-head">
                 <span class="home-card-icon">{inst.name.slice(0, 1).toUpperCase()}</span>
@@ -323,7 +331,7 @@
                 {/if}
               </p>
               <div class="home-card-actions">
-                <button class="btn btn-sm btn-ghost" onclick={(e) => { e.stopPropagation(); void openInstanceSettings(inst.id); }}>设置</button>
+                <button class="btn btn-sm btn-ghost" onclick={(e) => { e.stopPropagation(); void openInstanceSettings(inst.id); }}><Icon name="sliders" size="sm" /><span>设置</span></button>
                 <button
                   class="btn btn-sm btn-primary home-card-play"
                   onclick={(e) => { e.stopPropagation(); void selectAndLaunchInstance(inst.id); }}
@@ -335,10 +343,11 @@
             </div>
           {/if}
         {:else}
-          <div class="card panel home-card">
+          <div class="card panel home-card card-decorated">
+            <StrokeDecor variant="watermark" icon="server" />
             <button class="home-card-close" aria-label="从主页隐藏卡片" title="从主页隐藏" onclick={() => removeCard(card.id)}>×</button>
             <div class="home-card-head">
-              <span class="home-card-icon server"><Icon name="cube" /></span>
+              <span class="home-card-icon server"><Icon name="server" /></span>
               <div class="home-card-title">
                 <span class="home-card-name">{card.address || "快速联机"}</span>
                 <span class="home-card-info">{card.note}</span>
