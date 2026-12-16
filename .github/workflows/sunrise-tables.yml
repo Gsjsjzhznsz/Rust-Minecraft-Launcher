@@ -1,0 +1,145 @@
+name: Sunrise Tables 26.3 (QZT1)
+
+# 独立构建并发布 Sunrise 26.3 纯派生结构表（sunrise-tables-26.3.qzt）到 runtime-assets：
+# - 仅包含官方 sunrise-prepare 导出的结构表（剥离所有 Mojang 原版资产），体积仅 ~300 KB
+# - 独立于耗时较长的 Android/iOS Sunrise 引擎编译，2~3 分钟即可完成发布
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'native/hzr-cpp/**'
+      - 'third_party/sunrise'
+      - '.github/workflows/sunrise-tables.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sunrise-tables-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sunrise-tables:
+    name: 构建并发布 Sunrise 26.3 纯派生结构表 (QZT1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出仓库（含 third_party/sunrise）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 安装 JDK 25（sunrise-prepare 导出器所需）
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: 缓存·sunrise-prepare cargo 依赖与编译产物
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            third_party/sunrise/target
+          key: sunrise-tables-cargo-v1-${{ hashFiles('third_party/sunrise/Cargo.lock', 'third_party/sunrise/Cargo.toml') }}
+          restore-keys: sunrise-tables-cargo-v1-
+
+      - name: 编译 C++17 quartz-tables-pack 工具
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            -Inative/hzr-cpp/include -Inative/hzr-cpp/src \
+            native/hzr-cpp/src/*.cpp native/hzr-cpp/tools/quartz_tables_pack.cpp \
+            -o /tmp/quartz-tables-pack
+
+      - name: 拉取 Mojang 26.3 服务端与客户端校验输入（仅构建期使用，不随包分发）
+        run: |
+          python3 - << 'EOF'
+          import concurrent.futures, hashlib, json, os, pathlib, time, urllib.request
+
+          OUT = pathlib.Path("/tmp/mc-26.3")
+          OUT.mkdir(parents=True, exist_ok=True)
+          LIBS = OUT / "libraries"
+          LIBS.mkdir(parents=True, exist_ok=True)
+
+          def fetch(url, dest=None, expected_sha1=None):
+              for attempt in range(4):
+                  try:
+                      req = urllib.request.Request(url, headers={"User-Agent": "Quartz-CI/1.0"})
+                      with urllib.request.urlopen(req, timeout=60) as r:
+                          data = r.read()
+                      if expected_sha1:
+                          got = hashlib.sha1(data).hexdigest()
+                          if got != expected_sha1:
+                              raise RuntimeError(f"sha1 mismatch for {url}: {got} != {expected_sha1}")
+                      if dest is not None:
+                          dest.parent.mkdir(parents=True, exist_ok=True)
+                          dest.write_bytes(data)
+                      return data
+                  except Exception as e:
+                      if attempt == 3:
+                          raise
+                      time.sleep(1.5 * (attempt + 1))
+
+          manifest = json.loads(fetch("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"))
+          entry = next(v for v in manifest["versions"] if v["id"] == "26.3")
+          vj_bytes = fetch(entry["url"], OUT / "26.3.json", entry.get("sha1"))
+          vj = json.loads(vj_bytes)
+
+          tasks = [
+              (vj["downloads"]["client"]["url"], OUT / "client.jar", vj["downloads"]["client"]["sha1"]),
+              (vj["downloads"]["server"]["url"], OUT / "server.jar", vj["downloads"]["server"]["sha1"]),
+          ]
+          for lib in vj.get("libraries", []):
+              art = lib.get("downloads", {}).get("artifact")
+              if art and art.get("url") and art.get("path"):
+                  tasks.append((art["url"], LIBS / art["path"], art.get("sha1")))
+
+          print(f"Downloading {len(tasks)} files for Minecraft 26.3...")
+          with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+              futs = [ex.submit(fetch, u, d, s) for u, d, s in tasks]
+              for f in concurrent.futures.as_completed(futs):
+                  f.result()
+          print("All 26.3 inputs downloaded and verified.")
+          EOF
+
+      - name: 运行官方 sunrise-prepare 导出 26.3 结构表并剥离 Mojang 资产打包 QZT1
+        run: |
+          set -euo pipefail
+          cd third_party/sunrise
+          cargo build --release -p sunrise-prepare
+          PREP_BIN="$PWD/target/release/sunrise-prepare"
+          WORK="/tmp/sunrise-tables-work"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          "$PREP_BIN" \
+            --root "$PWD" \
+            --output "$WORK/resources" \
+            --prepare \
+            --version-json /tmp/mc-26.3/26.3.json \
+            --client-jar /tmp/mc-26.3/client.jar \
+            --server-jar /tmp/mc-26.3/server.jar \
+            --libraries-dir /tmp/mc-26.3/libraries
+          /tmp/quartz-tables-pack "$WORK/resources" 26.3 /tmp/sunrise-tables-26.3.qzt
+          ls -lh /tmp/sunrise-tables-26.3.qzt
+
+      - name: 上传 sunrise-tables-26.3.qzt 到 runtime-assets 预发行版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view runtime-assets >/dev/null 2>&1; then
+            gh release create runtime-assets --prerelease --title "Runtime Assets" --notes "Quartz 运行时资源统一入口"
+          fi
+          gh release upload runtime-assets /tmp/sunrise-tables-26.3.qzt --clobber
+
+      - name: 上传 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunrise-tables-26.3
+          path: /tmp/sunrise-tables-26.3.qzt
+          retention-days: 14
