@@ -33,27 +33,60 @@ pub fn api_bases() -> Vec<String> {
     }
 }
 
-/// 在候选基址上依次尝试 GET，第一个成功者返回 JSON（镜像失效自动回退官方）。
+/// 将 JSON `null` 或缺失字段统一反序列化为 `T::default()`，避免 Modrinth/镜像偶发 null 字段导致解码失败。
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: Default + serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
+
+/// 在候选基址上依次尝试 GET，第一个成功者返回 JSON（镜像失效、超时或包体解码失败时自动重试/回退官方）。
 async fn get_json<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client,
     path: &str,
     query: &[(&str, String)],
 ) -> Result<T> {
+    let bases = api_bases();
+    get_json_from_bases(&bases, client, path, query).await
+}
+
+async fn get_json_from_bases<T: serde::de::DeserializeOwned>(
+    bases: &[String],
+    client: &reqwest::Client,
+    path: &str,
+    query: &[(&str, String)],
+) -> Result<T> {
     let mut last_err: Option<Error> = None;
-    for base in api_bases() {
-        let timeout_secs = if base == MCIM_API { 6 } else { 15 };
-        let mut req = client
-            .get(format!("{base}{path}"))
-            .timeout(std::time::Duration::from_secs(timeout_secs));
-        if !query.is_empty() {
-            req = req.query(query);
-        }
-        match req.send().await {
-            Ok(resp) => match resp.error_for_status() {
-                Ok(resp) => return Ok(resp.json::<T>().await?),
+    for base in bases {
+        let timeout_secs = if base == MCIM_API { 15 } else { 30 };
+        for attempt in 0..2 {
+            let mut req = client
+                .get(format!("{base}{path}"))
+                .timeout(std::time::Duration::from_secs(timeout_secs));
+            if !query.is_empty() {
+                req = req.query(query);
+            }
+            match req.send().await {
+                Ok(resp) => match resp.error_for_status() {
+                    Ok(resp) => match resp.bytes().await {
+                        Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
+                            Ok(parsed) => return Ok(parsed),
+                            Err(e) => {
+                                last_err = Some(Error::Other(format!("JSON 解析失败: {e}")))
+                            }
+                        },
+                        Err(e) => last_err = Some(e.into()),
+                    },
+                    Err(e) => last_err = Some(e.into()),
+                },
                 Err(e) => last_err = Some(e.into()),
-            },
-            Err(e) => last_err = Some(e.into()),
+            }
+            if attempt == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
         }
     }
     Err(Error::Other(format!(
@@ -131,24 +164,25 @@ pub struct VersionDependency {
 #[serde(rename_all = "snake_case")]
 pub struct ProjectVersion {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub version_number: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub changelog: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub game_versions: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub loaders: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub date_published: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub featured: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub downloads: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub files: Vec<VersionFile>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub dependencies: Vec<VersionDependency>,
 }
 
@@ -168,18 +202,19 @@ pub struct GalleryItem {
 #[serde(rename_all = "snake_case")]
 pub struct ProjectDetail {
     pub project_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub slug: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub body: String,
     #[serde(default)]
     pub icon_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub gallery: Vec<GalleryItem>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub downloads: u64,
 }
 
@@ -273,7 +308,7 @@ pub async fn versions(
     loaders: &[String],
     game_versions: &[String],
 ) -> Result<Vec<ProjectVersion>> {
-    let mut query: Vec<(&str, String)> = Vec::new();
+    let mut query: Vec<(&str, String)> = vec![("include_changelog", "false".into())];
     if !loaders.is_empty() {
         query.push(("loaders", serde_json::to_string(loaders)?));
     }
@@ -539,5 +574,69 @@ mod tests {
         let s = serde_json::to_string(&r).unwrap();
         assert!(s.contains("installed"));
         assert!(s.contains("deps"));
+    }
+
+    #[test]
+    fn parses_version_and_detail_with_null_fields() {
+        let v_json = r#"{"id":"v1","name":null,"version_number":"1.0","changelog":null,
+            "game_versions":null,"loaders":null,"date_published":null,"featured":null,
+            "downloads":null,"files":null,"dependencies":null}"#;
+        let v: ProjectVersion = serde_json::from_str(v_json).unwrap();
+        assert_eq!(v.id, "v1");
+        assert_eq!(v.name, "");
+        assert_eq!(v.changelog, "");
+        assert!(v.files.is_empty());
+
+        let p_json = r#"{"project_id":"P1","slug":null,"title":"FO","description":null,
+            "body":null,"icon_url":null,"gallery":null,"downloads":null}"#;
+        let p: ProjectDetail = serde_json::from_str(p_json).unwrap();
+        assert_eq!(p.project_id, "P1");
+        assert_eq!(p.body, "");
+        assert!(p.gallery.is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_json_falls_back_on_truncated_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let bad_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bad_addr = bad_listener.local_addr().unwrap();
+        let good_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let good_addr = good_listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = bad_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"hits\":[",
+                    )
+                    .await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = good_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"hits":[],"total_hits":42}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let bases = vec![format!("http://{bad_addr}"), format!("http://{good_addr}")];
+        let resp: SearchResp = get_json_from_bases(&bases, &client, "/search", &[])
+            .await
+            .unwrap();
+        assert_eq!(resp.total_hits, 42);
     }
 }
