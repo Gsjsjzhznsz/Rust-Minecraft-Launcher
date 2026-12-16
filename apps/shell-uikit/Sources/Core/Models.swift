@@ -53,6 +53,7 @@ struct SettingsInfo: Decodable {
     let memoryMb: Int
     let downloadThreads: Int
     let versionIsolation: Bool
+    let skipIntegrityCheck: Bool?
     let extraJvmArgs: [String]
     let selectedInstance: String?
     let azureConfigured: Bool

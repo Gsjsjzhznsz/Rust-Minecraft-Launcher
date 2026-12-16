@@ -69,7 +69,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 2
-        case 1: return 3
+        case 1: return 4
         default: return 2
         }
     }
@@ -99,11 +99,17 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 let n = settings?.downloadThreads ?? 0
                 content.secondaryText = n == 0 ? "自动" : "\(n)"
                 content.secondaryTextProperties.color = QZTheme.accent
-            } else {
+            } else if indexPath.row == 2 {
                 content.text = "版本隔离"
                 let sw = UISwitch()
                 sw.isOn = settings?.versionIsolation ?? false
                 sw.addTarget(self, action: #selector(toggleIsolation(_:)), for: .valueChanged)
+                cell.accessoryView = sw
+            } else {
+                content.text = "跳过完整性校验"
+                let sw = UISwitch()
+                sw.isOn = settings?.skipIntegrityCheck ?? false
+                sw.addTarget(self, action: #selector(toggleSkipIntegrityCheck(_:)), for: .valueChanged)
                 cell.accessoryView = sw
             }
         } else {
@@ -162,5 +168,9 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
 
     @objc private func toggleIsolation(_ sw: UISwitch) {
         update(["versionIsolation": sw.isOn])
+    }
+
+    @objc private func toggleSkipIntegrityCheck(_ sw: UISwitch) {
+        update(["skipIntegrityCheck": sw.isOn])
     }
 }

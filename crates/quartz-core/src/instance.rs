@@ -1126,9 +1126,161 @@ fn write_asset_verified_stamp(index_id: &str, total: u64) {
     }
 }
 
-pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
+/// 校验单个下载目标是否完整有效：
+/// - 必须存在且为普通文件；
+/// - 若元数据含 `size`，文件长度必须完全一致（零读取拦截 0 字节/截断/损坏文件）；
+/// - 若 `verify_hash == true` 且含预期哈希（SHA-1/SHA-256），则执行完整内容哈希校验。
+pub fn is_download_task_valid(task: &crate::download::DownloadTask, verify_hash: bool) -> bool {
+    let Ok(meta) = std::fs::metadata(&task.dest) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if let Some(expected_size) = task.size {
+        if meta.len() != expected_size {
+            return false;
+        }
+    }
+    if verify_hash && task.hash.is_some() {
+        return crate::download::verify_file(&task.dest, task.hash.as_ref()).is_ok();
+    }
+    true
+}
+
+/// 客户端主 JAR 完整性状态。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientJarStatus {
+    pub version_id: String,
+    pub valid: bool,
+    pub missing_bytes: u64,
+}
+
+fn resolve_client_jar_task(
+    version_id: &str,
+) -> Result<(String, PathBuf, Option<crate::download::DownloadTask>)> {
+    let resolved = crate::meta::resolve_version_chain(version_id)?;
+    let jar_version = resolved.jar_version.clone();
+    let jar_path = crate::paths::versions_dir()
+        .join(&jar_version)
+        .join(format!("{jar_version}.jar"));
+    let task = resolved
+        .version
+        .downloads
+        .get("client")
+        .map(|client| crate::download::DownloadTask {
+            source: crate::download::Source::Url(client.url.clone()),
+            dest: jar_path.clone(),
+            hash: client.sha1.clone().map(crate::download::HashSpec::sha1),
+            size: client.size,
+            label: format!("client:{jar_version}"),
+        });
+    Ok((jar_version, jar_path, task))
+}
+
+/// 校验客户端主 JAR 完整性（存在性 + 字节数 + SHA-1）。
+pub fn check_client_jar(version_id: &str) -> Result<ClientJarStatus> {
+    let (jar_version, jar_path, task) = resolve_client_jar_task(version_id)?;
+    match task {
+        Some(t) => {
+            let valid = is_download_task_valid(&t, true);
+            Ok(ClientJarStatus {
+                version_id: jar_version,
+                valid,
+                missing_bytes: if valid { 0 } else { t.size.unwrap_or(0) },
+            })
+        }
+        None => Ok(ClientJarStatus {
+            version_id: jar_version,
+            valid: jar_path.is_file(),
+            missing_bytes: 0,
+        }),
+    }
+}
+
+/// 修复缺失或损坏的客户端主 JAR（存在性/大小/SHA-1 不一致时重下，幂等）。
+/// 返回 `Ok(true)` 表示本次重新下载并修复了客户端 JAR；`Ok(false)` 表示原本已完整。
+pub async fn repair_client_jar(
+    client: &reqwest::Client,
+    version_id: &str,
+    progress: tokio::sync::mpsc::Sender<DownloadProgress>,
+) -> Result<bool> {
+    let (jar_version, jar_path, task) = resolve_client_jar_task(version_id)?;
+    let Some(task) = task else {
+        if jar_path.is_file() {
+            send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
+            return Ok(false);
+        }
+        return Err(crate::error::Error::Other(format!(
+            "版本 {jar_version} 的 client jar 缺失，且版本清单未提供下载地址，请重新下载该版本"
+        )));
+    };
+    if is_download_task_valid(&task, true) {
+        send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
+        return Ok(false);
+    }
+    let total = task.size.unwrap_or(0);
+    crate::space::ensure_free(
+        &crate::paths::versions_dir(),
+        total + 32 * 1024 * 1024,
+        &format!("修复客户端主程序（{jar_version}.jar）"),
+    )
+    .map_err(crate::error::Error::Other)?;
+    // 清理损坏的旧文件，确保下载器重新落盘
+    let _ = std::fs::remove_file(&task.dest);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::download::ProgressEvent>(32);
+    let plan = crate::download::DownloadPlan::new(vec![task]);
+    let exec_client = client.clone();
+    let exec = tokio::spawn(async move {
+        crate::download::execute(&plan, &exec_client, 1, tx).await
+    });
+    let mut done_bytes: u64 = 0;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            crate::download::ProgressEvent::TaskDone { bytes, .. } => done_bytes += bytes,
+            crate::download::ProgressEvent::TaskFailed { error, .. } => {
+                return Err(crate::error::Error::Other(format!(
+                    "客户端主程序修复失败：{error}"
+                )));
+            }
+            crate::download::ProgressEvent::TaskStart { .. }
+            | crate::download::ProgressEvent::TaskSkipped { .. } => {}
+        }
+        send_progress(
+            &progress,
+            download_progress("client", &jar_version, done_bytes, total.max(1), false, None),
+        )
+        .await;
+    }
+    let summary = exec
+        .await
+        .map_err(|e| crate::error::Error::Other(format!("下载执行器崩溃：{e}")))??;
+    if summary.failed > 0 {
+        return Err(crate::error::Error::Other(format!(
+            "客户端主程序 {jar_version}.jar 修复失败（已自动重试 3 次）"
+        )));
+    }
+    send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
+    Ok(true)
+}
+
+fn count_missing_assets_inner(version_id: &str, use_stamp: bool) -> Result<AssetStatus> {
     cleanup_stale_asset_objects();
-    let Some((id, index_text)) = asset_index_for_version(version_id) else {
+    let resolved = match crate::meta::resolve_version_chain(version_id) {
+        Ok(r) => r,
+        Err(_) => {
+            return Ok(AssetStatus {
+                index_id: String::new(),
+                total: 0,
+                missing: 0,
+                missing_bytes: 0,
+            });
+        }
+    };
+    let Some(idx_task) =
+        crate::meta::asset_index_task(&resolved.version, &crate::paths::assets_dir())
+    else {
         return Ok(AssetStatus {
             index_id: String::new(),
             total: 0,
@@ -1136,20 +1288,57 @@ pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
             missing_bytes: 0,
         });
     };
-    // 快路径：已通过完整安装或校验的资产索引直接命中 .verified 标记，免每次启动 5000+ stat。
-    if let Some(total) = read_asset_verified_stamp(&id) {
+    let id = resolved
+        .version
+        .asset_index
+        .as_ref()
+        .map(|a| a.id.clone())
+        .unwrap_or_default();
+    // 若资产索引文件本身缺失或 SHA-1 损坏，标记 missing >= 1 以便 repair_assets 自动重下索引与对象。
+    if !is_download_task_valid(&idx_task, !use_stamp) {
         return Ok(AssetStatus {
             index_id: id,
-            total,
-            missing: 0,
-            missing_bytes: 0,
+            total: 0,
+            missing: 1,
+            missing_bytes: idx_task.size.unwrap_or(0),
         });
     }
-    let tasks = crate::meta::expand_asset_index(&index_text, &crate::paths::assets_dir())?;
+    let Ok(index_text) = std::fs::read_to_string(&idx_task.dest) else {
+        return Ok(AssetStatus {
+            index_id: id,
+            total: 0,
+            missing: 1,
+            missing_bytes: idx_task.size.unwrap_or(0),
+        });
+    };
+    // 快路径：仅 UI 轻量展示允许命中 .verified 标记；启动前严格完整性校验绕过标记直扫 stat+size。
+    if use_stamp {
+        if let Some(total) = read_asset_verified_stamp(&id) {
+            return Ok(AssetStatus {
+                index_id: id,
+                total,
+                missing: 0,
+                missing_bytes: 0,
+            });
+        }
+    }
+    let tasks = match crate::meta::expand_asset_index(&index_text, &crate::paths::assets_dir()) {
+        Ok(t) => t,
+        Err(_) if !use_stamp => {
+            // 索引 JSON 损坏时视为需要修复索引
+            return Ok(AssetStatus {
+                index_id: id,
+                total: 0,
+                missing: 1,
+                missing_bytes: idx_task.size.unwrap_or(0),
+            });
+        }
+        Err(e) => return Err(e),
+    };
     let mut missing: u64 = 0;
     let mut missing_bytes: u64 = 0;
     for t in &tasks {
-        if !t.dest.exists() {
+        if !is_download_task_valid(t, false) {
             missing += 1;
             missing_bytes += t.size.unwrap_or(0);
         }
@@ -1157,6 +1346,8 @@ pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
     let total = tasks.len() as u64;
     if missing == 0 {
         write_asset_verified_stamp(&id, total);
+    } else {
+        let _ = std::fs::remove_file(asset_verified_stamp_path(&id));
     }
     Ok(AssetStatus {
         index_id: id,
@@ -1166,23 +1357,87 @@ pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
     })
 }
 
-/// 修复资产：只下载缺失对象（已存在的文件不动；stat 过滤保证秒级重入）。
+pub fn count_missing_assets(version_id: &str) -> Result<AssetStatus> {
+    count_missing_assets_inner(version_id, true)
+}
+
+/// 启动前严格资产完整性校验：绕过 .verified 缓存标记，校验资产索引 SHA-1 及每个资源对象的存在性与字节数。
+pub fn count_missing_assets_strict(version_id: &str) -> Result<AssetStatus> {
+    count_missing_assets_inner(version_id, false)
+}
+
+/// 修复资产：校验并按需重下资产索引 JSON，再只下载缺失或大小异常的对象（SHA-1 校验，幂等）。
 /// 返回本次实际下载的文件数。进度经 mpsc 上报（stage=assets，与 install_standard 同构）。
 pub async fn repair_assets(
     client: &reqwest::Client,
     version_id: &str,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<usize> {
-    let Some((id, index_text)) = asset_index_for_version(version_id) else {
+    let resolved = crate::meta::resolve_version_chain(version_id)?;
+    let Some(idx_task) =
+        crate::meta::asset_index_task(&resolved.version, &crate::paths::assets_dir())
+    else {
         return Err(crate::error::Error::Other(format!(
-            "版本 {version_id} 缺少资产索引，请先重新下载该版本"
+            "版本 {version_id} 清单中未声明资产索引（assetIndex），请先重新下载该版本"
         )));
     };
+    let id = resolved
+        .version
+        .asset_index
+        .as_ref()
+        .map(|a| a.id.clone())
+        .unwrap_or_default();
     let _ = std::fs::remove_file(asset_verified_stamp_path(&id));
+
+    // 若资产索引文件缺失、SHA-1 不一致或 JSON 无法解析，先自动重下资产索引。
+    let mut index_repaired = false;
+    let index_readable = is_download_task_valid(&idx_task, true)
+        && std::fs::read_to_string(&idx_task.dest)
+            .ok()
+            .and_then(|txt| {
+                crate::meta::expand_asset_index(&txt, &crate::paths::assets_dir()).ok()
+            })
+            .is_some();
+    if !index_readable {
+        let _ = std::fs::remove_file(&idx_task.dest);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::download::ProgressEvent>(16);
+        let plan = crate::download::DownloadPlan::new(vec![idx_task.clone()]);
+        let exec_client = client.clone();
+        let exec = tokio::spawn(async move {
+            crate::download::execute(&plan, &exec_client, 1, tx).await
+        });
+        while let Some(ev) = rx.recv().await {
+            if let crate::download::ProgressEvent::TaskFailed { error, .. } = ev {
+                return Err(crate::error::Error::Other(format!(
+                    "资产索引 {id}.json 修复失败：{error}"
+                )));
+            }
+        }
+        let summary = exec
+            .await
+            .map_err(|e| crate::error::Error::Other(format!("下载执行器崩溃：{e}")))??;
+        if summary.failed > 0 {
+            return Err(crate::error::Error::Other(format!(
+                "资产索引 {id}.json 修复失败（已自动重试 3 次）"
+            )));
+        }
+        index_repaired = true;
+    }
+
+    let index_text = std::fs::read_to_string(&idx_task.dest).map_err(|e| {
+        crate::error::Error::Other(format!("读取资产索引 {id}.json 失败：{e}"))
+    })?;
     let all = crate::meta::expand_asset_index(&index_text, &crate::paths::assets_dir())?;
     let all_total = all.len() as u64;
-    let tasks: Vec<crate::download::DownloadTask> =
-        all.into_iter().filter(|t| !t.dest.exists()).collect();
+    let tasks: Vec<crate::download::DownloadTask> = all
+        .into_iter()
+        .filter(|t| !is_download_task_valid(t, false))
+        .collect();
+    if tasks.is_empty() && index_repaired {
+        write_asset_verified_stamp(&id, all_total);
+        send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
+        return Ok(1);
+    }
     let missing = tasks.len();
     if missing == 0 {
         write_asset_verified_stamp(&id, all_total);
@@ -1264,14 +1519,14 @@ fn collect_required_library_tasks(
     Ok(tasks)
 }
 
-/// 扫描版本运行所需的全部依赖库（支持 inheritsFrom 继承链），返回总数与缺失数。
+/// 扫描版本运行所需的全部依赖库（支持 inheritsFrom 继承链），校验存在性、字节数与 SHA-1。
 pub fn count_missing_libraries(version_id: &str, skip_lwjgl: bool) -> Result<LibraryStatus> {
     let tasks = collect_required_library_tasks(version_id, skip_lwjgl)?;
     let total = tasks.len() as u64;
     let mut missing: u64 = 0;
     let mut missing_bytes: u64 = 0;
     for t in &tasks {
-        if !t.dest.exists() {
+        if !is_download_task_valid(t, true) {
             missing += 1;
             missing_bytes += t.size.unwrap_or(0);
         }
@@ -1283,7 +1538,7 @@ pub fn count_missing_libraries(version_id: &str, skip_lwjgl: bool) -> Result<Lib
     })
 }
 
-/// 修复缺失依赖库：只下载本地不存在的 jar（SHA-1 校验，幂等）。
+/// 修复缺失或损坏的依赖库：重新下载本地不存在、大小异常或 SHA-1 不匹配的 jar（幂等）。
 /// 返回本次实际下载的库数量；进度经 mpsc 上报（stage=libraries）。
 pub async fn repair_libraries(
     client: &reqwest::Client,
@@ -1292,8 +1547,10 @@ pub async fn repair_libraries(
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<usize> {
     let all = collect_required_library_tasks(version_id, skip_lwjgl)?;
-    let tasks: Vec<crate::download::DownloadTask> =
-        all.into_iter().filter(|t| !t.dest.exists()).collect();
+    let tasks: Vec<crate::download::DownloadTask> = all
+        .into_iter()
+        .filter(|t| !is_download_task_valid(t, true))
+        .collect();
     let missing = tasks.len();
     if missing == 0 {
         send_progress(&progress, download_progress("done", "", 1, 1, true, None)).await;
@@ -1408,6 +1665,49 @@ mod tests {
         assert_eq!(t.len(), 20);
         assert!(t.ends_with('Z'));
         assert_eq!(&t[4..5], "-");
+    }
+
+    #[test]
+    fn is_download_task_valid_checks_existence_size_and_sha1() {
+        let root = test_root("integrity-task");
+        let file = root.join("sample.jar");
+        let payload = b"hello minecraft integrity";
+        std::fs::write(&file, payload).unwrap();
+        use sha2::Digest;
+        let expected_sha1 = hex::encode(sha1::Sha1::digest(payload));
+
+        let valid_task = crate::download::DownloadTask {
+            source: crate::download::Source::Url("https://example.invalid/sample.jar".into()),
+            dest: file.clone(),
+            hash: Some(crate::download::HashSpec::sha1(expected_sha1.clone())),
+            size: Some(payload.len() as u64),
+            label: "test:sample".into(),
+        };
+        assert!(is_download_task_valid(&valid_task, true));
+        assert!(is_download_task_valid(&valid_task, false));
+
+        // 大小不匹配（截断/损坏）
+        let wrong_size = crate::download::DownloadTask {
+            size: Some(payload.len() as u64 + 10),
+            ..valid_task.clone()
+        };
+        assert!(!is_download_task_valid(&wrong_size, false));
+        assert!(!is_download_task_valid(&wrong_size, true));
+
+        // 同大小但内容被篡改（SHA-1 不匹配）
+        let wrong_hash = crate::download::DownloadTask {
+            hash: Some(crate::download::HashSpec::sha1(
+                "0000000000000000000000000000000000000000",
+            )),
+            ..valid_task.clone()
+        };
+        assert!(is_download_task_valid(&wrong_hash, false));
+        assert!(!is_download_task_valid(&wrong_hash, true));
+
+        // 文件缺失
+        let _ = std::fs::remove_file(&file);
+        assert!(!is_download_task_valid(&valid_task, false));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn test_root(tag: &str) -> PathBuf {
