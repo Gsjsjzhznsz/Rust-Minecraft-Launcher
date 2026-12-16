@@ -979,11 +979,58 @@ fn ensure_indexed_assets_restored(resources_root: &Path) -> Result<bool> {
     Ok(restored > 0)
 }
 
+/// 兼容补丁：将 `<resources>/biome-parameters/*.json` 同步到
+/// `<resources>/worldgen/biome_parameters/*.json`（对应官方 `sunrise-prepare::worldgen_tables`）。
+/// 缺此目录会导致 `GeneratorData::load` 的 multi-noise `presets` 为空，创建世界时崩溃/失败。
+fn ensure_worldgen_biome_parameters(resources_root: &Path) -> Result<bool> {
+    let src_dir = resources_root.join("biome-parameters");
+    if !src_dir.is_dir() {
+        return Ok(false);
+    }
+    let dst_dir = resources_root.join("worldgen").join("biome_parameters");
+    let mut copied = 0usize;
+    let rd = std::fs::read_dir(&src_dir).map_err(|e| {
+        Error::Other(format!(
+            "sunrise: 读取 {} 失败：{e}",
+            src_dir.display()
+        ))
+    })?;
+    for entry in rd.flatten() {
+        let src = entry.path();
+        if !src.is_file() || src.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(name) = src.file_name() else {
+            continue;
+        };
+        let dst = dst_dir.join(name);
+        if dst.is_file() {
+            continue;
+        }
+        std::fs::create_dir_all(&dst_dir).map_err(|e| {
+            Error::Other(format!(
+                "sunrise: 创建 {} 失败：{e}",
+                dst_dir.display()
+            ))
+        })?;
+        std::fs::copy(&src, &dst).map_err(|e| {
+            Error::Other(format!(
+                "sunrise: 复制 {} -> {} 失败：{e}",
+                src.display(),
+                dst.display()
+            ))
+        })?;
+        copied += 1;
+    }
+    Ok(copied > 0)
+}
+
 pub fn ensure_prepared_compat(resources_root: &Path) -> Result<bool> {
     let a = ensure_fluid_state_definitions(resources_root)?;
     let b = ensure_creative_inventory_schema4(resources_root)?;
     let c = ensure_indexed_assets_restored(resources_root)?;
-    Ok(a || b || c)
+    let d = ensure_worldgen_biome_parameters(resources_root)?;
+    Ok(a || b || c || d)
 }
 
 fn resolve_asset_index_path(assets_root: &Path) -> Result<PathBuf> {
@@ -3166,6 +3213,27 @@ mod tests {
         assert!(!stage_prepare_materials(&root, std::slice::from_ref(&src)).unwrap());
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_worldgen_biome_parameters_syncs_missing_reports() {
+        let dir = std::env::temp_dir().join(format!(
+            "quartz-sunrise-bp-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("biome-parameters");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("overworld.json"), r#"{"biomes":[]}"#).unwrap();
+
+        assert!(ensure_worldgen_biome_parameters(&dir).unwrap());
+        let dst = dir.join("worldgen").join("biome_parameters").join("overworld.json");
+        assert!(dst.is_file());
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), r#"{"biomes":[]}"#);
+        // Idempotent on second call
+        assert!(!ensure_worldgen_biome_parameters(&dir).unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
