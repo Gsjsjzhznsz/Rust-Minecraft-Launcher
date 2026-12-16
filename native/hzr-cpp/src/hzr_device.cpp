@@ -234,6 +234,48 @@ bool restore_generated_tables(const std::string& out_dir, std::string& err) {
     return true;
 }
 
+/* Mirror <out>/biome-parameters/<name>.json -> <out>/worldgen/biome_parameters/<name>.json.
+ * Official sunrise-prepare (worldgen_tables) copies the data-generator multi-noise
+ * reports into worldgen/biome_parameters/ so GeneratorData::load populates
+ * multi-noise biome presets (e.g. minecraft:overworld). Without this directory
+ * worldgen data loads with empty presets and world creation fails/crashes. */
+static bool sync_worldgen_biome_parameters(
+    const fs::path& out,
+    uint64_t& bytes_copied,
+    std::string& err)
+{
+    bytes_copied = 0;
+    std::error_code ec;
+    fs::path src_dir = out / "biome-parameters";
+    if (!fs::is_directory(src_dir, ec)) {
+        return true;
+    }
+    fs::path dst_dir = out / "worldgen" / "biome_parameters";
+    fs::create_directories(dst_dir, ec);
+    if (ec) {
+        err = dst_dir.string() + ": " + ec.message();
+        return false;
+    }
+    for (const auto& entry : fs::directory_iterator(src_dir, ec)) {
+        if (ec) {
+            err = src_dir.string() + ": " + ec.message();
+            return false;
+        }
+        if (!entry.is_regular_file(ec) || entry.path().extension() != ".json") {
+            continue;
+        }
+        fs::path dst = dst_dir / entry.path().filename();
+        fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            err = dst.string() + ": " + ec.message();
+            return false;
+        }
+        auto sz = fs::file_size(dst, ec);
+        if (!ec) bytes_copied += sz;
+    }
+    return true;
+}
+
 bool finish_assembly(
     const std::string& out_dir,
     const std::string& client_jar,
@@ -399,6 +441,10 @@ bool finish_assembly(
     }
     if (!write_string(out / "worldgen" / "block_flags.json", flags.dump(false), written, err)) return false;
     done.bytes += written;
+
+    uint64_t bp_bytes = 0;
+    if (!sync_worldgen_biome_parameters(out, bp_bytes, err)) return false;
+    done.bytes += bp_bytes;
 
     /* 7) Write horizon-resources.json & horizon-prepare.json */
     JsonValue::Object hres;
@@ -670,6 +716,9 @@ bool write_sunrise_manifests_and_compat(
             }
         }
     }
+    uint64_t bp_bytes = 0;
+    if (!sync_worldgen_biome_parameters(out, bp_bytes, err)) return false;
+
     return true;
 }
 

@@ -213,8 +213,14 @@ static void test_zip_and_sunrise_manifests_and_c_abi() {
         std::ofstream bb(out_dir / "block-behaviours.json", std::ios::binary | std::ios::trunc);
         bb << R"({"blocks":{}})";
     }
+    {
+        fs::create_directories(out_dir / "biome-parameters", ec);
+        std::ofstream bp(out_dir / "biome-parameters" / "overworld.json", std::ios::binary | std::ios::trunc);
+        bp << R"({"biomes":[]})";
+    }
     char cerr_buf[512]{};
     assert(hzr_cpp_write_sunrise_manifests_and_compat(out_dir.string().c_str(), "26.3", cerr_buf, sizeof(cerr_buf)) == 0);
+    assert(fs::is_regular_file(out_dir / "worldgen" / "biome_parameters" / "overworld.json"));
     {
         std::ifstream bb(out_dir / "block-behaviours.json", std::ios::binary);
         std::string content((std::istreambuf_iterator<char>(bb)), std::istreambuf_iterator<char>());

@@ -12,6 +12,8 @@
     toast,
     appendLog,
     analyzeLatestCrash,
+    navigateToDownload,
+    setAddonPlatform,
   } from "../store.svelte";
 
   type EngineStateT = { state: string; secs: number; error: string | null };
@@ -253,6 +255,11 @@
     { id: "saves", label: "存档", accept: ".zip" },
     { id: "screenshots", label: "截图", accept: ".png,.jpg,.jpeg,.webp" },
   ];
+
+  function openRustModDownload() {
+    setAddonPlatform("mod", "rust_aggregate");
+    navigateToDownload("mod");
+  }
 
   async function loadResources(kind: ResTab = resTab) {
     resLoading = true;
@@ -1145,6 +1152,11 @@
           >
             {resImporting ? "导入中…" : "+ 导入本地文件"}
           </button>
+          {#if resTab === "mods"}
+            <button class="btn btn-sm btn-ghost" onclick={openRustModDownload}>
+              前往下载 Rust 模组
+            </button>
+          {/if}
           <button class="btn btn-sm btn-ghost" onclick={() => loadResources(resTab)}>
             刷新
           </button>
@@ -1156,7 +1168,7 @@
             <div class="list-note">读取中…</div>
           {:else if resList.length === 0}
             <div class="list-note">
-              暂无文件，可点上方「导入本地文件」或前往「下载 → Rust 模组」安装
+              暂无文件，可点上方「导入本地文件」或「前往下载 Rust 模组」安装（安装后游戏主界面与「选项 → 模组」均可见）
             </div>
           {:else}
             {#each resList as item (item.name)}
