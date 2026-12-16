@@ -5411,6 +5411,96 @@ fn delete_crash_report(id: String) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
+/* ============ 插件系统（前端热重载 / WASM / 原生后端 Hook） ============ */
+
+#[tauri::command]
+fn plugin_list() -> Vec<quartz_core::plugins::PluginSummary> {
+    quartz_core::plugins::list_plugins()
+}
+
+#[tauri::command]
+fn plugin_load_bundle(id: String) -> Result<quartz_core::plugins::PluginBundle, String> {
+    quartz_core::plugins::load_plugin_bundle(&id)
+}
+
+#[tauri::command]
+fn plugin_save_file(
+    id: String,
+    rel_path: String,
+    content: String,
+) -> Result<quartz_core::plugins::PluginBundle, String> {
+    quartz_core::plugins::save_plugin_file(&id, &rel_path, &content)
+}
+
+#[tauri::command]
+fn plugin_save_wasm_base64(
+    id: String,
+    wasm_base64: String,
+) -> Result<quartz_core::plugins::PluginBundle, String> {
+    let bytes = quartz_core::plugins::b64_decode(wasm_base64.trim())
+        .map_err(|e| format!("WASM Base64 解码失败：{e}"))?;
+    quartz_core::plugins::save_plugin_wasm(&id, &bytes)
+}
+
+#[tauri::command]
+fn plugin_import_zip_base64(
+    zip_base64: String,
+) -> Result<quartz_core::plugins::PluginBundle, String> {
+    let bytes = quartz_core::plugins::b64_decode(zip_base64.trim())
+        .map_err(|e| format!("插件包 Base64 解码失败：{e}"))?;
+    quartz_core::plugins::import_plugin_zip(&bytes)
+}
+
+#[tauri::command]
+fn plugin_set_enabled(id: String, enabled: bool) -> Result<bool, String> {
+    quartz_core::plugins::set_plugin_enabled(&id, enabled)
+}
+
+#[tauri::command]
+fn plugin_delete(id: String) -> Result<bool, String> {
+    quartz_core::plugins::delete_plugin(&id)
+}
+
+#[tauri::command]
+fn plugin_create_blank(
+    id: String,
+    name: String,
+) -> Result<quartz_core::plugins::PluginBundle, String> {
+    quartz_core::plugins::create_blank_plugin(&id, &name)
+}
+
+#[tauri::command]
+fn plugin_create_sample() -> Result<quartz_core::plugins::PluginBundle, String> {
+    quartz_core::plugins::create_sample_plugin()
+}
+
+#[tauri::command]
+fn plugin_get_storage(id: String) -> Result<serde_json::Value, String> {
+    quartz_core::plugins::get_plugin_storage(&id)
+}
+
+#[tauri::command]
+fn plugin_set_storage(id: String, data: serde_json::Value) -> Result<(), String> {
+    quartz_core::plugins::set_plugin_storage(&id, data)
+}
+
+#[tauri::command]
+fn plugin_sync_backend_hooks(
+    patch: quartz_core::plugins::BackendHookPatch,
+) -> Result<quartz_core::plugins::MergedBackendHooks, String> {
+    quartz_core::plugins::sync_backend_hooks(patch)
+}
+
+#[tauri::command]
+fn plugin_clear_backend_hooks(plugin_id: String) {
+    quartz_core::plugins::clear_backend_hooks(&plugin_id);
+}
+
+#[tauri::command]
+fn plugin_get_backend_hooks() -> quartz_core::plugins::MergedBackendHooks {
+    quartz_core::plugins::merged_backend_hooks()
+}
+
 /// 冷启动检测上次是否因崩溃突然关闭启动器；若是则自动分析磁盘最新日志/官方崩溃报告并落盘。
 #[tauri::command]
 fn check_unhandled_crash() -> Option<quartz_core::crash::CrashAnalysis> {
@@ -7617,6 +7707,20 @@ pub fn run() {
             delete_crash_report,
             check_unhandled_crash,
             analyze_latest_crash,
+            plugin_list,
+            plugin_load_bundle,
+            plugin_save_file,
+            plugin_save_wasm_base64,
+            plugin_import_zip_base64,
+            plugin_set_enabled,
+            plugin_delete,
+            plugin_create_blank,
+            plugin_create_sample,
+            plugin_get_storage,
+            plugin_set_storage,
+            plugin_sync_backend_hooks,
+            plugin_clear_backend_hooks,
+            plugin_get_backend_hooks,
             set_crash_analysis_enabled,
             set_verbose_logging,
             list_control_layouts,

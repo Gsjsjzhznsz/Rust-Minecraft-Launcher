@@ -1,0 +1,528 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import Icon from "./Icon.svelte";
+  import {
+    pluginState,
+    refreshPluginList,
+    loadOrHotReloadPlugin,
+    togglePlugin,
+    removePlugin,
+    installSamplePlugin,
+    createBlankPlugin,
+    openPluginPage,
+    clearPluginLogs,
+    type PluginBundle,
+  } from "../plugins/plugin-manager.svelte";
+  import { hookState, clearHookTrace, runHookFilter } from "../plugins/hook-engine.svelte";
+  import { toast } from "../store.svelte";
+
+  type Tab = "list" | "editor" | "wasm" | "hooks";
+  let tab = $state<Tab>("list");
+
+  // 新建空白插件
+  let showCreate = $state(false);
+  let newId = $state("");
+  let newName = $state("");
+
+  // 在线热重载编辑器
+  let editId = $state<string | null>(null);
+  let editFile = $state<"index.js" | "style.css" | "plugin.json">("index.js");
+  let editBundle = $state<PluginBundle | null>(null);
+  let editContent = $state("");
+  let saving = $state(false);
+
+  // WASM 调试器
+  let wasmPluginId = $state<string>("");
+  let wasmFn = $state<string>("");
+  let wasmArgsText = $state<string>("19, 23");
+  let wasmResult = $state<string>("");
+
+  // 原生后端 Hook 快照
+  let backendHooks = $state<{
+    extraJvmArgs: string[];
+    removeJvmArgs: string[];
+    extraEnv: Record<string, string>;
+    urlRewrites: { from: string; to: string }[];
+    customCrashRules: { id: string; title: string; pattern: string }[];
+  } | null>(null);
+
+  let zipInput = $state<HTMLInputElement | null>(null);
+  let wasmInput = $state<HTMLInputElement | null>(null);
+
+  $effect(() => {
+    void refreshPluginList();
+    void loadBackendHooks();
+  });
+
+  async function loadBackendHooks() {
+    try {
+      backendHooks = await invoke("plugin_get_backend_hooks");
+    } catch {
+      backendHooks = null;
+    }
+  }
+
+  async function openEditor(id: string) {
+    try {
+      const b = await invoke<PluginBundle>("plugin_load_bundle", { id });
+      editId = id;
+      editBundle = b;
+      editFile = "index.js";
+      editContent = b.jsCode ?? "";
+      tab = "editor";
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
+
+  function switchEditFile(f: "index.js" | "style.css" | "plugin.json") {
+    editFile = f;
+    if (!editBundle) return;
+    if (f === "index.js") editContent = editBundle.jsCode ?? "";
+    else if (f === "style.css") editContent = editBundle.cssCode ?? "";
+    else editContent = JSON.stringify(editBundle.manifest, null, 2);
+  }
+
+  async function saveAndHotReload() {
+    if (!editId) return;
+    saving = true;
+    try {
+      const updated = await invoke<PluginBundle>("plugin_save_file", {
+        id: editId,
+        relPath: editFile,
+        content: editContent,
+      });
+      editBundle = updated;
+      await refreshPluginList();
+      await loadOrHotReloadPlugin(editId, false);
+      await loadBackendHooks();
+    } catch (e) {
+      toast(`保存失败：${String(e)}`, "err");
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function handleZipImport(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+      const zipBase64 = btoa(bin);
+      const bundle = await invoke<PluginBundle>("plugin_import_zip_base64", { zipBase64 });
+      await refreshPluginList();
+      await loadOrHotReloadPlugin(bundle.manifest.id, false);
+      await loadBackendHooks();
+    } catch (err) {
+      toast(`导入插件失败：${String(err)}`, "err");
+    } finally {
+      input.value = "";
+    }
+  }
+
+  async function handleWasmUpload(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file || !editId) return;
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+      const wasmBase64 = btoa(bin);
+      editBundle = await invoke<PluginBundle>("plugin_save_wasm_base64", {
+        id: editId,
+        wasmBase64,
+      });
+      await refreshPluginList();
+      await loadOrHotReloadPlugin(editId, false);
+      toast(`WASM 模块已更新并热重载 (${buf.length}B)`, "ok");
+    } catch (err) {
+      toast(`上传 WASM 失败：${String(err)}`, "err");
+    } finally {
+      input.value = "";
+    }
+  }
+
+  async function handleCreateBlank() {
+    const id = newId.trim();
+    if (!id) {
+      toast("请填写插件 ID（仅限字母/数字/连字符）", "err");
+      return;
+    }
+    try {
+      await createBlankPlugin(id, newName.trim() || id);
+      showCreate = false;
+      newId = "";
+      newName = "";
+      await openEditor(id);
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
+
+  async function handleCreateSample() {
+    try {
+      await installSamplePlugin();
+      await loadBackendHooks();
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
+
+  async function reloadAllActive() {
+    for (const p of pluginState.list) {
+      if (p.enabled) {
+        await loadOrHotReloadPlugin(p.id, true);
+      }
+    }
+    await loadBackendHooks();
+    toast("已热重载全部启用插件", "ok");
+  }
+
+  const wasmRuntimes = $derived(
+    Object.values(pluginState.runtimes).filter((rt) => rt.status === "active" && rt.wasm),
+  );
+
+  function runWasmTest() {
+    const rt = wasmRuntimes.find((r) => r.id === wasmPluginId) ?? wasmRuntimes[0];
+    if (!rt?.wasm) {
+      wasmResult = "当前无运行中的 WASM 插件";
+      return;
+    }
+    const fnName = wasmFn || rt.wasm.exportNames[0];
+    if (!fnName) {
+      wasmResult = "该 WASM 无导出函数";
+      return;
+    }
+    try {
+      const args = wasmArgsText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => Number(s));
+      const res = rt.wasm.call(fnName, ...args);
+      wasmResult = `${rt.id}.${fnName}(${args.join(", ")}) => ${JSON.stringify(res)}`;
+    } catch (e) {
+      wasmResult = `调用失败：${String(e)}`;
+    }
+  }
+
+  async function fireTestHook() {
+    const res = await runHookFilter("ipc:before", { cmd: "plugin_probe", args: { ping: true } }, "手动测试 Hook");
+    toast(
+      res.cancelled
+        ? `测试 Hook 被拦截，返回值：${JSON.stringify(res.cancelValue)}`
+        : `测试 Hook 执行完成（当前注册 ${hookState.registrations.length} 个 Hook）`,
+      "ok",
+    );
+  }
+</script>
+
+<div class="ps-root">
+  <div class="card panel">
+    <div class="card-title-row">
+      <Icon name="spark" />
+      <h3>插件系统 · 热重载 / WASM / Hook</h3>
+      <span class="badge" class:ok={hookState.ipcHookInstalled}>
+        {hookState.ipcHookInstalled ? "全局 IPC Hook 已挂载" : "演示模式"}
+      </span>
+      <span class="title-spacer"></span>
+      <button class="btn btn-sm btn-ghost" onclick={() => void reloadAllActive()}>⚡ 全部热重载</button>
+    </div>
+    <p class="page-sub">
+      支持前端 JS/CSS 零刷新热重载、跨平台零 JIT WebAssembly 模块执行，以及覆盖 IPC / 启动 / 崩溃 / UI / 原生后端的全权限 Hook 拦截系统。
+    </p>
+
+    <div class="ps-tabs">
+      <button class="chip" class:active={tab === "list"} onclick={() => (tab = "list")}>
+        已安装 ({pluginState.list.length})
+      </button>
+      <button class="chip" class:active={tab === "editor"} onclick={() => (tab = "editor")}>
+        热重载编辑器
+      </button>
+      <button class="chip" class:active={tab === "wasm"} onclick={() => (tab = "wasm")}>
+        WASM 沙箱 ({wasmRuntimes.length})
+      </button>
+      <button
+        class="chip"
+        class:active={tab === "hooks"}
+        onclick={() => {
+          tab = "hooks";
+          void loadBackendHooks();
+        }}
+      >
+        Hook 监控台 ({hookState.registrations.length})
+      </button>
+    </div>
+  </div>
+
+  {#if tab === "list"}
+    <div class="card panel">
+      <div class="ps-toolbar">
+        <button class="btn btn-sm btn-primary" onclick={() => void handleCreateSample()}>
+          + 一键安装示例插件 (WASM + Hook)
+        </button>
+        <button class="btn btn-sm btn-ghost" onclick={() => (showCreate = !showCreate)}>
+          + 新建空白插件
+        </button>
+        <button class="btn btn-sm btn-ghost" onclick={() => zipInput?.click()}>
+          导入 .qplugin / .zip
+        </button>
+        <input
+          bind:this={zipInput}
+          type="file"
+          accept=".zip,.qplugin"
+          style="display:none"
+          onchange={handleZipImport}
+        />
+      </div>
+
+      {#if showCreate}
+        <div class="ps-create-box">
+          <input class="input" placeholder="插件 ID（如 my-hook-plugin）" bind:value={newId} />
+          <input class="input" placeholder="显示名称（如 我的增强插件）" bind:value={newName} />
+          <button class="btn btn-sm btn-primary" onclick={() => void handleCreateBlank()}>创建并编辑</button>
+        </div>
+      {/if}
+
+      {#if pluginState.pages.length > 0}
+        <div class="ps-pages-bar">
+          <span class="ps-label">插件自定义页面：</span>
+          {#each pluginState.pages as pg (pg.id)}
+            <button class="btn btn-sm btn-ghost" onclick={() => openPluginPage(pg.id)}>
+              {pg.title}
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      {#if pluginState.list.length === 0}
+        <p class="ps-empty">
+          尚未安装任何插件。点击上方「一键安装示例插件」即可立即体验前端热重载、真实 WASM 计算与全链路 Hook 拦截。
+        </p>
+      {:else}
+        <div class="ps-list">
+          {#each pluginState.list as p (p.id)}
+            {@const rt = pluginState.runtimes[p.id]}
+            <div class="ps-item">
+              <div class="ps-item-head">
+                <div>
+                  <b class="ps-name" data-no-i18n>{p.name}</b>
+                  <span class="ps-ver" data-no-i18n>v{p.version} · {p.id}</span>
+                </div>
+                <div class="ps-pills">
+                  {#if p.hasJs}<span class="pill">JS</span>{/if}
+                  {#if p.hasCss}<span class="pill">CSS</span>{/if}
+                  {#if p.hasWasm}<span class="pill wasm">WASM {p.wasmSize}B</span>{/if}
+                  {#if rt?.status === "active"}
+                    <span class="pill active">运行中 #{rt.loadCount}</span>
+                  {:else if rt?.status === "error"}
+                    <span class="pill err">异常</span>
+                  {:else}
+                    <span class="pill">已禁用</span>
+                  {/if}
+                </div>
+              </div>
+              {#if p.description}
+                <div class="ps-desc">{p.description}</div>
+              {/if}
+              {#if rt?.error}
+                <div class="ps-err" data-no-i18n>{rt.error}</div>
+              {/if}
+              <div class="ps-actions">
+                <button
+                  class="btn btn-sm {p.enabled ? 'btn-ghost' : 'btn-primary'}"
+                  onclick={() => void togglePlugin(p.id, !p.enabled)}
+                >
+                  {p.enabled ? "禁用" : "启用"}
+                </button>
+                <button
+                  class="btn btn-sm btn-ghost"
+                  disabled={!p.enabled}
+                  onclick={() => void loadOrHotReloadPlugin(p.id, false)}
+                >
+                  ⚡ 热重载
+                </button>
+                <button class="btn btn-sm btn-ghost" onclick={() => void openEditor(p.id)}>
+                  编辑代码
+                </button>
+                <button class="btn btn-sm btn-ghost danger" onclick={() => void removePlugin(p.id)}>
+                  卸载
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {:else if tab === "editor"}
+    <div class="card panel">
+      {#if !editId}
+        <p class="ps-empty">请先在「已安装」页点击任意插件的「编辑代码」。</p>
+      {:else}
+        <div class="ps-toolbar">
+          <b data-no-i18n>{editId}</b>
+          <div class="chip-row" data-no-i18n>
+            <button class="chip" class:active={editFile === "index.js"} onclick={() => switchEditFile("index.js")}>
+              index.js
+            </button>
+            <button class="chip" class:active={editFile === "style.css"} onclick={() => switchEditFile("style.css")}>
+              style.css
+            </button>
+            <button class="chip" class:active={editFile === "plugin.json"} onclick={() => switchEditFile("plugin.json")}>
+              plugin.json
+            </button>
+          </div>
+          <span class="title-spacer"></span>
+          <button class="btn btn-sm btn-ghost" onclick={() => wasmInput?.click()}>
+            上传 main.wasm
+          </button>
+          <input
+            bind:this={wasmInput}
+            type="file"
+            accept=".wasm"
+            style="display:none"
+            onchange={handleWasmUpload}
+          />
+          <button class="btn btn-sm btn-primary" disabled={saving} onclick={() => void saveAndHotReload()}>
+            {saving ? "热重载中…" : "⚡ 保存并热重载"}
+          </button>
+        </div>
+        <textarea class="ps-code" spellcheck="false" bind:value={editContent}></textarea>
+      {/if}
+    </div>
+  {:else if tab === "wasm"}
+    <div class="card panel">
+      {#if wasmRuntimes.length === 0}
+        <p class="ps-empty">当前没有运行中的 WASM 插件。安装示例插件或为插件上传 .wasm 模块即可在线调试。</p>
+      {:else}
+        <div class="ps-list">
+          {#each wasmRuntimes as rt (rt.id)}
+            <div class="ps-item">
+              <div class="ps-item-head">
+                <b data-no-i18n>{rt.id}</b>
+                <span class="pill wasm">{rt.wasm?.byteLength ?? 0} bytes</span>
+              </div>
+              <div class="ps-desc" data-no-i18n>
+                Exports: {rt.wasm?.exportNames.join(", ") || "(none)"}
+              </div>
+            </div>
+          {/each}
+        </div>
+        <div class="ps-wasm-runner">
+          <select class="input" bind:value={wasmPluginId}>
+            {#each wasmRuntimes as rt (rt.id)}
+              <option value={rt.id}>{rt.id}</option>
+            {/each}
+          </select>
+          <input class="input" placeholder="导出函数名（如 add）" bind:value={wasmFn} />
+          <input class="input" placeholder="数字参数（逗号分隔，如 19, 23）" bind:value={wasmArgsText} />
+          <button class="btn btn-sm btn-primary" onclick={runWasmTest}>执行 WASM</button>
+        </div>
+        {#if wasmResult}
+          <pre class="ps-pre" data-no-i18n>{wasmResult}</pre>
+        {/if}
+      {/if}
+    </div>
+  {:else if tab === "hooks"}
+    <div class="card panel">
+      <div class="ps-toolbar">
+        <b>已注册前端 Hook ({hookState.registrations.length})</b>
+        <span class="title-spacer"></span>
+        <button class="btn btn-sm btn-primary" onclick={() => void fireTestHook()}>触发测试 Hook</button>
+        <button class="btn btn-sm btn-ghost" onclick={clearHookTrace}>清空追踪</button>
+      </div>
+      {#if hookState.registrations.length === 0}
+        <p class="ps-empty">暂无插件注册 Hook。</p>
+      {:else}
+        <div class="ps-list">
+          {#each hookState.registrations as r (r.id)}
+            <div class="ps-hook-row" data-no-i18n>
+              <span class="pill active">{r.hookName}</span>
+              <span>plugin: <b>{r.pluginId}</b></span>
+              <span class="ps-ver">priority: {r.priority}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if backendHooks}
+        <div class="ps-sub-block">
+          <b>Rust 原生后端 Hook 补丁</b>
+          <pre class="ps-pre" data-no-i18n>{JSON.stringify(backendHooks, null, 2)}</pre>
+        </div>
+      {/if}
+
+      <div class="ps-sub-block">
+        <div class="ps-toolbar">
+          <b>实时 Hook 调用追踪 ({hookState.trace.length})</b>
+        </div>
+        <div class="ps-trace">
+          {#each hookState.trace.slice(0, 25) as tr (tr.id)}
+            <div class="ps-trace-row" data-no-i18n>
+              <span class="pill">{tr.hookName}</span>
+              <span>{tr.pluginId}</span>
+              <span class="ps-ver">{tr.durationMs}ms</span>
+              <span>{tr.summary}</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <div class="ps-sub-block">
+        <div class="ps-toolbar">
+          <b>插件控制台 ({pluginState.logs.length})</b>
+          <span class="title-spacer"></span>
+          <button class="btn btn-sm btn-ghost" onclick={clearPluginLogs}>清空</button>
+        </div>
+        <div class="ps-trace">
+          {#each pluginState.logs.slice(0, 30) as l (l.id)}
+            <div class="ps-trace-row lv-{l.level}" data-no-i18n>
+              <span class="pill">{l.pluginId}</span>
+              <span>{l.msg}</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .ps-root { display: flex; flex-direction: column; gap: 12px; }
+  .ps-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .ps-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .ps-create-box { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .ps-create-box .input { flex: 1 1 180px; }
+  .ps-pages-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; padding: 8px 10px; border-radius: 10px; background: rgba(99, 102, 241, 0.08); }
+  .ps-label { font-size: 12px; font-weight: 600; color: var(--text-dim); }
+  .ps-list { display: flex; flex-direction: column; gap: 8px; }
+  .ps-item { padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border-dim, rgba(255,255,255,0.08)); background: var(--bg-inset, rgba(255,255,255,0.02)); display: flex; flex-direction: column; gap: 6px; }
+  .ps-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .ps-name { font-size: 14px; }
+  .ps-ver { font-size: 11px; color: var(--text-dim); margin-left: 6px; }
+  .ps-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+  .pill { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,0.08); color: var(--text-dim); }
+  .pill.wasm { background: rgba(139, 92, 246, 0.2); color: #c4b5fd; }
+  .pill.active { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+  .pill.err { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+  .ps-desc { font-size: 12px; color: var(--text-dim); line-height: 1.45; }
+  .ps-err { font-size: 11px; color: #fca5a5; font-family: ui-monospace, monospace; }
+  .ps-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+  .ps-empty { font-size: 13px; color: var(--text-dim); margin: 4px 0; }
+  .ps-code { width: 100%; min-height: 320px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; padding: 10px; border-radius: 10px; border: 1px solid var(--border-dim); background: rgba(0,0,0,0.3); color: var(--text); resize: vertical; box-sizing: border-box; }
+  .ps-wasm-runner { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .ps-wasm-runner .input { flex: 1 1 140px; }
+  .ps-pre { margin: 8px 0 0; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.32); font-size: 11px; overflow-x: auto; max-height: 220px; }
+  .ps-hook-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; padding: 6px 8px; border-radius: 8px; background: rgba(255,255,255,0.03); }
+  .ps-sub-block { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+  .ps-trace { display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto; }
+  .ps-trace-row { display: flex; align-items: center; gap: 6px; font-size: 11px; padding: 4px 6px; border-radius: 6px; background: rgba(0,0,0,0.2); }
+  .ps-trace-row.lv-err { color: #fca5a5; }
+  .ps-trace-row.lv-warn { color: #fde68a; }
+  .badge.ok { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+  .danger { color: #fca5a5; }
+</style>

@@ -226,7 +226,7 @@ export type MsPrompt = { userCode: string; verificationUri: string; message?: st
 export type MsResult = { ok: boolean; error?: string | null; account?: Account | null };
 
 /* v0.2.59 新增 "rustmc"：Rust 原生 Minecraft 页（本地原生引擎，无 JVM / 无 JIT / 无网页） */
-export type Page = "home" | "versions" | "download" | "accounts" | "settings" | "logs" | "multiplayer" | "rustmc";
+export type Page = "home" | "versions" | "download" | "accounts" | "settings" | "logs" | "multiplayer" | "rustmc" | "plugin_view";
 
 export const KIND_LABELS: Record<string, string> = {
   release: "正式版",

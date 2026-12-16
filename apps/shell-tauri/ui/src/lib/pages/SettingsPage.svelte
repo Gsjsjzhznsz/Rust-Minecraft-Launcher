@@ -30,6 +30,7 @@
     switchRenderer,
   } from "../store.svelte";
   import ThemePicker from "../components/ThemePicker.svelte";
+  import PluginStudio from "../components/PluginStudio.svelte";
   import { LANGS, i18nState, getLangLabel, setLang } from "../i18n";
   import { feedbackState, setSfx, setHaptics } from "../feedback.svelte";
   import { quartzDispatch, type GraphicsSettings, type InputSettings } from "../quartz-api";
@@ -42,6 +43,7 @@
     | "launcher"
     | "java"
     | "controlmanage"
+    | "plugins"
     | "about";
   let sec = $state<Sec>("game");
 
@@ -52,7 +54,8 @@
     { id: "launcher", label: "启动器", icon: "settings", division: true },
     { id: "controlmanage", label: "控制管理", icon: "grid" },
     { id: "gamepad", label: "键鼠与手柄", icon: "console" },
-    { id: "about", label: "关于", icon: "check", division: true },
+    { id: "plugins", label: "插件系统", icon: "spark", division: true },
+    { id: "about", label: "关于", icon: "check" },
   ];
   const secFullNames: Record<Sec, string> = {
     renderer: "渲染设置",
@@ -61,6 +64,7 @@
     launcher: "启动器设置",
     java: "Java 管理",
     controlmanage: "控制管理",
+    plugins: "插件系统",
     about: "关于",
   };
   $effect(() => {
@@ -866,6 +870,8 @@
         </div>
 
       <!-- 关于分区 -->
+      {:else if sec === "plugins"}
+        <PluginStudio />
       {:else if sec === "about"}
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
