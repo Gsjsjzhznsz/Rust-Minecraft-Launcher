@@ -468,7 +468,7 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.16-pr97-hmod-wasm-compat";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.17-pr100-wasm-std";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
@@ -534,7 +534,10 @@ fn extract_ios_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {
         else {
             continue;
         };
-        if base != "libsunrise_embed.dylib" {
+        if !matches!(
+            base.as_str(),
+            "libsunrise_embed.dylib" | "sunrise-wasm-std.wasm" | "horizon-wasm-std.wasm"
+        ) {
             continue;
         }
         let mut buf = Vec::new();
@@ -548,7 +551,9 @@ fn extract_ios_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {
             let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755));
         }
         std::fs::rename(&tmp_path, &out_path)?;
-        got_dylib = true;
+        if base == "libsunrise_embed.dylib" {
+            got_dylib = true;
+        }
     }
     if !got_dylib {
         return Err(Error::Other(
@@ -580,7 +585,11 @@ fn extract_android_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {
         };
         if !matches!(
             base.as_str(),
-            "libsunrise_native.so" | "libsunrise_prepare.so" | "libsunrise_kit.tar.xz"
+            "libsunrise_native.so"
+                | "libsunrise_prepare.so"
+                | "libsunrise_kit.tar.xz"
+                | "sunrise-wasm-std.wasm"
+                | "horizon-wasm-std.wasm"
         ) {
             continue;
         }
