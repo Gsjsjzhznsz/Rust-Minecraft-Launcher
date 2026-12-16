@@ -1020,7 +1020,7 @@ static NSDictionary *q_ios_default_layout(void) {
         sec.text = text;
         sec.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
         sec.textColor = [UIColor colorWithRed:0.55 green:0.59 blue:0.66 alpha:1.0];
-        [_menuScroll addSubview:sec];
+        [self->_menuScroll addSubview:sec];
         y += 22.0;
     };
     void (^layoutRow)(NSArray<UIButton *> *, CGFloat) = ^(NSArray<UIButton *> *btns, CGFloat h) {
@@ -1029,7 +1029,7 @@ static NSDictionary *q_ios_default_layout(void) {
         for (NSUInteger i = 0; i < btns.count; i++) {
             UIButton *b = btns[i];
             b.frame = CGRectMake(i * (bw + gap), y, bw, h);
-            [_menuScroll addSubview:b];
+            [self->_menuScroll addSubview:b];
         }
         y += h + 6.0;
     };
@@ -1437,10 +1437,7 @@ static NSDictionary *q_ios_default_layout(void) {
     BOOL forwarded = [status[@"forwarded"] boolValue];
     int port = [status[@"localPort"] intValue];
     NSString *addr = (port >= 1 && port <= 65535) ? [NSString stringWithFormat:@"127.0.0.1:%d", port] : @"未配置";
-    NSString *msg = [NSString stringWithFormat:@"联机内核：%@
-组网对端：%d 个
-端口转发：%@
-直连地址：%@",
+    NSString *msg = [NSString stringWithFormat:@"联机内核：%@\n组网对端：%d 个\n端口转发：%@\n直连地址：%@",
         running ? @"运行中" : @"已停止", peers, forwarded ? @"已就位" : @"未就位", addr];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"联机（EasyTier）"
                                                                    message:msg
