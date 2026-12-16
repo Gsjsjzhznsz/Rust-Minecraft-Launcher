@@ -240,6 +240,7 @@ pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
         let game_dir = quartz_core::sunrise::dir().join("game");
         let _ = std::fs::create_dir_all(&home);
         let _ = std::fs::create_dir_all(&game_dir);
+        let _ = quartz_core::sunrise::sync_sunrise_mods(&game_dir);
         if let Some(name) = quartz_core::sunrise::sync_active_account(&game_dir) {
             crate::launcher_log(&format!("[SUNRISE-Android] synced active player name: {name}"));
         }

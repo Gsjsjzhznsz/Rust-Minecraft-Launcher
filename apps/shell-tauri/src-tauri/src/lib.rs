@@ -4898,12 +4898,12 @@ async fn native_mods_install(
         };
         let result: Result<(), String> = async {
             let dir_kind = match kind.as_str() {
-                "mod" => "mods",
-                "resourcepack" => "resourcepacks",
-                _ => "shaderpacks",
+                "mod" => content::ContentKind::Mods,
+                "resourcepack" => content::ContentKind::ResourcePacks,
+                _ => content::ContentKind::ShaderPacks,
             };
             let base = instance_dir_for(&instance_id).unwrap_or_else(paths::minecraft_dir);
-            let dest = base.join(dir_kind);
+            let dest = content::content_dir(dir_kind, Some(&base));
             let report = native_mods::install_version(
                 &meta::http_client(),
                 reg,
@@ -4916,6 +4916,9 @@ async fn native_mods_install(
             )
             .await
             .map_err(|e| format!("安装失败：{e}"))?;
+            if dir_kind == content::ContentKind::Mods && quartz_core::sunrise::is_game_dir(&base) {
+                let _ = quartz_core::sunrise::sync_sunrise_mods(&base);
+            }
             let files = if report.installed.is_empty() {
                 report.skipped.join(", ")
             } else {

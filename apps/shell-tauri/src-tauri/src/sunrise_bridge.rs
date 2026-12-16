@@ -180,6 +180,12 @@ pub async fn sunrise_embed_launch(
     if let Some(name) = quartz_core::sunrise::sync_active_account(&game_dir) {
         crate::launcher_log(&format!("[SUNRISE-iOS] synced active player name: {name}"));
     }
+    let migrated_mods = quartz_core::sunrise::sync_sunrise_mods(&game_dir);
+    if migrated_mods > 0 {
+        crate::launcher_log(&format!(
+            "[SUNRISE-iOS] migrated {migrated_mods} mod(s) from game/mods to game/sunrise-mods"
+        ));
+    }
     if state.downloading.lock().map_err(|e| e.to_string())?.clone() {
         return Err("另一项 Sunrise 任务进行中".into());
     }
