@@ -786,6 +786,37 @@ fn clip(s: &str) -> String {
 /// 核心：对一份游戏日志（可含启动器尾部与附加证据）做崩溃分析。
 /// `game_log` 传全文（内部自动截 2MB 窗口），`launch_tail` 传启动器日志尾部，
 /// `extra` 传 (来源名, 文本) 证据（logcat crash / hs_err / quartz-crash）。
+
+fn apply_plugin_crash_rules(texts: &[&str], findings: &mut Vec<CrashFinding>) {
+    let hooks = crate::plugins::merged_backend_hooks();
+    if hooks.custom_crash_rules.is_empty() {
+        return;
+    }
+    let combined = texts.join("\n").to_ascii_lowercase();
+    for rule in hooks.custom_crash_rules {
+        if rule.pattern.trim().is_empty() {
+            continue;
+        }
+        if combined.contains(&rule.pattern.to_ascii_lowercase()) {
+            let sev = match rule.severity.as_str() {
+                "fatal" => Severity::Fatal,
+                "warn" => Severity::Warn,
+                "info" => Severity::Info,
+                _ => Severity::Error,
+            };
+            findings.push(CrashFinding {
+                rule_id: format!("plugin:{}", rule.id),
+                title: rule.title,
+                category: Category::Launcher,
+                severity: sev,
+                detail: format!("命中插件自定义崩溃规则：{}", rule.pattern),
+                suggestion: rule.suggestion,
+                confidence: 88,
+            });
+        }
+    }
+}
+
 pub fn analyze(
     exit_code: i32,
     version_id: &str,
@@ -845,6 +876,7 @@ pub fn analyze(
         }
     }
 
+    apply_plugin_crash_rules(&[game_log, launch_tail], &mut findings);
     let stack = parse_stack(game_log);
     let timeline = build_timeline(game_log, launch_tail);
     let last_stage = timeline
@@ -1535,6 +1567,7 @@ pub fn analyze_sunrise(
         }
     }
 
+    apply_plugin_crash_rules(&[engine_log, stderr_log, official_report.map(|(_, t)| t).unwrap_or("")], &mut findings);
     let combined_for_stack = official_report
         .map(|(_, t)| t.to_string())
         .unwrap_or_else(|| format!("{stderr_log}\n{engine_log}"));

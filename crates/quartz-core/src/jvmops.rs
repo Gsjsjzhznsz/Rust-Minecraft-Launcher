@@ -258,6 +258,14 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
         }
         jvm_args.extend(extra);
     }
+    // 插件后端 Hook：允许已启用插件移除或追加任意 JVM 参数
+    let plugin_hooks = crate::plugins::merged_backend_hooks();
+    if !plugin_hooks.remove_jvm_args.is_empty() {
+        jvm_args.retain(|arg| !plugin_hooks.remove_jvm_args.iter().any(|r| !r.is_empty() && arg.contains(r)));
+    }
+    if !plugin_hooks.extra_jvm_args.is_empty() {
+        jvm_args.extend(plugin_hooks.extra_jvm_args);
+    }
 
     // ---- 游戏参数 ----
     let mut game_args: Vec<String> = Vec::new();

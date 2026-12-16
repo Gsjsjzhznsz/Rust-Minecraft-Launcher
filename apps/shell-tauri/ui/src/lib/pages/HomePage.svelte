@@ -3,6 +3,7 @@
   import { cubicOut } from "svelte/easing";
   import { motionMs } from "../motion";
   import Icon from "../components/Icon.svelte";
+  import { pluginState } from "../plugins/plugin-manager.svelte";
   import {
     launch,
     launchPhase,
@@ -250,6 +251,20 @@
     {/if}
 
     <div class="home-grid">
+      {#each pluginState.homeWidgets as pw (pw.pluginId + ":" + pw.id)}
+        <div class="card panel home-card" data-plugin-widget={pw.pluginId}>
+          <div class="home-card-head">
+            <span class="home-card-icon"><Icon name="spark" /></span>
+            <div class="home-card-title">
+              <div class="home-card-name-row">
+                <span class="home-card-name" data-no-i18n>{pw.title}</span>
+                {#if pw.badge}<span class="badge" data-no-i18n>{pw.badge}</span>{/if}
+              </div>
+            </div>
+          </div>
+          <div class="home-card-desc">{@html pw.html}</div>
+        </div>
+      {/each}
       <div class="card panel home-card">
         <div class="home-card-head">
           <span class="home-card-icon"><Icon name="cpu" /></span>

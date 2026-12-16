@@ -7,6 +7,8 @@
   import LaunchOverlay from "./LaunchOverlay.svelte";
   import FolderPanel from "./FolderPanel.svelte";
   import CrashModal from "./CrashModal.svelte";
+  import PluginPageHost from "./PluginPageHost.svelte";
+  import { pluginState } from "../plugins/plugin-manager.svelte";
   import {
     showPage,
     goBack,
@@ -56,6 +58,7 @@
     logs: "日志查看",
     multiplayer: "多人联机",
     rustmc: "Rust MC",
+    plugin_view: "插件",
   };
 
   const titleText = $derived.by(() => {
@@ -142,6 +145,11 @@
     </div>
 
     <div class="topbar-right">
+      {#each pluginState.topbarWidgets as tw (tw.pluginId + ":" + tw.id)}
+        <button class="btn btn-sm btn-ghost" title={tw.title ?? tw.label} onclick={tw.onClick} data-no-i18n>
+          {tw.label}
+        </button>
+      {/each}
       <!-- 账号快捷胶囊：任意页面可见当前登录身份，点击直达账号管理 -->
       <button
         class="topbar-account-pill"
@@ -212,6 +220,8 @@
           <MultiplayerPage />
         {:else if session.page === "rustmc"}
           <RustMcPage />
+        {:else if session.page === "plugin_view"}
+          <PluginPageHost />
         {/if}
       </div>
     {/key}

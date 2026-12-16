@@ -45,6 +45,7 @@ pub mod modrinth;
 pub mod native_mods;
 pub mod paths;
 pub mod platform;
+pub mod plugins;
 pub mod renderbus;
 pub mod renderers;
 pub mod rules;
