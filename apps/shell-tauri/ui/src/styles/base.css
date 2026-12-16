@@ -339,7 +339,7 @@ html, body {
 .badge-purple { background: var(--purple-dim); color: var(--purple); border-color: var(--purple); }
 
 /* ============ 输入 / 下拉 / 滑条 ============ */
-input, select, textarea {
+input:not([type="checkbox"]):not([type="radio"]), select, textarea {
   width: 100%;
   background: var(--bg-inset);
   border: var(--border-w) solid var(--border);
@@ -353,6 +353,15 @@ input, select, textarea {
     border-color var(--motion-fast) var(--ease-out),
     box-shadow var(--motion-fast) var(--ease-out),
     background-color var(--motion-fast) var(--ease-out);
+}
+input[type="checkbox"], input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  flex-shrink: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 input:focus, select:focus, textarea:focus {
   border-color: var(--accent);

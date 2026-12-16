@@ -461,6 +461,9 @@ export async function loadOrHotReloadPlugin(pluginId: string, silent = false): P
             }
           });
         },
+        addPage(page: Omit<PluginCustomPage, "pluginId">) {
+          this.registerPage(page);
+        },
       },
     };
 

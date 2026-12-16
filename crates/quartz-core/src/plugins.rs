@@ -1524,7 +1524,7 @@ export async function activate(ctx) {
 
   await applyPreset(activeKey);
 
-  ctx.ui.addPage({
+  ctx.ui.registerPage({
     id: "tuner",
     title: "JVM 调优大师",
     mount(el) {
@@ -1624,7 +1624,7 @@ export async function activate(ctx) {
 
   await applyProfile(profile);
 
-  ctx.ui.addPage({
+  ctx.ui.registerPage({
     id: "sunrise-opt",
     title: "Sunrise 防卡顿",
     mount(el) {
@@ -1866,7 +1866,7 @@ export async function activate(ctx) {
     },
   });
 
-  ctx.ui.addPage({
+  ctx.ui.registerPage({
     id: "themes",
     title: "主题工坊",
     mount(el) {
@@ -2149,7 +2149,7 @@ export async function activate(ctx) {
   });
 }
 "##,
-            ".qc-wrap{padding:16px;border:1px solid rgba(255,255,255,.14);border-radius:14px;background:rgba(16,17,22,.82);display:flex;flex-direction:column;gap:14px}.qc-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px}.qc-title{margin:0;font-size:15px;font-weight:600}.qc-sub{margin:4px 0 0;font-size:12px;opacity:.75}.qc-actions{display:flex;gap:8px;flex-wrap:wrap}.qc-btn{padding:7px 13px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:transparent;color:inherit;font-size:12.5px;cursor:pointer}.qc-btn.primary{border-color:#38bdf8;background:rgba(56,189,248,.16);color:#e0f2fe}.qc-btn:disabled{opacity:.45;cursor:not-allowed}.qc-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.qc-stat{padding:10px 12px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:rgba(255,255,255,.03);display:flex;flex-direction:column;gap:4px}.qc-stat-k{font-size:11.5px;opacity:.72}.qc-stat-v{font-size:16px;font-weight:600}.qc-stat-v.accent{color:#34d399}.qc-banner{padding:9px 12px;border-radius:9px;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.1);font-size:12.5px}.qc-list{display:flex;flex-direction:column;gap:9px}.qc-card{display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border:1px solid rgba(255,255,255,.12);border-radius:11px;background:rgba(255,255,255,.02);cursor:pointer}.qc-card.on{border-color:rgba(56,189,248,.5);background:rgba(56,189,248,.06)}.qc-card.empty{opacity:.6}.qc-ico{width:18px;height:18px;flex-shrink:0;margin-top:2px;opacity:.85}.qc-ico svg{width:18px;height:18px;display:block}.qc-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}.qc-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.qc-name{font-size:13px;font-weight:600}.qc-badge{font-size:10.5px;padding:1px 7px;border-radius:999px;border:1px solid currentColor}.qc-badge.safe{color:#34d399}.qc-badge.caution{color:#fbbf24}.qc-size{margin-left:auto;font-size:12px;opacity:.85}.qc-desc{font-size:12px;opacity:.76;line-height:1.45}.qc-samples{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}.qc-samples code{font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(0,0,0,.32);opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qc-empty{text-align:center;padding:22px;font-size:12.5px;opacity:.7}\n",
+            ".qc-wrap{padding:16px;border:1px solid rgba(255,255,255,.14);border-radius:14px;background:rgba(16,17,22,.82);display:flex;flex-direction:column;gap:14px}.qc-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px}.qc-title{margin:0;font-size:15px;font-weight:600}.qc-sub{margin:4px 0 0;font-size:12px;opacity:.75}.qc-actions{display:flex;gap:8px;flex-wrap:wrap}.qc-btn{padding:7px 13px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:transparent;color:inherit;font-size:12.5px;cursor:pointer}.qc-btn.primary{border-color:#38bdf8;background:rgba(56,189,248,.16);color:#e0f2fe}.qc-btn:disabled{opacity:.45;cursor:not-allowed}.qc-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.qc-stat{padding:10px 12px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:rgba(255,255,255,.03);display:flex;flex-direction:column;gap:4px}.qc-stat-k{font-size:11.5px;opacity:.72}.qc-stat-v{font-size:16px;font-weight:600}.qc-stat-v.accent{color:#34d399}.qc-banner{padding:9px 12px;border-radius:9px;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.1);font-size:12.5px}.qc-list{display:flex;flex-direction:column;gap:9px}.qc-card{display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border:1px solid rgba(255,255,255,.12);border-radius:11px;background:rgba(255,255,255,.02);cursor:pointer}.qc-card.on{border-color:rgba(56,189,248,.5);background:rgba(56,189,248,.06)}.qc-card.empty{opacity:.6}.qc-card input[type='checkbox']{width:18px;height:18px;min-width:18px;flex:0 0 18px;padding:0;margin:2px 0 0;accent-color:#38bdf8;cursor:pointer}.qc-ico{width:18px;height:18px;flex-shrink:0;margin-top:2px;opacity:.85}.qc-ico svg{width:18px;height:18px;display:block}.qc-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}.qc-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.qc-name{font-size:13px;font-weight:600}.qc-badge{font-size:10.5px;padding:1px 7px;border-radius:999px;border:1px solid currentColor}.qc-badge.safe{color:#34d399}.qc-badge.caution{color:#fbbf24}.qc-size{margin-left:auto;font-size:12px;opacity:.85}.qc-desc{font-size:12px;opacity:.76;line-height:1.45}.qc-samples{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}.qc-samples code{font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(0,0,0,.32);opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qc-empty{text-align:center;padding:22px;font-size:12.5px;opacity:.7}\n",
             None,
         ),
         _ => Err(format!("内置插件仓库中未找到插件：{id}")),
