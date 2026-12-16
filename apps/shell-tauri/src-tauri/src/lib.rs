@@ -5475,6 +5475,16 @@ fn plugin_create_sample() -> Result<quartz_core::plugins::PluginBundle, String> 
 }
 
 #[tauri::command]
+fn plugin_list_repo() -> Vec<quartz_core::plugins::BuiltinPluginCatalogItem> {
+    quartz_core::plugins::list_builtin_plugin_catalog()
+}
+
+#[tauri::command]
+fn plugin_install_repo(id: String) -> Result<quartz_core::plugins::PluginBundle, String> {
+    quartz_core::plugins::install_builtin_plugin(&id)
+}
+
+#[tauri::command]
 fn plugin_get_storage(id: String) -> Result<serde_json::Value, String> {
     quartz_core::plugins::get_plugin_storage(&id)
 }
@@ -7772,6 +7782,8 @@ pub fn run() {
             plugin_delete,
             plugin_create_blank,
             plugin_create_sample,
+            plugin_list_repo,
+            plugin_install_repo,
             plugin_get_storage,
             plugin_set_storage,
             plugin_sync_backend_hooks,
