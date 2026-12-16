@@ -51,6 +51,109 @@ pub struct PluginManifest {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub hooks: Vec<String>,
+    #[serde(default)]
+    pub environments: Vec<PluginEnvRequirement>,
+    #[serde(default)]
+    pub renderers: Vec<CustomPluginRenderer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginEnvRequirement {
+    pub kind: String,
+    #[serde(default)]
+    pub min_version: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvRuntimeOverride {
+    pub kind: String,
+    #[serde(default)]
+    pub custom_bin: String,
+    #[serde(default)]
+    pub home_dir: String,
+    #[serde(default)]
+    pub download_url: String,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub env_vars: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPluginRenderer {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_platform_all")]
+    pub platform: String,
+    #[serde(default)]
+    pub lib_name: String,
+    #[serde(default)]
+    pub download_url: String,
+    #[serde(default)]
+    pub env_vars: BTreeMap<String, String>,
+    #[serde(default)]
+    pub description: String,
+}
+
+fn default_platform_all() -> String {
+    "all".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginEnvConfig {
+    #[serde(default)]
+    pub active_jre: String,
+    #[serde(default)]
+    pub active_renderer: String,
+    #[serde(default)]
+    pub runtimes: BTreeMap<String, EnvRuntimeOverride>,
+    #[serde(default)]
+    pub custom_renderers: Vec<CustomPluginRenderer>,
+    #[serde(default)]
+    pub global_env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedRuntimeInfo {
+    pub kind: String,
+    pub label: String,
+    pub available: bool,
+    pub source: String,
+    pub path: String,
+    pub version: String,
+    pub configured_bin: String,
+    pub configured_home: String,
+    pub download_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedRendererInfo {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub installed: bool,
+    pub active: bool,
+    pub custom: bool,
+    pub download_url: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentSnapshot {
+    pub platform: String,
+    pub arch: String,
+    pub runtimes: Vec<DetectedRuntimeInfo>,
+    pub renderers: Vec<DetectedRendererInfo>,
+    pub config: PluginEnvConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -547,6 +650,8 @@ pub fn create_blank_plugin(id: &str, name: &str) -> Result<PluginBundle, String>
             "storage".into(),
         ],
         hooks: vec!["ipc:before".into(), "ui:home_widgets".into()],
+        environments: Vec::new(),
+        renderers: Vec::new(),
     };
     fs::write(
         dir.join("plugin.json"),
@@ -614,6 +719,8 @@ pub fn create_sample_plugin() -> Result<PluginBundle, String> {
             "ui:page_render".into(),
             "crash:after_analyze".into(),
         ],
+        environments: vec![PluginEnvRequirement { kind: "jre".into(), min_version: Some("17".into()), optional: true }],
+        renderers: Vec::new(),
     };
 
     fs::write(
@@ -780,6 +887,21 @@ pub fn merged_backend_hooks() -> MergedBackendHooks {
             .custom_crash_rules
             .extend(patch.custom_crash_rules.iter().cloned());
     }
+    let env_cfg = load_env_config();
+    for (k, v) in env_cfg.global_env {
+        merged.extra_env.entry(k).or_insert(v);
+    }
+    if !env_cfg.active_renderer.is_empty() {
+        if let Some(cr) = env_cfg
+            .custom_renderers
+            .iter()
+            .find(|r| r.id == env_cfg.active_renderer)
+        {
+            for (k, v) in &cr.env_vars {
+                merged.extra_env.insert(k.clone(), v.clone());
+            }
+        }
+    }
     merged
 }
 
@@ -793,6 +915,295 @@ pub fn rewrite_url(url: &str) -> String {
         }
     }
     cur
+}
+
+
+/* ============ 插件运行环境（JRE / Node / Go / Python / Rust / Deno / Bun）与渲染器配置 ============ */
+
+fn env_config_path() -> PathBuf {
+    plugins_dir().join("env_config.json")
+}
+
+pub fn plugin_runtimes_dir() -> PathBuf {
+    plugins_dir().join("runtimes")
+}
+
+pub fn load_env_config() -> PluginEnvConfig {
+    fs::read_to_string(env_config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_env_config(cfg: &PluginEnvConfig) -> Result<PluginEnvConfig, String> {
+    let dir = plugins_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建插件目录失败：{e}"))?;
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(env_config_path(), json).map_err(|e| format!("保存环境配置失败：{e}"))?;
+    Ok(cfg.clone())
+}
+
+pub fn register_custom_renderer(renderer: CustomPluginRenderer) -> Result<PluginEnvConfig, String> {
+    validate_plugin_id(&renderer.id)?;
+    let mut cfg = load_env_config();
+    cfg.custom_renderers.retain(|r| r.id != renderer.id);
+    cfg.custom_renderers.push(renderer);
+    save_env_config(&cfg)
+}
+
+pub fn remove_custom_renderer(id: &str) -> Result<PluginEnvConfig, String> {
+    let mut cfg = load_env_config();
+    cfg.custom_renderers.retain(|r| r.id != id);
+    if cfg.active_renderer == id {
+        cfg.active_renderer.clear();
+    }
+    save_env_config(&cfg)
+}
+
+fn probe_command_version(bin: &str, args: &[&str]) -> Option<String> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (bin, args);
+        return None;
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let out = std::process::Command::new(bin).args(args).output().ok()?;
+        if !out.status.success() && out.stdout.is_empty() && out.stderr.is_empty() {
+            return None;
+        }
+        let combined = if !out.stdout.is_empty() {
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        } else {
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let first = combined
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| l.trim().to_string())?;
+        Some(first)
+    }
+}
+
+fn find_plugin_installed_bin(kind: &str, exe_names: &[&str]) -> Option<PathBuf> {
+    let base = plugin_runtimes_dir().join(kind);
+    if !base.is_dir() {
+        return None;
+    }
+    for exe in exe_names {
+        let direct = base.join(exe);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let in_bin = base.join("bin").join(exe);
+        if in_bin.is_file() {
+            return Some(in_bin);
+        }
+    }
+    // 检查一层子目录（如解压后的 node-v22-.../bin/node）
+    if let Ok(rd) = fs::read_dir(&base) {
+        for e in rd.flatten() {
+            let sub = e.path();
+            if sub.is_dir() {
+                for exe in exe_names {
+                    let p1 = sub.join(exe);
+                    if p1.is_file() {
+                        return Some(p1);
+                    }
+                    let p2 = sub.join("bin").join(exe);
+                    if p2.is_file() {
+                        return Some(p2);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn probe_bundled_jre() -> Option<(String, String)> {
+    let rt_dir = paths::runtime_dir();
+    let rd = fs::read_dir(&rt_dir).ok()?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("jre") || name.contains("java") || name.contains("jdk") {
+            let bin = p.join("bin").join("java");
+            if bin.is_file() || p.join("lib").is_dir() {
+                return Some((p.to_string_lossy().into_owned(), format!("Quartz 内置 ({name})")));
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_environments() -> EnvironmentSnapshot {
+    let cfg = load_env_config();
+    let specs: &[(&str, &str, &[&str], &[&str])] = &[
+        ("jre", "Java / JRE", &["java", "java.exe"], &["-version"]),
+        ("node", "Node.js", &["node", "node.exe"], &["-v"]),
+        ("go", "Go", &["go", "go.exe"], &["version"]),
+        ("python", "Python", &["python3", "python", "python.exe"], &["--version"]),
+        ("rust", "Rust / Cargo", &["cargo", "cargo.exe"], &["--version"]),
+        ("deno", "Deno", &["deno", "deno.exe"], &["--version"]),
+        ("bun", "Bun", &["bun", "bun.exe"], &["--version"]),
+    ];
+
+    let mut runtimes = Vec::with_capacity(specs.len());
+    for &(kind, label, exes, ver_args) in specs {
+        let ov = cfg.runtimes.get(kind);
+        let configured_bin = ov.map(|o| o.custom_bin.clone()).unwrap_or_default();
+        let configured_home = ov.map(|o| o.home_dir.clone()).unwrap_or_default();
+        let download_url = ov.map(|o| o.download_url.clone()).unwrap_or_default();
+
+        let mut available = false;
+        let mut source = "missing".to_string();
+        let mut path = String::new();
+        let mut version = String::new();
+
+        if !configured_bin.trim().is_empty() {
+            let p = Path::new(configured_bin.trim());
+            if p.exists() {
+                available = true;
+                source = "custom".to_string();
+                path = configured_bin.trim().to_string();
+                version = probe_command_version(&path, ver_args)
+                    .unwrap_or_else(|| "自定义路径已配置".to_string());
+            }
+        }
+
+        if !available && kind == "jre" {
+            if let Some((bpath, bver)) = probe_bundled_jre() {
+                available = true;
+                source = "bundled".to_string();
+                path = bpath;
+                version = bver;
+            }
+        }
+
+        if !available {
+            if let Some(p) = find_plugin_installed_bin(kind, exes) {
+                available = true;
+                source = "plugin-installed".to_string();
+                path = p.to_string_lossy().into_owned();
+                version = probe_command_version(&path, ver_args)
+                    .unwrap_or_else(|| "插件便携包已安装".to_string());
+            }
+        }
+
+        if !available {
+            for &exe in exes {
+                if let Some(ver) = probe_command_version(exe, ver_args) {
+                    available = true;
+                    source = "system".to_string();
+                    path = exe.to_string();
+                    version = ver;
+                    break;
+                }
+            }
+        }
+
+        runtimes.push(DetectedRuntimeInfo {
+            kind: kind.to_string(),
+            label: label.to_string(),
+            available,
+            source,
+            path,
+            version,
+            configured_bin,
+            configured_home,
+            download_url,
+        });
+    }
+
+    let active_renderer = if !cfg.active_renderer.is_empty() {
+        cfg.active_renderer.clone()
+    } else {
+        crate::renderers::active()
+    };
+
+    let mut renderers = Vec::new();
+    for spec in crate::renderers::catalog_for_current_platform() {
+        let installed = crate::renderers::is_installed(spec.id);
+        renderers.push(DetectedRendererInfo {
+            id: spec.id.to_string(),
+            name: spec.name.to_string(),
+            platform: format!("{:?}", crate::platform::host_os()).to_ascii_lowercase(),
+            installed,
+            active: active_renderer == spec.id,
+            custom: false,
+            download_url: String::new(),
+            description: spec.note.to_string(),
+        });
+    }
+    for cr in &cfg.custom_renderers {
+        renderers.push(DetectedRendererInfo {
+            id: cr.id.clone(),
+            name: cr.name.clone(),
+            platform: cr.platform.clone(),
+            installed: true,
+            active: active_renderer == cr.id,
+            custom: true,
+            download_url: cr.download_url.clone(),
+            description: cr.description.clone(),
+        });
+    }
+
+    EnvironmentSnapshot {
+        platform: format!("{:?}", crate::platform::host_os()).to_ascii_lowercase(),
+        arch: crate::platform::host_arch().to_string(),
+        runtimes,
+        renderers,
+        config: cfg,
+    }
+}
+
+/// 将便携环境压缩包（.zip）解压安装到 `<quartz_root>/plugins/runtimes/<kind>/`。
+pub fn install_runtime_zip(kind: &str, zip_bytes: &[u8]) -> Result<DetectedRuntimeInfo, String> {
+    validate_plugin_id(kind)?;
+    let target_dir = plugin_runtimes_dir().join(kind);
+    if target_dir.exists() {
+        let _ = fs::remove_dir_all(&target_dir);
+    }
+    fs::create_dir_all(&target_dir).map_err(|e| format!("创建运行环境目录失败：{e}"))?;
+
+    let reader = Cursor::new(zip_bytes);
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("解压运行环境包失败：{e}"))?;
+    for i in 0..archive.len() {
+        let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
+        if f.is_dir() {
+            continue;
+        }
+        let raw_name = f.name().replace('\\', "/");
+        if raw_name.starts_with("__MACOSX/") {
+            continue;
+        }
+        let clean = sanitize_rel_path(&raw_name)?;
+        let out_path = target_dir.join(&clean);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        fs::write(&out_path, &buf).map_err(|e| format!("写入文件失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let s = clean.to_string_lossy();
+            if s.contains("/bin/") || s.starts_with("bin/") {
+                let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
+    let snap = detect_environments();
+    snap.runtimes
+        .into_iter()
+        .find(|r| r.kind == kind)
+        .ok_or_else(|| format!("已解压至 {}，但未识别环境类型 {kind}", target_dir.display()))
 }
 
 #[cfg(test)]
@@ -861,6 +1272,23 @@ mod tests {
         let imported = import_plugin_zip(cursor.get_ref()).expect("import zip");
         assert_eq!(imported.manifest.id, "zip-demo");
         assert!(imported.wasm_base64.is_some());
+
+        // 测试环境配置与自定义渲染器注册
+        register_custom_renderer(CustomPluginRenderer {
+            id: "custom-molten-dev".into(),
+            name: "Custom MoltenVK Dev".into(),
+            platform: "ios".into(),
+            lib_name: "libMoltenVK.dylib".into(),
+            download_url: "https://example.org/moltenvk.zip".into(),
+            env_vars: BTreeMap::from([("MVK_CONFIG_LOG_LEVEL".into(), "2".into())]),
+            description: "测试自定义渲染器".into(),
+        })
+        .expect("register custom renderer");
+        let snap = detect_environments();
+        assert!(snap.runtimes.iter().any(|r| r.kind == "jre"));
+        assert!(snap.runtimes.iter().any(|r| r.kind == "node"));
+        assert!(snap.runtimes.iter().any(|r| r.kind == "go"));
+        assert!(snap.renderers.iter().any(|r| r.id == "custom-molten-dev" && r.custom));
 
         let _ = fs::remove_dir_all(&tmp);
     }

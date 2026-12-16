@@ -5501,6 +5501,62 @@ fn plugin_get_backend_hooks() -> quartz_core::plugins::MergedBackendHooks {
     quartz_core::plugins::merged_backend_hooks()
 }
 
+#[tauri::command]
+fn plugin_detect_environments() -> quartz_core::plugins::EnvironmentSnapshot {
+    quartz_core::plugins::detect_environments()
+}
+
+#[tauri::command]
+fn plugin_get_env_config() -> quartz_core::plugins::PluginEnvConfig {
+    quartz_core::plugins::load_env_config()
+}
+
+#[tauri::command]
+fn plugin_save_env_config(
+    config: quartz_core::plugins::PluginEnvConfig,
+) -> Result<quartz_core::plugins::PluginEnvConfig, String> {
+    quartz_core::plugins::save_env_config(&config)
+}
+
+#[tauri::command]
+fn plugin_register_custom_renderer(
+    renderer: quartz_core::plugins::CustomPluginRenderer,
+) -> Result<quartz_core::plugins::PluginEnvConfig, String> {
+    quartz_core::plugins::register_custom_renderer(renderer)
+}
+
+#[tauri::command]
+fn plugin_remove_custom_renderer(
+    id: String,
+) -> Result<quartz_core::plugins::PluginEnvConfig, String> {
+    quartz_core::plugins::remove_custom_renderer(&id)
+}
+
+#[tauri::command]
+async fn plugin_download_runtime(
+    kind: String,
+    url: String,
+) -> Result<quartz_core::plugins::DetectedRuntimeInfo, String> {
+    let rewritten = quartz_core::plugins::rewrite_url(url.trim());
+    if !rewritten.starts_with("http://") && !rewritten.starts_with("https://") {
+        return Err("请输入有效的 http/https 便携包 (.zip) 下载地址".to_string());
+    }
+    let client = quartz_core::meta::http_client();
+    let resp = client
+        .get(&rewritten)
+        .send()
+        .await
+        .map_err(|e| format!("下载运行环境失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载失败，HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取下载内容失败：{e}"))?;
+    quartz_core::plugins::install_runtime_zip(&kind, &bytes)
+}
+
 /// 冷启动检测上次是否因崩溃突然关闭启动器；若是则自动分析磁盘最新日志/官方崩溃报告并落盘。
 #[tauri::command]
 fn check_unhandled_crash() -> Option<quartz_core::crash::CrashAnalysis> {
@@ -7721,6 +7777,12 @@ pub fn run() {
             plugin_sync_backend_hooks,
             plugin_clear_backend_hooks,
             plugin_get_backend_hooks,
+            plugin_detect_environments,
+            plugin_get_env_config,
+            plugin_save_env_config,
+            plugin_register_custom_renderer,
+            plugin_remove_custom_renderer,
+            plugin_download_runtime,
             set_crash_analysis_enabled,
             set_verbose_logging,
             list_control_layouts,

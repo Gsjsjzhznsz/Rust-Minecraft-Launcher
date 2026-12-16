@@ -12,11 +12,14 @@
     openPluginPage,
     clearPluginLogs,
     type PluginBundle,
+    type EnvironmentSnapshot,
+    type PluginEnvConfig,
+    type EnvRuntimeOverride,
   } from "../plugins/plugin-manager.svelte";
   import { hookState, clearHookTrace, runHookFilter } from "../plugins/hook-engine.svelte";
   import { toast } from "../store.svelte";
 
-  type Tab = "list" | "editor" | "wasm" | "hooks";
+  type Tab = "list" | "env" | "editor" | "wasm" | "hooks";
   let tab = $state<Tab>("list");
 
   // 新建空白插件
@@ -46,6 +49,26 @@
     customCrashRules: { id: string; title: string; pattern: string }[];
   } | null>(null);
 
+  // 运行环境与渲染器状态
+  let envSnapshot = $state<EnvironmentSnapshot | null>(null);
+  let envLoading = $state(false);
+  let envSaving = $state(false);
+  let downloadingKind = $state<string | null>(null);
+  let runtimeEdits = $state<
+    Record<string, { customBin: string; homeDir: string; downloadUrl: string }>
+  >({});
+  let globalEnvText = $state("");
+
+  // 添加自定义渲染器表单
+  let showAddRenderer = $state(false);
+  let newRendId = $state("");
+  let newRendName = $state("");
+  let newRendPlatform = $state("all");
+  let newRendLib = $state("");
+  let newRendUrl = $state("");
+  let newRendDesc = $state("");
+  let newRendEnvText = $state("");
+
   let zipInput = $state<HTMLInputElement | null>(null);
   let wasmInput = $state<HTMLInputElement | null>(null);
 
@@ -59,6 +82,170 @@
       backendHooks = await invoke("plugin_get_backend_hooks");
     } catch {
       backendHooks = null;
+    }
+  }
+
+  function parseKvLines(text: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      const idx = line.indexOf("=");
+      if (idx > 0) {
+        const k = line.slice(0, idx).trim();
+        const v = line.slice(idx + 1).trim();
+        if (k) out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  function formatKvLines(map: Record<string, string> | undefined): string {
+    if (!map) return "";
+    return Object.entries(map)
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n");
+  }
+
+  async function loadEnvironments() {
+    envLoading = true;
+    try {
+      const snap = await invoke<EnvironmentSnapshot>("plugin_detect_environments");
+      envSnapshot = snap;
+      const edits: Record<string, { customBin: string; homeDir: string; downloadUrl: string }> = {};
+      for (const rt of snap.runtimes) {
+        edits[rt.kind] = {
+          customBin: rt.configuredBin ?? "",
+          homeDir: rt.configuredHome ?? "",
+          downloadUrl: rt.downloadUrl ?? "",
+        };
+      }
+      runtimeEdits = edits;
+      globalEnvText = formatKvLines(snap.config.globalEnv);
+    } catch (e) {
+      toast(`探测运行环境失败：${String(e)}`, "err");
+    } finally {
+      envLoading = false;
+    }
+  }
+
+  async function saveEnvConfig() {
+    if (!envSnapshot) return;
+    envSaving = true;
+    try {
+      const nextRuntimes: Record<string, EnvRuntimeOverride> = {
+        ...(envSnapshot.config.runtimes ?? {}),
+      };
+      for (const [kind, ed] of Object.entries(runtimeEdits)) {
+        const prev = nextRuntimes[kind];
+        nextRuntimes[kind] = {
+          kind,
+          customBin: ed.customBin.trim(),
+          homeDir: ed.homeDir.trim(),
+          downloadUrl: ed.downloadUrl.trim(),
+          extraArgs: prev?.extraArgs ?? [],
+          envVars: prev?.envVars ?? {},
+        };
+      }
+      const nextCfg: PluginEnvConfig = {
+        ...envSnapshot.config,
+        runtimes: nextRuntimes,
+        globalEnv: parseKvLines(globalEnvText),
+      };
+      await invoke("plugin_save_env_config", { config: nextCfg });
+      await loadEnvironments();
+      await loadBackendHooks();
+      toast("运行环境与全局环境变量已保存并同步到后端 Hook", "ok");
+    } catch (e) {
+      toast(`保存环境配置失败：${String(e)}`, "err");
+    } finally {
+      envSaving = false;
+    }
+  }
+
+  async function downloadPortableRuntime(kind: string) {
+    const url = runtimeEdits[kind]?.downloadUrl?.trim() ?? "";
+    if (!url) {
+      toast("请先填写该运行环境的便携包 (.zip) 下载地址", "err");
+      return;
+    }
+    downloadingKind = kind;
+    try {
+      const info = await invoke<{ label: string; path: string }>("plugin_download_runtime", {
+        kind,
+        url,
+      });
+      await loadEnvironments();
+      toast(`${info.label} 便携包已安装：${info.path}`, "ok");
+    } catch (e) {
+      toast(`下载安装失败：${String(e)}`, "err");
+    } finally {
+      downloadingKind = null;
+    }
+  }
+
+  async function switchRendererItem(id: string, isCustom: boolean) {
+    try {
+      if (!isCustom) {
+        await invoke("set_active_renderer", { id });
+      }
+      if (envSnapshot) {
+        const nextCfg: PluginEnvConfig = {
+          ...envSnapshot.config,
+          activeRenderer: id,
+        };
+        await invoke("plugin_save_env_config", { config: nextCfg });
+      }
+      await loadEnvironments();
+      await loadBackendHooks();
+      toast(`已切换渲染器为 ${id}`, "ok");
+    } catch (e) {
+      toast(`切换渲染器失败：${String(e)}`, "err");
+    }
+  }
+
+  async function handleAddCustomRenderer() {
+    const id = newRendId.trim();
+    const name = newRendName.trim() || id;
+    if (!id) {
+      toast("请填写渲染器 ID（如 custom-zink）", "err");
+      return;
+    }
+    try {
+      await invoke("plugin_register_custom_renderer", {
+        renderer: {
+          id,
+          name,
+          platform: newRendPlatform.trim() || "all",
+          libName: newRendLib.trim(),
+          downloadUrl: newRendUrl.trim(),
+          envVars: parseKvLines(newRendEnvText),
+          description: newRendDesc.trim(),
+        },
+      });
+      showAddRenderer = false;
+      newRendId = "";
+      newRendName = "";
+      newRendLib = "";
+      newRendUrl = "";
+      newRendDesc = "";
+      newRendEnvText = "";
+      await loadEnvironments();
+      await loadBackendHooks();
+      toast(`自定义渲染器「${name}」已注册`, "ok");
+    } catch (e) {
+      toast(`注册渲染器失败：${String(e)}`, "err");
+    }
+  }
+
+  async function handleRemoveCustomRenderer(id: string) {
+    try {
+      await invoke("plugin_remove_custom_renderer", { id });
+      await loadEnvironments();
+      await loadBackendHooks();
+      toast(`已移除自定义渲染器 ${id}`, "ok");
+    } catch (e) {
+      toast(`移除失败：${String(e)}`, "err");
     }
   }
 
@@ -225,7 +412,7 @@
   <div class="card panel">
     <div class="card-title-row">
       <Icon name="spark" />
-      <h3>插件系统 · 热重载 / WASM / Hook</h3>
+      <h3>插件系统 · 热重载 / WASM / Hook / 运行环境</h3>
       <span class="badge" class:ok={hookState.ipcHookInstalled}>
         {hookState.ipcHookInstalled ? "全局 IPC Hook 已挂载" : "演示模式"}
       </span>
@@ -233,12 +420,22 @@
       <button class="btn btn-sm btn-ghost" onclick={() => void reloadAllActive()}>⚡ 全部热重载</button>
     </div>
     <p class="page-sub">
-      支持前端 JS/CSS 零刷新热重载、跨平台零 JIT WebAssembly 模块执行，以及覆盖 IPC / 启动 / 崩溃 / UI / 原生后端的全权限 Hook 拦截系统。
+      支持前端 JS/CSS 零刷新热重载、跨平台零 JIT WebAssembly 模块、全权限 Hook 拦截，以及 JRE / Node / Go / Python / Rust / Deno / Bun 运行环境与渲染器扩展配置。
     </p>
 
     <div class="ps-tabs">
       <button class="chip" class:active={tab === "list"} onclick={() => (tab = "list")}>
         已安装 ({pluginState.list.length})
+      </button>
+      <button
+        class="chip"
+        class:active={tab === "env"}
+        onclick={() => {
+          tab = "env";
+          if (!envSnapshot) void loadEnvironments();
+        }}
+      >
+        环境与渲染器
       </button>
       <button class="chip" class:active={tab === "editor"} onclick={() => (tab = "editor")}>
         热重载编辑器
@@ -352,6 +549,173 @@
                 <button class="btn btn-sm btn-ghost danger" onclick={() => void removePlugin(p.id)}>
                   卸载
                 </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {:else if tab === "env"}
+    <div class="card panel">
+      <div class="ps-toolbar">
+        <b>运行环境管理（JRE / Node / Go / Python / Rust / Deno / Bun）</b>
+        {#if envSnapshot}
+          <span class="pill" data-no-i18n>{envSnapshot.platform} / {envSnapshot.arch}</span>
+        {/if}
+        <span class="title-spacer"></span>
+        <button class="btn btn-sm btn-ghost" disabled={envLoading} onclick={() => void loadEnvironments()}>
+          {envLoading ? "探测中…" : "重新探测"}
+        </button>
+        <button class="btn btn-sm btn-primary" disabled={envSaving || !envSnapshot} onclick={() => void saveEnvConfig()}>
+          {envSaving ? "保存中…" : "保存环境配置"}
+        </button>
+      </div>
+
+      {#if !envSnapshot}
+        <p class="ps-empty">{envLoading ? "正在探测本机与便携运行环境…" : "点击「重新探测」加载运行环境。"}</p>
+      {:else}
+        <div class="ps-list">
+          {#each envSnapshot.runtimes as rt (rt.kind)}
+            {@const ed = runtimeEdits[rt.kind]}
+            <div class="ps-item">
+              <div class="ps-item-head">
+                <div>
+                  <b class="ps-name" data-no-i18n>{rt.label}</b>
+                  <span class="ps-ver" data-no-i18n>{rt.kind}</span>
+                </div>
+                <div class="ps-pills">
+                  {#if rt.available}
+                    <span class="pill active">已就绪 · {rt.source}</span>
+                  {:else}
+                    <span class="pill err">未检测到</span>
+                  {/if}
+                  {#if rt.version}
+                    <span class="pill" data-no-i18n>{rt.version}</span>
+                  {/if}
+                </div>
+              </div>
+              {#if rt.path}
+                <div class="ps-desc" data-no-i18n>路径：{rt.path}</div>
+              {/if}
+              {#if ed}
+                <div class="ps-env-grid">
+                  <input
+                    class="input"
+                    placeholder="自定义可执行文件路径（留空则自动探测）"
+                    bind:value={ed.customBin}
+                  />
+                  <input
+                    class="input"
+                    placeholder="HOME 目录（如 JAVA_HOME / GOROOT）"
+                    bind:value={ed.homeDir}
+                  />
+                  <div class="ps-env-dl-row">
+                    <input
+                      class="input"
+                      placeholder="便携包 (.zip) 下载地址（用于一键安装到插件环境目录）"
+                      bind:value={ed.downloadUrl}
+                    />
+                    <button
+                      class="btn btn-sm btn-ghost"
+                      disabled={downloadingKind === rt.kind}
+                      onclick={() => void downloadPortableRuntime(rt.kind)}
+                    >
+                      {downloadingKind === rt.kind ? "下载安装中…" : "下载并安装便携包"}
+                    </button>
+                  </div>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+
+        <div class="ps-sub-block">
+          <b>全局环境变量</b>
+          <p class="ps-desc">每行一个 KEY=VALUE，保存后自动注入启动器原生后端 Hook 环境变量表。</p>
+          <textarea
+            class="ps-code ps-env-ta"
+            spellcheck="false"
+            placeholder={"NODE_OPTIONS=--max-old-space-size=4096\nGOPROXY=https://goproxy.cn,direct"}
+            bind:value={globalEnvText}
+          ></textarea>
+        </div>
+      {/if}
+    </div>
+
+    <div class="card panel">
+      <div class="ps-toolbar">
+        <b>渲染器管理与插件扩展</b>
+        <span class="title-spacer"></span>
+        <button class="btn btn-sm btn-primary" onclick={() => (showAddRenderer = !showAddRenderer)}>
+          + 添加自定义渲染器
+        </button>
+      </div>
+
+      {#if showAddRenderer}
+        <div class="ps-item" style="margin-bottom:10px">
+          <div class="ps-env-grid">
+            <input class="input" placeholder="渲染器 ID（如 custom-zink-2）" bind:value={newRendId} />
+            <input class="input" placeholder="显示名称（如 Custom Zink / MobileGL 扩展）" bind:value={newRendName} />
+            <input class="input" placeholder="适用平台（all / android / ios / linux / macos / windows）" bind:value={newRendPlatform} />
+            <input class="input" placeholder="动态库名（如 libmobileglues.so / libGL.dylib）" bind:value={newRendLib} />
+            <input class="input" placeholder="下载地址（可选 .zip / .so / .dylib）" bind:value={newRendUrl} />
+            <input class="input" placeholder="说明（可选）" bind:value={newRendDesc} />
+          </div>
+          <textarea
+            class="ps-code ps-env-ta"
+            spellcheck="false"
+            placeholder={"渲染器注入环境变量（每行 KEY=VALUE，例如：\nMESA_GL_VERSION_OVERRIDE=4.6\nLIBGL_ES=3"}
+            bind:value={newRendEnvText}
+          ></textarea>
+          <div class="ps-actions">
+            <button class="btn btn-sm btn-primary" onclick={() => void handleAddCustomRenderer()}>
+              保存并注册渲染器
+            </button>
+            <button class="btn btn-sm btn-ghost" onclick={() => (showAddRenderer = false)}>取消</button>
+          </div>
+        </div>
+      {/if}
+
+      {#if envSnapshot}
+        <div class="ps-list">
+          {#each envSnapshot.renderers as rd (rd.id)}
+            <div class="ps-item">
+              <div class="ps-item-head">
+                <div>
+                  <b class="ps-name" data-no-i18n>{rd.name}</b>
+                  <span class="ps-ver" data-no-i18n>{rd.id} · {rd.platform}</span>
+                </div>
+                <div class="ps-pills">
+                  {#if rd.active}
+                    <span class="pill active">当前使用</span>
+                  {/if}
+                  <span class="pill {rd.custom ? 'wasm' : ''}">
+                    {rd.custom ? "自定义渲染器" : "内置渲染器"}
+                  </span>
+                  {#if rd.installed}
+                    <span class="pill active">已安装</span>
+                  {/if}
+                </div>
+              </div>
+              {#if rd.description}
+                <div class="ps-desc">{rd.description}</div>
+              {/if}
+              <div class="ps-actions">
+                <button
+                  class="btn btn-sm {rd.active ? 'btn-ghost' : 'btn-primary'}"
+                  disabled={rd.active}
+                  onclick={() => void switchRendererItem(rd.id, rd.custom)}
+                >
+                  {rd.active ? "当前使用" : "切换渲染器"}
+                </button>
+                {#if rd.custom}
+                  <button
+                    class="btn btn-sm btn-ghost danger"
+                    onclick={() => void handleRemoveCustomRenderer(rd.id)}
+                  >
+                    移除
+                  </button>
+                {/if}
               </div>
             </div>
           {/each}
@@ -514,6 +878,10 @@
   .ps-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
   .ps-empty { font-size: 13px; color: var(--text-dim); margin: 4px 0; }
   .ps-code { width: 100%; min-height: 320px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; padding: 10px; border-radius: 10px; border: 1px solid var(--border-dim); background: rgba(0,0,0,0.3); color: var(--text); resize: vertical; box-sizing: border-box; }
+  .ps-env-ta { min-height: 86px; }
+  .ps-env-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px; margin-top: 4px; }
+  .ps-env-dl-row { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; }
+  .ps-env-dl-row .input { flex: 1 1 220px; }
   .ps-wasm-runner { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .ps-wasm-runner .input { flex: 1 1 140px; }
   .ps-pre { margin: 8px 0 0; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.32); font-size: 11px; overflow-x: auto; max-height: 220px; }
