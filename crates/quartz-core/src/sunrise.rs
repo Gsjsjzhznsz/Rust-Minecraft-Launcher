@@ -372,32 +372,85 @@ pub const IOS_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-
 /// 严格剥离全部 Mojang 版权素材，仅含方块/碰撞/注册表等派生元数据，供 iOS/Android
 /// 无 JIT 纯 C++17 引擎与用户设备本地下载的 client.jar + assets 合并装配）。
 pub const TABLES_BUNDLE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-tables-26.3.qzt";
+/// XZ 压缩后的纯派生结构表包（118 MB → ~1.6 MB，下载后流式解压为本地 QZT1）。
+pub const TABLES_BUNDLE_XZ_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-tables-26.3.qzt.xz";
 
 /// 设备本地缓存的 Quartz QZT1 派生表包路径。
 pub fn tables_bundle_path() -> PathBuf {
     dir().join("tables").join(format!("sunrise-tables-{VANILLA_VERSION}.qzt"))
 }
 
-/// 确保派生结构表包已缓存到本地（若不存在则从 runtime-assets 下载并校验 QZT1 魔数）。
+fn is_valid_qzt_header(head: &[u8]) -> bool {
+    head.len() >= 16 && (&head[..4] == b"QZT1" || &head[..6] == b"HZR3v1")
+}
+
+fn has_valid_qzt_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 16];
+    f.read_exact(&mut head).is_ok() && is_valid_qzt_header(&head)
+}
+
+fn decompress_qzt_xz_to_file(xz_bytes: &[u8], dst_part: &Path) -> Result<()> {
+    use std::io::{Cursor, Read, Write};
+    let mut dec = xz2::read::XzDecoder::new(Cursor::new(xz_bytes));
+    let mut head = [0u8; 16];
+    dec.read_exact(&mut head).map_err(|e| {
+        Error::Other(format!("sunrise: 解压派生表包头部失败：{e}"))
+    })?;
+    if !is_valid_qzt_header(&head) {
+        return Err(Error::Other(
+            "sunrise: 解压后的派生表包魔数无效（期望 QZT1），请检查 runtime-assets 发布状态".into(),
+        ));
+    }
+    let mut out = std::fs::File::create(dst_part)?;
+    out.write_all(&head)?;
+    std::io::copy(&mut dec, &mut out).map_err(|e| {
+        Error::Other(format!("sunrise: 流式解压派生表包失败：{e}"))
+    })?;
+    out.flush()?;
+    Ok(())
+}
+
+/// 确保派生结构表包已缓存到本地（优先下载 XZ 压缩包 ~1.6 MB 并流式解压，失败时回退未压缩 QZT1）。
 pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
     let dst = tables_bundle_path();
-    if dst.is_file() {
-        if let Ok(head) = std::fs::read(&dst) {
-            if head.len() >= 16 && (&head[..4] == b"QZT1" || &head[..6] == b"HZR3v1") {
-                return Ok(dst);
-            }
-        }
+    if dst.is_file() && has_valid_qzt_file(&dst) {
+        return Ok(dst);
     }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let tmp = dst.with_extension("qzt.part");
+
+    match crate::mirror::get_bytes(client, TABLES_BUNDLE_XZ_URL).await {
+        Ok(xz_bytes) => {
+            let tmp_clone = tmp.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                decompress_qzt_xz_to_file(&xz_bytes, &tmp_clone)
+            })
+            .await
+            .map_err(|e| Error::Other(format!("sunrise: 解压任务异常：{e}")))?;
+            if let Ok(()) = res {
+                std::fs::rename(&tmp, &dst)?;
+                return Ok(dst);
+            }
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("[sunrise] WARN: XZ 派生表包解压失败，回退未压缩 QZT1 下载: {:?}", res.err());
+        }
+        Err(e) => {
+            eprintln!("[sunrise] WARN: XZ 派生表包下载失败，回退未压缩 QZT1 下载: {e}");
+        }
+    }
+
     let bytes = crate::mirror::get_bytes(client, TABLES_BUNDLE_URL).await?;
-    if bytes.len() < 16 || (&bytes[..4] != b"QZT1" && &bytes[..6] != b"HZR3v1") {
+    if !is_valid_qzt_header(&bytes) {
         return Err(Error::Other(
             "sunrise: 下载的派生表包魔数无效（期望 QZT1），请检查 runtime-assets 发布状态".into(),
         ));
     }
-    let tmp = dst.with_extension("qzt.part");
     std::fs::write(&tmp, &bytes)?;
     std::fs::rename(&tmp, &dst)?;
     Ok(dst)
