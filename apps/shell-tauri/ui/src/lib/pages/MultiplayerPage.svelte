@@ -255,7 +255,8 @@
             <span class="kv-val">{autoSession.joinAddress}</span>
             <button class="btn btn-sm btn-ghost" onclick={() => void copyText(autoSession!.joinAddress, "连接地址")}>复制地址</button>
           </div>
-          <div style="display:flex;justify-content:flex-end;margin-top:6px">
+          <p class="hint" style="margin:4px 0 0">Java 版与 Rust 26.3（Sunrise）均可在「多人游戏 → 直接连接」输入上方地址联机。</p>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
             <button class="btn btn-sm btn-danger" disabled={autoBusy} onclick={leaveAutoRoom}>退出房间</button>
           </div>
         </div>

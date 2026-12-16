@@ -150,6 +150,88 @@
   let shotLoading = $state(false);
   let contentImportEl = $state<HTMLInputElement | null>(null);
   let contentImporting = $state(false);
+  let sunriseExpanded = $state(false);
+  let sunriseTab = $state<"mods" | "resourcepacks" | "shaderpacks" | "saves" | "screenshots">("mods");
+  let sunriseItems = $state<{ name: string; sizeBytes: number; isDir: boolean; modifiedAt: number; disabled: boolean }[]>([]);
+  let sunriseLoading = $state(false);
+  let sunriseImportEl = $state<HTMLInputElement | null>(null);
+
+  async function loadSunriseContent(tab = sunriseTab) {
+    sunriseLoading = true;
+    try {
+      sunriseItems = await invoke("list_content_cmd", { kind: tab, instanceId: "__sunrise__" });
+    } catch (e) {
+      toast(`读取 Sunrise 资源失败：${String(e)}`, "err");
+      sunriseItems = [];
+    } finally {
+      sunriseLoading = false;
+    }
+  }
+  async function toggleSunriseCard() {
+    sunriseExpanded = !sunriseExpanded;
+    if (sunriseExpanded) await loadSunriseContent(sunriseTab);
+  }
+  async function switchSunriseTab(t: typeof sunriseTab) {
+    sunriseTab = t;
+    await loadSunriseContent(t);
+  }
+  async function toggleSunriseItem(name: string) {
+    try {
+      await invoke("toggle_content_cmd", { kind: sunriseTab, name, instanceId: "__sunrise__" });
+      await loadSunriseContent(sunriseTab);
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
+  async function deleteSunriseItem(name: string) {
+    try {
+      await invoke("delete_content_cmd", { kind: sunriseTab, name, instanceId: "__sunrise__" });
+      toast(`已删除 ${name}`, "ok");
+      await loadSunriseContent(sunriseTab);
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
+  async function openSunriseShot(name: string) {
+    if (shotLoading) return;
+    shotLoading = true;
+    try {
+      const url = await invoke<string>("read_screenshot_data", { instanceId: "__sunrise__", name });
+      shotViewer = { name, url };
+    } catch (e) {
+      toast(String(e), "err");
+    } finally {
+      shotLoading = false;
+    }
+  }
+  async function onImportSunriseFiles(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const files = input.files;
+    if (!files || files.length === 0) return;
+    contentImporting = true;
+    let ok = 0;
+    try {
+      for (const file of Array.from(files)) {
+        const buf = await file.arrayBuffer();
+        await invoke("import_content_bytes_cmd", {
+          kind: sunriseTab,
+          filename: file.name,
+          bytes: Array.from(new Uint8Array(buf)),
+          instanceId: "__sunrise__",
+        });
+        ok += 1;
+      }
+      if (ok > 0) {
+        toast(`已导入 ${ok} 个文件到 Sunrise`, "ok");
+        await loadSunriseContent(sunriseTab);
+      }
+    } catch (err) {
+      toast(`导入失败：${String(err)}`, "err");
+    } finally {
+      contentImporting = false;
+      input.value = "";
+    }
+  }
 
   async function onImportLocalContent(e: Event, instanceId: string) {
     const input = e.target as HTMLInputElement;
@@ -438,6 +520,89 @@
           <Icon name="search" />
           <input placeholder="搜索版本名 / MC 版本 / 加载器" autocomplete="off" bind:value={search} />
         </div>
+      </div>
+
+      <!-- 置顶 Sunrise 原生引擎版本卡 -->
+      <div class="card panel vm-card" style="margin-bottom:10px">
+        <div class="vm-card-row">
+          <span class="avatar" style="background:rgba(168,85,247,0.18);color:#c084fc">R</span>
+          <div class="vm-card-meta">
+            <div class="vm-card-name">
+              <span>Rust 26.3（Sunrise 原生引擎）</span>
+              <span class="badge badge-purple">原生 Rust</span>
+              <span class="badge badge-ok">无需 JIT</span>
+            </div>
+            <div class="vm-card-sub">独立目录 sunrise/game · 支持原生/WASM 模组、资源包、光影与存档</div>
+          </div>
+          <div class="vm-card-actions">
+            <button class="btn btn-sm btn-primary" onclick={() => showPage("rustmc")}>去启动</button>
+            <button class="btn btn-sm btn-ghost" onclick={() => void toggleSunriseCard()}>
+              {sunriseExpanded ? "收起" : "管理资源"}
+            </button>
+          </div>
+        </div>
+        {#if sunriseExpanded}
+          <div class="instance-settings" in:fade={{ duration: 140 }}>
+            <div class="chip-row">
+              {#each [{ id: "mods", label: "模组" }, { id: "resourcepacks", label: "资源包" }, { id: "shaderpacks", label: "光影" }, { id: "saves", label: "存档" }, { id: "screenshots", label: "截图" }] as t (t.id)}
+                <button
+                  class="chip"
+                  class:active={sunriseTab === t.id}
+                  onclick={() => void switchSunriseTab(t.id as typeof sunriseTab)}
+                >
+                  {t.label}
+                </button>
+              {/each}
+              <button class="chip" onclick={() => showPage("rustmc")}>高级画质选项 →</button>
+            </div>
+            <div class="kv kv-row">
+              <span class="kv-key">作用域</span>
+              <span class="kv-val">Sunrise 原生引擎（sunrise/game/{sunriseTab}）</span>
+              <input
+                bind:this={sunriseImportEl}
+                type="file"
+                multiple
+                style="display:none"
+                onchange={onImportSunriseFiles}
+              />
+              <button
+                class="btn btn-sm btn-primary"
+                disabled={contentImporting}
+                onclick={() => sunriseImportEl?.click()}
+              >
+                {contentImporting ? "导入中…" : "+ 导入本地文件"}
+              </button>
+            </div>
+            <div class="version-list">
+              {#if sunriseLoading}
+                <div class="list-note">加载中…</div>
+              {:else if sunriseItems.length === 0}
+                <div class="list-note">暂无文件，可点上方「+ 导入本地文件」或前往「下载」选择安装到 Rust 26.3</div>
+              {:else}
+                {#each sunriseItems as item (item.name)}
+                  <div class="v-row">
+                    <span class="v-name" style="min-width:auto" class:disabled-item={item.disabled}>{item.name}</span>
+                    <span class="v-badges">
+                      {bytes(item.sizeBytes)}
+                      {#if item.disabled}<span class="badge badge-warn">已禁用</span>{/if}
+                    </span>
+                    <span class="v-actions">
+                      {#if (sunriseTab === "mods" || sunriseTab === "resourcepacks" || sunriseTab === "shaderpacks") && !item.isDir}
+                        <button class="btn btn-sm" onclick={() => void toggleSunriseItem(item.name)}>
+                          {item.disabled ? "启用" : "禁用"}
+                        </button>
+                      {/if}
+                      {#if sunriseTab === "screenshots" && !item.isDir}
+                        <button class="btn btn-sm" onclick={() => void openSunriseShot(item.name)}>查看</button>
+                      {/if}
+                      <button class="btn btn-sm btn-danger" onclick={() => void deleteSunriseItem(item.name)}>删除</button>
+                    </span>
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          </div>
+        {/if}
       </div>
 
       {#if instancesState.list === null}

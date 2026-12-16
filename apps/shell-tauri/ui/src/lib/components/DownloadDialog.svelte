@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import Icon from "./Icon.svelte";
-  import { instancesState, isAddonInstalled, type AddonPlatform } from "../store.svelte";
+  import { instancesState, isAddonInstalled, isRustPlatform, type AddonPlatform } from "../store.svelte";
   import { bytes } from "../format";
   import type { AddonInstallPlan, AddonKind, ProjectVersion, SearchHit } from "../types";
 
@@ -69,15 +69,28 @@
     };
   }
 
-  /* 安装目标版本多选（默认勾选当前实例） */
+  const SUNRISE_TARGET_ID = "__sunrise__";
+  const allowSunriseTarget = $derived(kind !== "modpack");
+  const isRustSource = $derived(isRustPlatform(platform));
+
+  /* 安装目标版本多选（Rust 源默认勾选 Sunrise；Java 源默认勾选当前 Java 实例） */
   const targets = $state<string[]>([]);
   const targetsSeeded = $state({ v: "" });
   $effect(() => {
     const cur = instancesState.selectedId;
-    if (targetsSeeded.v !== `${open}:${cur}`) {
-      targetsSeeded.v = `${open}:${cur}`;
+    const key = `${open}:${cur}:${platform}:${kind}`;
+    if (targetsSeeded.v !== key) {
+      targetsSeeded.v = key;
       targets.length = 0;
-      if (open && cur) targets.push(cur);
+      if (open) {
+        if (isRustSource && allowSunriseTarget) {
+          targets.push(SUNRISE_TARGET_ID);
+        } else if (cur) {
+          targets.push(cur);
+        } else if (allowSunriseTarget) {
+          targets.push(SUNRISE_TARGET_ID);
+        }
+      }
     }
   });
   function toggleTarget(id: string) {
@@ -182,10 +195,24 @@
       <!-- 左列：安装目标版本多选（参照实现 ChoseGameVersionLayout） -->
       <div class="dlg-col">
         <div class="dlg-col-title">选择安装目标版本（可多选）</div>
-        {#if (instancesState.list ?? []).length === 0}
+        {#if !allowSunriseTarget && (instancesState.list ?? []).length === 0}
           <div class="list-note">暂无已安装版本，请先下载一个游戏版本。</div>
         {:else}
           <div class="dlg-list">
+            {#if allowSunriseTarget}
+              <button
+                class="dlg-item"
+                class:checked={targets.includes(SUNRISE_TARGET_ID)}
+                onclick={() => toggleTarget(SUNRISE_TARGET_ID)}
+              >
+                <span class="dlg-check" aria-hidden="true">{targets.includes(SUNRISE_TARGET_ID) ? "✓" : ""}</span>
+                <span class="dlg-item-main">
+                  <span class="dlg-item-name">Rust 26.3（Sunrise 原生引擎）</span>
+                  <span class="dlg-item-sub">26.3 · 原生 Rust · 无需 JIT</span>
+                </span>
+                <span class="badge badge-purple">Sunrise</span>
+              </button>
+            {/if}
             {#each instancesState.list ?? [] as inst (inst.id)}
               <button
                 class="dlg-item"

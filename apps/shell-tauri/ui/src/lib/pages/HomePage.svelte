@@ -250,6 +250,26 @@
     {/if}
 
     <div class="home-grid">
+      <div class="card panel home-card">
+        <div class="home-card-head">
+          <span class="home-card-icon"><Icon name="cpu" /></span>
+          <div class="home-card-title">
+            <div class="home-card-name-row">
+              <span class="home-card-name">Rust 26.3</span>
+              <span class="badge badge-purple">Sunrise</span>
+            </div>
+            <span class="home-card-info">原生 Rust 引擎 · 无 JVM · 无 JIT</span>
+          </div>
+        </div>
+        <p class="home-card-desc">一键自动配置、高级画质调优与原生模组/光影/资源包管理</p>
+        <div class="home-card-actions">
+          <button class="btn btn-sm btn-ghost" onclick={() => showPage("versions")}>资源</button>
+          <button class="btn btn-sm btn-primary home-card-play" onclick={() => showPage("rustmc")}>
+            <Icon name="play" />
+            <span>启动</span>
+          </button>
+        </div>
+      </div>
       {#each gridCards as card (card.id)}
         {#if card.kind === "version"}
           {@const inst = instances.find((i) => i.id === card.instId)}
