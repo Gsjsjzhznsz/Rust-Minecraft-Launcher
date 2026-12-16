@@ -58,6 +58,6 @@ fn main() {
 
     if target_os == "android" {
         // Link order: libhzr_cpp -> libc++_static -> libc++abi.
-        println!("cargo:rustc-link-lib=static=c++abi");
+        println!("cargo:rustc-link-lib=c++abi");
     }
 }
