@@ -617,6 +617,7 @@ pub fn launch_in_process(
                     );
                 }
             }
+            quartz_core::crash::mark_session_clean_exit();
             let _ = app.emit("crash://report", &analysis);
         }
         let _ = app.emit(

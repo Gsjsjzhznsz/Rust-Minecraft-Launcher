@@ -1383,6 +1383,7 @@ pub fn finish_game_exit(code: i32) {
                 Ok(id) => analysis_id = Some(id),
                 Err(e) => append_state_log(&format!("[quartz] 崩溃报告落盘失败：{e}")),
             }
+            quartz_core::crash::mark_session_clean_exit();
             let _ = app.emit("crash://report", &analysis);
             if code != 0 {
                 append_state_log(&format!(

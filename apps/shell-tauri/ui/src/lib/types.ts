@@ -131,6 +131,10 @@ export type CrashAnalysis = {
   lastStage: string;
   evidenceFiles: string[];
   gameLogFile: string | null;
+  engine?: string;
+  recoveredFromPrevious?: boolean;
+  suspectedMods?: string[];
+  officialReportFile?: string | null;
 };
 export type CrashSummary = {
   id: string;

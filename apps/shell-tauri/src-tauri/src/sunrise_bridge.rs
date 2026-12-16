@@ -184,6 +184,7 @@ pub async fn sunrise_embed_launch(
         return Err("另一项 Sunrise 任务进行中".into());
     }
 
+    quartz_core::crash::mark_session_start("sunrise", "Sunrise 26.3");
     let engine_log = quartz_core::paths::logs_dir().join("sunrise-engine.log");
     if let Some(parent) = engine_log.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -329,6 +330,7 @@ pub fn sunrise_embed_state() -> Result<serde_json::Value, String> {
 /// 停止引擎（关单保存，有界等待 10 s）并摘除画布。
 #[tauri::command]
 pub async fn sunrise_embed_stop_cmd() -> Result<serde_json::Value, String> {
+    quartz_core::crash::mark_session_clean_exit();
     let rc = if let Some(api) = embed_ffi::loaded() {
         unsafe { (api.stop)() }
     } else {

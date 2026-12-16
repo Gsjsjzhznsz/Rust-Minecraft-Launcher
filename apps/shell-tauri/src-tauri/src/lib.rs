@@ -4152,6 +4152,7 @@ fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
+        quartz_core::crash::mark_session_start("sunrise", "Sunrise 26.3");
         let opts = quartz_core::sunrise::LaunchOptions {
             width: width.unwrap_or(1280),
             height: height.unwrap_or(720),
@@ -5408,6 +5409,25 @@ fn delete_crash_report(id: String) -> Result<bool, String> {
     std::fs::remove_file(&p)
         .map(|_| true)
         .map_err(|e| e.to_string())
+}
+
+/// 冷启动检测上次是否因崩溃突然关闭启动器；若是则自动分析磁盘最新日志/官方崩溃报告并落盘。
+#[tauri::command]
+fn check_unhandled_crash() -> Option<quartz_core::crash::CrashAnalysis> {
+    quartz_core::crash::check_unhandled_crash()
+}
+
+/// 手动或退出后立即分析磁盘上最新的 Java / Sunrise 崩溃日志与官方崩溃报告，并广播 crash://report。
+#[tauri::command]
+fn analyze_latest_crash(
+    engine: Option<String>,
+    app: AppHandle,
+) -> Result<quartz_core::crash::CrashAnalysis, String> {
+    let analysis =
+        quartz_core::crash::analyze_latest_from_disk(engine.as_deref(), None, false)?;
+    quartz_core::crash::mark_session_clean_exit();
+    let _ = app.emit("crash://report", &analysis);
+    Ok(analysis)
 }
 
 /// 崩溃分析开关（设置→诊断；默认开）。
@@ -7012,6 +7032,7 @@ async fn launch_game(
         launcher_log("Java 版启动被拒：已有游戏进程在运行");
         return Err("已有游戏进程在运行，请先停止后再启动".to_string());
     }
+    quartz_core::crash::mark_session_start("java", &version_id);
     // v0.2.77：启动请求落盘 —— 此前 Java 链只有 launch-*.log（:game 进程
     // stdout 重定向，spawn 成功才存在），「点了启动但没走到 spawn」的失败
     // （预检 / 下载 / 门控 / 快速启动版本不支持）在日志页无据可查。
@@ -7594,6 +7615,8 @@ pub fn run() {
             list_crash_reports,
             read_crash_report,
             delete_crash_report,
+            check_unhandled_crash,
+            analyze_latest_crash,
             set_crash_analysis_enabled,
             set_verbose_logging,
             list_control_layouts,

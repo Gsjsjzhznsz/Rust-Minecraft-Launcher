@@ -11,6 +11,7 @@
     setSubTitle,
     toast,
     appendLog,
+    analyzeLatestCrash,
   } from "../store.svelte";
 
   type EngineStateT = { state: string; secs: number; error: string | null };
@@ -470,6 +471,9 @@
           }
           phase = "idle";
           stage = ENGINE_LABELS[engine.state] ?? "引擎已退出";
+          if (engine.state === "failed" || engine.state === "orphaned" || engine.error) {
+            void analyzeLatestCrash("sunrise", true);
+          }
           if (engine.error) {
             stageErr = engine.error;
             rustLog("err", `引擎异常退出（${engine.state}）：${engine.error}`);

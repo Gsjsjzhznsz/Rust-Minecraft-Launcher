@@ -157,6 +157,22 @@ pub struct CrashAnalysis {
     pub evidence_files: Vec<String>,
     /// 对应游戏日志文件名（如有）。
     pub game_log_file: Option<String>,
+    /// 引擎类型："java" | "sunrise"（兼容旧 JSON，默认 "java"）。
+    #[serde(default = "default_engine")]
+    pub engine: String,
+    /// 是否为冷启动自动恢复的上次闪退（解决“一崩溃就关闭启动器很突然”）。
+    #[serde(default)]
+    pub recovered_from_previous: bool,
+    /// 疑似罪魁祸首（模组 ID / Sunrise 原生模组 / WASM 转换包 / 崩溃原生库名）。
+    #[serde(default)]
+    pub suspected_mods: Vec<String>,
+    /// 关联的官方崩溃报告文件名（如 Sunrise crash-*-client.txt 或 MC crash-*.txt）。
+    #[serde(default)]
+    pub official_report_file: Option<String>,
+}
+
+fn default_engine() -> String {
+    "java".to_string()
 }
 
 /// 列表条目（`list_crash_reports` 返回，轻量）。
@@ -505,6 +521,175 @@ const RULES: &[CrashRule] = &[
         suggestion: "game_root/crash-reports/ 下查看该报告；反馈时直接上传它（比日志更精确）。",
         confidence: 90,
     },
+    // ---- HMCL / FCL / ZL2 / Pojav 联合 Java 崩溃规则 ----
+    CrashRule {
+        id: "java-fabric-mod-resolution",
+        title: "Fabric / Quilt 模组依赖冲突或不兼容（ModResolutionException）",
+        category: Category::Mod,
+        severity: Severity::Fatal,
+        needles: &[
+            "modresolutionexception",
+            "incompatible mod set!",
+            "mod resolution failed",
+            "could not find required mod",
+            "uncaught exception in thread \"main\" net.fabricmc.loader",
+        ],
+        detail: "Fabric/Quilt 加载器在启动期检测到模组缺失前置依赖、Minecraft 版本不匹配或模组互相冲突（HMCL/FCL 规则）。",
+        suggestion: "根据下方疑似模组列表补装缺失的前置（如 Fabric API），或移除/更换与当前 MC 版本不匹配的模组。",
+        confidence: 96,
+    },
+    CrashRule {
+        id: "java-forge-missing-mods",
+        title: "Forge / NeoForge 模组加载失败或缺少前置依赖",
+        category: Category::Mod,
+        severity: Severity::Fatal,
+        needles: &[
+            "missingmodsexception",
+            "missing or unsupported mandatory dependencies",
+            "modloadingexception",
+            "modfileloadingexception",
+            "has failed to load correctly",
+        ],
+        detail: "Forge/NeoForge 启动期模组初始化异常或强制依赖缺失（HMCL/FCL 规则）。",
+        suggestion: "核对报错中的 Mod ID，补齐前置模组或暂时禁用最近安装的模组后重试。",
+        confidence: 95,
+    },
+    CrashRule {
+        id: "java-duplicate-mods",
+        title: "检测到重复模组（DuplicateModsFoundException）",
+        category: Category::Mod,
+        severity: Severity::Fatal,
+        needles: &["duplicatemodsfoundexception", "found duplicate mods", "duplicate mod id"],
+        detail: "mods 目录中存在两个相同 Mod ID 的 jar 文件（HMCL/FCL 规则）。",
+        suggestion: "打开版本管理→模组，删除或禁用重复的旧版本模组文件。",
+        confidence: 98,
+    },
+    CrashRule {
+        id: "java-optifine-conflict",
+        title: "OptiFine 与 Sodium / Iris / Fabric 模组冲突",
+        category: Category::Mod,
+        severity: Severity::Error,
+        needles: &[
+            "optifine is not compatible",
+            "optifabric",
+            "incompatible with optifine",
+            "sodium and optifine",
+        ],
+        detail: "OptiFine 修改核心渲染类，与 Sodium / Iris / 现代 Fabric 模组存在严重冲突（FCL/ZL2 规则）。",
+        suggestion: "移除 OptiFine/OptiFabric，改用 Sodium + Iris 组合。",
+        confidence: 92,
+    },
+    CrashRule {
+        id: "java-corrupted-jar",
+        title: "游戏或模组 JAR 文件损坏（ZipException）",
+        category: Category::Storage,
+        severity: Severity::Fatal,
+        needles: &[
+            "java.util.zip.zipexception",
+            "invalid cen header",
+            "error in opening zip file",
+            "invalid loc header",
+        ],
+        detail: "下载中断或磁盘写入异常导致 jar/zip 文件损坏，JVM 无法读取类文件（HMCL/FCL 规则）。",
+        suggestion: "删除报错指向的损坏模组重新下载；若是游戏核心 jar 损坏，请在版本页重装该版本。",
+        confidence: 94,
+    },
+    CrashRule {
+        id: "java-ticking-world",
+        title: "存档实体/方块实体或区块损坏（Ticking Crash）",
+        category: Category::Mod,
+        severity: Severity::Error,
+        needles: &[
+            "ticking entity",
+            "ticking block entity",
+            "exception in server tick loop",
+            "levelstorageexception",
+            "failed to read chunk",
+        ],
+        detail: "进入存档后特定实体、方块实体或区块 NBT 触发未捕获异常（HMCL/FCL 规则）。",
+        suggestion: "先新建纯净存档测试确认；若仅单个存档崩溃，请备份后排查对应模组或清理异常实体。",
+        confidence: 88,
+    },
+    CrashRule {
+        id: "java-stackoverflow",
+        title: "栈溢出（StackOverflowError，疑似模组递归冲突）",
+        category: Category::Mod,
+        severity: Severity::Error,
+        needles: &["java.lang.stackoverflowerror"],
+        detail: "方法无限递归耗尽线程栈，多由两个模组互相触发 Mixin/事件回调导致（HMCL 规则）。",
+        suggestion: "查看下方栈摘要中反复出现的类/模组名，禁用对应模组后重试。",
+        confidence: 90,
+    },
+    CrashRule {
+        id: "java-oom-direct-metaspace",
+        title: "JVM 堆外/元空间内存耗尽（DirectBuffer / Metaspace）",
+        category: Category::Memory,
+        severity: Severity::Error,
+        needles: &[
+            "direct buffer memory",
+            "java.lang.outofmemoryerror: metaspace",
+            "compressed class space",
+        ],
+        detail: "光影/渲染缓冲或大量模组类元数据耗尽了堆外内存或元空间（HMCL/Pojav 规则）。",
+        suggestion: "调低视距或关闭光影，在设置中适当降低 -Xmx 留出更多堆外原生内存。",
+        confidence: 92,
+    },
+    CrashRule {
+        id: "java-shader-spvc-fail",
+        title: "着色器编译 / SPIRV-Cross / OpenGL 渲染管线错误",
+        category: Category::Renderer,
+        severity: Severity::Error,
+        needles: &[
+            "shader compilation failed",
+            "failed to compile shader",
+            "gl_out_of_memory",
+            "gl_invalid_operation",
+            "spirv_cross",
+            "spvc_",
+            "gllinkprogram",
+        ],
+        detail: "当前光影或游戏着色器在移动端 GL/Vulkan 转译层（MobileGlues / Zink / GL4ES）下编译失败（FCL/ZL2 26.4+ 规则）。",
+        suggestion: "先关闭光影或切换更轻量的光影；若原版 26.4 报错，请到 设置→渲染层 切换到支持 SPVC 的 MobileGlues / MoltenVK。",
+        confidence: 86,
+    },
+    CrashRule {
+        id: "java-authlib-yggdrasil",
+        title: "外置登录（authlib-injector / Yggdrasil）初始化或证书异常",
+        category: Category::Network,
+        severity: Severity::Error,
+        needles: &[
+            "authlibinjector",
+            "failed to fetch yggdrasil",
+            "sslhandshakeexception",
+            "pkix path building failed",
+        ],
+        detail: "authlib-injector 无法连接外置认证服务器或 TLS 证书校验失败（FCL/ZL2 规则）。",
+        suggestion: "检查网络/代理连接，或在账号页重新登录刷新外置账号令牌。",
+        confidence: 84,
+    },
+    CrashRule {
+        id: "java-unsatisfied-link",
+        title: "原生动态库符号缺失（UnsatisfiedLinkError）",
+        category: Category::Java,
+        severity: Severity::Fatal,
+        needles: &["java.lang.unsatisfiedlinkerror"],
+        detail: "Java 调用原生 .so/.dylib 函数失败，通常为 LWJGL/SDL3/渲染器版本与当前系统架构不匹配（Pojav/ZL2 规则）。",
+        suggestion: "到 设置→环境 重新安装渲染层与 Java 运行时；若为 MC 26.3+，请确认已更新 SDL3/LWJGL 3.4 组件。",
+        confidence: 91,
+    },
+    CrashRule {
+        id: "java-hs-err-native-frame",
+        title: "JVM 原生层崩溃（hs_err SIGSEGV / SIGBUS / SIGABRT）",
+        category: Category::Renderer,
+        severity: Severity::Fatal,
+        needles: &[
+            "a fatal error has been detected by the java runtime environment",
+            "problematic frame:",
+        ],
+        detail: "JVM 在原生代码（C/C++ 渲染驱动、OpenAL、SDL3 或 JVM JIT）触发致命信号崩溃（Pojav/FCL/ZL2 规则）。",
+        suggestion: "查看下方疑似崩溃原生库：若是渲染器库（mobileglues/gallium/mali/freedreno/gl4es）请立即切换渲染层；若是 libjvm.so 请降低内存或重装运行时。",
+        confidence: 95,
+    },
     // ---- 网络 ----
     CrashRule {
         id: "network-fail",
@@ -707,8 +892,14 @@ pub fn analyze(
         headline
     };
 
+    let mut all_texts: Vec<&str> = vec![game_log, launch_tail];
+    for (_, t) in extra {
+        all_texts.push(t);
+    }
+    let suspected_mods = extract_suspected_mods(&all_texts);
+
     CrashAnalysis {
-        schema: 1,
+        schema: 2,
         created_at: now_secs(),
         exit_code,
         exit_kind: exit_kind(exit_code),
@@ -722,6 +913,10 @@ pub fn analyze(
         last_stage,
         evidence_files,
         game_log_file: game_log_file.map(String::from),
+        engine: "java".to_string(),
+        recovered_from_previous: false,
+        suspected_mods,
+        official_report_file: None,
     }
 }
 
@@ -980,6 +1175,633 @@ pub fn read_log_head(path: Option<&std::path::Path>) -> Option<String> {
 // ---------------------------------------------------------------------------
 // 测试（片段取自实机日志 launch-1796118711 / 历史事故，规则回归钉死）
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Sunrise 官方崩溃报告解析 + 移动端适配 + 扩展规则
+// ---------------------------------------------------------------------------
+
+const SUNRISE_RULES: &[CrashRule] = &[
+    // 官方 Sunrise 模组归因（third_party/sunrise/crates/sunrise-client-render/src/crash.rs）
+    CrashRule {
+        id: "sunrise-native-mod-panic",
+        title: "Sunrise 原生模组触发崩溃（官方模组归因）",
+        category: Category::Mod,
+        severity: Severity::Fatal,
+        needles: &["in native mod "],
+        detail: "Sunrise 官方崩溃钩子已定位到具体原生模组与 Hook 入口。",
+        suggestion: "在 Rust 26.3→资源管理→模组 中禁用下方标出的疑似模组后重试。",
+        confidence: 99,
+    },
+    CrashRule {
+        id: "sunrise-wasm-mod-panic",
+        title: "Sunrise WASM / 转换模组触发崩溃（官方归因）",
+        category: Category::Mod,
+        severity: Severity::Fatal,
+        needles: &["in converted package "],
+        detail: "Sunrise 官方崩溃钩子已定位到具体转换模组包（.hmod / WASM）与导出调用点。",
+        suggestion: "在 Rust 26.3→资源管理→模组 中禁用对应模组包后重试。",
+        confidence: 99,
+    },
+    // 官方 Sunrise 资源加载器 / 修补产物
+    CrashRule {
+        id: "sunrise-resource-loader",
+        title: "Sunrise 资源加载或修补产物不完整",
+        category: Category::Storage,
+        severity: Severity::Fatal,
+        needles: &[
+            "resource loader stopped",
+            "poll_menu_resources",
+            "sunrise-resources.json",
+            "fluid_state_definitions",
+            "block-behaviours.json",
+            "修补产物不存在",
+        ],
+        detail: "Sunrise 启动期缺少必需的 26.3 修补产物或资产文件损坏。",
+        suggestion: "重新点击「启动 Rust 26.3」让一键配置自动补全校验；若反复失败可清理 sunrise/resources 后重下。",
+        confidence: 96,
+    },
+    // wgpu / Vulkan / Metal 渲染与显存
+    CrashRule {
+        id: "sunrise-wgpu-device-lost",
+        title: "Sunrise GPU 渲染设备丢失或显存耗尽（wgpu）",
+        category: Category::Renderer,
+        severity: Severity::Fatal,
+        needles: &[
+            "surfaceerror::outofmemory",
+            "vk_error_device_lost",
+            "devicelost",
+            "out of device memory",
+            "wgpu error",
+            "wgpu_core",
+            "failed to acquire next swap chain texture",
+        ],
+        detail: "wgpu 在移动 GPU 上遇到显存不足、驱动重置或交换链超时。",
+        suggestion: "展开 Rust 26.3→高级选项，点击「移动端流畅」预设（降视距至 8、分辨率缩放 75%、关闭光影）后重试。",
+        confidence: 95,
+    },
+    CrashRule {
+        id: "sunrise-shader-naga-fail",
+        title: "Sunrise 光影 / 着色器校验或编译失败（naga）",
+        category: Category::Renderer,
+        severity: Severity::Error,
+        needles: &[
+            "naga::",
+            "shader validation",
+            "wgsl",
+            "shader pack",
+            "pipeline creation failed",
+        ],
+        detail: "当前光影包的着色器未能通过 naga/wgpu 编译或超出移动端 GPU 限制。",
+        suggestion: "到 Rust 26.3→高级选项→超分与光影 中将光影包切换为「不使用光影」后重试。",
+        confidence: 93,
+    },
+    // iOS 移动端专属适配
+    CrashRule {
+        id: "sunrise-ios-metal-dyld",
+        title: "iOS Sunrise 引擎装载或 Metal 渲染层失败",
+        category: Category::Renderer,
+        severity: Severity::Fatal,
+        needles: &[
+            "dyldlvbypass",
+            "libsunrise_embed.dylib",
+            "cametallayer",
+            "mtlcommandbuffer",
+            "quartz_sunrise_ui_start returned null",
+            "dlopen",
+        ],
+        detail: "iOS 进程内加载 libsunrise_embed.dylib 或创建 CAMetalLayer 失败。",
+        suggestion: "确认设备支持 Metal 且应用签名/JIT 环境正常；若刚更新版本，重启一次启动器让其重新下载匹配的 dylib。",
+        confidence: 95,
+    },
+    // Android 移动端专属适配
+    CrashRule {
+        id: "sunrise-android-vulkan-jni",
+        title: "Android Sunrise NativeActivity / Vulkan 启动异常",
+        category: Category::Renderer,
+        severity: Severity::Fatal,
+        needles: &[
+            "gamesunriseactivity",
+            "sunrisenativeactivity",
+            "libvulkan.so",
+            "ahardwarebuffer",
+            "anativewindow",
+            "vkresult",
+            "libsunrise_native.so",
+        ],
+        detail: "Android 侧 Vulkan 驱动、Surface 绑定或 JNI 宿主桥接发生错误。",
+        suggestion: "保持屏幕前台启动，并在高级选项中关闭 HDR 与帧生成、调低分辨率缩放后重试。",
+        confidence: 92,
+    },
+    // 移动端内存强杀 / Rust 分配失败
+    CrashRule {
+        id: "sunrise-mobile-oom",
+        title: "移动端内存不足导致 Sunrise 闪退（OOM / Jetsam / LMK）",
+        category: Category::Memory,
+        severity: Severity::Fatal,
+        needles: &[
+            "memory allocation of",
+            "capacity overflow",
+            "exc_resource resource_type_memory",
+            "jetsamevent",
+            "lowmemorykiller",
+            "oom_kill",
+            "out of memory",
+        ],
+        detail: "移动设备可用内存触顶，系统强行终止了 Sunrise 进程（iOS 表现为启动器直接闪退）。",
+        suggestion: "在 Rust 26.3→高级选项 中切换为「移动端流畅」预设（视距 6-8、关闭 LOD 与光影），并关闭后台占用内存的应用。",
+        confidence: 94,
+    },
+    // 原生信号崩溃（iOS / Android signal-crash.log）
+    CrashRule {
+        id: "sunrise-signal-crash",
+        title: "Sunrise 原生层致命信号崩溃（SIGSEGV / SIGABRT / SIGBUS）",
+        category: Category::Renderer,
+        severity: Severity::Fatal,
+        needles: &[
+            "sigsegv",
+            "sigabrt",
+            "sigbus",
+            "sigill",
+            "sigfpe",
+            "fatal signal 11",
+            "fatal signal 6",
+            "exc_bad_access",
+        ],
+        detail: "Sunrise 原生引擎或 GPU 驱动触发底层信号崩溃（导致 iOS 同进程启动器立即关闭）。",
+        suggestion: "优先到 Rust 26.3→高级选项 切到「移动端流畅」并关闭光影；若仍复现，请复制本分析与排障日志反馈。",
+        confidence: 93,
+    },
+    // Rust panic 兜底
+    CrashRule {
+        id: "sunrise-rust-panic",
+        title: "Sunrise 引擎内部 Panic（Rust 运行时错误）",
+        category: Category::Launcher,
+        severity: Severity::Error,
+        needles: &["panicked at", "thread '", "called `option::unwrap()` on a `none` value", "called `result::unwrap()` on an `err` value", "index out of bounds"],
+        detail: "Sunrise Rust 引擎线程发生未捕获 panic。",
+        suggestion: "查看下方官方崩溃栈与疑似模组；如安装了第三方 .hmod/.smod 模组请先逐个禁用排查。",
+        confidence: 88,
+    },
+];
+
+const SUNRISE_STAGES: &[(&str, &str)] = &[
+    ("启动请求", "synced active player name"),
+    ("引擎装载", "dlopen + dlsym ok"),
+    ("渲染层", "ui_start ok"),
+    ("引擎启动", "start dylib="),
+    ("资源加载", "sunrise-resources.json"),
+    ("官方报告", "---- Minecraft Crash Report ----"),
+    ("信号崩溃", "SIG"),
+];
+
+/// 动态提取疑似罪魁祸首（模组 ID / Sunrise 原生模组 / WASM 包 / hs_err 原生库）。
+pub fn extract_suspected_mods(texts: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_unique = |val: String| {
+        let v = val.trim().trim_matches(|c| c == '\'' || c == '"' || c == ',' || c == '.');
+        if !v.is_empty() && v.len() <= 80 && !out.iter().any(|x| x == v) && out.len() < 12 {
+            out.push(v.to_string());
+        }
+    };
+
+    for text in texts {
+        for line in text.lines() {
+            let t = line.trim();
+            // 1. Sunrise 官方：in native mod <id>, hook <hook>
+            if let Some(rest) = t.strip_prefix("in native mod ") {
+                if let Some(id) = rest.split(',').next() {
+                    push_unique(format!("Sunrise 模组: {}", id.trim()));
+                }
+            }
+            // 2. Sunrise 官方：in converted package <pkg>, export ...
+            if let Some(rest) = t.strip_prefix("in converted package ") {
+                if let Some(pkg) = rest.split(',').next() {
+                    push_unique(format!("WASM 模组: {}", pkg.trim()));
+                }
+            }
+            // 3. Java hs_err：# C  [libmobileglues.so+0x1234]
+            if t.starts_with("C  [") || t.starts_with("# C  [") {
+                if let Some(start) = t.find('[') {
+                    if let Some(end) = t[start + 1..].find(']') {
+                        let inner = &t[start + 1..start + 1 + end];
+                        let lib = inner.split('+').next().unwrap_or(inner).trim();
+                        if !lib.is_empty() {
+                            push_unique(format!("原生库: {lib}"));
+                        }
+                    }
+                }
+            }
+            // 4. Java Mixin：Mixin apply failed <mod>.mixins.json
+            let lower = t.to_lowercase();
+            if let Some(idx) = lower.find(".mixins.json") {
+                let prefix = &t[..idx];
+                let token = prefix
+                    .rsplit(|c: char| c.is_whitespace() || c == '/' || c == ':' || c == '[')
+                    .next()
+                    .unwrap_or("");
+                if !token.is_empty() {
+                    push_unique(format!("Mixin: {token}"));
+                }
+            }
+            // 5. Fabric / Forge：Could not find required mod: <id> / Mod ID: '<id>'
+            if let Some(idx) = lower.find("mod id: '") {
+                let rest = &t[idx + 9..];
+                if let Some(end) = rest.find('\'') {
+                    push_unique(format!("Mod: {}", &rest[..end]));
+                }
+            } else if let Some(idx) = lower.find("could not find required mod: ") {
+                let rest = &t[idx + 29..];
+                let id = rest.split_whitespace().next().unwrap_or("");
+                if !id.is_empty() {
+                    push_unique(format!("缺失前置: {id}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 解析 Sunrise 官方崩溃报告（crash-*-client.txt）或 Rust panic 栈摘要。
+pub fn parse_sunrise_stack(text: &str) -> Option<StackSummary> {
+    let mut description: Option<String> = None;
+    let mut exception: Option<String> = None;
+    let mut caused_by: Vec<String> = Vec::new();
+    let mut frames: Vec<String> = Vec::new();
+    let mut mc_crash_report = false;
+
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("---- Minecraft Crash Report ----")
+            || t.starts_with("---- Horizon Crash Report ----")
+        {
+            mc_crash_report = true;
+            continue;
+        }
+        if let Some(desc) = t.strip_prefix("Description:") {
+            description = Some(clip(desc.trim()));
+            continue;
+        }
+        if t.starts_with("in native mod ") || t.starts_with("in converted package ") {
+            caused_by.push(clip(t));
+            continue;
+        }
+        if t.starts_with("panicked at") || t.contains("panicked at") {
+            if exception.is_none() {
+                exception = Some(clip(t));
+            } else {
+                caused_by.push(clip(t));
+            }
+            continue;
+        }
+        if t.starts_with("at ") && frames.len() < 10 {
+            frames.push(clip(t));
+            continue;
+        }
+        if (t.starts_with("SIG") || t.starts_with("Fatal signal") || t.starts_with("EXC_"))
+            && exception.is_none()
+        {
+            exception = Some(clip(t));
+        }
+    }
+
+    let headline_exc = match (description, exception) {
+        (Some(d), Some(e)) => format!("{d} — {e}"),
+        (Some(d), None) => d,
+        (None, Some(e)) => e,
+        (None, None) => return None,
+    };
+    Some(StackSummary {
+        exception: headline_exc,
+        caused_by,
+        frames,
+        mc_crash_report,
+    })
+}
+
+/// Sunrise 专属崩溃分析（官方 crash-*-client.txt + 移动端引擎日志 + 信号崩溃日志）。
+pub fn analyze_sunrise(
+    exit_code: i32,
+    official_report: Option<(&str, &str)>,
+    engine_log: &str,
+    stderr_log: &str,
+    extra: &[(&str, &str)],
+    recovered_from_previous: bool,
+) -> CrashAnalysis {
+    let mut findings: Vec<CrashFinding> = Vec::new();
+    let mut evidence_files: Vec<String> = Vec::new();
+
+    let mut sources: Vec<(&str, &str)> = Vec::new();
+    if let Some((name, text)) = official_report {
+        sources.push((name, text));
+    }
+    if !stderr_log.is_empty() {
+        sources.push(("sunrise-stderr.log", stderr_log));
+    }
+    if !engine_log.is_empty() {
+        sources.push(("sunrise-engine.log", engine_log));
+    }
+    for &(name, text) in extra {
+        if !text.is_empty() {
+            sources.push((name, text));
+        }
+    }
+
+    for rule in SUNRISE_RULES {
+        let mut hit_line: Option<String> = None;
+        for &(src, text) in &sources {
+            for line in text.lines() {
+                let lower = line.to_lowercase();
+                if rule
+                    .needles
+                    .iter()
+                    .any(|n| lower.contains(&n.to_lowercase()))
+                {
+                    hit_line = Some(format!("[{src}] {line}"));
+                }
+            }
+        }
+        if let Some(detail) = hit_line {
+            findings.push(CrashFinding {
+                rule_id: rule.id.to_string(),
+                title: rule.title.to_string(),
+                category: rule.category,
+                severity: rule.severity,
+                detail: clip(&detail),
+                suggestion: rule.suggestion.to_string(),
+                confidence: rule.confidence,
+            });
+            if rule.severity >= Severity::Error {
+                evidence_files.push(rule.id.to_string());
+            }
+        }
+    }
+
+    let combined_for_stack = official_report
+        .map(|(_, t)| t.to_string())
+        .unwrap_or_else(|| format!("{stderr_log}\n{engine_log}"));
+    let stack = parse_sunrise_stack(&combined_for_stack);
+
+    let mut timeline: Vec<TimelineEntry> = Vec::new();
+    for (stage, needle) in SUNRISE_STAGES {
+        let mut found: Option<String> = None;
+        for &(_, text) in &sources {
+            for line in text.lines() {
+                if line.contains(needle) {
+                    found = Some(line.to_string());
+                }
+            }
+        }
+        if let Some(line) = found {
+            timeline.push(TimelineEntry {
+                stage: (*stage).to_string(),
+                line: clip(&line),
+            });
+        }
+    }
+    let last_stage = timeline
+        .last()
+        .map(|e| e.stage.clone())
+        .unwrap_or_else(|| "Sunrise 运行中".into());
+
+    let raw_texts: Vec<&str> = sources.iter().map(|(_, t)| *t).collect();
+    let suspected_mods = extract_suspected_mods(&raw_texts);
+
+    let (headline, severity, category) = findings
+        .iter()
+        .filter(|f| f.confidence >= 70)
+        .max_by_key(|f| (f.severity.rank(), f.confidence))
+        .map(|f| (f.title.clone(), f.severity, f.category))
+        .unwrap_or_else(|| {
+            if let Some(st) = &stack {
+                (
+                    format!("Sunrise 崩溃：{}", clip(&st.exception)),
+                    Severity::Error,
+                    Category::Launcher,
+                )
+            } else if recovered_from_previous {
+                (
+                    "Sunrise 上次运行意外终止（疑似系统内存回收或原生闪退）".to_string(),
+                    Severity::Fatal,
+                    Category::Memory,
+                )
+            } else {
+                (
+                    format!("Sunrise 异常退出：{}", exit_kind(exit_code)),
+                    Severity::Error,
+                    Category::Unknown,
+                )
+            }
+        });
+
+    CrashAnalysis {
+        schema: 2,
+        created_at: now_secs(),
+        exit_code,
+        exit_kind: if recovered_from_previous && exit_code == 0 {
+            "进程被系统或原生信号直接终止（启动器重开后自动恢复）".into()
+        } else {
+            exit_kind(exit_code)
+        },
+        severity,
+        category,
+        headline,
+        version_id: "Sunrise 26.3".to_string(),
+        findings,
+        stack,
+        timeline,
+        last_stage,
+        evidence_files,
+        game_log_file: Some("sunrise-engine.log".to_string()),
+        engine: "sunrise".to_string(),
+        recovered_from_previous,
+        suspected_mods,
+        official_report_file: official_report.map(|(n, _)| n.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 会话心跳与冷启动自动崩溃恢复（解决“一崩溃就关闭启动器很突然”）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionMarker {
+    engine: String,
+    version_id: String,
+    started_at: u64,
+    clean: bool,
+    acknowledged: bool,
+}
+
+fn session_marker_path() -> PathBuf {
+    reports_dir().join("last-session.json")
+}
+
+/// 游戏（Java 或 Sunrise）启动前记录会话心跳；若启动器随后被信号/Jetsam 直接杀死，
+/// 下次打开启动器即可自动识别并弹出崩溃诊断。
+pub fn mark_session_start(engine: &str, version_id: &str) {
+    let dir = reports_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let marker = SessionMarker {
+        engine: engine.to_string(),
+        version_id: version_id.to_string(),
+        started_at: now_secs(),
+        clean: false,
+        acknowledged: false,
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&marker) {
+        let _ = std::fs::write(session_marker_path(), json);
+    }
+}
+
+/// 游戏正常退出或用户主动停止时标记会话干净结束。
+pub fn mark_session_clean_exit() {
+    let path = session_marker_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut marker) = serde_json::from_str::<SessionMarker>(&text) else {
+        return;
+    };
+    marker.clean = true;
+    marker.acknowledged = true;
+    if let Ok(json) = serde_json::to_string_pretty(&marker) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn read_tail_limited(path: &PathBuf, max_bytes: usize) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let slice = if bytes.len() > max_bytes {
+        &bytes[bytes.len() - max_bytes..]
+    } else {
+        &bytes[..]
+    };
+    Some(String::from_utf8_lossy(slice).into_owned())
+}
+
+fn newest_file_matching(dir: &PathBuf, prefix: &str, suffix: &str) -> Option<(String, PathBuf, u64)> {
+    let mut best: Option<(String, PathBuf, u64)> = None;
+    let rd = std::fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(prefix) || !name.ends_with(suffix) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if best.as_ref().map(|b| mtime > b.2).unwrap_or(true) {
+            best = Some((name, path, mtime));
+        }
+    }
+    best
+}
+
+/// 手动或自动分析磁盘上最新的 Java 或 Sunrise 崩溃日志与官方崩溃报告。
+pub fn analyze_latest_from_disk(
+    engine_hint: Option<&str>,
+    version_hint: Option<&str>,
+    recovered_from_previous: bool,
+) -> Result<CrashAnalysis, String> {
+    let logs = paths::logs_dir();
+    let engine = engine_hint.unwrap_or("java");
+    let signal_log = read_tail_limited(&logs.join("signal-crash.log"), 64 * 1024);
+    let launcher_log = newest_file_matching(&logs, "launcher-", ".log")
+        .and_then(|(_, p, _)| read_tail_limited(&p, 64 * 1024))
+        .unwrap_or_default();
+
+    if engine == "sunrise" {
+        let sunrise_crash_dir = crate::sunrise::dir().join("game").join("crash-reports");
+        let official = newest_file_matching(&sunrise_crash_dir, "crash-", ".txt")
+            .and_then(|(n, p, _)| read_tail_limited(&p, 128 * 1024).map(|t| (n, t)));
+        let engine_log = read_tail_limited(&logs.join("sunrise-engine.log"), 256 * 1024)
+            .unwrap_or_default();
+        let stderr_log = read_tail_limited(&logs.join("sunrise-stderr.log"), 128 * 1024)
+            .unwrap_or_default();
+
+        let mut extra: Vec<(&str, &str)> = Vec::new();
+        if let Some(sig) = signal_log.as_deref() {
+            extra.push(("signal-crash.log", sig));
+        }
+        if !launcher_log.is_empty() {
+            extra.push(("launcher.log", &launcher_log));
+        }
+        let analysis = analyze_sunrise(
+            if signal_log.is_some() { 139 } else { 1 },
+            official.as_ref().map(|(n, t)| (n.as_str(), t.as_str())),
+            &engine_log,
+            &stderr_log,
+            &extra,
+            recovered_from_previous,
+        );
+        return Ok(analysis);
+    }
+
+    // Java 引擎日志收集（launch-*.log + hs_err_*.log + signal-crash.log + 官方 crash-reports）
+    let launch_entry = newest_file_matching(&logs, "launch-", ".log");
+    let (launch_name, game_log) = match launch_entry {
+        Some((n, p, _)) => (Some(n), read_tail_limited(&p, MAX_LOG_BYTES as usize).unwrap_or_default()),
+        None => (None, String::new()),
+    };
+    let hs_err = newest_file_matching(&logs, "hs_err", ".log")
+        .and_then(|(n, p, _)| read_tail_limited(&p, 128 * 1024).map(|t| (n, t)));
+    let mc_crash_dir = paths::minecraft_dir().join("crash-reports");
+    let mc_official = newest_file_matching(&mc_crash_dir, "crash-", ".txt")
+        .and_then(|(n, p, _)| read_tail_limited(&p, 128 * 1024).map(|t| (n, t)));
+
+    let mut extra: Vec<(&str, &str)> = Vec::new();
+    if let Some((n, t)) = hs_err.as_ref() {
+        extra.push((n.as_str(), t.as_str()));
+    }
+    if let Some(sig) = signal_log.as_deref() {
+        extra.push(("signal-crash.log", sig));
+    }
+    if let Some((n, t)) = mc_official.as_ref() {
+        extra.push((n.as_str(), t.as_str()));
+    }
+    let mut analysis = analyze(
+        if hs_err.is_some() || signal_log.is_some() { 134 } else { 1 },
+        version_hint.unwrap_or("Java MC"),
+        &game_log,
+        &launcher_log,
+        &extra,
+        launch_name.as_deref(),
+    );
+    analysis.recovered_from_previous = recovered_from_previous;
+    if let Some((n, _)) = mc_official {
+        analysis.official_report_file = Some(n);
+    }
+    Ok(analysis)
+}
+
+/// 冷启动检查：如果上次游戏会话未干净退出（例如 iOS 同进程崩溃/Jetsam 或 Android 突然闪退），
+/// 自动从磁盘收集官方崩溃报告与日志完成诊断，写入 crash-reports 并标记已确认。
+pub fn check_unhandled_crash() -> Option<CrashAnalysis> {
+    let path = session_marker_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let mut marker: SessionMarker = serde_json::from_str(&text).ok()?;
+    if marker.clean || marker.acknowledged {
+        return None;
+    }
+    // 立即标记已确认，避免下次重复弹窗
+    marker.acknowledged = true;
+    if let Ok(json) = serde_json::to_string_pretty(&marker) {
+        let _ = std::fs::write(&path, json);
+    }
+    let analysis =
+        analyze_latest_from_disk(Some(&marker.engine), Some(&marker.version_id), true).ok()?;
+    let _ = write_report(&analysis);
+    Some(analysis)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1195,5 +2017,57 @@ com.mojang.authlib.exceptions.InvalidCredentialsException: Status: 401
         assert!(Severity::Error > Severity::Warn);
         assert!(Severity::Warn > Severity::Info);
         assert!(Severity::Info > Severity::Ok);
+    }
+
+    #[test]
+    fn sunrise_official_crash_report_attributes_native_and_wasm_mod() {
+        let report = r#"---- Minecraft Crash Report ----
+// Something went wrong.
+Time: 2026-12-16 08:00:00
+Description: Unexpected error
+
+panicked at 'index out of bounds: the len is 4 but the index is 9'
+in native mod nclr_minimap, hook on_render_hud
+in converted package xaero_wasm, export draw_map, call site hud.rs:42
+	at sunrise_client_render::hud::draw (hud.rs:42:5)
+"#;
+        let a = analyze_sunrise(
+            134,
+            Some(("crash-2026-12-16_08.00.00-client.txt", report)),
+            "",
+            "",
+            &[],
+            true,
+        );
+        assert_eq!(a.engine, "sunrise");
+        assert!(a.recovered_from_previous);
+        assert_eq!(a.severity, Severity::Fatal);
+        assert!(a.findings.iter().any(|f| f.rule_id == "sunrise-native-mod-panic"));
+        assert!(a.findings.iter().any(|f| f.rule_id == "sunrise-wasm-mod-panic"));
+        assert!(a.suspected_mods.iter().any(|m| m.contains("nclr_minimap")));
+        assert!(a.suspected_mods.iter().any(|m| m.contains("xaero_wasm")));
+        assert_eq!(
+            a.official_report_file.as_deref(),
+            Some("crash-2026-12-16_08.00.00-client.txt")
+        );
+        assert!(a.stack.as_ref().unwrap().mc_crash_report);
+    }
+
+    #[test]
+    fn java_combined_hmcl_fcl_pojav_rules_and_blame() {
+        let fabric_log = "net.fabricmc.loader.impl.FormattedException: Mod resolution failed!
+Could not find required mod: fabric-api
+Mixin apply failed sodium.mixins.json:RenderMixin";
+        let a = analyze(255, "1.21.4", fabric_log, "", &[], None);
+        assert!(a.findings.iter().any(|f| f.rule_id == "java-fabric-mod-resolution"));
+        assert!(a.suspected_mods.iter().any(|m| m.contains("fabric-api")));
+        assert!(a.suspected_mods.iter().any(|m| m.contains("sodium")));
+
+        let hs = "# A fatal error has been detected by the Java Runtime Environment:
+# Problematic frame:
+# C  [libmobileglues.so+0x4a210]";
+        let b = analyze(134, "26.2", "", "", &[("hs_err_1.log", hs)], None);
+        assert!(b.findings.iter().any(|f| f.rule_id == "java-hs-err-native-frame"));
+        assert!(b.suspected_mods.iter().any(|m| m.contains("libmobileglues.so")));
     }
 }
