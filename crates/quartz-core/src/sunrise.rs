@@ -41,7 +41,7 @@ use crate::download::{DownloadTask, ExecSummary, HashSpec, ProgressEvent, Source
 use crate::error::{Error, Result};
 use crate::model::{AssetIndex, VersionJson};
 use crate::rules::RuntimeCtx;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
@@ -2105,6 +2105,7 @@ pub fn launch_command(opts: &LaunchOptions) -> Result<std::process::Command> {
     let game_dir = dir().join("game");
     std::fs::create_dir_all(&home)?;
     std::fs::create_dir_all(&game_dir)?;
+    let _ = sync_active_account(&game_dir);
     let mut cmd = std::process::Command::new(bin);
     cmd.current_dir(&home)
         .env("SUNRISE_HOME", &home)
@@ -2122,12 +2123,492 @@ pub fn launch_command(opts: &LaunchOptions) -> Result<std::process::Command> {
     Ok(cmd)
 }
 
+
+// ---------------------------------------------------------------------------
+// Sunrise 账号同步与高级选项读写（options.txt / sunrise-graphics.txt / sunrise-extras.txt）
+// ---------------------------------------------------------------------------
+
+/// 将启动器当前选中账号的用户名同步写入 `<game_dir>/sunrise-player.txt`。
+/// Sunrise 原生从该文件读取玩家名（当未传 `--name`/`--session-file` 时）。
+/// 返回写入的用户名（无选中账号时返回 None）。
+pub fn sync_active_account(game_dir: &Path) -> Option<String> {
+    let acc = crate::auth::active_account().ok().flatten()?;
+    let name = acc.username.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(game_dir);
+    let _ = std::fs::write(game_dir.join("sunrise-player.txt"), format!("{name}\n"));
+    Some(name.to_string())
+}
+
+/// Sunrise 引擎高级选项（直接映射上游三份配置文件：`options.txt`、`sunrise-graphics.txt`、`sunrise-extras.txt`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SunriseOptions {
+    // ---- options.txt（原版 26.3 选项）----
+    pub render_distance: u32,
+    pub simulation_distance: u32,
+    pub max_fps: u32,
+    pub vsync: bool,
+    pub fov: u32,
+    pub gui_scale: u32,
+    pub graphics_preset: String,
+    pub clouds: String,
+    pub particles: u8,
+    pub smooth_lighting: bool,
+    pub entity_shadows: bool,
+    pub mipmap_levels: u32,
+    pub gamma: f64,
+    pub lang: String,
+
+    // ---- sunrise-graphics.txt（Sunrise 专属渲染与性能）----
+    pub preset: String,
+    pub lod_distance: u32,
+    pub far_detail: String,
+    pub resolution_scale: u32,
+    pub dynamic_resolution: bool,
+    pub target_fps: u32,
+    pub cave_culling: bool,
+    pub gpu_culling: String,
+    pub entity_culling: String,
+    pub particle_culling: String,
+    pub leaf_culling: String,
+    pub workers: u32,
+    pub parallel_tick: String,
+    pub fxaa: bool,
+    pub taa: bool,
+    pub upscaling: String,
+    pub frame_generation: String,
+    pub hdr: String,
+    pub battery_mode: bool,
+    pub batch_translucent: bool,
+    pub shadow_cache: bool,
+    pub sky: bool,
+    pub fog: bool,
+    pub weather: bool,
+    pub animated_textures: bool,
+    pub picked_shader_pack: String,
+
+    // ---- sunrise-extras.txt（Sunrise 便捷扩展）----
+    pub fullbright: bool,
+    pub dynamic_lights: bool,
+    pub hide_block_particles: bool,
+    pub sort: bool,
+    pub mouse_tweaks: bool,
+    pub pregen: bool,
+
+    // ---- 只读扫描字段：shaderpacks/ 目录可用光影列表 ----
+    #[serde(default)]
+    pub available_shader_packs: Vec<String>,
+}
+
+impl Default for SunriseOptions {
+    fn default() -> Self {
+        Self {
+            render_distance: 12,
+            simulation_distance: 12,
+            max_fps: 120,
+            vsync: true,
+            fov: 70,
+            gui_scale: 0,
+            graphics_preset: "fancy".into(),
+            clouds: "true".into(),
+            particles: 0,
+            smooth_lighting: true,
+            entity_shadows: true,
+            mipmap_levels: 4,
+            gamma: 0.5,
+            lang: "zh_cn".into(),
+
+            preset: "custom".into(),
+            lod_distance: 0,
+            far_detail: "full".into(),
+            resolution_scale: 100,
+            dynamic_resolution: false,
+            target_fps: 60,
+            cave_culling: true,
+            gpu_culling: "off".into(),
+            entity_culling: "off".into(),
+            particle_culling: "off".into(),
+            leaf_culling: "off".into(),
+            workers: 0,
+            parallel_tick: "off".into(),
+            fxaa: false,
+            taa: false,
+            upscaling: "native".into(),
+            frame_generation: "off".into(),
+            hdr: "off".into(),
+            battery_mode: false,
+            batch_translucent: true,
+            shadow_cache: false,
+            sky: true,
+            fog: true,
+            weather: true,
+            animated_textures: true,
+            picked_shader_pack: String::new(),
+
+            fullbright: false,
+            dynamic_lights: false,
+            hide_block_particles: false,
+            sort: false,
+            mouse_tweaks: false,
+            pregen: false,
+
+            available_shader_packs: Vec::new(),
+        }
+    }
+}
+
+fn parse_kv_file(path: &Path) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                map.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    map
+}
+
+/// 非破坏性更新 `key:value` 文本文件：保留原有未知行、键位绑定和顺序，仅更新/追加给定键。
+fn update_kv_file(path: &Path, updates: &[(&str, String)]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let update_map: BTreeMap<&str, &str> =
+        updates.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out_lines: Vec<String> = Vec::new();
+
+    for line in existing.lines() {
+        if let Some((k, _)) = line.split_once(':') {
+            let kt = k.trim();
+            if let Some(new_v) = update_map.get(kt) {
+                if seen.insert(kt.to_string()) {
+                    out_lines.push(format!("{kt}:{new_v}"));
+                }
+                continue;
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    for (k, v) in updates {
+        if !seen.contains(*k) {
+            out_lines.push(format!("{k}:{v}"));
+        }
+    }
+    let mut content = out_lines.join("\n");
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    std::fs::write(path, content)?;
+    Ok(())
+}
+
+fn parse_bool(map: &BTreeMap<String, String>, key: &str, default: bool) -> bool {
+    match map.get(key).map(String::as_str) {
+        Some("true") => true,
+        Some("false") => false,
+        _ => default,
+    }
+}
+
+fn parse_u32(map: &BTreeMap<String, String>, key: &str, default: u32) -> u32 {
+    map.get(key)
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(default)
+}
+
+fn scan_shader_packs(game_dir: &Path) -> Vec<String> {
+    let dir = game_dir.join("shaderpacks");
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name.ends_with(".disabled") || name.ends_with(".txt") {
+                continue;
+            }
+            if e.path().is_dir() || name.ends_with(".zip") {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 读取 `<game_dir>` 下的 Sunrise 高级选项（`options.txt` + `sunrise-graphics.txt` + `sunrise-extras.txt`）。
+pub fn load_options(game_dir: &Path) -> SunriseOptions {
+    let mut o = SunriseOptions::default();
+    let opt = parse_kv_file(&game_dir.join("options.txt"));
+    let gfx = parse_kv_file(&game_dir.join("sunrise-graphics.txt"));
+    let ext = parse_kv_file(&game_dir.join("sunrise-extras.txt"));
+
+    // options.txt
+    o.render_distance = parse_u32(&opt, "renderDistance", o.render_distance).clamp(2, 128);
+    o.simulation_distance = parse_u32(&opt, "simulationDistance", o.simulation_distance).clamp(5, 32);
+    o.max_fps = parse_u32(&opt, "maxFps", o.max_fps).clamp(10, 260);
+    o.vsync = parse_bool(&opt, "enableVsync", o.vsync);
+    if let Some(fov_raw) = opt.get("fov").and_then(|v| v.parse::<f64>().ok()) {
+        // Vanilla / Sunrise stores fov as (degrees - 70) / 40.
+        let deg = (fov_raw * 40.0 + 70.0).round() as i32;
+        o.fov = deg.clamp(30, 110) as u32;
+    }
+    o.gui_scale = parse_u32(&opt, "guiScale", o.gui_scale).min(6);
+    if let Some(v) = opt.get("graphicsPreset") {
+        if matches!(v.as_str(), "fast" | "fancy" | "fabulous" | "custom") {
+            o.graphics_preset = v.clone();
+        }
+    }
+    if let Some(v) = opt.get("renderClouds") {
+        if matches!(v.as_str(), "false" | "fast" | "true") {
+            o.clouds = v.clone();
+        }
+    }
+    o.particles = parse_u32(&opt, "particles", o.particles as u32).min(2) as u8;
+    o.smooth_lighting = parse_bool(&opt, "ao", o.smooth_lighting);
+    o.entity_shadows = parse_bool(&opt, "entityShadows", o.entity_shadows);
+    o.mipmap_levels = parse_u32(&opt, "mipmapLevels", o.mipmap_levels).min(4);
+    if let Some(g) = opt.get("gamma").and_then(|v| v.parse::<f64>().ok()) {
+        o.gamma = g.clamp(0.0, 1.0);
+    }
+    if let Some(l) = opt.get("lang").filter(|s| !s.is_empty()) {
+        o.lang = l.clone();
+    }
+
+    // sunrise-graphics.txt
+    if let Some(v) = gfx.get("preset") {
+        if matches!(
+            v.as_str(),
+            "full_performance" | "performance" | "balanced" | "quality" | "ultra" | "custom"
+        ) {
+            o.preset = v.clone();
+        }
+    }
+    o.lod_distance = parse_u32(&gfx, "lodDistance", o.lod_distance).min(512);
+    if let Some(v) = gfx.get("farDetail") {
+        if matches!(v.as_str(), "full" | "reduced") {
+            o.far_detail = v.clone();
+        }
+    }
+    o.resolution_scale = parse_u32(&gfx, "resolutionScale", o.resolution_scale).clamp(50, 200);
+    o.dynamic_resolution = parse_bool(&gfx, "dynamicResolution", o.dynamic_resolution);
+    o.target_fps = parse_u32(&gfx, "targetFps", o.target_fps).clamp(30, 240);
+    o.cave_culling = parse_bool(&gfx, "caveCulling", o.cave_culling);
+    o.gpu_culling = match gfx.get("gpuCulling").map(String::as_str) {
+        Some("true" | "on") => "on".into(),
+        Some("auto") => "auto".into(),
+        Some("false" | "off") => "off".into(),
+        _ => o.gpu_culling,
+    };
+    o.entity_culling = match gfx.get("entityCulling").map(String::as_str) {
+        Some("sync" | "synchronous" | "true") => "sync".into(),
+        Some("async" | "asynchronous") => "async".into(),
+        Some("off" | "false") => "off".into(),
+        _ => o.entity_culling,
+    };
+    o.particle_culling = match gfx.get("particleCulling").map(String::as_str) {
+        Some("sync" | "synchronous") => "sync".into(),
+        Some("async" | "asynchronous") => "async".into(),
+        Some("off") => "off".into(),
+        _ => o.particle_culling,
+    };
+    if let Some(v) = gfx.get("leafCulling") {
+        if matches!(
+            v.as_str(),
+            "off" | "hidden" | "solid" | "solid_aggressive" | "hollow"
+        ) {
+            o.leaf_culling = v.clone();
+        }
+    }
+    o.workers = parse_u32(&gfx, "workers", o.workers).min(64);
+    if let Some(v) = gfx.get("parallelTick") {
+        if matches!(v.as_str(), "off" | "auto" | "on") {
+            o.parallel_tick = v.clone();
+        }
+    }
+    o.fxaa = parse_bool(&gfx, "fxaa", o.fxaa);
+    o.taa = parse_bool(&gfx, "taa", o.taa);
+    if let Some(v) = gfx.get("upscaling") {
+        if matches!(
+            v.as_str(),
+            "native" | "quality" | "balanced" | "performance" | "ultraPerformance"
+        ) {
+            o.upscaling = v.clone();
+        }
+    }
+    if let Some(v) = gfx.get("frameGeneration") {
+        if matches!(v.as_str(), "off" | "fsr3.1") {
+            o.frame_generation = v.clone();
+        }
+    }
+    o.hdr = match gfx.get("hdr").map(String::as_str) {
+        Some("true" | "on") => "on".into(),
+        Some("auto") => "auto".into(),
+        Some("false" | "off") => "off".into(),
+        _ => o.hdr,
+    };
+    o.battery_mode = parse_bool(&gfx, "batteryMode", o.battery_mode);
+    o.batch_translucent = parse_bool(&gfx, "batchTranslucent", o.batch_translucent);
+    o.shadow_cache = parse_bool(&gfx, "shadowCache", o.shadow_cache);
+    o.sky = parse_bool(&gfx, "sky", o.sky);
+    o.fog = parse_bool(&gfx, "fog", o.fog);
+    o.weather = parse_bool(&gfx, "weather", o.weather);
+    o.animated_textures = parse_bool(&gfx, "animatedTextures", o.animated_textures);
+    if let Some(v) = gfx.get("pickedShaderPack") {
+        o.picked_shader_pack = v.clone();
+    }
+
+    // sunrise-extras.txt
+    o.fullbright = parse_bool(&ext, "fullbright", o.fullbright);
+    o.dynamic_lights = parse_bool(&ext, "dynamicLights", o.dynamic_lights);
+    o.hide_block_particles = parse_bool(&ext, "hideBlockParticles", o.hide_block_particles);
+    o.sort = parse_bool(&ext, "sort", o.sort);
+    o.mouse_tweaks = parse_bool(&ext, "mouseTweaks", o.mouse_tweaks);
+    o.pregen = parse_bool(&ext, "pregen", o.pregen);
+
+    o.available_shader_packs = scan_shader_packs(game_dir);
+    o
+}
+
+/// 将 Sunrise 高级选项非破坏性写回 `<game_dir>` 下三份配置文件。
+pub fn save_options(game_dir: &Path, o: &SunriseOptions) -> Result<()> {
+    let b = |v: bool| if v { "true".to_string() } else { "false".to_string() };
+    let fov_encoded = format!("{:.4}", (o.fov.clamp(30, 110) as f64 - 70.0) / 40.0);
+    let gamma_str = format!("{:.2}", o.gamma.clamp(0.0, 1.0));
+    let gpu_cull_val = match o.gpu_culling.as_str() {
+        "on" | "true" => "true",
+        "auto" => "auto",
+        _ => "false",
+    };
+    let hdr_val = match o.hdr.as_str() {
+        "on" | "true" => "true",
+        "auto" => "auto",
+        _ => "false",
+    };
+
+    update_kv_file(
+        &game_dir.join("options.txt"),
+        &[
+            ("renderDistance", o.render_distance.clamp(2, 128).to_string()),
+            (
+                "simulationDistance",
+                o.simulation_distance.clamp(5, 32).to_string(),
+            ),
+            ("maxFps", o.max_fps.clamp(10, 260).to_string()),
+            ("enableVsync", b(o.vsync)),
+            ("fov", fov_encoded),
+            ("guiScale", o.gui_scale.min(6).to_string()),
+            ("graphicsPreset", o.graphics_preset.clone()),
+            ("renderClouds", o.clouds.clone()),
+            ("particles", o.particles.min(2).to_string()),
+            ("ao", b(o.smooth_lighting)),
+            ("entityShadows", b(o.entity_shadows)),
+            ("mipmapLevels", o.mipmap_levels.min(4).to_string()),
+            ("gamma", gamma_str),
+            ("lang", o.lang.clone()),
+        ],
+    )?;
+
+    update_kv_file(
+        &game_dir.join("sunrise-graphics.txt"),
+        &[
+            ("preset", o.preset.clone()),
+            ("lodDistance", o.lod_distance.min(512).to_string()),
+            ("farDetail", o.far_detail.clone()),
+            (
+                "resolutionScale",
+                o.resolution_scale.clamp(50, 200).to_string(),
+            ),
+            ("dynamicResolution", b(o.dynamic_resolution)),
+            ("targetFps", o.target_fps.clamp(30, 240).to_string()),
+            ("caveCulling", b(o.cave_culling)),
+            ("gpuCulling", gpu_cull_val.to_string()),
+            ("entityCulling", o.entity_culling.clone()),
+            ("particleCulling", o.particle_culling.clone()),
+            ("leafCulling", o.leaf_culling.clone()),
+            ("workers", o.workers.min(64).to_string()),
+            ("parallelTick", o.parallel_tick.clone()),
+            ("fxaa", b(o.fxaa)),
+            ("taa", b(o.taa)),
+            ("upscaling", o.upscaling.clone()),
+            ("frameGeneration", o.frame_generation.clone()),
+            ("hdr", hdr_val.to_string()),
+            ("batteryMode", b(o.battery_mode)),
+            ("batchTranslucent", b(o.batch_translucent)),
+            ("shadowCache", b(o.shadow_cache)),
+            ("sky", b(o.sky)),
+            ("fog", b(o.fog)),
+            ("weather", b(o.weather)),
+            ("animatedTextures", b(o.animated_textures)),
+            ("pickedShaderPack", o.picked_shader_pack.clone()),
+        ],
+    )?;
+
+    update_kv_file(
+        &game_dir.join("sunrise-extras.txt"),
+        &[
+            ("fullbright", b(o.fullbright)),
+            ("dynamicLights", b(o.dynamic_lights)),
+            ("hideBlockParticles", b(o.hide_block_particles)),
+            ("sort", b(o.sort)),
+            ("mouseTweaks", b(o.mouse_tweaks)),
+            ("pregen", b(o.pregen)),
+        ],
+    )?;
+
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 测试（离线，纯函数为主）
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sunrise_options_roundtrip_preserves_unknown_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "quartz-sunrise-opts-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("shaderpacks")).unwrap();
+        std::fs::write(dir.join("shaderpacks/BSL_v8.zip"), b"pk").unwrap();
+        std::fs::write(
+            dir.join("options.txt"),
+            "key_key.jump:key.keyboard.space\nrenderDistance:8\n",
+        )
+        .unwrap();
+
+        let mut opts = super::load_options(&dir);
+        assert_eq!(opts.render_distance, 8);
+        assert_eq!(opts.available_shader_packs, vec!["BSL_v8.zip".to_string()]);
+
+        opts.render_distance = 16;
+        opts.fov = 90;
+        opts.lod_distance = 128;
+        opts.gpu_culling = "auto".into();
+        opts.fullbright = true;
+        opts.picked_shader_pack = "BSL_v8.zip".into();
+        super::save_options(&dir, &opts).unwrap();
+
+        let reloaded = super::load_options(&dir);
+        assert_eq!(reloaded.render_distance, 16);
+        assert_eq!(reloaded.fov, 90);
+        assert_eq!(reloaded.lod_distance, 128);
+        assert_eq!(reloaded.gpu_culling, "auto");
+        assert!(reloaded.fullbright);
+        assert_eq!(reloaded.picked_shader_pack, "BSL_v8.zip");
+
+        let raw = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(raw.contains("key_key.jump:key.keyboard.space"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn ensure_fluid_state_definitions_patches_legacy_behaviour_json() {
         let dir = std::env::temp_dir().join(format!(

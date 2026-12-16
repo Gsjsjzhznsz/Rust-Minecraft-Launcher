@@ -4165,6 +4165,23 @@ fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String
     }
 }
 
+/// 读取 Sunrise 原生引擎高级配置（options.txt / sunrise-graphics.txt / sunrise-extras.txt + 光影包列表）。
+#[tauri::command]
+fn sunrise_get_options() -> quartz_core::sunrise::SunriseOptions {
+    let game_dir = quartz_core::sunrise::dir().join("game");
+    quartz_core::sunrise::load_options(&game_dir)
+}
+
+/// 保存 Sunrise 原生引擎高级配置（无损写回，保留未知键与按键绑定）。
+#[tauri::command]
+fn sunrise_save_options(
+    options: quartz_core::sunrise::SunriseOptions,
+) -> Result<quartz_core::sunrise::SunriseOptions, String> {
+    let game_dir = quartz_core::sunrise::dir().join("game");
+    quartz_core::sunrise::save_options(&game_dir, &options).map_err(|e| e.to_string())?;
+    Ok(quartz_core::sunrise::load_options(&game_dir))
+}
+
 // ---- Modrinth 整合包导入 ----
 
 /// 导入 .mrpack 整合包：建实例 -> 装 loader -> 下载内容文件。
@@ -5238,11 +5255,28 @@ fn read_screenshot_data(instance_id: Option<String>, name: String) -> Result<Str
     ))
 }
 
-/// 实例内容目录解析（None = 全局 .minecraft）。
+/// 导入本地资源文件（.jar / .smod / .zip 等）到对应内容目录。
+#[tauri::command]
+fn import_content_bytes_cmd(
+    kind: String,
+    filename: String,
+    bytes: Vec<u8>,
+    instance_id: Option<String>,
+) -> Result<content::ContentEntry, String> {
+    let k = content::ContentKind::parse(&kind).ok_or_else(|| format!("未知内容类型：{kind}"))?;
+    let dir = instance_dir_for(&instance_id);
+    content::import_content_bytes(k, &filename, &bytes, dir.as_deref()).map_err(|e| e.to_string())
+}
+
+/// 实例内容目录解析（None = 全局 .minecraft；"__sunrise__" = Sunrise 引擎 game 目录）。
 fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> {
-    instance_id
-        .as_ref()
-        .map(|id| instances_store().instance_dir(id))
+    instance_id.as_ref().map(|id| {
+        if id == "__sunrise__" {
+            quartz_core::sunrise::dir().join("game")
+        } else {
+            instances_store().instance_dir(id)
+        }
+    })
 }
 
 // ---- 多人联机（EasyTier 内核：下载 / 启动 / 停止 / 状态 / 日志） ----
@@ -7080,6 +7114,7 @@ async fn launch_game(
     // InvalidCredentialsException「Failed to fetch user properties」→ 第三方
     // 账号无皮肤/进不了正版服）。刷新失败不阻塞启动（离线/服务器不可达时
     // 照常进游戏，仅失去会话语义），但错误文案给出明确自救动作。
+    let mut authlib_prefetched: Option<String> = None;
     {
         let needs_auth = auth::active_account()
             .ok()
@@ -7089,6 +7124,18 @@ async fn launch_game(
         if needs_auth {
             if let Ok(Some(acc)) = auth::active_account() {
                 let client = meta::http_client();
+                if let Some(server) = acc.auth_server.as_deref() {
+                    if let Some(b64) = auth::authlib::prefetch_metadata_b64(&client, server).await {
+                        authlib_prefetched = Some(b64);
+                        let _ = app.emit(
+                            "launch://log",
+                            &LaunchLog {
+                                source: "quartz".into(),
+                                line: "[quartz] 已预取外置登录服务器元数据（yggdrasil prefetched）".into(),
+                            },
+                        );
+                    }
+                }
                 match auth::authlib::ensure_fresh_token(&client, &acc).await {
                     Ok(updated) => {
                         // 尽力而为皮肤同步（公开 profile 纹理 → 本地 PNG + 模型回写；
@@ -7145,6 +7192,10 @@ async fn launch_game(
             .filter(|s| !s.is_empty()),
         sdl_available,
     )?;
+    if let Some(b64) = authlib_prefetched {
+        plan.jvm_args
+            .insert(0, format!("-Dauthlibinjector.yggdrasil.prefetched={b64}"));
+    }
     emit_launch_phase(&app, "plan", "装配启动计划", 15.0, &version_id);
     if !runtime::is_installed(major) {
         return Err(format!("RUNTIME_MISSING:{major}"));
@@ -7501,6 +7552,8 @@ pub fn run() {
             sunrise_one_click,
             sunrise_java_install,
             sunrise_launch,
+            sunrise_get_options,
+            sunrise_save_options,
             import_mrpack,
             import_modpack_bytes,
             take_pending_import,
@@ -7528,6 +7581,7 @@ pub fn run() {
             toggle_content_cmd,
             list_content_cmd,
             delete_content_cmd,
+            import_content_bytes_cmd,
             read_screenshot_data,
             multiplayer_status,
             multiplayer_download_core,

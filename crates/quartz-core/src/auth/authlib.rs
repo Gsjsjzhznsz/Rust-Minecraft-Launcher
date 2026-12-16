@@ -359,6 +359,53 @@ fn b64_decode(s: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// 标准 base64 编码器（用于 authlib-injector prefetched 元数据编码，与 b64_decode 互为镜像）。
+pub fn b64_encode(bytes: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TBL[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TBL[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TBL[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TBL[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// 预取 Yggdrasil 认证服务器根元数据并编码为 base64（供 `-Dauthlibinjector.yggdrasil.prefetched=...` 使用）。
+/// 避免移动端 JVM 启动期 authlib-injector 同步阻塞请求认证站超时或 TLS 失败；失败返回 None（回退实时拉取）。
+pub async fn prefetch_metadata_b64(client: &reqwest::Client, server_url: &str) -> Option<String> {
+    let server = normalize_server(server_url).ok()?;
+    let resp = client
+        .get(&server)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.bytes().await.ok()?;
+    if body.is_empty() {
+        return None;
+    }
+    // 确认返回的是合法 JSON 元数据再透传，避免把网关 HTML 错误页当 prefetched 塞给 agent。
+    let _: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    Some(b64_encode(&body))
+}
+
 /// Yggdrasil refresh（yggdrasil spec /authserver/refresh）：旧 accessToken 作废、
 /// 发新 accessToken。clientToken 必须与登录一致（v0.2.56 起存 refresh_token
 /// 字段；对仍有效的令牌调用同样合法 = 启动前无条件轮换的标准用法）。
