@@ -377,7 +377,8 @@
   function openDialog(v: ProjectVersion) {
     dialogVersion = v;
     dialogOpen = true;
-    resolveDepMeta(v);
+    /* 整合包内置模组由 .mrpack/manifest 自行管理，不需要拉取 Modrinth 依赖项目列表 */
+    if (kind !== "modpack") resolveDepMeta(v);
   }
   /* 快速下载（参照实现 QuickDownload：结果卡右下角按钮 → 自动选适配版本 → 对话框；
      版本列表未开时先自行拉取，参照实现 同款自解析） */
@@ -392,7 +393,14 @@
   async function onConfirm(plan: AddonInstallPlan) {
     dialogOpen = false;
     const ok = await addonInstall(plan);
-    if (ok) toast(`安装已开始（${plan.targets.length} 个目标版本）`, "ok");
+    if (ok) {
+      if (plan.kind === "modpack") {
+        const label = plan.instanceName?.trim() || modrinthState.detail?.hit.title || "整合包";
+        toast(`整合包安装已开始：将新建版本「${label}」`, "ok");
+      } else {
+        toast(`安装已开始（${plan.targets.length} 个目标版本）`, "ok");
+      }
+    }
   }
 
   /* 轻量 Markdown → 纯文本（详情完整描述展示；参照实现 详情页展示完整描述） */

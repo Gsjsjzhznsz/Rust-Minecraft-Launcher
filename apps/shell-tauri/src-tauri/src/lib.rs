@@ -4592,6 +4592,8 @@ async fn modrinth_install(
     // 显式依赖版本列表（参照实现 DownloadDialog 勾选语义：勾选即装、取消勾选即跳过；
     // None = 保持核心自动解析 REQUIRED 闭包的历史行为）。
     dep_version_ids: Option<Vec<String>>,
+    // 整合包新建实例的自定义名称（仅 kind == "modpack" 使用；为空则回退整合包索引名称）。
+    instance_name: Option<String>,
 ) -> Result<(), String> {
     if state
         .downloading
@@ -4642,6 +4644,20 @@ async fn modrinth_install(
             let v = modrinth::version(&client, &version_id)
                 .await
                 .map_err(|e| format!("版本解析失败：{e}"))?;
+            if kind == "modpack" {
+                let tmp_dir = app
+                    .path()
+                    .app_cache_dir()
+                    .map_err(|e| format!("缓存目录不可用：{e}"))?;
+                emit("modpack-download", 0, 1, &version_id, false, None);
+                let src = modrinth::download_mrpack(&client, &v, &tmp_dir)
+                    .await
+                    .map_err(|e| format!("整合包下载失败：{e}"))?;
+                let custom_name = instance_name
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty());
+                return spawn_modpack_install_from_file(app.clone(), busy.clone(), src, custom_name).await;
+            }
             if let Some(dep_ids) = dep_version_ids {
                 // 显式依赖列表（参照实现 DownloadDialog 勾选语义）：先依赖后本体
                 let dir_kind = match kind.as_str() {
@@ -4676,17 +4692,7 @@ async fn modrinth_install(
                 emit("done", 1, 1, &installed.join(", "), true, None);
                 return Ok(());
             }
-            if kind == "modpack" {
-                let tmp_dir = app
-                    .path()
-                    .app_cache_dir()
-                    .map_err(|e| format!("缓存目录不可用：{e}"))?;
-                emit("modpack-download", 0, 1, &version_id, false, None);
-                let src = modrinth::download_mrpack(&client, &v, &tmp_dir)
-                    .await
-                    .map_err(|e| format!("整合包下载失败：{e}"))?;
-                spawn_modpack_install_from_file(app.clone(), busy.clone(), src, None).await
-            } else {
+            {
                 let dir_kind = match kind.as_str() {
                     "mod" => "mods",
                     "resourcepack" => "resourcepacks",
