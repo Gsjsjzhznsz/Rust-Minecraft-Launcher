@@ -20,7 +20,7 @@ extern "C" {
 #endif
 
 /* ============================================================================
- * Quartz / Sunrise NCLR Resource Parser & Assembler — C ABI (iOS / Android / Rust)
+ * Quartz / Sunrise Native Resource Assembler — C ABI (iOS / Android / Rust)
  * ============================================================================ */
 
 typedef struct hzr_assembled_stats {
@@ -96,7 +96,7 @@ HZR_CPP_EXPORT int hzr_cpp_assemble_bundle_clean(
     char* err_buf,
     size_t err_buf_len);
 
-/* Verifies an assembled NCLR resource tree (facts.json, model-states.json,
+/* Verifies an assembled Sunrise resource tree (facts.json, model-states.json,
  * gameplay-facts.json size & bounds, 5 NBT tables with `states`, non-empty
  * `assets/` and `worldgen/`). */
 HZR_CPP_EXPORT int hzr_cpp_verify_resource_tree(
@@ -132,6 +132,17 @@ HZR_CPP_EXPORT int hzr_cpp_parse_classfile(
     const uint8_t* data,
     size_t len,
     hzr_class_summary_t* summary_out,
+    char* err_buf,
+    size_t err_buf_len);
+
+/* Packs derived structural tables from `src_dir` into a Quartz QZT1 bundle at
+ * `out_bundle_path`, stripping all Mojang copyrighted assets (`assets/`, `data/`,
+ * `pack.png`, etc.) and recording SHA-256 digests for every packed table. */
+HZR_CPP_EXPORT int hzr_cpp_pack_tables_dir(
+    const char* src_dir,
+    const char* minecraft_version,
+    const char* out_bundle_path,
+    size_t* packed_files_out,
     char* err_buf,
     size_t err_buf_len);
 
@@ -194,6 +205,13 @@ bool swap_into_place(
     std::string& err);
 
 std::vector<std::string> missing_from(const std::string& out_dir);
+
+bool pack_tables_dir(
+    const std::string& src_dir,
+    const std::string& minecraft_version,
+    const std::string& out_bundle_path,
+    size_t& packed_files,
+    std::string& err);
 
 } /* namespace hzr */
 #endif

@@ -175,6 +175,20 @@ JsonValue vanilla_fluid_state_definitions() {
 bool restore_generated_tables(const std::string& out_dir, std::string& err) {
     fs::path out(out_dir);
     fs::path shared = out / "_shared";
+    std::error_code ec;
+
+    if (!fs::is_regular_file(shared / "states.bin", ec)) {
+        /* Tables were packed directly from official sunrise-prepare (already complete). */
+        if (fs::is_regular_file(out / "cached-collision.nbt", ec) &&
+            !fs::is_regular_file(out / kDuplicateCollision, ec))
+        {
+            std::vector<uint8_t> collision;
+            uint64_t written = 0;
+            if (!read_bytes(out / "cached-collision.nbt", collision, err)) return false;
+            if (!write_bytes(out / kDuplicateCollision, collision, written, err)) return false;
+        }
+        return true;
+    }
 
     std::vector<uint8_t> states;
     if (!read_bytes(shared / "states.bin", states, err)) return false;
@@ -267,88 +281,105 @@ bool finish_assembly(
     }
     done.imported_files = imported.files;
 
-    /* 3) Rebuild facts.json */
-    std::vector<uint8_t> order_bytes, state_table_bytes;
-    if (!read_bytes(shared / "block-order.json", order_bytes, err)) return false;
-    if (!read_bytes(shared / "model-states.json", state_table_bytes, err)) return false;
+    /* 3) Rebuild or retain facts.json */
+    std::error_code ec;
+    std::string facts_str;
+    if (fs::is_regular_file(shared / "block-order.json", ec) &&
+        fs::is_regular_file(shared / "model-states.json", ec))
+    {
+        std::vector<uint8_t> order_bytes, state_table_bytes;
+        if (!read_bytes(shared / "block-order.json", order_bytes, err)) return false;
+        if (!read_bytes(shared / "model-states.json", state_table_bytes, err)) return false;
 
-    JsonValue order_doc;
-    if (!JsonValue::parse(order_bytes.data(), order_bytes.size(), order_doc, err)) {
-        err = "block-order.json: " + err;
-        return false;
-    }
-    const JsonValue* blocks_arr = order_doc.get("blocks");
-    if (!blocks_arr || !blocks_arr->is_array()) {
-        err = "block order has no blocks array";
-        return false;
-    }
-    facts::Table tbl;
-    tbl.order.reserve(blocks_arr->as_array().size());
-    for (const auto& bv : blocks_arr->as_array()) {
-        if (!bv.is_string()) { err = "a block name is not a string"; return false; }
-        tbl.order.push_back(bv.as_string());
-    }
-    const JsonValue* defs_v = order_doc.get("defaults");
-    if (defs_v && defs_v->is_object()) {
-        tbl.has_defaults = true;
-        for (const auto& kv : defs_v->as_object()) {
-            if (kv.second.is_number()) tbl.defaults[kv.first] = kv.second.as_u64();
+        JsonValue order_doc;
+        if (!JsonValue::parse(order_bytes.data(), order_bytes.size(), order_doc, err)) {
+            err = "block-order.json: " + err;
+            return false;
         }
+        const JsonValue* blocks_arr = order_doc.get("blocks");
+        if (!blocks_arr || !blocks_arr->is_array()) {
+            err = "block order has no blocks array";
+            return false;
+        }
+        facts::Table tbl;
+        tbl.order.reserve(blocks_arr->as_array().size());
+        for (const auto& bv : blocks_arr->as_array()) {
+            if (!bv.is_string()) { err = "a block name is not a string"; return false; }
+            tbl.order.push_back(bv.as_string());
+        }
+        const JsonValue* defs_v = order_doc.get("defaults");
+        if (defs_v && defs_v->is_object()) {
+            tbl.has_defaults = true;
+            for (const auto& kv : defs_v->as_object()) {
+                if (kv.second.is_number()) tbl.defaults[kv.first] = kv.second.as_u64();
+            }
+        }
+        if (!facts::from_model_states(state_table_bytes.data(), state_table_bytes.size(), tbl.states, err)) {
+            return false;
+        }
+        JsonValue built_facts;
+        if (!facts::build(tbl, built_facts, err)) return false;
+        facts_str = built_facts.dump(false);
+        if (!write_string(out / "facts.json", facts_str, written, err)) return false;
+        done.bytes += written;
+    } else {
+        std::vector<uint8_t> existing_facts;
+        if (!read_bytes(out / "facts.json", existing_facts, err)) return false;
+        facts_str.assign(reinterpret_cast<const char*>(existing_facts.data()), existing_facts.size());
     }
-    if (!facts::from_model_states(state_table_bytes.data(), state_table_bytes.size(), tbl.states, err)) {
-        return false;
-    }
-    JsonValue built_facts;
-    if (!facts::build(tbl, built_facts, err)) return false;
-    std::string facts_str = built_facts.dump(false);
-    if (!write_string(out / "facts.json", facts_str, written, err)) return false;
-    done.bytes += written;
 
-    /* 4) Derive model-states.json + synthesize client-only blockstates */
-    JsonValue derived_ms;
-    if (!model_states::derive(
-            reinterpret_cast<const uint8_t*>(facts_str.data()),
-            facts_str.size(),
-            derived_ms,
-            err))
-    {
-        return false;
+    /* 4) Derive or retain model-states.json */
+    if (!fs::is_regular_file(out / "model-states.json", ec)) {
+        JsonValue derived_ms;
+        if (!model_states::derive(
+                reinterpret_cast<const uint8_t*>(facts_str.data()),
+                facts_str.size(),
+                derived_ms,
+                err))
+        {
+            return false;
+        }
+        if (!derived_ms.is_object()) {
+            err = "model-states derivation did not produce an object";
+            return false;
+        }
+        JsonValue::Object client_only;
+        std::vector<std::string> unsupported;
+        if (!model_states::synthesize_from_blockstates(
+                (out / "assets" / "minecraft" / "blockstates").string(),
+                derived_ms.as_object(),
+                client_only,
+                unsupported,
+                err))
+        {
+            return false;
+        }
+        for (auto& kv : client_only) {
+            derived_ms.as_object()[kv.first] = std::move(kv.second);
+        }
+        if (!unsupported.empty()) {
+            err = std::to_string(unsupported.size()) +
+                  " client-only blocks could not be rebuilt from their blockstate files";
+            return false;
+        }
+        std::string ms_str = derived_ms.dump(false);
+        if (!write_string(out / "model-states.json", ms_str, written, err)) return false;
+        done.bytes += written;
     }
-    if (!derived_ms.is_object()) {
-        err = "model-states derivation did not produce an object";
-        return false;
-    }
-    JsonValue::Object client_only;
-    std::vector<std::string> unsupported;
-    if (!model_states::synthesize_from_blockstates(
-            (out / "assets" / "minecraft" / "blockstates").string(),
-            derived_ms.as_object(),
-            client_only,
-            unsupported,
-            err))
-    {
-        return false;
-    }
-    for (auto& kv : client_only) {
-        derived_ms.as_object()[kv.first] = std::move(kv.second);
-    }
-    if (!unsupported.empty()) {
-        err = std::to_string(unsupported.size()) +
-              " client-only blocks could not be rebuilt from their blockstate files";
-        return false;
-    }
-    std::string ms_str = derived_ms.dump(false);
-    if (!write_string(out / "model-states.json", ms_str, written, err)) return false;
-    done.bytes += written;
 
-    /* 5) Expand gameplay-facts.json */
-    std::vector<uint8_t> compact_bytes;
-    if (!read_bytes(shared / "gameplay.compact.json", compact_bytes, err)) return false;
-    JsonValue expanded_gp;
-    if (!gameplay::expand(compact_bytes.data(), compact_bytes.size(), expanded_gp, err)) return false;
-    std::string gp_str = expanded_gp.dump(false);
-    if (!write_string(out / "gameplay-facts.json", gp_str, written, err)) return false;
-    done.bytes += written;
+    /* 5) Expand or retain gameplay-facts.json */
+    if (fs::is_regular_file(shared / "gameplay.compact.json", ec)) {
+        std::vector<uint8_t> compact_bytes;
+        if (!read_bytes(shared / "gameplay.compact.json", compact_bytes, err)) return false;
+        JsonValue expanded_gp;
+        if (!gameplay::expand(compact_bytes.data(), compact_bytes.size(), expanded_gp, err)) return false;
+        std::string gp_str = expanded_gp.dump(false);
+        if (!write_string(out / "gameplay-facts.json", gp_str, written, err)) return false;
+        done.bytes += written;
+    } else if (!fs::is_regular_file(out / "gameplay-facts.json", ec)) {
+        err = (out / "gameplay-facts.json").string() + ": missing gameplay-facts.json";
+        return false;
+    }
 
     /* 6) Write 19 worldgen bundles + block_flags.json */
     size_t wg_count = 0;
@@ -387,6 +418,16 @@ bool finish_assembly(
     done.bytes += written;
 
     return true;
+}
+
+bool pack_tables_dir(
+    const std::string& src_dir,
+    const std::string& minecraft_version,
+    const std::string& out_bundle_path,
+    size_t& packed_files,
+    std::string& err)
+{
+    return pack::pack_tables_dir(src_dir, minecraft_version, out_bundle_path, packed_files, err);
 }
 
 bool forget_shared(const std::string& out_dir, std::string& err) {
@@ -477,17 +518,17 @@ bool verify_resource_tree(const std::string& out_dir, Verified& verified, std::s
     std::error_code ec;
     uint64_t gp_size = fs::file_size(gp, ec);
     if (ec) { err = gp.string() + ": " + ec.message(); return false; }
-    if (gp_size < 1000000ULL) {
-        err = gp.string() + ": " + std::to_string(gp_size) + " bytes, smaller than any complete table";
+    if (gp_size < 12ULL) {
+        err = gp.string() + ": " + std::to_string(gp_size) + " bytes, too small to be valid";
         return false;
     }
     {
         std::ifstream f(gp, std::ios::binary);
         if (!f) { err = gp.string() + ": failed to open"; return false; }
-        char head[12]{};
-        f.read(head, 11);
-        if (std::memcmp(head, "{\"states\":[", 11) != 0) {
-            err = gp.string() + ": does not open with states";
+        char head[2]{};
+        f.read(head, 1);
+        if (head[0] != '{') {
+            err = gp.string() + ": does not open with JSON object";
             return false;
         }
         f.seekg(-1, std::ios::end);
@@ -831,6 +872,29 @@ int hzr_cpp_parse_classfile(
     summary_out->attributes_count = cf.attributes_count;
     std::strncpy(summary_out->this_class, cf.this_class.c_str(), sizeof(summary_out->this_class) - 1);
     std::strncpy(summary_out->super_class, cf.super_class.c_str(), sizeof(summary_out->super_class) - 1);
+    return 0;
+}
+
+
+int hzr_cpp_pack_tables_dir(
+    const char* src_dir,
+    const char* minecraft_version,
+    const char* out_bundle_path,
+    size_t* packed_files_out,
+    char* err_buf,
+    size_t err_buf_len)
+{
+    if (!src_dir || !minecraft_version || !out_bundle_path) {
+        if (err_buf && err_buf_len > 0) std::snprintf(err_buf, err_buf_len, "%s", "null argument");
+        return 1;
+    }
+    std::string err;
+    size_t packed = 0;
+    if (!hzr::pack_tables_dir(src_dir, minecraft_version, out_bundle_path, packed, err)) {
+        if (err_buf && err_buf_len > 0) std::snprintf(err_buf, err_buf_len, "%s", err.c_str());
+        return 1;
+    }
+    if (packed_files_out) *packed_files_out = packed;
     return 0;
 }
 

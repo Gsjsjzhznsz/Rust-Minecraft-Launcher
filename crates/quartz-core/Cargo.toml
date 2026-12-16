@@ -19,7 +19,6 @@ zip.workspace = true
 tar.workspace = true
 xz2.workspace = true
 flate2.workspace = true
-hzr-device = { path = "../../third_party/hzr-export/hzr-device" }
 
 # unix（含 Android）：space::free_space 经 statvfs 探测分区可用空间
 [target.'cfg(unix)'.dependencies]

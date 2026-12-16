@@ -192,15 +192,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
-name = "constant_time_eq"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -514,170 +505,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hzr-device"
-version = "0.1.0"
-dependencies = [
- "hzr-export",
- "hzr-export-behaviour",
- "hzr-export-blocks",
- "hzr-export-commands",
- "hzr-export-creative",
- "hzr-export-entity",
- "hzr-export-gameplay",
- "hzr-export-items",
- "hzr-export-mob",
- "hzr-export-models",
- "hzr-export-registries",
- "hzr-export-render",
- "hzr-export-shapes",
- "hzr-export-structure",
- "hzr-export-world",
- "hzr-fetch",
- "hzr-pack",
- "serde_json",
-]
-
-[[package]]
-name = "hzr-export"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-behaviour"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-blocks"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-commands"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-creative"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-entity"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-gameplay"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-items"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-mob"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-models"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-registries"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-render"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-shapes"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-structure"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-export-world"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-fetch"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha1",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "hzr-pack"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -927,18 +754,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nix"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
-dependencies = [
- "bitflags",
- "cfg-if",
- "cfg_aliases",
- "libc",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -996,7 +811,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -1024,7 +839,6 @@ dependencies = [
  "cc",
  "flate2",
  "hex",
- "hzr-device",
  "libc",
  "md-5",
  "reqwest",
@@ -1036,7 +850,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "xz2",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -1641,12 +1455,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
-name = "typed-path"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1964,20 +1772,6 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "zerotrie"
@@ -2024,26 +1818,6 @@ dependencies = [
  "flate2",
  "indexmap",
  "memchr",
- "zopfli",
-]
-
-[[package]]
-name = "zip"
-version = "9.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
-dependencies = [
- "constant_time_eq",
- "crc32fast",
- "flate2",
- "getrandom 0.4.3",
- "indexmap",
- "libc",
- "memchr",
- "nix",
- "typed-path",
- "windows-sys 0.61.2",
- "zeroize",
  "zopfli",
 ]
 

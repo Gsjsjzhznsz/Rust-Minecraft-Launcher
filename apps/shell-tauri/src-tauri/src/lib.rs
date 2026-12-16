@@ -3848,13 +3848,29 @@ async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
 }
 
 async fn run_ios_no_jit_prepare(app: &AppHandle) -> Result<(), String> {
+    let _ = app.emit(
+        "sunrise://progress",
+        &json!({
+            "stage": "下载 Sunrise 26.3 纯派生结构表（免 JIT）…",
+            "current": 0,
+            "total": 3,
+            "file": "sunrise-tables-26.3.qzt",
+            "bytes": 0,
+            "done": false,
+            "error": serde_json::Value::Null,
+        }),
+    );
+    let client = meta::http_client();
+    quartz_core::sunrise::ensure_tables_bundle(&client)
+        .await
+        .map_err(|e| format!("派生表包下载失败：{e}"))?;
     let app_prog = app.clone();
     tokio::task::spawn_blocking(move || {
         quartz_core::sunrise::prepare_device_no_jit(|done, total| {
             let _ = app_prog.emit(
                 "sunrise://progress",
                 &json!({
-                    "stage": format!("iOS 无 JIT 本地导出表（{done}/{total}）"),
+                    "stage": format!("C++17 无 JIT 资源装配（{done}/{total}）"),
                     "current": done as u64,
                     "total": total as u64,
                     "file": "",
