@@ -1,6 +1,8 @@
 <script lang="ts">
   import ProgressCard from "../components/ProgressCard.svelte";
   import ModrinthPanel from "../components/ModrinthPanel.svelte";
+  import ControlManage from "../components/ControlManage.svelte";
+  import PluginStudio from "../components/PluginStudio.svelte";
   import Icon from "../components/Icon.svelte";
   import {
     setSubTitle,
@@ -20,7 +22,14 @@
   } from "../store.svelte";
   import { KIND_LABELS } from "../types";
 
-  type Tab = "game" | Exclude<ModrinthKind, "saves"> | "saves" | "byid" | "favorites";
+  type Tab =
+    | "game"
+    | Exclude<ModrinthKind, "saves">
+    | "saves"
+    | "controls"
+    | "plugins"
+    | "byid"
+    | "favorites";
   let tab = $state<Tab>(downloadNav.tab as Tab);
   const rail: { id: Tab; label: string; icon: string; division?: boolean }[] = [
     { id: "game", label: "游戏", icon: "play" },
@@ -29,6 +38,8 @@
     { id: "resourcepack", label: "资源包", icon: "note" },
     { id: "saves", label: "存档", icon: "file" },
     { id: "shaderpack", label: "光影包", icon: "layers", division: true },
+    { id: "controls", label: "控件中心", icon: "settings" },
+    { id: "plugins", label: "插件中心", icon: "spark", division: true },
     { id: "byid", label: "按ID下载", icon: "search" },
     { id: "favorites", label: "收藏", icon: "star" },
   ];
@@ -360,6 +371,10 @@
         />
       {:else if tab === "saves"}
         <ModrinthPanel kind="saves" />
+      {:else if tab === "controls"}
+        <ControlManage />
+      {:else if tab === "plugins"}
+        <PluginStudio />
       {:else if tab === "byid"}
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">

@@ -56,6 +56,64 @@ export interface PluginBundle {
   files: string[];
 }
 
+export interface EnvRuntimeOverride {
+  kind: string;
+  customBin: string;
+  homeDir: string;
+  downloadUrl: string;
+  extraArgs: string[];
+  envVars: Record<string, string>;
+}
+
+export interface CustomPluginRenderer {
+  id: string;
+  name: string;
+  platform: string;
+  libName: string;
+  downloadUrl: string;
+  envVars: Record<string, string>;
+  description: string;
+}
+
+export interface PluginEnvConfig {
+  activeJre: string;
+  activeRenderer: string;
+  runtimes: Record<string, EnvRuntimeOverride>;
+  customRenderers: CustomPluginRenderer[];
+  globalEnv: Record<string, string>;
+}
+
+export interface DetectedRuntimeInfo {
+  kind: string;
+  label: string;
+  available: boolean;
+  source: string;
+  path: string;
+  version: string;
+  configuredBin: string;
+  configuredHome: string;
+  downloadUrl: string;
+}
+
+export interface DetectedRendererInfo {
+  id: string;
+  name: string;
+  platform: string;
+  installed: boolean;
+  active: boolean;
+  custom: boolean;
+  downloadUrl: string;
+  description: string;
+}
+
+export interface EnvironmentSnapshot {
+  platform: string;
+  arch: string;
+  runtimes: DetectedRuntimeInfo[];
+  renderers: DetectedRendererInfo[];
+  config: PluginEnvConfig;
+}
+
 export interface BackendHookPatch {
   pluginId: string;
   extraJvmArgs?: string[];
@@ -302,6 +360,26 @@ export async function loadOrHotReloadPlugin(pluginId: string, silent = false): P
             patch: { ...patch, pluginId },
           }),
         clearHooks: async () => invoke("plugin_clear_backend_hooks", { pluginId }),
+      },
+      env: {
+        detect: async () => invoke<EnvironmentSnapshot>("plugin_detect_environments"),
+        getConfig: async () => invoke<PluginEnvConfig>("plugin_get_env_config"),
+        saveConfig: async (config: PluginEnvConfig) =>
+          invoke<PluginEnvConfig>("plugin_save_env_config", { config }),
+        registerRenderer: async (renderer: CustomPluginRenderer) =>
+          invoke<PluginEnvConfig>("plugin_register_custom_renderer", { renderer }),
+        removeRenderer: async (id: string) =>
+          invoke<PluginEnvConfig>("plugin_remove_custom_renderer", { id }),
+        downloadRuntime: async (kind: string, url: string) =>
+          invoke<DetectedRuntimeInfo>("plugin_download_runtime", { kind, url }),
+        switchRenderer: async (id: string, isCustom = false) => {
+          if (!isCustom) {
+            await invoke("set_active_renderer", { id });
+          }
+          const cfg = await invoke<PluginEnvConfig>("plugin_get_env_config");
+          cfg.activeRenderer = id;
+          await invoke("plugin_save_env_config", { config: cfg });
+        },
       },
       storage: {
         get: async () => invoke<Record<string, unknown>>("plugin_get_storage", { id: pluginId }),
