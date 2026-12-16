@@ -2492,7 +2492,8 @@ function onModrinthProgress(p: DownloadProgress) {
 
 /* 参照实现 DownloadDialog 同款安装计划：目标实例多选 + 勾选依赖，逐目标串行执行 */
 export async function addonInstall(plan: AddonInstallPlan): Promise<boolean> {
-  if (plan.targets.length === 0) {
+  const isModpack = plan.kind === "modpack";
+  if (!isModpack && plan.targets.length === 0) {
     toast("请至少选择一个安装目标版本", "err");
     return false;
   }
@@ -2507,6 +2508,32 @@ export async function addonInstall(plan: AddonInstallPlan): Promise<boolean> {
     file: "",
     status: null,
   };
+  if (isModpack) {
+    try {
+      if (plan.platform === "curseforge") {
+        await invoke("curseforge_install", {
+          projectId: Number(plan.projectId),
+          fileId: Number(plan.versionId),
+          depFiles: [],
+          kind: plan.kind,
+          instanceId: null,
+        });
+      } else {
+        await invoke("modrinth_install", {
+          versionId: plan.versionId,
+          kind: plan.kind,
+          instanceId: null,
+          depVersionIds: null,
+          instanceName: plan.instanceName?.trim() || null,
+        });
+      }
+      return true;
+    } catch (e) {
+      modrinthState.progress.visible = false;
+      toast(String(e), "err");
+      return false;
+    }
+  }
   let ok = true;
   for (const target of plan.targets) {
     try {
@@ -2535,6 +2562,7 @@ export async function addonInstall(plan: AddonInstallPlan): Promise<boolean> {
           kind: plan.kind,
           instanceId: target,
           depVersionIds: plan.depVersionIds.length > 0 ? plan.depVersionIds : null,
+          instanceName: null,
         });
       }
       markInstalled(plan.platform, plan.projectId, [target]);

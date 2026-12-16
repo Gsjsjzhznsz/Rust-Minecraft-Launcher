@@ -398,8 +398,10 @@ export type AddonInstallPlan = {
   depVersionIds: string[];
   /** CF 勾选依赖文件（依赖文件属于其自身项目） */
   depFiles: { projectId: string; fileId: string }[];
-  /** 安装目标实例 id 列表（参照实现 DownloadDialog 目标版本多选） */
+  /** 安装目标实例 id 列表（参照实现 DownloadDialog 目标版本多选；整合包模式为空） */
   targets: string[];
+  /** 整合包新建独立版本的自定义名称（仅 kind === "modpack" 时使用） */
+  instanceName?: string;
 };
 export type MirrorSources = {
   gameSource: "auto" | "official" | "mirror";
