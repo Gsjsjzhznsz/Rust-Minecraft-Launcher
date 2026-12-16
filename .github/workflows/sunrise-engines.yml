@@ -15,6 +15,7 @@ on:
       - 'crates/sunrise-embed/**'
       - 'scripts/sunrise-embed.patch'
       - 'third_party/sunrise'
+      - 'native/hzr-cpp/**'
       - '.github/workflows/sunrise-engines.yml'
 
 permissions:
@@ -234,6 +235,16 @@ jobs:
 
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存·sunrise-prepare cargo 依赖与编译产物
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            third_party/sunrise/target
+          key: sunrise-tables-cargo-v1-${{ hashFiles('third_party/sunrise/Cargo.lock', 'third_party/sunrise/Cargo.toml') }}
+          restore-keys: sunrise-tables-cargo-v1-
 
       - name: 编译 C++17 quartz-tables-pack 工具
         run: |
