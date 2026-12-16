@@ -35,7 +35,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: 安装 JDK 25（sunrise-prepare 导出器所需）
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
@@ -86,9 +86,11 @@ jobs:
                           raise
                       time.sleep(1.5 * (attempt + 1))
 
-          manifest = json.loads(fetch("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"))
-          entry = next(v for v in manifest["versions"] if v["id"] == "26.3")
-          vj_bytes = fetch(entry["url"], OUT / "26.3.json", entry.get("sha1"))
+          lock = json.loads(pathlib.Path("third_party/sunrise/research-lock.json").read_text(encoding="utf-8"))
+          msha = lock["minecraft"]["manifest_sha1"]
+          ver = lock["minecraft"]["version"]
+          vj_url = f"https://piston-meta.mojang.com/v1/packages/{msha}/{ver}.json"
+          vj_bytes = fetch(vj_url, OUT / "26.3.json", msha)
           vj = json.loads(vj_bytes)
 
           tasks = [
