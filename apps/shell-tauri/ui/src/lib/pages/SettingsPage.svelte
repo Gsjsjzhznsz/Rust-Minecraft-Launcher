@@ -30,7 +30,7 @@
     switchRenderer,
   } from "../store.svelte";
   import ThemePicker from "../components/ThemePicker.svelte";
-  import { LANGS, getLang, setLang } from "../i18n";
+  import { LANGS, i18nState, getLangLabel, setLang } from "../i18n";
   import { feedbackState, setSfx, setHaptics } from "../feedback.svelte";
   import { quartzDispatch, type GraphicsSettings, type InputSettings } from "../quartz-api";
   import { toast } from "../store.svelte";
@@ -67,7 +67,8 @@
     setSubTitle(secFullNames[sec]);
   });
 
-  const currentLang = getLang();
+  const currentLang = $derived(i18nState.pref);
+  const resolvedLangLabel = $derived(getLangLabel(i18nState.lang));
   let jvmInput = $state("");
   let memSlider = $state(1024);
   let jvmInit = $state(false);
@@ -635,11 +636,20 @@
           <div class="card-title-row">
             <Icon name="settings" />
             <h3>语言 / Language</h3>
+            <span class="badge badge-dim">实时生效</span>
+            {#if currentLang === "auto"}
+              <span class="badge" data-no-i18n>{resolvedLangLabel}</span>
+            {/if}
           </div>
           <p class="page-sub">切换启动器界面语言（游戏与模组名称保持原文）。</p>
-          <div class="chip-row">
+          <div class="chip-row" data-no-i18n>
             {#each LANGS as l (l.id)}
-              <button class="chip" class:active={currentLang === l.id} onclick={() => setLang(l.id)}>
+              <button
+                class="chip"
+                class:active={currentLang === l.id}
+                title={l.subLabel}
+                onclick={() => setLang(l.id)}
+              >
                 {l.label}
               </button>
             {/each}
