@@ -1,4 +1,4 @@
-//! Rust FFI bridge to the native C++17 NCLR resource parser & assembler (`native/hzr-cpp`).
+//! Rust FFI bridge to the Quartz native C++17 resource assembler (`native/hzr-cpp`).
 //!
 //! Compiled statically into `quartz-core` via `build.rs` (`cc` crate) for iOS (`aarch64-apple-ios`),
 //! Android (`aarch64-linux-android`), and desktop targets. Android/iOS native layers can also call
@@ -119,6 +119,15 @@ extern "C" {
         data: *const u8,
         len: usize,
         summary_out: *mut RawClassSummary,
+        err_buf: *mut c_char,
+        err_buf_len: usize,
+    ) -> c_int;
+
+    fn hzr_cpp_pack_tables_dir(
+        src_dir: *const c_char,
+        minecraft_version: *const c_char,
+        out_bundle_path: *const c_char,
+        packed_files_out: *mut usize,
         err_buf: *mut c_char,
         err_buf_len: usize,
     ) -> c_int;
@@ -287,6 +296,36 @@ pub fn parse_classfile(bytes: &[u8]) -> Result<ClassSummary, String> {
         this_class: c_err(&raw.this_class),
         super_class: c_err(&raw.super_class),
     })
+}
+
+/// Packs derived structural tables from `src_dir` (e.g. official `sunrise-prepare`
+/// output) into a Quartz native QZT1 bundle at `out_bundle_path`, stripping all
+/// Mojang copyrighted assets and computing per-entry SHA-256 checksums.
+pub fn pack_tables_dir(
+    src_dir: &Path,
+    minecraft_version: &str,
+    out_bundle_path: &Path,
+) -> Result<usize, String> {
+    let c_src = path_to_c(src_dir)?;
+    let c_ver = CString::new(minecraft_version)
+        .map_err(|_| "minecraft_version contains interior NUL".to_string())?;
+    let c_out = path_to_c(out_bundle_path)?;
+    let mut packed: usize = 0;
+    let mut err = [0 as c_char; 2048];
+    let rc = unsafe {
+        hzr_cpp_pack_tables_dir(
+            c_src.as_ptr(),
+            c_ver.as_ptr(),
+            c_out.as_ptr(),
+            &mut packed,
+            err.as_mut_ptr(),
+            err.len(),
+        )
+    };
+    if rc != 0 {
+        return Err(c_err(&err));
+    }
+    Ok(packed)
 }
 
 #[cfg(test)]

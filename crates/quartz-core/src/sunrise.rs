@@ -289,6 +289,41 @@ pub async fn ensure_android_engine(client: &reqwest::Client) -> Result<PathBuf> 
 /// 从 IPA 中剥离，首次点击启动时由 runtime-assets 预发行版在线下载到 `<game_root>/sunrise/engine`。
 pub const IOS_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-ios-arm64.zip";
 
+/// Sunrise 26.3 纯派生结构表包（QZT1 格式，由官方 sunrise-prepare 在 CI 产出，
+/// 严格剥离全部 Mojang 版权素材，仅含方块/碰撞/注册表等派生元数据，供 iOS/Android
+/// 无 JIT 纯 C++17 引擎与用户设备本地下载的 client.jar + assets 合并装配）。
+pub const TABLES_BUNDLE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-tables-26.3.qzt";
+
+/// 设备本地缓存的 Quartz QZT1 派生表包路径。
+pub fn tables_bundle_path() -> PathBuf {
+    dir().join("tables").join(format!("sunrise-tables-{VANILLA_VERSION}.qzt"))
+}
+
+/// 确保派生结构表包已缓存到本地（若不存在则从 runtime-assets 下载并校验 QZT1 魔数）。
+pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
+    let dst = tables_bundle_path();
+    if dst.is_file() {
+        if let Ok(head) = std::fs::read(&dst) {
+            if head.len() >= 16 && (&head[..4] == b"QZT1" || &head[..6] == b"HZR3v1") {
+                return Ok(dst);
+            }
+        }
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = crate::mirror::get_bytes(client, TABLES_BUNDLE_URL).await?;
+    if bytes.len() < 16 || (&bytes[..4] != b"QZT1" && &bytes[..6] != b"HZR3v1") {
+        return Err(Error::Other(
+            "sunrise: 下载的派生表包魔数无效（期望 QZT1），请检查 runtime-assets 发布状态".into(),
+        ));
+    }
+    let tmp = dst.with_extension("qzt.part");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &dst)?;
+    Ok(dst)
+}
+
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
 pub const IOS_ENGINE_VERSION: &str = "2026.12.15-pr66-grabbed";
@@ -511,62 +546,22 @@ pub fn import_prepared(source: &std::path::Path) -> std::result::Result<ImportRe
     })
 }
 
-/// 设备端纯 Rust 无 JIT 全量导出（MIT 许可 `hzr-device` + `hzr-export-*`）：
-/// 直接读取用户设备从 Mojang 官方下载的 `client.jar` 与 `assets/`，在进程内
-/// 生成全部 28 张原版派生表（方块状态/行为/碰撞箱/遮挡/实体模型/渲染管线/
-/// 世界生成等），并写出 Sunrise 26.3 所需的 `sunrise-resources.json` 与
-/// `sunrise-prepare.json`（无需 JDK、无需 `exec`、零 JIT，iOS/Android/桌面通用）。
+/// 设备端纯 C++17 无 JIT 全量装配（Quartz 自研 `native/hzr-cpp`，零第三方 NCLR 代码）：
+/// 1) 校验本地已缓存的 Quartz `QZT1` 派生结构表包（由官方 `sunrise-prepare` 产出，不含任何 Mojang 版权素材）；
+/// 2) 全部在原生 C++17 引擎内完成：SHA-256 拆包校验、用户设备官方 `client.jar` 与 `assets/objects`
+///    SHA-1 解包提取、worldgen 19 包合成、完整性校验、原子目录切换以及 Sunrise 26.3 清单与流体补丁
+///    （无需 JDK、无需 `exec`、零 JIT，iOS/Android/桌面通用）。
 pub fn prepare_device_no_jit<F: Fn(usize, usize)>(on_progress: F) -> Result<()> {
-    let client_jar = client_jar_path();
-    if !client_jar.is_file() {
+    let bundle = tables_bundle_path();
+    if !bundle.is_file() {
         return Err(Error::Other(format!(
-            "sunrise: 找不到官方 client.jar（{}），请先完成官方资产下载",
-            client_jar.display()
+            "sunrise: 找不到本地派生表包（{}），请先完成派生表下载或导入",
+            bundle.display()
         )));
     }
-    let assets_root = assets_dir();
-    let objects_dir = assets_root.join("objects");
-    let index_path = resolve_asset_index_path(&assets_root)?;
-    let out = resources_dir();
-    let parent = out
-        .parent()
-        .ok_or_else(|| Error::Other(format!("无效资源目录：{}", out.display())))?;
-    let name = out
-        .file_name()
-        .ok_or_else(|| Error::Other(format!("无效资源目录名：{}", out.display())))?
-        .to_string_lossy()
-        .into_owned();
-    std::fs::create_dir_all(parent)?;
-    let staging = parent.join(format!(".{name}.assembling"));
-    let previous = parent.join(format!(".{name}.previous"));
-    for leftover in [&staging, &previous] {
-        if leftover.exists() {
-            std::fs::remove_dir_all(leftover)?;
-        }
-    }
-    std::fs::create_dir_all(&staging)?;
-
-    // 1) 从 client.jar 生成 28 张原版派生表至临时目录
-    hzr_device::tables::generate_with_progress(&client_jar, &staging, &on_progress)
-        .map_err(|e| Error::Other(format!("设备端字节码表导出失败：{e}")))?;
-
-    // 2) 由原生 C++17 引擎（native/hzr-cpp，iOS/Android 共用）完成：
-    //    NBT 共享 states 尾表与 occlusion 键恢复、JAR/资产库 SHA-1 解包、
-    //    worldgen 19 包合成、facts/model-states/gameplay-facts 重建、
-    //    完整性校验、原子目录切换以及 Sunrise 26.3 清单与流体兼容补丁。
-    crate::hzr_cpp::restore_generated_tables(&staging)
-        .map_err(|e| Error::Other(format!("C++ NBT 尾表恢复失败：{e}")))?;
-    crate::hzr_cpp::finish_assembly(&staging, &client_jar, &index_path, &objects_dir)
-        .map_err(|e| Error::Other(format!("C++ 资源装配失败：{e}")))?;
-    crate::hzr_cpp::forget_shared(&staging)
-        .map_err(|e| Error::Other(format!("C++ 清理临时表失败：{e}")))?;
-    crate::hzr_cpp::verify_resource_tree(&staging)
-        .map_err(|e| Error::Other(format!("C++ 资源树校验失败：{e}")))?;
-    crate::hzr_cpp::swap_into_place(&staging, &out)
-        .map_err(|e| Error::Other(format!("C++ 原子切换资源目录失败：{e}")))?;
-    crate::hzr_cpp::write_sunrise_manifests_and_compat(&out, VANILLA_VERSION)
-        .map_err(|e| Error::Other(format!("C++ 写入 Sunrise 清单失败：{e}")))?;
-    let _ = ensure_prepared_compat(&out)?;
+    on_progress(0, 3);
+    let _stats = prepare_from_hzr3_bundle_cpp(&bundle)?;
+    on_progress(3, 3);
     Ok(())
 }
 
