@@ -23,11 +23,15 @@
   import { hookState, clearHookTrace, runHookFilter } from "../plugins/hook-engine.svelte";
   import { toast } from "../store.svelte";
 
+  let { mode = "full" }: { mode?: "full" | "download" } = $props();
+
   type Tab = "list" | "repo" | "env" | "editor" | "wasm" | "hooks";
   let repoItems = $state<BuiltinPluginCatalogItem[]>([]);
   let repoCategory = $state<string>("全部");
+  let repoSearch = $state<string>("");
+  let repoLoading = $state<boolean>(false);
   let installingRepoId = $state<string | null>(null);
-  let tab = $state<Tab>("list");
+  let tab = $state<Tab>(mode === "download" ? "repo" : "list");
 
   // 新建空白插件
   let showCreate = $state(false);
@@ -86,7 +90,12 @@
   });
 
   async function loadRepoCatalog() {
-    repoItems = await listPluginRepo();
+    repoLoading = true;
+    try {
+      repoItems = await listPluginRepo();
+    } finally {
+      repoLoading = false;
+    }
   }
 
   const repoCategories = $derived([
@@ -94,18 +103,30 @@
     ...Array.from(new Set(repoItems.map((i) => i.category))),
   ]);
 
-  const filteredRepoItems = $derived(
-    repoCategory === "全部" ? repoItems : repoItems.filter((i) => i.category === repoCategory),
-  );
+  const isOnlineRepo = $derived(repoItems.some((i) => i.source === "online"));
+
+  const filteredRepoItems = $derived.by(() => {
+    const q = repoSearch.trim().toLowerCase();
+    return repoItems.filter((i) => {
+      if (repoCategory !== "全部" && i.category !== repoCategory) return false;
+      if (!q) return true;
+      return (
+        i.name.toLowerCase().includes(q) ||
+        i.id.toLowerCase().includes(q) ||
+        i.description.toLowerCase().includes(q) ||
+        i.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  });
 
   const installedIds = $derived(new Set(pluginState.list.map((p) => p.id)));
 
-  async function handleInstallRepo(id: string, name: string) {
-    installingRepoId = id;
+  async function handleInstallRepo(item: BuiltinPluginCatalogItem) {
+    installingRepoId = item.id;
     try {
-      await installRepoPlugin(id);
+      await installRepoPlugin(item.id, item.downloadUrl);
       await loadBackendHooks();
-      toast(`已安装并热重载插件：${name}`, "ok");
+      toast(`已安装并启用插件：${item.name}`, "ok");
     } catch (e) {
       toast(`安装失败：${String(e)}`, "err");
     } finally {
@@ -452,64 +473,77 @@
 </script>
 
 <div class="ps-root">
-  <div class="card panel card-decorated">
-    <StrokeDecor variant="corners" />
-    <StrokeDecor variant="watermark" icon="puzzle" />
-    <div class="card-title-row">
-      <span class="icon-chip"><Icon name="spark" size="sm" /></span>
-      <h3>插件系统 · 热重载 / WASM / Hook / 运行环境</h3>
-      <span class="badge" class:ok={hookState.ipcHookInstalled}>
-        {hookState.ipcHookInstalled ? "全局 IPC Hook 已挂载" : "演示模式"}
-      </span>
-      <span class="title-spacer"></span>
-      <button class="btn btn-sm btn-ghost" onclick={() => void reloadAllActive()}><Icon name="bolt" size="sm" /><span>全部热重载</span></button>
-    </div>
-    <p class="page-sub">
-      支持前端 JS/CSS 零刷新热重载、跨平台零 JIT WebAssembly 模块、全权限 Hook 拦截，以及 JRE / Node / Go / Python / Rust / Deno / Bun 运行环境与渲染器扩展配置。
-    </p>
+  {#if mode === "full"}
+    <div class="card panel">
+      <div class="card-title-row">
+        <span class="icon-chip"><Icon name="spark" size="sm" /></span>
+        <h3>插件系统</h3>
+        <span class="badge" class:ok={hookState.ipcHookInstalled}>
+          {hookState.ipcHookInstalled ? "IPC Hook 就绪" : "演示模式"}
+        </span>
+        <span class="title-spacer"></span>
+        <button class="btn btn-sm btn-ghost" onclick={() => void reloadAllActive()}><Icon name="bolt" size="sm" /><span>全部热重载</span></button>
+      </div>
 
-    <div class="ps-tabs">
-      <button class="chip ps-tab-chip" class:active={tab === "list"} onclick={() => (tab = "list")}>
-        <Icon name="puzzle" size="xs" /><span>已安装 ({pluginState.list.length})</span>
-      </button>
-      <button
-        class="chip ps-tab-chip"
-        class:active={tab === "repo"}
-        onclick={() => {
-          tab = "repo";
-          if (repoItems.length === 0) void loadRepoCatalog();
-        }}
-      >
-        <Icon name="download" size="xs" /><span>插件仓库 ({repoItems.length})</span>
-      </button>
-      <button
-        class="chip ps-tab-chip"
-        class:active={tab === "env"}
-        onclick={() => {
-          tab = "env";
-          if (!envSnapshot) void loadEnvironments();
-        }}
-      >
-        <Icon name="terminal" size="xs" /><span>环境与渲染器</span>
-      </button>
-      <button class="chip ps-tab-chip" class:active={tab === "editor"} onclick={() => (tab = "editor")}>
-        <Icon name="code" size="xs" /><span>热重载编辑器</span>
-      </button>
-      <button class="chip ps-tab-chip" class:active={tab === "wasm"} onclick={() => (tab = "wasm")}>
-        <Icon name="package" size="xs" /><span>WASM 沙箱 ({wasmRuntimes.length})</span>
-      </button>
-      <button
-        class="chip ps-tab-chip"
-        class:active={tab === "hooks"}
-        onclick={() => {
-          tab = "hooks";
-          void loadBackendHooks();
-        }}
-      >
-        <Icon name="link" size="xs" /><span>Hook 监控台 ({hookState.registrations.length})</span>
+      <div class="ps-tabs">
+        <button class="chip ps-tab-chip" class:active={tab === "list"} onclick={() => (tab = "list")}>
+          <Icon name="puzzle" size="xs" /><span>已安装 ({pluginState.list.length})</span>
+        </button>
+        <button
+          class="chip ps-tab-chip"
+          class:active={tab === "repo"}
+          onclick={() => {
+            tab = "repo";
+            if (repoItems.length === 0) void loadRepoCatalog();
+          }}
+        >
+          <Icon name="download" size="xs" /><span>在线仓库 ({repoItems.length})</span>
+        </button>
+        <button
+          class="chip ps-tab-chip"
+          class:active={tab === "env"}
+          onclick={() => {
+            tab = "env";
+            if (!envSnapshot) void loadEnvironments();
+          }}
+        >
+          <Icon name="terminal" size="xs" /><span>环境与渲染器</span>
+        </button>
+        <button class="chip ps-tab-chip" class:active={tab === "editor"} onclick={() => (tab = "editor")}>
+          <Icon name="code" size="xs" /><span>编辑器</span>
+        </button>
+        <button class="chip ps-tab-chip" class:active={tab === "wasm"} onclick={() => (tab = "wasm")}>
+          <Icon name="package" size="xs" /><span>WASM ({wasmRuntimes.length})</span>
+        </button>
+        <button
+          class="chip ps-tab-chip"
+          class:active={tab === "hooks"}
+          onclick={() => {
+            tab = "hooks";
+            void loadBackendHooks();
+          }}
+        >
+          <Icon name="link" size="xs" /><span>Hook ({hookState.registrations.length})</span>
+        </button>
+      </div>
+    </div>
+  {:else}
+    <div class="ps-dl-bar">
+      <div class="chip-row">
+        <button class="chip ps-tab-chip" class:active={tab === "repo"} onclick={() => (tab = "repo")}>
+          <Icon name="download" size="xs" /><span>在线仓库 ({repoItems.length})</span>
+        </button>
+        <button class="chip ps-tab-chip" class:active={tab === "list"} onclick={() => (tab = "list")}>
+          <Icon name="puzzle" size="xs" /><span>已安装 ({pluginState.list.length})</span>
+        </button>
+      </div>
+      <span class="title-spacer"></span>
+      <span class="badge" class:ok={isOnlineRepo}>{isOnlineRepo ? "仓库在线" : "离线内置"}</span>
+      <button class="btn btn-sm btn-ghost" disabled={repoLoading} onclick={() => void loadRepoCatalog()}>
+        <Icon name="refresh" size="xs" /><span>{repoLoading ? "刷新中…" : "刷新"}</span>
       </button>
     </div>
-  </div>
+  {/if}
 
   {#if tab === "list"}
     <div class="card panel">
@@ -612,57 +646,65 @@
     </div>
   {:else if tab === "repo"}
     <div class="card panel">
-      <div class="card-title-row">
-        <span class="icon-chip"><Icon name="download" size="sm" /></span>
-        <h3>内置官方插件仓库</h3>
-        <span class="badge ok">{repoItems.length} 款可用</span>
-      </div>
-      <p class="page-sub">
-        所有官方插件均支持一键安装、零刷新热重载与独立卸载；涵盖 JVM GC 调优、Sunrise 移动端防卡顿、BMCLAPI 镜像加速、崩溃规则包与极简描边主题工坊。
-      </p>
-
-      <div class="ps-tabs" style="margin-bottom: 12px;">
-        {#each repoCategories as cat (cat)}
-          <button
-            class="chip ps-tab-chip"
-            class:active={repoCategory === cat}
-            onclick={() => (repoCategory = cat)}
-          >
-            {cat}
-          </button>
-        {/each}
+      <div class="ps-repo-toolbar">
+        <div class="search-box" style="flex:1;min-width:180px">
+          <Icon name="search" />
+          <input placeholder="搜索插件名称或功能…" autocomplete="off" bind:value={repoSearch} />
+        </div>
+        <div class="chip-row">
+          {#each repoCategories as cat (cat)}
+            <button
+              class="chip ps-tab-chip"
+              class:active={repoCategory === cat}
+              onclick={() => (repoCategory = cat)}
+            >
+              {cat}
+            </button>
+          {/each}
+        </div>
       </div>
 
-      <div class="ps-list">
-        {#each filteredRepoItems as item (item.id)}
-          {@const installed = installedIds.has(item.id)}
-          <div class="ps-item">
-            <div class="ps-item-head">
-              <div>
-                <b class="ps-name" data-no-i18n>{item.name}</b>
-                <span class="badge">{item.category}</span>
-                {#if item.hasWasm}<span class="badge ok">WASM</span>{/if}
-                {#if installed}<span class="badge ok">已安装</span>{/if}
+      {#if repoLoading && repoItems.length === 0}
+        <p class="ps-empty">正在从官方仓库同步在线插件列表…</p>
+      {:else if filteredRepoItems.length === 0}
+        <p class="ps-empty">没有匹配的插件</p>
+      {:else}
+        <div class="ps-list">
+          {#each filteredRepoItems as item (item.id)}
+            {@const installed = installedIds.has(item.id)}
+            {@const page = pluginState.pages.find((pg) => pg.pluginId === item.id)}
+            <div class="ps-item">
+              <div class="ps-item-head">
+                <div class="ps-item-title-row">
+                  <b class="ps-name" data-no-i18n>{item.name}</b>
+                  <span class="badge">{item.category}</span>
+                  {#if item.hasWasm}<span class="badge ok">WASM</span>{/if}
+                  {#if installed}<span class="badge ok">已安装</span>{/if}
+                </div>
+                <div class="ps-item-btns">
+                  {#if page}
+                    <button class="btn btn-sm btn-ghost" onclick={() => openPluginPage(page.id)}>打开</button>
+                  {/if}
+                  <button
+                    class="btn btn-sm {installed ? 'btn-ghost' : 'btn-primary'}"
+                    disabled={installingRepoId === item.id}
+                    onclick={() => void handleInstallRepo(item)}
+                  >
+                    {installingRepoId === item.id ? "安装中…" : installed ? "更新" : "安装"}
+                  </button>
+                </div>
               </div>
-              <button
-                class="btn btn-sm {installed ? 'btn-ghost' : 'btn-primary'}"
-                disabled={installingRepoId === item.id}
-                onclick={() => void handleInstallRepo(item.id, item.name)}
-              >
-                {installingRepoId === item.id ? "安装中…" : installed ? "重新安装" : "一键安装"}
-              </button>
+              <p class="ps-desc">{item.description}</p>
+              <div class="ps-meta">
+                <span>v{item.version} · {item.author}</span>
+                {#each item.tags as tg (tg)}
+                  <span class="badge">{tg}</span>
+                {/each}
+              </div>
             </div>
-            <p class="ps-desc">{item.description}</p>
-            <div class="ps-meta">
-              <span>ID: {item.id}</span>
-              <span>v{item.version} · {item.author}</span>
-              {#each item.tags as tg (tg)}
-                <span class="badge">{tg}</span>
-              {/each}
-            </div>
-          </div>
-        {/each}
-      </div>
+          {/each}
+        </div>
+      {/if}
     </div>
   {:else if tab === "env"}
     <div class="card panel">
@@ -967,6 +1009,26 @@
 </div>
 
 <style>
+  .ps-dl-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .ps-repo-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .ps-item-title-row,
+  .ps-item-btns {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
   .ps-root { display: flex; flex-direction: column; gap: 12px; }
   .ps-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .ps-tab-chip { display: inline-flex; align-items: center; gap: 5px; }

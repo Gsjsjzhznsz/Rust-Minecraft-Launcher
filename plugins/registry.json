@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "repo": "Gsjsjzhznsz/Rust-Minecraft-Launcher",
+  "plugins": [
+    {
+      "id": "quartz-junk-cleaner",
+      "name": "启动器专业清理助手",
+      "version": "1.0.0",
+      "author": "Quartz Team",
+      "category": "维护",
+      "description": "专业分类扫描与一键清理：过期日志、崩溃转储、下载残留、Sunrise 装配临时目录与渲染缓存，严格保护存档、模组与活跃日志。",
+      "tags": ["垃圾清理", "空间释放", "安全扫描"],
+      "hasWasm": false,
+      "hooks": ["ui:home_widgets", "ui:page"],
+      "source": "online"
+    },
+    {
+      "id": "quartz-jvm-tuner",
+      "name": "JVM 性能调优大师",
+      "version": "1.0.0",
+      "author": "Quartz Team",
+      "category": "性能",
+      "description": "基于 WASM 内存预算计算与 G1GC / 低内存 / 高帧率三档预设，自动向 Java 启动参数注入低卡顿 GC 调优项。",
+      "tags": ["WASM", "JVM Hook", "GC 调优"],
+      "hasWasm": true,
+      "hooks": ["backend:jvm_args", "ui:home_widgets", "ui:page"],
+      "source": "online"
+    },
+    {
+      "id": "quartz-sunrise-optimizer",
+      "name": "Sunrise 移动端防卡顿助手",
+      "version": "1.0.0",
+      "author": "Quartz Team",
+      "category": "Sunrise",
+      "description": "针对安卓 / iOS 设备一键下发 Sunrise 低视距、低模拟距离与省电渲染选项，缓解创建世界卡顿与内存峰值。",
+      "tags": ["Sunrise", "防卡顿", "Hook"],
+      "hasWasm": false,
+      "hooks": ["backend:sunrise_options", "backend:crash_rules", "ui:page"],
+      "source": "online"
+    },
+    {
+      "id": "quartz-mirror-booster",
+      "name": "国内镜像与下载加速引擎",
+      "version": "1.0.0",
+      "author": "Quartz Team",
+      "category": "网络",
+      "description": "通过后端 URL 重写 Hook 将 Mojang、Fabric 与 Maven 官方地址自动切换至 BMCLAPI 高速镜像，支持一键启停。",
+      "tags": ["BMCLAPI", "URL Hook", "下载加速"],
+      "hasWasm": false,
+      "hooks": ["backend:url_rewrite", "ui:home_widgets", "ui:page"],
+      "source": "online"
+    },
+    {
+      "id": "quartz-crash-doctor",
+      "name": "扩展崩溃诊断规则包",
+      "version": "1.0.0",
+      "author": "Quartz Team",
+      "category": "诊断",
+      "description": "内置 8 条高频崩溃规则（Sodium/Iris 冲突、Mixin 注入失败、Java 主版本错配、Vulkan/EGL 丢失、Sunrise 世界生成 OOM 等）。",
+      "tags": ["崩溃分析", "正则规则", "Hook"],
+      "hasWasm": false,
+      "hooks": ["crash:after_analyze", "backend:crash_rules"],
+      "source": "online"
+    },
+    {
+      "id": "quartz-theme-studio",
+      "name": "极简描边主题工坊",
+      "version": "1.0.0",
+      "author": "Quartz Team",
+      "category": "外观",
+      "description": "零刷新 CSS 热重载配色器：内置黑曜冰蓝、暗夜翡翠、极光紫晶、琥珀流金、纯白极简 5 套描边主题与顶栏一键切换。",
+      "tags": ["CSS 热重载", "主题", "UI"],
+      "hasWasm": false,
+      "hooks": ["ui:topbar", "ui:page"],
+      "source": "online"
+    },
+    {
+      "id": "quartz-launch-guard",
+      "name": "启动统计与 IPC 审计器",
+      "version": "1.0.0",
+      "author": "Quartz Team",
+      "category": "工具",
+      "description": "实时拦截并统计启动器 IPC 调用与启动次数、最近版本与耗时，在主页展示轻量数据面板并写入独立存储。",
+      "tags": ["IPC Hook", "统计", "持久化"],
+      "hasWasm": false,
+      "hooks": ["ipc:before", "ui:home_widgets"],
+      "source": "online"
+    },
+    {
+      "id": "quartz-demo-powerpack",
+      "name": "Quartz PowerPack (WASM + Hook 示例)",
+      "version": "1.0.0",
+      "author": "Quartz Team",
+      "category": "开发",
+      "description": "官方全链路开发脚手架：演示前端热重载 UI 注入、真实 WebAssembly 计算、IPC Hook 拦截与原生后端补丁。",
+      "tags": ["WASM", "开发模板", "全权限"],
+      "hasWasm": true,
+      "hooks": ["ipc:before", "crash:after_analyze", "ui:home_widgets"],
+      "source": "online"
+    }
+  ]
+}

@@ -4,7 +4,7 @@
   import { motionMs } from "../motion";
   import Icon from "../components/Icon.svelte";
   import StrokeDecor from "../components/StrokeDecor.svelte";
-  import { pluginState } from "../plugins/plugin-manager.svelte";
+  import { pluginState, openPluginPage } from "../plugins/plugin-manager.svelte";
   import {
     launch,
     launchPhase,
@@ -242,8 +242,6 @@
 
     {#if instances.length === 0 && visibleVersionCards.length === 0}
       <div class="card panel home-empty card-decorated">
-        <StrokeDecor variant="corners" />
-        <StrokeDecor variant="watermark" icon="cube" />
         <div class="home-empty-icon"><Icon name="download" size="lg" /></div>
         <div class="home-empty-title">还没有安装任何 Minecraft 版本</div>
         <p class="home-empty-sub">选择正式版或搭配 Fabric / Forge / NeoForge 加载器，一键完成下载与配置。</p>
@@ -256,8 +254,16 @@
 
     <div class="home-grid">
       {#each pluginState.homeWidgets as pw (pw.pluginId + ":" + pw.id)}
-        <div class="card panel home-card card-decorated" data-plugin-widget={pw.pluginId}>
-          <StrokeDecor variant="watermark" icon="spark" />
+        {@const pg = pluginState.pages.find((p) => p.pluginId === pw.pluginId)}
+        <div
+          class="card panel home-card"
+          class:home-card-selectable={Boolean(pg)}
+          data-plugin-widget={pw.pluginId}
+          role={pg ? "button" : undefined}
+          tabindex={pg ? 0 : undefined}
+          onclick={() => pg && openPluginPage(pg.id)}
+          onkeydown={(e) => { if (pg && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openPluginPage(pg.id); } }}
+        >
           <div class="home-card-head">
             <span class="home-card-icon"><Icon name="spark" /></span>
             <div class="home-card-title">
@@ -271,8 +277,6 @@
         </div>
       {/each}
       <div class="card panel home-card card-decorated">
-        <StrokeDecor variant="corners" />
-        <StrokeDecor variant="watermark" icon="flame" />
         <div class="home-card-head">
           <span class="home-card-icon"><Icon name="flame" /></span>
           <div class="home-card-title">
@@ -283,7 +287,7 @@
             <span class="home-card-info">原生 Rust 引擎 · 无 JVM · 无 JIT</span>
           </div>
         </div>
-        <p class="home-card-desc">一键自动配置、高级画质调优与原生模组/光影/资源包管理</p>
+        <p class="home-card-desc">原生引擎 · 画质调优与模组管理</p>
         <div class="home-card-actions">
           <button class="btn btn-sm btn-ghost" onclick={() => showPage("versions")}><Icon name="layers" size="sm" /><span>资源</span></button>
           <button class="btn btn-sm btn-primary home-card-play" onclick={() => showPage("rustmc")}>
@@ -311,7 +315,6 @@
                 }
               }}
             >
-              <StrokeDecor variant="watermark" icon="box" />
               <button class="home-card-close" aria-label="从主页隐藏卡片" title="从主页隐藏（不删除游戏）" onclick={(e) => { e.stopPropagation(); removeCard(card.id); }}>×</button>
               <div class="home-card-head">
                 <span class="home-card-icon">{inst.name.slice(0, 1).toUpperCase()}</span>
@@ -344,7 +347,6 @@
           {/if}
         {:else}
           <div class="card panel home-card card-decorated">
-            <StrokeDecor variant="watermark" icon="server" />
             <button class="home-card-close" aria-label="从主页隐藏卡片" title="从主页隐藏" onclick={() => removeCard(card.id)}>×</button>
             <div class="home-card-head">
               <span class="home-card-icon server"><Icon name="server" /></span>

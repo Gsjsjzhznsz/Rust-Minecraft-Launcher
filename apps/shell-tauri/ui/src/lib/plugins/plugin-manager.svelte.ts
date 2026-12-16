@@ -38,6 +38,8 @@ export interface BuiltinPluginCatalogItem {
   tags: string[];
   hasWasm: boolean;
   hooks: string[];
+  downloadUrl?: string | null;
+  source?: string;
 }
 
 export interface PluginSummary {
@@ -617,8 +619,8 @@ export async function listPluginRepo(): Promise<BuiltinPluginCatalogItem[]> {
   }
 }
 
-export async function installRepoPlugin(id: string) {
-  const bundle = await invoke<PluginBundle>("plugin_install_repo", { id });
+export async function installRepoPlugin(id: string, downloadUrl?: string | null) {
+  const bundle = await invoke<PluginBundle>("plugin_install_repo", { id, downloadUrl: downloadUrl ?? null });
   await refreshPluginList();
   await loadOrHotReloadPlugin(bundle.manifest.id, false);
   return bundle;

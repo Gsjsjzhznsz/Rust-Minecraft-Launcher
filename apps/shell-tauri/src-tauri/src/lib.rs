@@ -5505,13 +5505,26 @@ async fn cleaner_clean(categories: Vec<String>) -> Result<quartz_core::cleaner::
 }
 
 #[tauri::command]
-fn plugin_list_repo() -> Vec<quartz_core::plugins::BuiltinPluginCatalogItem> {
-    quartz_core::plugins::list_builtin_plugin_catalog()
+async fn plugin_list_repo() -> Vec<quartz_core::plugins::BuiltinPluginCatalogItem> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("Quartz-Launcher")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    quartz_core::plugins::fetch_online_plugin_catalog(&client).await
 }
 
 #[tauri::command]
-fn plugin_install_repo(id: String) -> Result<quartz_core::plugins::PluginBundle, String> {
-    quartz_core::plugins::install_builtin_plugin(&id)
+async fn plugin_install_repo(
+    id: String,
+    download_url: Option<String>,
+) -> Result<quartz_core::plugins::PluginBundle, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent("Quartz-Launcher")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    quartz_core::plugins::install_repo_plugin_online(&client, &id, download_url.as_deref()).await
 }
 
 #[tauri::command]
