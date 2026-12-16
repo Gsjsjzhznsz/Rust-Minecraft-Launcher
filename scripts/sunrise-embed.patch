@@ -738,6 +738,239 @@ index 268d9743..4576e2e8 100644
                  None,
                  true,
              )
+diff --git a/crates/sunrise-client/src/embed.rs b/crates/sunrise-client/src/embed.rs
+new file mode 100644
+index 00000000..212ef1cb
+--- /dev/null
++++ b/crates/sunrise-client/src/embed.rs
+@@ -0,0 +1,227 @@
++//! In-process embedding for hosts with no winit loop (`docs/SUNRISE.md`'s stage two:
++//! iOS CAMetalLayer, Android Surface). `run_with`'s synchronous path parks the
++//! [`ClientGame`] here instead of running its loop; the host drives it with an
++//! [`EmbeddedLoop`] and injects its touch through the `embed_*` methods.
++//!
++//! The flow: the host sets the request, then runs the engine's own chain
++//! (`sunrise_game::main_embedded` → the mod host → `entry::start` → `run_with`), whose
++//! desktop branch delivers the game here; the host then takes it back and steps it.
++//! Everything between — logging, crash reports, mods, resource loading, the renderer
++//! on the host's surface — is the engine's own startup, unchanged.
++use crate::game::{EventLoopCtl, Game as ClientGame};
++use winit::event_loop::ControlFlow;
++
++use std::cell::{Cell, RefCell};
++use std::time::{Duration, Instant};
++
++/// The host's surface: how its `wgpu::Surface` is made and how big it is now
++/// (`sunrise_client_render`'s `SurfaceSource::External`, without its `unsafe`).
++pub struct ExternalSurface {
++    /// Makes the host's `wgpu::Surface` on the instance the device search opens;
++    /// called again when a lost surface must be reattached. The host owns the raw
++    /// target's lifetime.
++    pub make: crate::gfx::MakeExternalSurface,
++    /// The drawable size the host reports, in physical pixels.
++    pub size: [u32; 2],
++}
++
++thread_local! {
++    /// Set before the engine's chain runs; taken by `run_with`'s desktop branch.
++    static REQUEST: RefCell<Option<ExternalSurface>> = const { RefCell::new(None) };
++    /// A start was requested on this thread and has not been handed back to the
++    /// host yet. `REQUEST`/`DELIVERED` are transient slots (the desktop branch
++    /// takes `REQUEST` while the chain runs — run 48974246275's probe showed a
++    /// mid-chain panic then saw neither slot set, so `entry::start` fell into
++    /// the desktop crash path and the host died silently instead of reading
++    /// the error); this flag survives until the host takes the outcome.
++    static EMBED_START: Cell<bool> = const { Cell::new(false) };
++    /// The parked game, once the desktop branch delivered it (or its error).
++    static DELIVERED:
++        RefCell<Option<std::result::Result<Box<ClientGame<'static>>, String>>> =
++        const { RefCell::new(None) };
++}
++
++/// Asks the engine to start for this thread's host. Must be set before
++/// `sunrise_game::main_embedded` runs the chain, on the same thread.
++pub fn request_embedded(surface: ExternalSurface) {
++    EMBED_START.with(|flag| flag.set(true));
++    REQUEST.with(|request| *request.borrow_mut() = Some(surface));
++}
++
++pub(crate) fn take_request() -> Option<ExternalSurface> {
++    REQUEST.with(|request| request.borrow_mut().take())
++}
++
++pub(crate) fn deliver(game: ClientGame<'static>) {
++    DELIVERED.with(|slot| *slot.borrow_mut() = Some(Ok(Box::new(game))));
++}
++
++pub(crate) fn deliver_error(error: String) {
++    DELIVERED.with(|slot| *slot.borrow_mut() = Some(Err(error)));
++}
++
++/// Whether the desktop branch parked a game instead of running its loop, so
++/// `entry::start` must skip the engine shutdown that a finished run does.
++pub(crate) fn game_parked() -> bool {
++    DELIVERED.with(|slot| slot.borrow().is_some())
++}
++
++/// The parked game. `None` when the chain never reached the desktop branch (a bad
++/// command line, missing prepared resources) — its error text is in the log.
++pub fn take_embedded_game() -> Option<Result<Box<ClientGame<'static>>, String>> {
++    let outcome = DELIVERED.with(|slot| slot.borrow_mut().take());
++    if outcome.is_some() {
++        // The host has the result (game or error): a reused process's next
++        // start must re-arm through `request_embedded`.
++        EMBED_START.with(|flag| flag.set(false));
++    }
++    outcome
++}
++
++/// Whether this thread asked for an embedded start (so an error the chain returns
++/// belongs to the host, not to a process the engine should end).
++pub(crate) fn embed_requested() -> bool {
++    EMBED_START.with(|flag| flag.get())
++        || REQUEST.with(|request| request.borrow().is_some())
++        || DELIVERED.with(|slot| slot.borrow().is_some())
++}
++
++/// What the loop asked for after one step.
++#[derive(Debug, PartialEq, Eq)]
++pub enum Step {
++    /// Draw again after `Duration` (the game's own `ControlFlow` answer, one frame
++    /// at 50 ms unless the game asked for sooner — the headless loop's pacing).
++    Continue(Duration),
++    /// The game asked to end (its quit, `embed_close`): call
++    /// [`EmbeddedGame::finish`].
++    Exit,
++}
++
++/// The loop's side of `EventLoopCtl` — the headless loop's `HeadlessLoop`, for the
++/// host that steps the game.
++struct EmbeddedLoop {
++    exit: std::cell::Cell<bool>,
++    flow: std::cell::Cell<ControlFlow>,
++}
++
++impl EventLoopCtl for EmbeddedLoop {
++    fn exit(&self) {
++        self.exit.set(true);
++    }
++    fn set_control_flow(&self, flow: ControlFlow) {
++        self.flow.set(flow);
++    }
++}
++
++impl EmbeddedLoop {
++    /// When the step that started at `started` wants the next one: at the time the
++    /// game asked for (`WaitUntil`, as the closing save's polls do), else one frame
++    /// later — the headless loop's `next_step`.
++    fn next_step(&self, started: Instant) -> Instant {
++        match self.flow.get() {
++            ControlFlow::WaitUntil(at) => at,
++            ControlFlow::Poll => Instant::now(),
++            ControlFlow::Wait => started + Duration::from_millis(16),
++        }
++    }
++}
++
++/// The game a host drives: one engine `ClientGame` presenting into the host's
++/// surface, stepped by [`Self::step`], its touch injected through the `embed_*`
++/// methods.
++pub struct EmbeddedGame {
++    game: Box<ClientGame<'static>>,
++    ctl: EmbeddedLoop,
++}
++
++impl EmbeddedGame {
++    /// Takes the game the engine's chain parked. Call on the thread that ran
++    /// `sunrise_game::main_embedded`.
++    pub fn take() -> Result<Self, String> {
++        let game = take_embedded_game().ok_or_else(|| {
++            "Sunrise: the engine never reached its start (bad arguments or missing \
++             prepared resources; see the log)"
++                .to_owned()
++        })??;
++        Ok(Self {
++            game,
++            ctl: EmbeddedLoop {
++                exit: std::cell::Cell::new(false),
++                flow: std::cell::Cell::new(ControlFlow::Poll),
++            },
++        })
++    }
++
++    /// One loop pass: the game's idle (`about_to_wait`), then when it wants the next
++    /// one. The host sleeps for `Step::Continue`'s duration and calls again.
++    pub fn step(&mut self) -> Step {
++        let started = Instant::now();
++        self.ctl.flow.set(ControlFlow::Poll);
++        self.game.idle(&self.ctl);
++        if self.ctl.exit.get() {
++            return Step::Exit;
++        }
++        Step::Continue(
++            self.ctl
++                .next_step(started)
++                .checked_duration_since(Instant::now())
++                .unwrap_or_default(),
++        )
++    }
++
++    /// Ends the game the loop's own exit would: the closing save and the engine's
++    /// shutdown, after [`Step::Exit`].
++    pub fn finish(mut self) {
++        self.game.shut_down();
++        sunrise_hooks::engine::shutdown();
++        crate::logging::flush();
++    }
++
++    /// The pointer moved to the surface's pixel (`x`, `y`), in physical pixels.
++    pub fn pointer_move(&mut self, x: f32, y: f32) {
++        self.game.embed_pointer_move(&self.ctl, x, y);
++    }
++
++    /// A mouse button's edge: screens' widgets, and gameplay's attack/use when no
++    /// screen is open.
++    pub fn mouse_button(&mut self, button: winit::event::MouseButton, pressed: bool) {
++        self.game.embed_mouse_button(&self.ctl, button, pressed);
++    }
++
++    /// The wheel rolled `steps` lines (positive up) at the pointer's pixel.
++    pub fn scroll(&mut self, x: f32, y: f32, steps: f32) {
++        self.game.embed_scroll(&self.ctl, x, y, steps);
++    }
++
++    /// A key edge by the control socket's names (`w`, `space`, `esc`, `shift`).
++    pub fn key(&mut self, name: &str, pressed: bool) -> Result<(), Box<dyn std::error::Error>> {
++        self.game.embed_key(&self.ctl, name, pressed, false)
++    }
++
++    /// The player's look turned `yaw`/`pitch` degrees (positive pitch up).
++    pub fn turn(&mut self, yaw_degrees: f32, pitch_degrees: f32) {
++        self.game.embed_turn(yaw_degrees, pitch_degrees);
++    }
++
++    /// The host's surface went to the foreground (`true`) or the background.
++    pub fn focus(&mut self, focused: bool) {
++        self.game.embed_focus(&self.ctl, focused);
++    }
++
++    /// The host's surface resized to physical pixels.
++    pub fn resized(&mut self, width: u32, height: u32) {
++        self.game.embed_resized(&self.ctl, width, height);
++    }
++
++    /// The host asked the game to end: the closing save starts, `step` answers
++    /// `Exit` when it is done.
++    pub fn close(&mut self) {
++        self.game.embed_close(&self.ctl);
++    }
++
++    /// Whether the game is in active gameplay (no title or UI screen open) and
++    /// therefore expects grabbed-cursor / camera-look input.
++    pub fn is_grabbed(&self) -> bool {
++        self.game.embed_is_grabbed()
++    }
++}
 diff --git a/crates/sunrise-client/src/entry.rs b/crates/sunrise-client/src/entry.rs
 index f08ae344..1e0feb4c 100644
 --- a/crates/sunrise-client/src/entry.rs
@@ -988,6 +1221,282 @@ index 90b602bc..a68a5863 100644
      let name = name.to_ascii_lowercase();
      // The game's own names (`key.keyboard.w`), which a recording writes.
      if let Some(code) = sunrise_client::keybinds::key_code(&name) {
+diff --git a/crates/sunrise-client/src/game/runtime/embed.rs b/crates/sunrise-client/src/game/runtime/embed.rs
+new file mode 100644
+index 00000000..8360743b
+--- /dev/null
++++ b/crates/sunrise-client/src/game/runtime/embed.rs
+@@ -0,0 +1,270 @@
++//! Synthetic input for an embedded host: a game with no window and no winit loop
++//! (docs/SUNRISE.md's stage two — iOS CAMetalLayer, Android Surface). The host drives
++//! [`ClientGame::idle`] on its own loop (the headless loop's shape) and calls these
++//! between frames; everything arrives with `WindowId::dummy()` and
++//! [`InputOrigin::Agent`], the same route the control socket's commands take.
++//!
++//! The touch mapping is the host's job (a finger is a pointer): a drag moves the
++//! pointer ([`Self::embed_pointer_move`]), a tap clicks ([`Self::embed_mouse_button`]),
++//! a two-finger drag scrolls ([`Self::embed_scroll`]). While the world is open the
++//! pointer is captured like a desktop click captures it, and look turns come through
++//! [`Self::embed_turn`] (a raw mouse motion the OS never reported, as a pad's stick).
++use super::event_loop::EventLoopCtl;
++use super::*;
++use crate::game::input_trace;
++use sunrise_client::debug_keys::KeyAction;
++use sunrise_client::held::Source;
++use winit::event::{
++    DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
++};
++use winit::keyboard::KeyCode;
++use winit::window::WindowId;
++
++impl Game<'_> {
++    /// The pointer moved to the surface's pixel (`x`, `y`), in physical pixels — the
++    /// host reports the layer's scale itself (`QuartzRustMcUi`'s `contentsScale`).
++    #[inline(always)]
++    pub(crate) fn embed_pointer_move(&mut self, event_loop: &dyn EventLoopCtl, x: f32, y: f32) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::CursorMoved {
++                device_id: DeviceId::dummy(),
++                position: winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)),
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// A mouse button's edge, as the window's own event: it drives the open screen's
++    /// widgets and, with no screen over gameplay, the mouse's mappings (`MouseHandler
++    /// .onButton` — attack, use, the hotbar's drops). The press that reaches gameplay
++    /// captures the pointer, as on the desktop.
++    #[inline(always)]
++    pub(crate) fn embed_mouse_button(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        button: MouseButton,
++        pressed: bool,
++    ) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::MouseInput {
++                device_id: DeviceId::dummy(),
++                state: if pressed {
++                    ElementState::Pressed
++                } else {
++                    ElementState::Released
++                },
++                button,
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// The wheel rolled `steps` lines (positive up) at the pointer's pixel: a screen's
++    /// scrolling, the hotbar's slots, a bundle's wheel.
++    #[inline(always)]
++    pub(crate) fn embed_scroll(&mut self, event_loop: &dyn EventLoopCtl, x: f32, y: f32, steps: f32) {
++        self.embed_pointer_move(event_loop, x, y);
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::MouseWheel {
++                device_id: DeviceId::dummy(),
++                delta: MouseScrollDelta::LineDelta(0.0, steps),
++                phase: TouchPhase::Moved,
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// A physical key edge, named as the control socket names keys (`w`, `space`,
++    /// `esc`, `shift`, `f3`): the open screen's keys first (`dispatch_screen_key`),
++    /// else the keyboard's mappings (`KeyboardHandler.keyPress`) — movement, sneak,
++    /// the inventory. `repeat` holds a held key's auto-repeat.
++    #[inline(always)]
++    pub(crate) fn embed_key(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        name: &str,
++        pressed: bool,
++        repeat: bool,
++    ) -> Result<()> {
++        let Some(physical) = control::key_code(name) else {
++            return Err(format!("unknown key {name}").into());
++        };
++        self.embed_physical_key(event_loop, physical, pressed, repeat, name)
++    }
++
++    /// [`Self::embed_key`] with the key code already known; `name` is the socket's
++    /// name the single-letter edit shortcuts read (`ctrl a`).
++    #[inline(always)]
++    pub(crate) fn embed_physical_key(
++        &mut self,
++        _event_loop: &dyn EventLoopCtl,
++        physical: KeyCode,
++        pressed: bool,
++        repeat: bool,
++        name: &str,
++    ) -> Result<()> {
++        if pressed {
++            self.input_keyboard_used();
++            self.pad_radial_cancel();
++        }
++        if self.command_prompt.is_some() {
++            if pressed {
++                self.command_prompt_key(physical);
++            }
++            return Ok(());
++        }
++        if self.dialog_open() {
++            if pressed {
++                self.dialog_key(physical, None, None)?;
++            }
++            return Ok(());
++        }
++        if self.observed_screen_view().is_none()
++            && !self.title_input_active()
++            && !self.dialog_open()
++            && !self.prompt_open()
++        {
++            self.require_world()?;
++        }
++        crate::game::narrator::narrate_key(&mut self.narration, physical, pressed);
++        if self.sign_edit.is_some() {
++            if pressed {
++                self.sign_input(Some(physical), None);
++            }
++            return Ok(());
++        }
++        if self.book.is_some() && pressed {
++            let held = |k: [KeyCode; 2]| k.iter().any(|k| self.keys.raw(k));
++            let edit = if cfg!(target_os = "macos") {
++                held([KeyCode::SuperLeft, KeyCode::SuperRight])
++            } else {
++                held([KeyCode::ControlLeft, KeyCode::ControlRight])
++            };
++            let letter = name.chars().next().filter(|_| name.len() == 1);
++            let shift = held([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
++            if let Some(shortcut) =
++                sunrise_client::clipboard::edit_shortcut(letter, edit, shift, false)
++            {
++                self.book_shortcut(shortcut);
++                return Ok(());
++            }
++        }
++        self.press_modifier_key(physical, pressed);
++        if pressed {
++            self.physical_keys.insert(physical);
++            if self.debug_key(physical, KeyAction::Press) {
++                return Ok(());
++            }
++        } else {
++            self.physical_keys.remove(&physical);
++            self.debug_key(physical, KeyAction::Release);
++        }
++        if pressed && self.screen_key_pressed(physical, repeat) {
++            return Ok(());
++        }
++        self.native_panel_key_event(physical, pressed, repeat);
++        if pressed
++            && self.screen == Screen::Inventory
++            && (self.merchant_key(physical) || self.recipe_book_key(physical))
++        {
++            return Ok(());
++        }
++        let typing = matches!(
++            self.screen,
++            Screen::Chat | Screen::Options | Screen::CommandBlock | Screen::BlockEditor
++        );
++        if !typing && pressed && self.screen_key_post(physical, true, repeat) {
++            return Ok(());
++        }
++        let key = if typing && pressed {
++            physical
++        } else {
++            match self.settings.keys.translate(physical) {
++                Some(Ok(k)) => k,
++                Some(Err(button)) => {
++                    if self.screen == Screen::Playing
++                        && self.shared_default_acts(
++                            button,
++                            sunrise_client::keybinds::key_name(physical),
++                        )
++                    {
++                        self.mouse_mapping(button, pressed, Source::Agent)?;
++                    }
++                    return Ok(());
++                }
++                None => return Ok(()),
++            }
++        };
++        if pressed {
++            if repeat {
++                self.physical_keys.insert(physical);
++                self.mapped_key(key, true, true, key, Source::Agent)?;
++            } else {
++                self.control_key_down(key, physical)?;
++            }
++        } else {
++            self.control_key_up(key);
++            self.physical_keys.remove(&key);
++        }
++        Ok(())
++    }
++
++    /// The player's look turned `yaw` and `pitch` degrees (positive pitch up), as the
++    /// control socket's `turn` takes them: a touch drag's look, where no raw mouse
++    /// motion exists.
++    #[inline(always)]
++    pub(crate) fn embed_turn(&mut self, yaw_degrees: f32, pitch_degrees: f32) {
++        self.turn_player(
++            f64::from(yaw_degrees / 0.15),
++            f64::from(pitch_degrees / 0.15),
++        );
++    }
++
++    /// The host's surface went to the foreground (`true`) or the background: the same
++    /// focus a window reports, so pause-on-focus-loss and the key releases follow.
++    #[inline(always)]
++    pub(crate) fn embed_focus(&mut self, event_loop: &dyn EventLoopCtl, focused: bool) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::Focused(focused),
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// The host's surface resized to `width` x `height` physical pixels: the renderer's
++    /// swapchain follows.
++    #[inline(always)]
++    pub(crate) fn embed_resized(&mut self, event_loop: &dyn EventLoopCtl, width: u32, height: u32) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::Resized(winit::dpi::PhysicalSize::new(width.max(1), height.max(1))),
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// The host asked the game to end: the closing save, then the loop's exit flag
++    /// (`idle`'s `ControlFlow` answer), as a window's close button.
++    #[inline(always)]
++    pub(crate) fn embed_close(&mut self, event_loop: &dyn EventLoopCtl) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::CloseRequested,
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    /// Whether the client is in active gameplay (no title or UI screen open).
++    #[inline(always)]
++    pub(crate) fn embed_is_grabbed(&self) -> bool {
++        self.title.is_none() && self.screen == Screen::Playing
++    }
++}
 diff --git a/crates/sunrise-client/src/game/runtime/event_loop.rs b/crates/sunrise-client/src/game/runtime/event_loop.rs
 index 03239972..771685e9 100644
 --- a/crates/sunrise-client/src/game/runtime/event_loop.rs
