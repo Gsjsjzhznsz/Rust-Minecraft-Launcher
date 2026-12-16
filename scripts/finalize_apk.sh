@@ -63,6 +63,21 @@ EOF
 $STRIP_BIN -o /tmp/apkwork/libquartz_shell_lib-final.so /tmp/apkwork/libquartz_shell_lib.so
 echo "[pack] stripped: $(stat -c%s /tmp/apkwork/libquartz_shell_lib-final.so) bytes"
 
+# 1.5) 启动闪退防线：若 libquartz_shell_lib.so 未动态依赖 libc++_shared.so，
+#      则绝不允许残留未解析的 C++ ABI 符号（__cxa_throw / __gxx_personality_v0 等），
+#      否则 Android bionic dlopen 会在启动瞬间 UnsatisfiedLinkError 闪退。
+if [ -x "$NDKBIN/llvm-readelf" ] && [ -x "$NDKBIN/llvm-nm" ]; then
+  if ! "$NDKBIN/llvm-readelf" -d /tmp/apkwork/libquartz_shell_lib-final.so | grep -q 'libc++_shared.so'; then
+    BAD_SYMS=$("$NDKBIN/llvm-nm" -D --undefined-only /tmp/apkwork/libquartz_shell_lib-final.so       | grep -E '(__cxa_allocate_exception|__cxa_throw|__cxa_begin_catch|__cxa_end_catch|__cxa_guard_acquire|__gxx_personality_v0|_ZNSt6__ndk1)' || true)
+    if [ -n "$BAD_SYMS" ]; then
+      echo "[pack] ERROR: libquartz_shell_lib.so 存在未解析 C++ ABI 符号（会导致启动闪退）："
+      echo "$BAD_SYMS"
+      exit 1
+    fi
+    echo "[pack] C++ ABI 符号完整性校验通过（零未解析 __cxa/__gxx/__ndk1）"
+  fi
+fi
+
 # 2) repack（保留 STORED / external_attr / META-INF services）
 python3 /home/z/my-project/scripts/repack_apk.py /tmp/apkwork/quartz-repack.apk "$SRC_APK" 2>/dev/null \
   || QUARTZ_RAW_APK="$SRC_APK" python3 /home/z/my-project/scripts/repack_apk.py /tmp/apkwork/quartz-repack.apk

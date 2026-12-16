@@ -47,11 +47,17 @@ fn main() {
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "android" {
-        // Static C++ runtime avoids DT_NEEDED libc++_shared.so on libquartz_shell_lib.so,
-        // preventing `cargo tauri android` from symlinking a duplicate libc++_shared.so
-        // into src/main/jniLibs/ that collides with app/quartz-jni/.
+        // Static C++ runtime + libc++abi avoids DT_NEEDED libc++_shared.so on
+        // libquartz_shell_lib.so (no duplicate libc++_shared.so or NDK skew with
+        // app/quartz-jni/libc++_shared.so) while resolving all __cxa_* and
+        // __gxx_personality_v0 symbols required by Android bionic dlopen.
         build.cpp_link_stdlib("c++_static");
     }
 
     build.compile("hzr_cpp");
+
+    if target_os == "android" {
+        // Link order: libhzr_cpp -> libc++_static -> libc++abi.
+        println!("cargo:rustc-link-lib=static=c++abi");
+    }
 }
