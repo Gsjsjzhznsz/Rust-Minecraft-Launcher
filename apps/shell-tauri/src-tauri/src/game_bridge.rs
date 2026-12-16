@@ -2668,17 +2668,9 @@ unsafe fn run_game_from_spec(
                     // .../net/sf/jna/jna/5.17.0/jna-5.17.0.jar —— 按文件名精确
                     // 解析（"/jna-" 前缀会误命中 jna-platform/jna-win32 等）。
                     let file = entry.rsplit('/').next().unwrap_or("");
-                    let Some(stem) = file.strip_suffix(".jar") else {
-                        continue;
-                    };
-                    let Some(rest) = stem.strip_prefix("jna-") else {
-                        continue;
-                    };
-                    // jna-<ver>.jar 且 <ver> 全数字点分（jna-platform/jna-test 等被排除）
-                    let digits_ok =
-                        !rest.is_empty() && rest.split('.').all(|p| p.parse::<u32>().is_ok());
-                    if digits_ok {
-                        ver = Some(rest.to_string());
+                    if let Some(parsed) = quartz_core::jvmops::parse_jna_version_from_jar_name(file)
+                    {
+                        ver = Some(parsed);
                     }
                 }
             }

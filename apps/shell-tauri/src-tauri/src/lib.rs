@@ -6558,7 +6558,28 @@ fn build_plan_for(
     {
         let nd = plan.natives_dir.display().to_string();
         plan.jvm_args.push(format!("-Djava.library.path={nd}"));
-        plan.jvm_args.push(format!("-Djna.boot.library.path={nd}"));
+        // iOS JNA 引导库：MC 26.3 (JNA 5.17.0) 与 MC 26.4 (JNA 5.19.1-mojang) 若缺
+        // 签名 iOS libjnidispatch.dylib，JNA 会从 jar 解包 macOS Mach-O → dlopen
+        // incompatible platform (have 'macOS', need 'iOS') 必崩。
+        // 直接指向 .app 只读 bundle 内已签名的 ios-lwjgl/jna/<6|7>/（JNA 只读不写
+        // boot path；临时目录显式指到可写 {nd}/jna），并禁 jar 解包。
+        let jna_abi = jvmops::jna_native_abi_from_classpath(&plan.classpath);
+        let bundle_jna_dir = ios_lwjgl_root().join("jna").join(jna_abi);
+        if bundle_jna_dir.join("libjnidispatch.dylib").is_file() {
+            plan.jvm_args
+                .push(format!("-Djna.boot.library.path={}", bundle_jna_dir.display()));
+            plan.jvm_args.push("-Djna.nounpack=true".into());
+        } else {
+            plan.jvm_args.push(format!("-Djna.boot.library.path={nd}"));
+        }
+        plan.jvm_args.push(format!("-Djna.tmpdir={nd}/jna"));
+        // iOS 兼容 Agent：屏蔽 MC 26.3+ MacosUtil 对 AppKit / macOS libjcocoa.dylib 的调用，
+        // 避免 JNA 就绪后在 Window.<init> -> MacosUtil.disableCloseWindowMenuItem 处二次崩溃。
+        let compat_agent = ios_lwjgl_root().join("quartz-ios-compat-agent.jar");
+        if compat_agent.is_file() {
+            plan.jvm_args
+                .push(format!("-javaagent:{}", compat_agent.display()));
+        }
         let openal_lib = if plan.natives_dir.join("libopenal_impl.dylib").is_file() {
             "libopenal_impl.dylib"
         } else {

@@ -376,6 +376,49 @@ pub fn extract_natives(jar: &Path, dest: &Path) -> Result<usize> {
     Ok(count)
 }
 
+/// 从 jar 文件名中解析 JNA 主版本号（例如 `jna-5.17.0.jar` -> `"5.17.0"`，
+/// `jna-5.19.1-mojang.jar` -> `"5.19.1"`）。
+/// 排除 `jna-platform-*` / `jna-jpms-*` / `jna-test-*` 等非核心包。
+pub fn parse_jna_version_from_jar_name(filename: &str) -> Option<String> {
+    let stem = filename.strip_suffix(".jar")?;
+    let rest = stem.strip_prefix("jna-")?;
+    let numeric = rest.split('-').next().unwrap_or("");
+    let mut parts = numeric.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let _ = (major, minor);
+    if !numeric.split('.').all(|seg| !seg.is_empty() && seg.parse::<u32>().is_ok()) {
+        return None;
+    }
+    Some(numeric.to_string())
+}
+
+/// 根据 classpath 中的 `jna-<ver>.jar` 选择对应的 JNA 原生 ABI 大版本：
+/// - JNA < 5.15（如 5.12.x / 5.13.0 / 5.14.0）期望 JNI ABI 6.x（`"6"`）
+/// - JNA >= 5.15（如 5.15.0 / 5.17.0 / 5.19.1-mojang）期望 JNI ABI 7.x（`"7"`）
+/// 未命中时默认 `"7"`（适配 MC 1.21.1+ / 26.x）。
+pub fn jna_native_abi_from_classpath(classpath: &[PathBuf]) -> &'static str {
+    let mut detected: Option<(u32, u32)> = None;
+    for entry in classpath {
+        let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some(ver) = parse_jna_version_from_jar_name(name) {
+            let mut it = ver.split('.');
+            if let (Some(maj), Some(min)) = (
+                it.next().and_then(|s| s.parse::<u32>().ok()),
+                it.next().and_then(|s| s.parse::<u32>().ok()),
+            ) {
+                detected = Some((maj, min));
+            }
+        }
+    }
+    match detected {
+        Some((maj, min)) if maj < 5 || (maj == 5 && min < 15) => "6",
+        _ => "7",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,5 +598,43 @@ mod tests {
         assert_eq!(n, 1);
         assert!(dest.join("libtest.dylib").exists());
         assert!(!dest.join("META-INF").exists());
+    }
+
+    #[test]
+    fn parse_jna_version_handles_standard_and_mojang_suffix() {
+        assert_eq!(
+            parse_jna_version_from_jar_name("jna-5.13.0.jar").as_deref(),
+            Some("5.13.0")
+        );
+        assert_eq!(
+            parse_jna_version_from_jar_name("jna-5.17.0.jar").as_deref(),
+            Some("5.17.0")
+        );
+        assert_eq!(
+            parse_jna_version_from_jar_name("jna-5.19.1-mojang.jar").as_deref(),
+            Some("5.19.1")
+        );
+        assert_eq!(parse_jna_version_from_jar_name("jna-platform-5.17.0.jar"), None);
+        assert_eq!(parse_jna_version_from_jar_name("jna-jpms-5.19.1.jar"), None);
+        assert_eq!(parse_jna_version_from_jar_name("oshi-core-6.6.5.jar"), None);
+    }
+
+    #[test]
+    fn jna_native_abi_selects_6_or_7() {
+        let cp13 = vec![PathBuf::from("/libs/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar")];
+        assert_eq!(jna_native_abi_from_classpath(&cp13), "6");
+
+        let cp17 = vec![
+            PathBuf::from("/libs/net/java/dev/jna/jna/5.17.0/jna-5.17.0.jar"),
+            PathBuf::from("/libs/net/java/dev/jna/jna-platform/5.17.0/jna-platform-5.17.0.jar"),
+        ];
+        assert_eq!(jna_native_abi_from_classpath(&cp17), "7");
+
+        let cp19 = vec![PathBuf::from(
+            "/libs/net/java/dev/jna/jna/5.19.1-mojang/jna-5.19.1-mojang.jar",
+        )];
+        assert_eq!(jna_native_abi_from_classpath(&cp19), "7");
+
+        assert_eq!(jna_native_abi_from_classpath(&[]), "7");
     }
 }
