@@ -231,6 +231,19 @@
   let resLoading = $state(false);
   let resImporting = $state(false);
   let fileInputEl = $state<HTMLInputElement | null>(null);
+  let shotPreview = $state<{ name: string; url: string } | null>(null);
+
+  async function viewSunriseShot(name: string) {
+    try {
+      const url = await invoke<string>("read_screenshot_data", {
+        instanceId: "__sunrise__",
+        name,
+      });
+      shotPreview = { name, url };
+    } catch (e) {
+      toast(`读取截图失败：${String(e)}`, "err");
+    }
+  }
 
   const RES_TABS: { id: ResTab; label: string; accept: string }[] = [
     { id: "mods", label: "模组", accept: ".smod,.jar,.zip" },
@@ -1159,6 +1172,11 @@
                       {item.disabled ? "启用" : "禁用"}
                     </button>
                   {/if}
+                  {#if resTab === "screenshots" && !item.isDir}
+                    <button class="btn btn-sm" onclick={() => void viewSunriseShot(item.name)}>
+                      查看
+                    </button>
+                  {/if}
                   <button
                     class="btn btn-sm btn-danger"
                     onclick={() => deleteResItem(item.name)}
@@ -1173,6 +1191,18 @@
       </div>
     {/if}
   </div>
+
+  {#if shotPreview}
+    <div class="shot-modal" role="dialog" aria-modal="true" onclick={() => (shotPreview = null)}>
+      <div class="shot-card card panel" onclick={(e) => e.stopPropagation()}>
+        <div class="drawer-actions" style="border-top:0;padding-top:0;justify-content:space-between">
+          <b>{shotPreview.name}</b>
+          <button class="btn btn-sm btn-ghost" onclick={() => (shotPreview = null)}>关闭</button>
+        </div>
+        <img src={shotPreview.url} alt={shotPreview.name} class="shot-img" />
+      </div>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -1389,5 +1419,29 @@
   .disabled-item {
     opacity: 0.55;
     text-decoration: line-through;
+  }
+  .shot-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(0, 0, 0, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .shot-card {
+    max-width: min(92vw, 900px);
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+  }
+  .shot-img {
+    max-width: 100%;
+    max-height: 76vh;
+    object-fit: contain;
+    border-radius: 8px;
   }
 </style>

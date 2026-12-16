@@ -5,7 +5,9 @@
   import { closeFolderPanel, envState, folderState, toast } from "../store.svelte";
   import { motionMs } from "../motion";
 
-  const folders: { name: string; sub: string; icon: string }[] = [
+  let scope = $state<"java" | "sunrise">("java");
+
+  const javaFolders: { name: string; sub: string; icon: string }[] = [
     { name: "游戏目录", sub: "", icon: "folder" },
     { name: "版本", sub: "versions", icon: "grid" },
     { name: "存档", sub: "saves", icon: "file" },
@@ -17,13 +19,35 @@
     { name: "崩溃报告", sub: "crash-reports", icon: "note" },
   ];
 
+  const sunriseFolders: { name: string; sub: string; icon: string }[] = [
+    { name: "Sunrise 目录", sub: "game", icon: "folder" },
+    { name: "模组", sub: "game/mods", icon: "grid" },
+    { name: "资源包", sub: "game/resourcepacks", icon: "layers" },
+    { name: "光影包", sub: "game/shaderpacks", icon: "cube" },
+    { name: "存档", sub: "game/saves", icon: "file" },
+    { name: "屏幕截图", sub: "game/screenshots", icon: "note" },
+    { name: "修补产物", sub: "resources", icon: "cpu" },
+    { name: "图形配置", sub: "game/sunrise-graphics.txt", icon: "settings" },
+  ];
+
+  const folders = $derived(scope === "sunrise" ? sunriseFolders : javaFolders);
+
   let copiedName = $state<string | null>(null);
   let copiedTimer: number | undefined;
 
+  function scopeRoot() {
+    const raw = String(envState.gameDir ?? "");
+    if (!raw || raw === "读取中…" || raw.startsWith("获取失败")) return raw || "…";
+    const clean = raw.replace(/\/+$/, "");
+    if (scope === "java") return clean;
+    if (clean.endsWith("/.minecraft")) return `${clean.slice(0, -11)}/sunrise`;
+    return `${clean}/sunrise`;
+  }
+
   function fullPath(sub: string) {
-    const base = String(envState.gameDir ?? "");
-    if (!base || base === "读取中…" || base.startsWith("获取失败")) return base || "…";
-    return sub ? `${base.replace(/\/+$/, "")}/${sub}` : base;
+    const base = scopeRoot();
+    if (!base || base === "…" || base === "读取中…" || base.startsWith("获取失败")) return base;
+    return sub ? `${base}/${sub}` : base;
   }
 
   async function copyPath(name: string, sub: string) {
@@ -60,7 +84,11 @@
       <span class="title-spacer"></span>
       <button class="btn btn-sm btn-ghost" onclick={closeFolderPanel}>关闭</button>
     </div>
-    <div class="folder-path-line">{fullPath("")}</div>
+    <div class="chip-row">
+      <button class="chip" class:active={scope === "java"} onclick={() => (scope = "java")}>Java 版</button>
+      <button class="chip" class:active={scope === "sunrise"} onclick={() => (scope = "sunrise")}>Rust 26.3 (Sunrise)</button>
+    </div>
+    <div class="folder-path-line">{fullPath(scope === "sunrise" ? "game" : "")}</div>
     <div class="folder-list">
       {#each folders as f (f.name)}
         <button
