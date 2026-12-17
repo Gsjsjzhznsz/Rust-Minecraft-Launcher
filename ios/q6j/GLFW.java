@@ -16,7 +16,41 @@ public final class GLFW {
     private static GLFWFramebufferSizeCallbackI bufferSize;
     private static java.nio.ByteBuffer mode;
     private static org.lwjgl.PointerBuffer displays;
-    private static long display;
+    private static volatile GLFWErrorCallbackI errors;
+    private static void report(int code) {
+        long address=NativeWindow.error(code);
+        var handler=errors;
+        if(handler!=null) handler.invoke(code,address);
+    }
+    public static int glfwGetError(org.lwjgl.PointerBuffer description) {
+        if(description!=null) description.put(description.position(),NativeWindow.error(0));
+        return NativeWindow.consumeError();
+    }
+    public static GLFWErrorCallback glfwSetErrorCallback(GLFWErrorCallbackI callback) {
+        var old=errors;
+        errors=callback;
+        return old==null ? null : GLFWErrorCallback.create(old);
+    }
+    public static void glfwSetWindowTitle(long id,CharSequence title) {
+        require(id);
+        NativeWindow.title(id,title.toString());
+    }
+    public static void glfwSetWindowMonitor(long id,long monitor,int x,int y,int width,int height,int refresh) {
+        require(id);
+        if(monitor==-1 || NativeWindow.monitor(id,monitor,width,height)==-1) report(0x10004);
+    }
+    public static String glfwGetClipboardString(long id) {
+        require(window);
+        byte[] data=NativeWindow.clipboard(window,null);
+        if(data==null) { report(0x10009); return null; }
+        return new String(data,java.nio.charset.StandardCharsets.UTF_8);
+    }
+    public static void glfwSetClipboardString(long id,java.nio.ByteBuffer value) {
+        require(window);
+        byte[] data=new byte[value.remaining()];
+        value.duplicate().get(data);
+        if(NativeWindow.clipboard(window,data)==null) report(0x10009);
+    }
     public static double glfwGetTime() { return NativeWindow.time(); }
     public static void glfwGetFramebufferSize(long id,int[] width,int[] height) {
         require(id);
@@ -33,7 +67,7 @@ public final class GLFW {
         displays.put(0,id);
         return displays.duplicate();
     }
-    public static long glfwGetWindowMonitor(long id) { require(id); return display; }
+    public static long glfwGetWindowMonitor(long id) { require(id); return NativeWindow.monitor(id,-1,0,0); }
     private static void checkDisplay(long id) {
         if(id==0 || id!=glfwGetPrimaryMonitor()) throw new IllegalArgumentException("monitor");
     }
@@ -79,7 +113,7 @@ public final class GLFW {
         GLFW_OPENGL_PROFILE=0x22008, GLFW_OPENGL_CORE_PROFILE=0x32001;
     public static void glfwDefaultWindowHints() { NativeWindow.hint(0,0); }
     public static void glfwWindowHint(int hint,int value) {
-        if(!NativeWindow.hint(hint,value)) throw new UnsupportedOperationException("window hint "+hint);
+        if(!NativeWindow.hint(hint,value)) report(0x10003);
     }
     public static boolean glfwInit() {
         if(owner!=null) return Thread.currentThread()==owner;
@@ -95,7 +129,10 @@ public final class GLFW {
         if(owner!=Thread.currentThread() || window!=0) return 0;
         received=0;
         window=NativeWindow.open(w,h,monitor,share);
-        if(window!=0) display=monitor;
+        if(window!=0) {
+            glfwSetWindowMonitor(window,monitor,0,0,w,h,-1);
+            glfwSetWindowTitle(window,title);
+        } else report(0x10008);
         return window;
     }
     public static void glfwMakeContextCurrent(long id) {
@@ -196,7 +233,7 @@ public final class GLFW {
     }
     public static void glfwSetInputMode(long id,int mode,int value) {
         require(id);
-        if(!NativeWindow.inputMode(id,mode,value)) throw new UnsupportedOperationException("input mode "+mode);
+        if(!NativeWindow.inputMode(id,mode,value)) report(0x10003);
     }
     private static void dispatch(int kind,double a,double b) {
         if(kind==4 && keys!=null) keys.invoke(window,NativeWindow.translate((int)a),(int)a,(int)b&255,(int)b>>>8);
@@ -219,7 +256,7 @@ public final class GLFW {
         require(id);
         if(NativeWindow.mouse(id)!=0 && button!=null) button.invoke(id,0,0,0);
         NativeWindow.destroy(id);
-        windowSize=null; bufferSize=null; display=0;
+        windowSize=null; bufferSize=null;
         keys=null; chars=null; scroll=null; focus=null; enter=null; cursor=null; button=null; window=0;
     }
     public static void glfwTerminate() {

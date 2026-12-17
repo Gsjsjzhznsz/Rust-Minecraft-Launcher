@@ -6,6 +6,8 @@
 // Borrowed synchronously by the Java render thread, never a GLFWwindow.
 typedef struct QuartzFrame {
     QuartzWindow window;
+    void (*title)(const uint16_t *,int);
+    int (*paste)(const char *,char **);
     unsigned char keys[256];
     int (*drain)(QuartzEvent *,double);
     void (*integer)(unsigned,int *);

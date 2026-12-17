@@ -1,4 +1,8 @@
 #include "QuartzFrame.h"
+#ifdef __APPLE__
+extern void quartzWindowTitle(const uint16_t *,int);
+extern int quartzPaste(const char *,char **);
+#endif
 #include <stddef.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -23,7 +27,7 @@ static void probeViewport(QuartzFrame *f,int w,int h) {
     int side=w<h?w:h;
     f->viewport((w-side)/2,(h-side)/2,side,side);
     f->w=w; f->h=h;
-    LOG("Q7G framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
+    LOG("Q7H framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
 }
 
 static int pollFrame(QuartzFrame *f,const uint64_t **events) {
@@ -188,6 +192,9 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     glViewport(0,0,w,h);
     glClearColor(.04f,.08f,.2f,1);
     QuartzFrame state={
+#ifdef __APPLE__
+        .title=quartzWindowTitle,.paste=quartzPaste,
+#endif
         .refresh=refresh,.integer=glGetIntegerv,.viewport=glViewport,
         .ctx=ctx,.display=d,.surface=surface,.w=w,.h=h,.loc=loc,.lastTouch=-1,
         .getString=(void *)glGetString,.color=(void *)glClearColor,
@@ -207,7 +214,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q7G input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q7H input received=%d peak=%d",received,peak);
     if(layer) LOG("SWAP %d/150",frames);
 
     if(d){
@@ -218,6 +225,6 @@ done:
     }
     eglReleaseThread();
     LOG("ANGLE end");
-    if(verified!=2) LOG("Q7G render failure status=%d frames=%d verified=%d",status,frames,verified);
+    if(verified!=2) LOG("Q7H render failure status=%d frames=%d verified=%d",status,frames,verified);
     return verified==2 ? frames : status;
 }

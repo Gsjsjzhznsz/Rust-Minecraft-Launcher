@@ -20,6 +20,10 @@ int main(void) {
     assert(!quartzOpen(&w,640,480,3,3,0));
     assert(quartzOpen(&w,640,480,3,3,1));
     assert(!quartzOpen(&w,640,480,3,3,1));
+    assert(quartzSelectMonitor(&w,42,42,640,480));
+    assert(!quartzSelectMonitor(&w,42,99,640,480));
+    assert(!quartzSelectMonitor(&w,42,0,0,480) && w.monitor==42);
+    assert(quartzSelectMonitor(&w,42,0,640,480) && w.monitor==0);
     assert(!quartzMode(&w,0x33005,1));
     assert(quartzMode(&w,0x33001,0x34003));
     w.virtualX=30; w.virtualY=15;

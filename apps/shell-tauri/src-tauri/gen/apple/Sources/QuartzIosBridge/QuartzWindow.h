@@ -5,10 +5,17 @@
 typedef struct {
     int major,minor,profile,open,closing,x,y;
     int cursorMode;
+    uintptr_t monitor;
     double virtualX,virtualY;
     uint32_t transitions;
 } QuartzWindow;
 
+// The UIKit view always occupies the current screen. No desktop mode switch.
+static inline int quartzSelectMonitor(QuartzWindow *w,uintptr_t primary,uintptr_t monitor,int width,int height) {
+    if(!w->open || (monitor && primary!=monitor) || width<1 || height<1) return 0;
+    w->monitor=monitor;
+    return 1;
+}
 static inline void quartzDefaultHints(QuartzWindow *w) {
     w->major=1; w->minor=w->profile=0;
 }

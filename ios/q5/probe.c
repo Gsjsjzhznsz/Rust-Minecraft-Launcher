@@ -58,7 +58,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q7G C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q7H C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -172,4 +172,83 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_size(JNIEnv *env,jclass typ
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_interval(JNIEnv *env,jclass type,jint value) {
     return active && active->current()==active->ctx && active->interval(active->display,value);
+}
+
+// Execute the real parser with no credentials. Keep paths as Java strings.
+JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets) {
+    QuartzFrame *f=active;
+    if(!f || f->frames!=150 || f->verified!=2) return;
+    char width[16],height[16];
+    snprintf(width,sizeof width,"%d",f->w);
+    snprintf(height,sizeof height,"%d",f->h);
+    const char *values[]={"--version","1.20.1","--gameDir",NULL,"--assetsDir",NULL,
+                          "--assetIndex","5","--width",width,"--height",height};
+    jclass string=(*env)->FindClass(env,"java/lang/String");
+    if(!string) return;
+    int count=sizeof values/sizeof *values;
+    jobjectArray args=(*env)->NewObjectArray(env,count,string,NULL);
+    if(!args) return;
+    for(int i=0;i<count;i++) {
+        jstring value=values[i]?(*env)->NewStringUTF(env,values[i]):(i==3?root:assets);
+        if(!value) return;
+        (*env)->SetObjectArrayElement(env,args,i,value);
+        if((*env)->ExceptionCheck(env)) return;
+    }
+    jmethodID method=(*env)->GetStaticMethodID(env,main,"main","([Ljava/lang/String;)V");
+    if(method) (*env)->CallStaticVoidMethod(env,main,method,args);
+}
+
+#include <stdlib.h>
+#include <string.h>
+static _Thread_local int lastError;
+static _Thread_local const char *description;
+JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_error(JNIEnv *env,jclass type,jint code) {
+    if(code) {
+        lastError=code;
+        description=code==0x10003?"Unsupported input mode or hint":
+                    code==0x10004?"Invalid window or display parameters":
+                    code==0x10009?"Clipboard format unavailable":"Window operation failed";
+    }
+    return (jlong)(uintptr_t)description;
+}
+JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_consumeError(JNIEnv *env,jclass type) {
+    int code=lastError;
+    lastError=0;
+    description=NULL;
+    return code;
+}
+JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_monitor(JNIEnv *env,jclass type,jlong token,jlong monitor,jint w,jint h) {
+    QuartzFrame *f=lookup(token);
+    if(!f) return -1;
+    if(monitor!=-1 && !quartzSelectMonitor(&f->window,(uintptr_t)f->display,monitor,w,h)) return -1;
+    return (jlong)f->window.monitor;
+}
+JNIEXPORT void JNICALL Java_quartz_ios_NativeWindow_title(JNIEnv *env,jclass type,jlong token,jstring title) {
+    QuartzFrame *f=lookup(token);
+    if(!f || !f->title || !title) return;
+    const jchar *chars=(*env)->GetStringChars(env,title,NULL);
+    if(chars) {
+        f->title(chars,(*env)->GetStringLength(env,title));
+        (*env)->ReleaseStringChars(env,title,chars);
+    }
+}
+JNIEXPORT jbyteArray JNICALL Java_quartz_ios_NativeWindow_clipboard(JNIEnv *env,jclass type,jlong token,jbyteArray input) {
+    QuartzFrame *f=lookup(token);
+    if(!f || !f->paste) return NULL;
+    if(input) {
+        jsize length=(*env)->GetArrayLength(env,input);
+        char *data=calloc((size_t)length+1,1);
+        if(!data) return NULL;
+        (*env)->GetByteArrayRegion(env,input,0,length,(jbyte *)data);
+        int ok=!(*env)->ExceptionCheck(env) && f->paste(data,NULL);
+        free(data);
+        return ok?input:NULL;
+    }
+    char *text=NULL;
+    if(!f->paste(NULL,&text) || !text) return NULL;
+    size_t length=strlen(text);
+    jbyteArray result=length<=INT32_MAX?(*env)->NewByteArray(env,(jsize)length):NULL;
+    if(result) (*env)->SetByteArrayRegion(env,result,0,(jsize)length,(const jbyte *)text);
+    free(text);
+    return result;
 }

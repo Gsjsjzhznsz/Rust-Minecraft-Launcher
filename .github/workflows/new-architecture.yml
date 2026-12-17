@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q7G：Isolate probe packages and link OpenAL, STB and TinyFD'
+run-name: '⚠️[PrivateTest]⚠️Q7H：Invoke the vanilla client argument parser and extend native window services'
 on:
   push:
     branches: ['新架构']
@@ -65,7 +65,7 @@ jobs:
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q7G.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q7H.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -327,7 +327,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q7G.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q7H.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           for module in openal stb tinyfd; do
@@ -360,7 +360,8 @@ jobs:
           xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
           grep -w _Java_quartz_ios_runtime_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
           grep -w _Java_quartz_ios_runtime_QuartzProbe_render "$RUNNER_TEMP/q5.exports"
-          for fn in time display refresh current bind size interval pollEvents swapBuffers hint open closing mouse key translate label inputMode position destroy; do
+          grep -w _Java_quartz_ios_runtime_QuartzProbe_runEntry "$RUNNER_TEMP/q5.exports"
+          for fn in error consumeError monitor title clipboard time display refresh current bind size interval pollEvents swapBuffers hint open closing mouse key translate label inputMode position destroy; do
             grep -w "_Java_quartz_ios_NativeWindow_$fn" "$RUNNER_TEMP/q5.exports"
           done
           manifest="$PWD/ios/q2/angle.sha256"
@@ -381,13 +382,13 @@ jobs:
             grep -w _glDrawArrays "$RUNNER_TEMP/libGLESv2.exports"
           )
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q7G-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q7H-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT"
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q7G[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q7H[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -403,11 +404,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q7G.zip Quartz-JRE17-Q7G.js
-          unzip -tq Quartz-JRE17-Q7G.zip
+          zip -j Quartz-JRE17-Q7H.zip Quartz-JRE17-Q7H.js
+          unzip -tq Quartz-JRE17-Q7H.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q7G.zip
+          path: Quartz-JRE17-Q7H.zip
           archive: false
           if-no-files-found: error
