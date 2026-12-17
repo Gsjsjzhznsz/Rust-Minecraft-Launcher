@@ -2289,7 +2289,6 @@ async fn list_versions() -> Result<Vec<VersionInfo>, String> {
 }
 
 /// 本地已安装版本（versions/<v>/<v>.jar 存在即为已安装）。
-#[tauri::command]
 /// 检查单个版本 ID 是否可用（原版要求自身 jar；Fabric/Quilt/Forge/NeoForge 等继承版本要求 inheritsFrom 链可解析且基版本 jar 存在）。
 fn is_version_playable(name: &str) -> bool {
     if paths::version_jar(name).exists() {
@@ -2382,6 +2381,7 @@ fn resolve_instance_version(version_id: &str, instance_id: Option<&str>) -> Stri
     version_id.to_string()
 }
 
+#[tauri::command]
 fn list_installed_versions() -> Vec<String> {
     let dir = paths::versions_dir();
     let mut out = Vec::new();
