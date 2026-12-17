@@ -48,7 +48,7 @@ static QuartzFrame *lookup(jlong id) {
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass type,jint key,jint value) {
     if(!active) return JNI_FALSE;
-    fprintf(stderr,"Q8B WINDOW_HINT 0x%x=0x%x\n",key,value);
+    fprintf(stderr,"Q8C WINDOW_HINT 0x%x=0x%x\n",key,value);
     if(!key) { quartzDefaultHints(&active->window); return JNI_TRUE; }
     return quartzHint(&active->window,key,value);
 }
@@ -58,7 +58,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q8B C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q8C C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -253,4 +253,10 @@ JNIEXPORT jbyteArray JNICALL Java_quartz_ios_NativeWindow_clipboard(JNIEnv *env,
     if(result) (*env)->SetByteArrayRegion(env,result,0,(jsize)length,(const jbyte *)text);
     free(text);
     return result;
+}
+
+// LWJGL supplies a NUL-terminated ASCII name valid for this synchronous lookup.
+JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_resolve(JNIEnv *env,jclass type,jlong name,jlong original) {
+    if(!active || !active->resolve || !name) return original;
+    return (jlong)(uintptr_t)active->resolve((const char *)(uintptr_t)name,(void *)(uintptr_t)original);
 }

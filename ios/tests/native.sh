@@ -16,8 +16,9 @@ native_test jvm ios/tests/jvm.c "$bridge/QuartzJVM.c" & jvm=$!
 native_test gate ios/q6d/gate_test.c & gate=$!
 native_test input ios/tests/input_batch.c & input=$!
 native_test window ios/tests/window.c & window=$!
+native_test gl ios/tests/gl_compat.c & gl=$!
 status=0
-for pid in "$policy" "$log" "$backend" "$jvm" "$gate" "$input" "$window"; do
+for pid in "$policy" "$log" "$backend" "$jvm" "$gate" "$input" "$window" "$gl"; do
   wait "$pid" || status=1
 done
 exit "$status"

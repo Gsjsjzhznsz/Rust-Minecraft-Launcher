@@ -16,6 +16,7 @@ extern int quartzPaste(const char *,char **);
 #define E(...) LOAD(e,__VA_ARGS__)
 #define G(...) LOAD(g,__VA_ARGS__)
 #define CHECK(call) if (!(call)) { LOG("EGL fail %s error=%x",#call,eglGetError()); goto done; }
+#include "QuartzGLCompat.h"
 
 extern int quartz_input_snapshot(const uint64_t **events);
 extern void pojavRewindEvents(void);
@@ -47,18 +48,18 @@ static uint64_t quartzNowNs(void) {
 
 static int presentFrame(QuartzFrame *f) {
     if(!boundFrame(f)) {
-        LOG("Q8B GAME_SWAP unbound after=%d",f->frames);
+        LOG("Q8C GAME_SWAP unbound after=%d",f->frames);
         return 0;
     }
     if(!f->swap(f->display,f->surface)) {
-        LOG("Q8B GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
+        LOG("Q8C GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
         return 0;
     }
     if(f->pending) pojavRewindEvents();
     f->pending=0;
     ++f->frames;
     if(quartzFrameMilestone(f->frames))
-        LOG("Q8B GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
+        LOG("Q8C GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
             (unsigned long long)((quartzNowNs()-f->startedNs)/1000000),f->received);
     return 1;
 }
@@ -124,7 +125,9 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
         if(!(mask&1)){LOG("Core profile unavailable");goto done;}
     }
     glViewport(0,0,w,h);
+    if(!quartzGLPrepare(g)) goto done;
     QuartzFrame state={
+        .resolve=quartzGLResolve,
 #ifdef __APPLE__
         .title=quartzWindowTitle,.paste=quartzPaste,
 #endif
@@ -143,8 +146,8 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q8B input received=%d peak=%d",received,peak);
-    if(layer) LOG("Q8B GAME_END swaps=%d",frames);
+    if(layer) LOG("Q8C input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q8C GAME_END swaps=%d",frames);
 
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);

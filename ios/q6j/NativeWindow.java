@@ -3,6 +3,7 @@ package quartz.ios;
 // Loaded with QuartzProbe by the owner of libQuartzProbe.
 public final class NativeWindow {
     private NativeWindow() {}
+    public static native long resolve(long name,long original);
     public static native long error(int code);
     public static native int consumeError();
     public static native long monitor(long token,long monitor,int width,int height);

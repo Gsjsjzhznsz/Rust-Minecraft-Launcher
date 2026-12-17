@@ -16,14 +16,16 @@ public final class GLCheck {
         if (ptr == 0) throw new IllegalStateException("missing GL_VERSION");
         String expected = MemoryUtil.memASCII(ptr);
         try {
-            GL.create(Library.loadNative(GLCheck.class,"org.lwjgl.opengl",System.getProperty("quartz.gl.path")));
+            var library=Library.loadNative(GLCheck.class,"org.lwjgl.opengl",System.getProperty("quartz.gl.path"));
+            GL.create((org.lwjgl.system.FunctionProvider) name ->
+                quartz.ios.NativeWindow.resolve(MemoryUtil.memAddress(name),library.getFunctionAddress(name)));
             GLCapabilities caps=GL.createCapabilities();
             String actual=GL11.glGetString(GL11.GL_VERSION);
-            System.err.println("Q8B GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
+            System.err.println("Q8C GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
             if(!expected.equals(actual)) throw new IllegalStateException("GL version mismatch");
 
         } catch (LinkageError | RuntimeException problem) {
-            System.err.println("Q8B GL_INIT_FAILED");
+            System.err.println("Q8C GL_INIT_FAILED");
             throw problem;
         }
         return expected;
