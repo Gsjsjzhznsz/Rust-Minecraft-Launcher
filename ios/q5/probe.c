@@ -3,7 +3,7 @@
 #include <jni.h>
 #include <dlfcn.h>
 
-// Match QuartzRuntimeProbe.m bit order. Lookup only, never call an unverified ABI.
+// Verify the two exported game hooks in the running process.
 JNIEXPORT jint JNICALL Java_quartz_ios_runtime_QuartzProbe_bridgeMask(JNIEnv *env, jclass type) {
     const char *names[] = {"quartz_q6_render","pojavRewindEvents"};
     jint mask = 0;
@@ -37,8 +37,7 @@ static int check_gl(void *context, QuartzFrame *f) {
     clock_gettime(CLOCK_MONOTONIC,&origin);
     active=f;
     jint result=(*env)->CallStaticIntMethod(env,call->type,call->method,
-        (jlong)(uintptr_t)f->getString,(jlong)(uintptr_t)f->color,(jlong)(uintptr_t)f->clear,
-        (jlong)(uintptr_t)f->draw,(jlong)(uintptr_t)f->ctx);
+        (jlong)(uintptr_t)f->getString);
     active=NULL;
     return (*env)->ExceptionCheck(env) ? -24 : result;
 }
@@ -49,6 +48,7 @@ static QuartzFrame *lookup(jlong id) {
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass type,jint key,jint value) {
     if(!active) return JNI_FALSE;
+    fprintf(stderr,"Q8A WINDOW_HINT 0x%x=0x%x\n",key,value);
     if(!key) { quartzDefaultHints(&active->window); return JNI_TRUE; }
     return quartzHint(&active->window,key,value);
 }
@@ -58,7 +58,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q7H C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q8A C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -145,7 +145,7 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_swapBuffers(JNIEnv *env,
 
 JNIEXPORT jint JNICALL Java_quartz_ios_runtime_QuartzProbe_render(JNIEnv *env, jclass type) {
     int (*draw)(QuartzGLCheck,void *) = dlsym(RTLD_DEFAULT, "quartz_q6_render");
-    struct JavaCall call = {env,type,(*env)->GetStaticMethodID(env,type,"checkGL","(JJJJJ)I")};
+    struct JavaCall call = {env,type,(*env)->GetStaticMethodID(env,type,"checkGL","(J)I")};
     if (!call.method) return -16;
     return draw ? draw(check_gl,&call) : -10;
 }
@@ -174,15 +174,17 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_interval(JNIEnv *env,jcl
     return active && active->current()==active->ctx && active->interval(active->display,value);
 }
 
-// Execute the real parser with no credentials. Keep paths as Java strings.
+// Use vanilla demo mode without any account credentials. Keep paths as Java strings.
 JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets) {
     QuartzFrame *f=active;
-    if(!f || f->frames!=150 || f->verified!=2) return;
+    if(!f || !f->ctx) return;
     char width[16],height[16];
     snprintf(width,sizeof width,"%d",f->w);
     snprintf(height,sizeof height,"%d",f->h);
     const char *values[]={"--version","1.20.1","--gameDir",NULL,"--assetsDir",NULL,
-                          "--assetIndex","5","--width",width,"--height",height};
+                          "--assetIndex","5","--width",width,"--height",height,
+                          "--demo","--username","QuartzDemo","--accessToken","0",
+                          "--uuid","00000000000000000000000000000000"};
     jclass string=(*env)->FindClass(env,"java/lang/String");
     if(!string) return;
     int count=sizeof values/sizeof *values;

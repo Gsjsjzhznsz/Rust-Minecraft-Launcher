@@ -21,6 +21,9 @@ static inline void quartzDefaultHints(QuartzWindow *w) {
 }
 static inline int quartzHint(QuartzWindow *w,int hint,int value) {
     switch(hint) {
+        case 0x22001: return value==0x30001; // Desktop OpenGL only
+        case 0x22006: return value==0 || value==1; // Core profile excludes legacy operations
+        case 0x2200b: return value==0x36001 || value==0x36002; // native or EGL
         case 0x22002: w->major=value; break;
         case 0x22003: w->minor=value; break;
         case 0x22008: w->profile=value; break;

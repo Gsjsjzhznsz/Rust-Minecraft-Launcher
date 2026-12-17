@@ -3038,13 +3038,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
-name = "quartz-bridge"
-version = "0.1.0"
-dependencies = [
- "jni-sys 0.3.1",
-]
-
-[[package]]
 name = "quartz-core"
 version = "0.1.0"
 dependencies = [
@@ -3085,7 +3078,6 @@ dependencies = [
  "jni-sys 0.3.1",
  "libc",
  "ndk-context",
- "quartz-bridge",
  "quartz-core",
  "quartz-rustmc",
  "reqwest 0.12.28",

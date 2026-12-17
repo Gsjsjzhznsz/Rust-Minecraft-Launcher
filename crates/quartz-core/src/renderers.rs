@@ -1768,22 +1768,4 @@ mod tests {
         // Android 条目全部 source 就绪（对照：iOS 全 None）
         assert!(android.iter().all(|s| s.source.is_some()));
     }
-
-    /// quartz-bridge ios_bridge.rs egl_lib_for_pack 映射与本目录 egl_lib
-    /// 字段同源钉死（文本级互指：quartz-bridge 不依赖 quartz-core，两侧
-    /// 各自测试双向防漂移 —— 对齐 renderers.rs↔bridge.rs 的既有测试手法）。
-    #[test]
-    fn ios_egl_lib_matches_bridge_mapping() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crates/quartz-bridge/src/ios_bridge.rs");
-        let raw = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("ios_bridge.rs 缺失 {}：{e}", path.display()));
-        for s in catalog_ios() {
-            let needle = format!("\"{}\" => Some(\"{}\")", s.id, s.egl_lib);
-            assert!(
-                raw.contains(&needle),
-                "quartz-bridge egl_lib_for_pack 缺映射 {needle}（pack_id→dylib 双源漂移）"
-            );
-        }
-    }
 }

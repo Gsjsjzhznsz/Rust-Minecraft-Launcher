@@ -14,6 +14,9 @@ int main(void) {
     assert(quartzFramebufferEvent(0,1,1)==0);
     QuartzWindow w={0};
     quartzDefaultHints(&w);
+    assert(quartzHint(&w,0x22001,0x30001) && !quartzHint(&w,0x22001,0x30002));
+    assert(quartzHint(&w,0x2200b,0x36001) && !quartzHint(&w,0x2200b,0));
+    assert(quartzHint(&w,0x22006,1) && !quartzHint(&w,0x22006,2));
     assert(quartzHint(&w,0x22002,3) && quartzHint(&w,0x22003,2));
     assert(quartzHint(&w,0x22008,0x32001));
     assert(!quartzOpen(&w,640,480,3,1,1));

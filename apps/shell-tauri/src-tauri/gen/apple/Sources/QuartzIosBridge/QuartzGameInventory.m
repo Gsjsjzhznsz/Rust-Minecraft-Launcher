@@ -1,4 +1,4 @@
-#import "QuartzRuntimeProbe.h"
+#import "QuartzLog.h"
 #include "QuartzFiles.h"
 
 // Read-only inventory of Quartz's canonical vanilla layout. No account or save data.
@@ -31,7 +31,7 @@ static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
     BOOL vanilla=[version[@"id"] isEqual:@"1.20.1"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7H GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q8A GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
     if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=@"1.20.1";
@@ -64,18 +64,18 @@ static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
             missing++;
             if(firstMissing && !*firstMissing) *firstMissing=relative.lastPathComponent;
             if(missing<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q7H LIB_MISMATCH file=%@ expected=%@ actual=%lld",
+                @"Q8A LIB_MISMATCH file=%@ expected=%@ actual=%lld",
                 relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7H LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        @"Q8A LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
         present,missing,lwjgl,conditional,unknown]);
 
     if(firstMissing) return portable.array;
     NSString *indexID=dict(version[@"assetIndex"])[@"id"];
     if(![indexID isKindOfClass:NSString.class] || !quartzAssetIndex(indexID.UTF8String)) {
-        quartz_probe_event(@"Q7H ASSETS invalid_index_id");
+        quartz_probe_event(@"Q8A ASSETS invalid_index_id");
         return portable.array;
     }
     NSString *index=[mc stringByAppendingPathComponent:
@@ -94,7 +94,7 @@ static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q7H ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
+        @"Q8A ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
         indexID,objects!=nil,checked,missingAssets]);
     return portable.array;
 }

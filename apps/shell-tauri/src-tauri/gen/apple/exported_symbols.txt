@@ -1,14 +1,3 @@
 _main
-_pojavInit
-_pojavCreateContext
-_pojavGetCurrentContext
-_pojavMakeCurrent
-_pojavSwapBuffers
-_pojavSwapInterval
-_pojavSetWindowHint
-_pojavTerminate
-_pojavStartPumping
-_pojavPumpEvents
-_pojavStopPumping
 _quartz_q6_render
 _pojavRewindEvents

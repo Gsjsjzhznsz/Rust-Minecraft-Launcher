@@ -13,6 +13,31 @@ public final class GLFW {
     private static GLFWCursorPosCallbackI cursor;
     private static GLFWMouseButtonCallbackI button;
     private static GLFWWindowSizeCallbackI windowSize;
+    // The primary screen and origin are fixed for the lifetime of this surface.
+    private static GLFWMonitorCallbackI monitorsChanged;
+    private static GLFWWindowPosCallbackI moved;
+    private static GLFWDropCallbackI dropped;
+    public static GLFWMonitorCallback glfwSetMonitorCallback(GLFWMonitorCallbackI cb) {
+        var previous=monitorsChanged;
+        monitorsChanged=cb;
+        return previous==null ? null : GLFWMonitorCallback.create(previous);
+    }
+    public static GLFWWindowPosCallback glfwSetWindowPosCallback(long id,GLFWWindowPosCallbackI cb) {
+        require(id);
+        var previous=moved;
+        moved=cb;
+        return previous==null ? null : GLFWWindowPosCallback.create(previous);
+    }
+    public static GLFWDropCallback glfwSetDropCallback(long id,GLFWDropCallbackI cb) {
+        require(id);
+        var previous=dropped;
+        dropped=cb;
+        return previous==null ? null : GLFWDropCallback.create(previous);
+    }
+    public static void glfwSetWindowIcon(long id,GLFWImage.Buffer images) {
+        require(id);
+        System.err.println("Q8A UIKit uses the installed application icon");
+    }
     private static GLFWFramebufferSizeCallbackI bufferSize;
     private static java.nio.ByteBuffer mode;
     private static org.lwjgl.PointerBuffer displays;
@@ -256,11 +281,11 @@ public final class GLFW {
         require(id);
         if(NativeWindow.mouse(id)!=0 && button!=null) button.invoke(id,0,0,0);
         NativeWindow.destroy(id);
-        windowSize=null; bufferSize=null;
+        windowSize=null; bufferSize=null; moved=null; dropped=null;
         keys=null; chars=null; scroll=null; focus=null; enter=null; cursor=null; button=null; window=0;
     }
     public static void glfwTerminate() {
         if(window!=0) glfwDestroyWindow(window);
-        mode=null; displays=null; owner=null;
+        mode=null; displays=null; monitorsChanged=null; owner=null;
     }
 }

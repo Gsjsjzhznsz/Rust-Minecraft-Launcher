@@ -1,4 +1,4 @@
-#import "../QuartzIosBridge/QuartzRuntimeProbe.h"
+#import "../QuartzIosBridge/QuartzLog.h"
 // Quartz iOS 入口。
 // ffi::start_app 由 quartz_shell_lib 的 #[tauri::mobile_entry_point] 导出
 // （apps/shell-tauri/src-tauri/src/lib.rs run()），iOS 上 Tauri 在 Rust 侧

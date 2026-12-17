@@ -22,14 +22,6 @@ static int boundFrame(QuartzFrame *f) {
     return f->current()==f->ctx && f->currentSurface(0x3059)==f->surface; // EGL_DRAW
 }
 
-// Only the diagnostic triangle uses a square viewport. The game owns its viewport.
-static void probeViewport(QuartzFrame *f,int w,int h) {
-    int side=w<h?w:h;
-    f->viewport((w-side)/2,(h-side)/2,side,side);
-    f->w=w; f->h=h;
-    LOG("Q7H framebuffer=%dx%d triangle=%dx%d",w,h,side,side);
-}
-
 static int pollFrame(QuartzFrame *f,const uint64_t **events) {
     if(!boundFrame(f)) return -1;
     // Dispatch is synchronous. A second poll must not replay the previous batch.
@@ -37,38 +29,20 @@ static int pollFrame(QuartzFrame *f,const uint64_t **events) {
     int w=0,h=0;
     if(!f->query(f->display,f->surface,0x3057,&w) ||
        !f->query(f->display,f->surface,0x3056,&h) || w<2 || h<2) return -1;
-    if(!f->frames || w!=f->w || h!=f->h) probeViewport(f,w,h);
+    f->w=w; f->h=h;
     int count=quartz_input_snapshot(events);
-    if(count>0) f->taps=(int)((*events)[count-1]>>32);
     f->received+=count;
     if(count>f->peak) f->peak=count;
-    f->uniform(f->loc,f->frames*.055f);
     f->pending=1;
     return count;
 }
 
 static int presentFrame(QuartzFrame *f) {
-    if(!f->pending || !boundFrame(f)) return 0;
-    int edge=f->frames==0 || f->frames==149;
-    if(edge || f->taps!=f->lastTouch){
-        unsigned char p[4]={0},q[4]={0};
-        f->readPixels(f->w/2,f->h/2,1,1,0x1908,0x1401,p);
-        f->readPixels(1,1,1,1,0x1908,0x1401,q);
-        int valid=p[0]>245&&p[1]<10&&p[2]>245&&q[2]>35&&q[2]<70&&
-            ((f->taps&1)?q[1]>105:q[1]<35);
-        LOG("DRAW %d transitions=%d center=%u,%u,%u corner=%u,%u,%u %s",
-            f->frames,f->taps,p[0],p[1],p[2],q[0],q[1],q[2],valid?"OK":"FAIL");
-        if(!valid) return 0;
-        if(edge) f->verified++;
-        f->lastTouch=f->taps;
-    }
-    unsigned err=f->error();
-    if(err){LOG("GL error=%x",err);return 0;}
-    if(!f->swap(f->display,f->surface)){LOG("EGL swap failed");return 0;}
-    pojavRewindEvents();
-    f->frames++;
+    if(!boundFrame(f) || !f->swap(f->display,f->surface)) return 0;
+    if(f->pending) pojavRewindEvents();
     f->pending=0;
-    usleep(30000);
+    ++f->frames;
+    if(f->frames<=3 || f->frames%300==0) LOG("Q8A GAME_SWAP frame=%d size=%dx%d",f->frames,f->w,f->h);
     return 1;
 }
 int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const char *eglPath, QuartzGLCheck check, void *user) {
@@ -99,35 +73,9 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     E(int,eglGetError,void)
     G(const unsigned char *,glGetString,unsigned)
     G(void,glGetIntegerv,unsigned,int *)
-    G(void,glGenVertexArrays,int,unsigned *)
-    G(void,glGenBuffers,int,unsigned *)
-    G(void,glBindBuffer,unsigned,unsigned)
-    G(void,glBufferData,unsigned,ptrdiff_t,const void *,unsigned)
-    G(void,glEnableVertexAttribArray,unsigned)
-    G(void,glVertexAttribPointer,unsigned,int,unsigned,unsigned char,int,const void *)
-    G(void,glBindAttribLocation,unsigned,unsigned,const char *)
-    G(void,glBindVertexArray,unsigned)
-    G(unsigned,glGetError,void)
-    G(unsigned,glCreateShader,unsigned)
-    G(void,glShaderSource,unsigned,int,const char *const *,const int *)
-    G(void,glCompileShader,unsigned)
-    G(void,glGetShaderiv,unsigned,unsigned,int *)
-    G(void,glGetShaderInfoLog,unsigned,int,int *,char *)
-    G(unsigned,glCreateProgram,void)
-    G(void,glAttachShader,unsigned,unsigned)
-    G(void,glLinkProgram,unsigned)
-    G(void,glGetProgramiv,unsigned,unsigned,int *)
-    G(void,glGetProgramInfoLog,unsigned,int,int *,char *)
-    G(void,glUseProgram,unsigned)
     G(void,glViewport,int,int,int,int)
-    G(void,glClearColor,float,float,float,float)
-    G(void,glClear,unsigned)
-    G(void,glDrawArrays,unsigned,int,int)
-    G(void,glReadPixels,int,int,int,int,unsigned,unsigned,void *)
-    G(int,glGetUniformLocation,unsigned,const char *)
-    G(void,glUniform1f,int,float)
     int received=0,peak=0,status=-2;
-    int major=0,minor=0,n=0,w=0,h=0,ok=0,frames=0,verified=0;
+    int major=0,minor=0,n=0,w=0,h=0,frames=0;
     void *cfg=NULL,*surface=NULL,*ctx=NULL;
     const int attrs[]={0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3025,24,
                        0x3033,layer?4:1,0x3040,desktop?8:64,0x3038};
@@ -152,70 +100,34 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     CHECK(eglQuerySurface(d,surface,0x3057,&w))
     CHECK(eglQuerySurface(d,surface,0x3056,&h))
     LOG("GL %dx%d vendor=%s renderer=%s version=%s",w,h,glGetString(0x1F00),glGetString(0x1F01),glGetString(0x1F02));
-    const char *src[]={
-        "#version 300 es\nin vec2 p;uniform float a;void main(){float c=cos(a),s=sin(a);gl_Position=vec4(mat2(c,s,-s,c)*p,0,1);}",
-        "#version 300 es\nprecision highp float;out vec4 color;void main(){color=vec4(0,1,1,1);}"};
     if(desktop){
         int mask=0;
         glGetIntegerv(0x9126,&mask);
         LOG("GL profile mask=%x",mask);
         if(!(mask&1)){LOG("Core profile unavailable");goto done;}
-        src[0]="#version 150\nin vec2 p;uniform float a;void main(){float c=cos(a),s=sin(a);gl_Position=vec4(mat2(c,s,-s,c)*p,0,1);}";
-        src[1]="#version 150\nout vec4 color;void main(){color=vec4(1.0,0.0,1.0,1.0);}";
     }
-    unsigned vao=0;
-    glGenVertexArrays(1,&vao);
-    glBindVertexArray(vao);
-    const float vertices[]={0,.85f,-.74f,-.43f,.74f,-.43f};
-    unsigned vbo=0;
-    glGenBuffers(1,&vbo);
-    glBindBuffer(0x8892,vbo);
-    glBufferData(0x8892,sizeof vertices,vertices,0x88E4);
-    glVertexAttribPointer(0,2,0x1406,0,0,NULL);
-    glEnableVertexAttribArray(0);
-    char info[512]={0};
-    unsigned program=glCreateProgram();
-    for(int i=0;i<2;i++){
-        unsigned shader=glCreateShader(i?0x8B30:0x8B31);
-        glShaderSource(shader,1,&src[i],NULL);
-        glCompileShader(shader);
-        glGetShaderiv(shader,0x8B81,&ok);
-        if(!ok){glGetShaderInfoLog(shader,sizeof info,NULL,info);LOG("compile %d %s",i,info);goto done;}
-        glAttachShader(program,shader);
-    }
-    glBindAttribLocation(program,0,"p");
-    glLinkProgram(program);
-    glGetProgramiv(program,0x8B82,&ok);
-    if(!ok){glGetProgramInfoLog(program,sizeof info,NULL,info);LOG("link %s",info);goto done;}
-    glUseProgram(program);
-    int loc=glGetUniformLocation(program,"a");
     glViewport(0,0,w,h);
-    glClearColor(.04f,.08f,.2f,1);
     QuartzFrame state={
 #ifdef __APPLE__
         .title=quartzWindowTitle,.paste=quartzPaste,
 #endif
-        .refresh=refresh,.integer=glGetIntegerv,.viewport=glViewport,
-        .ctx=ctx,.display=d,.surface=surface,.w=w,.h=h,.loc=loc,.lastTouch=-1,
-        .getString=(void *)glGetString,.color=(void *)glClearColor,
-        .clear=(void *)glClear,.draw=(void *)glDrawArrays,
+        .refresh=refresh,.integer=glGetIntegerv,
+        .ctx=ctx,.display=d,.surface=surface,.w=w,.h=h,
+        .getString=(void *)glGetString,
         .current=eglGetCurrentContext,.currentSurface=eglGetCurrentSurface,
         .bind=eglMakeCurrent,.query=eglQuerySurface,.interval=eglSwapInterval,
-        .swap=eglSwapBuffers,.uniform=glUniform1f,.readPixels=glReadPixels,.error=glGetError,
+        .swap=eglSwapBuffers,
         .drain=quartzDrain,.poll=pollFrame,.present=presentFrame
     };
-    if(check) {
-        int result=check(user,&state);
-        if(result==1) verified=state.verified;
-        else if(result<0) status=result;
-    }
+    if(check) status=check(user,&state);
+    if(status==1 && !state.frames) status=-26;
     if(state.pending) pojavRewindEvents();
     frames=state.frames;
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q7H input received=%d peak=%d",received,peak);
-    if(layer) LOG("SWAP %d/150",frames);
+    if(layer) LOG("Q8A input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q8A GAME_END swaps=%d",frames);
 
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);
@@ -225,6 +137,5 @@ done:
     }
     eglReleaseThread();
     LOG("ANGLE end");
-    if(verified!=2) LOG("Q7H render failure status=%d frames=%d verified=%d",status,frames,verified);
-    return verified==2 ? frames : status;
+    return status;
 }

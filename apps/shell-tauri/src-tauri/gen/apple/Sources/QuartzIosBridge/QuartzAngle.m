@@ -1,4 +1,4 @@
-#import "QuartzRuntimeProbe.h"
+#import "QuartzLog.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <dlfcn.h>
@@ -11,11 +11,7 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 
 #define LOG(...) quartz_probe_event([NSString stringWithFormat:__VA_ARGS__])
 #include "QuartzFrame.h"
-void quartzRenderLog(const char *message) {
-    quartz_probe_event([NSString stringWithUTF8String:message] ?: @"Invalid render log");
-}
-extern int quartz_native_surface_ready(void);
-
+#include "QuartzInput.h"
 // JNI calls from a Java worker. Only UIKit operations go to the main queue.
 __attribute__((visibility("default"),used))
 int quartz_q6_render(QuartzGLCheck check, void *user) {
@@ -47,8 +43,8 @@ int quartz_q6_render(QuartzGLCheck check, void *user) {
         dispatch_async(dispatch_get_main_queue(), ^{
             quartz_probe_result(result);
             quartz_probe_game_end(layer);
-            disposed=!quartz_native_surface_ready();
-            LOG(@"Q6 disposed ready=%d",quartz_native_surface_ready());
+            disposed=!quartzSurfaceReady();
+            LOG(@"Q6 disposed ready=%d",quartzSurfaceReady());
             dispatch_semaphore_signal(finished);
         });
         if(dispatch_semaphore_wait(finished,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))) return -14;

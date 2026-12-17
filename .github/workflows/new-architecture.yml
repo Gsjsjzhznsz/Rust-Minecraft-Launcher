@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q7H：Invoke the vanilla client argument parser and extend native window services'
+run-name: '⚠️[PrivateTest]⚠️Q8A：Launch vanilla demo through EGL and cache verified LWJGL inputs'
 on:
   push:
     branches: ['新架构']
@@ -47,6 +47,8 @@ jobs:
         run: |
           python3 ios/tests/device_policy.py
           bridge=apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge
+          clang -std=c11 -Wall -Werror -I"$bridge" ios/tests/log.c "$bridge/QuartzLog.c" -o "$RUNNER_TEMP/logtest"
+          "$RUNNER_TEMP/logtest" "$(mktemp -d)"
           clang -std=c11 -Wall -Werror -I"$bridge" ios/tests/backend.c "$bridge/QuartzInput.c" -o "$RUNNER_TEMP/backend"
           "$RUNNER_TEMP/backend"
           clang -std=c11 -Wall -Werror -I"$bridge" ios/tests/jvm.c "$bridge/QuartzJVM.c" -o "$RUNNER_TEMP/jvm_test"
@@ -61,11 +63,17 @@ jobs:
           clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/tests/window.c -o "$RUNNER_TEMP/window_test"
           "$RUNNER_TEMP/window_test"
 
+      - name: Cache pinned LWJGL and launcher inputs
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/quartz-lwjgl
+          key: quartz-lwjgl-v1-${{ hashFiles('ios/q6b/lwjgl.sh') }}
+
       - name: Verify Java 17 and JNI on runner
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q7H.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q8A.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -89,7 +97,6 @@ jobs:
       - name: Rust stable + iOS target
         run: |
           rustup toolchain install stable --profile minimal
-          rustup target add aarch64-apple-ios
           rustc --version && cargo --version
 
       - name: Install pinned XcodeGen and ldid locally
@@ -120,6 +127,7 @@ jobs:
             echo 'aarch64-apple-ios release jvm-only-v2 custom-protocol node20'
           } | shasum -a 256 | awk '{print $1}')
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Host input digest: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore Quartz host static library
         id: host
@@ -173,6 +181,7 @@ jobs:
       - name: 编译 Quartz 共享核心与 Tauri 宿主（Rust → iOS libapp.a）
         if: steps.host.outputs.cache-hit != 'true'
         run: |
+          rustup target add aarch64-apple-ios
           cd apps/shell-tauri/src-tauri
           export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
           export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
@@ -188,9 +197,9 @@ jobs:
           # tauri ios build 由 CLI 自动带上，本流水线直调 cargo 必须手动补齐；
           # 裸 cargo build 的包真机加载必败（「Failed to request
           # http://localhost:5173/」）。
-          cargo tree --target aarch64-apple-ios -e normal --no-default-features --features custom-protocol --prefix none > "$RUNNER_TEMP/ios-tree"
+          cargo tree --locked --target aarch64-apple-ios -e normal --no-default-features --features custom-protocol --prefix none > "$RUNNER_TEMP/ios-tree"
           if grep -E '^(quartz-bridge|quartz-rustmc|sunrise-embed|sunrise-native) ' "$RUNNER_TEMP/ios-tree"; then exit 1; fi
-          cargo build --target aarch64-apple-ios --lib --release --no-default-features \
+          cargo build --locked --target aarch64-apple-ios --lib --release --no-default-features \
             --features custom-protocol
           LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
           test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
@@ -232,8 +241,7 @@ jobs:
           assert scripts.count("        name: ") == 1 and "name: Build Rust Code" in scripts
           assert all(not line.strip() or line.startswith("      ") for line in scripts.splitlines())
           base=base.replace('          - "**/*.a"', '          - "**/*.a"\n          - "**/QuartzRustMcUi.m"')
-          Path("ci_exports.txt").write_text("_main\n_quartz_q6_render\n_pojavRewindEvents\n")
-          Path("ci.yml").write_text(base.replace("exported_symbols.txt","ci_exports.txt"))
+          Path("ci.yml").write_text(base)
           PYTHON
           xcodegen generate --spec ci.yml
           if grep -q "Build Rust Code" quartz-shell-tauri.xcodeproj/project.pbxproj; then exit 1; fi
@@ -253,7 +261,6 @@ jobs:
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath build \
-            'GCC_PREPROCESSOR_DEFINITIONS=$(inherited) QUARTZ_NATIVE_JVM=1' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
             build 2>&1 | tee /tmp/xcodebuild.log | tail -40
@@ -289,7 +296,7 @@ jobs:
           while read -r sym; do
             if grep -qw "$sym" "$RUNNER_TEMP/quartz-exports"; then state=visible; else state=missing; fi
             echo "- $sym $state" >> "$GITHUB_STEP_SUMMARY"
-          done < apps/shell-tauri/src-tauri/gen/apple/ci_exports.txt
+          done < apps/shell-tauri/src-tauri/gen/apple/exported_symbols.txt
           grep -w _pojavRewindEvents "$RUNNER_TEMP/quartz-exports"
           # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
           # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
@@ -298,7 +305,7 @@ jobs:
           # -exported_symbols_list 实测不生效（run #65/#67）→ 主二进制 trie 缺
           # _main（警告）；确定性命中点是 jlihook dylib（下方构建，桥接层
           # RTLD_GLOBAL dlopen 后 apple_main 按加载序扫到其导出 _main）。
-          if xcrun dyld_info -exports "$APPDIR/$EXEC" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
+          if grep -qE '(^|[[:space:]])_main$' "$RUNNER_TEMP/quartz-exports"; then
             echo "主二进制导出 _main（链接器兜底路径就绪）"
           else
             echo "::warning::主程序未导出 _main，将验证 JLI 入口库。"
@@ -327,7 +334,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q7H.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q8A.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           for module in openal stb tinyfd; do
@@ -382,13 +389,13 @@ jobs:
             grep -w _glDrawArrays "$RUNNER_TEMP/libGLESv2.exports"
           )
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q7H-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q8A-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT"
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q7H[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q8A[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -404,11 +411,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q7H.zip Quartz-JRE17-Q7H.js
-          unzip -tq Quartz-JRE17-Q7H.zip
+          zip -j Quartz-JRE17-Q8A.zip Quartz-JRE17-Q8A.js
+          unzip -tq Quartz-JRE17-Q8A.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q7H.zip
+          path: Quartz-JRE17-Q8A.zip
           archive: false
           if-no-files-found: error
