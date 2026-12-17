@@ -1339,14 +1339,23 @@ static void quartz_load_touch_settings(void) {
 - (void)quartzAppDidBecomeActive:(NSNotification *)note;
 @end
 
+static BOOL quartz_is_sdl_window(UIWindow * _Nullable w) {
+    if (!w || w.hidden) return NO;
+    if ([NSStringFromClass([w class]) hasPrefix:@"SDL_"]) return YES;
+    UIViewController *vc = w.rootViewController;
+    if (vc) {
+        if ([NSStringFromClass([vc class]) hasPrefix:@"SDL_"]) return YES;
+        if (vc.isViewLoaded && [NSStringFromClass([vc.view class]) hasPrefix:@"SDL_"]) return YES;
+    }
+    return NO;
+}
+
 static UIWindow * _Nullable quartz_find_sdl_window(void) {
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         UIWindowScene *ws = (UIWindowScene *)scene;
-        for (UIWindow *w in ws.windows) {
-            if (w.hidden) continue;
-            NSString *cls = NSStringFromClass([w class]);
-            if ([cls hasPrefix:@"SDL_"]) {
+        for (UIWindow *w in ws.windows.reverseObjectEnumerator) {
+            if (quartz_is_sdl_window(w)) {
                 return w;
             }
         }
@@ -1636,8 +1645,10 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
             [sdlWin addSubview:overlay];
             [sdlWin bringSubviewToFront:overlay];
             [overlay setNeedsLayout];
-            QLOG(@"[QuartzIosBridge] reparented controlsOverlay onto SDL window %@ (%.0fx%.0f)",
-                 NSStringFromClass([sdlWin class]), sdlWin.bounds.size.width, sdlWin.bounds.size.height);
+            QLOG(@"[QuartzIosBridge] reparented controlsOverlay onto SDL window %@ (vc=%@, %.0fx%.0f)",
+                 NSStringFromClass([sdlWin class]),
+                 sdlWin.rootViewController ? NSStringFromClass([sdlWin.rootViewController class]) : @"nil",
+                 sdlWin.bounds.size.width, sdlWin.bounds.size.height);
         } else if (sdlWin.subviews.lastObject != overlay) {
             [sdlWin bringSubviewToFront:overlay];
         }
