@@ -649,7 +649,33 @@
           </div>
         {/if}
         <button class="btn btn-primary" style="margin-top:10px" onclick={startMsLogin}>开始微软登录</button>
-        {#if settingsState.msPrompt}
+        {#if settingsState.msPromptData}
+          <div class="alert alert-warn" transition:fade>
+            <div>
+              请在浏览器打开
+              <a
+                href={settingsState.msPromptData.verificationUri}
+                target="_blank"
+                rel="noreferrer"
+                style="text-decoration:underline;font-weight:600"
+              >
+                {settingsState.msPromptData.verificationUri}
+              </a>
+              并输入代码 <b style="letter-spacing:1px">{settingsState.msPromptData.userCode}</b>，等待授权完成…
+            </div>
+            <div style="margin-top:6px;display:flex;gap:8px">
+              <button
+                class="btn btn-sm"
+                onclick={() =>
+                  navigator.clipboard
+                    ?.writeText(settingsState.msPromptData?.userCode ?? "")
+                    .then(() => toast("验证代码已复制", "ok"))}
+              >
+                复制代码
+              </button>
+            </div>
+          </div>
+        {:else if settingsState.msPrompt}
           <div class="alert alert-warn" transition:fade>{settingsState.msPrompt}</div>
         {/if}
         {#if settingsState.msResult}
