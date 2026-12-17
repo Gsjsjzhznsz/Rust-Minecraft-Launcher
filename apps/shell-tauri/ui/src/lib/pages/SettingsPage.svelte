@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
   import ControlManage from "../components/ControlManage.svelte";
   import ProgressCard from "../components/ProgressCard.svelte";
   import {
     setSubTitle,
+    toast,
     downloadLwjgl,
     downloadRenderer,
     downloadJavaRuntime,
@@ -44,6 +46,22 @@
     | "controlmanage"
     | "about";
   let sec = $state<Sec>("renderer");
+  let openingControls = $state(false);
+  async function selectSection(id: Sec) {
+    if (id !== "controlmanage" || !envState.meta?.nativeControls) {
+      sec = id;
+      return;
+    }
+    if (openingControls) return;
+    openingControls = true;
+    try {
+      await invoke("open_ios_controls");
+    } catch (error) {
+      toast(String(error), "err");
+    } finally {
+      openingControls = false;
+    }
+  }
   /* 参照实现 settingItems 同款：顺序与两条分隔线（Java 管理后、关于后）。 */
   const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
     { id: "renderer", label: "渲染器", icon: "cube" },
@@ -147,7 +165,7 @@
 <section class="page page-wide">
   <div class="page-head rise" style="--i:0">
     <h2>设置</h2>
-    <p class="page-sub">八分区侧栏（参照启动器 SettingsScreen 同款结构与分隔线）</p>
+    <p class="page-sub">{envState.meta?.nativeControls ? "点按「键位」编辑游戏触控布局" : "八分区侧栏（参照启动器 SettingsScreen 同款结构与分隔线）"}</p>
   </div>
 
   <div class="set-layout rise" style="--i:1">
@@ -157,9 +175,9 @@
         {#if s.division}
           <div class="set-rail-divider"></div>
         {/if}
-        <button class="set-rail-item" class:active={sec === s.id} onclick={() => (sec = s.id)}>
+        <button class="set-rail-item" class:active={sec === s.id} onclick={() => selectSection(s.id)}>
           <Icon name={s.icon} />
-          <span>{s.label}</span>
+          <span>{s.id === "controlmanage" && envState.meta?.nativeControls ? "键位" : s.label}</span>
         </button>
       {/each}
     </nav>

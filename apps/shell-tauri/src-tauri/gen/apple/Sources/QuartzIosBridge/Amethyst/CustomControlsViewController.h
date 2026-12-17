@@ -3,8 +3,6 @@
 #import "customcontrols/ControlButton.h"
 #import "customcontrols/ControlLayout.h"
 
-typedef NSString* (^GetDefaultCtrlBlock)();
-typedef void (^SetDefaultCtrlBlock)(NSString *);
 
 @interface ControlHandleView : UIView
 @property(nonatomic, weak) ControlButton* target;
@@ -12,9 +10,6 @@ typedef void (^SetDefaultCtrlBlock)(NSString *);
 
 @interface CustomControlsViewController : UIViewController
 
-@property(nonatomic,copy) void (^onClose)(void);
-@property(nonatomic) GetDefaultCtrlBlock getDefaultCtrl;
-@property(nonatomic) SetDefaultCtrlBlock setDefaultCtrl;
 
 @property(nonatomic) UIGestureRecognizer* currentGesture;
 

@@ -1391,11 +1391,30 @@ fn read_log_tail(name: String) -> Result<String, String> {
 // 应用信息
 // ---------------------------------------------------------------------------
 
+// Native UIKit owns the editor and layout. No game session is needed.
+#[tauri::command]
+async fn open_ios_controls() -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn quartz_ios_edit_controls() -> std::ffi::c_int;
+        }
+        // The native entry point marshals presentation to the main thread.
+        if unsafe { quartz_ios_edit_controls() } == 0 {
+            return Ok(());
+        }
+        Err("请先关闭其他弹窗或退出游戏，再打开键位编辑器".into())
+    }
+    #[cfg(not(target_os = "ios"))]
+    Err("仅 iOS 支持原生键位编辑器".into())
+}
+
 /// 应用基础信息。
 #[tauri::command]
 fn app_meta() -> serde_json::Value {
     let hal = platform::default_hal();
     json!({
+        "nativeControls": cfg!(target_os = "ios"),
         "name": "Quartz Launcher",
         "version": env!("CARGO_PKG_VERSION"),
         "os": hal.os().rule_name(),
@@ -6135,6 +6154,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_meta,
+            open_ios_controls,
             renderer_advice,
             plan_offline,
             offline_login,

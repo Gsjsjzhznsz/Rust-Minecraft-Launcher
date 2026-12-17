@@ -35,3 +35,7 @@
 - [Amethyst f98c413](https://github.com/AngelAuraMC/Amethyst-iOS/tree/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives) 的 customcontrols、CustomControlsViewController、撤销管理、FileListViewController、键码、布局安全区及中英文文本已适配到 QuartzIosBridge/Amethyst。另保留 [v2.2 原版方向键生成定义](https://github.com/AngelAuraMC/Amethyst-iOS/blob/d9877bc423a4a66124f79e7403779652685ace2c/Natives/customcontrols/CustomControlsUtils.m)。许可见 Amethyst-COPYING，IPA 包含 Amethyst-LICENSE.txt。
 - 删除 Q10A 固定坐标表和三键后继实现。上游两个布局的生成数据保持原样。输入改接 Quartz C 队列，数学表达式只处理基础四则、括号、变量和 px/dp，不注入系统私有表达式函数。使用 UISlider 替代外部数字滑杆。运行菜单仅包含布局选择和编辑器。当前移植范围不含外接手柄映射或上游启动器设置页。
 - 比较默认摇杆和经典方向键。方向位 W=1、A=2、S=4、D=8，检查原生日志 STICK 和 JVM 日志 INPUT glfw 的按下与松开是否成对。验收前须检查新版默认、旧版切换、编辑另存、重启恢复与多指并发。公测前清理限量输入追踪。
+
+## Q10C 当前键位入口
+
+取代 Q10B 双预设方案。仅保留 v2.2 经典布局，从 Quartz 设置进入编辑器。未启动 JVM 时应能编辑、保存、放弃和恢复。游戏加载同一份 classic-2.2.json。旧版文件和选择不再参与布局决策。保留摇杆、抽屉等作为可添加的控件，不提供第二套预设。验收覆盖安装和冷启动后的一致性。

@@ -25,4 +25,4 @@ void setSafeArea(CGSize size,CGRect frame);
 #define SPECIALBTN_MOUSEMID -6
 #define SPECIALBTN_SCROLLUP -7
 #define SPECIALBTN_SCROLLDOWN -8
-#define SPECIALBTN_MENU -9
+#define QCLayoutName @"classic-2.2.json"

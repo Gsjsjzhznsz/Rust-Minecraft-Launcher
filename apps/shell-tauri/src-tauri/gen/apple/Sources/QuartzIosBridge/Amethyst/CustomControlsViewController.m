@@ -1,7 +1,6 @@
 // Amethyst-iOS f98c413, GPL-3.0. Adapted for Quartz iOS. See ios/Amethyst-COPYING.
 #import "QuartzAdapter.h"
 #import "CustomControlsViewController.h"
-#import "FileListViewController.h"
 
 #import "customcontrols/ControlDrawer.h"
 #import "customcontrols/ControlJoystick.h"
@@ -16,7 +15,8 @@
 @interface CustomControlsViewController () <UIGestureRecognizerDelegate, UIPopoverPresentationControllerDelegate>{
 }
 
-@property(nonatomic) NSString* currentFileName;
+@property(nonatomic) BOOL resetPending;
+- (BOOL)saveControls;
 @property(nonatomic) CGRect selectedPoint;
 @property(nonatomic) UINavigationBar* navigationBar;
 
@@ -29,7 +29,7 @@
 {
     [super viewDidLoad];
     [self.undoManager removeAllActions];
-    self.view.backgroundColor = [UIColor colorWithWhite:0.2 alpha:0.5];
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.62];
     isControlModifiable = YES;
 
     [self setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
@@ -88,17 +88,41 @@
     UILongPressGestureRecognizer *longpressGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(showControlPopover:)];
     longpressGesture.minimumPressDuration = 0.5;
     [self.ctrlView addGestureRecognizer:longpressGesture];
-    NSString *fileName = self.getDefaultCtrl();
-    self.currentFileName = [fileName stringByDeletingPathExtension];
-    [self loadControlFile:fileName];
+    longpressGesture.delegate=self;
+    [self loadControlFile:QCLayoutName];
+
+    // Always keep an exit path, even if a custom layout covers the whole screen.
+    UIButton *done=[UIButton buttonWithType:UIButtonTypeSystem];
+    [done setTitle:@"完成" forState:UIControlStateNormal];
+    done.tintColor=UIColor.whiteColor;
+    done.backgroundColor=[UIColor colorWithWhite:0 alpha:.65];
+    done.layer.cornerRadius=10;
+    done.translatesAutoresizingMaskIntoConstraints=NO;
+    [done addTarget:self action:@selector(actionMenuExit) forControlEvents:UIControlEventTouchUpInside];
+    [self.view insertSubview:done belowSubview:self.navigationBar];
+    [NSLayoutConstraint activateConstraints:@[
+        [done.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [done.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:4],
+        [done.widthAnchor constraintEqualToConstant:76],
+        [done.heightAnchor constraintEqualToConstant:44]
+    ]];
+
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    if (self.isBeingDismissed) isControlModifiable = NO;
+    if (self.isBeingDismissed) {
+        isControlModifiable = NO;
+        UIMenuController.sharedMenuController.menuItems=nil;
+    }
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)sender shouldReceiveTouch:(UITouch *)touch {
-    return sender.view != self.view || !CGRectContainsPoint(self.resizeView.frame, [sender locationInView:self.view]);
+    if(sender.view==self.ctrlView) {
+        if([sender isKindOfClass:UILongPressGestureRecognizer.class])
+            return touch.view==self.ctrlView && self.navigationBar.hidden;
+        return !self.navigationBar.hidden;
+    }
+    return YES;
 }
 /*
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)sender shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
@@ -155,7 +179,11 @@
 }
 
 - (void)loadControlFile:(NSString *)file {
-    [self.ctrlView loadControlFile:file];
+    if(file) [self.ctrlView loadControlFile:file];
+    else {
+        [self.ctrlView removeAllButtons];
+        [self.ctrlView loadControlLayout:qcDefaultLayout()];
+    }
     for (ControlButton *button in self.ctrlView.subviews) {
         [button addGestureRecognizer:[[UITapGestureRecognizer alloc]
             initWithTarget:self action:@selector(showControlPopover:)]];
@@ -215,7 +243,7 @@
     if (![sender.view isKindOfClass:[ControlButton class]]) {
         UIMenuItem *actionExit = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.exit", nil) action:@selector(actionMenuExit)];
         UIMenuItem *actionSave = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.save", nil) action:@selector(actionMenuSave)];
-        UIMenuItem *actionLoad = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.load", nil) action:@selector(actionMenuLoad)];
+        UIMenuItem *actionLoad = [[UIMenuItem alloc] initWithTitle:@"恢复 2.2 默认键位" action:@selector(actionMenuReset)];
         UIMenuItem *actionSafeArea = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.safe_area", nil) action:@selector(actionMenuSafeArea)];
         UIMenuItem *actionAddButton = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.add_button", nil) action:@selector(actionMenuAddButton)];
         UIMenuItem *actionAddDrawer = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.add_drawer", nil) action:@selector(actionMenuAddDrawer)];
@@ -247,81 +275,52 @@
 }
 
 - (void)actionMenuExit {
-    if (self.undoManager.canUndo) {
-        [self actionMenuSaveWithExit:YES];
+    if (!self.undoManager.canUndo && !self.resetPending) {
+        [self dismissViewControllerAnimated:YES completion:nil];
         return;
     }
-    [self dismissViewControllerAnimated:YES completion:self.onClose];
-}
-
-- (void)actionMenuSaveWithExit:(BOOL)exit {
-    UIAlertController *controller = [UIAlertController alertControllerWithTitle: localize(@"custom_controls.control_menu.save", nil)
-        message:exit?localize(@"custom_controls.control_menu.exit.warn", nil):@""
-        preferredStyle:UIAlertControllerStyleAlert];
-    [controller addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.placeholder = @"Name";
-        textField.text = self.currentFileName;
-        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
-        textField.borderStyle = UITextBorderStyleRoundedRect;
-    }];
-    [controller addAction:[UIAlertAction actionWithTitle:localize(@"OK", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        NSArray *textFields = controller.textFields;
-        UITextField *field = textFields[0];
-        NSError *error;
-        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:self.ctrlView.layoutDictionary options:NSJSONWritingPrettyPrinted error:&error];
-        if (jsonData == nil) {
-            showDialog(localize(@"custom_controls.control_menu.save.error.json", nil), error.localizedDescription);
-            return;
-        }
-        BOOL success = [jsonData writeToFile:[qcDirectory() stringByAppendingPathComponent:[field.text.lastPathComponent stringByAppendingPathExtension:@"json"]] options:NSDataWritingAtomic error:&error];
-        if (!success) {
-            showDialog(localize(@"custom_controls.control_menu.save.error.write", nil), error.localizedDescription);
-            return;
-        }
-
-        if (exit) {
-            [self dismissViewControllerAnimated:YES completion:self.onClose];
-        }
-
-        self.currentFileName = field.text.lastPathComponent;
-        self.setDefaultCtrl([self.currentFileName stringByAppendingPathExtension:@"json"]);
-        [self.undoManager removeAllActions];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"保存键位更改？"
+        message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存并退出" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        if ([self saveControls]) [self dismissViewControllerAnimated:YES completion:nil];
     }]];
-    if (exit) {
-        [controller addAction:[UIAlertAction actionWithTitle:localize(@"custom_controls.control_menu.discard_changes", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-            [self dismissViewControllerAnimated:YES completion:self.onClose];
-        }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"放弃更改" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+        [self dismissViewControllerAnimated:YES completion:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (BOOL)saveControls {
+    NSError *error=nil;
+    NSData *data=[NSJSONSerialization dataWithJSONObject:self.ctrlView.layoutDictionary options:NSJSONWritingPrettyPrinted error:&error];
+    NSString *path=[qcDirectory() stringByAppendingPathComponent:QCLayoutName];
+    if(!data || ![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"键位保存失败" message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return NO;
     }
-    [controller addAction:[UIAlertAction actionWithTitle:localize(@"Cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:controller animated:YES completion:nil];
+    self.resetPending=NO;
+    [self.undoManager removeAllActions];
+    quartz_probe_event(@"CONTROLS saved classic-2.2");
+    return YES;
 }
 
-- (void)actionMenuSave {
-    [self actionMenuSaveWithExit:NO];
-}
+- (void)actionMenuSave { [self saveControls]; }
 
-- (void)actionOpenFilePicker:(void (^)(NSString *name))handler {
-    FileListViewController *vc = [[FileListViewController alloc] init];
-    vc.listPath = qcDirectory();
-    vc.whenItemSelected = handler;
-    vc.modalPresentationStyle = UIModalPresentationPopover;
-    vc.preferredContentSize = CGSizeMake(350, 250);
-
-    UIPopoverPresentationController *popoverController = [vc popoverPresentationController];
-    popoverController.sourceView = self.view;
-    popoverController.sourceRect = self.selectedPoint;
-    popoverController.permittedArrowDirections = UIPopoverArrowDirectionAny;
-    popoverController.delegate = self;
-    [self presentViewController:vc animated:YES completion:nil];
-}
-
-- (void)actionMenuLoad {
-    [self actionOpenFilePicker:^void(NSString* name) {
-        self.currentFileName = name;
-        name = [NSString stringWithFormat:@"%@.json", name];
-        [self loadControlFile:name];
-        self.setDefaultCtrl(name);
-    }];
+- (void)actionMenuReset {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"恢复 2.2 默认键位？"
+        message:@"当前编辑内容将丢失，保存后才会覆盖原文件。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+        self.resizeView.hidden=YES;
+        self.resizeView.target=nil;
+        [self loadControlFile:nil];
+        [self.undoManager removeAllActions];
+        self.resetPending=YES;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)actionMenuSafeArea {
@@ -632,6 +631,8 @@ CGFloat currentY;
     initKeycodeTable(self.keyCodeMap, self.keyValueMap);
 
     self.oldProperties = self.targetButton.properties.mutableCopy;
+    if (self.oldProperties[@"keycodes"])
+        self.oldProperties[@"keycodes"] = [self.oldProperties[@"keycodes"] mutableCopy];
     currentY = 6.0;
 
     CGFloat shortest = MIN(self.view.frame.size.width, self.view.frame.size.height);
@@ -753,7 +754,9 @@ CGFloat currentY;
         self.pickerMapping.dataSource = self;
         [self.pickerMapping reloadAllComponents];
         for (int i = 0; i < 4; i++) {
-            [self.pickerMapping selectRow:[self.keyValueMap indexOfObject:self.targetButton.properties[@"keycodes"][i]] inComponent:i animated:NO];
+            NSUInteger row=[self.keyValueMap indexOfObject:self.targetButton.properties[@"keycodes"][i]];
+            if(row==NSNotFound) row=[self.keyValueMap indexOfObject:@0];
+            [self.pickerMapping selectRow:row inComponent:i animated:NO];
         }
         [self pickerView:self.pickerMapping didSelectRow:0 inComponent:0];
 
@@ -887,15 +890,15 @@ CGFloat currentY;
 }
 
  - (void)textFieldEditingChanged {
-    self.targetButton.properties[@"name"] = self.editName.text;
-    self.targetButton.properties[@"width"]  = @([self.editSizeWidth.text floatValue]);
-    self.targetButton.properties[@"height"] = @([self.editSizeHeight.text floatValue]);
+    if(self.editName) self.targetButton.properties[@"name"] = self.editName.text ?: @"";
+    self.targetButton.properties[@"width"]  = @(MAX(10,[self.editSizeWidth.text floatValue]));
+    self.targetButton.properties[@"height"] = @(MAX(10,[self.editSizeHeight.text floatValue]));
     [self.targetButton update];
 }
 
 #pragma mark - Control editor
 - (void)actionEditCancel {
-    self.targetButton.properties = self.oldProperties;
+    [self.targetButton.properties setDictionary:self.oldProperties];
     [self.targetButton update];
     [self dismissViewControllerAnimated:YES completion:nil];
 }
@@ -909,12 +912,6 @@ CGFloat currentY;
     self.targetButton.properties[@"isSwipeable"] = @(self.switchSwipeable.isOn);
 
     NSMutableDictionary *newProperties = self.targetButton.properties.mutableCopy;
-
-    for (NSString *key in self.oldProperties) {
-        if ([self.oldProperties[key] isEqual:newProperties[key]]) {
-            [newProperties removeObjectForKey:key];
-        }
-    }
 
     [(CustomControlsViewController *)self.presentingViewController
         doUpdateButton:self.targetButton from:self.oldProperties to:newProperties];

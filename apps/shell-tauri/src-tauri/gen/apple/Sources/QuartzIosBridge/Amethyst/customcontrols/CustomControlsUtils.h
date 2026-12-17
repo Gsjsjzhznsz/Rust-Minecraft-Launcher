@@ -10,7 +10,6 @@ UIColor* convertARGB2UIColor(int argb);
 int convertUIColor2ARGB(UIColor* color);
 int convertUIColor2RGB(UIColor* color);
 BOOL convertLayoutIfNecessary(NSMutableDictionary* dict);
-void generateAndSaveDefaultControl();
 NSMutableDictionary *qcDefaultLayout(void);
 void loadControlObject(UIView* targetView, NSMutableDictionary* controlDictionary);
 
