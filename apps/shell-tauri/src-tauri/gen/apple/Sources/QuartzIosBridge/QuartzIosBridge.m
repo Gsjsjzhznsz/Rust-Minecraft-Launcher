@@ -1503,6 +1503,8 @@ static int gQzSdlKbNumKeys = 0;
 static uint16_t gQzSdlVirtualMods = 0;
 static uint32_t gQzSdlMouseButtonMask = 0;
 
+static void *(*gQzOrigDlsym)(void *, const char *) = dlsym;
+
 static void *quartz_sdl3_dlsym(void *handle, const char *name) {
     void *sym = handle ? gQzOrigDlsym(handle, name) : NULL;
     if (!sym) sym = gQzOrigDlsym(RTLD_DEFAULT, name);
@@ -1580,7 +1582,6 @@ typedef bool (*qz_fn_SDL_InitSubSystem)(uint32_t);
 typedef bool (*qz_fn_SDL_SetHint)(const char *, const char *);
 typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
 
-static void *(*gQzOrigDlsym)(void *, const char *) = dlsym;
 static void *gQzSdlCapturedWindow = NULL;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
 static volatile BOOL gQzAppBackgrounded = NO;
