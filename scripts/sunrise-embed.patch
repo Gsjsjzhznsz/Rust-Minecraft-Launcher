@@ -1933,8 +1933,88 @@ index 77dad598..1051208f 100644
  mod tests {
      #[test]
      fn the_frame_average_is_sent_as_unknown() {
+diff --git a/crates/sunrise-mod-host/src/loading.rs b/crates/sunrise-mod-host/src/loading.rs
+index fe223a99..38975c70 100644
+--- a/crates/sunrise-mod-host/src/loading.rs
++++ b/crates/sunrise-mod-host/src/loading.rs
+@@ -8,40 +8,41 @@ pub fn main_with(
+     built: &'static [mod_api::__private::native::BuiltMod],
+     startup: sunrise_client::entry::Startup,
+ ) {
+-    // The stack policy follows the engine mods run on, and must be settled before any worker starts.
+-    if let Err(error) = sunrise_mod_wasm::install_stack_policy() {
+-        eprintln!("{error}");
+-        std::process::exit(1);
+-    }
+-    sunrise_engine_slots::install_seal(mod_points::__private::seal)
+-        .expect("engine seal provider must be installed once before startup");
+-    // The title screen's Mods button: every game that loads mods has it, before the game seals
+-    // the title screen's buttons.
+-    if let Err(error) = sunrise_hooks::title::register(&crate::mods_button::MODS) {
+-        log::warn!("Sunrise: the title screen's Mods button did not register: {error}");
+-    }
+-    // Its label travels with it: the crate that supplies the row supplies its text.
+-    if let Err(error) = sunrise_hooks::lang::register(crate::mods_button::LANG) {
+-        log::warn!("Sunrise: the title screen's Mods label did not register: {error}");
+-    }
+-    // Platform instrumentation must precede registration and the first mod guard.
+-    if let Err(error) = mod_api::__private::initialize() {
+-        eprintln!("Sunrise: refusing startup because mod instrumentation is unavailable: {error}");
+-        std::process::exit(1);
+-    }
+-    if let Err(error) = sunrise_engine_slots::install_platform(sunrise_engine_slots::Platform {
+-        install_packages: mod_api::__private::install_packages,
+-        install_registration_data: mod_api::__private::install_registration_data,
+-        install_parts: mod_api::__private::install_parts,
+-        profiler_is_enabled: mod_api::__private::profiler::is_enabled,
+-        profiler_start: mod_api::__private::profiler::start,
+-        profiler_stop: mod_api::__private::profiler::stop,
+-        profiler_summary: mod_api::__private::profiler::summary,
+-        profiler_firefox_profile: mod_api::__private::profiler::firefox_profile,
+-    }) {
+-        eprintln!("Sunrise: {error}");
+-        std::process::exit(1);
+-    }
++    // Process-global once-only registrations: in embedded iOS/Android hosts the user can exit
++    // Sunrise and re-enter it in the same process, so re-running these would hit Sealed and panic.
++    static HOST_INIT: std::sync::Once = std::sync::Once::new();
++    HOST_INIT.call_once(|| {
++        // The stack policy follows the engine mods run on, and must be settled before any worker starts.
++        if let Err(error) = sunrise_mod_wasm::install_stack_policy() {
++            eprintln!("{error}");
++            std::process::exit(1);
++        }
++        let _ = sunrise_engine_slots::install_seal(mod_points::__private::seal);
++        // The title screen's Mods button: every game that loads mods has it, before the game seals
++        // the title screen's buttons.
++        if let Err(error) = sunrise_hooks::title::register(&crate::mods_button::MODS) {
++            log::warn!("Sunrise: the title screen's Mods button did not register: {error}");
++        }
++        // Its label travels with it: the crate that supplies the row supplies its text.
++        if let Err(error) = sunrise_hooks::lang::register(crate::mods_button::LANG) {
++            log::warn!("Sunrise: the title screen's Mods label did not register: {error}");
++        }
++        // Platform instrumentation must precede registration and the first mod guard.
++        if let Err(error) = mod_api::__private::initialize() {
++            eprintln!("Sunrise: refusing startup because mod instrumentation is unavailable: {error}");
++            std::process::exit(1);
++        }
++        let _ = sunrise_engine_slots::install_platform(sunrise_engine_slots::Platform {
++            install_packages: mod_api::__private::install_packages,
++            install_registration_data: mod_api::__private::install_registration_data,
++            install_parts: mod_api::__private::install_parts,
++            profiler_is_enabled: mod_api::__private::profiler::is_enabled,
++            profiler_start: mod_api::__private::profiler::start,
++            profiler_stop: mod_api::__private::profiler::stop,
++            profiler_summary: mod_api::__private::profiler::summary,
++            profiler_firefox_profile: mod_api::__private::profiler::firefox_profile,
++        });
++        });
+     let exe = std::env::current_exe();
+     let native: Result<_, Box<dyn std::error::Error + Send + Sync>> = exe
+         .as_ref()
 diff --git a/crates/sunrise-mod-package/src/manifest.rs b/crates/sunrise-mod-package/src/manifest.rs
-index fe6a67c9..0bd9032a 100644
+index fe6a67c9..22d9aa85 100644
 --- a/crates/sunrise-mod-package/src/manifest.rs
 +++ b/crates/sunrise-mod-package/src/manifest.rs
 @@ -27,6 +27,8 @@ use std::{
@@ -2028,7 +2108,15 @@ index fe6a67c9..0bd9032a 100644
                          && name != crate::layouts::FILE
                          && name != USES_FILE
                          && name != "icon.png"
-@@ -1604,7 +1629,7 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
+@@ -1168,6 +1193,7 @@ impl Package {
+                         && !name.starts_with("runtime/")
+                         && !name.starts_with("assets/")
+                         && !name.starts_with("data/")
++                        && !name.starts_with("config/")
+                         && !source_file(&name)
+                     {
+                         return Err(format!("unexpected package path: {name}"));
+@@ -1604,7 +1630,7 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
      let mut found: Vec<PathBuf> = read
          .flatten()
          .map(|e| e.path())
@@ -2037,7 +2125,7 @@ index fe6a67c9..0bd9032a 100644
          .collect();
      found.sort();
      found
-@@ -2481,6 +2506,24 @@ issues = \"http://example.org/issues\"
+@@ -2481,6 +2507,24 @@ issues = \"http://example.org/issues\"
          }
      }
  

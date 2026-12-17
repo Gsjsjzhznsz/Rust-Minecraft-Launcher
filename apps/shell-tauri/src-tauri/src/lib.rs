@@ -6608,6 +6608,17 @@ fn build_plan_for(
             "libspirv-cross.dylib"
         };
         plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/{spvc_lib}"));
+        // MC 26.4 RenderPearl PipelineValidator.validateSPIRV 调用 LWJGL SPV（SPIRV-Tools C API），
+        // 而内置 libshaderc_impl.dylib 仅导出 shaderc_*；指向随包签名的 iOS SPIRV-Tools 桩库。
+        let spv_stub = ios_lwjgl_root().join("libquartz_spirv_tools_stub.dylib");
+        if spv_stub.is_file() {
+            let spv_path = spv_stub.display().to_string();
+            plan.jvm_args
+                .push(format!("-Dorg.lwjgl.shaderc.spirv_tools.libname={spv_path}"));
+            plan.jvm_args.push(format!(
+                "-Dorg.lwjgl.shaderc.spirv_tools_optimizer.libname={spv_path}"
+            ));
+        }
         if ios_pack == "ios-metallum" {
             let agent = plan.natives_dir.join("metallum_agent.jar");
             if agent.is_file() {
