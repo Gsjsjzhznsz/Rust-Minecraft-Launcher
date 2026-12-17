@@ -206,10 +206,25 @@ pub async fn sunrise_embed_launch(
         unsafe { quartz_ios_redirect_stderr(stderr_c.as_ptr()) };
     }
 
-    // 在线按需获取 libsunrise_embed.dylib（已落盘则直接复用）
+    // 在线按需获取 libsunrise_embed.dylib 与 wasm-std 成员（已落盘则直接复用）
     let engine_dir = quartz_core::sunrise::ensure_ios_engine(&quartz_core::meta::http_client())
         .await
         .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
+    let sunrise_std = engine_dir.join("sunrise-wasm-std.wasm");
+    let horizon_std = engine_dir.join("horizon-wasm-std.wasm");
+    if sunrise_std.is_file() {
+        std::env::set_var("SUNRISE_WASM_STD", &sunrise_std);
+    }
+    if horizon_std.is_file() {
+        std::env::set_var("HORIZON_WASM_STD", &horizon_std);
+    }
+    crate::launcher_log(&format!(
+        "[SUNRISE-iOS] wasm-std sunrise={}({}) horizon={}({})",
+        sunrise_std.display(),
+        sunrise_std.is_file(),
+        horizon_std.display(),
+        horizon_std.is_file()
+    ));
     let dylib_path = engine_dir.join("libsunrise_embed.dylib");
     crate::launcher_log(&format!(
         "[SUNRISE-iOS] preparing DyldLVBypass + dlopen {}",

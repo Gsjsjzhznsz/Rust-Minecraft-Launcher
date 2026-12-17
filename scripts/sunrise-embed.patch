@@ -2014,7 +2014,7 @@ index fe223a99..38975c70 100644
      let native: Result<_, Box<dyn std::error::Error + Send + Sync>> = exe
          .as_ref()
 diff --git a/crates/sunrise-mod-package/src/manifest.rs b/crates/sunrise-mod-package/src/manifest.rs
-index fe6a67c9..22d9aa85 100644
+index fe6a67c9..ab28b5ab 100644
 --- a/crates/sunrise-mod-package/src/manifest.rs
 +++ b/crates/sunrise-mod-package/src/manifest.rs
 @@ -27,6 +27,8 @@ use std::{
@@ -2100,23 +2100,28 @@ index fe6a67c9..22d9aa85 100644
              .take(MAX_MANIFEST + 1)
              .read_to_string(&mut toml)
              .map_err(|e| format!("{MANIFEST}: {e}"))?;
-@@ -1161,6 +1185,7 @@ impl Package {
+@@ -1160,18 +1184,8 @@ impl Package {
+                     return Err(format!("invalid or duplicate package path: {name}"));
                  }
                  if !directory {
-                     if name != MANIFEST
-+                        && name != LEGACY_MANIFEST
-                         && name != crate::layouts::FILE
-                         && name != USES_FILE
-                         && name != "icon.png"
-@@ -1168,6 +1193,7 @@ impl Package {
-                         && !name.starts_with("runtime/")
-                         && !name.starts_with("assets/")
-                         && !name.starts_with("data/")
-+                        && !name.starts_with("config/")
-                         && !source_file(&name)
-                     {
-                         return Err(format!("unexpected package path: {name}"));
-@@ -1604,7 +1630,7 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
+-                    if name != MANIFEST
+-                        && name != crate::layouts::FILE
+-                        && name != USES_FILE
+-                        && name != "icon.png"
+-                        && !(name == WASM && package.manifest.wasm.is_some())
+-                        && !name.starts_with("runtime/")
+-                        && !name.starts_with("assets/")
+-                        && !name.starts_with("data/")
+-                        && !source_file(&name)
+-                    {
+-                        return Err(format!("unexpected package path: {name}"));
+-                    }
++                    // Allow auxiliary files (docs, shaders, configs, tests, etc.) inside
++                    // community .smod/.hmod archives as long as plain_path & duplicate checks pass.
+                     if source_file(&name) {
+                         source_count += 1;
+                         source_bytes = source_bytes
+@@ -1604,7 +1618,7 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
      let mut found: Vec<PathBuf> = read
          .flatten()
          .map(|e| e.path())
@@ -2125,7 +2130,7 @@ index fe6a67c9..22d9aa85 100644
          .collect();
      found.sort();
      found
-@@ -2481,6 +2507,24 @@ issues = \"http://example.org/issues\"
+@@ -2481,6 +2495,24 @@ issues = \"http://example.org/issues\"
          }
      }
  
@@ -2261,7 +2266,7 @@ index 563d092b..2895cefa 100644
                      }
                  }
 diff --git a/crates/sunrise-mod-wasm/src/lib.rs b/crates/sunrise-mod-wasm/src/lib.rs
-index 93a850ea..901931c2 100644
+index 93a850ea..2cc8b30b 100644
 --- a/crates/sunrise-mod-wasm/src/lib.rs
 +++ b/crates/sunrise-mod-wasm/src/lib.rs
 @@ -587,12 +587,24 @@ pub fn load_installed(
@@ -2304,7 +2309,7 @@ index 93a850ea..901931c2 100644
  fn read_std(executable: Option<&Path>, private_home: Option<&Path>) -> Option<Vec<u8>> {
      executable
          .map(|exe| exe.with_file_name(STD_FILE))
-@@ -627,6 +641,47 @@ fn read_std(executable: Option<&Path>, private_home: Option<&Path>) -> Option<Ve
+@@ -627,6 +641,50 @@ fn read_std(executable: Option<&Path>, private_home: Option<&Path>) -> Option<Ve
          .find_map(|path| std::fs::read(path).ok())
  }
  
@@ -2326,12 +2331,15 @@ index 93a850ea..901931c2 100644
 +    }
 +    if let Some(home) = private_home {
 +        candidates.push(home.join(file));
++        if let Some(parent) = home.parent() {
++            candidates.push(parent.join("engine").join(file));
++            candidates.push(parent.join("bin").join(file));
++        }
 +    }
-+    candidates.push(player_dir.join(file));
-+    if let Some(parent) = player_dir.parent() {
-+        candidates.push(parent.join(file));
-+        candidates.push(parent.join("engine").join(file));
-+        candidates.push(parent.join("bin").join(file));
++    for anc in player_dir.ancestors().take(4) {
++        candidates.push(anc.join(file));
++        candidates.push(anc.join("engine").join(file));
++        candidates.push(anc.join("bin").join(file));
 +    }
 +    candidates.into_iter().find_map(|path| std::fs::read(path).ok())
 +}
@@ -2352,7 +2360,7 @@ index 93a850ea..901931c2 100644
  /// Loaded wasm entries are installed in the same dispatch list as native entries.
  #[derive(Default)]
  pub struct Loaded {
-@@ -709,6 +764,7 @@ fn initialize_modules(modules: &[WasmMod], inventory: &[mod_api::PackageInfo]) -
+@@ -709,6 +767,7 @@ fn initialize_modules(modules: &[WasmMod], inventory: &[mod_api::PackageInfo]) -
      succeeded
  }
  
@@ -2360,7 +2368,7 @@ index 93a850ea..901931c2 100644
  fn load_available_std(
      std: Option<&[u8]>,
      packages: Vec<WasmPackage>,
-@@ -716,15 +772,33 @@ fn load_available_std(
+@@ -716,15 +775,33 @@ fn load_available_std(
      memory_cap_mib: u32,
      side: sunrise_mod_package::manifest::Side,
  ) -> Loaded {
@@ -2397,7 +2405,7 @@ index 93a850ea..901931c2 100644
      }
  }
  
-@@ -747,6 +821,19 @@ fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Re
+@@ -747,6 +824,19 @@ fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Re
          .filter_map(|(_, manifest)| manifest.wasm_memory_mib)
          .max()
      {
@@ -2417,7 +2425,7 @@ index 93a850ea..901931c2 100644
          Some(declared_mib) if declared_mib > cap_mib => Err(Refusal::Memory {
              group: manifests
                  .iter()
-@@ -767,6 +854,17 @@ fn load_with_cache(
+@@ -767,6 +857,17 @@ fn load_with_cache(
      cache: Option<&module_cache::ModuleCache>,
      memory_cap_mib: u32,
      side: sunrise_mod_package::manifest::Side,
@@ -2435,7 +2443,7 @@ index 93a850ea..901931c2 100644
  ) -> Loaded {
      // Each mod's imports are checked on their own, before any group forms: a mod whose items
      // are gone is refused by name, and no mod that merely shares a library with it is.
-@@ -805,9 +903,25 @@ fn load_with_cache(
+@@ -805,9 +906,25 @@ fn load_with_cache(
          }
      };
      for indices in groups {
