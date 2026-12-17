@@ -118,7 +118,9 @@
     if (instancesState.selectedId !== inst.id) {
       await instanceAction("select", inst.id);
     }
-    if (versionsState.installed.includes(inst.id)) {
+    if (inst.loaderVersionId && versionsState.installed.includes(inst.loaderVersionId)) {
+      versionsState.selected = inst.loaderVersionId;
+    } else if (versionsState.installed.includes(inst.id)) {
       versionsState.selected = inst.id;
     } else if (versionsState.installed.includes(inst.mcVersion)) {
       versionsState.selected = inst.mcVersion;
@@ -168,11 +170,14 @@
     const seen = new Set<string>();
     const opts: QuickOption[] = [];
     for (const inst of instances) {
-      const versionId = versionsState.installed.includes(inst.id)
-        ? inst.id
-        : versionsState.installed.includes(inst.mcVersion)
-          ? inst.mcVersion
-          : inst.id;
+      const versionId =
+        inst.loaderVersionId && versionsState.installed.includes(inst.loaderVersionId)
+          ? inst.loaderVersionId
+          : versionsState.installed.includes(inst.id)
+            ? inst.id
+            : versionsState.installed.includes(inst.mcVersion)
+              ? inst.mcVersion
+              : inst.loaderVersionId || inst.id;
       seen.add(inst.id);
       seen.add(versionId);
       opts.push({

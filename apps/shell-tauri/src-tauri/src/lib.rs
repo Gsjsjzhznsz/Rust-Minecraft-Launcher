@@ -2290,6 +2290,98 @@ async fn list_versions() -> Result<Vec<VersionInfo>, String> {
 
 /// 本地已安装版本（versions/<v>/<v>.jar 存在即为已安装）。
 #[tauri::command]
+/// 检查单个版本 ID 是否可用（原版要求自身 jar；Fabric/Quilt/Forge/NeoForge 等继承版本要求 inheritsFrom 链可解析且基版本 jar 存在）。
+fn is_version_playable(name: &str) -> bool {
+    if paths::version_jar(name).exists() {
+        return true;
+    }
+    meta::resolve_version_chain(name)
+        .map(|r| paths::version_jar(&r.jar_version).exists())
+        .unwrap_or(false)
+}
+
+/// 根据实例的 mc_version 与 LoaderSpec 查找已安装的加载器版本 ID（例如 `fabric-loader-0.20.1-26.4`）。
+fn find_installed_loader_version(
+    mc_version: &str,
+    loader: &instance::LoaderSpec,
+) -> Option<String> {
+    let (exact_candidate, keyword, lv) = match loader {
+        instance::LoaderSpec::Fabric { loader_version } => (
+            Some(format!("fabric-loader-{loader_version}-{mc_version}")),
+            "fabric",
+            loader_version.as_str(),
+        ),
+        instance::LoaderSpec::Quilt { loader_version } => (
+            Some(format!("quilt-loader-{loader_version}-{mc_version}")),
+            "quilt",
+            loader_version.as_str(),
+        ),
+        instance::LoaderSpec::NeoForge { version } => {
+            (Some(format!("neoforge-{version}")), "neoforge", version.as_str())
+        }
+        instance::LoaderSpec::Forge { version } => {
+            (Some(format!("{mc_version}-forge-{version}")), "forge", version.as_str())
+        }
+        instance::LoaderSpec::OptiFine { version } => {
+            (None, "optifine", version.as_str())
+        }
+    };
+    if let Some(cand) = exact_candidate {
+        if is_version_playable(&cand) {
+            return Some(cand);
+        }
+    }
+    let dir = paths::versions_dir();
+    let lv_lower = lv.to_ascii_lowercase();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let mut matches = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if !lower.contains(keyword) || (!lv_lower.is_empty() && !lower.contains(&lv_lower)) {
+                continue;
+            }
+            if let Ok(resolved) = meta::resolve_version_chain(&name) {
+                if resolved.base_id == mc_version && paths::version_jar(&resolved.jar_version).exists() {
+                    matches.push(name);
+                }
+            }
+        }
+        matches.sort();
+        matches.reverse();
+        if let Some(found) = matches.into_iter().next() {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// 当指定了实例且调用方传入的是空串、实例 ID 或基版本 `mc_version` 时，
+/// 自动解析为该实例绑定的已安装加载器版本 ID（如 `fabric-loader-0.20.1-26.4`），
+/// 避免把整合包/模组实例误当成原版启动。
+fn resolve_instance_version(version_id: &str, instance_id: Option<&str>) -> String {
+    let Some(inst_id) = instance_id else {
+        return version_id.to_string();
+    };
+    let Ok(Some(inst)) = instances_store().get(inst_id) else {
+        return version_id.to_string();
+    };
+    let should_resolve = version_id.is_empty()
+        || version_id == inst.mc_version
+        || version_id == inst.id;
+    if should_resolve {
+        if let Some(loader) = &inst.loader {
+            if let Some(loader_vid) = find_installed_loader_version(&inst.mc_version, loader) {
+                return loader_vid;
+            }
+        }
+    }
+    version_id.to_string()
+}
+
 fn list_installed_versions() -> Vec<String> {
     let dir = paths::versions_dir();
     let mut out = Vec::new();
@@ -2299,7 +2391,7 @@ fn list_installed_versions() -> Vec<String> {
             if name.starts_with('.') {
                 continue;
             }
-            if paths::version_jar(&name).exists() {
+            if is_version_playable(&name) {
                 out.push(name);
             }
         }
@@ -3072,11 +3164,16 @@ fn list_instances() -> Result<Vec<serde_json::Value>, String> {
                     instance::LoaderSpec::OptiFine { version } => format!("OptiFine {version}"),
                 })
                 .unwrap_or_else(|| "原版".to_string());
+            let loader_version_id = i
+                .loader
+                .as_ref()
+                .and_then(|l| find_installed_loader_version(&i.mc_version, l));
             json!({
                 "id": i.id,
                 "name": i.name,
                 "mcVersion": i.mc_version,
                 "loaderDesc": loader_desc,
+                "loaderVersionId": loader_version_id,
                 "javaMajor": i.java_major,
                 "memoryMb": i.memory_mb,
                 "renderer": i.renderer,
@@ -4595,6 +4692,7 @@ async fn launch_flow(
     instance_id: Option<String>,
 ) -> Result<quartz_core::game::LaunchFlowReport, String> {
     use quartz_core::game::launch_flow as flow;
+    let version_id = resolve_instance_version(&version_id, instance_id.as_deref());
     let sys = quartz_core::game::TaskSystem::global();
     let task_id = format!("launch-{}", chrono_like_id());
     sys.begin(&task_id, "launch", &format!("启动 Minecraft {version_id}"));
@@ -7450,6 +7548,13 @@ async fn launch_game(
         launcher_log("Java 版启动被拒：已有游戏进程在运行");
         return Err("已有游戏进程在运行，请先停止后再启动".to_string());
     }
+    let requested_version_id = version_id;
+    let version_id = resolve_instance_version(&requested_version_id, instance_id.as_deref());
+    if version_id != requested_version_id {
+        launcher_log(&format!(
+            "实例自动解析加载器版本：{requested_version_id} -> {version_id}（instance={instance_id:?}）"
+        ));
+    }
     quartz_core::crash::mark_session_start("java", &version_id);
     // v0.2.77：启动请求落盘 —— 此前 Java 链只有 launch-*.log（:game 进程
     // stdout 重定向，spawn 成功才存在），「点了启动但没走到 spawn」的失败
@@ -7467,7 +7572,10 @@ async fn launch_game(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if !supports_quick_play(&version_id) {
+        let qp_ver = meta::resolve_version_chain(&version_id)
+            .map(|r| r.base_id)
+            .unwrap_or_else(|_| version_id.clone());
+        if !supports_quick_play(&qp_ver) {
             return Err(format!(
                 "版本 {version_id} 不支持服务器快速启动（需 1.20+ / 26.x）：{qs}"
             ));

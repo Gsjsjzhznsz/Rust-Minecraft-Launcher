@@ -309,11 +309,13 @@
     renamingId = null;
   }
 
-  async function selectVersion(inst: { id: string; mcVersion: string; selected: boolean }) {
+  async function selectVersion(inst: { id: string; mcVersion: string; loaderVersionId?: string | null; selected: boolean }) {
     if (!inst.selected) {
       await instanceAction("select", inst.id);
     }
-    if (versionsState.installed.includes(inst.id)) {
+    if (inst.loaderVersionId && versionsState.installed.includes(inst.loaderVersionId)) {
+      versionsState.selected = inst.loaderVersionId;
+    } else if (versionsState.installed.includes(inst.id)) {
       versionsState.selected = inst.id;
     } else if (versionsState.installed.includes(inst.mcVersion)) {
       versionsState.selected = inst.mcVersion;
@@ -321,7 +323,7 @@
     window.localStorage.setItem("quartz.selectedVersion", versionsState.selected);
   }
 
-  async function launchFromVersion(inst: { id: string; mcVersion: string; selected: boolean }) {
+  async function launchFromVersion(inst: { id: string; mcVersion: string; loaderVersionId?: string | null; selected: boolean }) {
     await selectVersion(inst);
     void launch();
   }
