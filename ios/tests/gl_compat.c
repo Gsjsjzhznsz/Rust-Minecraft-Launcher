@@ -2,6 +2,7 @@
 #include <stdio.h>
 #define LOG(...) ((void)0)
 #include "QuartzGLCompat.h"
+#include "QuartzSettings.h"
 
 static unsigned char bytes[16];
 static int size=16;
@@ -15,6 +16,14 @@ static void *range(unsigned target,ptrdiff_t offset,ptrdiff_t count,unsigned fla
 }
 static unsigned char unmap(unsigned target) { return target==0x8893; }
 int main(void) {
+    char opt[]="maxFps:120\r\n", privateOpt[]="lastServer:123", bad[]="guiScale:abc";
+    assert(quartzGraphicsOption(opt) && !strcmp(opt,"maxFps:120"));
+    assert(!quartzGraphicsOption(privateOpt) && !quartzGraphicsOption(bad));
+    char vertex[]="flat out vec4 vertexColor;",fragment[]="\nflat in vec4 vertexColor;";
+    char keep[]="flat in vec4 other;";
+    assert(qLeash(vertex,strlen(vertex))==1 && !strncmp(vertex,"     out",8));
+    assert(qLeash(fragment,strlen(fragment))==2);
+    assert(!qLeash(keep,strlen(keep)));
     (void)quartzGLPrepare;
     qgl.parameter=parameter;
     qgl.range=range;

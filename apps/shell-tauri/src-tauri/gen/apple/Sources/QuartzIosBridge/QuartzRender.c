@@ -48,18 +48,18 @@ static uint64_t quartzNowNs(void) {
 
 static int presentFrame(QuartzFrame *f) {
     if(!boundFrame(f)) {
-        LOG("Q8C GAME_SWAP unbound after=%d",f->frames);
+        LOG("Q8D GAME_SWAP unbound after=%d",f->frames);
         return 0;
     }
     if(!f->swap(f->display,f->surface)) {
-        LOG("Q8C GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
+        LOG("Q8D GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
         return 0;
     }
     if(f->pending) pojavRewindEvents();
     f->pending=0;
     ++f->frames;
     if(quartzFrameMilestone(f->frames))
-        LOG("Q8C GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
+        LOG("Q8D GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
             (unsigned long long)((quartzNowNs()-f->startedNs)/1000000),f->received);
     return 1;
 }
@@ -146,8 +146,8 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q8C input received=%d peak=%d",received,peak);
-    if(layer) LOG("Q8C GAME_END swaps=%d",frames);
+    if(layer) LOG("Q8D input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q8D GAME_END swaps=%d",frames);
 
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);
