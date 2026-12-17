@@ -71,6 +71,7 @@ export type InstanceEntry = {
   name: string;
   mcVersion: string;
   loaderDesc: string;
+  loaderVersionId?: string | null;
   javaMajor: number;
   memoryMb: number;
   renderer: string | null;
