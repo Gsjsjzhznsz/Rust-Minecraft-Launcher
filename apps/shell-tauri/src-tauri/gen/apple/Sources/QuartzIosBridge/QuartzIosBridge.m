@@ -1365,93 +1365,450 @@ static UIWindow * _Nullable quartz_find_sdl_window(void) {
 
 static __weak UIWindow *gQuartzMinimizedSdlWindow = nil;
 
-static BOOL quartz_sdl3_is_relative_mouse_mode(void) {
-    typedef void *(*fn_focus_t)(void);
-    typedef void **(*fn_wins_t)(int *);
-    typedef bool (*fn_rel_t)(void *);
-    typedef void (*fn_free_t)(void *);
-    static fn_focus_t s_kb_focus = NULL;
-    static fn_focus_t s_ms_focus = NULL;
-    static fn_wins_t s_get_wins = NULL;
-    static fn_rel_t s_get_rel = NULL;
-    static fn_free_t s_free = NULL;
-    static BOOL s_resolved = NO;
-    if (!s_resolved) {
-        s_resolved = YES;
-        s_kb_focus = (fn_focus_t)dlsym(RTLD_DEFAULT, "SDL_GetKeyboardFocus");
-        s_ms_focus = (fn_focus_t)dlsym(RTLD_DEFAULT, "SDL_GetMouseFocus");
-        s_get_wins = (fn_wins_t)dlsym(RTLD_DEFAULT, "SDL_GetWindows");
-        s_get_rel = (fn_rel_t)dlsym(RTLD_DEFAULT, "SDL_GetWindowRelativeMouseMode");
-        s_free = (fn_free_t)dlsym(RTLD_DEFAULT, "SDL_free");
+// ============================================================================
+// SDL3 iOS 输入桥（参考 Prisma input_bridge_v3.m Task 53/66/82）：
+//   1. 通过 _dyld_image_count + dlopen(RTLD_NOLOAD) 定位 libSDL3.dylib，避免
+//      LWJGL 以 RTLD_LOCAL 加载或过早探测导致 dlsym(RTLD_DEFAULT) 永久返回 NULL。
+//   2. 键盘事件同步写入 SDL_GetKeyboardState() 内部数组 + SDL_SetModState()
+//      修饰键态（Prisma Task 66），并按纯函数表补齐 SDL_Keycode（Task 53）。
+//   3. 鼠标移动/点击/滚轮统一按 SDL_GetWindowSize() 换算到 SDL 窗口坐标系，
+//      同时维护按钮掩码，支持虚拟鼠标与第一人称相对视角。
+//   4. 文本输入走静态环形缓冲区 + SDL_EVENT_TEXT_INPUT(0x303)（Task 82）。
+// ============================================================================
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    uint32_t which;
+    uint32_t scancode;
+    uint32_t key;
+    uint16_t mod;
+    uint16_t raw;
+    bool down;
+    bool repeat;
+} QzSdlKeyboardEvent;
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    uint32_t which;
+    uint32_t state;
+    float x;
+    float y;
+    float xrel;
+    float yrel;
+} QzSdlMouseMotionEvent;
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    uint32_t which;
+    uint8_t button;
+    bool down;
+    uint8_t clicks;
+    uint8_t padding;
+    float x;
+    float y;
+} QzSdlMouseButtonEvent;
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    uint32_t which;
+    float x;
+    float y;
+    uint32_t direction;
+    float mouse_x;
+    float mouse_y;
+    int32_t integer_x;
+    int32_t integer_y;
+} QzSdlMouseWheelEvent;
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    const char *text;
+} QzSdlTextInputEvent;
+
+typedef union {
+    uint32_t type;
+    QzSdlKeyboardEvent key;
+    QzSdlMouseMotionEvent motion;
+    QzSdlMouseButtonEvent button;
+    QzSdlMouseWheelEvent wheel;
+    QzSdlTextInputEvent text;
+    uint8_t padding[128];
+} QzSdlEvent;
+
+typedef bool (*qz_fn_SDL_PushEvent)(QzSdlEvent *);
+typedef uint64_t (*qz_fn_SDL_GetTicksNS)(void);
+typedef void *(*qz_fn_SDL_GetFocus)(void);
+typedef void **(*qz_fn_SDL_GetWindows)(int *);
+typedef uint32_t (*qz_fn_SDL_GetWindowID)(void *);
+typedef bool (*qz_fn_SDL_GetWindowSize)(void *, int *, int *);
+typedef bool (*qz_fn_SDL_GetWindowRelativeMouseMode)(void *);
+typedef const bool *(*qz_fn_SDL_GetKeyboardState)(int *);
+typedef uint16_t (*qz_fn_SDL_GetModState)(void);
+typedef void (*qz_fn_SDL_SetModState)(uint16_t);
+typedef void (*qz_fn_SDL_free)(void *);
+
+static void *gQzSdlHandle = NULL;
+static qz_fn_SDL_PushEvent gQzSdlPushEvent = NULL;
+static qz_fn_SDL_GetTicksNS gQzSdlGetTicksNS = NULL;
+static qz_fn_SDL_GetFocus gQzSdlGetKbFocus = NULL;
+static qz_fn_SDL_GetFocus gQzSdlGetMsFocus = NULL;
+static qz_fn_SDL_GetWindows gQzSdlGetWindows = NULL;
+static qz_fn_SDL_GetWindowID gQzSdlGetWindowID = NULL;
+static qz_fn_SDL_GetWindowSize gQzSdlGetWindowSize = NULL;
+static qz_fn_SDL_GetWindowRelativeMouseMode gQzSdlGetRelMode = NULL;
+static qz_fn_SDL_GetKeyboardState gQzSdlGetKbState = NULL;
+static qz_fn_SDL_GetModState gQzSdlGetModState = NULL;
+static qz_fn_SDL_SetModState gQzSdlSetModState = NULL;
+static qz_fn_SDL_free gQzSdlFree = NULL;
+
+static bool *gQzSdlKbState = NULL;
+static int gQzSdlKbNumKeys = 0;
+static uint16_t gQzSdlVirtualMods = 0;
+static uint32_t gQzSdlMouseButtonMask = 0;
+
+static void *quartz_sdl3_dlsym(void *handle, const char *name) {
+    void *sym = handle ? dlsym(handle, name) : NULL;
+    if (!sym) sym = dlsym(RTLD_DEFAULT, name);
+    return sym;
+}
+
+static BOOL quartz_sdl3_ensure_symbols(void) {
+    if (gQzSdlPushEvent != NULL) return YES;
+
+    void *handle = gQzSdlHandle;
+    if (!handle) {
+        uint32_t count = _dyld_image_count();
+        for (uint32_t i = 0; i < count; i++) {
+            const char *img = _dyld_get_image_name(i);
+            if (!img) continue;
+            if (strstr(img, "libSDL3") != NULL) {
+                handle = dlopen(img, RTLD_NOLOAD | RTLD_LAZY);
+                if (handle) {
+                    gQzSdlHandle = handle;
+                    break;
+                }
+            }
+        }
     }
-    if (!s_get_rel) return NO;
-    void *win = s_kb_focus ? s_kb_focus() : NULL;
-    if (!win && s_ms_focus) win = s_ms_focus();
-    if (!win && s_get_wins) {
+
+    qz_fn_SDL_PushEvent push = (qz_fn_SDL_PushEvent)quartz_sdl3_dlsym(handle, "SDL_PushEvent");
+    if (!push) return NO;
+
+    gQzSdlPushEvent = push;
+    gQzSdlGetTicksNS = (qz_fn_SDL_GetTicksNS)quartz_sdl3_dlsym(handle, "SDL_GetTicksNS");
+    gQzSdlGetKbFocus = (qz_fn_SDL_GetFocus)quartz_sdl3_dlsym(handle, "SDL_GetKeyboardFocus");
+    gQzSdlGetMsFocus = (qz_fn_SDL_GetFocus)quartz_sdl3_dlsym(handle, "SDL_GetMouseFocus");
+    gQzSdlGetWindows = (qz_fn_SDL_GetWindows)quartz_sdl3_dlsym(handle, "SDL_GetWindows");
+    gQzSdlGetWindowID = (qz_fn_SDL_GetWindowID)quartz_sdl3_dlsym(handle, "SDL_GetWindowID");
+    gQzSdlGetWindowSize = (qz_fn_SDL_GetWindowSize)quartz_sdl3_dlsym(handle, "SDL_GetWindowSize");
+    gQzSdlGetRelMode = (qz_fn_SDL_GetWindowRelativeMouseMode)quartz_sdl3_dlsym(handle, "SDL_GetWindowRelativeMouseMode");
+    gQzSdlGetKbState = (qz_fn_SDL_GetKeyboardState)quartz_sdl3_dlsym(handle, "SDL_GetKeyboardState");
+    gQzSdlGetModState = (qz_fn_SDL_GetModState)quartz_sdl3_dlsym(handle, "SDL_GetModState");
+    gQzSdlSetModState = (qz_fn_SDL_SetModState)quartz_sdl3_dlsym(handle, "SDL_SetModState");
+    gQzSdlFree = (qz_fn_SDL_free)quartz_sdl3_dlsym(handle, "SDL_free");
+
+    QLOG(@"[QuartzIosBridge] SDL3 input symbols resolved (handle=%p push=%p rel=%p kb=%p winSize=%p)",
+         handle, (void *)gQzSdlPushEvent, (void *)gQzSdlGetRelMode,
+         (void *)gQzSdlGetKbState, (void *)gQzSdlGetWindowSize);
+    return YES;
+}
+
+static void *quartz_sdl3_primary_window(void) {
+    if (!quartz_sdl3_ensure_symbols()) return NULL;
+    void *win = gQzSdlGetKbFocus ? gQzSdlGetKbFocus() : NULL;
+    if (!win && gQzSdlGetMsFocus) win = gQzSdlGetMsFocus();
+    if (!win && gQzSdlGetWindows) {
         int count = 0;
-        void **wins = s_get_wins(&count);
+        void **wins = gQzSdlGetWindows(&count);
         if (wins && count > 0) win = wins[0];
-        if (wins && s_free) s_free(wins);
+        if (wins && gQzSdlFree) gQzSdlFree(wins);
     }
-    return win ? (s_get_rel(win) ? YES : NO) : NO;
+    return win;
+}
+
+static uint32_t quartz_sdl3_primary_window_id(void) {
+    void *win = quartz_sdl3_primary_window();
+    return (win && gQzSdlGetWindowID) ? gQzSdlGetWindowID(win) : 0;
+}
+
+static void quartz_sdl3_point_to_sdl_coords(CGPoint pt, CGSize viewBounds, float *outX, float *outY, float *outScaleX, float *outScaleY) {
+    CGFloat bw = MAX(1.0, viewBounds.width);
+    CGFloat bh = MAX(1.0, viewBounds.height);
+    float sx = 1.0f;
+    float sy = 1.0f;
+    void *win = quartz_sdl3_primary_window();
+    if (win && gQzSdlGetWindowSize) {
+        int ww = 0, wh = 0;
+        if (gQzSdlGetWindowSize(win, &ww, &wh) && ww > 0 && wh > 0) {
+            sx = (float)((double)ww / (double)bw);
+            sy = (float)((double)wh / (double)bh);
+        }
+    }
+    if (outX) *outX = (float)(pt.x * sx);
+    if (outY) *outY = (float)(pt.y * sy);
+    if (outScaleX) *outScaleX = sx;
+    if (outScaleY) *outScaleY = sy;
+}
+
+static CGSize quartz_active_overlay_bounds_size(void) {
+    UIWindow *sdlWin = quartz_find_sdl_window();
+    if (sdlWin) return sdlWin.bounds.size;
+    if (gQuartzSurfaceView) return gQuartzSurfaceView.bounds.size;
+    return [UIScreen mainScreen].bounds.size;
+}
+
+static BOOL quartz_sdl3_push_event(QzSdlEvent *ev) {
+    if (!quartz_sdl3_ensure_symbols() || !gQzSdlPushEvent) return NO;
+    if (ev->key.timestamp == 0 && gQzSdlGetTicksNS) {
+        ev->key.timestamp = gQzSdlGetTicksNS();
+    }
+    return gQzSdlPushEvent(ev) ? YES : NO;
+}
+
+BOOL quartz_ios_sdl3_is_active(void) {
+    return quartz_find_sdl_window() != nil;
+}
+
+static BOOL quartz_sdl3_is_relative_mouse_mode(void) {
+    void *win = quartz_sdl3_primary_window();
+    return (win && gQzSdlGetRelMode) ? (gQzSdlGetRelMode(win) ? YES : NO) : NO;
+}
+
+static uint32_t quartz_glfw_to_sdl_scancode(int glfw) {
+    if (glfw >= 65 && glfw <= 90) return (uint32_t)(4 + (glfw - 65));      // A-Z
+    if (glfw >= 49 && glfw <= 57) return (uint32_t)(30 + (glfw - 49));     // 1-9
+    if (glfw == 48) return 39;                                             // 0
+    if (glfw >= 290 && glfw <= 301) return (uint32_t)(58 + (glfw - 290));  // F1-F12
+    switch (glfw) {
+        case 257: return 40;  // Enter
+        case 256: return 41;  // Escape
+        case 259: return 42;  // Backspace
+        case 258: return 43;  // Tab
+        case 32:  return 44;  // Space
+        case 45:  return 45;  // Minus
+        case 61:  return 46;  // Equal
+        case 91:  return 47;  // Left Bracket
+        case 93:  return 48;  // Right Bracket
+        case 92:  return 49;  // Backslash
+        case 59:  return 51;  // Semicolon
+        case 39:  return 52;  // Apostrophe
+        case 96:  return 53;  // Grave
+        case 44:  return 54;  // Comma
+        case 46:  return 55;  // Period
+        case 47:  return 56;  // Slash
+        case 268: return 74;  // Home
+        case 280: return 75;  // PageUp
+        case 261: return 76;  // Delete
+        case 269: return 77;  // End
+        case 281: return 78;  // PageDown
+        case 262: return 79;  // Right
+        case 263: return 80;  // Left
+        case 264: return 81;  // Down
+        case 265: return 82;  // Up
+        case 341: return 224; // LControl
+        case 340: return 225; // LShift
+        case 342: return 226; // LAlt
+        case 343: return 227; // LSuper
+        case 345: return 228; // RControl
+        case 344: return 229; // RShift
+        case 346: return 230; // RAlt
+        case 347: return 231; // RSuper
+        default:  return 0;
+    }
+}
+
+static uint32_t quartz_sdl3_keycode_from_scancode(uint32_t sc) {
+    if (sc >= 4 && sc <= 29)  return (uint32_t)('a' + (sc - 4));
+    if (sc >= 30 && sc <= 38) return (uint32_t)('1' + (sc - 30));
+    if (sc == 39)             return (uint32_t)'0';
+    switch (sc) {
+        case 40: return 0x0D; // Return
+        case 41: return 0x1B; // Escape
+        case 42: return 0x08; // Backspace
+        case 43: return 0x09; // Tab
+        case 44: return 0x20; // Space
+        case 45: return 0x2D; // '-'
+        case 46: return 0x3D; // '='
+        case 47: return 0x5B; // '['
+        case 48: return 0x5D; // ']'
+        case 49: return 0x5C; // '\\'
+        case 51: return 0x3B; // ';'
+        case 52: return 0x27; // '\''
+        case 53: return 0x60; // '`'
+        case 54: return 0x2C; // ','
+        case 55: return 0x2E; // '.'
+        case 56: return 0x2F; // '/'
+        default: return sc | 0x40000000u;
+    }
+}
+
+#define QZ_SDL_KMOD_LSHIFT 0x0001u
+#define QZ_SDL_KMOD_RSHIFT 0x0002u
+#define QZ_SDL_KMOD_LCTRL  0x0040u
+#define QZ_SDL_KMOD_RCTRL  0x0080u
+#define QZ_SDL_KMOD_LALT   0x0100u
+#define QZ_SDL_KMOD_RALT   0x0200u
+#define QZ_SDL_KMOD_LGUI   0x0400u
+#define QZ_SDL_KMOD_RGUI   0x0800u
+#define QZ_SDL_KMOD_MANAGED (0x0003u | 0x00C0u | 0x0300u | 0x0C00u)
+
+static void quartz_sdl3_sync_kb_state(uint32_t sc, bool down) {
+    if (gQzSdlKbState == NULL && gQzSdlGetKbState != NULL) {
+        int n = 0;
+        gQzSdlKbState = (bool *)gQzSdlGetKbState(&n);
+        gQzSdlKbNumKeys = n;
+    }
+    if (gQzSdlKbState != NULL && sc > 0 && (int)sc < gQzSdlKbNumKeys) {
+        gQzSdlKbState[sc] = down;
+    }
+    uint16_t bit = 0;
+    switch (sc) {
+        case 225: bit = QZ_SDL_KMOD_LSHIFT; break;
+        case 229: bit = QZ_SDL_KMOD_RSHIFT; break;
+        case 224: bit = QZ_SDL_KMOD_LCTRL;  break;
+        case 228: bit = QZ_SDL_KMOD_RCTRL;  break;
+        case 226: bit = QZ_SDL_KMOD_LALT;   break;
+        case 230: bit = QZ_SDL_KMOD_RALT;   break;
+        case 227: bit = QZ_SDL_KMOD_LGUI;   break;
+        case 231: bit = QZ_SDL_KMOD_RGUI;   break;
+        default: break;
+    }
+    if (bit) {
+        if (down) gQzSdlVirtualMods |= bit;
+        else gQzSdlVirtualMods &= (uint16_t)~bit;
+        if (gQzSdlGetModState && gQzSdlSetModState) {
+            uint16_t real = gQzSdlGetModState();
+            uint16_t merged = (uint16_t)((real & ~QZ_SDL_KMOD_MANAGED) | gQzSdlVirtualMods);
+            gQzSdlSetModState(merged);
+        }
+    }
+}
+
+void quartz_ios_sdl3_send_key(int glfwKey, int action) {
+    if (!quartz_sdl3_ensure_symbols()) return;
+    uint32_t sc = quartz_glfw_to_sdl_scancode(glfwKey);
+    if (sc == 0) return;
+    bool down = (action != 0);
+    quartz_sdl3_sync_kb_state(sc, down);
+    QzSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.key.type = down ? 0x300u : 0x301u;
+    ev.key.windowID = quartz_sdl3_primary_window_id();
+    ev.key.scancode = sc;
+    ev.key.key = quartz_sdl3_keycode_from_scancode(sc);
+    ev.key.mod = gQzSdlGetModState ? gQzSdlGetModState() : gQzSdlVirtualMods;
+    ev.key.down = down;
+    ev.key.repeat = false;
+    quartz_sdl3_push_event(&ev);
+}
+
+static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat relPtY) {
+    if (!quartz_sdl3_ensure_symbols()) return;
+    float sx = 1.0f, sy = 1.0f, x = 0.0f, y = 0.0f;
+    quartz_sdl3_point_to_sdl_coords(pt, quartz_active_overlay_bounds_size(), &x, &y, &sx, &sy);
+    QzSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.motion.type = 0x400u; // SDL_EVENT_MOUSE_MOTION
+    ev.motion.windowID = quartz_sdl3_primary_window_id();
+    ev.motion.which = 0;
+    ev.motion.state = gQzSdlMouseButtonMask;
+    ev.motion.x = x;
+    ev.motion.y = y;
+    ev.motion.xrel = (float)(relPtX * sx);
+    ev.motion.yrel = (float)(relPtY * sy);
+    quartz_sdl3_push_event(&ev);
 }
 
 static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
-    typedef struct {
-        uint32_t type;
-        uint32_t reserved;
-        uint64_t timestamp;
-        uint32_t windowID;
-        uint32_t which;
-        uint32_t state;
-        float x;
-        float y;
-        float xrel;
-        float yrel;
-    } QzSdlMouseMotionEvent;
-    typedef union {
-        uint32_t type;
-        QzSdlMouseMotionEvent motion;
-        uint8_t padding[128];
-    } QzSdlEvent;
-    typedef bool (*fn_push_t)(QzSdlEvent *);
-    typedef uint64_t (*fn_ticks_t)(void);
-    typedef void *(*fn_focus_t)(void);
-    typedef void **(*fn_wins_t)(int *);
-    typedef uint32_t (*fn_winid_t)(void *);
-    typedef void (*fn_free_t)(void *);
-    static fn_push_t s_push = NULL;
-    static fn_ticks_t s_ticks = NULL;
-    static fn_focus_t s_kb_focus = NULL;
-    static fn_wins_t s_get_wins = NULL;
-    static fn_winid_t s_win_id = NULL;
-    static fn_free_t s_free = NULL;
-    static BOOL s_resolved = NO;
-    if (!s_resolved) {
-        s_resolved = YES;
-        s_push = (fn_push_t)dlsym(RTLD_DEFAULT, "SDL_PushEvent");
-        s_ticks = (fn_ticks_t)dlsym(RTLD_DEFAULT, "SDL_GetTicksNS");
-        s_kb_focus = (fn_focus_t)dlsym(RTLD_DEFAULT, "SDL_GetKeyboardFocus");
-        s_get_wins = (fn_wins_t)dlsym(RTLD_DEFAULT, "SDL_GetWindows");
-        s_win_id = (fn_winid_t)dlsym(RTLD_DEFAULT, "SDL_GetWindowID");
-        s_free = (fn_free_t)dlsym(RTLD_DEFAULT, "SDL_free");
-    }
-    if (!s_push) return;
-    void *win = s_kb_focus ? s_kb_focus() : NULL;
-    if (!win && s_get_wins) {
-        int count = 0;
-        void **wins = s_get_wins(&count);
-        if (wins && count > 0) win = wins[0];
-        if (wins && s_free) s_free(wins);
-    }
+    if (!quartz_sdl3_ensure_symbols()) return;
+    float x = 0.0f, y = 0.0f;
+    quartz_sdl3_point_to_sdl_coords(gQuartzCursorPt, quartz_active_overlay_bounds_size(), &x, &y, NULL, NULL);
     QzSdlEvent ev;
     memset(&ev, 0, sizeof(ev));
-    ev.motion.type = 0x400; // SDL_EVENT_MOUSE_MOTION
-    ev.motion.timestamp = s_ticks ? s_ticks() : 0;
-    ev.motion.windowID = (win && s_win_id) ? s_win_id(win) : 0;
+    ev.motion.type = 0x400u; // SDL_EVENT_MOUSE_MOTION
+    ev.motion.windowID = quartz_sdl3_primary_window_id();
+    ev.motion.which = 0;
+    ev.motion.state = gQzSdlMouseButtonMask;
+    ev.motion.x = x;
+    ev.motion.y = y;
     ev.motion.xrel = dx;
     ev.motion.yrel = dy;
-    s_push(&ev);
+    quartz_sdl3_push_event(&ev);
+}
+
+void quartz_ios_sdl3_send_mouse_button(int glfwButton, int action) {
+    if (!quartz_sdl3_ensure_symbols()) return;
+    uint8_t sdlBtn = 1; // SDL_BUTTON_LEFT
+    if (glfwButton == 1) sdlBtn = 3;      // SDL_BUTTON_RIGHT
+    else if (glfwButton == 2) sdlBtn = 2; // SDL_BUTTON_MIDDLE
+    bool down = (action != 0);
+    uint32_t mask = 1u << (sdlBtn - 1);
+    if (down) gQzSdlMouseButtonMask |= mask;
+    else gQzSdlMouseButtonMask &= ~mask;
+
+    float x = 0.0f, y = 0.0f;
+    quartz_sdl3_point_to_sdl_coords(gQuartzCursorPt, quartz_active_overlay_bounds_size(), &x, &y, NULL, NULL);
+    QzSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.button.type = down ? 0x401u : 0x402u; // SDL_EVENT_MOUSE_BUTTON_DOWN / UP
+    ev.button.windowID = quartz_sdl3_primary_window_id();
+    ev.button.which = 0;
+    ev.button.button = sdlBtn;
+    ev.button.down = down;
+    ev.button.clicks = 1;
+    ev.button.x = x;
+    ev.button.y = y;
+    quartz_sdl3_push_event(&ev);
+}
+
+void quartz_ios_sdl3_send_scroll(double dx, double dy) {
+    if (!quartz_sdl3_ensure_symbols()) return;
+    float mx = 0.0f, my = 0.0f;
+    quartz_sdl3_point_to_sdl_coords(gQuartzCursorPt, quartz_active_overlay_bounds_size(), &mx, &my, NULL, NULL);
+    QzSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.wheel.type = 0x403u; // SDL_EVENT_MOUSE_WHEEL
+    ev.wheel.windowID = quartz_sdl3_primary_window_id();
+    ev.wheel.which = 0;
+    ev.wheel.x = (float)dx;
+    ev.wheel.y = (float)dy;
+    ev.wheel.direction = 0;
+    ev.wheel.mouse_x = mx;
+    ev.wheel.mouse_y = my;
+    ev.wheel.integer_x = (int32_t)dx;
+    ev.wheel.integer_y = (int32_t)dy;
+    quartz_sdl3_push_event(&ev);
+}
+
+void quartz_ios_sdl3_send_text(const char *utf8) {
+    if (!utf8 || utf8[0] == '\0' || !quartz_sdl3_ensure_symbols()) return;
+    static char sRing[16][64];
+    static int sSlot = 0;
+    char *buf = sRing[sSlot & 15];
+    sSlot++;
+    strncpy(buf, utf8, 63);
+    buf[63] = '\0';
+    QzSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.text.type = 0x303u; // SDL_EVENT_TEXT_INPUT
+    ev.text.windowID = quartz_sdl3_primary_window_id();
+    ev.text.text = buf;
+    quartz_sdl3_push_event(&ev);
 }
 
 @implementation QuartzGameSurfaceView
@@ -1531,11 +1888,35 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
     return gQuartzVirtualMouseEnabled;
 }
 
+- (void)quartzSendMouseButton:(int)button action:(int)action {
+    if (quartz_ios_sdl3_is_active()) {
+        quartz_ios_sdl3_send_mouse_button(button, action);
+    } else {
+        quartz_bridge_send_mouse_button(button, action, 0);
+    }
+}
+
+- (void)quartzSendCursorPoint:(CGPoint)pt relPtX:(CGFloat)rx relPtY:(CGFloat)ry {
+    if (quartz_ios_sdl3_is_active()) {
+        quartz_sdl3_push_mouse_motion_pt(pt, rx, ry);
+    } else {
+        CGFloat scale = [self quartzDisplayScale];
+        quartz_bridge_send_cursor_pos((float)(pt.x * scale), (float)(pt.y * scale));
+    }
+}
+
+- (UIView *)quartzTouchHostView {
+    if (self.controlsOverlay && self.controlsOverlay.superview != nil) {
+        return self.controlsOverlay;
+    }
+    return self;
+}
+
 - (void)quartzSetVirtualMouseEnabled:(BOOL)enabled {
     gQuartzVirtualMouseEnabled = enabled;
     [self quartzUpdateCursorVisual];
     if (gQuartzDoubleTapDragging) {
-        quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+        [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
         gQuartzDoubleTapDragging = NO;
     }
 }
@@ -1568,15 +1949,17 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
             quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
         }
     } else if (gQuartzVirtualMouseEnabled) {
+        CGSize bsz = [self quartzTouchHostView].bounds.size;
         if (!gQuartzCursorInit) {
-            gQuartzCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
+            gQuartzCursorPt = CGPointMake(bsz.width * 0.5, bsz.height * 0.5);
             gQuartzCursorInit = YES;
         }
-        gQuartzCursorPt.x = MIN(MAX(0.0, gQuartzCursorPt.x + dx * gQuartzCursorSensitivity), MAX(1.0, self.bounds.size.width));
-        gQuartzCursorPt.y = MIN(MAX(0.0, gQuartzCursorPt.y + dy * gQuartzCursorSensitivity), MAX(1.0, self.bounds.size.height));
+        CGFloat mdx = dx * gQuartzCursorSensitivity;
+        CGFloat mdy = dy * gQuartzCursorSensitivity;
+        gQuartzCursorPt.x = MIN(MAX(0.0, gQuartzCursorPt.x + mdx), MAX(1.0, bsz.width));
+        gQuartzCursorPt.y = MIN(MAX(0.0, gQuartzCursorPt.y + mdy), MAX(1.0, bsz.height));
         [self quartzUpdateCursorVisual];
-        CGFloat scale = [self quartzDisplayScale];
-        quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
+        [self quartzSendCursorPoint:gQuartzCursorPt relPtX:mdx relPtY:mdy];
     }
 }
 
@@ -1616,7 +1999,7 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
         [self.controlsOverlay setGrabbed:grabbed];
         [self quartzUpdateCursorVisual];
         if (grabbed && gQuartzDoubleTapDragging) {
-            quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+            [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
             gQuartzDoubleTapDragging = NO;
         }
     }
@@ -1645,6 +2028,7 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
             [sdlWin addSubview:overlay];
             [sdlWin bringSubviewToFront:overlay];
             [overlay setNeedsLayout];
+            [self quartzUpdateCursorVisual];
             QLOG(@"[QuartzIosBridge] reparented controlsOverlay onto SDL window %@ (vc=%@, %.0fx%.0f)",
                  NSStringFromClass([sdlWin class]),
                  sdlWin.rootViewController ? NSStringFromClass([sdlWin.rootViewController class]) : @"nil",
@@ -1703,6 +2087,7 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
 }
 
 - (CAShapeLayer *)quartzEnsureCursorLayer {
+    CALayer *hostLayer = self.controlsOverlay ? self.controlsOverlay.layer : self.layer;
     CAShapeLayer *cursor = (CAShapeLayer *)[self.layer valueForKey:@"quartzCursorLayer"];
     if (!cursor) {
         cursor = [CAShapeLayer layer];
@@ -1720,8 +2105,11 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
         cursor.strokeColor = [UIColor blackColor].CGColor;
         cursor.lineWidth = 1.5;
         cursor.zPosition = 9999;
-        [self.layer addSublayer:cursor];
+        [hostLayer addSublayer:cursor];
         [self.layer setValue:cursor forKey:@"quartzCursorLayer"];
+    } else if (cursor.superlayer != hostLayer) {
+        [cursor removeFromSuperlayer];
+        [hostLayer addSublayer:cursor];
     }
     return cursor;
 }
@@ -1735,19 +2123,37 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
     [CATransaction commit];
 }
 
+- (void)quartzOverlayTouchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesBegan:touches withEvent:event];
+}
+
+- (void)quartzOverlayTouchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesMoved:touches withEvent:event];
+}
+
+- (void)quartzOverlayTouchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesEnded:touches withEvent:event];
+}
+
+- (void)quartzOverlayTouchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesCancelled:touches withEvent:event];
+}
+
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UIView *host = [self quartzTouchHostView];
     static BOOL sFirstTouchLogged = NO;
     if (!sFirstTouchLogged) {
         sFirstTouchLogged = YES;
-        QLOG(@"[QuartzIosBridge] first touch received (grabbed=%d virtualMouse=%d bounds=%.0fx%.0f scale=%.1f)",
+        QLOG(@"[QuartzIosBridge] first touch received (sdl=%d grabbed=%d virtualMouse=%d bounds=%.0fx%.0f scale=%.1f)",
+             quartz_ios_sdl3_is_active() ? 1 : 0,
              gQuartzGrabbed ? 1 : 0,
              gQuartzVirtualMouseEnabled ? 1 : 0,
-             self.bounds.size.width,
-             self.bounds.size.height,
+             host.bounds.size.width,
+             host.bounds.size.height,
              [self quartzDisplayScale]);
     }
     if (!gQuartzCursorInit) {
-        gQuartzCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
+        gQuartzCursorPt = CGPointMake(host.bounds.size.width * 0.5, host.bounds.size.height * 0.5);
         gQuartzCursorInit = YES;
         [self quartzUpdateCursorVisual];
     }
@@ -1757,13 +2163,13 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
         for (UITouch *t in touches) {
             if (gQuartzPrimaryTouchId == NULL) {
                 gQuartzPrimaryTouchId = (__bridge void *)t;
-                CGPoint loc = [t locationInView:self];
+                CGPoint loc = [t locationInView:host];
                 gQuartzDownPt = loc;
                 gQuartzLastPt = loc;
                 gQuartzMoved = NO;
             } else if (gQuartzSecondaryTouchId == NULL) {
                 gQuartzSecondaryTouchId = (__bridge void *)t;
-                quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonRight, kQuartzGlfwPress, 0);
+                [self quartzSendMouseButton:kQuartzGlfwMouseButtonRight action:kQuartzGlfwPress];
             }
         }
         return;
@@ -1771,36 +2177,34 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
 
     // 菜单/背包模式（grabbed == NO）：虚拟鼠标模式下双指轻点 = 右键单击
     if (gQuartzVirtualMouseEnabled && event.allTouches.count >= 2) {
-        CGFloat scale = [self quartzDisplayScale];
-        quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
-        quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonRight, kQuartzGlfwPress, 0);
-        quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonRight, kQuartzGlfwRelease, 0);
+        [self quartzSendCursorPoint:gQuartzCursorPt relPtX:0 relPtY:0];
+        [self quartzSendMouseButton:kQuartzGlfwMouseButtonRight action:kQuartzGlfwPress];
+        [self quartzSendMouseButton:kQuartzGlfwMouseButtonRight action:kQuartzGlfwRelease];
         return;
     }
     for (UITouch *t in touches) {
         if (gQuartzPrimaryTouchId == NULL) {
             gQuartzPrimaryTouchId = (__bridge void *)t;
-            CGPoint loc = [t locationInView:self];
+            CGPoint loc = [t locationInView:host];
             gQuartzDownPt = loc;
             gQuartzLastPt = loc;
             gQuartzMoved = NO;
             gQuartzDoubleTapDragging = NO;
-            CGFloat scale = [self quartzDisplayScale];
             if (gQuartzVirtualMouseEnabled) {
                 // 虚拟鼠标开启：相对拖动模式，按下不跳光标、不立即按左键；双击按住拖动 = 左键拖拽
                 [self quartzUpdateCursorVisual];
-                quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
+                [self quartzSendCursorPoint:gQuartzCursorPt relPtX:0 relPtY:0];
                 NSTimeInterval now = CACurrentMediaTime();
                 if (gQuartzLastTapUpAt > 0 && (now - gQuartzLastTapUpAt) <= 0.26) {
                     gQuartzDoubleTapDragging = YES;
-                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
+                    [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwPress];
                 }
             } else {
                 // 关闭虚拟鼠标：直接触碰
                 gQuartzCursorPt = loc;
                 [self quartzUpdateCursorVisual];
-                quartz_bridge_send_cursor_pos((float)(loc.x * scale), (float)(loc.y * scale));
-                quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
+                [self quartzSendCursorPoint:loc relPtX:0 relPtY:0];
+                [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwPress];
             }
         }
     }
@@ -1808,10 +2212,11 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    CGFloat scale = [self quartzDisplayScale];
+    UIView *host = [self quartzTouchHostView];
+    CGSize bsz = host.bounds.size;
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzPrimaryTouchId) {
-            CGPoint loc = [t locationInView:self];
+            CGPoint loc = [t locationInView:host];
             if (fabs(loc.x - gQuartzDownPt.x) > 8.0 || fabs(loc.y - gQuartzDownPt.y) > 8.0) {
                 gQuartzMoved = YES;
             }
@@ -1819,21 +2224,29 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
                 CGFloat dx = loc.x - gQuartzLastPt.x;
                 CGFloat dy = loc.y - gQuartzLastPt.y;
                 gQuartzLastPt = loc;
-                gQuartzVirtualXY.x += dx * 1.45 * gQuartzLookSensitivity;
-                gQuartzVirtualXY.y += dy * 1.45 * gQuartzLookSensitivity;
-                quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
+                float scaledDx = (float)(dx * 1.45 * gQuartzLookSensitivity);
+                float scaledDy = (float)(dy * 1.45 * gQuartzLookSensitivity);
+                if (quartz_ios_sdl3_is_active()) {
+                    quartz_sdl3_push_mouse_motion(scaledDx, scaledDy);
+                } else {
+                    gQuartzVirtualXY.x += scaledDx;
+                    gQuartzVirtualXY.y += scaledDy;
+                    quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
+                }
             } else if (gQuartzVirtualMouseEnabled) {
                 CGFloat dx = (loc.x - gQuartzLastPt.x) * gQuartzCursorSensitivity;
                 CGFloat dy = (loc.y - gQuartzLastPt.y) * gQuartzCursorSensitivity;
                 gQuartzLastPt = loc;
-                gQuartzCursorPt.x = MIN(MAX(0.0, gQuartzCursorPt.x + dx), MAX(1.0, self.bounds.size.width));
-                gQuartzCursorPt.y = MIN(MAX(0.0, gQuartzCursorPt.y + dy), MAX(1.0, self.bounds.size.height));
+                gQuartzCursorPt.x = MIN(MAX(0.0, gQuartzCursorPt.x + dx), MAX(1.0, bsz.width));
+                gQuartzCursorPt.y = MIN(MAX(0.0, gQuartzCursorPt.y + dy), MAX(1.0, bsz.height));
                 [self quartzUpdateCursorVisual];
-                quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
+                [self quartzSendCursorPoint:gQuartzCursorPt relPtX:dx relPtY:dy];
             } else {
+                CGFloat dx = loc.x - gQuartzLastPt.x;
+                CGFloat dy = loc.y - gQuartzLastPt.y;
                 gQuartzLastPt = loc;
                 gQuartzCursorPt = loc;
-                quartz_bridge_send_cursor_pos((float)(loc.x * scale), (float)(loc.y * scale));
+                [self quartzSendCursorPoint:loc relPtX:dx relPtY:dy];
             }
         }
     }
@@ -1841,31 +2254,30 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    CGFloat scale = [self quartzDisplayScale];
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzSecondaryTouchId) {
-            quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonRight, kQuartzGlfwRelease, 0);
+            [self quartzSendMouseButton:kQuartzGlfwMouseButtonRight action:kQuartzGlfwRelease];
             gQuartzSecondaryTouchId = NULL;
         } else if ((__bridge void *)t == gQuartzPrimaryTouchId) {
             if (gQuartzGrabbed) {
                 if (!gQuartzMoved) {
-                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
-                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+                    [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwPress];
+                    [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
                 }
             } else if (gQuartzVirtualMouseEnabled) {
                 if (gQuartzDoubleTapDragging) {
-                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+                    [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
                     gQuartzDoubleTapDragging = NO;
                     gQuartzLastTapUpAt = 0;
                 } else if (!gQuartzMoved) {
                     // 单指轻点 = 当前光标位置左键单击
-                    quartz_bridge_send_cursor_pos((float)(gQuartzCursorPt.x * scale), (float)(gQuartzCursorPt.y * scale));
-                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwPress, 0);
-                    quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+                    [self quartzSendCursorPoint:gQuartzCursorPt relPtX:0 relPtY:0];
+                    [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwPress];
+                    [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
                     gQuartzLastTapUpAt = CACurrentMediaTime();
                 }
             } else {
-                quartz_bridge_send_mouse_button(kQuartzGlfwMouseButtonLeft, kQuartzGlfwRelease, 0);
+                [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
             }
             gQuartzPrimaryTouchId = NULL;
         }
