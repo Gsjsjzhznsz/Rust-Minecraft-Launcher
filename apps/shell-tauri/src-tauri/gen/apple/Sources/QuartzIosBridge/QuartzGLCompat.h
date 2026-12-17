@@ -18,7 +18,14 @@ static _Thread_local struct {
     void (*status)(unsigned,unsigned,int *);
     void (*info)(unsigned,int,int *,char *);
     void (*parameterf)(unsigned,unsigned,float);
-    unsigned compiled;
+    const char *prefix;
+    unsigned (*createShader)(unsigned);
+    unsigned (*createProgram)(void);
+    void (*deleteShader)(unsigned),(*deleteProgram)(unsigned),(*link)(unsigned);
+    void (*attach)(unsigned,unsigned);
+    void (*programStatus)(unsigned,unsigned,int *);
+    void (*programInfo)(unsigned,int,int *,char *);
+    unsigned compiled,converted;
     int maximum, width, height;
     unsigned maps, unmaps;
 } qgl;
@@ -28,7 +35,7 @@ static int quartzGLPrepare(void *lib) {
     void (*integer)(unsigned,int *)=dlsym(lib,"glGetIntegerv");
     if(!integer) return 0;
 #define QGL(field,symbol) do { qgl.field=dlsym(lib,#symbol); \
-    if(!qgl.field){LOG("Q8D GL missing " #symbol);return 0;} } while(0)
+    if(!qgl.field){LOG("Q8E GL missing " #symbol);return 0;} } while(0)
     QGL(parameter,glGetBufferParameteriv);
     QGL(range,glMapBufferRange);
     QGL(unmap,glUnmapBuffer);
@@ -41,9 +48,17 @@ static int quartzGLPrepare(void *lib) {
     QGL(status,glGetShaderiv);
     QGL(info,glGetShaderInfoLog);
     QGL(parameterf,glTexParameterf);
+    QGL(createShader,glCreateShader);
+    QGL(createProgram,glCreateProgram);
+    QGL(deleteShader,glDeleteShader);
+    QGL(deleteProgram,glDeleteProgram);
+    QGL(attach,glAttachShader);
+    QGL(link,glLinkProgram);
+    QGL(programStatus,glGetProgramiv);
+    QGL(programInfo,glGetProgramInfoLog);
 #undef QGL
     integer(0x0D33,&qgl.maximum); // GL_MAX_TEXTURE_SIZE
-    LOG("Q8D GL_COMPAT maxTexture=%d",qgl.maximum);
+    LOG("Q8E GL_COMPAT maxTexture=%d",qgl.maximum);
     return 1;
 }
 
@@ -54,13 +69,13 @@ static void *qMap(unsigned target,unsigned access) {
     qgl.parameter(target,0x8764,&size); // GL_BUFFER_SIZE
     void *ptr=size>0 && flags?qgl.range(target,0,size,flags):NULL;
     if(++qgl.maps<=6 || !ptr)
-        LOG("Q8D GL_MAP target=%x bytes=%d flags=%u ok=%d",target,size,flags,ptr!=NULL);
+        LOG("Q8E GL_MAP target=%x bytes=%d flags=%u ok=%d",target,size,flags,ptr!=NULL);
     return ptr;
 }
 
 static unsigned char qUnmap(unsigned target) {
     unsigned char ok=qgl.unmap(target);
-    if(++qgl.unmaps<=6 || !ok) LOG("Q8D GL_UNMAP target=%x ok=%d",target,ok);
+    if(++qgl.unmaps<=6 || !ok) LOG("Q8E GL_UNMAP target=%x ok=%d",target,ok);
     return ok;
 }
 
@@ -85,24 +100,69 @@ static void qLevel(unsigned target,int level,unsigned pname,int *value) {
 static void qDepth(double d) { qgl.depth((float)d); }
 static void qDepthRange(double a,double b) { qgl.depthRange((float)a,(float)b); }
 
-// Vanilla 1.20.1 uses these paired varyings only for the leash.
-// Keep source offsets intact, including #line directives supplied by Mojang.
-static int qLeash(char *text,size_t size) {
-    static const char *decl[]={"flat out vec4 vertexColor;","flat in vec4 vertexColor;"};
-    int changed=0;
-    for(size_t i=0;i<size;i++) {
-        if(text[i]!='f'||(i && text[i-1]!='\n' && text[i-1]!='\r')) continue;
-        for(int j=0;j<2;j++){
-            size_t n=strlen(decl[j]);
-            if(size-i>=n && !memcmp(text+i,decl[j],n)){
-                memset(text+i,' ',4);
-                changed|=1<<j;
-            }
+// Select once per context. Test syntax and cross-stage interfaces, not GL_VERSION.
+static int qDialect(int version) {
+    const char *prefix=version==330?"#version 330\n":"#version 150\n";
+    const char *body[]={
+        "in vec3 pos; flat out vec4 shade; uniform sampler2D tex;\n"
+        "void main(){gl_Position=vec4(pos,1.);ivec2 uv=ivec2(pos.xy);shade=texture(tex,uv/256.0)+texelFetch(tex,uv,0);}",
+        "flat in vec4 shade; out vec4 color; uniform int layer;\n"
+        "const vec3 colors[]=vec3[](vec3(1.),vec3(0.));\n"
+        "void main(){color=shade*vec4(colors[layer],1.);}"};
+    unsigned program=qgl.createProgram(),shaders[2]={0};
+    int ok=0;
+    if(!program) return 0;
+    for(int i=0;i<2;i++){
+        unsigned id=shaders[i]=qgl.createShader(i?0x8B30:0x8B31);
+        if(!id) goto cleanup;
+        char text[1024],reason[512]={0};
+        snprintf(text,sizeof text,"%s%s",prefix,body[i]);
+        const char *src=text;
+        qgl.source(id,1,&src,NULL);
+        qgl.compile(id);
+        int status=0;
+        qgl.status(id,0x8B81,&status);
+        if(!status){
+            qgl.info(id,sizeof reason-1,NULL,reason);
+            LOG("Q8E DIALECT %d stage=%d failed=%s",version,i,reason);
+            goto cleanup;
         }
+        qgl.attach(program,id);
     }
-    return changed;
+    qgl.link(program);
+    qgl.programStatus(program,0x8B82,&ok);
+    if(!ok){
+        char reason[512]={0};
+        qgl.programInfo(program,sizeof reason-1,NULL,reason);
+        LOG("Q8E DIALECT %d link failed=%s",version,reason);
+    }
+cleanup:
+    qgl.deleteProgram(program);
+    for(int i=0;i<2;i++) if(shaders[i]) qgl.deleteShader(shaders[i]);
+    if(ok) qgl.prefix=prefix;
+    return ok;
 }
 
+static int quartzChooseDialect(void) {
+    const int candidates[]={330,150};
+    for(int i=0;i<2;i++) if(qDialect(candidates[i])){
+        LOG("Q8E DIALECT selected=%d",candidates[i]);
+        return 1;
+    }
+    LOG("Q8E no compatible shader dialect");
+    return 0;
+}
+
+static const char *qBody(const char *text) {
+    const char *p=text+strspn(text," \t\r\n");
+    if(strncmp(p,"#version",8) || (p[8]!=' ' && p[8]!='\t')) return NULL;
+    p+=8;
+    p+=strspn(p," \t");
+    if(strncmp(p,"150",3)) return NULL;
+    p+=3;
+    p+=strspn(p," \t\r");
+    return *p=='\n'?p+1:NULL;
+}
 static void qSource(unsigned id,int count,const char *const *strings,const int *lengths) {
     if(!strings || count<=0 || count>4096) goto original;
     size_t total=0;
@@ -112,7 +172,7 @@ static void qSource(unsigned id,int count,const char *const *strings,const int *
         if(n>4194304-total) goto original;
         total+=n;
     }
-    char *copy=malloc(total+1);
+    char *copy=malloc(total+sizeof "#version 330\n");
     if(!copy) goto original;
     size_t offset=0;
     for(int i=0;i<count;i++){
@@ -121,15 +181,21 @@ static void qSource(unsigned id,int count,const char *const *strings,const int *
         offset+=n;
     }
     copy[total]=0;
-    int variant=qLeash(copy,total);
-    if(variant){
+    const char *body=qBody(copy);
+    if(body && qgl.prefix){
+        size_t n=total-(size_t)(body-copy);
+        size_t header=strlen(qgl.prefix);
+        memmove(copy+header,body,n);
+        memcpy(copy,qgl.prefix,header);
+        int length=(int)(header+n);
+        copy[length]=0;
         const char *src=copy;
-        int length=(int)total;
-        LOG("Q8D GL_LEASH shader=%u variant=%d",id,variant);
         qgl.source(id,1,&src,&length);
+        if(++qgl.converted==1) LOG("Q8E GLSL 150 translation active");
+        free(copy);
+        return;
     }
     free(copy);
-    if(variant) return;
 original:
     qgl.source(id,count,strings,lengths);
 }
@@ -141,8 +207,8 @@ static void qCompile(unsigned id) {
     if(!ok){
         char reason[768]={0};
         qgl.info(id,sizeof reason-1,NULL,reason);
-        LOG("Q8D GL_COMPILE_FAIL shader=%u reason=%s",id,reason);
-    } else if(++qgl.compiled%16==0) LOG("Q8D GL_COMPILED count=%u",qgl.compiled);
+        LOG("Q8E GL_COMPILE_FAIL shader=%u reason=%s",id,reason);
+    } else if(++qgl.compiled%16==0) LOG("Q8E GL_COMPILED count=%u translated=%u",qgl.compiled,qgl.converted);
 }
 
 static void qParameterf(unsigned target,unsigned pname,float value) {

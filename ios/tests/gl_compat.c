@@ -19,11 +19,10 @@ int main(void) {
     char opt[]="maxFps:120\r\n", privateOpt[]="lastServer:123", bad[]="guiScale:abc";
     assert(quartzGraphicsOption(opt) && !strcmp(opt,"maxFps:120"));
     assert(!quartzGraphicsOption(privateOpt) && !quartzGraphicsOption(bad));
-    char vertex[]="flat out vec4 vertexColor;",fragment[]="\nflat in vec4 vertexColor;";
-    char keep[]="flat in vec4 other;";
-    assert(qLeash(vertex,strlen(vertex))==1 && !strncmp(vertex,"     out",8));
-    assert(qLeash(fragment,strlen(fragment))==2);
-    assert(!qLeash(keep,strlen(keep)));
+    (void)quartzChooseDialect;
+    assert(!strcmp(qBody("#version 150\r\nflat out vec4 v;"),"flat out vec4 v;"));
+    assert(!qBody("#version 1500\n"));
+    assert(!qBody("#version 300 es\n"));
     (void)quartzGLPrepare;
     qgl.parameter=parameter;
     qgl.range=range;
