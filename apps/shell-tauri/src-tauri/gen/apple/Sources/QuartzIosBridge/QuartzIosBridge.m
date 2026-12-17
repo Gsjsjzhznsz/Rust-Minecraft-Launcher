@@ -858,7 +858,7 @@ static void qcSelect(NSString *name) {
     [NSUserDefaults.standardUserDefaults setObject:name.lastPathComponent forKey:@"QuartzLayout"];
 }
 
-@interface QuartzGameSurfaceView : UIView <UITextFieldDelegate>
+@interface QuartzGameSurfaceView : UIView <UITextFieldDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic,strong) ControlLayout *ctrlView;
 @property(nonatomic,strong) UITextField *typing;
 @property(nonatomic,strong) UIPanGestureRecognizer *scrollGesture;
@@ -974,6 +974,11 @@ void quartzCapture(int captured) {
     [self refreshControls];
     quartz_probe_event([NSString stringWithFormat:@"CONTROLS loaded=%lu version=%@",(unsigned long)self.ctrlView.subviews.count,self.ctrlView.layoutDictionary[@"version"]]);
 }
+// Only bare surface touches count toward the layout shortcut. A stick,
+// jump button and camera drag can otherwise look like a three-finger hold.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    return touch.view==self && !isControlModifiable;
+}
 - (void)holdControls:(UILongPressGestureRecognizer *)gesture {
     if(gesture.state==UIGestureRecognizerStateBegan) [self openControls];
 }
@@ -1052,7 +1057,8 @@ void quartzCapture(int captured) {
         self.pointerDot.center=CGPointMake(CGRectGetMidX(self.bounds),CGRectGetMidY(self.bounds));
         [self addSubview:self.pointerDot];
         UILongPressGestureRecognizer *hold=[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(holdControls:)];
-        hold.minimumNumberOfTouches=3;
+        hold.numberOfTouchesRequired=3;
+        hold.delegate=self;
         [self addGestureRecognizer:hold];
         [self loadCustomControls];
         self.typing=[[UITextField alloc] initWithFrame:CGRectMake(0,0,1,1)];

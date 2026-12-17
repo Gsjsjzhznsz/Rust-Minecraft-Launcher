@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q10B：Port Amethyst controls, layout editor and classic preset"
+run-name: "⚠️[PrivateTest]⚠️Q10B：Fix three-finger menu recognition and isolate gameplay touches"
 on:
   push:
     branches: ['新架构']
@@ -281,7 +281,14 @@ jobs:
             -derivedDataPath build \
             COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
-            build 2>&1 | tee /tmp/xcodebuild.log | tail -40 || { grep -m 30 "error:" /tmp/xcodebuild.log; exit 1; }
+            build 2>&1 | tee /tmp/xcodebuild.log | tail -40 || {
+              awk '/error:|Undefined symbols for architecture/ {
+                sub(/^.*\/Sources\//, "Sources/")
+                print "::error::" $0
+                if (++n==30) exit
+              }' /tmp/xcodebuild.log
+              exit 1
+            }
           {
             echo "### Xcode · $((SECONDS-start)) s · $(sysctl -n hw.logicalcpu) logical CPUs"
             echo '```'
