@@ -1,7 +1,7 @@
-## Quartz iOS · Q9A
+## Quartz iOS · Q9B
 
-- 修复 GLFW 计时依赖当前线程图形上下文的问题。渲染线程与内置服务器共享同一单调时钟，启动和 CI 均验证跨线程时间推进。增加限次世界加载线程采样。
-- 原版 1.20.1 优先验证 Quartz 已选微软账号的 Java 版档案，成功后使用独立的 `quartz-game/quartz-vanilla` 目录。没有已验证档案时保留 `quartz-game/quartz-demo` 和演示参数。当前入口不刷新令牌。
-- 游戏捕获鼠标时显示 Esc、W、Jump。输入入队与唤醒共用一把锁，原生日志复用文件句柄并逐条刷新。并行获取两项构建工具并核对摘要。
+- 从 Quartz 读取已选微软账号，通过 Minecraft 官方服务验证 Java 版档案及 UUID，成功后启动原版 1.20.1。验证失败时返回账号页或重试，不再进入演示模式。当前入口需要联网，登录过期需要重新登录。
+- C 层一次性交接档案，移除演示参数与占位账号。JVM 工作目录、用户目录和游戏目录统一使用 `quartz-game/quartz-vanilla`。不迁移或删除已有演示存档。
+- 增加会话交接、清除和无效输入测试。并行执行 IPA 完整性校验与摘要计算，两项均须通过。
 
-启动前固定屏幕方向。验证出生区加载、进入世界、暂停、保存退出和重新进入。保留 `quartz-probe.log`、`quartz-q9a-jvm.log`、本次游戏目录内的 `logs/latest.log` 和新增崩溃报告。请勿上传账号文件。
+请验证普通单人世界创建、移动、跳跃、暂停、保存退出和重启后读档。保留 `quartz-probe.log`、`quartz-q9b-jvm.log` 与 `quartz-game/quartz-vanilla/logs/latest.log`。请勿上传账号文件或令牌。

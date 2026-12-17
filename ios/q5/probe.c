@@ -53,7 +53,7 @@ static QuartzFrame *lookup(jlong id) {
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass type,jint key,jint value) {
     if(!active) return JNI_FALSE;
-    fprintf(stderr,"Q9A WINDOW_HINT 0x%x=0x%x\n",key,value);
+    fprintf(stderr,"Q9B WINDOW_HINT 0x%x=0x%x\n",key,value);
     if(!key) { quartzDefaultHints(&active->window); return JNI_TRUE; }
     return quartzHint(&active->window,key,value);
 }
@@ -63,7 +63,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q9A C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q9B C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -89,7 +89,7 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_inputMode(JNIEnv *env,jc
     QuartzFrame *f=lookup(token);
     if(!f || !quartzMode(&f->window,mode,value)) return JNI_FALSE;
     if(f->capture) f->capture(value==0x34003);
-    fprintf(stderr,"Q9A CURSOR captured=%d\n",value==0x34003);
+    fprintf(stderr,"Q9B CURSOR captured=%d\n",value==0x34003);
     return JNI_TRUE;
 }
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_position(JNIEnv *env,jclass type,jlong token,jdouble x,jdouble y) {
@@ -182,32 +182,33 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_interval(JNIEnv *env,jcl
     return active && active->current()==active->ctx && active->interval(active->display,value);
 }
 
-// Verified profile strings stay in Java. Demo is isolated and never receives a real token.
-JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets,jobjectArray profile) {
+#include "QuartzProfile.h"
+JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets) {
     QuartzFrame *f=active;
-    if(!f || !f->ctx) return;
+    QuartzProfile profile;
+    if(!f || !f->ctx || !quartzTakeProfile(&profile)) {
+        jclass error=(*env)->FindClass(env,"java/lang/IllegalStateException");
+        if(error) (*env)->ThrowNew(env,error,"Missing session or game context");
+        return;
+    }
     char width[16],height[16];
     snprintf(width,sizeof width,"%d",f->w);
     snprintf(height,sizeof height,"%d",f->h);
     const char *values[]={"--version","1.20.1","--gameDir",NULL,"--assetsDir",NULL,
                           "--assetIndex","5","--width",width,"--height",height,
-                          "--username","QuartzDemo","--uuid","00000000000000000000000000000000",
-                          "--accessToken","0","--userType",profile?"msa":"legacy","--demo"};
-    if(profile && (*env)->GetArrayLength(env,profile)!=3) return;
+                          "--username",profile.name,"--uuid",profile.uuid,
+                          "--accessToken",profile.token,"--userType","msa"};
     jclass string=(*env)->FindClass(env,"java/lang/String");
-    if(!string) return;
-    int count=(int)(sizeof values/sizeof *values)-(profile!=NULL);
-    jobjectArray args=(*env)->NewObjectArray(env,count,string,NULL);
-    if(!args) return;
-    for(int i=0;i<count;i++) {
-        jstring value;
-        if(profile && (i==13 || i==15 || i==17))
-            value=(jstring)(*env)->GetObjectArrayElement(env,profile,(i-13)/2);
-        else value=values[i]?(*env)->NewStringUTF(env,values[i]):(i==3?root:assets);
-        if(!value) return;
+    int count=(int)(sizeof values/sizeof *values);
+    jobjectArray args=string?(*env)->NewObjectArray(env,count,string,NULL):NULL;
+    if(args) for(int i=0;i<count;i++) {
+        jstring value=values[i]?(*env)->NewStringUTF(env,values[i]):(i==3?root:assets);
+        if(!value) { args=NULL; break; }
         (*env)->SetObjectArrayElement(env,args,i,value);
-        if((*env)->ExceptionCheck(env)) return;
+        if((*env)->ExceptionCheck(env)) { args=NULL; break; }
     }
+    quartzWipe(&profile);
+    if(!args) return;
     jmethodID method=(*env)->GetStaticMethodID(env,main,"main","([Ljava/lang/String;)V");
     if(method) (*env)->CallStaticVoidMethod(env,main,method,args);
 }
