@@ -12,7 +12,23 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)quartzDispatchPassThroughDeltaX:(CGFloat)dx deltaY:(CGFloat)dy;
 @optional
 - (void)quartzToggleManualGrabbed;
+- (void)quartzOverlayTouchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;
+- (void)quartzOverlayTouchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;
+- (void)quartzOverlayTouchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;
+- (void)quartzOverlayTouchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;
 @end
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+BOOL quartz_ios_sdl3_is_active(void);
+void quartz_ios_sdl3_send_key(int glfwKey, int action);
+void quartz_ios_sdl3_send_mouse_button(int glfwButton, int action);
+void quartz_ios_sdl3_send_scroll(double dx, double dy);
+void quartz_ios_sdl3_send_text(const char *utf8);
+#ifdef __cplusplus
+}
+#endif
 
 /// iOS 原生游戏内虚拟控件叠加层（与 Android GameControls.kt 同构）：
 /// 读取 Documents/quartz-game/controls/active.json 与 <id>.json，

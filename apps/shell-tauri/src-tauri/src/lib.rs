@@ -6731,7 +6731,29 @@ fn build_plan_for(
         plan.jvm_args.push("-DUIScreen.maximumFramesPerSecond=60".into());
         plan.jvm_args.push("-Dorg.lwjgl.glfw.checkThread0=false".into());
         plan.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
-        plan.jvm_args.push("-Dpojav.lwjgl.version=3.4.1".into());
+        let detected_lwjgl_ver = version
+            .libraries
+            .iter()
+            .find_map(|lib| {
+                let mut parts = lib.name.split(':');
+                let group = parts.next()?;
+                let artifact = parts.next()?;
+                let ver = parts.next()?;
+                if group == "org.lwjgl" && artifact == "lwjgl" && !ver.is_empty() {
+                    Some(ver.to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| {
+                if quartz_core::sdl::needs_sdl(version_id) {
+                    "3.4.3".to_string()
+                } else {
+                    "3.3.3".to_string()
+                }
+            });
+        plan.jvm_args.push(format!("-Dorg.lwjgl.version.report={detected_lwjgl_ver}"));
+        plan.jvm_args.push("-Dpojav.lwjgl.version=341".into());
     }
     #[cfg(target_os = "ios")]
     ensure_ios_vulkan_option(&plan.working_dir);
