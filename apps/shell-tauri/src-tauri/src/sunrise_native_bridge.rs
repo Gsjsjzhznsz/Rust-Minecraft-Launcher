@@ -244,6 +244,14 @@ pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
         if let Some(name) = quartz_core::sunrise::sync_active_account(&game_dir) {
             crate::launcher_log(&format!("[SUNRISE-Android] synced active player name: {name}"));
         }
+        if let Some(session_path) = quartz_core::sunrise::write_sunrise_session_file(&home) {
+            std::env::set_var("SUNRISE_SESSION_FILE", &session_path);
+            crate::launcher_log(
+                "[SUNRISE-Android] synced Microsoft session file (SUNRISE_SESSION_FILE)",
+            );
+        } else {
+            std::env::remove_var("SUNRISE_SESSION_FILE");
+        }
         quartz_core::crash::mark_session_start("sunrise", "Sunrise 26.3");
         let (r, h, g) = (
             resources.to_string_lossy().into_owned(),

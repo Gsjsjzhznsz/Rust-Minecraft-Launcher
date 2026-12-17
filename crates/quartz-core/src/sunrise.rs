@@ -2349,6 +2349,7 @@ pub fn launch_command(opts: &LaunchOptions) -> Result<std::process::Command> {
     std::fs::create_dir_all(&game_dir)?;
     let _ = sync_active_account(&game_dir);
     let _ = sync_sunrise_mods(&game_dir);
+    let session_file = write_sunrise_session_file(&home);
     let mut cmd = std::process::Command::new(bin);
     cmd.current_dir(&home)
         .env("SUNRISE_HOME", &home)
@@ -2362,6 +2363,9 @@ pub fn launch_command(opts: &LaunchOptions) -> Result<std::process::Command> {
         .arg(opts.width.to_string())
         .arg("--height")
         .arg(opts.height.to_string());
+    if let Some(ref session_path) = session_file {
+        cmd.arg("--session-file").arg(session_path);
+    }
     cmd.args(&opts.extra_args);
     Ok(cmd)
 }
@@ -2383,6 +2387,52 @@ pub fn sync_active_account(game_dir: &Path) -> Option<String> {
     let _ = std::fs::create_dir_all(game_dir);
     let _ = std::fs::write(game_dir.join("sunrise-player.txt"), format!("{name}\n"));
     Some(name.to_string())
+}
+
+/// 为当前选中的微软账号生成 Sunrise 一次性会话文件（`<home>/sunrise-session.json`）。
+/// Sunrise 通过 `--session-file` 或 `SUNRISE_SESSION_FILE` 读取该文件（要求 Unix 0o600 权限且
+/// 120s 内新鲜），读取后引擎会立即删除。非微软账号或令牌无效时清理旧文件并返回 `None`。
+pub fn write_sunrise_session_file(home: &Path) -> Option<PathBuf> {
+    let path = home.join("sunrise-session.json");
+    let _ = std::fs::remove_file(&path);
+    let acc = crate::auth::active_account().ok().flatten()?;
+    write_sunrise_session_file_for_account(home, &acc)
+}
+
+fn write_sunrise_session_file_for_account(
+    home: &Path,
+    acc: &crate::auth::Account,
+) -> Option<PathBuf> {
+    if !matches!(acc.kind, crate::auth::AccountKind::Microsoft) {
+        return None;
+    }
+    let name = acc.username.trim();
+    let token = acc.access_token.trim();
+    let uuid = acc.uuid.trim();
+    if name.is_empty() || token.is_empty() || token == "0" || uuid.is_empty() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(home);
+    let path = home.join("sunrise-session.json");
+    let mut payload = serde_json::json!({
+        "name": name,
+        "uuid": uuid,
+        "access_token": token,
+        "user_type": "msa",
+    });
+    if let Some(xuid) = crate::auth::microsoft::extract_xuid_from_jwt(token) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("xuid".into(), serde_json::Value::String(xuid));
+        }
+    }
+    let text = serde_json::to_string(&payload).ok()?;
+    std::fs::write(&path, text).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok()?;
+    }
+    Some(path)
 }
 
 /// Sunrise 引擎高级选项（直接映射上游三份配置文件：`options.txt`、`sunrise-graphics.txt`、`sunrise-extras.txt`）。
@@ -3491,6 +3541,42 @@ mod tests {
         assert!(txt2.contains("mod.supercam:false"), "got: {txt2}");
         assert!(txt2.contains("mod.equivalent:true"), "got: {txt2}");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_private_sunrise_session_file_only_for_microsoft_accounts() {
+        let dir = std::env::temp_dir().join(format!("qz-sunrise-sess-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let offline = crate::auth::offline_account("Steve");
+        assert!(write_sunrise_session_file_for_account(&dir, &offline).is_none());
+
+        let msa = crate::auth::Account {
+            kind: crate::auth::AccountKind::Microsoft,
+            username: "yiqiuis".into(),
+            uuid: "2b0e2205-e913-42b1-9892-3134b107f269".into(),
+            access_token: "eyJhbGciOiJSUzI1NiJ9.eyJ4dWlkIjoiMjUzNTQxMjM0NTY3ODkwMSJ9.sig".into(),
+            refresh_token: None,
+            user_type: Some("msa".into()),
+            authlib_server: None,
+            skin: None,
+            cape_path: None,
+        };
+        let path = write_sunrise_session_file_for_account(&dir, &msa).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["name"], "yiqiuis");
+        assert_eq!(v["uuid"], "2b0e2205-e913-42b1-9892-3134b107f269");
+        assert_eq!(v["user_type"], "msa");
+        assert_eq!(v["xuid"], "2535412345678901");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
