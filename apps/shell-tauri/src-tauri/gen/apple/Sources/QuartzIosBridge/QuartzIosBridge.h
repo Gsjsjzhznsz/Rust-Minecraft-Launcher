@@ -121,4 +121,7 @@ int quartz_ios_surface_ready(void);
 // ios-gl4es。返回 1 = 成功；0 = 失败（错误串走 quartz_ios_last_error）。
 int quartz_ios_renderer_load(const char *base_dir, const char *pack_id);
 
+// 在系统浏览器（Safari）中打开外部 http/https 链接（微软一键登录验证页）。返回 1 = 已派发。
+int quartz_ios_open_url(const char *url);
+
 NS_ASSUME_NONNULL_END

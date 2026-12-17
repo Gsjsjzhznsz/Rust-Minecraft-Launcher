@@ -15,6 +15,7 @@
     saveAzureClientId,
     setSubTitle,
     startMsLogin,
+    openExternalUrl,
     switchAccount,
     settingsState,
     toast,
@@ -638,32 +639,21 @@
           启动器，与 Mojang/Microsoft 无从属关系。
         </div>
       {:else if loginMethod === "microsoft"}
-        <p class="page-sub">验证码自动复制，浏览器授权后返回即可。</p>
-        {#if settingsState.azureState.startsWith("未配置")}
-          <div class="alert alert-warn" style="margin-top:8px">
-            首次微软登录需填写一次 Azure Client ID。
-            <div class="add-row" style="margin-top:8px">
-              <input placeholder="Azure client_id（GUID）" autocomplete="off" bind:value={azureInput} />
-              <button class="btn btn-sm btn-primary" onclick={() => saveAzureClientId(azureInput.trim())}>保存</button>
-            </div>
-          </div>
-        {/if}
-        <button class="btn btn-primary" style="margin-top:10px" onclick={startMsLogin}>开始微软登录</button>
+        <p class="page-sub">点击后自动复制验证码并跳转浏览器，粘贴授权后返回即可。</p>
+        <button class="btn btn-primary" style="margin-top:10px" onclick={startMsLogin}>一键微软登录</button>
         {#if settingsState.msPromptData}
           <div class="alert alert-warn" transition:fade>
             <div>
-              请在浏览器打开
-              <a
-                href={settingsState.msPromptData.verificationUri}
-                target="_blank"
-                rel="noreferrer"
-                style="text-decoration:underline;font-weight:600"
-              >
-                {settingsState.msPromptData.verificationUri}
-              </a>
-              并输入代码 <b style="letter-spacing:1px">{settingsState.msPromptData.userCode}</b>，等待授权完成…
+              验证码：<b style="font-size:1.15em;letter-spacing:2px">{settingsState.msPromptData.userCode}</b>
+              （已自动复制，请在浏览器中粘贴完成授权）
             </div>
-            <div style="margin-top:6px;display:flex;gap:8px">
+            <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+              <button
+                class="btn btn-sm btn-primary"
+                onclick={() => openExternalUrl(settingsState.msPromptData?.verificationUri ?? "https://www.microsoft.com/link")}
+              >
+                打开验证页
+              </button>
               <button
                 class="btn btn-sm"
                 onclick={() =>
@@ -683,6 +673,13 @@
             {settingsState.msResult.text}
           </div>
         {/if}
+        <details style="margin-top:10px;opacity:0.8">
+          <summary style="cursor:pointer;font-size:12px">高级：自定义 Azure Client ID（可选，留空使用内置默认）</summary>
+          <div class="add-row" style="margin-top:8px">
+            <input placeholder="留空使用内置默认（GUID）" autocomplete="off" bind:value={azureInput} />
+            <button class="btn btn-sm" onclick={() => saveAzureClientId(azureInput.trim())}>保存</button>
+          </div>
+        </details>
       {:else}
         <div class="kv">
           <span class="kv-key">Agent</span>

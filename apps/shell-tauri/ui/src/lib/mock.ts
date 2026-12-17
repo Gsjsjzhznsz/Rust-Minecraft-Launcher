@@ -413,6 +413,7 @@ const commands: Record<string, Cmd> = {
     if (accounts.length && !accounts.some((x) => x.selected)) accounts[0].selected = true;
     return null;
   },
+  open_external_url: () => null,
   ms_login: () => {
     void (async () => {
       await sleep(500);

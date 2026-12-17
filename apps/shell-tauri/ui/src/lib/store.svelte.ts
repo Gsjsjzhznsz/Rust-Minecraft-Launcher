@@ -1092,7 +1092,7 @@ async function loadSettings() {
     const s = await invoke<SettingsInfo>("get_settings");
     settingsState.jvmArgs = (s.extraJvmArgs ?? []).join("\n");
     settingsState.azureId = s.azureClientId ?? "";
-    settingsState.azureState = s.azureClientIdSet ? "已配置" : "未配置（微软登录不可用）";
+    settingsState.azureState = s.azureClientIdSet ? "已自定义" : "使用内置默认（一键可用）";
     instancesState.selectedId = s.selectedInstance ?? null;
     settingsState.downloadThreads = s.downloadThreads ?? 0;
     settingsState.versionIsolation = s.versionIsolation ?? false;
@@ -1280,7 +1280,7 @@ export async function saveJvmArgs(text: string) {
 export async function saveAzureClientId(v: string) {
   try {
     await invoke("set_azure_client_id", { id: v || null });
-    settingsState.azureState = v ? "已配置" : "未配置（微软登录不可用）";
+    settingsState.azureState = v ? "已自定义" : "使用内置默认（一键可用）";
     toast("已保存 client_id", "ok");
   } catch (e) {
     toast(String(e), "err");
@@ -1597,18 +1597,33 @@ export async function startMsLogin() {
   }
 }
 
+export async function openExternalUrl(url: string) {
+  try {
+    await invoke("open_external_url", { url });
+  } catch {
+    try {
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 function onMsPrompt(dc: MsPrompt) {
   const uri = dc.verificationUri ?? dc.verification_uri ?? "https://www.microsoft.com/link";
   const code = dc.userCode ?? dc.user_code ?? "";
   settingsState.msPromptData = code ? { userCode: code, verificationUri: uri } : null;
   settingsState.msPrompt = `请在浏览器打开 ${uri} 并输入代码 ${code}，等待授权完成…`;
   settingsState.msResult = null;
-  // 参照实现 同款自动化：设备码自动复制到剪贴板，用户打开验证页后直接粘贴
+  // 参考 ZL2 一键微软登录：拿到设备码后自动复制代码并直接拉起系统浏览器打开验证页
   if (code) {
     void navigator.clipboard?.writeText(code).then(
-      () => toast("验证代码已复制到剪贴板", "ok"),
-      () => {},
+      () => toast(`验证代码 ${code} 已复制，正在打开浏览器…`, "ok"),
+      () => toast(`验证代码：${code}，正在打开浏览器…`, "ok"),
     );
+  }
+  if (uri) {
+    void openExternalUrl(uri);
   }
 }
 

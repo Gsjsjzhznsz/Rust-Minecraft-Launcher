@@ -20,6 +20,8 @@
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
 #include <math.h>
 #include <objc/runtime.h>
 #include <signal.h>
@@ -52,7 +54,8 @@ typedef quartz_jint (*JLI_Launch_t)(int argc, const char **argv,
 // 进程级状态
 // ---------------------------------------------------------------------------
 
-static volatile BOOL gQuartzJvmUsed = NO;          // 进程内 JVM 只能创建一次
+static volatile BOOL gQuartzJvmUsed = NO;
+static void quartz_install_sdl3_dlsym_hooks(void);          // 进程内 JVM 只能创建一次
 static char gQuartzLastError[2048] = {0};          // 诊断原文（dlerror 族）
 static void *gQuartzJliHandle = NULL;              // libjli.dylib dlopen 句柄
 // v0.2.63：JLI_Launch 函数指针提升为文件级 —— libjli（macOS/iOS 移植版
@@ -192,6 +195,22 @@ static int quartz_detect_jit_state(void) {
 
 // 深链拉起（主线程 openURL + 3s 回执等待；Prisma Task185 口径：无人接管时
 // 返回 NO，调用方即时降级提示而非盲等 120s）。
+int quartz_ios_open_url(const char *url) {
+    if (!url || url[0] == '\0') return 0;
+    NSString *s = [NSString stringWithUTF8String:url];
+    NSURL *nsUrl = s.length > 0 ? [NSURL URLWithString:s] : nil;
+    if (!nsUrl) return 0;
+    void (^block)(void) = ^{
+        [[UIApplication sharedApplication] openURL:nsUrl options:@{} completionHandler:nil];
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
+    return 1;
+}
+
 static BOOL quartz_open_url_wait(NSURL *url) {
     __block BOOL handled = NO;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -956,6 +975,9 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
         }
     }
 
+    // 安装 SDL3 dlsym 兼容钩子（Prisma Task 65/50/114：修复 MC 26.x 键盘事件丢弃、焦点位与相对鼠标同步）
+    quartz_install_sdl3_dlsym_hooks();
+
     // --- argv 装配 ---
     NSMutableArray<NSString *> *argvList = [NSMutableArray array];
     [argvList addObject:@"java"];
@@ -1482,8 +1504,8 @@ static uint16_t gQzSdlVirtualMods = 0;
 static uint32_t gQzSdlMouseButtonMask = 0;
 
 static void *quartz_sdl3_dlsym(void *handle, const char *name) {
-    void *sym = handle ? dlsym(handle, name) : NULL;
-    if (!sym) sym = dlsym(RTLD_DEFAULT, name);
+    void *sym = handle ? gQzOrigDlsym(handle, name) : NULL;
+    if (!sym) sym = gQzOrigDlsym(RTLD_DEFAULT, name);
     return sym;
 }
 
@@ -1528,7 +1550,55 @@ static BOOL quartz_sdl3_ensure_symbols(void) {
     return YES;
 }
 
+// ---------------------------------------------------------------------------
+// SDL3 dlsym 兼容钩子（移植自 Prisma sdl3_hook.m Task 65/50/110/114）
+//
+// 解决 MC 26.3 / 26.4 在 iOS SDL3 下“所有按键和虚拟鼠标完全无响应”的根因：
+//   1. Task 65：MC SDLEventHandler.handleKeyEvent 在 minecraft.execute(lambda)
+//      内延迟调用 SDL_GetWindowFromEvent(event)，此时 pollEvents 已复用缓冲区
+//      → 返回 NULL → KeyboardHandler.keyPress 首行 handle==0L 直接丢弃全部按键。
+//      钩住 SDL_GetWindowFromEvent，真实返回 NULL 时回落已捕获主窗口句柄。
+//   2. Task 50/110：SDL_GetWindowFlags 在前台强制置 SDL_WINDOW_INPUT_FOCUS(0x200)
+//      并剥离 MINIMIZED(0x40)/HIDDEN(0x4)，防止 MC 判定失焦忽略输入。
+//   3. 钩住 SDL_CreateWindow / SDL_CreateWindowWithProperties 精确捕获主窗口指针，
+//      并主动补发 WINDOW_FOCUS_GAINED(0x20E) + WINDOW_MOUSE_ENTER(0x20C)。
+//   4. 钩住 SDL_SetWindowRelativeMouseMode 实时同步 gQzSdlRelativeMouseMode。
+//   5. Task 114：SDL_StartTextInput* / SDL_StopTextInput 主线程化；SDL_InitSubSystem
+//      前置禁 SDL_TOUCH_MOUSE_EVENTS=0 / SDL_MOUSE_TOUCH_EVENTS=0 防原生触摸抢占。
+// ---------------------------------------------------------------------------
+
+typedef void *(*qz_fn_SDL_CreateWindow)(const char *, int, int, uint64_t);
+typedef void *(*qz_fn_SDL_CreateWindowWithProperties)(uint32_t);
+typedef void (*qz_fn_SDL_DestroyWindow)(void *);
+typedef void *(*qz_fn_SDL_GetWindowFromEvent)(const void *);
+typedef uint64_t (*qz_fn_SDL_GetWindowFlags)(void *);
+typedef bool (*qz_fn_SDL_SetWindowRelativeMouseMode)(void *, bool);
+typedef bool (*qz_fn_SDL_StartTextInput)(void *);
+typedef bool (*qz_fn_SDL_StartTextInputWithProperties)(void *, uint32_t);
+typedef bool (*qz_fn_SDL_StopTextInput)(void *);
+typedef bool (*qz_fn_SDL_InitSubSystem)(uint32_t);
+typedef bool (*qz_fn_SDL_SetHint)(const char *, const char *);
+typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
+
+static void *(*gQzOrigDlsym)(void *, const char *) = dlsym;
+static void *gQzSdlCapturedWindow = NULL;
+static volatile BOOL gQzSdlRelativeMouseMode = NO;
+static volatile BOOL gQzAppBackgrounded = NO;
+
+static qz_fn_SDL_CreateWindow gQzRealSdlCreateWindow = NULL;
+static qz_fn_SDL_CreateWindowWithProperties gQzRealSdlCreateWindowWithProps = NULL;
+static qz_fn_SDL_DestroyWindow gQzRealSdlDestroyWindow = NULL;
+static qz_fn_SDL_GetWindowFromEvent gQzRealSdlGetWindowFromEvent = NULL;
+static qz_fn_SDL_GetWindowFlags gQzRealSdlGetWindowFlags = NULL;
+static qz_fn_SDL_SetWindowRelativeMouseMode gQzRealSdlSetRelMode = NULL;
+static qz_fn_SDL_StartTextInput gQzRealSdlStartTextInput = NULL;
+static qz_fn_SDL_StartTextInputWithProperties gQzRealSdlStartTextInputWithProps = NULL;
+static qz_fn_SDL_StopTextInput gQzRealSdlStopTextInput = NULL;
+static qz_fn_SDL_InitSubSystem gQzRealSdlInitSubSystem = NULL;
+static qz_fn_SDL_LoadFunction gQzRealSdlLoadFunction = NULL;
+
 static void *quartz_sdl3_primary_window(void) {
+    if (gQzSdlCapturedWindow != NULL) return gQzSdlCapturedWindow;
     if (!quartz_sdl3_ensure_symbols()) return NULL;
     void *win = gQzSdlGetKbFocus ? gQzSdlGetKbFocus() : NULL;
     if (!win && gQzSdlGetMsFocus) win = gQzSdlGetMsFocus();
@@ -1539,6 +1609,274 @@ static void *quartz_sdl3_primary_window(void) {
         if (wins && gQzSdlFree) gQzSdlFree(wins);
     }
     return win;
+}
+
+static void quartz_sdl3_push_focus_events(void) {
+    if (!quartz_sdl3_ensure_symbols() || !gQzSdlPushEvent) return;
+    void *win = quartz_sdl3_primary_window();
+    uint32_t wid = (win && gQzSdlGetWindowID) ? gQzSdlGetWindowID(win) : 0;
+    if (wid == 0) return;
+    uint32_t types[2] = { 0x20Cu, 0x20Eu }; // SDL_EVENT_WINDOW_MOUSE_ENTER, SDL_EVENT_WINDOW_FOCUS_GAINED
+    for (int i = 0; i < 2; i++) {
+        QzSdlEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = types[i];
+        ev.key.timestamp = gQzSdlGetTicksNS ? gQzSdlGetTicksNS() : 0;
+        ev.key.windowID = wid;
+        gQzSdlPushEvent(&ev);
+    }
+}
+
+static void *qz_hook_SDL_CreateWindow(const char *title, int w, int h, uint64_t flags) {
+    void *win = gQzRealSdlCreateWindow ? gQzRealSdlCreateWindow(title, w, h, flags) : NULL;
+    if (win) {
+        gQzSdlCapturedWindow = win;
+        QLOG(@"[QuartzSdlHook] captured SDL_CreateWindow=%p (%dx%d)", win, w, h);
+        quartz_sdl3_push_focus_events();
+    }
+    return win;
+}
+
+static void *qz_hook_SDL_CreateWindowWithProperties(uint32_t props) {
+    void *win = gQzRealSdlCreateWindowWithProps ? gQzRealSdlCreateWindowWithProps(props) : NULL;
+    if (win) {
+        gQzSdlCapturedWindow = win;
+        QLOG(@"[QuartzSdlHook] captured SDL_CreateWindowWithProperties=%p", win);
+        quartz_sdl3_push_focus_events();
+    }
+    return win;
+}
+
+static void qz_hook_SDL_DestroyWindow(void *window) {
+    if (window && window == gQzSdlCapturedWindow) {
+        gQzSdlCapturedWindow = NULL;
+    }
+    if (gQzRealSdlDestroyWindow) gQzRealSdlDestroyWindow(window);
+}
+
+static void *qz_hook_SDL_GetWindowFromEvent(const void *event) {
+    void *w = gQzRealSdlGetWindowFromEvent ? gQzRealSdlGetWindowFromEvent(event) : NULL;
+    if (w == NULL) {
+        w = quartz_sdl3_primary_window();
+    }
+    return w;
+}
+
+static uint64_t qz_hook_SDL_GetWindowFlags(void *window) {
+    uint64_t f = gQzRealSdlGetWindowFlags ? gQzRealSdlGetWindowFlags(window) : 0;
+    if (gQzAppBackgrounded) {
+        return f & ~0x40ull & ~0x4ull;
+    }
+    return (f | 0x200ull) & ~0x40ull & ~0x4ull;
+}
+
+static bool qz_hook_SDL_SetWindowRelativeMouseMode(void *window, bool enabled) {
+    gQzSdlRelativeMouseMode = enabled ? YES : NO;
+    return gQzRealSdlSetRelMode ? gQzRealSdlSetRelMode(window, enabled) : true;
+}
+
+static bool qz_hook_SDL_StartTextInput(void *window) {
+    if (!gQzRealSdlStartTextInput) return false;
+    if ([NSThread isMainThread]) return gQzRealSdlStartTextInput(window);
+    __block bool ok = false;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        ok = gQzRealSdlStartTextInput(window);
+    });
+    return ok;
+}
+
+static bool qz_hook_SDL_StartTextInputWithProperties(void *window, uint32_t props) {
+    if (!gQzRealSdlStartTextInputWithProps) return false;
+    if ([NSThread isMainThread]) return gQzRealSdlStartTextInputWithProps(window, props);
+    __block bool ok = false;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        ok = gQzRealSdlStartTextInputWithProps(window, props);
+    });
+    return ok;
+}
+
+static bool qz_hook_SDL_StopTextInput(void *window) {
+    if (!gQzRealSdlStopTextInput) return false;
+    if ([NSThread isMainThread]) return gQzRealSdlStopTextInput(window);
+    __block bool ok = false;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        ok = gQzRealSdlStopTextInput(window);
+    });
+    return ok;
+}
+
+static bool qz_hook_SDL_InitSubSystem(uint32_t flags) {
+    qz_fn_SDL_SetHint setHint = (qz_fn_SDL_SetHint)gQzOrigDlsym(RTLD_DEFAULT, "SDL_SetHint");
+    if (setHint) {
+        setHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+        setHint("SDL_MOUSE_TOUCH_EVENTS", "0");
+    }
+    return gQzRealSdlInitSubSystem ? gQzRealSdlInitSubSystem(flags) : false;
+}
+
+static void *quartz_sdl3_wrap_symbol(const char *name, void *real);
+
+static void *qz_hook_SDL_LoadFunction(void *handle, const char *name) {
+    void *real = gQzRealSdlLoadFunction ? gQzRealSdlLoadFunction(handle, name) : NULL;
+    if (!real || !name) return real;
+    return quartz_sdl3_wrap_symbol(name, real);
+}
+
+static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
+    if (!name || !real) return real;
+    if (strcmp(name, "SDL_CreateWindow") == 0) {
+        if (!gQzRealSdlCreateWindow) gQzRealSdlCreateWindow = (qz_fn_SDL_CreateWindow)real;
+        return (void *)qz_hook_SDL_CreateWindow;
+    }
+    if (strcmp(name, "SDL_CreateWindowWithProperties") == 0) {
+        if (!gQzRealSdlCreateWindowWithProps) gQzRealSdlCreateWindowWithProps = (qz_fn_SDL_CreateWindowWithProperties)real;
+        return (void *)qz_hook_SDL_CreateWindowWithProperties;
+    }
+    if (strcmp(name, "SDL_DestroyWindow") == 0) {
+        if (!gQzRealSdlDestroyWindow) gQzRealSdlDestroyWindow = (qz_fn_SDL_DestroyWindow)real;
+        return (void *)qz_hook_SDL_DestroyWindow;
+    }
+    if (strcmp(name, "SDL_GetWindowFromEvent") == 0) {
+        if (!gQzRealSdlGetWindowFromEvent) gQzRealSdlGetWindowFromEvent = (qz_fn_SDL_GetWindowFromEvent)real;
+        return (void *)qz_hook_SDL_GetWindowFromEvent;
+    }
+    if (strcmp(name, "SDL_GetWindowFlags") == 0) {
+        if (!gQzRealSdlGetWindowFlags) gQzRealSdlGetWindowFlags = (qz_fn_SDL_GetWindowFlags)real;
+        return (void *)qz_hook_SDL_GetWindowFlags;
+    }
+    if (strcmp(name, "SDL_SetWindowRelativeMouseMode") == 0) {
+        if (!gQzRealSdlSetRelMode) gQzRealSdlSetRelMode = (qz_fn_SDL_SetWindowRelativeMouseMode)real;
+        return (void *)qz_hook_SDL_SetWindowRelativeMouseMode;
+    }
+    if (strcmp(name, "SDL_StartTextInput") == 0) {
+        if (!gQzRealSdlStartTextInput) gQzRealSdlStartTextInput = (qz_fn_SDL_StartTextInput)real;
+        return (void *)qz_hook_SDL_StartTextInput;
+    }
+    if (strcmp(name, "SDL_StartTextInputWithProperties") == 0) {
+        if (!gQzRealSdlStartTextInputWithProps) gQzRealSdlStartTextInputWithProps = (qz_fn_SDL_StartTextInputWithProperties)real;
+        return (void *)qz_hook_SDL_StartTextInputWithProperties;
+    }
+    if (strcmp(name, "SDL_StopTextInput") == 0) {
+        if (!gQzRealSdlStopTextInput) gQzRealSdlStopTextInput = (qz_fn_SDL_StopTextInput)real;
+        return (void *)qz_hook_SDL_StopTextInput;
+    }
+    if (strcmp(name, "SDL_InitSubSystem") == 0) {
+        if (!gQzRealSdlInitSubSystem) gQzRealSdlInitSubSystem = (qz_fn_SDL_InitSubSystem)real;
+        return (void *)qz_hook_SDL_InitSubSystem;
+    }
+    if (strcmp(name, "SDL_LoadFunction") == 0) {
+        if (!gQzRealSdlLoadFunction) gQzRealSdlLoadFunction = (qz_fn_SDL_LoadFunction)real;
+        return (void *)qz_hook_SDL_LoadFunction;
+    }
+    return real;
+}
+
+static void *quartz_hooked_dlsym(void *handle, const char *name) {
+    void *real = gQzOrigDlsym(handle, name);
+    if (!real || !name) return real;
+    if (strncmp(name, "SDL_", 4) == 0) {
+        return quartz_sdl3_wrap_symbol(name, real);
+    }
+    return real;
+}
+
+static void quartz_rebind_dlsym_section(const struct section_64 *section,
+                                        intptr_t slide,
+                                        const struct nlist_64 *symtab,
+                                        const char *strtab,
+                                        const uint32_t *indirect_symtab) {
+    uint32_t *indirect_symbol_indices = (uint32_t *)(indirect_symtab + section->reserved1);
+    void **indirect_symbol_bindings = (void **)((uintptr_t)slide + section->addr);
+    uint64_t count = section->size / sizeof(void *);
+    for (uint64_t i = 0; i < count; i++) {
+        uint32_t symtab_index = indirect_symbol_indices[i];
+        if (symtab_index == INDIRECT_SYMBOL_ABS ||
+            symtab_index == INDIRECT_SYMBOL_LOCAL ||
+            symtab_index == (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) {
+            continue;
+        }
+        uint32_t strtab_offset = symtab[symtab_index].n_un.n_strx;
+        const char *symbol_name = strtab + strtab_offset;
+        if (symbol_name[0] == '_' && strcmp(symbol_name + 1, "dlsym") == 0) {
+            void **slot = &indirect_symbol_bindings[i];
+            if (*slot == (void *)quartz_hooked_dlsym) continue;
+            vm_address_t page = (vm_address_t)((uintptr_t)slot & ~(vm_page_size - 1));
+            kern_return_t kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+                                          VM_PROT_READ | VM_PROT_WRITE);
+            if (kr != KERN_SUCCESS) {
+                kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+                                VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+            }
+            if (kr == KERN_SUCCESS) {
+                *slot = (void *)quartz_hooked_dlsym;
+            }
+        }
+    }
+}
+
+static void quartz_dyld_image_added_cb(const struct mach_header *header, intptr_t slide) {
+    if (!header || header->magic != MH_MAGIC_64) return;
+    Dl_info info;
+    if (dladdr(header, &info) == 0 || !info.dli_fname) return;
+    // 跳过系统库与 dyld shared cache，仅重绑定 App / JRE / LWJGL / SDL 动态库
+    if (strncmp(info.dli_fname, "/System/", 8) == 0 ||
+        strncmp(info.dli_fname, "/usr/lib/", 9) == 0) {
+        return;
+    }
+    const struct segment_command_64 *linkedit_seg = NULL;
+    const struct symtab_command *symtab_cmd = NULL;
+    const struct dysymtab_command *dysymtab_cmd = NULL;
+
+    uintptr_t cur = (uintptr_t)header + sizeof(struct mach_header_64);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        const struct load_command *cmd = (const struct load_command *)cur;
+        if (cmd->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cur;
+            if (strcmp(seg->segname, SEG_LINKEDIT) == 0) {
+                linkedit_seg = seg;
+            }
+        } else if (cmd->cmd == LC_SYMTAB) {
+            symtab_cmd = (const struct symtab_command *)cur;
+        } else if (cmd->cmd == LC_DYSYMTAB) {
+            dysymtab_cmd = (const struct dysymtab_command *)cur;
+        }
+        cur += cmd->cmdsize;
+    }
+    if (!linkedit_seg || !symtab_cmd || !dysymtab_cmd || dysymtab_cmd->nindirectsyms == 0) {
+        return;
+    }
+    uintptr_t linkedit_base = (uintptr_t)slide + linkedit_seg->vmaddr - linkedit_seg->fileoff;
+    const struct nlist_64 *symtab = (const struct nlist_64 *)(linkedit_base + symtab_cmd->symoff);
+    const char *strtab = (const char *)(linkedit_base + symtab_cmd->stroff);
+    const uint32_t *indirect_symtab = (const uint32_t *)(linkedit_base + dysymtab_cmd->indirectsymoff);
+
+    cur = (uintptr_t)header + sizeof(struct mach_header_64);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        const struct load_command *cmd = (const struct load_command *)cur;
+        if (cmd->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cur;
+            if (strcmp(seg->segname, SEG_DATA) == 0 ||
+                strcmp(seg->segname, "__DATA_CONST") == 0) {
+                const struct section_64 *sections =
+                    (const struct section_64 *)(cur + sizeof(struct segment_command_64));
+                for (uint32_t j = 0; j < seg->nsects; j++) {
+                    uint32_t stype = sections[j].flags & SECTION_TYPE;
+                    if (stype == S_LAZY_SYMBOL_POINTERS || stype == S_NON_LAZY_SYMBOL_POINTERS) {
+                        quartz_rebind_dlsym_section(&sections[j], slide, symtab, strtab, indirect_symtab);
+                    }
+                }
+            }
+        }
+        cur += cmd->cmdsize;
+    }
+}
+
+static void quartz_install_sdl3_dlsym_hooks(void) {
+    static dispatch_once_t sHookOnce;
+    dispatch_once(&sHookOnce, ^{
+        _dyld_register_func_for_add_image(quartz_dyld_image_added_cb);
+        QLOG(@"[QuartzSdlHook] installed Mach-O dlsym hooks for SDL3 input/focus");
+    });
 }
 
 static uint32_t quartz_sdl3_primary_window_id(void) {
@@ -1581,10 +1919,11 @@ static BOOL quartz_sdl3_push_event(QzSdlEvent *ev) {
 }
 
 BOOL quartz_ios_sdl3_is_active(void) {
-    return quartz_find_sdl_window() != nil;
+    return (gQzSdlCapturedWindow != NULL) || (quartz_find_sdl_window() != nil);
 }
 
 static BOOL quartz_sdl3_is_relative_mouse_mode(void) {
+    if (gQzSdlRelativeMouseMode) return YES;
     void *win = quartz_sdl3_primary_window();
     return (win && gQzSdlGetRelMode) ? (gQzSdlGetRelMode(win) ? YES : NO) : NO;
 }
@@ -1992,7 +2331,7 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
              self.bounds.size.width, self.bounds.size.height, self.hidden ? 1 : 0);
     }
     [self quartzEnsureControlsOverlayAttached];
-    BOOL sdlActive = (quartz_find_sdl_window() != nil);
+    BOOL sdlActive = quartz_ios_sdl3_is_active();
     BOOL grabbed = sdlActive ? quartz_sdl3_is_relative_mouse_mode() : (quartz_bridge_is_grabbed() != 0);
     if (grabbed != gQuartzGrabbed) {
         gQuartzGrabbed = grabbed;
@@ -2047,12 +2386,17 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 - (void)quartzAppWillResignActive:(NSNotification *)note {
     (void)note;
+    gQzAppBackgrounded = YES;
     self.displayLink.paused = YES;
 }
 
 - (void)quartzAppDidBecomeActive:(NSNotification *)note {
     (void)note;
+    gQzAppBackgrounded = NO;
     self.displayLink.paused = NO;
+    if (quartz_ios_sdl3_is_active()) {
+        quartz_sdl3_push_focus_events();
+    }
 }
 
 - (void)dealloc {

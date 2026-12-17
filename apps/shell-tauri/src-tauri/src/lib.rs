@@ -3547,17 +3547,66 @@ fn set_instance_renderer(id: String, renderer: Option<String>) -> Result<(), Str
 /// 事件：`ms://prompt`（DeviceCodeResp，展示 user_code + verification_uri）、
 /// `ms://result`（{ ok, account?, error? }）。
 /// client_id 必须在设置页配置项目自有 Azure Public Client ID。
+/// 在系统浏览器中打开外部链接（微软登录验证页等，iOS 走 UIApplication openURL 直拉 Safari）。
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("仅支持打开 http/https 链接".to_string());
+    }
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn quartz_ios_open_url(url: *const std::ffi::c_char) -> std::ffi::c_int;
+        }
+        let c_url = std::ffi::CString::new(trimmed).map_err(|_| "URL 含非法字符".to_string())?;
+        let rc = unsafe { quartz_ios_open_url(c_url.as_ptr()) };
+        if rc == 1 {
+            return Ok(());
+        }
+        return Err("系统浏览器拉起失败".to_string());
+    }
+    #[cfg(target_os = "android")]
+    {
+        let status = std::process::Command::new("am")
+            .args(["start", "-a", "android.intent.action.VIEW", "-d", trimmed])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err("Android 浏览器拉起失败".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+}
+
 #[tauri::command]
 fn ms_login(app: AppHandle) -> Result<(), String> {
-    let client_id = settings::load()
-        .azure_client_id
-        .unwrap_or_else(|| auth::microsoft::DEFAULT_CLIENT_ID.to_string());
-    if client_id.is_empty() {
-        return Err(
-            "未配置 Azure client_id：请在「设置」页填入项目自有 Public Client ID 后重试"
-                .to_string(),
-        );
-    }
+    let client_id =
+        auth::microsoft::resolve_client_id(settings::load().azure_client_id.as_deref());
     // v0.2.66：登录开始事件。
     quartz_core::eventlog::event("AUTH", "微软登录开始（设备码流程）");
     let app = app.clone();
@@ -3586,7 +3635,7 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
                     .map_err(|e| e.to_string())?
                 {
                     auth::microsoft::TokenOutcome::Success(msa) => {
-                        let xbl = auth::microsoft::xbl_user_token(&client, &msa.access_token)
+                        let xbl = auth::microsoft::xbl_user_token_for_client(&client, &msa.access_token, &client_id)
                             .await
                             .map_err(|e| format!("XBL 认证失败：{e}"))?;
                         let xsts = auth::microsoft::xsts_authorize(&client, &xbl.token)
@@ -8152,6 +8201,7 @@ pub fn run() {
             select_instance,
             set_instance_memory,
             set_instance_renderer,
+            open_external_url,
             ms_login,
             authlib_login,
             authlib_profiles,
