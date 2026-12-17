@@ -41,8 +41,11 @@ fn default_interval() -> u64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsaTokenResp {
+    #[serde(default)]
     pub token_type: String,
+    #[serde(default)]
     pub expires_in: u64,
+    #[serde(default)]
     pub access_token: String,
     #[serde(default)]
     pub refresh_token: Option<String>,
@@ -75,11 +78,22 @@ pub async fn device_code_request(
             ("scope", "XboxLive.signin offline_access"),
         ])
         .send()
-        .await?
-        .error_for_status()?
-        .json::<DeviceCodeResp>()
         .await?;
-    Ok(resp)
+    let status = resp.status();
+    let raw = resp.text().await?;
+    if !status.is_success() {
+        if let Ok(err_body) = serde_json::from_str::<MsaTokenResp>(&raw) {
+            let code = err_body.error.unwrap_or_else(|| status.to_string());
+            let detail = err_body
+                .error_description
+                .map(|d| format!("（{d}）"))
+                .unwrap_or_default();
+            return Err(Error::Other(format!("{code}{detail}")));
+        }
+        return Err(Error::Other(format!("HTTP {status}: {raw}")));
+    }
+    let parsed: DeviceCodeResp = serde_json::from_str(&raw)?;
+    Ok(parsed)
 }
 
 pub async fn poll_token(
@@ -98,18 +112,32 @@ pub async fn poll_token(
         .await?;
 
     let status = resp.status();
-    let body: MsaTokenResp = resp.json().await?;
+    let raw = resp.text().await?;
+    let body: MsaTokenResp = serde_json::from_str(&raw).map_err(|e| {
+        Error::Other(format!("令牌响应解析失败（HTTP {status}）：{e}"))
+    })?;
 
-    if status.is_success() {
+    if status.is_success() && !body.access_token.is_empty() {
         return Ok(TokenOutcome::Success(body));
     }
     let err = body.error.clone().unwrap_or_else(|| status.to_string());
-    if err == "authorization_pending" || err == "slow_down" {
+    if err == "authorization_pending" {
         return Ok(TokenOutcome::Pending {
             interval: default_interval(),
         });
     }
-    Ok(TokenOutcome::Failed { error: err })
+    if err == "slow_down" {
+        return Ok(TokenOutcome::Pending {
+            interval: default_interval() + 5,
+        });
+    }
+    let detail = body
+        .error_description
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|d| format!("{err}（{d}）"))
+        .unwrap_or(err);
+    Ok(TokenOutcome::Failed { error: detail })
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +330,17 @@ mod tests {
         let dc: DeviceCodeResp = serde_json::from_str(json).unwrap();
         assert_eq!(dc.interval, 5);
         assert_eq!(dc.verification_uri, "https://www.microsoft.com/link");
+    }
+
+    #[test]
+    fn parses_pending_error_without_token_fields() {
+        let j = r#"{
+            "error": "authorization_pending",
+            "error_description": "AADSTS70016: OAuth 2.0 device flow error. Authorization is pending."
+        }"#;
+        let resp: MsaTokenResp = serde_json::from_str(j).unwrap();
+        assert_eq!(resp.error.as_deref(), Some("authorization_pending"));
+        assert!(resp.access_token.is_empty());
     }
 
     #[test]

@@ -224,7 +224,7 @@ export type RemoteControlDownloadResult = {
   rawBytes: number;
 };
 
-export type MsPrompt = { userCode: string; verificationUri: string; message?: string | null };
+export type MsPrompt = { userCode?: string; verificationUri?: string; user_code?: string; verification_uri?: string; message?: string | null };
 export type MsResult = { ok: boolean; error?: string | null; account?: Account | null };
 
 /* v0.2.59 新增 "rustmc"：Rust 原生 Minecraft 页（本地原生引擎，无 JVM / 无 JIT / 无网页） */

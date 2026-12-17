@@ -3567,7 +3567,16 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
             let dc = auth::microsoft::device_code_request(&client, &client_id)
                 .await
                 .map_err(|e| format!("设备码申请失败：{e}"))?;
-            let _ = app.emit("ms://prompt", &dc);
+            let _ = app.emit(
+                "ms://prompt",
+                json!({
+                    "userCode": dc.user_code,
+                    "verificationUri": dc.verification_uri,
+                    "message": dc.message,
+                    "expiresIn": dc.expires_in,
+                    "interval": dc.interval,
+                }),
+            );
             // 按 interval 轮询（与 device_code_login 内部一致的语义，但事件化）
             let mut interval = dc.interval.max(1);
             loop {

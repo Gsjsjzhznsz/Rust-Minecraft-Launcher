@@ -1078,6 +1078,7 @@ export const settingsState = $state({
   logText: null as string | null,
   authlibState: "-",
   msPrompt: null as string | null,
+  msPromptData: null as { userCode: string; verificationUri: string } | null,
   msResult: null as { ok: boolean; text: string } | null,
   /* v0.2.42：下载线程数（0 = 自动）/ 版本隔离开关。 */
   downloadThreads: 0 as number,
@@ -1597,13 +1598,18 @@ export async function startMsLogin() {
 }
 
 function onMsPrompt(dc: MsPrompt) {
-  settingsState.msPrompt = `请在浏览器打开 ${dc.verificationUri} 并输入代码 ${dc.userCode}，等待授权完成…`;
+  const uri = dc.verificationUri ?? dc.verification_uri ?? "https://www.microsoft.com/link";
+  const code = dc.userCode ?? dc.user_code ?? "";
+  settingsState.msPromptData = code ? { userCode: code, verificationUri: uri } : null;
+  settingsState.msPrompt = `请在浏览器打开 ${uri} 并输入代码 ${code}，等待授权完成…`;
   settingsState.msResult = null;
   // 参照实现 同款自动化：设备码自动复制到剪贴板，用户打开验证页后直接粘贴
-  void navigator.clipboard?.writeText(dc.userCode).then(
-    () => toast("验证代码已复制到剪贴板", "ok"),
-    () => {},
-  );
+  if (code) {
+    void navigator.clipboard?.writeText(code).then(
+      () => toast("验证代码已复制到剪贴板", "ok"),
+      () => {},
+    );
+  }
 }
 
 function onMsResult(r: MsResult) {
