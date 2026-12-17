@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q10A：Adapt Amethyst touch controls and separate camera and mouse input"
+run-name: "⚠️[PrivateTest]⚠️Q10A：Recover cached iOS host after repository cache eviction"
 on:
   push:
     branches: ['新架构']
@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: quartz-new-architecture-${{ github.ref }}
   cancel-in-progress: false
@@ -126,8 +127,16 @@ jobs:
           path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
           key: quartz-host-v1-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
 
+      - name: Recover exact host from a verified workflow backup
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST_HIT: ${{ steps.host.outputs.cache-hit }}
+          BACKUP_NAME: ci-host-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
+        run: python3 ios/q2/host_backup.py
+
       - name: 缓存 Cargo 依赖
-        if: steps.host.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.source == 'build'
         uses: actions/cache@v4
         with:
           path: |
@@ -137,7 +146,7 @@ jobs:
           restore-keys: cargo-registry-v1-
       - name: 缓存 Cargo 构建产物（aarch64-apple-ios）
         id: cargo-target
-        if: steps.host.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.source == 'build'
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/src-tauri/target
@@ -145,14 +154,14 @@ jobs:
           restore-keys: ios-cargo-v3-aarch64-apple-ios-
       - name: 缓存前端资源（ui/dist）
         id: ui-cache
-        if: steps.host.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.source == 'build'
         uses: actions/cache@v4
         with:
           path: apps/shell-tauri/ui/dist
           key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
 
       - name: Node 20
-        if: steps.host.outputs.cache-hit != 'true' && steps.ui-cache.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.source == 'build' && steps.ui-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -161,7 +170,7 @@ jobs:
 
       # ---- UI 构建（frontendDist，必须先于 cargo build）----
       - name: 构建 UI（ui/dist）
-        if: steps.host.outputs.cache-hit != 'true' && steps.ui-cache.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.source == 'build' && steps.ui-cache.outputs.cache-hit != 'true'
         run: |
           cd apps/shell-tauri/ui
           npm ci
@@ -170,7 +179,7 @@ jobs:
 
       # ---- Rust staticlib（libquartz_shell_lib.a → libapp.a）----
       - name: 编译 Quartz 共享核心与 Tauri 宿主（Rust → iOS libapp.a）
-        if: steps.host.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.source == 'build'
         run: |
           rustup target add aarch64-apple-ios
           cd apps/shell-tauri/src-tauri
@@ -209,8 +218,8 @@ jobs:
           lib=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
           test -s "$lib"
           xcrun lipo "$lib" -verify_arch arm64
-          if [[ "${{ steps.host.outputs.cache-hit }}" == true ]]; then
-            echo "Host library reused · Cargo and UI build skipped" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${{ steps.reuse.outputs.source }}" != build ]]; then
+            echo "Host library reused (${{ steps.reuse.outputs.source }}) · Cargo and UI build skipped" >> "$GITHUB_STEP_SUMMARY"
           else
             count=$(awk '$1=="Compiling" {n++} END {print n+0}' "$RUNNER_TEMP/cargo-build.log")
             case "${{ steps.cargo-target.outputs.cache-hit }}" in
@@ -227,6 +236,17 @@ jobs:
         with:
           path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
           key: ${{ steps.host.outputs.cache-primary-key }}
+
+      - name: Preserve host independently of the shared cache
+        if: steps.reuse.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-host-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
+          path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          retention-days: 14
+          compression-level: 1
+          if-no-files-found: error
 
       - name: 仅链接 Sunrise 禁用接口（不编译引擎）
         run: |
