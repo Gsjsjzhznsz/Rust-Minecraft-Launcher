@@ -354,6 +354,10 @@ jobs:
           test -f .ios-jna-stage/quartz-ios-compat-agent.jar || { echo "::error::缺少 quartz-ios-compat-agent.jar"; exit 1; }
           cp -R .ios-jna-stage/jna "$APPDIR/ios-lwjgl/jna"
           cp .ios-jna-stage/quartz-ios-compat-agent.jar "$APPDIR/ios-lwjgl/quartz-ios-compat-agent.jar"
+          # 构建 iOS SPIRV-Tools 桩库（适配 MC 26.4 RenderPearl PipelineValidator.validateSPIRV）
+          SDK_SPV=$(xcrun -sdk iphoneos -show-sdk-path)
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib             -isysroot "$SDK_SPV" -O2             -install_name @rpath/libquartz_spirv_tools_stub.dylib             -o "$APPDIR/ios-lwjgl/libquartz_spirv_tools_stub.dylib"             scripts/ios-tools/quartz_spirv_tools_stub.c             || { echo "::error::libquartz_spirv_tools_stub.dylib 构建失败"; exit 1; }
+          nm -gU "$APPDIR/ios-lwjgl/libquartz_spirv_tools_stub.dylib" | grep -q '_spvSoftwareVersionString'             || { echo "::error::libquartz_spirv_tools_stub.dylib 缺少 _spvSoftwareVersionString 导出"; exit 1; }
 
           # iOS LWJGL pack（Prisma/Amethyst 同源 Mach-O iOS dylib）：AMFI 要求
           # 每个 dylib 有签名；ad-hoc 伪签可被 AltStore/TrollStore 重签覆盖。
