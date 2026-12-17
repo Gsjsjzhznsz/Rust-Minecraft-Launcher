@@ -1,8 +1,8 @@
 //! 微软账号登录链路：设备码授权 -> MSA 令牌 -> Xbox Live -> XSTS ->
 //! Minecraft Services 会话 -> 档案。
 //!
-//! 各端点与请求/响应结构按微软与 Mojang 公开行为建模；上线前需用项目自己
-//! 的 Azure 应用 client_id 完成联调。离线单测只覆盖结构解析。
+//! 默认使用微软官方 Live 设备码公开客户端（免配置一键登录，无需用户自建 Azure 应用）；
+//! 也支持在设置页填写自定义 Azure Public Client ID 或构建期注入 `QUARTZ_AZURE_CLIENT_ID`。
 
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -10,13 +10,47 @@ use serde::{Deserialize, Serialize};
 pub const DEVICE_CODE_URL: &str =
     "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
 pub const TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+
+pub const LIVE_DEVICE_CODE_URL: &str = "https://login.live.com/oauth20_connect.srf";
+pub const LIVE_TOKEN_URL: &str = "https://login.live.com/oauth20_token.srf";
+pub const LIVE_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
+
 pub const XBL_USER_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
 pub const XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
 pub const MC_LOGIN_URL: &str = "https://api.minecraftservices.com/authentication/login_with_xbox";
 pub const MC_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
 
-/// 必须替换为项目自有 Azure Public Client ID（留空则拒绝登录）。
-pub const DEFAULT_CLIENT_ID: &str = "";
+/// 微软官方 Live 设备码公开客户端 ID（Minecraft Nintendo Switch 公开端，免 Azure 配置）。
+pub const LIVE_DEFAULT_CLIENT_ID: &str = "00000000441cc96b";
+
+/// 默认客户端 ID：优先构建期注入的 `QUARTZ_AZURE_CLIENT_ID`，否则回落官方 Live 设备码客户端。
+pub const DEFAULT_CLIENT_ID: &str = match option_env!("QUARTZ_AZURE_CLIENT_ID") {
+    Some(id) if !id.is_empty() => id,
+    _ => LIVE_DEFAULT_CLIENT_ID,
+};
+
+/// 解析实际使用的 client_id（用户自定义 > 构建期注入 > 内置 Live 默认）。
+pub fn resolve_client_id(custom: Option<&str>) -> String {
+    if let Some(id) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+        return id.to_string();
+    }
+    DEFAULT_CLIENT_ID.to_string()
+}
+
+/// 是否走微软 Live 设备码端点（`login.live.com/oauth20_connect.srf`）。
+pub fn is_live_client_id(client_id: &str) -> bool {
+    let trimmed = client_id.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case(LIVE_DEFAULT_CLIENT_ID)
+}
+
+/// 构造 XBL `RpsTicket`：Live MBI_SSL 令牌直传，Azure AD v2.0 令牌需加 `d=` 前缀。
+pub fn xbl_rps_ticket(msa_access_token: &str, client_id: &str) -> String {
+    if is_live_client_id(client_id) {
+        msa_access_token.to_string()
+    } else {
+        format!("d={msa_access_token}")
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 设备码授权
@@ -71,14 +105,31 @@ pub async fn device_code_request(
     client: &reqwest::Client,
     client_id: &str,
 ) -> Result<DeviceCodeResp> {
-    let resp = client
-        .post(DEVICE_CODE_URL)
-        .form(&[
-            ("client_id", client_id),
-            ("scope", "XboxLive.signin offline_access"),
-        ])
-        .send()
-        .await?;
+    let effective_id = if client_id.trim().is_empty() {
+        DEFAULT_CLIENT_ID
+    } else {
+        client_id.trim()
+    };
+    let resp = if is_live_client_id(effective_id) {
+        client
+            .post(LIVE_DEVICE_CODE_URL)
+            .form(&[
+                ("client_id", effective_id),
+                ("scope", LIVE_SCOPE),
+                ("response_type", "device_code"),
+            ])
+            .send()
+            .await?
+    } else {
+        client
+            .post(DEVICE_CODE_URL)
+            .form(&[
+                ("client_id", effective_id),
+                ("scope", "XboxLive.signin offline_access"),
+            ])
+            .send()
+            .await?
+    };
     let status = resp.status();
     let raw = resp.text().await?;
     if !status.is_success() {
@@ -101,10 +152,20 @@ pub async fn poll_token(
     client_id: &str,
     device_code: &str,
 ) -> Result<TokenOutcome> {
+    let effective_id = if client_id.trim().is_empty() {
+        DEFAULT_CLIENT_ID
+    } else {
+        client_id.trim()
+    };
+    let token_url = if is_live_client_id(effective_id) {
+        LIVE_TOKEN_URL
+    } else {
+        TOKEN_URL
+    };
     let resp = client
-        .post(TOKEN_URL)
+        .post(token_url)
         .form(&[
-            ("client_id", client_id),
+            ("client_id", effective_id),
             ("device_code", device_code),
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
         ])
@@ -178,7 +239,25 @@ pub struct McProfile {
     pub name: String,
 }
 
-/// XBL 用户令牌（RPS ticket 前缀 "d="，消费者账号）。
+/// XBL 用户令牌（按 client_id 自动区分 Live 直传与 Azure AD `d=` 前缀）。
+pub async fn xbl_user_token_for_client(
+    client: &reqwest::Client,
+    msa_access_token: &str,
+    client_id: &str,
+) -> Result<XboxAuthResp> {
+    let body = serde_json::json!({
+        "Properties": {
+            "AuthMethod": "RPS",
+            "SiteName": "user.auth.xboxlive.com",
+            "RpsTicket": xbl_rps_ticket(msa_access_token, client_id)
+        },
+        "RelyingParty": "http://auth.xboxlive.com",
+        "TokenType": "JWT"
+    });
+    post_json(client, XBL_USER_AUTH_URL, &body).await
+}
+
+/// XBL 用户令牌（RPS ticket 前缀 "d="，Azure AD 消费者账号）。
 pub async fn xbl_user_token(
     client: &reqwest::Client,
     msa_access_token: &str,
@@ -252,16 +331,12 @@ pub async fn device_code_login(
     client_id: &str,
     mut on_prompt: impl FnMut(&DeviceCodeResp) + Send,
 ) -> Result<crate::Account> {
-    if client_id.is_empty() {
-        return Err(Error::MissingConfig(
-            "client_id 为空：请在 Azure 注册项目的 Public Client 并配置 DEFAULT_CLIENT_ID".into(),
-        ));
-    }
-    let dc = device_code_request(client, client_id).await?;
+    let effective_id = resolve_client_id(Some(client_id));
+    let dc = device_code_request(client, &effective_id).await?;
     on_prompt(&dc);
 
     let msa = loop {
-        match poll_token(client, client_id, &dc.device_code).await? {
+        match poll_token(client, &effective_id, &dc.device_code).await? {
             TokenOutcome::Success(m) => break m,
             TokenOutcome::Pending { interval } => {
                 tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
@@ -272,7 +347,7 @@ pub async fn device_code_login(
         }
     };
 
-    let xbl = xbl_user_token(client, &msa.access_token).await?;
+    let xbl = xbl_user_token_for_client(client, &msa.access_token, &effective_id).await?;
     let xsts = xsts_authorize(client, &xbl.token).await?;
     let uhs = xsts
         .display_claims
@@ -316,6 +391,22 @@ pub fn dashed_uuid(no_dash: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_default_live_client_and_rps_ticket() {
+        assert_eq!(resolve_client_id(None), DEFAULT_CLIENT_ID);
+        assert_eq!(resolve_client_id(Some("   ")), DEFAULT_CLIENT_ID);
+        assert!(is_live_client_id(LIVE_DEFAULT_CLIENT_ID));
+        assert_eq!(
+            xbl_rps_ticket("tok_live", LIVE_DEFAULT_CLIENT_ID),
+            "tok_live"
+        );
+
+        let custom = "12345678-1234-1234-1234-1234567890ab";
+        assert_eq!(resolve_client_id(Some(custom)), custom);
+        assert!(!is_live_client_id(custom));
+        assert_eq!(xbl_rps_ticket("tok_aad", custom), "d=tok_aad");
+    }
 
     #[test]
     fn parses_device_code_resp() {
