@@ -95,10 +95,212 @@ static void q_ios_sunrise_send_mouse_dyn(int button, int pressed) {
     if (fn) fn(button, pressed);
 }
 
+static BOOL q_ios_sdl3_window_active(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        for (UIWindow *w in ws.windows) {
+            if (!w.hidden && [NSStringFromClass([w class]) hasPrefix:@"SDL_"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static uint32_t q_ios_glfw_to_sdl_scancode(int glfw) {
+    if (glfw >= 65 && glfw <= 90) return (uint32_t)(4 + (glfw - 65));      // A-Z
+    if (glfw >= 49 && glfw <= 57) return (uint32_t)(30 + (glfw - 49));     // 1-9
+    if (glfw == 48) return 39;                                             // 0
+    if (glfw >= 290 && glfw <= 301) return (uint32_t)(58 + (glfw - 290));  // F1-F12
+    switch (glfw) {
+        case 257: return 40;  // Enter
+        case 256: return 41;  // Escape
+        case 259: return 42;  // Backspace
+        case 258: return 43;  // Tab
+        case 32:  return 44;  // Space
+        case 45:  return 45;  // Minus
+        case 61:  return 46;  // Equal
+        case 91:  return 47;  // Left Bracket
+        case 93:  return 48;  // Right Bracket
+        case 92:  return 49;  // Backslash
+        case 59:  return 51;  // Semicolon
+        case 39:  return 52;  // Apostrophe
+        case 96:  return 53;  // Grave
+        case 44:  return 54;  // Comma
+        case 46:  return 55;  // Period
+        case 47:  return 56;  // Slash
+        case 268: return 74;  // Home
+        case 280: return 75;  // PageUp
+        case 261: return 76;  // Delete
+        case 269: return 77;  // End
+        case 281: return 78;  // PageDown
+        case 262: return 79;  // Right
+        case 263: return 80;  // Left
+        case 264: return 81;  // Down
+        case 265: return 82;  // Up
+        case 341: return 224; // LControl
+        case 340: return 225; // LShift
+        case 342: return 226; // LAlt
+        case 345: return 228; // RControl
+        case 344: return 229; // RShift
+        case 346: return 230; // RAlt
+        default:  return 0;
+    }
+}
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    uint32_t which;
+    uint32_t scancode;
+    uint32_t key;
+    uint16_t mod;
+    uint16_t raw;
+    bool down;
+    bool repeat;
+} QzOvSdlKeyboardEvent;
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    uint32_t which;
+    uint8_t button;
+    bool down;
+    uint8_t clicks;
+    uint8_t padding;
+    float x;
+    float y;
+} QzOvSdlMouseButtonEvent;
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    uint32_t which;
+    float x;
+    float y;
+    uint32_t direction;
+    float mouse_x;
+    float mouse_y;
+    int32_t integer_x;
+    int32_t integer_y;
+} QzOvSdlMouseWheelEvent;
+
+typedef union {
+    uint32_t type;
+    QzOvSdlKeyboardEvent key;
+    QzOvSdlMouseButtonEvent button;
+    QzOvSdlMouseWheelEvent wheel;
+    uint8_t padding[128];
+} QzOvSdlEvent;
+
+static uint32_t q_ios_sdl3_primary_window_id(void) {
+    typedef void *(*fn_focus_t)(void);
+    typedef void **(*fn_wins_t)(int *);
+    typedef uint32_t (*fn_winid_t)(void *);
+    typedef void (*fn_free_t)(void *);
+    static fn_focus_t s_kb = NULL;
+    static fn_focus_t s_ms = NULL;
+    static fn_wins_t s_wins = NULL;
+    static fn_winid_t s_id = NULL;
+    static fn_free_t s_free = NULL;
+    static BOOL s_init = NO;
+    if (!s_init) {
+        s_init = YES;
+        s_kb = (fn_focus_t)dlsym(RTLD_DEFAULT, "SDL_GetKeyboardFocus");
+        s_ms = (fn_focus_t)dlsym(RTLD_DEFAULT, "SDL_GetMouseFocus");
+        s_wins = (fn_wins_t)dlsym(RTLD_DEFAULT, "SDL_GetWindows");
+        s_id = (fn_winid_t)dlsym(RTLD_DEFAULT, "SDL_GetWindowID");
+        s_free = (fn_free_t)dlsym(RTLD_DEFAULT, "SDL_free");
+    }
+    void *win = s_kb ? s_kb() : NULL;
+    if (!win && s_ms) win = s_ms();
+    if (!win && s_wins) {
+        int count = 0;
+        void **wins = s_wins(&count);
+        if (wins && count > 0) win = wins[0];
+        if (wins && s_free) s_free(wins);
+    }
+    return (win && s_id) ? s_id(win) : 0;
+}
+
+static BOOL q_ios_sdl3_push_event(QzOvSdlEvent *ev) {
+    typedef bool (*fn_push_t)(QzOvSdlEvent *);
+    typedef uint64_t (*fn_ticks_t)(void);
+    static fn_push_t s_push = NULL;
+    static fn_ticks_t s_ticks = NULL;
+    static BOOL s_init = NO;
+    if (!s_init) {
+        s_init = YES;
+        s_push = (fn_push_t)dlsym(RTLD_DEFAULT, "SDL_PushEvent");
+        s_ticks = (fn_ticks_t)dlsym(RTLD_DEFAULT, "SDL_GetTicksNS");
+    }
+    if (!s_push) return NO;
+    if (ev->key.timestamp == 0 && s_ticks) {
+        ev->key.timestamp = s_ticks();
+    }
+    return s_push(ev) ? YES : NO;
+}
+
+static void q_ios_sdl3_send_key(int glfwKey, int action) {
+    typedef uint32_t (*fn_key_from_sc_t)(uint32_t, uint16_t, bool);
+    static fn_key_from_sc_t s_key_from_sc = NULL;
+    static BOOL s_init = NO;
+    if (!s_init) {
+        s_init = YES;
+        s_key_from_sc = (fn_key_from_sc_t)dlsym(RTLD_DEFAULT, "SDL_GetKeyFromScancode");
+    }
+    uint32_t sc = q_ios_glfw_to_sdl_scancode(glfwKey);
+    if (sc == 0) return;
+    QzOvSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.key.type = action ? 0x300 : 0x301; // SDL_EVENT_KEY_DOWN / UP
+    ev.key.windowID = q_ios_sdl3_primary_window_id();
+    ev.key.scancode = sc;
+    ev.key.key = s_key_from_sc ? s_key_from_sc(sc, 0, false) : 0;
+    ev.key.down = (action != 0);
+    ev.key.repeat = false;
+    q_ios_sdl3_push_event(&ev);
+}
+
+static void q_ios_sdl3_send_mouse(int glfwButton, int action) {
+    uint8_t sdlBtn = 1; // SDL_BUTTON_LEFT
+    if (glfwButton == 1) sdlBtn = 3;      // SDL_BUTTON_RIGHT
+    else if (glfwButton == 2) sdlBtn = 2; // SDL_BUTTON_MIDDLE
+    QzOvSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.button.type = action ? 0x401 : 0x402; // SDL_EVENT_MOUSE_BUTTON_DOWN / UP
+    ev.button.windowID = q_ios_sdl3_primary_window_id();
+    ev.button.button = sdlBtn;
+    ev.button.down = (action != 0);
+    ev.button.clicks = 1;
+    q_ios_sdl3_push_event(&ev);
+}
+
+static void q_ios_sdl3_send_scroll(double dx, double dy) {
+    QzOvSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.wheel.type = 0x403; // SDL_EVENT_MOUSE_WHEEL
+    ev.wheel.windowID = q_ios_sdl3_primary_window_id();
+    ev.wheel.x = (float)dx;
+    ev.wheel.y = (float)dy;
+    ev.wheel.integer_x = (int32_t)dx;
+    ev.wheel.integer_y = (int32_t)dy;
+    q_ios_sdl3_push_event(&ev);
+}
+
 static void q_ios_send_key(BOOL sunriseMode, int key, int action) {
     if (sunriseMode) {
         const char *name = q_ios_glfw_to_sunrise_name(key);
         if (name) q_ios_sunrise_send_key_dyn(name, action ? 1 : 0);
+    } else if (q_ios_sdl3_window_active()) {
+        q_ios_sdl3_send_key(key, action);
     } else {
         quartz_bridge_send_key(key, 0, action, 0);
     }
@@ -107,6 +309,8 @@ static void q_ios_send_key(BOOL sunriseMode, int key, int action) {
 static void q_ios_send_mouse(BOOL sunriseMode, int button, int action) {
     if (sunriseMode) {
         q_ios_sunrise_send_mouse_dyn(button, action ? 1 : 0);
+    } else if (q_ios_sdl3_window_active()) {
+        q_ios_sdl3_send_mouse(button, action);
     } else {
         quartz_bridge_send_mouse_button(button, action, 0);
     }
@@ -115,6 +319,8 @@ static void q_ios_send_mouse(BOOL sunriseMode, int button, int action) {
 static void q_ios_send_scroll(BOOL sunriseMode, double dx, double dy) {
     if (sunriseMode) {
         q_ios_sunrise_send_scroll_dyn(0.0f, 0.0f, (float)dy);
+    } else if (q_ios_sdl3_window_active()) {
+        q_ios_sdl3_send_scroll(dx, dy);
     } else {
         quartz_bridge_send_scroll(dx, dy);
     }

@@ -468,7 +468,7 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.17-pr107-relaunch-and-mods";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.17-pr108-wasm-std-and-paths";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
@@ -478,7 +478,10 @@ pub fn ios_engine_dir() -> PathBuf {
 }
 
 fn ios_engine_up_to_date(dir: &Path) -> bool {
-    if !dir.join("libsunrise_embed.dylib").is_file() {
+    if !dir.join("libsunrise_embed.dylib").is_file()
+        || !dir.join("sunrise-wasm-std.wasm").is_file()
+        || !dir.join("horizon-wasm-std.wasm").is_file()
+    {
         return false;
     }
     match std::fs::read_to_string(dir.join(IOS_ENGINE_VERSION_FILE)) {
@@ -3435,8 +3438,12 @@ mod tests {
         // 旧版本戳 → 视为过期
         std::fs::write(dir.join(IOS_ENGINE_VERSION_FILE), "2026.12.01-old").unwrap();
         assert!(!ios_engine_up_to_date(&dir));
-        // 匹配当前版本戳 → 就绪
+        // 匹配当前版本戳但缺少 wasm-std → 视为过期
         std::fs::write(dir.join(IOS_ENGINE_VERSION_FILE), format!("{IOS_ENGINE_VERSION}\n")).unwrap();
+        assert!(!ios_engine_up_to_date(&dir));
+        // 补齐两个 wasm-std 成员 → 就绪
+        std::fs::write(dir.join("sunrise-wasm-std.wasm"), b"std").unwrap();
+        std::fs::write(dir.join("horizon-wasm-std.wasm"), b"hstd").unwrap();
         assert!(ios_engine_up_to_date(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }

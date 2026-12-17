@@ -1329,6 +1329,8 @@ static void quartz_load_touch_settings(void) {
 @interface QuartzGameSurfaceView : UIView <QuartzControlsSurfaceDelegate>
 @property (nonatomic, strong) CADisplayLink *displayLink;
 @property (nonatomic, strong) QuartzControlsOverlay *controlsOverlay;
+- (void)quartzEnsureControlsOverlayAttached;
+- (void)quartzWindowDidChange:(NSNotification *)note;
 - (void)quartzStartDisplayLink;
 - (void)quartzStopDisplayLink;
 - (void)quartzOnFrameTick:(CADisplayLink *)link;
@@ -1336,6 +1338,112 @@ static void quartz_load_touch_settings(void) {
 - (void)quartzAppWillResignActive:(NSNotification *)note;
 - (void)quartzAppDidBecomeActive:(NSNotification *)note;
 @end
+
+static UIWindow * _Nullable quartz_find_sdl_window(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        for (UIWindow *w in ws.windows) {
+            if (w.hidden) continue;
+            NSString *cls = NSStringFromClass([w class]);
+            if ([cls hasPrefix:@"SDL_"]) {
+                return w;
+            }
+        }
+    }
+    return nil;
+}
+
+static __weak UIWindow *gQuartzMinimizedSdlWindow = nil;
+
+static BOOL quartz_sdl3_is_relative_mouse_mode(void) {
+    typedef void *(*fn_focus_t)(void);
+    typedef void **(*fn_wins_t)(int *);
+    typedef bool (*fn_rel_t)(void *);
+    typedef void (*fn_free_t)(void *);
+    static fn_focus_t s_kb_focus = NULL;
+    static fn_focus_t s_ms_focus = NULL;
+    static fn_wins_t s_get_wins = NULL;
+    static fn_rel_t s_get_rel = NULL;
+    static fn_free_t s_free = NULL;
+    static BOOL s_resolved = NO;
+    if (!s_resolved) {
+        s_resolved = YES;
+        s_kb_focus = (fn_focus_t)dlsym(RTLD_DEFAULT, "SDL_GetKeyboardFocus");
+        s_ms_focus = (fn_focus_t)dlsym(RTLD_DEFAULT, "SDL_GetMouseFocus");
+        s_get_wins = (fn_wins_t)dlsym(RTLD_DEFAULT, "SDL_GetWindows");
+        s_get_rel = (fn_rel_t)dlsym(RTLD_DEFAULT, "SDL_GetWindowRelativeMouseMode");
+        s_free = (fn_free_t)dlsym(RTLD_DEFAULT, "SDL_free");
+    }
+    if (!s_get_rel) return NO;
+    void *win = s_kb_focus ? s_kb_focus() : NULL;
+    if (!win && s_ms_focus) win = s_ms_focus();
+    if (!win && s_get_wins) {
+        int count = 0;
+        void **wins = s_get_wins(&count);
+        if (wins && count > 0) win = wins[0];
+        if (wins && s_free) s_free(wins);
+    }
+    return win ? (s_get_rel(win) ? YES : NO) : NO;
+}
+
+static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
+    typedef struct {
+        uint32_t type;
+        uint32_t reserved;
+        uint64_t timestamp;
+        uint32_t windowID;
+        uint32_t which;
+        uint32_t state;
+        float x;
+        float y;
+        float xrel;
+        float yrel;
+    } QzSdlMouseMotionEvent;
+    typedef union {
+        uint32_t type;
+        QzSdlMouseMotionEvent motion;
+        uint8_t padding[128];
+    } QzSdlEvent;
+    typedef bool (*fn_push_t)(QzSdlEvent *);
+    typedef uint64_t (*fn_ticks_t)(void);
+    typedef void *(*fn_focus_t)(void);
+    typedef void **(*fn_wins_t)(int *);
+    typedef uint32_t (*fn_winid_t)(void *);
+    typedef void (*fn_free_t)(void *);
+    static fn_push_t s_push = NULL;
+    static fn_ticks_t s_ticks = NULL;
+    static fn_focus_t s_kb_focus = NULL;
+    static fn_wins_t s_get_wins = NULL;
+    static fn_winid_t s_win_id = NULL;
+    static fn_free_t s_free = NULL;
+    static BOOL s_resolved = NO;
+    if (!s_resolved) {
+        s_resolved = YES;
+        s_push = (fn_push_t)dlsym(RTLD_DEFAULT, "SDL_PushEvent");
+        s_ticks = (fn_ticks_t)dlsym(RTLD_DEFAULT, "SDL_GetTicksNS");
+        s_kb_focus = (fn_focus_t)dlsym(RTLD_DEFAULT, "SDL_GetKeyboardFocus");
+        s_get_wins = (fn_wins_t)dlsym(RTLD_DEFAULT, "SDL_GetWindows");
+        s_win_id = (fn_winid_t)dlsym(RTLD_DEFAULT, "SDL_GetWindowID");
+        s_free = (fn_free_t)dlsym(RTLD_DEFAULT, "SDL_free");
+    }
+    if (!s_push) return;
+    void *win = s_kb_focus ? s_kb_focus() : NULL;
+    if (!win && s_get_wins) {
+        int count = 0;
+        void **wins = s_get_wins(&count);
+        if (wins && count > 0) win = wins[0];
+        if (wins && s_free) s_free(wins);
+    }
+    QzSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.motion.type = 0x400; // SDL_EVENT_MOUSE_MOTION
+    ev.motion.timestamp = s_ticks ? s_ticks() : 0;
+    ev.motion.windowID = (win && s_win_id) ? s_win_id(win) : 0;
+    ev.motion.xrel = dx;
+    ev.motion.yrel = dy;
+    s_push(&ev);
+}
 
 @implementation QuartzGameSurfaceView
 
@@ -1382,6 +1490,14 @@ static void quartz_load_touch_settings(void) {
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(quartzAppDidBecomeActive:)
                                                      name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(quartzWindowDidChange:)
+                                                     name:UIWindowDidBecomeVisibleNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(quartzWindowDidChange:)
+                                                     name:UIWindowDidBecomeKeyNotification
                                                    object:nil];
 
         quartz_load_touch_settings();
@@ -1433,9 +1549,15 @@ static void quartz_load_touch_settings(void) {
 
 - (void)quartzDispatchPassThroughDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
     if (gQuartzGrabbed) {
-        gQuartzVirtualXY.x += dx * 1.45 * gQuartzLookSensitivity;
-        gQuartzVirtualXY.y += dy * 1.45 * gQuartzLookSensitivity;
-        quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
+        float scaledDx = (float)(dx * 1.45 * gQuartzLookSensitivity);
+        float scaledDy = (float)(dy * 1.45 * gQuartzLookSensitivity);
+        if (quartz_find_sdl_window() != nil) {
+            quartz_sdl3_push_mouse_motion(scaledDx, scaledDy);
+        } else {
+            gQuartzVirtualXY.x += scaledDx;
+            gQuartzVirtualXY.y += scaledDy;
+            quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
+        }
     } else if (gQuartzVirtualMouseEnabled) {
         if (!gQuartzCursorInit) {
             gQuartzCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
@@ -1477,7 +1599,9 @@ static void quartz_load_touch_settings(void) {
         QLOG(@"[QuartzIosBridge] first displayLink tick (main thread alive, bounds=%.0fx%.0f hidden=%d)",
              self.bounds.size.width, self.bounds.size.height, self.hidden ? 1 : 0);
     }
-    BOOL grabbed = (quartz_bridge_is_grabbed() != 0);
+    [self quartzEnsureControlsOverlayAttached];
+    BOOL sdlActive = (quartz_find_sdl_window() != nil);
+    BOOL grabbed = sdlActive ? quartz_sdl3_is_relative_mouse_mode() : (quartz_bridge_is_grabbed() != 0);
     if (grabbed != gQuartzGrabbed) {
         gQuartzGrabbed = grabbed;
         [self.controlsOverlay setGrabbed:grabbed];
@@ -1488,6 +1612,42 @@ static void quartz_load_touch_settings(void) {
         }
     }
     quartz_ios_surface_present();
+}
+
+- (void)quartzWindowDidChange:(NSNotification *)note {
+    (void)note;
+    if ([NSThread isMainThread]) {
+        [self quartzEnsureControlsOverlayAttached];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self quartzEnsureControlsOverlayAttached];
+        });
+    }
+}
+
+- (void)quartzEnsureControlsOverlayAttached {
+    QuartzControlsOverlay *overlay = self.controlsOverlay;
+    if (!overlay || self.hidden) return;
+    UIWindow *sdlWin = quartz_find_sdl_window();
+    if (sdlWin) {
+        if (overlay.superview != sdlWin) {
+            overlay.frame = sdlWin.bounds;
+            overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [sdlWin addSubview:overlay];
+            [sdlWin bringSubviewToFront:overlay];
+            [overlay setNeedsLayout];
+            QLOG(@"[QuartzIosBridge] reparented controlsOverlay onto SDL window %@ (%.0fx%.0f)",
+                 NSStringFromClass([sdlWin class]), sdlWin.bounds.size.width, sdlWin.bounds.size.height);
+        } else if (sdlWin.subviews.lastObject != overlay) {
+            [sdlWin bringSubviewToFront:overlay];
+        }
+    } else if (overlay.superview != self) {
+        overlay.frame = self.bounds;
+        overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:overlay];
+        [self bringSubviewToFront:overlay];
+        [overlay setNeedsLayout];
+    }
 }
 
 - (void)quartzAppWillResignActive:(NSNotification *)note {
@@ -1812,6 +1972,14 @@ void quartz_ios_minimize_game_to_launcher(void) {
         return;
     }
     UIView *gameView = quartz_find_active_game_view();
+    UIWindow *sdlWin = quartz_find_sdl_window();
+    if (sdlWin) {
+        gQuartzMinimizedSdlWindow = sdlWin;
+        sdlWin.hidden = YES;
+        if (gQuartzSurfaceView && gQuartzSurfaceView.window) {
+            [gQuartzSurfaceView.window makeKeyAndVisible];
+        }
+    }
     UIView *root = quartz_key_root_view();
     if (!gameView || !root) return;
 
@@ -1859,6 +2027,15 @@ void quartz_ios_resume_game_from_launcher(void) {
     gameView.hidden = NO;
     gameView.userInteractionEnabled = YES;
     [gameView.superview bringSubviewToFront:gameView];
+    UIWindow *sdlWin = gQuartzMinimizedSdlWindow;
+    if (sdlWin) {
+        gQuartzMinimizedSdlWindow = nil;
+        sdlWin.hidden = NO;
+        [sdlWin makeKeyAndVisible];
+    }
+    if (gQuartzSurfaceView) {
+        [gQuartzSurfaceView quartzEnsureControlsOverlayAttached];
+    }
 }
 
 void quartz_ios_stop_active_game(void) {
@@ -1940,6 +2117,7 @@ void quartz_ios_surface_dispose(void) {
         quartz_remove_resume_pill();
         if (!gQuartzSurfaceView) return;
         quartz_bridge_ios_clear_surface();
+        [gQuartzSurfaceView.controlsOverlay removeFromSuperview];
         [gQuartzSurfaceView removeFromSuperview];
         [gQuartzSurfaceView quartzStopDisplayLink];
         gQuartzSurfaceView = nil;
