@@ -1,4 +1,6 @@
 #include "QuartzFrame.h"
+#include "QuartzDisplay.h"
+#include <time.h>
 #ifdef __APPLE__
 extern void quartzWindowTitle(const uint16_t *,int);
 extern int quartzPaste(const char *,char **);
@@ -37,12 +39,27 @@ static int pollFrame(QuartzFrame *f,const uint64_t **events) {
     return count;
 }
 
+static uint64_t quartzNowNs(void) {
+    struct timespec t={0};
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;
+}
+
 static int presentFrame(QuartzFrame *f) {
-    if(!boundFrame(f) || !f->swap(f->display,f->surface)) return 0;
+    if(!boundFrame(f)) {
+        LOG("Q8B GAME_SWAP unbound after=%d",f->frames);
+        return 0;
+    }
+    if(!f->swap(f->display,f->surface)) {
+        LOG("Q8B GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
+        return 0;
+    }
     if(f->pending) pojavRewindEvents();
     f->pending=0;
     ++f->frames;
-    if(f->frames<=3 || f->frames%300==0) LOG("Q8A GAME_SWAP frame=%d size=%dx%d",f->frames,f->w,f->h);
+    if(quartzFrameMilestone(f->frames))
+        LOG("Q8B GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
+            (unsigned long long)((quartzNowNs()-f->startedNs)/1000000),f->received);
     return 1;
 }
 int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const char *eglPath, QuartzGLCheck check, void *user) {
@@ -116,7 +133,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
         .getString=(void *)glGetString,
         .current=eglGetCurrentContext,.currentSurface=eglGetCurrentSurface,
         .bind=eglMakeCurrent,.query=eglQuerySurface,.interval=eglSwapInterval,
-        .swap=eglSwapBuffers,
+        .startedNs=quartzNowNs(),.eglError=eglGetError,.swap=eglSwapBuffers,
         .drain=quartzDrain,.poll=pollFrame,.present=presentFrame
     };
     if(check) status=check(user,&state);
@@ -126,8 +143,8 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q8A input received=%d peak=%d",received,peak);
-    if(layer) LOG("Q8A GAME_END swaps=%d",frames);
+    if(layer) LOG("Q8B input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q8B GAME_END swaps=%d",frames);
 
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);

@@ -15,10 +15,12 @@ typedef struct QuartzFrame {
     void *getString;
     void *(*current)(void);
     void *(*currentSurface)(int);
+    int (*eglError)(void);
     unsigned (*swap)(void *,void *);
     unsigned (*bind)(void *,void *,void *,void *);
     unsigned (*query)(void *,void *,int,int *);
     unsigned (*interval)(void *,int);
+    uint64_t startedNs;
     int refresh,w,h,frames,received,peak,pending;
     int (*poll)(struct QuartzFrame *,const uint64_t **);
     int (*present)(struct QuartzFrame *);

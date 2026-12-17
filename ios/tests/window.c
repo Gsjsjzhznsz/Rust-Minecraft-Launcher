@@ -1,3 +1,4 @@
+#include "QuartzDisplay.h"
 #include "QuartzWindow.h"
 #include <assert.h>
 static int edges;
@@ -12,6 +13,12 @@ int main(void) {
     assert(quartzFramebufferEvent(UINT64_C(0x1ffffffff),440,956)==((UINT64_C(1)<<32)|(439<<16)|955));
     assert(quartzFramebufferEvent(0x80008000,956,440)==((478<<16)|220));
     assert(quartzFramebufferEvent(0,1,1)==0);
+    int width,height;
+    assert(quartzDrawableSize(800,400,3,&width,&height) && width==1280 && height==640);
+    assert(quartzDrawableSize(200,400,2,&width,&height) && width==400 && height==800);
+    assert(!quartzDrawableSize(0,100,2,&width,&height));
+    assert(!quartzDrawableSize(100,NAN,2,&width,&height));
+    assert(quartzFrameMilestone(1) && quartzFrameMilestone(120) && !quartzFrameMilestone(0));
     QuartzWindow w={0};
     quartzDefaultHints(&w);
     assert(quartzHint(&w,0x22001,0x30001) && !quartzHint(&w,0x22001,0x30002));

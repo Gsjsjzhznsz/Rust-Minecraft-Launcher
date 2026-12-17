@@ -1,7 +1,7 @@
-## Quartz iOS · Q8A
+## Quartz iOS · Q8B
 
-- 由 C 启动原版 1.20.1 演示模式，直接使用游戏的 OpenGL 渲染循环。游戏目录为 `quartz-game/quartz-demo`，复用现有客户端、依赖和资源。启动堆上限请求 1536 MiB，由内存策略调整。
-- 删除旧 iOS Rust 显示桥、备用触摸路径、空帧回调和三角形测试。日志轮转、时间戳与帧提交记录由 C 实现。单屏环境只保留位置、显示器和拖放回调的注册，应用图标由 iOS 管理。
-- 缓存经过 SHA256 校验的 LWJGL 原件，并行下载缺失文件。仅在宿主缓存未命中时安装 Rust iOS 目标。构建摘要记录宿主输入摘要和缓存命中状态。
+- 修复原版 1.20.1 在设置窗口图标时误用 macOS AppKit 的问题。校验客户端摘要和类来源后，仅在初始化平台标志时将 JVM 的 os.name 设为 iOS，随后恢复并记录验证结果。
+- 限制 JNA 从 JAR 解包桌面动态库。C 层统一计算画面尺寸，在首次及后续关键换帧记录耗时、分辨率和输入计数，EGL 提交失败时记录错误码。
+- 并行执行原生单元测试和设备策略检查。Actions 摘要区分宿主库直接复用、Cargo 缓存命中情况及实际编译步骤数量。
 
-本轮为游戏初始化测试，使用 JRE 17 与 ANGLE。无需登录，不使用已有存档。请保留 `quartz-probe.log`、`quartz-q8a-jvm.log` 以及演示目录中生成的 `logs/latest.log` 和崩溃报告。
+本轮继续测试原版演示模式。系统硬件信息采集仍可能产生 JNA 警告。请保留 `quartz-probe.log`、`quartz-q8b-jvm.log` 以及 `quartz-game/quartz-demo` 下的 `logs/latest.log` 和新增崩溃报告。

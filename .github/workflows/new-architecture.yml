@@ -1,5 +1,5 @@
 name: 新架构
-run-name: '⚠️[PrivateTest]⚠️Q8A：Launch vanilla demo through EGL and cache verified LWJGL inputs'
+run-name: '⚠️[PrivateTest]⚠️Q8B：Use UIKit window routing for vanilla and report Cargo reuse'
 on:
   push:
     branches: ['新架构']
@@ -43,25 +43,8 @@ jobs:
           path: ${{ runner.temp }}/quartz-assets
           key: ${{ steps.assets.outputs.cache-primary-key }}
 
-      - name: Verify iOS launch readiness decisions
-        run: |
-          python3 ios/tests/device_policy.py
-          bridge=apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge
-          clang -std=c11 -Wall -Werror -I"$bridge" ios/tests/log.c "$bridge/QuartzLog.c" -o "$RUNNER_TEMP/logtest"
-          "$RUNNER_TEMP/logtest" "$(mktemp -d)"
-          clang -std=c11 -Wall -Werror -I"$bridge" ios/tests/backend.c "$bridge/QuartzInput.c" -o "$RUNNER_TEMP/backend"
-          "$RUNNER_TEMP/backend"
-          clang -std=c11 -Wall -Werror -I"$bridge" ios/tests/jvm.c "$bridge/QuartzJVM.c" -o "$RUNNER_TEMP/jvm_test"
-          "$RUNNER_TEMP/jvm_test"
-          clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/q6d/gate_test.c -o "$RUNNER_TEMP/gate_test"
-          "$RUNNER_TEMP/gate_test"
-
-      - name: Verify input ordering and frame boundaries
-        run: |
-          clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/tests/input_batch.c -o "$RUNNER_TEMP/input_batch"
-          "$RUNNER_TEMP/input_batch"
-          clang -std=c11 -Wall -Werror -Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge ios/tests/window.c -o "$RUNNER_TEMP/window_test"
-          "$RUNNER_TEMP/window_test"
+      - name: Verify native backend and platform policy
+        run: bash ios/tests/native.sh
 
       - name: Cache pinned LWJGL and launcher inputs
         uses: actions/cache@v4
@@ -73,7 +56,7 @@ jobs:
         run: |
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q8A.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q8B.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -146,6 +129,7 @@ jobs:
           key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: cargo-registry-v1-
       - name: 缓存 Cargo 构建产物（aarch64-apple-ios）
+        id: cargo-target
         if: steps.host.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
@@ -199,8 +183,11 @@ jobs:
           # http://localhost:5173/」）。
           cargo tree --locked --target aarch64-apple-ios -e normal --no-default-features --features custom-protocol --prefix none > "$RUNNER_TEMP/ios-tree"
           if grep -E '^(quartz-bridge|quartz-rustmc|sunrise-embed|sunrise-native) ' "$RUNNER_TEMP/ios-tree"; then exit 1; fi
-          cargo build --locked --target aarch64-apple-ios --lib --release --no-default-features \
-            --features custom-protocol
+          set -o pipefail
+          started=$SECONDS
+          cargo build --color never --locked --target aarch64-apple-ios --lib --release --no-default-features \
+            --features custom-protocol 2>&1 | tee "$RUNNER_TEMP/cargo-build.log"
+          echo "Cargo elapsed $((SECONDS-started))s" >> "$GITHUB_STEP_SUMMARY"
           LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
           test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
           # v0.2.48：路径大小写与 Xcode CONFIGURATION 对齐（Release）——
@@ -215,7 +202,17 @@ jobs:
           lib=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
           test -s "$lib"
           xcrun lipo "$lib" -verify_arch arm64
-          echo "Quartz host cache hit — ${{ steps.host.outputs.cache-hit == 'true' }}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${{ steps.host.outputs.cache-hit }}" == true ]]; then
+            echo "Host library reused · Cargo and UI build skipped" >> "$GITHUB_STEP_SUMMARY"
+          else
+            count=$(awk '$1=="Compiling" {n++} END {print n+0}' "$RUNNER_TEMP/cargo-build.log")
+            case "${{ steps.cargo-target.outputs.cache-hit }}" in
+              true) reuse=exact ;;
+              false) reuse=partial ;;
+              *) reuse=miss ;;
+            esac
+            echo "Host rebuilt · Cargo target cache $reuse · $count compilation steps · UI cache ${{ steps.ui-cache.outputs.cache-hit == 'true' }}" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Save Quartz host static library
         if: steps.host.outputs.cache-hit != 'true'
@@ -334,7 +331,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q8A.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q8B.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           for module in openal stb tinyfd; do
@@ -389,13 +386,13 @@ jobs:
             grep -w _glDrawArrays "$RUNNER_TEMP/libGLESv2.exports"
           )
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q8A-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q8B-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT"
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q8A[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q8B[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -411,11 +408,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q8A.zip Quartz-JRE17-Q8A.js
-          unzip -tq Quartz-JRE17-Q8A.zip
+          zip -j Quartz-JRE17-Q8B.zip Quartz-JRE17-Q8B.js
+          unzip -tq Quartz-JRE17-Q8B.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q8A.zip
+          path: Quartz-JRE17-Q8B.zip
           archive: false
           if-no-files-found: error
