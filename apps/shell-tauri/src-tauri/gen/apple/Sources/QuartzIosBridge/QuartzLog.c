@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -56,5 +57,42 @@ void quartzRenderLog(const char *message) {
             seconds(CLOCK_MONOTONIC),(unsigned long long)tid,message?message:"(null)");
     if(out && (fflush(out) || ferror(out))) { fclose(out); stream=NULL; }
     pthread_mutex_unlock(&lock);
+    errno=saved;
+}
+
+// Observe the files Log4j actually opened. A successful chdir alone does not
+// establish that the instance log or either user-facing copy is writable.
+static char targets[3][PATH_MAX];
+static long long logBytes(const char *file) {
+    struct stat info;
+    if(!*file) return -EINVAL;
+    if(stat(file,&info)!=0) return -errno;
+    return S_ISREG(info.st_mode)?(long long)info.st_size:-EINVAL;
+}
+
+void quartzGameLogPaths(const char *docs,const char *game) {
+    const char *roots[]={game,docs,docs};
+    const char *suffix[]={"logs/latest.log","quartz-latest.log","quartz-game/logs/game-latest.log"};
+    pthread_mutex_lock(&lock);
+    for(int i=0;i<3;i++){
+        int n=snprintf(targets[i],PATH_MAX,"%s/%s",roots[i],suffix[i]);
+        if(n<0 || n>=PATH_MAX) targets[i][0]=0;
+    }
+    pthread_mutex_unlock(&lock);
+    size_t len=strlen(docs);
+    const char *relative=!strncmp(docs,game,len) && game[len]=='/'?game+len+1:"(external)";
+    char line[PATH_MAX+100];
+    snprintf(line,sizeof line,"GAME_LOG path=%s/logs/latest.log export=quartz-latest.log",relative);
+    quartzRenderLog(line);
+}
+
+void quartzCheckGameLogs(int frame) {
+    int saved=errno;
+    char line[240];
+    pthread_mutex_lock(&lock);
+    snprintf(line,sizeof line,"GAME_LOG frame=%d instance_bytes=%lld files_bytes=%lld viewer_bytes=%lld",
+        frame,logBytes(targets[0]),logBytes(targets[1]),logBytes(targets[2]));
+    pthread_mutex_unlock(&lock);
+    quartzRenderLog(line);
     errno=saved;
 }

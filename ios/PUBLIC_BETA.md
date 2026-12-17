@@ -1,6 +1,21 @@
 # Quartz iOS 合并主线前的验证计划
 
-继续在「新架构」开发。Q9A 已完成演示模式真机进世界、触控移动和全部维度保存。Q9C 接入原有启动按钮，使用所选离线或微软账号，普通存档仍待真机验证。
+继续在「新架构」开发。Q9A 已完成演示模式真机进世界、触控移动和全部维度保存。Q9C 已在两台真机上通过主页离线启动、进入普通世界与保存全部维度。微软会话、普通存档冷启动重进仍需验证。
+
+## 实施顺序与验收
+
+1. Q9D 日志及冷启动读档。区分 JVM 输出、原生探针、游戏日志。检查实例路径、日志页、导出、重启轮转和强退保留。用同一个账号和实例确认背包、位置和世界修改仍在。
+2. 触控及画面。先审查 [Amethyst customcontrols](https://github.com/AngelAuraMC/Amethyst-iOS/tree/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/customcontrols) 的布局格式、许可、摇杆和按键语义。C 管理按键状态和多点触摸，UIKit 处理显示和编辑。验证边走边转向、长按挖掘、放置、物品栏、失焦松键、旋转后坐标一致。同期复核音频及后台恢复。
+3. 运行时管理。先分离只读内置路径、可写导入路径和实际启动选择。检查导入临时目录和签名，验证成功再替换，失败保留原运行时。先用同版本 iOS arm64 Java 17 对照，再验证 Java 21。保留内置 17 作为已知可用选项。
+4. 以 Java 21 的 1.21.x 原版为下一目标。先解开 1.20.1 固定摘要、主类平台标志、资产索引和依赖表，改为按所选版本校验。保持现有 ANGLE 对照，验证主菜单、创建新世界和冷启动读档。不要用高版本直接覆盖唯一的旧存档。
+5. 按窗口请求创建上下文，拆分窗口与渲染后端。先验证 ANGLE 回归，再评估 MobileGlues，最后评估 Zink 与 Vulkan 到 Metal 路径。比较相同世界的正确性、帧时间、内存与功耗。若实际版本遇到图形硬阻塞，提前处理对应后端。
+6. 需要 SDL 的新版本另做窗口、输入、生命周期和原生库适配。FSR 作为可选画质功能，在有分辨率基准后再做。两项均不作为 Java 21 初次验收前提。
+
+## 外部运行时的证据与边界
+
+- [Amethyst JavaLauncher.m](https://github.com/AngelAuraMC/Amethyst-iOS/blob/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/JavaLauncher.m#L138-L151) 明确将外部运行时与其他原生库放在同一加载兼容流程。[运行时选择和 JLI](https://github.com/AngelAuraMC/Amethyst-iOS/blob/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/JavaLauncher.m#L280-L285) 使用选定的 Java Home。另见 [Prisma2 JavaLauncher.m](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/blob/151f522214d29173514179d1ff1075bec935e6e3/Natives/JavaLauncher.m#L6877-L6912)。这些源码不能证明所有设备都可加载外部包。
+- Quartz 的 crates/quartz-core/src/runtime.rs 中，import_local_pack 使用优先查找内置包的 install_dir 作为覆盖目标。应先解决同主版本路径冲突。Q9D 的原生启动仍固定使用包内 JRE 17。此前外部 libjli 有 code signature invalid 记录。
+- 导入验收必须区分解包、Mach-O 平台及架构、系统签名许可、依赖解析、JLI 和 JVM 启动。验证 release、lib/modules、java.home 和实际加载路径，避免混用多个运行时。普通桌面 JDK 不在可直接执行范围内。只复用适配好的运行时，不自行构建 HotSpot。
 
 ## 建议的公测条件
 

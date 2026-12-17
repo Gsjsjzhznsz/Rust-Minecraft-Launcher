@@ -3,6 +3,8 @@
 extern "C" {
 #endif
 void quartzLogStart(const char *directory);
+void quartzGameLogPaths(const char *docs,const char *game);
+void quartzCheckGameLogs(int frame);
 void quartzRenderLog(const char *message);
 void quartz_probe_install(void);
 #ifdef __cplusplus

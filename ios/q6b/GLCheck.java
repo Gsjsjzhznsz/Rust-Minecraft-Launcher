@@ -21,11 +21,11 @@ public final class GLCheck {
                 quartz.ios.NativeWindow.resolve(MemoryUtil.memAddress(name),library.getFunctionAddress(name)));
             GLCapabilities caps=GL.createCapabilities();
             String actual=GL11.glGetString(GL11.GL_VERSION);
-            System.err.println("Q9C GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
+            System.err.println("Q9D GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
             if(!expected.equals(actual)) throw new IllegalStateException("GL version mismatch");
 
         } catch (LinkageError | RuntimeException problem) {
-            System.err.println("Q9C GL_INIT_FAILED");
+            System.err.println("Q9D GL_INIT_FAILED");
             throw problem;
         }
         return expected;
