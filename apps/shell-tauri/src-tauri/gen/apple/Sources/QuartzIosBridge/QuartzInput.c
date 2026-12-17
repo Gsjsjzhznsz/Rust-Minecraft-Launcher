@@ -97,3 +97,17 @@ int quartzDrain(QuartzEvent *out,double timeout) {
     pthread_mutex_unlock(&queue.lock);
     return n;
 }
+
+void quartzMouse(int index,int down) {
+    if(index<0 || index>2 || !quartzSurfaceReady()) return;
+    pthread_mutex_lock(&queue.lock);
+    append(QMouse,index,!!down);
+    pthread_mutex_unlock(&queue.lock);
+}
+void quartzCharacter(uint32_t scalar) {
+    if(!quartzSurfaceReady() || scalar<32 || scalar>0x10ffff ||
+       (scalar>=0xd800 && scalar<=0xdfff)) return;
+    pthread_mutex_lock(&queue.lock);
+    append(QText,scalar,0);
+    pthread_mutex_unlock(&queue.lock);
+}

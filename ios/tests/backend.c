@@ -41,6 +41,11 @@ int main(void) {
     assert(batch[0].kind==QKey && batch[0].b==257 && batch[1].kind==QText);
     assert(batch[2].b==258 && batch[3].b==0 && batch[4].b==-2 && batch[5].kind==QFocus);
     assert(!quartzDrain(batch,0.001));
+    quartzMouse(1,1); quartzMouse(1,0); quartzMouse(3,1);
+    quartzCharacter(0x1f603); quartzCharacter(0xd800);
+    assert(quartzDrain(batch,0)==3);
+    assert(batch[0].kind==QMouse && batch[0].a==1 && batch[0].b==1);
+    assert(batch[1].b==0 && batch[2].kind==QText && batch[2].a==0x1f603);
     for(int i=0;i<=QEventCapacity;i++) quartzScroll(0,1);
     assert(quartzOverflow()==1 && quartzDrain(batch,0)==3);
     assert(batch[0].kind==QFocus && batch[0].a==0 && batch[1].a==1);

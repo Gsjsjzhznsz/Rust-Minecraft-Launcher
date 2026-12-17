@@ -36,7 +36,7 @@ public final class GLFW {
     }
     public static void glfwSetWindowIcon(long id,GLFWImage.Buffer images) {
         require(id);
-        System.err.println("Q9D UIKit uses the installed application icon");
+        System.err.println("Q10A UIKit uses the installed application icon");
     }
     private static GLFWFramebufferSizeCallbackI bufferSize;
     private static java.nio.ByteBuffer mode;
@@ -183,7 +183,7 @@ public final class GLFW {
     public static void glfwSetWindowShouldClose(long id,boolean flag) { require(id); NativeWindow.closing(id,flag?1:0); }
     public static int glfwGetMouseButton(long id,int key) {
         require(id);
-        return key==0 ? NativeWindow.mouse(id) : 0;
+        return key>=0 && key<3 ? (NativeWindow.mouse(id) >>> key) & 1 : 0;
     }
     public static GLFWMouseButtonCallback glfwSetMouseButtonCallback(long id,GLFWMouseButtonCallbackI cb) {
         require(id);
@@ -271,7 +271,7 @@ public final class GLFW {
             if(bufferSize!=null) bufferSize.invoke(window,(int)a,(int)b);
         }
         if(kind==0 && cursor!=null) cursor.invoke(window,a,b);
-        if(kind==1 && button!=null) button.invoke(window,0,(int)a,0);
+        if(kind==1 && button!=null) button.invoke(window,(int)b,(int)a,0);
     }
     public static void glfwSwapBuffers(long id) {
         require(id);
@@ -279,7 +279,8 @@ public final class GLFW {
     }
     public static void glfwDestroyWindow(long id) {
         require(id);
-        if(NativeWindow.mouse(id)!=0 && button!=null) button.invoke(id,0,0,0);
+        int mask=NativeWindow.mouse(id);
+        if(button!=null) for(int i=0;i<3;i++) if((mask&(1<<i))!=0) button.invoke(id,i,0,0);
         NativeWindow.destroy(id);
         windowSize=null; bufferSize=null; moved=null; dropped=null;
         keys=null; chars=null; scroll=null; focus=null; enter=null; cursor=null; button=null; window=0;

@@ -169,7 +169,7 @@ static QuartzGate quartzLaunchStatus(void) {
     }
     BOOL jit=quartz_jit_enabled();
     QuartzGate gate=quartz_gate(needs,jit,connected);
-    quartz_probe_event([NSString stringWithFormat:@"Q9D gate pid=%d session_required=%d jit=%d attached=%d state=%d query_errno=%d breakpoint_handler=%d os=%@",
+    quartz_probe_event([NSString stringWithFormat:@"Q10A gate pid=%d session_required=%d jit=%d attached=%d state=%d query_errno=%d breakpoint_handler=%d os=%@",
         getpid(),needs,jit,connected,gate,queryError,needs ? quartzBreakpointHandler() : -1,NSProcessInfo.processInfo.operatingSystemVersionString]);
     return gate;
 }
@@ -734,7 +734,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
         quartzFreeArgs(&args);
         quartz_set_last_error(@"Java 启动前调试连接已断开");
-        quartz_probe_event(@"Q9D stopped before JLI");
+        quartz_probe_event(@"Q10A stopped before JLI");
         return -1;
     }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
@@ -845,8 +845,44 @@ static void quartzRecordPointer(UIView *view, UITouch *touch, BOOL transition) {
 //（Prisma GameSurfaceView 同构：CALayer + IOSurface / CAMetalLayer，§2.3）
 // ---------------------------------------------------------------------------
 
-@interface QuartzGameSurfaceView : UIView
-@property(nonatomic,strong) UIStackView *worldKeys;
+#include "QuartzControls.h"
+
+@interface QuartzStick : UIControl
+@property(nonatomic,strong) UIView *knob;
+@property(nonatomic) unsigned directions;
+- (void)resetStick;
+@end
+@implementation QuartzStick
+- (void)moveX:(CGFloat)x y:(CGFloat)y {
+    unsigned next=qcDirections(x,y);
+    static const int keys[]={26,4,22,7};
+    for(int i=0;i<4;i++) if((next^self.directions)&(1u<<i))
+        quartzKey(keys[i],!!(next&(1u<<i)),0,0);
+    self.directions=next;
+    CGFloat r=self.bounds.size.width/2,k=.62*r/MAX(1,hypot(x,y));
+    self.knob.center=CGPointMake(r+x*k,r+y*k);
+}
+- (void)resetStick { [self moveX:0 y:0]; }
+- (BOOL)continueTracking:(UITouch *)touch withEvent:(UIEvent *)event {
+    CGPoint p=[touch locationInView:self];
+    CGFloat r=self.bounds.size.width/2;
+    if(r>0) [self moveX:p.x/r-1 y:p.y/r-1];
+    return YES;
+}
+- (BOOL)beginTracking:(UITouch *)touch withEvent:(UIEvent *)event {
+    return [self continueTracking:touch withEvent:event];
+}
+- (void)endTracking:(UITouch *)touch withEvent:(UIEvent *)event { [self resetStick]; }
+- (void)cancelTrackingWithEvent:(UIEvent *)event { [self resetStick]; }
+@end
+
+@interface QuartzGameSurfaceView : UIView <UITextFieldDelegate>
+@property(nonatomic,strong) NSArray<UIControl *> *controls;
+@property(nonatomic,strong) UITextField *typing;
+@property(nonatomic,strong) UIPanGestureRecognizer *scrollGesture;
+@property(nonatomic) BOOL captured,hideControls,touchAttack;
+@property(nonatomic) unsigned attackSources;
+@property(nonatomic) int drawer;
 - (void)showWorldKeys:(BOOL)show;
 @end
 
@@ -857,45 +893,151 @@ void quartzCapture(int captured) {
 }
 
 @implementation QuartzGameSurfaceView
-- (void)worldDown:(UIButton *)sender { quartzKey((int)sender.tag,1,0,0); }
-- (void)worldUp:(UIButton *)sender { quartzKey((int)sender.tag,0,0,0); }
-- (void)showWorldKeys:(BOOL)show {
-    if(!show) {
-        for(UIButton *key in self.worldKeys.arrangedSubviews)
-            if(key.tracking) [self worldUp:key];
-        self.worldKeys.hidden=YES;
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect area=UIEdgeInsetsInsetRect(self.bounds,self.safeAreaInsets);
+    CGFloat w=area.size.width,h=area.size.height,s=qcScale(w,h);
+    if(s<=0) return;
+    for(UIControl *key in self.controls) {
+        QuartzControl c=qcLayout[key.tag];
+        CGRect rect=CGRectMake(area.origin.x+(c.x<0?w:0)+c.x*s,
+                               area.origin.y+(c.y<0?h:0)+c.y*s,c.w*s,c.h*s);
+        if(CGRectEqualToRect(key.frame,rect)) continue;
+        key.frame=rect;
+        if(c.code==QCStick) {
+            QuartzStick *stick=(QuartzStick *)key;
+            stick.layer.cornerRadius=c.w*s/2;
+            stick.knob.bounds=CGRectMake(0,0,56*s,56*s);
+            stick.knob.layer.cornerRadius=28*s;
+            [stick resetStick];
+        } else ((UIButton *)key).titleLabel.font=[UIFont boldSystemFontOfSize:13*s];
+    }
+}
+- (void)attackSource:(unsigned)source down:(BOOL)down {
+    unsigned old=self.attackSources;
+    self.attackSources=down?(old|source):(old&~source);
+    if(!!old!=!!self.attackSources) quartzMouse(0,!!self.attackSources);
+}
+- (void)setControl:(UIControl *)key pressed:(BOOL)down {
+    if(key.selected==down) return;
+    key.selected=down;
+    key.backgroundColor=[UIColor colorWithWhite:down?.55:0 alpha:.46];
+    int code=qcLayout[key.tag].code;
+    if(code==QCMouseMode) { if(!down) [self attackSource:2 down:NO]; self.touchAttack=down; }
+    else if(code==256) [self attackSource:1 down:down];
+    else if(code>256) quartzMouse(code-256,down);
+    else if(code>0) quartzKey(code,down,down?(code==225?1:code==224?2:0):0,0);
+}
+- (void)releaseControls {
+    for(UIControl *key in self.controls) {
+        if(qcLayout[key.tag].code==QCStick) [(QuartzStick *)key resetStick];
+        else [self setControl:key pressed:NO];
+    }
+    self.touchAttack=NO;
+    self.drawer=0;
+}
+- (void)refreshControls {
+    for(UIControl *key in self.controls) {
+        QuartzControl c=qcLayout[key.tag];
+        BOOL visible=c.zone>=QCDrawer?self.drawer==c.zone:(c.zone&(self.captured?QCWorld:QCMenu))!=0;
+        key.hidden=self.hideControls?c.code!=QCHide:!visible;
+        if(c.code==QCHide) [(UIButton *)key setTitle:self.hideControls?@"Show GUI":@"Hide GUI" forState:UIControlStateNormal];
+    }
+}
+- (void)controlDown:(UIButton *)key {
+    QuartzControl c=qcLayout[key.tag];
+    if(c.code==QCMore || c.code==QCRuntime) {
+        int zone=c.code==QCMore?QCDrawer:QCBar;
+        self.drawer=self.drawer==zone?0:zone;
+    } else if(c.code==QCHide) {
+        [self releaseControls];
+        self.hideControls=!self.hideControls;
+    } else if(c.code==QCKeyboard) {
+        if(self.typing.isFirstResponder) [self.typing resignFirstResponder];
+        else [self.typing becomeFirstResponder];
+    } else {
+        [self setControl:key pressed:c.toggle?!key.selected:YES];
         return;
     }
-    if(!self.worldKeys){
-        UIStackView *row=[[UIStackView alloc] init];
-        row.translatesAutoresizingMaskIntoConstraints=NO;
-        row.spacing=6;
-        NSArray *labels=@[@"Esc",@"W",@"Jump"];
-        const int codes[]={41,26,44};
-        for(int i=0;i<3;i++) {
-            UIButton *key=[UIButton buttonWithType:UIButtonTypeSystem];
-            key.tag=codes[i];
-            [key setTitle:labels[i] forState:UIControlStateNormal];
-            key.tintColor=UIColor.whiteColor;
-            key.backgroundColor=[UIColor colorWithWhite:0 alpha:0.48];
-            key.layer.cornerRadius=8;
-            [key.widthAnchor constraintEqualToConstant:56].active=YES;
-            [key.heightAnchor constraintEqualToConstant:44].active=YES;
-            [key addTarget:self action:@selector(worldDown:) forControlEvents:UIControlEventTouchDown];
-            [key addTarget:self action:@selector(worldUp:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel|UIControlEventTouchDragExit];
-            [row addArrangedSubview:key];
-        }
-        [self addSubview:row];
-        self.worldKeys=row;
-        [NSLayoutConstraint activateConstraints:@[
-            [row.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:10],
-            [row.bottomAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.bottomAnchor constant:-10]
-        ]];
+    [self refreshControls];
+}
+- (void)controlUp:(UIButton *)key {
+    if(!qcLayout[key.tag].toggle) [self setControl:key pressed:NO];
+}
+- (void)edited:(UITextField *)field {
+    if(field.markedTextRange) return;
+    NSString *text=field.text;
+    if(!text.length) { quartzKey(42,1,0,0); quartzKey(42,0,0,0); }
+    NSUInteger start=[text hasPrefix:@" "]?1:0;
+    for(NSUInteger i=start;i<text.length;i++) {
+        unichar ch=[text characterAtIndex:i];
+        if(CFStringIsSurrogateHighCharacter(ch) && i+1<text.length &&
+           CFStringIsSurrogateLowCharacter([text characterAtIndex:i+1]))
+            quartzCharacter(CFStringGetLongCharacterForSurrogatePair(ch,[text characterAtIndex:++i]));
+        else quartzCharacter(ch);
     }
-    self.worldKeys.hidden=NO;
+    field.text=@" ";
+}
+- (BOOL)textFieldShouldReturn:(UITextField *)field {
+    [field resignFirstResponder];
+    quartzKey(40,1,0,0); quartzKey(40,0,0,0);
+    return NO;
+}
+- (void)textFieldDidEndEditing:(UITextField *)field {
+    if(self==gQuartzSurfaceView) [self becomeFirstResponder];
+}
+- (void)showWorldKeys:(BOOL)show {
+    if(self.controls && self.captured==show) return;
+    [self releaseControls];
+    self.captured=show;
+    self.scrollGesture.enabled=!show;
+    [self.typing resignFirstResponder];
+    if(!self.controls) {
+        NSMutableArray *items=[NSMutableArray array];
+        for(int i=0;i<QCCount;i++) {
+            QuartzControl c=qcLayout[i];
+            UIControl *key;
+            if(c.code==QCStick) {
+                QuartzStick *stick=[QuartzStick new];
+                stick.knob=[UIView new];
+                stick.knob.backgroundColor=[UIColor colorWithWhite:1 alpha:.45];
+                stick.knob.userInteractionEnabled=NO;
+                [stick addSubview:stick.knob];
+                key=stick;
+            } else {
+                UIButton *button=[UIButton buttonWithType:UIButtonTypeCustom];
+                [button setTitle:[NSString stringWithUTF8String:c.name] forState:UIControlStateNormal];
+                button.titleLabel.numberOfLines=2;
+                button.titleLabel.textAlignment=NSTextAlignmentCenter;
+                button.titleLabel.adjustsFontSizeToFitWidth=YES;
+                [button addTarget:self action:@selector(controlDown:) forControlEvents:UIControlEventTouchDown];
+                [button addTarget:self action:@selector(controlUp:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
+                key=button;
+            }
+            key.tag=i;
+            key.layer.cornerRadius=8;
+            key.layer.borderColor=[UIColor colorWithWhite:1 alpha:.6].CGColor;
+            key.layer.borderWidth=1;
+            key.backgroundColor=[UIColor colorWithWhite:0 alpha:.38];
+            [items addObject:key];
+            [self addSubview:key];
+        }
+        self.controls=items;
+        self.typing=[[UITextField alloc] initWithFrame:CGRectMake(0,0,1,1)];
+        self.typing.alpha=.02;
+        self.typing.text=@" ";
+        self.typing.autocorrectionType=UITextAutocorrectionTypeNo;
+        self.typing.autocapitalizationType=UITextAutocapitalizationTypeNone;
+        self.typing.delegate=self;
+        [self.typing addTarget:self action:@selector(edited:) forControlEvents:UIControlEventEditingChanged];
+        [self addSubview:self.typing];
+        [self setNeedsLayout];
+    }
+    [self refreshControls];
 }
 - (BOOL)canBecomeFirstResponder { return self==gQuartzSurfaceView; }
 - (void)quartzFocusChanged:(NSNotification *)note {
+    if([note.name isEqual:UIApplicationWillResignActiveNotification]) { [self releaseControls]; [self refreshControls]; }
     if(self==gQuartzSurfaceView)
         quartzFocus([note.name isEqual:UIApplicationDidBecomeActiveNotification]);
 }
@@ -977,6 +1119,7 @@ void quartzCapture(int captured) {
         if (!gQuartzPrimaryTouchId && touches.count) {
             gQuartzPrimaryTouchId=(__bridge void *)touches.anyObject;
             quartzRecordPointer(self,touches.anyObject,YES);
+            if(self.captured && self.touchAttack) [self attackSource:2 down:YES];
         }
         return;
     }
@@ -996,6 +1139,7 @@ void quartzCapture(int captured) {
             if ((__bridge void *)t==gQuartzPrimaryTouchId) {
                 gQuartzPrimaryTouchId=NULL;
                 quartzRecordPointer(self,t,YES);
+                if(self.captured && self.touchAttack) [self attackSource:2 down:NO];
             }
         }
         return;
@@ -1150,10 +1294,12 @@ int quartz_ios_surface_create(int width, int height) {
         pan.cancelsTouchesInView=NO;
         pan.delaysTouchesEnded=NO;
         [v addGestureRecognizer:pan];
+        v.scrollGesture=pan;
+        [v showWorldKeys:NO];
         for(NSString *name in @[UIApplicationDidBecomeActiveNotification,UIApplicationWillResignActiveNotification])
             [NSNotificationCenter.defaultCenter addObserver:v selector:@selector(quartzFocusChanged:) name:name object:nil];
         [v becomeFirstResponder];
-        quartz_probe_event([NSString stringWithFormat:@"Q9D native surface=%dx%d",width,height]);
+        quartz_probe_event([NSString stringWithFormat:@"Q10A native surface=%dx%d",width,height]);
         return 1;
     }
 }
@@ -1167,7 +1313,8 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
-        quartz_probe_event([NSString stringWithFormat:@"Q9D input overflow=%d",quartzOverflow()]);
+        quartz_probe_event([NSString stringWithFormat:@"Q10A input overflow=%d",quartzOverflow()]);
+        [gQuartzSurfaceView releaseControls];
         quartzSurfaceActive(0);
         [gQuartzSurfaceView removeFromSuperview];
         gQuartzSurfaceView = nil;
@@ -1206,7 +1353,7 @@ static BOOL quartzPrepareJit(void) {
     if(quartzLaunchStatus()==QReady) return YES;
     if(!quartzNeedsSession()) return NO;
     NSString *bid=NSBundle.mainBundle.bundleIdentifier;
-    NSString *path=[NSBundle.mainBundle pathForResource:@"Quartz-JRE17-Q9D" ofType:@"js"];
+    NSString *path=[NSBundle.mainBundle pathForResource:@"Quartz-JRE17-Q10A" ofType:@"js"];
     NSData *script=path?[NSData dataWithContentsOfFile:path]:nil;
     if(!bid.length || !script.length) return NO;
     NSURLComponents *link=[NSURLComponents componentsWithString:@"stikjit://enable-jit"];
@@ -1246,7 +1393,7 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q9d-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q10a-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return 3; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
@@ -1255,22 +1402,22 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     NSMutableArray<NSString *> *portable=[quartzInspectGame(mc,&missing) mutableCopy];
     if(missing || !portable.count) return 4;
     if(!quartzPrepareJit()) return 2;
-    [@"--- Q9D launch ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"--- Q10A launch ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
     for(NSString *module in @[@"lwjgl-openal",@"lwjgl-stb",@"lwjgl-tinyfd"]) {
         NSString *path=[NSBundle.mainBundle pathForResource:module ofType:@"jar"];
         if(!path) {
-            quartz_probe_event([NSString stringWithFormat:@"Q9D missing module %@",module]);
+            quartz_probe_event([NSString stringWithFormat:@"Q10A missing module %@",module]);
             return 3;
         }
         [portable addObject:path];
     }
     NSString *gameDir=[NSString stringWithUTF8String:directory];
     if(![NSFileManager.defaultManager createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:nil]) {
-        quartz_probe_event(@"Q9D gameDir directory unavailable");
+        quartz_probe_event(@"Q10A gameDir directory unavailable");
         return 3;
     }
     uint32_t heap=quartz_ios_resolve_heap(memory ?: 1536);
-    quartz_probe_event([NSString stringWithFormat:@"Q9D host renderer=ANGLE source=fixed JRE=17 heap=%uMiB",heap]);
+    quartz_probe_event([NSString stringWithFormat:@"Q10A host renderer=ANGLE source=fixed JRE=17 heap=%uMiB",heap]);
     quartzGameLogPaths(docs.fileSystemRepresentation,gameDir.fileSystemRepresentation);
     quartzReportGraphics([gameDir stringByAppendingPathComponent:@"options.txt"].fileSystemRepresentation,quartzRenderLog);
     NSMutableArray *options=[@[@"-Xms128m",[NSString stringWithFormat:@"-Xmx%um",heap],@"-Djava.awt.headless=true",
@@ -1278,7 +1425,7 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
         @"-Djna.noclasspath=true",@"-Djna.nosys=true",
         [@"-Djna.boot.library.path=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath],
         @"-Xlog:gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q9d-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q10a-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
     NSString *check=[NSBundle.mainBundle pathForResource:@"GLCheck" ofType:@"jar"];
@@ -1286,7 +1433,7 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     NSString *glfw=[NSBundle.mainBundle pathForResource:@"lwjgl-glfw" ofType:@"jar"];
     NSString *opengl=[NSBundle.mainBundle pathForResource:@"lwjgl-opengl" ofType:@"jar"];
     NSString *gles=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
-    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q9D jars missing");return 3;}
+    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q10A jars missing");return 3;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         [@"-Djava.library.path=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath],
         [@"-Dquartz.gameDir=" stringByAppendingString:gameDir],
@@ -1299,13 +1446,13 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
         [@"-Dorg.lwjgl.librarypath=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath]]];
     if (quartzNeedsSession()) {
         if (quartzLaunchStatus()!=QReady) {
-            quartz_probe_event(@"Q9D connection changed before plan");
+            quartz_probe_event(@"Q10A connection changed before plan");
             return 2;
         }
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache"]];
         setenv("XNU_HAS_TXM","1",0);
-        quartz_probe_event(@"Q9D mode=mirror");
-    } else quartz_probe_event(@"Q9D mode=default");
+        quartz_probe_event(@"Q10A mode=mirror");
+    } else quartz_probe_event(@"Q10A mode=default");
     NSDictionary *plan=@{@"main_class":@"quartz.ios.runtime.QuartzProbe",@"classpath":@[jar],
         @"working_dir":gameDir,@"log_file":log,@"jvm_args":options,
         @"game_args":[@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl,mc] arrayByAddingObjectsFromArray:portable]};
@@ -1316,7 +1463,7 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     void *bridge=dlopen(jni.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
     int (*install)(const char *,const char *,const char *,int)=bridge?dlsym(bridge,"quartzInstallProfile"):NULL;
     if(!install || !install(name,uuid,token,offline)) {
-        quartz_probe_event(@"Q9D PROFILE handoff failed");
+        quartz_probe_event(@"Q10A PROFILE handoff failed");
         if(bridge) dlclose(bridge);
         return install?5:3;
     }
@@ -1326,7 +1473,7 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
             int rc=quartz_ios_launch_game(str.UTF8String,root.fileSystemRepresentation);
             install(NULL,NULL,NULL,0);
             dlclose(bridge);
-            quartz_probe_event([NSString stringWithFormat:@"Q9D JLI returned=%d",rc]);
+            quartz_probe_event([NSString stringWithFormat:@"Q10A JLI returned=%d",rc]);
             if(rc) dispatch_async(dispatch_get_main_queue(),^{
                 UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"游戏启动失败"
                     message:[NSString stringWithFormat:@"Java 启动返回 %d，请查看 quartz-probe.log。",rc]
@@ -1345,7 +1492,7 @@ int quartz_ios_start_vanilla(const char *name,const char *uuid,const char *token
         if(NSThread.isMainThread || quartzJvmUsed() || atomic_exchange(&launchPending,1)) return 1;
         int rc=quartzStartSelected(name,uuid,token,offline,directory,memory);
         if(rc) atomic_store(&launchPending,0);
-        quartz_probe_event([NSString stringWithFormat:@"Q9D PLAY offline=%d status=%d",offline,rc]);
+        quartz_probe_event([NSString stringWithFormat:@"Q10A PLAY offline=%d status=%d",offline,rc]);
         return rc;
     }
 }
@@ -1354,7 +1501,7 @@ void quartz_probe_install(void) {
     @autoreleasepool {
         NSString *dir=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
         quartzLogStart(dir.fileSystemRepresentation);
-        quartz_probe_event([NSString stringWithFormat:@"SESSION Q9D os=%@ bundled_jres=%d",
+        quartz_probe_event([NSString stringWithFormat:@"SESSION Q10A os=%@ bundled_jres=%d",
             NSProcessInfo.processInfo.operatingSystemVersionString,
             [NSBundle.mainBundle pathForResource:@"jres" ofType:nil]!=nil]);
     }

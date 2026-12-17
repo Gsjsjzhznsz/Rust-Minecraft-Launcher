@@ -1,8 +1,10 @@
 #pragma once
 #include <stdint.h>
-enum { QKey=4, QText, QScroll, QFocus, QEventCapacity=128 };
+enum { QKey=4, QText, QScroll, QFocus, QMouse, QEventCapacity=128 };
 typedef struct { int kind; double a,b; } QuartzEvent;
 void quartzKey(int hid,int down,int mods,uint32_t scalar);
+void quartzMouse(int index,int down);
+void quartzCharacter(uint32_t scalar);
 void quartzScroll(double x,double y);
 void quartzFocus(int active);
 int quartzDrain(QuartzEvent *out,double timeout);

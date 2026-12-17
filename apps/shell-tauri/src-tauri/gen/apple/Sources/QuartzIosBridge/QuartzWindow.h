@@ -7,7 +7,7 @@ typedef struct {
     int cursorMode;
     uintptr_t monitor;
     double virtualX,virtualY;
-    uint32_t transitions;
+    uint32_t transitions,buttons,touchLeft;
 } QuartzWindow;
 
 // The UIKit view always occupies the current screen. No desktop mode switch.
@@ -36,7 +36,7 @@ static inline int quartzOpen(QuartzWindow *w,int width,int height,int major,int 
        major<w->major || (major==w->major && minor<w->minor) ||
        (w->profile && (w->profile!=0x32001 || !(mask&1)))) return 0;
     w->cursorMode=0x34001; w->virtualX=w->virtualY=0;
-    w->open=1; w->closing=0; w->x=w->y=-1; w->transitions=0;
+    w->open=1; w->closing=0; w->x=w->y=-1; w->transitions=w->buttons=w->touchLeft=0;
     return 1;
 }
 // UIKit publishes normalized coordinates; EGL may override the requested drawable size.
@@ -51,6 +51,17 @@ static inline int quartzMode(QuartzWindow *w,int mode,int value) {
     return 1;
 }
 typedef int (*QuartzEventSink)(void *,int,double,double);
+// A menu touch and the dedicated attack key may overlap.
+static inline int quartzButton(QuartzWindow *w,int index,int down,QuartzEventSink send,void *user) {
+    unsigned before=w->buttons|w->touchLeft;
+    if(index==-1) w->touchLeft=down && w->cursorMode!=0x34003;
+    else if(index>=0 && index<3) {
+        if(down) w->buttons|=1u<<index;
+        else w->buttons&=~(1u<<index);
+    } else return 0;
+    unsigned after=w->buttons|w->touchLeft;
+    return before==after || send(user,1,down,index<0?0:index);
+}
 static inline int quartzDispatch(QuartzWindow *w,uint64_t event,QuartzEventSink send,void *user) {
     uint32_t n=event>>32;
     int x=(event>>16)&65535,y=event&65535;
@@ -67,7 +78,7 @@ static inline int quartzDispatch(QuartzWindow *w,uint64_t event,QuartzEventSink 
     }
     while(w->transitions<n) {
         ++w->transitions;
-        if(!send(user,1,w->transitions&1,0)) return 0;
+        if(!quartzButton(w,-1,w->transitions&1,send,user)) return 0;
         if(!(w->transitions&1)) {
             if(!send(user,3,0,0)) return 0;
             if(w->transitions<n && !send(user,3,1,0)) return 0;

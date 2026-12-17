@@ -1,3 +1,4 @@
+#include "QuartzControls.h"
 #include "QuartzDisplay.h"
 #include "QuartzWindow.h"
 #include <assert.h>
@@ -41,5 +42,14 @@ int main(void) {
     uint64_t event=((uint64_t)4<<32)|(30<<16)|15;
     assert(quartzDispatch(&w,event,sink,&count));
     assert(quartzDispatch(&w,event,sink,&count));
-    assert(count==4 && edges==4 && w.transitions==4);
+    assert(count==0 && edges==4 && w.transitions==4);
+    assert(quartzMode(&w,0x33001,0x34001));
+    assert(quartzButton(&w,-1,1,sink,&count));
+    assert(quartzButton(&w,0,1,sink,&count));
+    assert(quartzButton(&w,-1,0,sink,&count) && count==1);
+    assert(quartzButton(&w,0,0,sink,&count) && count==2);
+    assert(quartzButton(&w,2,1,sink,&count) && w.buttons==4);
+    assert(quartzButton(&w,2,0,sink,&count) && !w.buttons);
+    assert(!qcDirections(.1,.1) && qcDirections(0,-1)==1);
+    assert(qcDirections(-1,-1)==3 && qcDirections(1,1)==12);
 }
