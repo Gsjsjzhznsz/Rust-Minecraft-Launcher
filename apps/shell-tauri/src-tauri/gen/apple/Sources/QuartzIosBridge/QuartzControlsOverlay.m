@@ -100,8 +100,12 @@ static BOOL q_ios_sdl3_window_active(void) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         UIWindowScene *ws = (UIWindowScene *)scene;
         for (UIWindow *w in ws.windows) {
-            if (!w.hidden && [NSStringFromClass([w class]) hasPrefix:@"SDL_"]) {
-                return YES;
+            if (w.hidden) continue;
+            if ([NSStringFromClass([w class]) hasPrefix:@"SDL_"]) return YES;
+            UIViewController *vc = w.rootViewController;
+            if (vc) {
+                if ([NSStringFromClass([vc class]) hasPrefix:@"SDL_"]) return YES;
+                if (vc.isViewLoaded && [NSStringFromClass([vc.view class]) hasPrefix:@"SDL_"]) return YES;
             }
         }
     }
