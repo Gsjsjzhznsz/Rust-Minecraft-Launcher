@@ -111,3 +111,9 @@ void quartzCharacter(uint32_t scalar) {
     append(QText,scalar,0);
     pthread_mutex_unlock(&queue.lock);
 }
+
+void qcMove(unsigned oldMask,unsigned mask) {
+    static const int keys[]={26,4,22,7};
+    for(int i=0;i<4;i++) if((oldMask^mask)&(1u<<i))
+        quartzKey(keys[i],!!(mask&(1u<<i)),0,0);
+}

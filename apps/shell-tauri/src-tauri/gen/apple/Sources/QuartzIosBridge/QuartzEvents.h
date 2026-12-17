@@ -3,6 +3,7 @@
 enum { QKey=4, QText, QScroll, QFocus, QMouse, QEventCapacity=128 };
 typedef struct { int kind; double a,b; } QuartzEvent;
 void quartzKey(int hid,int down,int mods,uint32_t scalar);
+void qcMove(unsigned oldMask,unsigned mask);
 void quartzMouse(int index,int down);
 void quartzCharacter(uint32_t scalar);
 void quartzScroll(double x,double y);

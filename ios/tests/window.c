@@ -50,6 +50,12 @@ int main(void) {
     assert(quartzButton(&w,0,0,sink,&count) && count==2);
     assert(quartzButton(&w,2,1,sink,&count) && w.buttons==4);
     assert(quartzButton(&w,2,0,sink,&count) && !w.buttons);
+    assert(qcScan(87)==26 && qcScan(65)==4 && qcScan(83)==22 && qcScan(68)==7);
+    assert(qcScan(256)==41 && qcScan(32)==44 && qcScan(340)==225);
+    assert(qcDirections(-1,0)==2 && qcDirections(1,0)==8 && qcDirections(0,1)==4);
+    assert(qcDirections(-1,1)==6 && qcDirections(1,-1)==9 && !qcDirections(0,.34));
+    assert(qcPosition(" 2 * (3 + 4) / 2 - 1")==6 && qcPosition("1/0")==0);
+    assert(qcPosition("2+bad")==0 && qcPosition("1 + 2*3")==7);
     assert(!qcDirections(.1,.1) && qcDirections(0,-1)==1);
     assert(qcDirections(-1,-1)==3 && qcDirections(1,1)==12);
 }
