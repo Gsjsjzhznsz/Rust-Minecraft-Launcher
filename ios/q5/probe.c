@@ -53,7 +53,7 @@ static QuartzFrame *lookup(jlong id) {
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass type,jint key,jint value) {
     if(!active) return JNI_FALSE;
-    fprintf(stderr,"Q9B WINDOW_HINT 0x%x=0x%x\n",key,value);
+    fprintf(stderr,"Q9C WINDOW_HINT 0x%x=0x%x\n",key,value);
     if(!key) { quartzDefaultHints(&active->window); return JNI_TRUE; }
     return quartzHint(&active->window,key,value);
 }
@@ -63,7 +63,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q9B C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q9C C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -89,7 +89,7 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_inputMode(JNIEnv *env,jc
     QuartzFrame *f=lookup(token);
     if(!f || !quartzMode(&f->window,mode,value)) return JNI_FALSE;
     if(f->capture) f->capture(value==0x34003);
-    fprintf(stderr,"Q9B CURSOR captured=%d\n",value==0x34003);
+    fprintf(stderr,"Q9C CURSOR captured=%d\n",value==0x34003);
     return JNI_TRUE;
 }
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_position(JNIEnv *env,jclass type,jlong token,jdouble x,jdouble y) {
@@ -197,7 +197,7 @@ JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,
     const char *values[]={"--version","1.20.1","--gameDir",NULL,"--assetsDir",NULL,
                           "--assetIndex","5","--width",width,"--height",height,
                           "--username",profile.name,"--uuid",profile.uuid,
-                          "--accessToken",profile.token,"--userType","msa"};
+                          "--accessToken",profile.token,"--userType",profile.offline?"legacy":"msa"};
     jclass string=(*env)->FindClass(env,"java/lang/String");
     int count=(int)(sizeof values/sizeof *values);
     jobjectArray args=string?(*env)->NewObjectArray(env,count,string,NULL):NULL;

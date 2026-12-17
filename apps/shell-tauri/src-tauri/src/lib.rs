@@ -47,8 +47,6 @@ mod game_bridge;
 // Rust 对端；无独立进程，fork 禁止，JLI_Launch 同进程分线程）。
 #[cfg(target_os = "ios")]
 mod ios_bridge;
-#[cfg(target_os = "ios")]
-mod ios_install;
 
 mod multiplayer;
 
@@ -4814,6 +4812,9 @@ fn launch_preflight(version_id: String) -> serde_json::Value {
     #[cfg(target_os = "ios")]
     {
         let probe = ios_bridge::preflight_info();
+        // This target ships its own signed Java 17. Never trigger the desktop downloader.
+        pf["runtimeInstalled"] = json!(version_id == "1.20.1" && probe["jre_ready"] == true);
+        pf["runtimeSpecAvailable"] = json!(false);
         if let Some(obj) = pf.as_object_mut() {
             for (k, v) in probe.as_object().unwrap_or(&serde_json::Map::new()) {
                 obj.insert(k.clone(), v.clone());
@@ -5009,7 +5010,7 @@ fn ensure_tagfix_lib() -> Option<PathBuf> {
 
 /// 拉起 JVM 子进程并托管日志/退出（`launch://log` / `launch://exit` 事件）。
 /// v0.1.7 起 Android 走 game_bridge::launch_via_game_process（:game 独立进程）；
-/// v0.2.46 起 iOS 走 ios_bridge::launch_in_process（同进程 JLI_Launch），
+/// v0.2.46 起 iOS 走 ios_bridge::start_vanilla（同进程 JLI_Launch），
 /// 本函数仅供桌面 target（macOS ARM / Windows ARM / Linux）。
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 fn spawn_game(
@@ -5762,6 +5763,27 @@ async fn ensure_turnip_pack(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "ios")]
+#[tauri::command]
+async fn launch_game(
+    version_id: String,
+    instance_id: Option<String>,
+    quick_play_server: Option<String>,
+    app: AppHandle,
+) -> Result<(), String> {
+    if version_id != "1.20.1" {
+        return Err("当前 iOS 后端仅支持原版 1.20.1".into());
+    }
+    if quick_play_server.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        return Err("暂不支持快速直连，请从游戏主菜单进入服务器".into());
+    }
+    emit_launch_phase(&app, "plan", "准备 iOS 游戏环境", 15.0, &version_id);
+    tauri::async_runtime::spawn_blocking(move || ios_bridge::start_vanilla(instance_id))
+        .await
+        .map_err(|e| format!("iOS 启动任务失败：{e}"))?
+}
+
+#[cfg(not(target_os = "ios"))]
 /// 真实启动：版本 JSON -> LaunchPlan -> 游戏运行（M0 已接入）。
 /// Android：进程内 JVM + 显示桥（SurfaceView + EGL，v0.1.5 游戏显示接入）；
 /// 桌面：JVM 子进程。JVM pack 缺失时返回 `RUNTIME_MISSING:<major>`，UI 自动触发下载。
@@ -5812,17 +5834,7 @@ async fn launch_game(
     // 改为运行时保障：ensure 幂等下载校验（runtime-assets/lwjgl34-sdl-aarch64.zip），
     // 成功则 build_plan_for 自动切 merged jar（classpath 携带 org.lwjgl.sdl），
     // spec.sdl=true 驱动 :game 侧 SDL 窗口管线；失败保留可执行指引。
-    // iOS（M-i0）：SDL pack（lwjgl34-sdl-aarch64.zip）是 Android bionic 产物，
-    // 下载到 iOS 也无法 dlopen —— 26.3+ 在 iOS 上先给明确门控说明（M-i2 接
-    // Prisma sdl3_hook.m 同款通路后再解除，见 docs/IOS-ADAPTATION-PLAN.md §5）。
     let mut sdl_available = false;
-    #[cfg(target_os = "ios")]
-    if quartz_core::sdl::needs_sdl(&version_id) {
-        return Err(format!(
-            "MC {version_id} 需要 SDL3 通路（26.3+），iOS 端将在 M-i2 里程碑接入\
-             （Prisma sdl3_hook 同款）。请先使用 26.2 及以下版本验证启动链路。"
-        ));
-    }
     #[cfg(not(target_os = "ios"))]
     if quartz_core::sdl::needs_sdl(&version_id) {
         emit_launch_phase(&app, "sdl", "检查 SDL3 运行时（MC 26.3+）", 20.0, "");
@@ -6034,34 +6046,6 @@ async fn launch_game(
         return Ok(());
     }
 
-    // iOS：同进程 JLI_Launch（无独立进程，fork 禁止；QuartzIosBridge.m 装载）。
-    // M-i0 契约层：JRE pack 就位即可验证 JVM/签名/运行时根因；渲染链 M-i2。
-    // 日志文件独立创建（Android 的 log_path/log_file 在其 cfg 块内，iOS 不可见）。
-    #[cfg(target_os = "ios")]
-    {
-        use std::io::Write;
-        let logs_dir = paths::game_root().join("logs");
-        let _ = std::fs::create_dir_all(&logs_dir);
-        let log_path = logs_dir.join(format!(
-            "launch-{}.log",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-        ));
-        let log_file: Arc<Mutex<Option<std::fs::File>>> =
-            Arc::new(Mutex::new(std::fs::File::create(&log_path).ok()));
-        ios_bridge::launch_in_process(
-            version_id.clone(),
-            plan,
-            major,
-            app.clone(),
-            log_file,
-            &log_path,
-        )?;
-        return Ok(());
-    }
-
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         spawn_game(
@@ -6137,8 +6121,6 @@ pub fn run() {
         // quartz-rustmc 引擎 crate（AOT 原生码）+ rustmc_bridge 命令组 +
         // Android NativeActivity / iOS CAMetalLayer 直渲染（见 QuartzRustMcUi.m）。
         .setup(|_app| {
-            #[cfg(target_os = "ios")]
-            ios_install::register(_app.state::<AppState>().downloading.clone());
             // 启动即清理失败下载的残留缓存（回收空间，断「塞满分区 → 闪退」循环），
             // 再解析真实可写存储并创建标准目录布局（诊断信息供 UI 展示）。
             cleanup_stale_partials();

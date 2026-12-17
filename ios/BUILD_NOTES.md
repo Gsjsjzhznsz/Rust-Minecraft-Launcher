@@ -1,7 +1,7 @@
-## Quartz iOS · Q9B
+## Quartz iOS · Q9C
 
-- 从 Quartz 读取已选微软账号，通过 Minecraft 官方服务验证 Java 版档案及 UUID，成功后启动原版 1.20.1。验证失败时返回账号页或重试，不再进入演示模式。当前入口需要联网，登录过期需要重新登录。
-- C 层一次性交接档案，移除演示参数与占位账号。JVM 工作目录、用户目录和游戏目录统一使用 `quartz-game/quartz-vanilla`。不迁移或删除已有演示存档。
-- 增加会话交接、清除和无效输入测试。并行执行 IPA 完整性校验与摘要计算，两项均须通过。
+- 通过 Quartz 主页的「启动游戏」进入 iOS 原生后端。移除自动测试弹窗及专用下载入口，复用版本选择、资源检查与包内 Java 17。当前支持原版 1.20.1，图形路径固定为 ANGLE。
+- 离线账号沿用 Quartz 的用户名和 UUID，微软账号沿用当前会话。两种账号均打开普通游戏菜单，不额外查询 Java 版档案。离线身份无法使用要求在线认证的服务。
+- 使用所选实例的目录和内存配置。未选实例时使用 `quartz-game/quartz-vanilla`。增加两种账号的 JNI 参数回归检查，测试入口只在构建机编译。
 
-请验证普通单人世界创建、移动、跳跃、暂停、保存退出和重启后读档。保留 `quartz-probe.log`、`quartz-q9b-jvm.log` 与 `quartz-game/quartz-vanilla/logs/latest.log`。请勿上传账号文件或令牌。
+验证主页启动、JIT 回跳、单人世界创建、保存退出和相同实例下的冷启动读档。请保留 `quartz-probe.log`、`quartz-q9c-jvm.log` 和本次游戏目录下的 `logs/latest.log`，请勿上传账号文件。

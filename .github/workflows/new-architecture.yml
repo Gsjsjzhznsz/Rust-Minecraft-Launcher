@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q9B：Require a verified Java profile and remove the demo launch path"
+run-name: "⚠️[PrivateTest]⚠️Q9C：Route Quartz Play to the iOS runtime for offline and Microsoft accounts"
 on:
   push:
     branches: ['新架构']
@@ -55,14 +55,15 @@ jobs:
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/tests/native.sh & native_pid=$!
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q9B.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q9C.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
           "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java ios/q6j/NativeWindow.java "$RUNNER_TEMP/PojavClassLoader.java"
           "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar:$RUNNER_TEMP/lwjgl-opengl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6j/GLFW.java ios/q6b/GLCheck.java
-          "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" .
+          "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" . & gl_jar=$!
           "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" .
+          wait "$gl_jar"
           # Keep unsigned helpers out of the signed client's unnamed package.
           for jar in GLCheck QuartzProbe; do
             "$JDK/bin/jar" tf "$RUNNER_TEMP/$jar.jar" > "$RUNNER_TEMP/$jar.list"
@@ -70,10 +71,11 @@ jobs:
           done
           grep -Fx 'quartz/ios/graphics/GLCheck.class' "$RUNNER_TEMP/GLCheck.list"
           grep -Fx 'quartz/ios/runtime/QuartzProbe.class' "$RUNNER_TEMP/QuartzProbe.list"
-          clang -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" ios/q5/probe.c -o "$RUNNER_TEMP/host.dylib"
+          clang -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" ios/tests/entry.c -o "$RUNNER_TEMP/host.dylib"
+          "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q9B CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q9C CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -335,7 +337,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q9B.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q9C.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           for module in openal stb tinyfd; do
@@ -393,13 +395,13 @@ jobs:
             done
           )
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q9B-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q9C-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT" & ipa_check=$!
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q9B[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q9C[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -416,11 +418,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q9B.zip Quartz-JRE17-Q9B.js
-          unzip -tq Quartz-JRE17-Q9B.zip
+          zip -j Quartz-JRE17-Q9C.zip Quartz-JRE17-Q9C.js
+          unzip -tq Quartz-JRE17-Q9C.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q9B.zip
+          path: Quartz-JRE17-Q9C.zip
           archive: false
           if-no-files-found: error

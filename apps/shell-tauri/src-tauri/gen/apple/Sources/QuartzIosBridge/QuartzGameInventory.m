@@ -22,7 +22,7 @@ static BOOL validSize(long long bytes,id expected) {
     return quartzFileMatches(bytes,[expected isKindOfClass:NSNumber.class] ? [expected longLongValue] : -1);
 }
 
-static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
+NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString **firstMissing) {
     NSString *base=[mc stringByAppendingPathComponent:@"versions/1.20.1/1.20.1"];
     NSString *metadata=[base stringByAppendingPathExtension:@"json"];
     NSDictionary *version=readJSON(metadata);
@@ -31,7 +31,7 @@ static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
     BOOL vanilla=[version[@"id"] isEqual:@"1.20.1"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q9B GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q9C GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
     if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=@"1.20.1";
@@ -64,44 +64,14 @@ static NSArray<NSString *> *inspect(NSString *mc,NSString **firstMissing) {
             missing++;
             if(firstMissing && !*firstMissing) *firstMissing=relative.lastPathComponent;
             if(missing<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q9B LIB_MISMATCH file=%@ expected=%@ actual=%lld",
+                @"Q9C LIB_MISMATCH file=%@ expected=%@ actual=%lld",
                 relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q9B LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        @"Q9C LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
         present,missing,lwjgl,conditional,unknown]);
 
-    if(firstMissing) return portable.array;
-    NSString *indexID=dict(version[@"assetIndex"])[@"id"];
-    if(![indexID isKindOfClass:NSString.class] || !quartzAssetIndex(indexID.UTF8String)) {
-        quartz_probe_event(@"Q9B ASSETS invalid_index_id");
-        return portable.array;
-    }
-    NSString *index=[mc stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"assets/indexes/%@.json",indexID]];
-    NSDictionary *objects=dict(readJSON(index)[@"objects"]);
-    int checked=0,missingAssets=0;
-    for(id key in objects) {
-        @autoreleasepool {
-            NSDictionary *object=dict(objects[key]);
-            NSString *hash=object[@"hash"];
-            checked++;
-            if(![hash isKindOfClass:NSString.class] || hash.length!=40 || !quartzAssetHash(hash.UTF8String)) { missingAssets++; continue; }
-            NSString *path=[mc stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"assets/objects/%@/%@",[hash substringToIndex:2],hash]];
-            if(!validSize(fileSize(path),object[@"size"])) missingAssets++;
-        }
-    }
-    quartz_probe_event([NSString stringWithFormat:
-        @"Q9B ASSETS index=%@ parsed=%d checked=%d missing_or_wrong_size=%d",
-        indexID,objects!=nil,checked,missingAssets]);
+    // The shared Quartz launch_flow already checked and repaired the asset index.
     return portable.array;
-}
-
-NSArray<NSString *> *quartzInspectGame(NSString *mc) { return inspect(mc,NULL); }
-NSString *quartzMissingLibrary(NSString *mc) {
-    NSString *missing=nil;
-    inspect(mc,&missing);
-    return missing;
 }
