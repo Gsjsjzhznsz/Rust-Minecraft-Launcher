@@ -30,8 +30,7 @@ static uint16_t normalize(double value,double extent) {
 }
 void quartzPointer(double x,double y,double width,double height,int transition) {
     if(!quartzSurfaceReady() || !(width>0 && height>0) || !isfinite(x) || !isfinite(y)) return;
-    quartzInputPush(&queue,normalize(x,width),normalize(y,height),transition);
-    pthread_cond_signal(&wake);
+    quartzInputPush(&queue,normalize(x,width),normalize(y,height),transition,&wake);
 }
 int quartzOverflow(void) {
     pthread_mutex_lock(&queue.lock);

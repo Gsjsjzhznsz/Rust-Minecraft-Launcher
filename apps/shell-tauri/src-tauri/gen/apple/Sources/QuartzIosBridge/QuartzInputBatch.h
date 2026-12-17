@@ -19,7 +19,7 @@ static inline void quartzInputReset(QuartzInputBatch *q) {
     q->sequence=0;
     pthread_mutex_unlock(&q->lock);
 }
-static inline void quartzInputPush(QuartzInputBatch *q, uint16_t x, uint16_t y, int transition) {
+static inline void quartzInputPush(QuartzInputBatch *q, uint16_t x, uint16_t y, int transition, pthread_cond_t *wake) {
     pthread_mutex_lock(&q->lock);
     if(transition) ++q->sequence;
     uint64_t value=((uint64_t)q->sequence<<32)|((uint64_t)x<<16)|y;
@@ -28,6 +28,7 @@ static inline void quartzInputPush(QuartzInputBatch *q, uint16_t x, uint16_t y, 
         q->pending[q->count-1]=value;
         ++q->overflow;
     } else q->pending[q->count++]=value;
+    if(wake) pthread_cond_signal(wake);
     pthread_mutex_unlock(&q->lock);
 }
 static inline int quartzInputSnapshot(QuartzInputBatch *q, const uint64_t **events) {

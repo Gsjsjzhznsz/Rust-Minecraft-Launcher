@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q8E：Negotiate shader dialects with compile and link checks on the game context"
+run-name: "⚠️[PrivateTest]⚠️Q9A：Share the GLFW clock across server threads and launch verified Java profiles"
 on:
   push:
     branches: ['新架构']
@@ -55,7 +55,7 @@ jobs:
           JDK=$(/usr/libexec/java_home -v 17)
           bash ios/tests/native.sh & native_pid=$!
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q8E.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q9A.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -73,6 +73,7 @@ jobs:
           clang -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" ios/q5/probe.c -o "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
+          grep -q "Q9A CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -88,8 +89,9 @@ jobs:
           tools="$RUNNER_TEMP/quartz-tools"
           mkdir -p "$tools"
           cd "$tools"
-          curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip
+          curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip & xcodegen_pid=$!
           curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          wait "$xcodegen_pid"
           echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
           echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
           unzip -q xcodegen.zip
@@ -333,7 +335,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q8E.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q9A.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           for module in openal stb tinyfd; do
@@ -390,13 +392,13 @@ jobs:
             done
           )
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q8E-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q9A-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT"
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q8E[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q9A[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -412,11 +414,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q8E.zip Quartz-JRE17-Q8E.js
-          unzip -tq Quartz-JRE17-Q8E.zip
+          zip -j Quartz-JRE17-Q9A.zip Quartz-JRE17-Q9A.js
+          unzip -tq Quartz-JRE17-Q9A.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q8E.zip
+          path: Quartz-JRE17-Q9A.zip
           archive: false
           if-no-files-found: error

@@ -17,10 +17,15 @@ struct JavaCall { JNIEnv *env; jclass type; jmethodID method; };
 #include "../../apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge/QuartzFrame.h"
 
 static _Thread_local QuartzFrame *active;
-static _Thread_local struct timespec origin;
+#include <pthread.h>
+// GLFW time is process-wide. Only window and GL operations require the render thread.
+static struct timespec origin;
+static pthread_once_t clockOnce=PTHREAD_ONCE_INIT;
+static void startClock(void) { clock_gettime(CLOCK_MONOTONIC,&origin); }
 JNIEXPORT jdouble JNICALL Java_quartz_ios_NativeWindow_time(JNIEnv *env,jclass type) {
     struct timespec now;
-    if(!active || clock_gettime(CLOCK_MONOTONIC,&now)) return 0;
+    pthread_once(&clockOnce,startClock);
+    if(clock_gettime(CLOCK_MONOTONIC,&now)) return 0;
     return (now.tv_sec-origin.tv_sec)+(now.tv_nsec-origin.tv_nsec)*1e-9;
 }
 JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_display(JNIEnv *env,jclass type) {
@@ -34,7 +39,7 @@ static int check_gl(void *context, QuartzFrame *f) {
     JNIEnv *env=call->env;
     if(active) return 0;
     quartzDefaultHints(&f->window);
-    clock_gettime(CLOCK_MONOTONIC,&origin);
+    pthread_once(&clockOnce,startClock);
     active=f;
     jint result=(*env)->CallStaticIntMethod(env,call->type,call->method,
         (jlong)(uintptr_t)f->getString);
@@ -48,7 +53,7 @@ static QuartzFrame *lookup(jlong id) {
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass type,jint key,jint value) {
     if(!active) return JNI_FALSE;
-    fprintf(stderr,"Q8E WINDOW_HINT 0x%x=0x%x\n",key,value);
+    fprintf(stderr,"Q9A WINDOW_HINT 0x%x=0x%x\n",key,value);
     if(!key) { quartzDefaultHints(&active->window); return JNI_TRUE; }
     return quartzHint(&active->window,key,value);
 }
@@ -58,7 +63,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q8E C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q9A C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -82,7 +87,10 @@ JNIEXPORT void JNICALL Java_quartz_ios_NativeWindow_destroy(JNIEnv *env,jclass t
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_inputMode(JNIEnv *env,jclass type,jlong token,jint mode,jint value) {
     QuartzFrame *f=lookup(token);
-    return f && quartzMode(&f->window,mode,value);
+    if(!f || !quartzMode(&f->window,mode,value)) return JNI_FALSE;
+    if(f->capture) f->capture(value==0x34003);
+    fprintf(stderr,"Q9A CURSOR captured=%d\n",value==0x34003);
+    return JNI_TRUE;
 }
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_position(JNIEnv *env,jclass type,jlong token,jdouble x,jdouble y) {
     QuartzFrame *f=lookup(token);
@@ -174,8 +182,8 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_interval(JNIEnv *env,jcl
     return active && active->current()==active->ctx && active->interval(active->display,value);
 }
 
-// Use vanilla demo mode without any account credentials. Keep paths as Java strings.
-JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets) {
+// Verified profile strings stay in Java. Demo is isolated and never receives a real token.
+JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets,jobjectArray profile) {
     QuartzFrame *f=active;
     if(!f || !f->ctx) return;
     char width[16],height[16];
@@ -183,15 +191,19 @@ JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,
     snprintf(height,sizeof height,"%d",f->h);
     const char *values[]={"--version","1.20.1","--gameDir",NULL,"--assetsDir",NULL,
                           "--assetIndex","5","--width",width,"--height",height,
-                          "--demo","--username","QuartzDemo","--accessToken","0",
-                          "--uuid","00000000000000000000000000000000"};
+                          "--username","QuartzDemo","--uuid","00000000000000000000000000000000",
+                          "--accessToken","0","--userType",profile?"msa":"legacy","--demo"};
+    if(profile && (*env)->GetArrayLength(env,profile)!=3) return;
     jclass string=(*env)->FindClass(env,"java/lang/String");
     if(!string) return;
-    int count=sizeof values/sizeof *values;
+    int count=(int)(sizeof values/sizeof *values)-(profile!=NULL);
     jobjectArray args=(*env)->NewObjectArray(env,count,string,NULL);
     if(!args) return;
     for(int i=0;i<count;i++) {
-        jstring value=values[i]?(*env)->NewStringUTF(env,values[i]):(i==3?root:assets);
+        jstring value;
+        if(profile && (i==13 || i==15 || i==17))
+            value=(jstring)(*env)->GetObjectArrayElement(env,profile,(i-13)/2);
+        else value=values[i]?(*env)->NewStringUTF(env,values[i]):(i==3?root:assets);
         if(!value) return;
         (*env)->SetObjectArrayElement(env,args,i,value);
         if((*env)->ExceptionCheck(env)) return;

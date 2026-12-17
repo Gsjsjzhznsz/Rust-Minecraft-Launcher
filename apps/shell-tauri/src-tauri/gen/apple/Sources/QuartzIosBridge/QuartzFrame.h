@@ -7,6 +7,7 @@
 typedef struct QuartzFrame {
     QuartzWindow window;
     void *(*resolve)(const char *,void *);
+    void (*capture)(int);
     void (*title)(const uint16_t *,int);
     int (*paste)(const char *,char **);
     unsigned char keys[256];

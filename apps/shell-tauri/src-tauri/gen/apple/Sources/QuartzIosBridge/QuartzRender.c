@@ -2,6 +2,7 @@
 #include "QuartzDisplay.h"
 #include <time.h>
 #ifdef __APPLE__
+extern void quartzCapture(int);
 extern void quartzWindowTitle(const uint16_t *,int);
 extern int quartzPaste(const char *,char **);
 #endif
@@ -48,18 +49,18 @@ static uint64_t quartzNowNs(void) {
 
 static int presentFrame(QuartzFrame *f) {
     if(!boundFrame(f)) {
-        LOG("Q8E GAME_SWAP unbound after=%d",f->frames);
+        LOG("Q9A GAME_SWAP unbound after=%d",f->frames);
         return 0;
     }
     if(!f->swap(f->display,f->surface)) {
-        LOG("Q8E GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
+        LOG("Q9A GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
         return 0;
     }
     if(f->pending) pojavRewindEvents();
     f->pending=0;
     ++f->frames;
     if(quartzFrameMilestone(f->frames))
-        LOG("Q8E GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
+        LOG("Q9A GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
             (unsigned long long)((quartzNowNs()-f->startedNs)/1000000),f->received);
     return 1;
 }
@@ -126,12 +127,12 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     }
     glViewport(0,0,w,h);
     if(!quartzGLPrepare(g)) goto done;
-    LOG("Q8E GLSL reported=%s",glGetString(0x8B8C));
+    LOG("Q9A GLSL reported=%s",glGetString(0x8B8C));
     if(desktop && !quartzChooseDialect()) goto done;
     QuartzFrame state={
         .resolve=quartzGLResolve,
 #ifdef __APPLE__
-        .title=quartzWindowTitle,.paste=quartzPaste,
+        .capture=quartzCapture,.title=quartzWindowTitle,.paste=quartzPaste,
 #endif
         .refresh=refresh,.integer=glGetIntegerv,
         .ctx=ctx,.display=d,.surface=surface,.w=w,.h=h,
@@ -148,8 +149,8 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q8E input received=%d peak=%d",received,peak);
-    if(layer) LOG("Q8E GAME_END swaps=%d",frames);
+    if(layer) LOG("Q9A input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q9A GAME_END swaps=%d",frames);
 
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);

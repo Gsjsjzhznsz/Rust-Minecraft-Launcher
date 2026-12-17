@@ -13,6 +13,7 @@
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static char path[PATH_MAX];
+static FILE *stream;
 
 // Prepare once before launching the UI. Keep one previous log for crash diagnosis.
 void quartzLogStart(const char *directory) {
@@ -49,10 +50,11 @@ void quartzRenderLog(const char *message) {
     tid=(uintptr_t)pthread_self();
 #endif
     pthread_mutex_lock(&lock);
-    FILE *out=path[0]?fopen(path,"a"):NULL;
+    if(!stream && path[0]) stream=fopen(path,"a");
+    FILE *out=stream;
     fprintf(out?out:stderr,"%.3f uptime=%.3f tid=%llu %s\n",seconds(CLOCK_REALTIME),
             seconds(CLOCK_MONOTONIC),(unsigned long long)tid,message?message:"(null)");
-    if(out) fclose(out);
+    if(out && (fflush(out) || ferror(out))) { fclose(out); stream=NULL; }
     pthread_mutex_unlock(&lock);
     errno=saved;
 }
