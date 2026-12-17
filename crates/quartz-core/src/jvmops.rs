@@ -152,22 +152,32 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
         "auth_access_token".into(),
         input.account.access_token.clone(),
     );
-    vars.insert("auth_uuid".into(), input.account.uuid.clone());
+    let auth_uuid = input.account.uuid.replace('-', "");
+    vars.insert("auth_uuid".into(), auth_uuid.clone());
     vars.insert(
         "auth_session".into(),
-        format!(
-            "token:{}:{}",
-            input.account.access_token, input.account.uuid
-        ),
+        format!("token:{}:{}", input.account.access_token, auth_uuid),
     );
-    vars.insert(
-        "user_type".into(),
-        input
-            .account
-            .user_type
-            .clone()
-            .unwrap_or_else(|| "msa".into()),
-    );
+    let user_type = input.account.user_type.clone().unwrap_or_else(|| {
+        match input.account.kind {
+            crate::auth::AccountKind::Microsoft => "msa",
+            crate::auth::AccountKind::Authlib => "mojang",
+            crate::auth::AccountKind::Offline => "legacy",
+        }
+        .into()
+    });
+    vars.insert("user_type".into(), user_type);
+    if matches!(input.account.kind, crate::auth::AccountKind::Microsoft) {
+        if let Some(xuid) =
+            crate::auth::microsoft::extract_xuid_from_jwt(&input.account.access_token)
+        {
+            vars.insert("auth_xuid".into(), xuid);
+        }
+        vars.insert(
+            "clientid".into(),
+            crate::auth::microsoft::resolve_client_id(None),
+        );
+    }
     vars.insert("version_name".into(), version.id.clone());
     vars.insert("version_type".into(), "Quartz".into());
     vars.insert(
@@ -273,6 +283,12 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
         game_args.extend(expand_entries(&args.game, input.ctx, &vars));
     } else if let Some(legacy) = &version.minecraft_arguments {
         game_args.extend(legacy.split_whitespace().map(|s| expand_str(s, &vars)));
+    }
+    // 确保 --userType 始终传递给客户端（部分版本/Fabric 合并清单省略了 --userType，
+    // Minecraft Main.java 缺省会回落到 legacy 而非 msa，导致无法识别微软正版凭证）。
+    if !game_args.iter().any(|a| a == "--userType") {
+        game_args.push("--userType".into());
+        game_args.push(vars["user_type"].clone());
     }
     // 服务器快速启动（v0.2.38）：主页服务器卡 → --quickPlayServer host:port。
     if let Some(server) = input
@@ -636,5 +652,62 @@ mod tests {
         assert_eq!(jna_native_abi_from_classpath(&cp19), "7");
 
         assert_eq!(jna_native_abi_from_classpath(&[]), "7");
+    }
+
+    #[test]
+    fn microsoft_account_passes_msa_user_type_undashed_uuid_and_xuid() {
+        let root = std::env::temp_dir().join("qz-jvmops-msa");
+        let mut v = version();
+        // 模拟 MC 26.x / Fabric 清单不含 --userType 但含 --xuid / --clientId 的情形
+        if let Some(args) = v.arguments.as_mut() {
+            args.game = vec![
+                ArgEntry::Str("--username".into()),
+                ArgEntry::Str("${auth_player_name}".into()),
+                ArgEntry::Str("--uuid".into()),
+                ArgEntry::Str("${auth_uuid}".into()),
+                ArgEntry::Str("--accessToken".into()),
+                ArgEntry::Str("${auth_access_token}".into()),
+                ArgEntry::Str("--clientId".into()),
+                ArgEntry::Str("${clientid}".into()),
+                ArgEntry::Str("--xuid".into()),
+                ArgEntry::Str("${auth_xuid}".into()),
+            ];
+        }
+        let libs = allowed_libs(&v, &ctx());
+        let account = crate::Account {
+            kind: crate::auth::AccountKind::Microsoft,
+            username: "yiqiuis".into(),
+            uuid: "2b0e2205-e913-42b1-9892-3134b107f269".into(),
+            access_token: "eyJhbGciOiJSUzI1NiJ9.eyJ4dWlkIjoiMjUzNTQxMjM0NTY3ODkwMSJ9.sig".into(),
+            refresh_token: None,
+            user_type: Some("msa".into()),
+            authlib_server: None,
+            skin: None,
+            cape_path: None,
+        };
+        let plan = build_launch_plan(&PlanInputs {
+            ctx: &ctx(),
+            version: &v,
+            allowed_libs: &libs,
+            libraries_root: &root.join("libraries"),
+            natives_root: &root.join("natives"),
+            assets_root: &root.join("assets"),
+            versions_root: &root.join("versions"),
+            client_jar_path: None,
+            instance_dir: &root.join("instances/dev"),
+            account: &account,
+            memory_mb: 2048,
+            java_major: 25,
+            java_path: None,
+            window: None,
+            lwjgl_classes_jar: None,
+            quick_play_server: None,
+            skin_server_url: None,
+        })
+        .unwrap();
+        let joined = plan.game_args.join(" ");
+        assert!(joined.contains("--uuid 2b0e2205e91342b198923134b107f269"));
+        assert!(joined.contains("--xuid 2535412345678901"));
+        assert!(joined.contains("--userType msa"));
     }
 }

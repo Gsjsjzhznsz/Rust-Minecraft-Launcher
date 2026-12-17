@@ -388,6 +388,44 @@ pub fn dashed_uuid(no_dash: &str) -> String {
     )
 }
 
+
+/// 从 Minecraft access_token JWT 的 payload 中提取 `xuid`（无需额外网络请求）。
+/// 兼容已落盘的历史微软账号，非 JWT 或无 `xuid` 字段时返回 `None`。
+pub fn extract_xuid_from_jwt(access_token: &str) -> Option<String> {
+    let payload_b64 = access_token.split('.').nth(1)?;
+    let bytes = decode_base64url(payload_b64)?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    match val.get("xuid") {
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    let mut buf = Vec::with_capacity(input.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            buf.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    Some(buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +498,18 @@ mod tests {
         let json = r#"{ "id": "854c63d102bc4d4c9c0cafa0e141ac6d", "name": "Steve" }"#;
         let p: McProfile = serde_json::from_str(json).unwrap();
         assert_eq!(p.name, "Steve");
+    }
+
+    #[test]
+    fn extracts_xuid_from_mc_jwt_payload() {
+        // payload: {"xuid":"2535412345678901","sub":"abc"}
+        let payload = "eyJ4dWlkIjoiMjUzNTQxMjM0NTY3ODkwMSIsInN1YiI6ImFiYyJ9";
+        let jwt = format!("eyJhbGciOiJSUzI1NiJ9.{payload}.sig");
+        assert_eq!(
+            extract_xuid_from_jwt(&jwt).as_deref(),
+            Some("2535412345678901")
+        );
+        assert_eq!(extract_xuid_from_jwt("0"), None);
+        assert_eq!(extract_xuid_from_jwt("not.valid_json.sig"), None);
     }
 }
