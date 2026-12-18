@@ -56,6 +56,15 @@ pub struct ContentEntry {
     pub modified_at: u64,
     /// 是否处于禁用态（FCL/参照实现 同款：文件以 .disabled 结尾）。
     pub disabled: bool,
+    /// 可选兼容性标签（Sunrise `.smod`/`.hmod` 体检结果，供前端展示）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compat_badge: Option<String>,
+    /// 兼容性级别：`"ok"` | `"warn"` | `"err"`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compat_level: Option<String>,
+    /// 兼容性详细说明。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compat_note: Option<String>,
 }
 
 /// 内容目录解析：instance_dir 有值 -> <instance>/<dir>，否则全局 <mc>/<dir>。
@@ -106,6 +115,13 @@ pub fn list_content(kind: ContentKind, instance_dir: Option<&Path>) -> Result<Ve
             .unwrap_or(0);
         let name = e.file_name().to_string_lossy().into_owned();
         let disabled = name.ends_with(".disabled");
+        let compat = if kind == ContentKind::Mods
+            && instance_dir.is_some_and(crate::sunrise::is_game_dir)
+        {
+            crate::sunrise::inspect_sunrise_mod(&path)
+        } else {
+            None
+        };
         out.push(ContentEntry {
             name,
             kind,
@@ -113,6 +129,9 @@ pub fn list_content(kind: ContentKind, instance_dir: Option<&Path>) -> Result<Ve
             is_dir,
             modified_at,
             disabled,
+            compat_badge: compat.as_ref().map(|c| c.badge.to_string()),
+            compat_level: compat.as_ref().map(|c| c.level.to_string()),
+            compat_note: compat.as_ref().map(|c| c.note.to_string()),
         });
     }
     out.sort_by_key(|a| std::cmp::Reverse(a.modified_at));
@@ -230,6 +249,13 @@ pub fn import_content_bytes(
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let compat = if kind == ContentKind::Mods
+        && instance_dir.is_some_and(crate::sunrise::is_game_dir)
+    {
+        crate::sunrise::inspect_sunrise_mod(&target)
+    } else {
+        None
+    };
     Ok(ContentEntry {
         name: clean.to_string(),
         kind,
@@ -237,6 +263,9 @@ pub fn import_content_bytes(
         disabled: clean.ends_with(".disabled"),
         is_dir: false,
         modified_at,
+        compat_badge: compat.as_ref().map(|c| c.badge.to_string()),
+        compat_level: compat.as_ref().map(|c| c.level.to_string()),
+        compat_note: compat.as_ref().map(|c| c.note.to_string()),
     })
 }
 

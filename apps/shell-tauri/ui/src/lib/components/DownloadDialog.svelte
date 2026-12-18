@@ -49,7 +49,10 @@
       return { label: hit.jit_label ?? "无需 JIT", cls: "badge-ok" };
     }
     if (hit.jit_requirement === "native_build") {
-      return { label: hit.jit_label ?? "无需 JIT · 需编译", cls: "badge-purple" };
+      return { label: hit.jit_label ?? "仅桌面编译", cls: "badge-warn" };
+    }
+    if (hit.jit_requirement === "horizon_legacy") {
+      return { label: hit.jit_label ?? "Horizon 旧版 ABI", cls: "badge-err" };
     }
     if (hit.jit_requirement === "required") {
       return { label: hit.jit_label ?? "需要 JIT", cls: "badge-warn" };
@@ -219,6 +222,16 @@
         <Icon name="x" />
       </button>
     </div>
+
+    {#if hit.jit_requirement === "native_build" || hit.jit_requirement === "horizon_legacy"}
+      <div class="alert alert-warn" style="margin:0 16px 8px;font-size:12.5px">
+        {#if hit.jit_requirement === "native_build"}
+          ⚠️ 此模组为原生 Rust 源码包（需桌面端/CI 预编译），安装到 iOS / Android 移动端 Sunrise 26.3 不会执行代码（无物品与界面）。移动端请选标有「移动端直跑」的纯内容 .smod 或 Sunrise SDK WASM 模组。
+        {:else}
+          ⚠️ 此 .hmod 基于 Horizon v0.2 旧版 WASM 接口（horizon::host），与 Sunrise 26.3 哈希接口不兼容，Sunrise 启动时会拒绝加载。
+        {/if}
+      </div>
+    {/if}
 
     <div class="dlg-body">
       {#if isModpack}

@@ -238,6 +238,7 @@ fn from_native(h: NativeSearchHit) -> AggregatedHit {
     let jit_req = match h.jit_requirement {
         native_mods::JitRequirement::None => "none",
         native_mods::JitRequirement::NativeBuild => "native_build",
+        native_mods::JitRequirement::HorizonLegacy => "horizon_legacy",
         native_mods::JitRequirement::Required => "required",
     };
     AggregatedHit {

@@ -1484,7 +1484,6 @@ export async function instanceAction(act: string, id: string) {
       await invoke("select_instance", { id: null });
       toast("已回到全局 .minecraft", "ok");
     } else if (act === "delete") {
-      if (!window.confirm(`删除实例 ${id}（含游戏目录）？`)) return;
       await invoke("delete_instance_cmd", { id });
       toast("实例已删除", "ok");
     }
@@ -1520,7 +1519,6 @@ export async function refreshContent() {
 }
 
 export async function deleteContent(name: string) {
-  if (!window.confirm(`删除 ${name}？`)) return;
   try {
     await invoke("delete_content_cmd", {
       kind: contentState.kind,

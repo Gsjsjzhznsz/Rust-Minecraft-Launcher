@@ -2860,6 +2860,194 @@ pub fn save_options(game_dir: &Path, o: &SunriseOptions) -> Result<()> {
 // 测试（离线，纯函数为主）
 // ---------------------------------------------------------------------------
 
+/// Sunrise 模组包（`.smod` / `.hmod`）的移动端兼容性体检结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SunriseModCompat {
+    pub badge: &'static str,
+    /// `"ok"` | `"warn"` | `"err"`
+    pub level: &'static str,
+    pub note: &'static str,
+}
+
+/// 解析 WASM 二进制的 Import Section（section id = 2），返回 `(module, name)` 列表。
+/// 纯 Rust 零额外依赖，避免把整个 wasmparser 拖进 quartz-core。
+fn parse_wasm_imports(bytes: &[u8]) -> Option<Vec<(String, String)>> {
+    if bytes.len() < 8 || &bytes[0..4] != b"\0asm" {
+        return None;
+    }
+    fn read_uleb(buf: &[u8], pos: &mut usize) -> Option<u32> {
+        let mut res: u32 = 0;
+        let mut shift = 0u32;
+        loop {
+            let b = *buf.get(*pos)?;
+            *pos += 1;
+            res |= ((b & 0x7f) as u32) << shift;
+            if b & 0x80 == 0 {
+                return Some(res);
+            }
+            shift += 7;
+            if shift >= 35 {
+                return None;
+            }
+        }
+    }
+    fn read_str(buf: &[u8], pos: &mut usize) -> Option<String> {
+        let len = read_uleb(buf, pos)? as usize;
+        let slice = buf.get(*pos..(*pos + len))?;
+        *pos += len;
+        std::str::from_utf8(slice).ok().map(str::to_string)
+    }
+    let mut pos = 8usize;
+    while pos < bytes.len() {
+        let sec_id = *bytes.get(pos)?;
+        pos += 1;
+        let sec_len = read_uleb(bytes, &mut pos)? as usize;
+        let sec_end = pos.checked_add(sec_len)?;
+        if sec_end > bytes.len() {
+            return None;
+        }
+        if sec_id == 2 {
+            let count = read_uleb(bytes, &mut pos)?;
+            let mut out = Vec::with_capacity((count as usize).min(256));
+            for _ in 0..count {
+                let module = read_str(bytes, &mut pos)?;
+                let name = read_str(bytes, &mut pos)?;
+                let kind = *bytes.get(pos)?;
+                pos += 1;
+                match kind {
+                    0x00 => {
+                        let _ = read_uleb(bytes, &mut pos)?;
+                    }
+                    0x01 => {
+                        pos = pos.checked_add(1)?;
+                        let flags = *bytes.get(pos)?;
+                        pos += 1;
+                        let _ = read_uleb(bytes, &mut pos)?;
+                        if flags & 1 != 0 {
+                            let _ = read_uleb(bytes, &mut pos)?;
+                        }
+                    }
+                    0x02 => {
+                        let flags = *bytes.get(pos)?;
+                        pos += 1;
+                        let _ = read_uleb(bytes, &mut pos)?;
+                        if flags & 1 != 0 {
+                            let _ = read_uleb(bytes, &mut pos)?;
+                        }
+                    }
+                    0x03 => {
+                        pos = pos.checked_add(2)?;
+                    }
+                    0x04 => {
+                        pos = pos.checked_add(1)?;
+                        let _ = read_uleb(bytes, &mut pos)?;
+                    }
+                    _ => return Some(out),
+                }
+                out.push((module, name));
+                if pos > sec_end {
+                    return None;
+                }
+            }
+            return Some(out);
+        }
+        pos = sec_end;
+    }
+    Some(Vec::new())
+}
+
+/// 体检单个 `.smod` / `.hmod` 模组文件（含 `.disabled` 后缀）或解压目录，
+/// 区分：纯内容 `.smod`、Sunrise SDK WASM、仅桌面端编译的原生 Rust 源码模组、Horizon 旧版 ABI `.hmod`。
+pub fn inspect_sunrise_mod(path: &Path) -> Option<SunriseModCompat> {
+    use std::io::Read;
+    let file_name = path.file_name()?.to_string_lossy();
+    let clean_name = file_name.strip_suffix(".disabled").unwrap_or(&file_name);
+    if !path.is_dir() && !is_sunrise_mod_package(clean_name) {
+        return None;
+    }
+
+    let mut manifest_text = String::new();
+    let has_cargo;
+    let mut wasm_bytes: Option<Vec<u8>> = None;
+
+    if path.is_dir() {
+        for name in ["sunrise-mod.toml", "horizon-mod.toml"] {
+            let mf = path.join(name);
+            if mf.is_file() {
+                if let Ok(t) = std::fs::read_to_string(mf) {
+                    manifest_text = t;
+                    break;
+                }
+            }
+        }
+        has_cargo = path.join("Cargo.toml").is_file();
+        let wp = path.join("mod.wasm");
+        if wp.is_file() {
+            if let Ok(f) = std::fs::File::open(wp) {
+                let mut buf = Vec::new();
+                let _ = f.take(2 * 1024 * 1024).read_to_end(&mut buf);
+                wasm_bytes = Some(buf);
+            }
+        }
+    } else {
+        let file = std::fs::File::open(path).ok()?;
+        let mut zip = zip::ZipArchive::new(file).ok()?;
+        for name in ["sunrise-mod.toml", "horizon-mod.toml"] {
+            if let Ok(entry) = zip.by_name(name) {
+                let _ = entry.take(64 * 1024).read_to_string(&mut manifest_text);
+                break;
+            }
+        }
+        has_cargo = zip.by_name("Cargo.toml").is_ok();
+        if let Ok(entry) = zip.by_name("mod.wasm") {
+            let mut buf = Vec::new();
+            let _ = entry.take(2 * 1024 * 1024).read_to_end(&mut buf);
+            wasm_bytes = Some(buf);
+        };
+    }
+
+    let has_native_section = manifest_text
+        .lines()
+        .any(|l| l.split('#').next().unwrap_or("").trim() == "[native]");
+
+    if let Some(wasm) = wasm_bytes {
+        let imports = parse_wasm_imports(&wasm).unwrap_or_default();
+        let is_legacy_horizon = imports.iter().any(|(m, n)| {
+            m == "horizon" && (n == "host" || n == "host_reply")
+        });
+        if is_legacy_horizon {
+            return Some(SunriseModCompat {
+                badge: "Horizon 旧版 ABI",
+                level: "err",
+                note: "此 .hmod 基于 Horizon v0.2 旧版接口（horizon::host），与 Sunrise 26.3 不兼容，启动时会被拒绝加载",
+            });
+        }
+        return Some(SunriseModCompat {
+            badge: "WASM · 移动端可用",
+            level: "ok",
+            note: "Sunrise SDK WASM 模组，无需 JIT，支持 iOS pulley64 解释器与全平台运行",
+        });
+    }
+
+    if has_native_section || has_cargo {
+        return Some(SunriseModCompat {
+            badge: "仅桌面编译",
+            level: "warn",
+            note: "原生 Rust 源码模组（需桌面端/CI 预编译为原生库），在 iOS/Android 移动端不会执行代码（无物品与界面）",
+        });
+    }
+
+    if !manifest_text.is_empty() {
+        return Some(SunriseModCompat {
+            badge: "内容模组 · 移动端可用",
+            level: "ok",
+            note: "纯内容数据包/材质 .smod，无需 JIT 与编译，可在 iOS/Android 直接生效",
+        });
+    }
+
+    None
+}
+
 /// 从 `.smod` / `.hmod` 归档或解压目录中读取 `sunrise-mod.toml` / `horizon-mod.toml` 的 `id` 字段。
 fn extract_sunrise_mod_id(path: &Path) -> Option<String> {
     use std::io::Read;

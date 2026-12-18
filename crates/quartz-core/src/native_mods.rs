@@ -65,10 +65,12 @@ impl NativeRegistry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JitRequirement {
-    /// 无需 JIT（WASM `pulley64` 解释器 / 纯内容 `.smod` / 资源包 / 光影 / 数据包，iOS 可直跑）。
+    /// 无需 JIT（纯内容 `.smod` / Sunrise SDK WASM / 资源包 / 光影 / 数据包，iOS/Android 可直跑）。
     None,
-    /// 运行时无需 JIT，但包含原生 Rust 源码，需在桌面端或 CI 预编译（无法在 iOS 设备端直接编译）。
+    /// 原生 Rust 源码包，需在桌面端或 CI 预编译（在 iOS/Android 移动端不会执行代码，无物品与界面）。
     NativeBuild,
+    /// Horizon v0.2 旧版 WASM ABI（`horizon::host`），与 Sunrise 26.3 哈希接口不兼容，启动时会被拒绝。
+    HorizonLegacy,
     /// 需要 JIT（Java `.jar` 模组依赖 JVM）。
     Required,
 }
@@ -76,17 +78,21 @@ pub enum JitRequirement {
 impl JitRequirement {
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "无需 JIT",
-            Self::NativeBuild => "无需 JIT · 需编译",
+            Self::None => "移动端直跑",
+            Self::NativeBuild => "仅桌面编译",
+            Self::HorizonLegacy => "Horizon 旧版 ABI",
             Self::Required => "需要 JIT",
         }
     }
 
     pub fn note(self) -> &'static str {
         match self {
-            Self::None => "无需 JIT，可在 iOS（pulley64 解释器 / 纯数据）及全平台直接运行",
+            Self::None => "无需 JIT 与编译，可在 iOS / Android 及全平台 Sunrise 26.3 直接运行",
             Self::NativeBuild => {
-                "运行时无需 JIT，但为原生 Rust 源码包，需桌面端或 CI 预编译后方可加载"
+                "原生 Rust 源码模组（需桌面端或 CI 预编译为原生库），在 iOS/Android 移动端不会执行代码（无物品与界面）"
+            }
+            Self::HorizonLegacy => {
+                "基于 Horizon v0.2 旧版 WASM 接口（horizon::host），与 Sunrise 26.3 不兼容，启动时会被引擎拒绝加载"
             }
             Self::Required => "Java 字节码模组，在 iOS 上运行需要 JIT 支持",
         }
@@ -303,8 +309,8 @@ pub fn classify_kind(
 
         (NativeRegistry::Horizon, "mod") => (
             "mod",
-            ".hmod (WASM)",
-            JitRequirement::None,
+            ".hmod (Horizon ABI)",
+            JitRequirement::HorizonLegacy,
             "horizon-wasm",
         ),
         (NativeRegistry::Horizon, "native-mod") => (
@@ -340,8 +346,8 @@ pub fn classify_kind(
 
         (NativeRegistry::Nclr, _) => (
             "mod",
-            ".hmod (NCLR WASM)",
-            JitRequirement::None,
+            ".hmod (NCLR Horizon ABI)",
+            JitRequirement::HorizonLegacy,
             "nclr-wasm",
         ),
     }
@@ -1115,7 +1121,9 @@ pub fn filter_and_sort(
                         }
                     }
                     "wasm" => {
-                        if !p.hit.package_format.contains("WASM") {
+                        if !p.hit.package_format.contains("WASM")
+                            && p.hit.jit_requirement != JitRequirement::HorizonLegacy
+                        {
                             return false;
                         }
                     }
@@ -1533,8 +1541,8 @@ UGXhhAEvSOZy2e3BfnH4OE2l+cCqN0hyllX8xbKcgu1DtTuahdZCHMb7eeebn4pXvixAJbcTIGJRTYFS
 
         let projects = parse_horizon_index(sample).unwrap();
         assert_eq!(projects.len(), 2);
-        assert_eq!(projects[0].hit.jit_requirement, JitRequirement::None);
-        assert_eq!(projects[0].hit.package_format, ".hmod (WASM)");
+        assert_eq!(projects[0].hit.jit_requirement, JitRequirement::HorizonLegacy);
+        assert_eq!(projects[0].hit.package_format, ".hmod (Horizon ABI)");
         assert_eq!(projects[1].hit.jit_requirement, JitRequirement::NativeBuild);
 
         let resp = filter_and_sort(
@@ -1550,8 +1558,22 @@ UGXhhAEvSOZy2e3BfnH4OE2l+cCqN0hyllX8xbKcgu1DtTuahdZCHMb7eeebn4pXvixAJbcTIGJRTYFS
                 limit: 20,
             },
         );
-        assert_eq!(resp.total_hits, 1);
-        assert_eq!(resp.hits[0].project_id, "additional_lights");
+        assert_eq!(resp.total_hits, 0);
+        let wasm_resp = filter_and_sort(
+            &projects,
+            &NativeSearchQuery {
+                query: String::new(),
+                kind: "mod".into(),
+                categories: Vec::new(),
+                loader: Some("wasm".into()),
+                game_version: None,
+                index: "downloads".into(),
+                offset: 0,
+                limit: 20,
+            },
+        );
+        assert_eq!(wasm_resp.total_hits, 1);
+        assert_eq!(wasm_resp.hits[0].project_id, "additional_lights");
     }
 
     #[test]
@@ -1615,8 +1637,8 @@ UGXhhAEvSOZy2e3BfnH4OE2l+cCqN0hyllX8xbKcgu1DtTuahdZCHMb7eeebn4pXvixAJbcTIGJRTYFS
         }"#;
         let mods = parse_nclr_catalog(cat_raw, &HashSet::new()).unwrap();
         assert_eq!(mods.len(), 1);
-        assert_eq!(mods[0].hit.jit_requirement, JitRequirement::None);
-        assert_eq!(mods[0].hit.package_format, ".hmod (NCLR WASM)");
+        assert_eq!(mods[0].hit.jit_requirement, JitRequirement::HorizonLegacy);
+        assert_eq!(mods[0].hit.package_format, ".hmod (NCLR Horizon ABI)");
         assert_eq!(mods[0].versions[0].mirrors.len(), 1);
     }
 }

@@ -126,9 +126,16 @@
     }
     if (hit.jit_requirement === "native_build") {
       return {
-        label: hit.jit_label ?? "无需 JIT · 需编译",
-        cls: "badge-purple",
-        title: hit.jit_note ?? "运行时无需 JIT，但需桌面端或 CI 预编译原生 Rust 源码",
+        label: hit.jit_label ?? "仅桌面编译",
+        cls: "badge-warn",
+        title: hit.jit_note ?? "原生 Rust 源码模组（需桌面端或 CI 预编译），在 iOS/Android 移动端不会执行代码",
+      };
+    }
+    if (hit.jit_requirement === "horizon_legacy") {
+      return {
+        label: hit.jit_label ?? "Horizon 旧版 ABI",
+        cls: "badge-err",
+        title: hit.jit_note ?? "Horizon v0.2 旧版 WASM 接口（horizon::host），与 Sunrise 26.3 不兼容，启动时会被拒绝加载",
       };
     }
     if (hit.jit_requirement === "required") {
