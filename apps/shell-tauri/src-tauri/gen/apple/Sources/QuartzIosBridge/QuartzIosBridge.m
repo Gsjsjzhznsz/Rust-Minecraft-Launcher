@@ -1588,6 +1588,9 @@ typedef bool (*qz_fn_SDL_SetWindowRelativeMouseMode)(void *, bool);
 typedef bool (*qz_fn_SDL_StartTextInput)(void *);
 typedef bool (*qz_fn_SDL_StartTextInputWithProperties)(void *, uint32_t);
 typedef bool (*qz_fn_SDL_StopTextInput)(void *);
+typedef bool (*qz_fn_SDL_SetTextInputArea)(void *, const void *, int);
+typedef bool (*qz_fn_SDL_ClearComposition)(void *);
+typedef bool (*qz_fn_SDL_TextInputActive)(void *);
 typedef bool (*qz_fn_SDL_InitSubSystem)(uint32_t);
 typedef bool (*qz_fn_SDL_SetHint)(const char *, const char *);
 typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
@@ -1595,6 +1598,7 @@ typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
 static void *gQzSdlCapturedWindow = NULL;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
 static volatile BOOL gQzAppBackgrounded = NO;
+static volatile BOOL gQzSdlTextInputActive = NO;
 static void *gQzSdlSyncedWindow = NULL;
 static int gQzSdlSyncedWinW = 0;
 static int gQzSdlSyncedWinH = 0;
@@ -1728,34 +1732,44 @@ static bool qz_hook_SDL_SetWindowRelativeMouseMode(void *window, bool enabled) {
     return gQzRealSdlSetRelMode ? gQzRealSdlSetRelMode(window, enabled) : true;
 }
 
+// iOS 文本输入由 QuartzControlsOverlay 的隐藏 UITextField + quartz_ios_sdl3_send_text 接管。
+// 此前用 dispatch_sync(main) 调 SDL_StartTextInput* 会在 MC 26.4 LanguageSelectScreen.init()
+// 聚焦搜索框时与主线程/UIKit 产生死锁（且 SDL_SetTextInputArea / SDL_ClearComposition 未拦截会直接在渲染线程碰 UIKit）。
+// 改为纯非阻塞状态跟踪，彻底消除打开语言/搜索框界面时渲染线程卡死。
 static bool qz_hook_SDL_StartTextInput(void *window) {
-    if (!gQzRealSdlStartTextInput) return false;
-    if ([NSThread isMainThread]) return gQzRealSdlStartTextInput(window);
-    __block bool ok = false;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        ok = gQzRealSdlStartTextInput(window);
-    });
-    return ok;
+    (void)window;
+    gQzSdlTextInputActive = YES;
+    return true;
 }
 
 static bool qz_hook_SDL_StartTextInputWithProperties(void *window, uint32_t props) {
-    if (!gQzRealSdlStartTextInputWithProps) return false;
-    if ([NSThread isMainThread]) return gQzRealSdlStartTextInputWithProps(window, props);
-    __block bool ok = false;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        ok = gQzRealSdlStartTextInputWithProps(window, props);
-    });
-    return ok;
+    (void)window;
+    (void)props;
+    gQzSdlTextInputActive = YES;
+    return true;
 }
 
 static bool qz_hook_SDL_StopTextInput(void *window) {
-    if (!gQzRealSdlStopTextInput) return false;
-    if ([NSThread isMainThread]) return gQzRealSdlStopTextInput(window);
-    __block bool ok = false;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        ok = gQzRealSdlStopTextInput(window);
-    });
-    return ok;
+    (void)window;
+    gQzSdlTextInputActive = NO;
+    return true;
+}
+
+static bool qz_hook_SDL_SetTextInputArea(void *window, const void *rect, int cursor) {
+    (void)window;
+    (void)rect;
+    (void)cursor;
+    return true;
+}
+
+static bool qz_hook_SDL_ClearComposition(void *window) {
+    (void)window;
+    return true;
+}
+
+static bool qz_hook_SDL_TextInputActive(void *window) {
+    (void)window;
+    return gQzSdlTextInputActive ? true : false;
 }
 
 static bool qz_hook_SDL_InitSubSystem(uint32_t flags) {
@@ -1812,6 +1826,15 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     if (strcmp(name, "SDL_StopTextInput") == 0) {
         if (!gQzRealSdlStopTextInput) gQzRealSdlStopTextInput = (qz_fn_SDL_StopTextInput)real;
         return (void *)qz_hook_SDL_StopTextInput;
+    }
+    if (strcmp(name, "SDL_SetTextInputArea") == 0) {
+        return (void *)qz_hook_SDL_SetTextInputArea;
+    }
+    if (strcmp(name, "SDL_ClearComposition") == 0) {
+        return (void *)qz_hook_SDL_ClearComposition;
+    }
+    if (strcmp(name, "SDL_TextInputActive") == 0) {
+        return (void *)qz_hook_SDL_TextInputActive;
     }
     if (strcmp(name, "SDL_InitSubSystem") == 0) {
         if (!gQzRealSdlInitSubSystem) gQzRealSdlInitSubSystem = (qz_fn_SDL_InitSubSystem)real;
