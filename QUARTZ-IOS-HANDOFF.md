@@ -1,12 +1,12 @@
-# Quartz iOS 开发交接｜Q11E 之后
+# Quartz iOS 开发交接｜Q11F 之后
 
 **给下一位开发者**　这是原 Quartz 启动器 iOS 后端的改造记录。读取本文件即可了解目标、证据、代码入口和测试约定。快照对应 [Q11D 源码](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/tree/新架构)。交接文档本身不占用构建编号。
 
 ## 1. 从这里继续
 
 - 仓库为 [Gsjsjzhznsz/Rust-Minecraft-Launcher](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher)，工作分支为 [新架构](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/tree/新架构)。从该分支最新提交继续。不要再从 main、旧实验分支或历史基线另起工程。
-- 当前轮为 **Q11E**：外部 Java 17 启动前启用 Amethyst dyld 库签名绕过。Q11D 的 iOS 18 direct 路径保留；Q11E 增加 iOS 26+ TXM mirrored 路径，并改用持久 JIT26 脚本（含 command 3/4，默认不自动 detach）。
-- **当前阻塞**　Q11B 两台设备均找到外部 Java 17，iOS 拒绝原生库签名，JLI 返回 -4，尚未创建 JVM。Q11D 已安装 dyld bypass 构建成功（`50269489936`）；Q11E 构建成功（`50276230984`），等待 M3 / iOS 18.3.2 与高版本 A20 / iOS 27.0.1 真机验证。Q11E 只支持 TXM mirrored；非 TXM 硬件断点路径仍需另有实现。Q11C 只是下载状态改进，不能当作真机通过。
+- 当前轮为 **Q11F**：Q11E 在 A20 / iOS 27.0.1 上误走 direct，两个 `vm_protect RX` 都返回 `kr=2`（日志中 `Q11E JIT flags computed=5 os=27 txm=1`），导致 dyld bypass 失败、启动停在 2%。Q11F 改为 iOS 26+ 且 TXM 一律走 mirrored，并修正 RX 探测；iOS 18 direct 保留。
+- **当前阻塞**　Q11B 两台设备均找到外部 Java 17，iOS 拒绝原生库签名，JLI 返回 -4，尚未创建 JVM。Q11D 构建成功（`50269489936`）；Q11E 构建成功（`50276230984`）但 A20 走 direct 失败；Q11F 构建成功（`50282252032`），等待 A20 复测。仍必须使用 `Quartz-JRE17-Q11E.js` 持久 JIT26 脚本。Q11F 只支持 TXM mirrored；非 TXM 硬件断点路径仍未实现。Q11C 只是下载状态改进，不能当作真机通过。
 - **重要正对照**　测试者把 Quartz 的 jre17 复制进 Amethyst 的 java_runtimes 后，在同一台 iPad 上成功启动了 1.20.1。该结果支持继续研究外部运行时。它没有证明 Quartz 目前可用，也没有证明另一台设备可复现。
 - 上一个有明确游玩反馈的参考版本是 [Q10F 50df030](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/50df030)。当时使用随 IPA 安装的 Java 17，不能把这个条件偷偷带回 Q11。若要恢复这个基准做对照，单独说明用途并先确认是否改变打包要求。
 - Android、main、已有存档、账户和自定义键位都要保留。不要把凭据、用户标识、容器 UUID、完整原始日志或私人测试对话写入仓库。交接不授予其他人账号权限。
@@ -57,7 +57,8 @@
 | Q11B | 恢复 Quartz Java 下载列表，取消 IPA 内置 Java，持久化选择，直接从 java_runtimes 启动。 | 两机均在加载阶段返回 -4。 |
 | Q11C | 区分实例配置和文件状态，回前台刷新，下载防重、进度与错误提示，增加 JAVA_DOWNLOAD。 | CI 成功，用户没有测试。没有改变系统拒签这一事实。 |
 | Q11D | 外部 Java 启动前安装 Amethyst dyld 库签名绕过；JIT 门禁后改写 dyld_fcntl/dyld_mmap；失败返回 -102 并记录 Q11D 日志。 | CI 成功（`50269489936`），等待 M3 真机。只启用 iOS 18 direct 路径。 |
-| Q11E | iOS 26+ TXM 启用 mirrored dyld path；JIT26 脚本加入 command 3/4 并保持连接；iOS 18 direct 保留。 | CI 成功（`50276230984`），等待双机真机。 |
+| Q11E | iOS 26+ TXM 启用 mirrored dyld path；JIT26 脚本加入 command 3/4 并保持连接；iOS 18 direct 保留。 | A20 上误走 direct，`vm_protect` kr=2，启动停在 2%。 |
+| Q11F | iOS 26+ TXM 一律走 mirrored；修正 RX 探测；保留 Q11E 持久脚本和 iOS 18 direct。 | CI 成功（`50282252032`），等待 A20 复测。 |
 
 **输入细节**　不要恢复浮层拼音或临时改写 Minecraft EditBox 的实现。用户试过背包搜索后决定只提交选中的字符。不要为圆角遮住聊天框单独改布局。不要新增常驻“完成”按钮。保存与退出遵循长按菜单。控制方案以后优先回归，避免再把大量构建花在已接受的细节上。
 
@@ -171,7 +172,8 @@ cargo test -p quartz-core --lib runtime::tests
 | Q11B | [2f70efa](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/2f70efa) · [50251563009](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50251563009) | 构建成功，两台真机拒签。 |
 | Q11C | [2c2a507](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/2c2a507) · [50254808414](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50254808414) | 构建成功，用户未测。 |
 | Q11D | [e3ec2bb](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/e3ec2bbea9f17ef0d51e19357f69af0d7f4b65c5) · [50269489936](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50269489936) | 构建成功；等待 M3 外部 Java 验证。 |
-| Q11E | [a89ac18](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/a89ac1827bbd91018721b83ff24ced3bbcbd2915) · [50276230984](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50276230984) | 构建成功；等待 M3 + A20 外部 Java 验证。 |
+| Q11E | [a89ac18](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/a89ac1827bbd91018721b83ff24ced3bbcbd2915) · [50276230984](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50276230984) | 构建成功；A20 走 direct 失败，停在 2%。 |
+| Q11F | [fba212a](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/fba212ae0af376ca84aa39a946a53ac00ba26a96) · [50282252032](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50282252032) | 构建成功；等待 A20 外部 Java 复测。 |
 
 历史 Actions 产物可能过期，保留源码和 Run 链接用于核对。
 
@@ -186,7 +188,7 @@ cargo test -p quartz-core --lib runtime::tests
 
 ## 9. 后续路线与合并条件
 
-1. Q11D/Q11E 先验证 M3 / iPadOS 18.3.2 的外部 Java 17；Q11E 再验证 A20 / iOS 27.0.1 的 TXM mirrored 路径。脚本必须使用随 Q11E 发布的 `Quartz-JRE17-Q11E.js`，并保持 JIT 连接；不要把重复下载当作通用签名修复。
+1. Q11F 先在 A20 / iOS 27.0.1 复测外部 Java 17，再回归 M3 / iPadOS 18.3.2。脚本必须使用 `Quartz-JRE17-Q11E.js`（Q11F 未更换脚本），并保持 JIT 连接；不要把重复下载当作通用签名修复。
 2. 保持 1.20.1 + Java 17 + ANGLE 为回归组合。下一目标可用 Java 21 的原版 1.21.x，按实际版本元数据处理 Java 要求、主类、依赖、资产、启动参数和图形请求。固定版本检查必须按版本替换，不能直接删掉所有校验。
 3. 评估 MobileGlues、Zink 等实际可用的 iOS 图形路径。现有 WebView 中显示的跨平台渲染器列表不证明已接通 iOS。建立同世界的画面正确性、帧时间、内存和功耗对照。若新游戏版本遇到图形硬阻塞，可提前做对应后端。
 4. 按目标版本需要研究 SDL 的窗口、输入及生命周期。FSR 作为可选画质功能独立评估。继续跟踪长时运行、JIT 稳定性和键位回归。
