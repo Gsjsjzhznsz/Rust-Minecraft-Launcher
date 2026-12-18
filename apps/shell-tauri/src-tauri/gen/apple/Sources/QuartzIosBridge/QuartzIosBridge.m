@@ -860,7 +860,6 @@ static int quartzPresentControls(QuartzGameSurfaceView *surface);
 }
 @property(nonatomic,strong) ControlLayout *ctrlView;
 @property(nonatomic,strong) UITextField *typing;
-@property(nonatomic,strong) UILabel *composition;
 @property(nonatomic) BOOL keyboardShown,composing;
 - (void)toggleMappedKeyboard;
 @property(nonatomic,strong) UIPanGestureRecognizer *scrollGesture;
@@ -1018,19 +1017,27 @@ void quartzCapture(int captured) {
     self.typing.text=@" ";
     self.keyboardShown=[self.typing becomeFirstResponder];
 }
-- (void)previewComposition:(UITextField *)field {
-    UITextRange *marked=field.markedTextRange;
-    NSString *text=marked ? [field textInRange:marked] : nil;
-    self.composition.text=text;
-    self.composition.hidden=!text.length;
-    if(marked) self.composing=YES;
-}
 - (void)textFieldDidChangeSelection:(UITextField *)field {
-    [self previewComposition:field];
+    if(self.composing && !field.markedTextRange) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if(self.composing && !field.markedTextRange) [self edited:field];
+        });
+    }
 }
 - (void)edited:(UITextField *)field {
-    [self previewComposition:field];
-    if(field.markedTextRange || !self.keyboardShown) return;
+    if(!self.keyboardShown) return;
+    if(field.markedTextRange) {
+        self.composing=YES;
+        NSString *value=field.text;
+        NSUInteger start=[value hasPrefix:@" "]?1:0;
+        NSUInteger length=value.length-start;
+        unichar units[96];
+        if(length>96) length=0;
+        [value getCharacters:units range:NSMakeRange(start,length)];
+        quartzCompose(units,(unsigned)length);
+        return;
+    }
+    if(self.composing) quartzCompose(NULL,0);
     NSString *text=field.text;
     if(!text.length && !self.composing) { quartzKey(42,1,0,0); quartzKey(42,0,0,0); }
     self.composing=NO;
@@ -1052,9 +1059,8 @@ void quartzCapture(int captured) {
     return NO;
 }
 - (void)textFieldDidEndEditing:(UITextField *)field {
+    if(self.composing) quartzCompose(NULL,0);
     self.keyboardShown=self.composing=NO;
-    self.composition.text=nil;
-    self.composition.hidden=YES;
     field.text=@" ";
     if(self==gQuartzSurfaceView && !self.editingControls) [self becomeFirstResponder];
 }
@@ -1089,25 +1095,6 @@ void quartzCapture(int captured) {
         self.typing.delegate=self;
         [self.typing addTarget:self action:@selector(edited:) forControlEvents:UIControlEventEditingChanged];
         [self addSubview:self.typing];
-        UILabel *preview=[UILabel new];
-        preview.translatesAutoresizingMaskIntoConstraints=NO;
-        preview.hidden=YES;
-        preview.textColor=UIColor.whiteColor;
-        preview.textAlignment=NSTextAlignmentCenter;
-        preview.backgroundColor=[UIColor colorWithWhite:0 alpha:.78];
-        preview.font=[UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
-        preview.layer.cornerRadius=7;
-        preview.clipsToBounds=YES;
-        preview.lineBreakMode=NSLineBreakByTruncatingHead;
-        [self addSubview:preview];
-        self.composition=preview;
-        [NSLayoutConstraint activateConstraints:@[
-            [preview.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
-            [preview.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:12],
-            [preview.widthAnchor constraintGreaterThanOrEqualToConstant:96],
-            [preview.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:.8],
-            [preview.heightAnchor constraintEqualToConstant:34]
-        ]];
         [self setNeedsLayout];
     }
     [self refreshControls];
@@ -1514,7 +1501,7 @@ static BOOL quartzPrepareJit(void) {
     if(quartzLaunchStatus()==QReady) return YES;
     if(!quartzNeedsSession()) return NO;
     NSString *bid=NSBundle.mainBundle.bundleIdentifier;
-    NSString *path=[NSBundle.mainBundle pathForResource:@"Quartz-JRE17-Q10F" ofType:@"js"];
+    NSString *path=[NSBundle.mainBundle pathForResource:@"Quartz-JRE17-Q10F-r2" ofType:@"js"];
     NSData *script=path?[NSData dataWithContentsOfFile:path]:nil;
     if(!bid.length || !script.length) return NO;
     NSURLComponents *link=[NSURLComponents componentsWithString:@"stikjit://enable-jit"];

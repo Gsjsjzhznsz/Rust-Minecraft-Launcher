@@ -139,11 +139,19 @@ public final class QuartzProbe {
     private static void observeWorld() {
         Thread monitor=new Thread(()->{
             try {
-                int samples=0;
-                for(int i=0;i<180 && samples<20;i++) {
+                int samples=0, polls=0;
+                long last=0;
+                int stalls=0;
+                for(;;) {
                     Thread.sleep(3000);
+                    long now=quartz.ios.NativeWindow.frames;
+                    stalls=now>0 && now==last ? stalls+1 : 0;
+                    last=now;
+                    boolean stalled=stalls==2 || stalls==5 || stalls==10;
+                    if(stalled) output.println("Q10F STALL frames="+now+" polls="+stalls+" time="+System.currentTimeMillis());
+                    if(!stalled && (++polls>180 || samples>=20 || now==0)) continue;
                     var threads=Thread.getAllStackTraces();
-                    if(threads.keySet().stream().noneMatch(t->t.getName().equals("Server thread"))) continue;
+                    if(!stalled && threads.keySet().stream().noneMatch(t->t.getName().equals("Server thread"))) continue;
                     samples++;
                     for(var entry:threads.entrySet()) {
                         var thread=entry.getKey();
@@ -152,7 +160,7 @@ public final class QuartzProbe {
                            !name.startsWith("Netty Local")) continue;
                         var stack=entry.getValue();
                         StringBuilder line=new StringBuilder("Q10F WORLD sample=").append(samples)
-                            .append(" thread=").append(name).append(" state=").append(thread.getState());
+                            .append(" frames=").append(now).append(" time=").append(System.currentTimeMillis()).append(" thread=").append(name).append(" state=").append(thread.getState());
                         for(int j=0;j<Math.min(10,stack.length);j++)
                             line.append(' ').append(stack[j].getClassName()).append('.')
                                 .append(stack[j].getMethodName()).append(':').append(stack[j].getLineNumber());

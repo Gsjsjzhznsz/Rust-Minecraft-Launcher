@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q10F：Preview IME composition, toggle keyboard and save named layouts"
+run-name: "⚠️[PrivateTest]⚠️Q10F：Show IME text in game and shorten JIT sessions"
 on:
   push:
     branches: ['新架构']
@@ -74,7 +74,8 @@ jobs:
           rustup toolchain install stable --profile minimal & rust_pid=$!
           bash ios/tests/native.sh & native_pid=$!
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q10F.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q10F-r2.js
+          node ios/tests/session.cjs Quartz-JRE17-Q10F-r2.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -365,7 +366,7 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q10F.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q10F-r2.js "$APPDIR/"
           (
             set -euo pipefail
             tools="$RUNNER_TEMP/quartz-tools"
@@ -451,7 +452,7 @@ jobs:
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT" & ipa_check=$!
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q10F[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q10F-r2[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -469,11 +470,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q10F.zip Quartz-JRE17-Q10F.js
-          unzip -tq Quartz-JRE17-Q10F.zip
+          zip -j Quartz-JRE17-Q10F-r2.zip Quartz-JRE17-Q10F-r2.js
+          unzip -tq Quartz-JRE17-Q10F-r2.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q10F.zip
+          path: Quartz-JRE17-Q10F-r2.zip
           archive: false
           if-no-files-found: error

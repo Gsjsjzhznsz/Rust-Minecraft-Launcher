@@ -260,7 +260,82 @@ public final class GLFW {
         require(id);
         if(!NativeWindow.inputMode(id,mode,value)) report(0x10003);
     }
+    // Vanilla 1.20.1 client mappings. Only the focused EditBox owns a preview.
+    // Avoid responder callbacks (chat suggestions, server requests) until commit.
+    private static final class Composition {
+        static final StringBuilder pending=new StringBuilder();
+        static Object owner;
+        static String original,preview;
+        static int cursor,selection;
+        static java.lang.reflect.Field value,highlight,limit,screen;
+        static java.lang.reflect.Method instance,focused,position,setCursor,setHighlight;
+        static Class<?> box;
+        static boolean disabled;
+
+        static void bind() throws ReflectiveOperationException {
+            var loader=Thread.currentThread().getContextClassLoader();
+            var client=loader.loadClass("enn");
+            instance=client.getMethod("N");
+            screen=client.getField("z");
+            focused=loader.loadClass("eqs").getMethod("t");
+            box=loader.loadClass("epr");
+            value=box.getDeclaredField("k");
+            highlight=box.getDeclaredField("C");
+            limit=box.getDeclaredField("l");
+            for(var f:new java.lang.reflect.Field[]{value,highlight,limit}) f.setAccessible(true);
+            position=box.getMethod("v");
+            setCursor=box.getMethod("l",int.class);
+            setHighlight=box.getMethod("p",int.class);
+        }
+        static void clear() throws ReflectiveOperationException {
+            if(owner!=null && value.get(owner)==preview) {
+                value.set(owner,original);
+                setCursor.invoke(owner,cursor);
+                setHighlight.invoke(owner,selection);
+            }
+            owner=null;
+            original=preview=null;
+        }
+        static void update(String text) {
+            if(disabled) return;
+            try {
+                clear();
+                if(text.isEmpty()) return;
+                if(box==null) bind();
+                Object view=screen.get(instance.invoke(null));
+                if(view==null) return;
+                Object target=focused.invoke(view);
+                if(!box.isInstance(target)) return;
+                String base=(String)value.get(target);
+                cursor=(int)position.invoke(target);
+                selection=highlight.getInt(target);
+                int left=Math.min(cursor,selection),right=Math.max(cursor,selection);
+                if(base.length()-right+left+text.length()>limit.getInt(target)) return;
+                original=base;
+                preview=base.substring(0,left)+text+base.substring(right);
+                owner=target;
+                value.set(owner,preview);
+                setCursor.invoke(owner,left+text.length());
+                setHighlight.invoke(owner,left+text.length());
+            } catch(ReflectiveOperationException | RuntimeException failure) {
+                try { clear(); } catch(Exception ignored) {}
+                disabled=true;
+                System.err.println("Q10F IME commit-only "+failure.getClass().getSimpleName());
+            }
+        }
+    }
     private static void dispatch(int kind,double a,double b) {
+        if(kind==11) {
+            if(b==0) Composition.pending.append((char)a);
+            else {
+                Composition.update(Composition.pending.toString());
+                Composition.pending.setLength(0);
+            }
+            return;
+        }
+        if((kind==1 || kind==4 || kind==5 || kind==7) && Composition.owner!=null)
+            Composition.update("");
+
         if(kind==4 && keys!=null) keys.invoke(window,NativeWindow.translate((int)a),(int)a,(int)b&255,(int)b>>>8);
         if(kind==5 && chars!=null) chars.invoke(window,(int)a,(int)b);
         if(kind==6 && scroll!=null) scroll.invoke(window,a,b);
@@ -276,6 +351,7 @@ public final class GLFW {
     public static void glfwSwapBuffers(long id) {
         require(id);
         if(!NativeWindow.swapBuffers(id)) throw new IllegalStateException("present failed");
+        NativeWindow.frames++;
     }
     public static void glfwDestroyWindow(long id) {
         require(id);
