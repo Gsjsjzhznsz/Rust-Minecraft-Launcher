@@ -905,23 +905,40 @@ async fn install_forge_like(
     let tmp = std::env::temp_dir().join(format!("qz-loader-installer-{}.jar", std::process::id()));
     std::fs::write(&tmp, &data)?;
 
-    // ④ 优先走纯 Rust 免 JIT 注入管线（旧版 1.7.10–1.12.2 全程零 JVM；
-    // 现代 Forge/NeoForge 前 4 步与 binarypatcher 纯 Rust，仅 AutoRenamingTool 走 java -Xint）
+    // ④ 优先走 100% 纯 Rust 零 JVM / 免 JIT 注入管线（ASM 9 字节精确重命名 + 严格 Adler-32 校验）；
+    // 仅当遇到未知处理器或严格校验失败时，自动降级到 ZeroJitJvm (-Xint) 或官方安装器。
     let java = crate::runtime::java_bin(major);
     let mc_dir = crate::paths::minecraft_dir();
     send_progress(
         &progress,
-        download_progress("loader-inject", "免 JIT 注入管线执行中", 0, 0, false, None),
+        download_progress("loader-inject", "纯 Rust 免 JIT 注入管线执行中", 0, 0, false, None),
     )
     .await;
-    if let Ok(report) = crate::modkit::forge_native::run_forge_installer_with_strategy(
+    let native_result = match crate::modkit::forge_native::run_forge_installer_with_strategy(
         client,
         &data,
         &mc_dir,
-        crate::modkit::forge_native::RenameStrategy::ZeroJitJvm(java.clone()),
+        crate::modkit::forge_native::RenameStrategy::PureRust,
         true,
     )
     .await
+    {
+        Ok(report) => Ok(report),
+        Err(pure_err) => {
+            eprintln!(
+                "纯 Rust 注入管线回退到 ZeroJitJvm (-Xint): {pure_err}"
+            );
+            crate::modkit::forge_native::run_forge_installer_with_strategy(
+                client,
+                &data,
+                &mc_dir,
+                crate::modkit::forge_native::RenameStrategy::ZeroJitJvm(java.clone()),
+                true,
+            )
+            .await
+        }
+    };
+    if let Ok(report) = native_result
     {
         let _ = std::fs::remove_file(&tmp);
         let vid = report.version_id;

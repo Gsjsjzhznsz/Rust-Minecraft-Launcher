@@ -418,20 +418,42 @@ mod tests {
         let installer_bytes = std::fs::read(installer_path).unwrap();
         let client = crate::meta::http_client();
         let t0 = std::time::Instant::now();
-        let report = run_forge_installer_native(&client, &installer_bytes, rust_mc, false)
+        let report = run_forge_installer_native(&client, &installer_bytes, rust_mc, true)
             .await
             .unwrap();
         let elapsed = t0.elapsed();
-        println!("=== PURE RUST FORGE 1.20.1-47.3.0 REPORT ({elapsed:?}) ===");
+        println!("=== PURE RUST FORGE 1.20.1-47.3.0 REPORT ({:.3}s) ===", elapsed.as_secs_f64());
         println!("version_id: {}", report.version_id);
         println!("executed_processors: {:?}", report.executed_processors);
         println!("slim_classes={} extra_entries={} renamed_classes={}", report.slim_classes, report.extra_entries, report.renamed_classes);
-        if let Some(bp) = &report.binpatch_report {
-            println!(
-                "binpatch (on pure-rust srg): total={} patched={} added={} adler_match={} adler_mismatch={} failed={}",
-                bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched, bp.failed_classes.len()
-            );
-        }
+        let bp = report.binpatch_report.as_ref().unwrap();
+        println!(
+            "binpatch (on pure-rust srg, strict=true): total={} patched={} added={} adler_match={} adler_mismatch={} failed={}",
+            bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched, bp.failed_classes.len()
+        );
+        assert_eq!(bp.checksum_matched, 1408);
+        assert_eq!(bp.checksum_mismatched, 0);
+
+        // 分别计时各个阶段（单阶段精确微基准）
+        let t_split = std::time::Instant::now();
+        let slim_path = rust_mc.join("libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-slim.jar");
+        let extra_path = rust_mc.join("libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-extra.jar");
+        let srg_path = rust_mc.join("libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar");
+        let merged_path = rust_mc.join("libraries/de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412-mappings-merged.txt");
+        let merged = mappings::parse_tsrg(&std::fs::read_to_string(&merged_path).unwrap()).unwrap();
+        let _ = jarsplitter::split_jar(&rust_mc.join("versions/1.20.1/1.20.1.jar"), &slim_path, &extra_path, &merged.class_set()).unwrap();
+        let dt_split = t_split.elapsed().as_secs_f64();
+
+        let t_rename = std::time::Instant::now();
+        let _ = class_renamer::rename_jar(&slim_path, &srg_path, &merged, true).unwrap();
+        let dt_rename = t_rename.elapsed().as_secs_f64();
+
+        let t_bp = std::time::Instant::now();
+        let patch_lzma_b = rust_mc.join("versions/1.20.1-forge-47.3.0/installer-data/client.lzma");
+        let client_out = rust_mc.join("libraries/net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-client.jar");
+        let _ = binpatch::apply_binpatches(&srg_path, &patch_lzma_b, &client_out, true).unwrap();
+        let dt_bp = t_bp.elapsed().as_secs_f64();
+        println!("STAGE_TIMINGS: jarsplitter={dt_split:.3}s class_renamer={dt_rename:.3}s binarypatcher={dt_bp:.3}s");
 
         // 单独验证纯 Rust binarypatcher 对官方 srg.jar 的字节级保真度
         let official_srg = official_mc.join("libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar");
