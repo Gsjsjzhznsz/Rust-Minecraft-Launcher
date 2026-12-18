@@ -146,9 +146,12 @@ class SunriseGameView(context: Context) : View(context) {
     private fun resetActiveTouches() {
         removeCallbacks(menuLongPressRunnable)
         removeCallbacks(grabbedLongPressRunnable)
-        if (doubleTapDragging || grabbedLeftHeld) {
-            GameSunriseActivity.nativeMouseJNI(0, 0)
+        if (doubleTapDragging) {
+            GameSunriseActivity.nativeTouchJNI(menuCursorX, menuCursorY, PHASE_ENDED, 1L)
             doubleTapDragging = false
+        }
+        if (grabbedLeftHeld) {
+            GameSunriseActivity.nativeMouseJNI(0, 0)
             grabbedLeftHeld = false
         }
         if (longPressFired) {
@@ -166,14 +169,18 @@ class SunriseGameView(context: Context) : View(context) {
 
     private fun ensureCursorInitialized() {
         if (menuCursorX < 0f || menuCursorY < 0f) {
-            menuCursorX = (width / 2f).coerceAtLeast(0f)
-            menuCursorY = (height / 2f).coerceAtLeast(0f)
+            val w = if (width > 0) width else resources.displayMetrics.widthPixels
+            val h = if (height > 0) height else resources.displayMetrics.heightPixels
+            menuCursorX = (w / 2f).coerceAtLeast(0f)
+            menuCursorY = (h / 2f).coerceAtLeast(0f)
         }
     }
 
     private fun clampCursor() {
-        val maxW = width.toFloat().coerceAtLeast(1f)
-        val maxH = height.toFloat().coerceAtLeast(1f)
+        val w = if (width > 0) width else resources.displayMetrics.widthPixels
+        val h = if (height > 0) height else resources.displayMetrics.heightPixels
+        val maxW = w.toFloat().coerceAtLeast(1f)
+        val maxH = h.toFloat().coerceAtLeast(1f)
         menuCursorX = menuCursorX.coerceIn(0f, maxW)
         menuCursorY = menuCursorY.coerceIn(0f, maxH)
     }
@@ -302,7 +309,8 @@ class SunriseGameView(context: Context) : View(context) {
                 val now = System.currentTimeMillis()
                 if (now - lastTapUpAt in 1..260) {
                     doubleTapDragging = true
-                    GameSunriseActivity.nativeMouseJNI(0, 1)
+                    GameIpc.syncCursor(menuCursorX, menuCursorY)
+                    GameSunriseActivity.nativeTouchJNI(menuCursorX, menuCursorY, PHASE_BEGAN, 1L)
                     removeCallbacks(menuLongPressRunnable)
                 } else {
                     removeCallbacks(menuLongPressRunnable)
@@ -351,7 +359,13 @@ class SunriseGameView(context: Context) : View(context) {
                         menuCursorY += dy
                         clampCursor()
                         controls?.moveCursor(menuCursorX, menuCursorY)
-                        syncAndHoverCursor()
+                        GameIpc.syncCursor(menuCursorX, menuCursorY)
+                        GameSunriseActivity.nativeTouchJNI(
+                            menuCursorX,
+                            menuCursorY,
+                            if (doubleTapDragging) PHASE_MOVED else PHASE_HOVER,
+                            1L
+                        )
                     }
                 }
             }
@@ -362,7 +376,7 @@ class SunriseGameView(context: Context) : View(context) {
                         ensureCursorInitialized()
                         syncAndHoverCursor()
                         GameSunriseActivity.nativeMouseJNI(1, 1)
-                        GameSunriseActivity.nativeMouseJNI(1, 0)
+                        postDelayed({ GameSunriseActivity.nativeMouseJNI(1, 0) }, 45)
                     }
                     secondPointerId = -1
                 }
@@ -373,14 +387,18 @@ class SunriseGameView(context: Context) : View(context) {
                     GameSunriseActivity.nativeMouseJNI(1, 0)
                     longPressFired = false
                 } else if (doubleTapDragging) {
-                    GameSunriseActivity.nativeMouseJNI(0, 0)
+                    GameSunriseActivity.nativeTouchJNI(menuCursorX, menuCursorY, PHASE_ENDED, 1L)
                     doubleTapDragging = false
                     lastTapUpAt = 0L
                 } else if (event.actionMasked == MotionEvent.ACTION_UP && !moved && secondPointerId == -1) {
                     ensureCursorInitialized()
-                    syncAndHoverCursor()
-                    GameSunriseActivity.nativeMouseJNI(0, 1)
-                    GameSunriseActivity.nativeMouseJNI(0, 0)
+                    val cx = menuCursorX
+                    val cy = menuCursorY
+                    GameIpc.syncCursor(cx, cy)
+                    GameSunriseActivity.nativeTouchJNI(cx, cy, PHASE_BEGAN, 1L)
+                    postDelayed({
+                        GameSunriseActivity.nativeTouchJNI(cx, cy, PHASE_ENDED, 1L)
+                    }, 35)
                     lastTapUpAt = System.currentTimeMillis()
                 }
                 primaryPointerId = -1

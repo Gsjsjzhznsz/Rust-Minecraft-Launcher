@@ -90,9 +90,12 @@ class GameSdlActivity : SDLActivity() {
                 override fun surfaceCreated(holder: SurfaceHolder) {
                     if (flag != null) {
                         try {
-                            java.io.File(flag).writeText("1")
+                            val f = java.io.File(flag)
+                            f.parentFile?.mkdirs()
+                            f.writeText("1")
                             println("[quartz-sdl] SDLSurface ready -> $flag")
-                        } catch (_: Throwable) {
+                        } catch (t: Throwable) {
+                            println("[quartz-sdl] 写入 ready 标记失败（$flag）：${t.message}")
                         }
                     }
                 }
@@ -105,8 +108,12 @@ class GameSdlActivity : SDLActivity() {
             // 兜底：surface 已存在（极快路径）直接写标记
             if (mSurface?.holder?.surface?.isValid == true && flag != null) {
                 try {
-                    java.io.File(flag).writeText("1")
-                } catch (_: Throwable) {
+                    val f = java.io.File(flag)
+                    f.parentFile?.mkdirs()
+                    f.writeText("1")
+                    println("[quartz-sdl] SDLSurface ready (fast path) -> $flag")
+                } catch (t: Throwable) {
+                    println("[quartz-sdl] 写入 ready 标记失败（fast path, $flag）：${t.message}")
                 }
             }
         } catch (t: Throwable) {

@@ -148,11 +148,14 @@ class MainActivity : TauriActivity() {
           val spec = org.json.JSONObject(java.io.File(specPath).readText())
           if (spec.optBoolean("sdl", false)) {
             val runtimeDir = spec.optString("runtime_dir")
+            val readyFlag = java.io.File("$runtimeDir/tmp/sdl-surface-ready")
+            readyFlag.parentFile?.mkdirs()
+            readyFlag.delete()
             val intent = android.content.Intent(act, GameSdlActivity::class.java)
                 .putExtra(GameSdlActivity.EXTRA_SDL3_PATH,
                     "$runtimeDir/lwjgl34-sdl/sdl3/libSDL3.so")
                 .putExtra(GameSdlActivity.EXTRA_READY_FLAG,
-                    "$runtimeDir/tmp/sdl-surface-ready")
+                    readyFlag.absolutePath)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             act.startActivity(intent)
             println("[quartz] SDL 模式：GameSdlActivity 已启动（runtime=$runtimeDir）")

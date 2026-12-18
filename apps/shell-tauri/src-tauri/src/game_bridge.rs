@@ -2508,7 +2508,8 @@ unsafe fn run_game_from_spec(
         let flag = crate::paths::runtime_dir()
             .join("tmp")
             .join("sdl-surface-ready");
-        let _ = std::fs::remove_file(&flag);
+        // 注意：不能在这里删除 flag —— MainActivity 在 startActivity(GameSdlActivity) 之前
+        // 已经清理旧标记；这里再删会误删刚写入的就绪信号，导致稳定 20s 超时。
         let mut waited_ms = 0u32;
         while waited_ms < 20_000 {
             std::thread::sleep(std::time::Duration::from_millis(50));
