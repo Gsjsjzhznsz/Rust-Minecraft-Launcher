@@ -63,15 +63,55 @@ done:
     return status;
 }
 
-int quartzScanRuntimes(const char *documents,void (*report)(const char *)) {
-    return quartzListRuntimes(documents,report,NULL,NULL);
-}
-int quartzListRuntimes(const char *documents,void (*report)(const char *),QuartzRuntimeVisitor visit,void *context) {
+static int runtimeDirectory(const char *documents) {
     int docs=open(documents,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if(docs<0) return -1;
     mkdirat(docs,"java_runtimes",0700);
     int fd=folder(docs,"java_runtimes");
     close(docs);
+    if(fd<0) return -1;
+    return fd;
+}
+static QuartzRuntimeStatus checkHome(int home,unsigned *version,int *flags) {
+    int lib=folder(home,"lib"),server=folder(lib,"server"),jli=folder(lib,"jli");
+    struct stat primary;
+    int location=lib>=0 && !fstatat(lib,"libjli.dylib",&primary,AT_SYMLINK_NOFOLLOW)?lib:jli;
+    int launcher=present(location,"libjli.dylib");
+    int vm=present(server,"libjvm.dylib"),modules=present(lib,"modules");
+    unsigned major=majorVersion(home);
+    *version=major;
+    if(flags) {flags[0]=launcher; flags[1]=vm; flags[2]=modules;}
+    QuartzRuntimeStatus status=QRIncomplete;
+    if(launcher && vm && modules) {
+        status=QRVersion;
+        if(major==17 || major==21 || major==25) {
+            status=inspect(location,"libjli.dylib");
+            if(status==QRReady) status=inspect(server,"libjvm.dylib");
+        }
+    }
+    if(jli>=0) close(jli);
+    if(server>=0) close(server);
+    if(lib>=0) close(lib);
+    return status;
+}
+unsigned quartzJavaVersion(const char *documents,const char *name) {
+    if(!documents || !name || !*name || *name=='.' || strchr(name,'/')) return 0;
+    int fd=runtimeDirectory(documents);
+    if(fd<0) return 0;
+    int home=folder(fd,name);
+    close(fd);
+    if(home<0) return 0;
+    unsigned version=0;
+    QuartzRuntimeStatus status=checkHome(home,&version,NULL);
+    close(home);
+    return status==QRReady?version:0;
+}
+
+int quartzScanRuntimes(const char *documents,void (*report)(const char *)) {
+    return quartzListRuntimes(documents,report,NULL,NULL);
+}
+int quartzListRuntimes(const char *documents,void (*report)(const char *),QuartzRuntimeVisitor visit,void *context) {
+    int fd=runtimeDirectory(documents);
     if(fd<0) return -1;
     DIR *dir=fdopendir(fd);
     if(!dir) { close(fd); return -1; }
@@ -81,29 +121,15 @@ int quartzListRuntimes(const char *documents,void (*report)(const char *),Quartz
         if(entry->d_name[0]=='.') continue;
         int home=folder(fd,entry->d_name);
         if(home<0) continue;
-        int lib=folder(home,"lib"),server=folder(lib,"server"),jli=folder(lib,"jli");
-        struct stat primary;
-        int location=lib>=0 && !fstatat(lib,"libjli.dylib",&primary,AT_SYMLINK_NOFOLLOW)?lib:jli;
-        int launcher=present(location,"libjli.dylib");
-        int vm=present(server,"libjvm.dylib"),modules=present(lib,"modules");
-        unsigned major=majorVersion(home);
+        int flags[3];
+        unsigned major;
+        QuartzRuntimeStatus status=checkHome(home,&major,flags);
         ++seen;
-        complete+=launcher && vm && modules;
-        QuartzRuntimeStatus status=QRIncomplete;
-        if(launcher && vm && modules) {
-            status=QRVersion;
-            if(major==17 || major==21 || major==25) {
-                status=inspect(location,"libjli.dylib");
-                if(status==QRReady) status=inspect(server,"libjvm.dylib");
-            }
-        }
+        complete+=flags[0] && flags[1] && flags[2];
         if(visit) visit(context,entry->d_name,major,status);
         char msg[160];
-        snprintf(msg,sizeof msg,"RUNTIME candidate=%d java=%u jli=%d jvm=%d modules=%d status=%d",seen,major,launcher,vm,modules,status);
+        snprintf(msg,sizeof msg,"RUNTIME candidate=%d java=%u jli=%d jvm=%d modules=%d status=%d",seen,major,flags[0],flags[1],flags[2],status);
         report(msg);
-        if(jli>=0) close(jli);
-        if(server>=0) close(server);
-        if(lib>=0) close(lib);
         close(home);
     }
     closedir(dir);

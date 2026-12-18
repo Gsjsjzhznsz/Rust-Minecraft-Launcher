@@ -25,8 +25,6 @@ fetch() {
   echo "::error::Failed to fetch or verify $file"
   return "$rc"
 }
-archive=jre17-ios-arm64-20260708-release.tar.xz
-fetch "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/$archive" "$archive" cf1b841740e7aa3bc1d15f31dbd074d45571442a2c117e9540ffffc265005807
 base=https://raw.githubusercontent.com/AngelAuraMC/Amethyst-iOS/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/resources/Frameworks
 while read -r digest path; do
   fetch "$base/$path" "$path" "$digest"

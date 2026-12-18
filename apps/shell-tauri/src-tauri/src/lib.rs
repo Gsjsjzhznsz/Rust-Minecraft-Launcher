@@ -550,26 +550,12 @@ fn init_storage() -> StorageDiag {
         paths::set_native_lib_dir(lib_dir);
     }
 
-    // iOS：JRE pack 随沙盒容器（dlopen 允许，无 FUSE noexec 问题）；
-    // 统一 jres 根同步注入 QUARTZ_JRES_ROOT（对齐 Android quartz-root.txt 惯例）。
-    // v0.2.59：新增 QUARTZ_JRE_ROOT（无 S）同步注入 —— ObjC probe
-    // （QuartzIosBridge.m quartz_ios_probe_environment）读的是历史接口名
-    // QUARTZ_JRE_ROOT，此前从未注入，probe 的 jre_ready 永远为假（两名
-    // 漂移事故面，注释在此防再漂移）。值与 runtime::install_dir(17) 单源：
-    // bundle 内置 JRE（随包签名）命中即 bundle 路径；该目录 lib/libjli.dylib
-    // 缺失时回退 jres/jre17（运行期下载落点，TrollStore 渠道语义）。
     #[cfg(target_os = "ios")]
     {
-        let jres = root.join("jres");
-        paths::set_runtime_jres_root(jres.clone());
-        std::env::set_var("QUARTZ_JRES_ROOT", &jres);
-        let jre17 = runtime::install_dir(17);
-        let jre17 = if jre17.join("lib/libjli.dylib").exists() {
-            jre17
-        } else {
-            jres.join("jre17")
-        };
-        std::env::set_var("QUARTZ_JRE_ROOT", &jre17);
+        let java = runtime::java_root();
+        let _ = std::fs::create_dir_all(&java);
+        std::env::set_var("QUARTZ_JRES_ROOT", &java);
+        std::env::set_var("QUARTZ_JRE_ROOT", java.join("jre17"));
     }
 
     // ---- v0.2.59 iOS：嵌套垃圾自愈迁移（嵌套在本函数内的 cfg 专属 fn）----
@@ -1750,13 +1736,13 @@ async fn download_runtime(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    check_download_floor(&runtime::java_root())?;
     if state
         .runtime_busy
         .swap(true, std::sync::atomic::Ordering::SeqCst)
     {
         return Err("已有运行时下载任务正在进行".to_string());
     }
-    check_download_floor(&paths::runtime_dir())?;
     let busy = state.runtime_busy.clone();
     let app = app.clone();
 
@@ -4845,9 +4831,10 @@ fn launch_preflight(version_id: String) -> serde_json::Value {
     #[cfg(target_os = "ios")]
     {
         let probe = ios_bridge::preflight_info();
-        // This target ships its own signed Java 17. Never trigger the desktop downloader.
+        // A missing custom selection requires an explicit change in Java settings.
         pf["runtimeInstalled"] = json!(version_id == "1.20.1" && probe["jre_ready"] == true);
-        pf["runtimeSpecAvailable"] = json!(false);
+        pf["runtimeSpecAvailable"] = json!(version_id == "1.20.1" && probe["java_default"] == true && !runtime::is_installed(17));
+        pf["javaMajor"] = json!(17);
         if let Some(obj) = pf.as_object_mut() {
             for (k, v) in probe.as_object().unwrap_or(&serde_json::Map::new()) {
                 obj.insert(k.clone(), v.clone());

@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q11A：Select external iOS Java runtimes and diagnose native loading"
+run-name: "⚠️[PrivateTest]⚠️Q11B：Download Java in Quartz and launch from java_runtimes"
 on:
   push:
     branches: ['新架构']
@@ -27,14 +27,14 @@ jobs:
       - name: iOS build notes
         run: cat ios/BUILD_NOTES.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Restore JRE 17 and ANGLE archives
+      - name: Restore ANGLE archives
         id: assets
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/quartz-assets
           key: quartz-ios-assets-${{ hashFiles('ios/q6b/assets.sh', 'ios/q2/angle.sha256') }}
 
-      - name: Fetch and verify JRE 17 and ANGLE before compilation
+      - name: Fetch and verify ANGLE before compilation
         run: bash ios/q6b/assets.sh
 
       - name: Cache verified runtime files
@@ -100,7 +100,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q11A CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q11B CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -305,7 +305,7 @@ jobs:
           grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令！）"
 
       # ---- 打包 ipa / tipa ----
-      - name: 打包 Quartz IPA（仅内置 JRE 17）
+      - name: Package Quartz IPA without Java runtimes
         run: |
           # v0.2.48：只认 Release-iphoneos 产品目录 —— project.yml configs 已
           # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
@@ -365,7 +365,6 @@ jobs:
           fi
 
           rm -rf "$APPDIR/jres"
-          bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
           cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q10F-r2.js "$APPDIR/"
@@ -448,16 +447,14 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q11A-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q11B-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT" & ipa_check=$!
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
           grep -E '/Quartz-JRE17-Q10F-r2[.]js$' "$RUNNER_TEMP/ipa-files"
-          grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
-          grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
-          if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
+          if grep -E '/(jres/|java_runtimes/|bin/javac?$|jmods/|libjli[.]dylib$|libjvm[.]dylib$|lib/modules$)' "$RUNNER_TEMP/ipa-files"; then
             echo "::error::Unexpected extra runtime"
             exit 1
           fi

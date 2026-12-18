@@ -65,3 +65,11 @@ Q10F-02 使用 Amethyst f98c413 默认的单次会话策略，适用随包的 Ja
 - C 检查 lib/modules、lib/libjli.dylib（或 lib/jli/libjli.dylib）、lib/server/libjvm.dylib。status 0 仅代表薄 Mach-O 结构初检通过，1 缺文件，2 版本不支持或缺少 release，3 架构或平台不符，4 缺少签名结构。只识别 17、21、25，版本可选不保证能运行。选择外部 Java 等同授权该目录内原生代码在应用进程执行。
 - 参考 [Amethyst JavaLauncher](https://github.com/AngelAuraMC/Amethyst-iOS/blob/f98c413/Natives/JavaLauncher.m) 的 JLI 路径和 [Prisma2](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2) 的原生依赖检查。启动 JVM 之前无法调用 Java 的 System.load。外部 JLI 失败后通过本地 dlopen 检查 VM 和 JNI_CreateJavaVM，结果不代表已启动虚拟机。禁止在同一进程混用两套 JVM。
 - 验收依次查 RUNTIME launch=external、JLI LOAD_OK、JLI SYMBOL_OK、RUNTIME feature 与 home_matches=true、GAME_SWAP 和同次世界日志。脚本沿用 Q10F-r2。每次比较保持 Minecraft 版本、存档副本、内存和视距一致。
+
+## Q11B 在线 Java 管理
+
+本版取消 Q11A 的包内回退和单次选择。重用 Quartz 的 download_runtime、runtime://progress 和 [runtime-assets](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/tag/runtime-assets)。使用 jre17、jre21、jre25 对应的 ios-arm64-presigned.tar.xz，摘要固定在 quartz-core 的 runtime.rs。升级下载包时需同步更新摘要和真包测试。构建机 JDK 只用于编译和验证 Java 组件。
+
+默认启动选择 Documents/java_runtimes/jre17，缺失时从首页走下载预检，再次检查后进入游戏。也可先在设置手动下载。其他目录通过扫描选择，持久化目录名。图形库与游戏内容保留原位置。下载至临时文件后在同目录暂存，校验通过再替换。下载中断后重新下载，不支持断点续传。避免在下载或替换时直接编辑目录。
+
+验收按同一游戏版本先测 17。下载完成后核对 SESSION bundled_jres=0、RUNTIME launch=external、JLI LOAD_OK、RUNTIME feature=17 home_matches=true。若出现 signature_invalid 或 vm_probe=signature，保留 JVM 日志中的 dyld 原因；平台签名校验与归档摘要校验是两个独立阶段。若无法加载，重开应用可重新选择，但本包没有内置运行时可回退。已安装不代表新版 MC 兼容。

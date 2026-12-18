@@ -46,6 +46,9 @@ int main(int argc,char **argv) {
     assert(quartzListRuntimes(".",report,visit,&status)==1 && status==QRSignature);
     image(vm,2,4);
     assert(quartzListRuntimes(".",report,visit,&status)==1 && status==QRReady);
+    assert(quartzJavaVersion(".","test")==21);
+    assert(!quartzJavaVersion(".","../java_runtimes/test"));
+    assert(!quartzJavaVersion(".",".staging"));
     assert(!symlink("jli/libjli.dylib","java_runtimes/test/lib/libjli.dylib"));
     assert(!quartzListRuntimes(".",report,visit,&status) && status==QRIncomplete);
 }

@@ -31,6 +31,7 @@ pub fn preflight_info() -> serde_json::Value {
     serde_json::json!({
         "os": "ios",
         "jit_state": p.get("jit_state").cloned().unwrap_or(serde_json::json!(0)),
+        "java_default": p.get("java_default").cloned().unwrap_or(serde_json::json!(false)),
         "jre_ready": p.get("jre_ready").cloned().unwrap_or(serde_json::json!(false)),
         "jre_root": p.get("jre_root").cloned().unwrap_or(serde_json::json!("")),
         "jvm_used": p.get("jvm_used").cloned().unwrap_or(serde_json::json!(false)),
@@ -94,10 +95,10 @@ pub fn start_vanilla(instance_id: Option<String>) -> Result<(), String> {
         0 => return Ok(()),
         1 => "游戏正在启动或 JVM 已使用，请重启 Quartz",
         2 => "请开启 JIT。使用 StikDebug 时请开启本地 VPN，连接后重试",
-        3 => "包内 Java 17 或运行库不完整，请重新安装",
+        3 => "游戏桥接组件缺失，请检查安装包",
         4 => "原版 1.20.1 依赖缺失，请在下载页修复游戏",
         5 => "账号数据不完整，请重新选择账号",
-        6 => "外部 Java 已变更或不可用，请重新选择。下次启动使用内置 Java 17",
+        6 => "请在设置 → Java 管理中下载 Java 17 或重新选择运行时",
         _ => "无法准备 iOS 启动参数，请查看 quartz-probe.log",
     };
     Err(reason.to_string())

@@ -26,26 +26,13 @@
 //! 来源：17 = Pojav 官方 jre17-ec28559；8/21/25 = 参照实现 APK 内置包合并
 //! （universal + bin-arm64 → 顶层 bin/java 单包，见 scripts/assets_release.py）。
 //!
-//! v0.2.59 iOS 内置 JRE 优先：17/21 pack 改为构建期随 ipa/tipa 内置（CI
-//! ios.yml 解包到 <bundle>/jres/jre<major>，AltStore/SideStore 导入重签时
-//! 连带签名）。为什么必须内置：运行期从 GitHub release 下载解包到 Documents
-//! 的 dylib 无人签名 —— 重签通道只覆盖 ipa 内已有 Mach-O，dlopen 时 AMFI
-//! 直接拒绝（实机事故：dlopen libjli.dylib code signature invalid）。
-//!
-//! v0.2.67 iOS「在线下载 JRE」重新开放（用户问：Pojav 系列都支持，为什么
-//! 不能在线下载）—— 崩溃根因不是「下载」本身而是「下载的无签名 Mach-O」：
-//! CI ios.yml 现把 ldid 伪签后的 jres 原样上传 release（jre<major>-ios-
-//! arm64-presigned.tar.xz，每个 Mach-O 已带完整 ad-hoc 签名），设备侧下载
-//! 解包后 dlopen 合法（AMFI 验的是「有签名且完整」而非「谁签的」，与随包
-//! 伪签同语义）—— 但仅限 TrollStore 渠道（AltStore/SideStore 运行期无重
-//! 签，其签名校验还要求团队匹配，ad-hoc 伪签不夠，仍走随包内置）。下载后
-//! 逐 Mach-O 校验 LC_CODE_SIGNATURE，缺签即回滚报错，杜绝「装了必崩」。
-//! 另加本地导入入口（Pojav 式）：import_local_pack 解包用户自备的
-//! tar.xz/zip（同样签名校验），落位 runtime_dir()/jre<major>。
+//! iOS uses Documents/java_runtimes for Java only. Download integrity and
+//! Mach-O signature presence do not imply device acceptance by dyld.
 
 use crate::error::{Error, Result};
 use crate::instance::DownloadProgress;
 use crate::paths;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// pack 下载源：「JRE17 for Android」（tag jre17-ec28559，官方 GitHub Release）。
@@ -140,74 +127,41 @@ pub fn spec_for_ios_presigned(java_major: u32) -> Option<RuntimeSpec> {
 pub fn spec_available(java_major: u32) -> bool {
     if crate::platform::host_os() == crate::platform::HostOs::Ios {
         // v0.2.67：iOS 预伪签在线包（TrollStore 渠道）；随包内置仍是首选
-        spec_for_ios_presigned(java_major).is_some()
+        ios_digest(java_major).is_some()
     } else {
         spec_for(java_major, crate::platform::host_arch()).is_some()
     }
 }
 
-/// JVM pack 安装目录（v0.2.59 单源化）。
-/// - iOS：bundle 内置优先（<bundle>/jres/jre<major>，随包签名 —— 运行期下载
-///   的 dylib 无签名 AMFI 必拒，见模块头注释），未命中回退
-///   runtime_dir()/jre<major>（运行期下载落点，TrollStore 渠道语义）；
-/// - 其他平台：runtime_dir()/jre<major>。
-pub fn install_dir(java_major: u32) -> PathBuf {
+/// Keep Java separate from shared graphics and LWJGL assets.
+pub fn java_root() -> PathBuf {
     #[cfg(target_os = "ios")]
-    if let Some(bundle_root) = bundle_jres_root() {
-        if let Some(dir) = bundle_install_dir(Some(&bundle_root), java_major, |p| p.exists()) {
-            return dir;
-        }
-    }
-    paths::runtime_dir().join(format!("jre{java_major}"))
-}
-
-/// 内置 JRE 装载根（iOS）：应用包 resourcePath/jres（QuartzIosBridge.m 的
-/// `quartz_ios_bundle_path_c` 直解 NSBundle.mainBundle.resourcePath）。未内置
-/// （旧包 / ObjC 桥缺席）返回 None。
-#[cfg(target_os = "ios")]
-pub fn bundle_jres_root() -> Option<PathBuf> {
-    use std::ffi::{c_char, c_int};
-    extern "C" {
-        fn quartz_ios_bundle_path_c(out_buf: *mut c_char, out_len: c_int) -> c_int;
-    }
-    let mut buf = [0u8; 1024];
-    let rc =
-        unsafe { quartz_ios_bundle_path_c(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
-    if rc != 0 {
-        return None;
-    }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    let s = std::str::from_utf8(&buf[..end]).ok()?;
-    if s.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(s).join("jres"))
-    }
-}
-
-/// 内置 pack 安装目录判定（平台无关纯函数，供 install_dir 与单测共用）：
-/// bundle 根下 jre<major> 存在且 [`ios_jli_paths`] 任一命中（libjli 单点判定
-/// —— 完整性由 CI 打包步骤 `test -f lib/libjli.dylib` + verify_install 兼
-/// 口径兜底）。`exists` 注入化使单测无需真机 bundle 即可覆盖命中/未命中。
-#[cfg(any(target_os = "ios", test))]
-fn bundle_install_dir(
-    bundle: Option<&Path>,
-    java_major: u32,
-    exists: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    let bundle = bundle?;
-    let dir = bundle.join(format!("jre{java_major}"));
-    if ios_jli_paths(java_major)
-        .iter()
-        .any(|p| exists(&dir.join(p)))
     {
-        Some(dir)
-    } else {
-        None
+        let docs = paths::ios_documents_dir().unwrap_or_else(|| {
+            paths::game_root()
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_owned()
+        });
+        return docs.join("java_runtimes");
+    }
+    #[cfg(not(target_os = "ios"))]
+    paths::runtime_dir()
+}
+
+pub fn install_dir(java_major: u32) -> PathBuf {
+    java_root().join(format!("jre{java_major}"))
+}
+
+fn ios_digest(major: u32) -> Option<&'static str> {
+    match major {
+        17 => Some("1e8e1442a54c28dfa8bce5bdd624c45aa2807704641de86bb0e9823ac5fb52f4"),
+        21 => Some("a92e02a4b129e98efa9849d1670155917097233d974847a0fd5048b651db7ef7"),
+        25 => Some("d20369a06034e1c468095b055e6ab31c30fe136c53b33e4c25ab2ed3335b1890"),
+        _ => None,
     }
 }
 
-/// JVM 可执行文件：install_dir()/bin/java。
 pub fn java_bin(java_major: u32) -> PathBuf {
     install_dir(java_major).join("bin/java")
 }
@@ -244,9 +198,11 @@ fn ios_jvm_paths() -> [&'static str; 2] {
 pub fn is_installed(java_major: u32) -> bool {
     if crate::platform::host_os() == crate::platform::HostOs::Ios {
         let dir = install_dir(java_major);
-        ios_jli_paths(java_major)
-            .iter()
-            .any(|p| dir.join(p).exists())
+        detect_java_major(&dir) == Some(java_major)
+            && dir.join("lib/modules").is_file()
+            && ios_jli_paths(java_major)
+                .iter()
+                .any(|p| dir.join(p).exists())
             && ios_jvm_paths().iter().any(|p| dir.join(p).exists())
     } else {
         java_bin(java_major).exists()
@@ -320,40 +276,10 @@ pub async fn download_and_install(
     arch: &str,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<PathBuf> {
-    // v0.2.59 内置 JRE 直通（iOS）：随包内置 pack 已随 ipa/tipa 导入重签
-    // （AMFI 拒绝运行期下载的无签名 dylib —— dlopen code signature invalid
-    // 实机事故根因，见模块头注释）。内置命中且就位时直接复用，杜绝运行期
-    // 下载。
-    //
-    // v0.2.67 重新开放 iOS 在线下载：不再硬报错，落到下方通用链路改用
-    // [`spec_for_ios_presigned`]（CI 预伪签包）+ 解包后逐 Mach-O 签名校验
-    //（[`verify_dir_signed`]，缺签即回滚）。AltStore/SideStore 渠道运行期无
-    // 重签仍需随包内置 —— 签名校验失败时的报错文案会点明这一点。
-    #[cfg(target_os = "ios")]
-    if crate::platform::host_os() == crate::platform::HostOs::Ios {
-        if let Some(bundle_root) = bundle_jres_root() {
-            let bundled = bundle_root.join(format!("jre{java_major}"));
-            if is_installed(java_major) && install_dir(java_major) == bundled {
-                let _ = progress
-                    .send(DownloadProgress {
-                        stage: "done".into(),
-                        current: 1,
-                        total: 1,
-                        percent: 100.0,
-                        file: "内置 JRE（随包签名）".into(),
-                        done: true,
-                        error: None,
-                    })
-                    .await;
-                return Ok(bundled);
-            }
-        }
-    }
-
-    // 平台路由：iOS 走 iOS 预伪签 pack（v0.2.67：下载/解包/签名校验与桌面
-    // 共链路；arch 参数在 iOS 上无意义 —— pack 收录按 os 细分而非 arch；
-    // 桌面/Android 维持原 arm64/arm/x86_64 口径）。
     let ios = crate::platform::host_os() == crate::platform::HostOs::Ios;
+    if ios && ios_digest(java_major).is_none() {
+        return Err(Error::Other("iOS 支持下载 Java 17、21、25".into()));
+    }
     let spec = if ios {
         spec_for_ios_presigned(java_major).ok_or_else(|| {
             Error::Other(format!(
@@ -368,7 +294,7 @@ pub async fn download_and_install(
         })?
     };
 
-    let jres = paths::runtime_dir();
+    let jres = java_root();
     std::fs::create_dir_all(&jres)?;
 
     // 存储空间前置检查：pack 下载 + 解包副本（xz 展开约 2 倍 + 余量）。
@@ -390,10 +316,14 @@ pub async fn download_and_install(
     let mut file = std::fs::File::create(&part)
         .map_err(|e| Error::Other(crate::error::io_context(&e, &part)))?;
     let mut last = tokio::time::Instant::now() - tokio::time::Duration::from_secs(1);
+    let mut digest = ios.then(Sha256::new);
     let mut stream = resp;
     while let Some(chunk) = crate::mirror::next_chunk(&mut stream).await? {
         std::io::Write::write_all(&mut file, &chunk)
             .map_err(|e| Error::Other(crate::error::io_context(&e, &part)))?;
+        if let Some(hash) = digest.as_mut() {
+            hash.update(&chunk);
+        }
         downloaded += chunk.len() as u64;
         let now = tokio::time::Instant::now();
         if now.duration_since(last) >= tokio::time::Duration::from_millis(120) {
@@ -422,6 +352,14 @@ pub async fn download_and_install(
         )));
     }
 
+    if let Some(hash) = digest {
+        if Some(hex::encode(hash.finalize()).as_str()) != ios_digest(java_major) {
+            let _ = std::fs::remove_file(&part);
+            return Err(Error::Other(
+                "Java 下载包 SHA-256 不匹配，已取消安装".into(),
+            ));
+        }
+    }
     // ---- ② 解包（CPU/IO 密集，放阻塞线程池） ----
     let staging = jres.join(format!(".jre{java_major}.staging"));
     let _ = std::fs::remove_dir_all(&staging);
@@ -432,31 +370,39 @@ pub async fn download_and_install(
         .await
         .map_err(|e| Error::Other(format!("解包线程崩溃：{e}")))??;
 
-    // ---- ②′ 签名校验（iOS，v0.2.67）：预伪签链路的最后一道闸 —— 解包后
-    // 逐 Mach-O 验 LC_CODE_SIGNATURE，缺签即回滚报错（防重演 v0.2.59
-    // 「装了必崩」事故：宁可当场失败，不产出 dlopen 必挂的运行时）。
-    // 非 iOS 平台树里没有 Mach-O，检查空过零成本。
     if ios {
-        if let Err(e) = verify_dir_signed(&staging) {
-            let _ = std::fs::remove_dir_all(&staging);
-            let _ = std::fs::remove_file(&part);
-            return Err(Error::Other(format!(
-                "{e}\n提示：AltStore/SideStore 渠道请使用随包内置 JRE（导入 ipa/tipa 时已重签）；\
-                 TrollStore 渠道请重试下载 —— release 上的预伪签包每个 Mach-O 都应带 ad-hoc 签名。"
-            )));
+        if detect_java_major(&staging) != Some(java_major)
+            || !["lib/modules", "lib/server/libjvm.dylib", "lib/libjli.dylib"]
+                .iter()
+                .all(|p| staging.join(p).is_file())
+        {
+            return Err(Error::Other("Java 版本或目录结构不匹配".into()));
         }
+        verify_dir_signed(&staging).map_err(Error::Other)?;
     }
-
-    // ---- ③ 落位（原子改名）+ 清理下载缓存 ----
     let final_dir = install_dir(java_major);
+    let backup = jres.join(format!(".jre{java_major}.previous"));
     if final_dir.exists() {
-        std::fs::remove_dir_all(&final_dir)?;
+        if backup.exists() {
+            std::fs::remove_dir_all(&backup)?;
+        }
+        std::fs::rename(&final_dir, &backup)?;
     }
-    std::fs::rename(&staging, &final_dir)?;
+    let result = std::fs::rename(&staging, &final_dir)
+        .map_err(Error::from)
+        .and_then(|_| verify_install(java_major));
+    let version = match result {
+        Ok(v) => v,
+        Err(e) => {
+            if backup.exists() {
+                let _ = std::fs::remove_dir_all(&final_dir);
+                std::fs::rename(&backup, &final_dir)?;
+            }
+            return Err(e);
+        }
+    };
+    let _ = std::fs::remove_dir_all(&backup);
     let _ = std::fs::remove_file(&part);
-
-    // ---- ④ 校验 ----
-    let version = verify_install(java_major)?;
     let _ = progress
         .send(DownloadProgress {
             stage: "done".into(),
@@ -823,7 +769,7 @@ pub fn import_local_pack(
             "不支持的 JRE 包格式：{name}（支持 .tar.xz / .zip —— Pojav 系列的 zis/jre 包或本仓 release 的预伪签 tar.xz）"
         )));
     }
-    let jres = paths::runtime_dir();
+    let jres = java_root();
     std::fs::create_dir_all(&jres)?;
 
     // 空间预留：解包副本 + 余量（包内为压缩体，按 300MB 树 + 100MB 余量兜底）
@@ -1030,30 +976,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn bundle_install_dir_hit_and_miss() {
-        // 平台无关纯函数（exists 注入），不触碰 RUNTIME_* 全局态 —— 无需
-        // TEST_STATE_LOCK。
-        let bundle_root = Path::new("/bundle/jres");
-        // 未命中 ①：bundle 缺席（旧包 / ObjC 桥缺席）
-        assert_eq!(bundle_install_dir(None, 17, |_| true), None);
-        // 未命中 ②：jre<major> 目录不存在
-        assert_eq!(bundle_install_dir(Some(bundle_root), 17, |_| false), None);
-        // 未命中 ③：目录在但 libjli 缺失（半截内置包）
-        assert_eq!(
-            bundle_install_dir(Some(bundle_root), 17, |p| p.ends_with("bin/java")),
-            None
-        );
-        // 命中：JDK9+ 布局 lib/libjli.dylib
-        assert_eq!(
-            bundle_install_dir(Some(bundle_root), 17, |p| p.ends_with("lib/libjli.dylib")),
-            Some(bundle_root.join("jre17"))
-        );
-        // 命中：JDK8 老布局 lib/jli/libjli.dylib（ios_jli_paths 第二候选）
-        assert_eq!(
-            bundle_install_dir(Some(bundle_root), 8, |p| p
-                .ends_with("lib/jli/libjli.dylib")),
-            Some(bundle_root.join("jre8"))
-        );
+    #[ignore = "requires the three original iOS archives in QUARTZ_IOS_FIXTURES"]
+    fn ios_runtime_archives() {
+        let root = PathBuf::from(std::env::var_os("QUARTZ_IOS_FIXTURES").unwrap());
+        for major in [17, 21, 25] {
+            let archive = root.join(format!("{major}.tar.xz"));
+            let out = root.join(format!("unpacked/jre{major}"));
+            let data = std::fs::read(&archive).unwrap();
+            assert_eq!(
+                hex::encode(Sha256::digest(data)),
+                ios_digest(major).unwrap()
+            );
+            let (tx, _rx) = tokio::sync::mpsc::channel(16);
+            extract_tar_xz(&archive, &out, tx).unwrap();
+            assert_eq!(detect_java_major(&out), Some(major));
+            assert!(out.join("lib/modules").is_file());
+            assert!(verify_dir_signed(&out).unwrap() >= 2);
+        }
     }
 
     #[test]

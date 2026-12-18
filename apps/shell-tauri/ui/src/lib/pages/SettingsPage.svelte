@@ -444,30 +444,33 @@
         <h3>Java 运行时管理</h3>
       </div>
       {#if envState.meta?.nativeControls}
-        <p class="page-sub">默认使用内置 Java 17。将可信的 iOS arm64 Java 17、21 或 25 解压至「文件」中的 Quartz 启动器目录。</p>
-        <p class="list-note">java_runtimes/名称/ 下需直接包含 release 和 lib。外部 Java 仅试用一次，能否加载取决于签名与运行时兼容性。</p>
+        <p class="page-sub">Minecraft 1.20.1 推荐 Java 17。下载后自动安装到「文件」中的 java_runtimes 目录。首次启动默认使用 jre17，也可选择其他版本。</p>
+        <p class="list-note">已安装仅表示文件齐全。iOS 会在启动时检查动态库签名。</p>
         <button class="btn btn-primary" onclick={() => invoke("open_ios_runtimes").catch(error => toast(String(error), "err"))}>扫描并选择 Java</button>
       {:else}
       <p class="page-sub">
         按游戏版本自动选择合适的 Java 大版本（启动前自动下载对应运行时）；也可在此手动预下载。
         离线备用：把 .tar.xz / .zip 放进 <code>quartz-game/jre-import/</code>（文件 App / adb），点「导入」即装（iOS 仅 TrollStore 渠道可导伪签包）。
       </p>
+      {/if}
       {#if javaState.list === null}
         <div class="list-note">检测中…</div>
       {:else}
-        {#each javaState.list as j (j.major)}
+        {#each javaState.list.filter(j => !envState.meta?.nativeControls || j.major !== 8) as j (j.major)}
           <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
             <span class="kv-key" style="min-width:70px">Java {j.major}</span>
             <span class="kv-val" style="flex:1">
               {#if j.installed}
-                已就绪{j.version ? `（${j.version}）` : ""}
+                {envState.meta?.nativeControls ? "已安装" : "已就绪"}{j.version ? `（${j.version}）` : ""}
               {:else if j.specAvailable}
                 未下载（启动需要时自动获取）
               {:else}
                 暂无下载源
               {/if}
             </span>
-            {#if j.installed}
+            {#if j.installed && envState.meta?.nativeControls}
+              <button class="btn btn-sm" onclick={() => downloadJavaRuntime(j.major)}>重新下载</button>
+            {:else if j.installed}
               <span class="badge badge-ok">就绪</span>
             {:else if j.specAvailable}
               <button class="btn btn-sm btn-primary" onclick={() => downloadJavaRuntime(j.major)}>下载</button>
@@ -476,11 +479,13 @@
             {/if}
           </div>
         {/each}
+        {#if !envState.meta?.nativeControls}
         <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
           <span class="kv-key" style="min-width:70px">本地导入</span>
           <span class="kv-val" style="flex:1">扫 jre-import/ 目录取最新包（tar.xz / zip），自动识别版本</span>
           <button class="btn btn-sm btn-primary" onclick={() => importJavaRuntimePack()}>导入</button>
         </div>
+        {/if}
       {/if}
       <ProgressCard
         title="Java 运行时"
@@ -492,7 +497,6 @@
         visible={rtState.visible}
         status={null}
       />
-      {/if}
     </div>
 
   <!-- 控制管理分区：v0.2.41 布局库 + 可视化编辑器（FCL/ZL2 对标） -->

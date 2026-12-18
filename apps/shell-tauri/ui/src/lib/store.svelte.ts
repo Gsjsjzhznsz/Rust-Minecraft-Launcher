@@ -448,13 +448,16 @@ function onRuntimeProgress(p: DownloadProgress) {
     runtimeDownloading = false;
     rtState.visible = false;
     appendLog("quartz", `[quartz] Java 运行时就绪：${p.file}`);
-    toast("Java 运行时就绪", "ok");
+    toast(envState.meta?.nativeControls ? "Java 已安装" : "Java 运行时就绪", "ok");
+    void refreshJavaRuntimes();
     refreshRuntimeBadge();
     const v = pendingLaunchVersion;
     pendingLaunchVersion = null;
     const qs = pendingQuickPlayServer;
     pendingQuickPlayServer = undefined;
-    if (v) void doLaunch(v, qs);
+    if (v && envState.meta?.nativeControls) {
+      if (versionsState.selected === v) void launch(qs);
+    } else if (v) void doLaunch(v, qs);
     return;
   }
   rtState.stage = p.stage === "runtime-download" ? "下载" : "解包";
@@ -1152,13 +1155,24 @@ export async function launch(quickPlayServer?: string) {
     }
     if (!pf.runtimeInstalled) {
       if (!pf.runtimeSpecAvailable) {
-        toast(`该版本需要 Java ${pf.javaMajor}，运行时下载源暂未收录`, "err");
+        toast(envState.meta?.nativeControls && versionId === "1.20.1"
+          ? "请在设置 → Java 管理中重新下载或选择可用的 Java"
+          : `该版本需要 Java ${pf.javaMajor}，运行时下载源暂未收录`, "err");
         return;
       }
       appendLog("quartz", `[quartz] 需要 Java ${pf.javaMajor} 运行时，开始自动下载…`);
       pendingLaunchVersion = versionId;
+      pendingQuickPlayServer = quickPlayServer;
       showRtProgress();
-      await invoke("download_runtime", { javaMajor: pf.javaMajor });
+      try {
+        await invoke("download_runtime", { javaMajor: pf.javaMajor });
+      } catch (error) {
+        runtimeDownloading = false;
+        rtState.visible = false;
+        pendingLaunchVersion = null;
+        pendingQuickPlayServer = undefined;
+        throw error;
+      }
       return; // 完成事件回调里继续 doLaunch
     }
     // v0.2.38：快速启动地址透传（服务器卡 → doLaunch → launch_game）

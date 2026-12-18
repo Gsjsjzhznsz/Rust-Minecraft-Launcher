@@ -132,7 +132,7 @@ static BOOL quartz_jit_enabled(void) {
     return NO;
 }
 
-// This bundled JRE uses the debugger mapping protocol in mirrored mode.
+// The Java runtime uses the debugger mapping protocol in mirrored mode.
 // A persistent JIT grant does not imply that the protocol is still serviced.
 static BOOL quartzNeedsSession(void) {
     return quartzUsesMirror(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion);
@@ -170,7 +170,7 @@ static QuartzGate quartzLaunchStatus(void) {
     }
     BOOL jit=quartz_jit_enabled();
     QuartzGate gate=quartz_gate(needs,jit,connected);
-    quartz_probe_event([NSString stringWithFormat:@"Q11A gate pid=%d session_required=%d jit=%d attached=%d state=%d query_errno=%d breakpoint_handler=%d os=%@",
+    quartz_probe_event([NSString stringWithFormat:@"Q11B gate pid=%d session_required=%d jit=%d attached=%d state=%d query_errno=%d breakpoint_handler=%d os=%@",
         getpid(),needs,jit,connected,gate,queryError,needs ? quartzBreakpointHandler() : -1,NSProcessInfo.processInfo.operatingSystemVersionString]);
     return gate;
 }
@@ -427,16 +427,17 @@ uint32_t quartz_ios_resolve_heap(uint32_t requested) {
 // 环境探测（C ABI）
 // ---------------------------------------------------------------------------
 
+static NSString *const runtimeKey=@"QuartzJavaDirectory";
+static NSString *quartzSelectedJava(unsigned *major);
 int quartz_ios_probe_environment(char *out_buf, int out_len) {
     @autoreleasepool {
-        NSString *jreRootStr=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"jres/jre17"];
-        BOOL jre_ready=YES;
-        for(NSString *file in @[@"lib/libjli.dylib",@"lib/server/libjvm.dylib",@"lib/modules"])
-            if(![NSFileManager.defaultManager isReadableFileAtPath:[jreRootStr stringByAppendingPathComponent:file]]) jre_ready=NO;
+        NSString *jreRootStr=quartzSelectedJava(NULL);
+        BOOL jre_ready=jreRootStr.length>0;
         NSDictionary *info = @{
             @"jit_state": @(quartz_detect_jit_state()),
             @"jre_ready": @(jre_ready),
-            @"jre_root": jreRootStr,
+            @"java_default": @([([NSUserDefaults.standardUserDefaults stringForKey:runtimeKey] ?: @"jre17") isEqualToString:@"jre17"]),
+            @"jre_root": jreRootStr ?: @"",
             @"jvm_used": @(quartzJvmUsed()),
             @"device_model": [UIDevice currentDevice].model ?: @"",
             @"os_version": [UIDevice currentDevice].systemVersion ?: @"",
@@ -471,10 +472,6 @@ int quartz_ios_last_error(char *out_buf, int out_len) {
 }
 
 // ---------------------------------------------------------------------------
-// v0.2.59 权威路径导出（Rust 侧 paths::ios_documents_dir /
-// runtime::bundle_jres_root 经 extern "C" 消费 —— libapp.a 同链接单元）
-// ---------------------------------------------------------------------------
-
 /// iOS 权威 Documents 目录（NSSearchPathForDirectoriesInDomains 直解，
 /// 替代 HOME 拼接 —— v0.2.59 路径自愈锚点）。
 int quartz_ios_documents_dir_c(char *out_buf, int out_len) {
@@ -482,16 +479,6 @@ int quartz_ios_documents_dir_c(char *out_buf, int out_len) {
         NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         if (docs.count == 0) return -1;
         strlcpy(out_buf, [docs[0] fileSystemRepresentation], (size_t)out_len);
-        return 0;
-    }
-}
-
-/// 应用包 resourcePath（内置 JRE 装载根：<bundle>/jres/jre<主版本>）。
-int quartz_ios_bundle_path_c(char *out_buf, int out_len) {
-    @autoreleasepool {
-        NSString *res = [[NSBundle mainBundle] resourcePath];
-        if (!res) return -1;
-        strlcpy(out_buf, res.fileSystemRepresentation, (size_t)out_len);
         return 0;
     }
 }
@@ -685,8 +672,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
             BOOL invalid = [reason containsString:@"code signature invalid"];
             quartz_probe_event(invalid ? @"JLI LOAD_FAIL signature_invalid" : @"JLI LOAD_FAIL");
             quartz_stage_mark(lfd, [[NSString stringWithFormat:@"FAIL: dlopen libjli: %@",reason] UTF8String]);
-            if([plan[@"external_runtime"] boolValue])
-                quartzProbeVmLibrary([jreLibServer stringByAppendingPathComponent:@"libjvm.dylib"].fileSystemRepresentation,quartzRenderLog);
+            quartzProbeVmLibrary([jreLibServer stringByAppendingPathComponent:@"libjvm.dylib"].fileSystemRepresentation,quartzRenderLog);
             quartz_set_last_error([NSString stringWithFormat:@"dlopen libjli 失败：%@",reason]);
             return -4;
         }
@@ -738,7 +724,7 @@ static int quartz_launch_with_jli(NSString *jreRoot, NSDictionary *plan) {
     if(quartzNeedsSession() && quartzLaunchStatus()!=QReady) {
         quartzFreeArgs(&args);
         quartz_set_last_error(@"Java 启动前调试连接已断开");
-        quartz_probe_event(@"Q11A stopped before JLI");
+        quartz_probe_event(@"Q11B stopped before JLI");
         return -1;
     }
     NSLog(@"[QuartzIosBridge] JLI_Launch argc=%d main=%@", argc, mainClass);
@@ -1426,7 +1412,7 @@ int quartz_ios_surface_create(int width, int height) {
         for(NSString *name in @[UIApplicationDidBecomeActiveNotification,UIApplicationWillResignActiveNotification])
             [NSNotificationCenter.defaultCenter addObserver:v selector:@selector(quartzFocusChanged:) name:name object:nil];
         [v becomeFirstResponder];
-        quartz_probe_event([NSString stringWithFormat:@"Q11A native surface=%dx%d",width,height]);
+        quartz_probe_event([NSString stringWithFormat:@"Q11B native surface=%dx%d",width,height]);
         return 1;
     }
 }
@@ -1440,7 +1426,7 @@ void quartz_ios_surface_dispose(void) {
             return;
         }
         if (!gQuartzSurfaceView) return;
-        quartz_probe_event([NSString stringWithFormat:@"Q11A input overflow=%d",quartzOverflow()]);
+        quartz_probe_event([NSString stringWithFormat:@"Q11B input overflow=%d",quartzOverflow()]);
         [gQuartzSurfaceView releaseControls];
         quartzSurfaceActive(0);
         [gQuartzSurfaceView removeFromSuperview];
@@ -1474,13 +1460,11 @@ int quartz_ios_surface_resize(int width, int height) {
     }
 }
 
-// UIKit startup controls for the bundled JVM.
+// UIKit startup controls for the JVM.
 
 #include <stdatomic.h>
 static atomic_int launchPending;
-// One external launch per selection. Never persist a container path or retry
-// a failing VM automatically after the user restarts Quartz.
-static NSString *const runtimeKey=@"QuartzNextJavaDirectory";
+
 static void runtimeRow(void *context,const char *folder,unsigned major,QuartzRuntimeStatus status) {
     NSString *name=[NSString stringWithUTF8String:folder];
     if(!name.length) return;
@@ -1493,6 +1477,15 @@ static NSDictionary *runtimeRows(NSString *docs) {
         quartzRenderLog("RUNTIME scan failed");
     return rows;
 }
+static NSString *quartzSelectedJava(unsigned *major) {
+    NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    if(!docs.length) return nil;
+    NSString *name=[NSUserDefaults.standardUserDefaults stringForKey:runtimeKey] ?: @"jre17";
+    unsigned version=quartzJavaVersion(docs.fileSystemRepresentation,name.fileSystemRepresentation);
+    if(!version) return nil;
+    if(major) *major=version;
+    return [[docs stringByAppendingPathComponent:@"java_runtimes"] stringByAppendingPathComponent:name];
+}
 int quartz_ios_runtime_picker(void) {
     @autoreleasepool {
         if(atomic_load(&launchPending) || quartzJvmUsed()) return -1;
@@ -1504,13 +1497,14 @@ int quartz_ios_runtime_picker(void) {
             UIViewController *host=quartzGameWindow().rootViewController;
             if(!host.view.window || host.presentedViewController || atomic_load(&launchPending) || quartzJvmUsed()) return;
             NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-            NSString *selected=[defaults stringForKey:runtimeKey];
-            UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"下一次启动使用的 Java"
-                message:rows.count?@"仅选择可信来源。系统将在加载时验证签名。外部运行时仅使用一次。":@"未发现外部目录。请解压到 Quartz/java_runtimes/名称/，使 release 与 lib 位于同一层。"
+            NSString *selected=[defaults stringForKey:runtimeKey] ?: @"jre17";
+            UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"游戏使用的 Java"
+                message:rows.count?@"选择会保留。仅使用可信来源，启动时由系统验证签名。":@"请返回 Java 管理下载 Java 17，或将解压目录放入 java_runtimes。"
                 preferredStyle:UIAlertControllerStyleAlert];
-            [menu addAction:[UIAlertAction actionWithTitle:selected?@"内置 Java 17":@"✓ 内置 Java 17" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-                [defaults removeObjectForKey:runtimeKey];
-            }]];
+            if(![selected isEqualToString:@"jre17"])
+                [menu addAction:[UIAlertAction actionWithTitle:@"恢复默认 Java 17" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+                    [defaults removeObjectForKey:runtimeKey];
+                }]];
             NSArray *issues=@[@"",@" · 文件不全",@" · 检查 release 或版本",@" · 需要 iOS arm64",@" · 缺少签名"];
             for(NSString *name in [rows.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
                 NSArray *row=rows[name];
@@ -1570,28 +1564,16 @@ static BOOL quartzPrepareJit(void) {
 
 extern NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString **missing);
 static int quartzStartSelected(const char *name,const char *uuid,const char *token,int offline,const char *directory,uint32_t memory) {
-    NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"jres/jre17"];
     NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    if(!docs.length) return 3;
-    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    NSString *choice=[defaults stringForKey:runtimeKey];
-    unsigned major=17;
-    if(choice.length) {
-        NSArray *row=runtimeRows(docs)[choice];
-        if(!row || [row[1] intValue]!=QRReady) {
-            [defaults removeObjectForKey:runtimeKey];
-            quartzRenderLog("RUNTIME selection unavailable");
-            return 6;
-        }
-        major=[row[0] unsignedIntValue];
-        root=[[docs stringByAppendingPathComponent:@"java_runtimes"] stringByAppendingPathComponent:choice];
-    } else {
-        for(NSString *file in @[@"lib/libjli.dylib",@"lib/server/libjvm.dylib",@"lib/modules"])
-            if(![NSFileManager.defaultManager isReadableFileAtPath:[root stringByAppendingPathComponent:file]]) return 3;
+    unsigned major=0;
+    NSString *root=quartzSelectedJava(&major);
+    if(!root.length) {
+        quartzRenderLog("RUNTIME selection unavailable");
+        return 6;
     }
     NSString *jar=[NSBundle.mainBundle pathForResource:@"QuartzProbe" ofType:@"jar"];
     NSString *jni=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libQuartzProbe.dylib"];
-    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q11a-jvm.log"];
+    NSString *log=[docs stringByAppendingPathComponent:@"quartz-q11b-jvm.log"];
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return 3; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
@@ -1600,22 +1582,22 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     NSMutableArray<NSString *> *portable=[quartzInspectGame(mc,&missing) mutableCopy];
     if(missing || !portable.count) return 4;
     if(!quartzPrepareJit()) return 2;
-    [@"--- Q11A launch ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"--- Q11B launch ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
     for(NSString *module in @[@"lwjgl-openal",@"lwjgl-stb",@"lwjgl-tinyfd"]) {
         NSString *path=[NSBundle.mainBundle pathForResource:module ofType:@"jar"];
         if(!path) {
-            quartz_probe_event([NSString stringWithFormat:@"Q11A missing module %@",module]);
+            quartz_probe_event([NSString stringWithFormat:@"Q11B missing module %@",module]);
             return 3;
         }
         [portable addObject:path];
     }
     NSString *gameDir=[NSString stringWithUTF8String:directory];
     if(![NSFileManager.defaultManager createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:nil]) {
-        quartz_probe_event(@"Q11A gameDir directory unavailable");
+        quartz_probe_event(@"Q11B gameDir directory unavailable");
         return 3;
     }
     uint32_t heap=quartz_ios_resolve_heap(memory ?: 1536);
-    quartz_probe_event([NSString stringWithFormat:@"Q11A host renderer=ANGLE source=fixed JRE=%u heap=%uMiB",major,heap]);
+    quartz_probe_event([NSString stringWithFormat:@"Q11B host renderer=ANGLE source=fixed JRE=%u heap=%uMiB",major,heap]);
     quartzGameLogPaths(docs.fileSystemRepresentation,gameDir.fileSystemRepresentation);
     quartzReportGraphics([gameDir stringByAppendingPathComponent:@"options.txt"].fileSystemRepresentation,quartzRenderLog);
     NSMutableArray *options=[@[@"-Xms128m",[NSString stringWithFormat:@"-Xmx%um",heap],@"-Djava.awt.headless=true",
@@ -1623,7 +1605,7 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
         @"-Djna.noclasspath=true",@"-Djna.nosys=true",
         [@"-Djna.boot.library.path=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath],
         @"-Xlog:gc+init=info,init=info:stderr",
-        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q11a-hs-err-%p.log"]],
+        [@"-XX:ErrorFile=" stringByAppendingString:[docs stringByAppendingPathComponent:@"q11b-hs-err-%p.log"]],
         [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()]] mutableCopy];
     [options addObject:[NSString stringWithFormat:@"-Dquartz.expectedJava=%u",major]];
     NSString *core=[NSBundle.mainBundle pathForResource:@"lwjgl" ofType:@"jar"];
@@ -1632,7 +1614,7 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     NSString *glfw=[NSBundle.mainBundle pathForResource:@"lwjgl-glfw" ofType:@"jar"];
     NSString *opengl=[NSBundle.mainBundle pathForResource:@"lwjgl-opengl" ofType:@"jar"];
     NSString *gles=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
-    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q11A jars missing");return 3;}
+    if(!core || !check || !glfw || !opengl){quartz_probe_event(@"Q11B jars missing");return 3;}
     [options addObjectsFromArray:@[@"-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader",
         [@"-Djava.library.path=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath],
         [@"-Dquartz.gameDir=" stringByAppendingString:gameDir],
@@ -1645,14 +1627,14 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
         [@"-Dorg.lwjgl.librarypath=" stringByAppendingString:NSBundle.mainBundle.privateFrameworksPath]]];
     if (quartzNeedsSession()) {
         if (quartzLaunchStatus()!=QReady) {
-            quartz_probe_event(@"Q11A connection changed before plan");
+            quartz_probe_event(@"Q11B connection changed before plan");
             return 2;
         }
         [options addObjectsFromArray:@[@"-XX:+UnlockExperimentalVMOptions",@"-XX:+MirrorMappedCodeCache"]];
         setenv("XNU_HAS_TXM","1",0);
-        quartz_probe_event(@"Q11A mode=mirror");
-    } else quartz_probe_event(@"Q11A mode=default");
-    NSDictionary *plan=@{@"external_runtime":@(choice.length>0),@"main_class":@"quartz.ios.runtime.QuartzProbe",@"classpath":@[jar],
+        quartz_probe_event(@"Q11B mode=mirror");
+    } else quartz_probe_event(@"Q11B mode=default");
+    NSDictionary *plan=@{@"main_class":@"quartz.ios.runtime.QuartzProbe",@"classpath":@[jar],
         @"working_dir":gameDir,@"log_file":log,@"jvm_args":options,
         @"game_args":[@[[docs stringByAppendingPathComponent:@"quartz-probe.log"],jar,jni,@"ios",core,check,glfw,opengl,mc] arrayByAddingObjectsFromArray:portable]};
     NSData *json=[NSJSONSerialization dataWithJSONObject:plan options:0 error:nil];
@@ -1662,22 +1644,21 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     void *bridge=dlopen(jni.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
     int (*install)(const char *,const char *,const char *,int)=bridge?dlsym(bridge,"quartzInstallProfile"):NULL;
     if(!install || !install(name,uuid,token,offline)) {
-        quartz_probe_event(@"Q11A PROFILE handoff failed");
+        quartz_probe_event(@"Q11B PROFILE handoff failed");
         if(bridge) dlclose(bridge);
         return install?5:3;
     }
-    if(choice.length) [defaults removeObjectForKey:runtimeKey];
-    quartz_probe_event([NSString stringWithFormat:@"RUNTIME launch=%@ java=%u",choice.length?@"external":@"bundled",major]);
+    quartz_probe_event([NSString stringWithFormat:@"RUNTIME launch=external java=%u",major]);
     // The macOS JLI port parks its calling thread. Keep it off Tauri's worker.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
             int rc=quartz_ios_launch_game(str.UTF8String,root.fileSystemRepresentation);
             install(NULL,NULL,NULL,0);
             dlclose(bridge);
-            quartz_probe_event([NSString stringWithFormat:@"Q11A JLI returned=%d",rc]);
+            quartz_probe_event([NSString stringWithFormat:@"Q11B JLI returned=%d",rc]);
             if(rc) dispatch_async(dispatch_get_main_queue(),^{
                 UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"游戏启动失败"
-                    message:choice.length?@"外部 Java 启动失败，请查看 JVM 日志。重启 Quartz 后将使用内置 Java 17。":[NSString stringWithFormat:@"Java 启动返回 %d，请查看 quartz-probe.log。",rc]
+                    message:[NSString stringWithFormat:@"Java %u 启动失败（%d）。请检查 JVM 日志和签名，或在 Java 管理中切换运行时。",major,rc]
                     preferredStyle:UIAlertControllerStyleAlert];
                 [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
                 [quartzGameWindow().rootViewController presentViewController:alert animated:YES completion:nil];
@@ -1693,7 +1674,7 @@ int quartz_ios_start_vanilla(const char *name,const char *uuid,const char *token
         if(NSThread.isMainThread || quartzJvmUsed() || atomic_exchange(&launchPending,1)) return 1;
         int rc=quartzStartSelected(name,uuid,token,offline,directory,memory);
         if(rc) atomic_store(&launchPending,0);
-        quartz_probe_event([NSString stringWithFormat:@"Q11A PLAY offline=%d status=%d",offline,rc]);
+        quartz_probe_event([NSString stringWithFormat:@"Q11B PLAY offline=%d status=%d",offline,rc]);
         return rc;
     }
 }
@@ -1706,7 +1687,7 @@ void quartz_probe_install(void) {
             if(dir.length && quartzScanRuntimes(dir.fileSystemRepresentation,quartzRenderLog)<0)
                 quartzRenderLog("RUNTIME java_runtimes unavailable");
         });
-        quartz_probe_event([NSString stringWithFormat:@"SESSION Q11A os=%@ bundled_jres=%d",
+        quartz_probe_event([NSString stringWithFormat:@"SESSION Q11B os=%@ bundled_jres=%d",
             NSProcessInfo.processInfo.operatingSystemVersionString,
             [NSBundle.mainBundle pathForResource:@"jres" ofType:nil]!=nil]);
     }
