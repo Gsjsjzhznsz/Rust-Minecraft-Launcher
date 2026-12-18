@@ -49,8 +49,8 @@ pub fn loader_requires_jvm_major(loader: &str, mc_version: &str) -> u32 {
         .map(|p| p.parse::<u32>().unwrap_or(0))
         .collect();
     if parts.first().map(|y| *y >= 26).unwrap_or(false) {
-        // 年份版本号（26.1/26.3…）：26.x 一代按 21 起步
-        return 21;
+        // 年份版本号（26.1/26.3/26.4…）：Mojang 26.x 一代起要求 Java 25
+        return 25;
     }
     if parts.first() == Some(&1) {
         let minor = parts.get(1).copied().unwrap_or(0);
@@ -78,5 +78,15 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert!(list[0].stable);
         assert!(!list[1].stable);
+    }
+
+    #[test]
+    fn loader_requires_jvm_major_routes_26x_to_java_25() {
+        assert_eq!(loader_requires_jvm_major("forge", "26.4.1"), 25);
+        assert_eq!(loader_requires_jvm_major("neoforge", "26.1"), 25);
+        assert_eq!(loader_requires_jvm_major("forge", "1.21.1"), 21);
+        assert_eq!(loader_requires_jvm_major("fabric", "1.20.5"), 21);
+        assert_eq!(loader_requires_jvm_major("forge", "1.20.4"), 17);
+        assert_eq!(loader_requires_jvm_major("forge", "1.16.5"), 8);
     }
 }

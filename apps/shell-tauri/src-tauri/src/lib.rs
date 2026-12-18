@@ -2974,10 +2974,12 @@ async fn install_loader_cmd(
                                 format!("OptiFine {version}")
                             }
                         };
-                        let java_major = quartz_core::modkit::loader_requires_jvm_major(
-                            &loader,
-                            &mc,
-                        );
+                        let java_major = meta::resolve_version_chain(vid)
+                            .ok()
+                            .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                            .unwrap_or_else(|| {
+                                quartz_core::modkit::loader_requires_jvm_major(&loader, &mc)
+                            });
                         let _ = store.create(instance::CreateInstance {
                             id: vid.clone(),
                             name: format!("{mc} · {loader_label}"),
@@ -3065,12 +3067,14 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                         .java_version
                         .as_ref()
                         .map(|j| j.major_version)
+                        .or_else(|| {
+                            meta::resolve_version_chain(&name)
+                                .ok()
+                                .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                        })
                         .unwrap_or_else(|| {
                             // 无 javaVersion 字段的旧版本：1.17+ = Java 17，其余 = 8。
-                            // v0.2.58：Mojang 2026 起改用年份版本号（26.1/26.3…，
-                            // 无 "1." 前缀）—— 此前 "26.3".split('.') 得 minor=3
-                            // 且不满足 starts_with("1.") → 误配 Java 8。年份制式
-                            // 按 26.x 年代现代运行时（21+）处理。
+                            // Mojang 26.x 年份版本号起要求 Java 25。
                             let yearly_modern =
                                 v.id.split('.')
                                     .next()
@@ -3078,7 +3082,7 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                                     .map(|y| y >= 26)
                                     .unwrap_or(false);
                             if yearly_modern {
-                                21
+                                25
                             } else {
                                 let minor: u32 = v
                                     .id

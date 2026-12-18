@@ -120,11 +120,25 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
     // Android：移植版 LWJGL 合并 jar 置于最前，并剔除 Mojang 的 org.lwjgl:*
     //（其 natives-linux so 为 glibc 构建，bionic 加载必败；类路径里的 java 类
     //  也被 lwjgl-glfw-classes.jar 全量替代，避免双实现冲突）。
-    if input.lwjgl_classes_jar.is_some() {
-        classpath.push(input.lwjgl_classes_jar.clone().unwrap());
+    // iOS 的 lwjgl-ios.jar 除 org.lwjgl:* 外还内置了 ca.weblite.objc.*；
+    // Forge 26.4+ 的 ForgeBootstrap / SecureModuleFinder 会将 -cp 全部 jar 转为 JPMS
+    // 自动模块，若同时保留 Mojang osx 规则拉入的 ca.weblite:java-objc-bridge，会触发
+    // split-package ResolutionException (lwjgl.ios vs javaobjectivecbridge)。
+    let lwjgl_bundles_objc_bridge = input
+        .lwjgl_classes_jar
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("lwjgl-ios.jar"))
+        .unwrap_or(false);
+    if let Some(jar) = &input.lwjgl_classes_jar {
+        classpath.push(jar.clone());
     }
     for lib in input.allowed_libs {
         if input.lwjgl_classes_jar.is_some() && lib.name.starts_with("org.lwjgl") {
+            continue;
+        }
+        if lwjgl_bundles_objc_bridge && lib.name.starts_with("ca.weblite:java-objc-bridge") {
             continue;
         }
         if let Some(rel) = meta::library_jar_path(lib) {
@@ -583,6 +597,76 @@ mod tests {
             .classpath
             .iter()
             .any(|p| p.to_string_lossy().contains("brigadier")));
+    }
+
+    #[test]
+    fn ios_lwjgl_strips_java_objc_bridge_to_avoid_jpms_split_package() {
+        let root = std::env::temp_dir().join("qz-jvmops-ios-swap");
+        let v = version();
+        let osx_ctx = ctx();
+        let libs = allowed_libs(&v, &osx_ctx);
+        let account = offline_account("Steve");
+        let inst = root.join("instances/dev");
+        let ios_jar = root.join("ios-lwjgl/lwjgl-ios.jar");
+
+        // iOS：lwjgl-ios.jar 内置 ca.weblite.objc.*，必须剔除 Mojang 的 java-objc-bridge
+        let ios_plan = build_launch_plan(&PlanInputs {
+            ctx: &osx_ctx,
+            version: &v,
+            allowed_libs: &libs,
+            libraries_root: &root.join("libraries"),
+            natives_root: &root.join("natives"),
+            assets_root: &root.join("assets"),
+            versions_root: &root.join("versions"),
+            client_jar_path: None,
+            instance_dir: &inst,
+            account: &account,
+            memory_mb: 2048,
+            java_major: 25,
+            java_path: None,
+            window: None,
+            lwjgl_classes_jar: Some(ios_jar.clone()),
+            quick_play_server: None,
+            skin_server_url: None,
+        })
+        .unwrap();
+
+        assert_eq!(ios_plan.classpath.first().unwrap(), &ios_jar);
+        assert!(ios_plan
+            .classpath
+            .iter()
+            .all(|p| !p.to_string_lossy().contains("org/lwjgl")));
+        assert!(ios_plan
+            .classpath
+            .iter()
+            .all(|p| !p.to_string_lossy().contains("java-objc-bridge")));
+
+        // 桌面 macOS（无 lwjgl-ios.jar）：保留 Mojang 的 java-objc-bridge
+        let mac_plan = build_launch_plan(&PlanInputs {
+            ctx: &osx_ctx,
+            version: &v,
+            allowed_libs: &libs,
+            libraries_root: &root.join("libraries"),
+            natives_root: &root.join("natives"),
+            assets_root: &root.join("assets"),
+            versions_root: &root.join("versions"),
+            client_jar_path: None,
+            instance_dir: &inst,
+            account: &account,
+            memory_mb: 2048,
+            java_major: 25,
+            java_path: None,
+            window: None,
+            lwjgl_classes_jar: None,
+            quick_play_server: None,
+            skin_server_url: None,
+        })
+        .unwrap();
+
+        assert!(mac_plan
+            .classpath
+            .iter()
+            .any(|p| p.to_string_lossy().contains("java-objc-bridge")));
     }
 
     #[test]
