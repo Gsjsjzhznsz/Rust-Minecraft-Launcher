@@ -1,6 +1,7 @@
 //! 内容生态：整合包（Modrinth .mrpack）与 modloader 元数据。
 
 pub mod forge_installer;
+pub mod forge_native;
 pub mod loaders;
 pub mod mrpack;
 
