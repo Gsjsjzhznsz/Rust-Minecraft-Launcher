@@ -9,6 +9,14 @@ static inline double qcPointerAxis(double position, double delta, double extent)
     double next=position+delta;
     return next<0 ? 0 : next>extent-1 ? extent-1 : next;
 }
+// Once a drag leaves the tap radius it cannot turn back into a tap.
+typedef struct { double x,y,start; int eligible; } QCTap;
+static inline int qcTapUpdate(QCTap *tap,double x,double y,double now,int single) {
+    double dx=x-tap->x,dy=y-tap->y;
+    tap->eligible=tap->eligible && single && dx*dx+dy*dy<=36 &&
+                  now>=tap->start && now-tap->start<=0.30;
+    return tap->eligible;
+}
 // Direction bits W A S D. A zero component is valid for cardinal directions.
 static inline unsigned qcDirections(double x,double y) {
     if(!isfinite(x)||!isfinite(y)||x*x+y*y<.35*.35) return 0;

@@ -5,7 +5,8 @@
 static inline int quartzDrawableSize(double width,double height,double scale,int *w,int *h) {
     if(!w || !h || !isfinite(width) || !isfinite(height) || !isfinite(scale) ||
        width<=0 || height<=0 || scale<=0) return 0;
-    double longest=width>height?width:height;
+    if(height>width) { double tmp=width; width=height; height=tmp; }
+    double longest=width;
     if(scale>1280.0/longest) scale=1280.0/longest;
     *w=(int)(width*scale);
     *h=(int)(height*scale);

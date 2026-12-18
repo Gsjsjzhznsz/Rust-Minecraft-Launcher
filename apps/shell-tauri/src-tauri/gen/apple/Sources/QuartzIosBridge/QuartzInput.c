@@ -56,6 +56,15 @@ static void append(int kind,double a,double b) {
     extra[used++]=(QuartzEvent){kind,a,b};
     pthread_cond_signal(&wake);
 }
+// Trackpad motion never changes the direct-touch transition counter.
+// Keep tap position and action together, even if the render thread lags.
+void quartzCursor(double x,double y,double width,double height,int tap) {
+    if(!quartzSurfaceReady() || !(width>0 && height>0) || !isfinite(x) || !isfinite(y)) return;
+    pthread_mutex_lock(&queue.lock);
+    if(!tap && used && extra[used-1].kind==QHover) --used;
+    append(tap?QTap:QHover,normalize(x,width),normalize(y,height));
+    pthread_mutex_unlock(&queue.lock);
+}
 void quartzKey(int hid,int down,int mods,uint32_t scalar) {
     if(hid<0 || hid>255 || !quartzSurfaceReady()) return;
     pthread_mutex_lock(&queue.lock);

@@ -25,6 +25,10 @@
 @implementation CustomControlsViewController
 
 
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return self.onClose ? UIInterfaceOrientationMaskLandscape : [super supportedInterfaceOrientations];
+}
+
 - (void)viewDidLoad
 {
     [super viewDidLoad];

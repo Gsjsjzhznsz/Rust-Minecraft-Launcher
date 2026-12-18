@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+void quartzCursor(double x,double y,double width,double height,int tap);
 void quartzPointer(double x,double y,double width,double height,int transition);
 void quartzSurfaceActive(int active);
 int quartzSurfaceReady(void);

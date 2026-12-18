@@ -62,6 +62,14 @@ static inline int quartzButton(QuartzWindow *w,int index,int down,QuartzEventSin
     unsigned after=w->buttons|w->touchLeft;
     return before==after || send(user,1,down,index<0?0:index);
 }
+static inline int quartzTrackpad(QuartzWindow *w,int x,int y,int tap,QuartzEventSink send,void *user) {
+    if(w->cursorMode==0x34003) return 1;
+    w->virtualX=w->x=x;
+    w->virtualY=w->y=y;
+    if(!send(user,0,x,y)) return 0;
+    if(!tap || w->touchLeft || (w->buttons&1) || w->cursorMode==0x34003) return 1;
+    return quartzButton(w,-1,1,send,user) && quartzButton(w,-1,0,send,user);
+}
 static inline int quartzDispatch(QuartzWindow *w,uint64_t event,QuartzEventSink send,void *user) {
     uint32_t n=event>>32;
     int x=(event>>16)&65535,y=event&65535;

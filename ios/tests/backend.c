@@ -32,6 +32,13 @@ int main(void) {
     QuartzEvent batch[QEventCapacity];
     assert(quartzHID(4)==65 && quartzHID(41)==256 && quartzHID(79)==262);
     assert(quartzHID(225)==340 && quartzKeyLabel(-1,4)=='a');
+    for(int i=0;i<200;i++) quartzCursor(i,0,400,200,0);
+    quartzCursor(200,100,400,200,1);
+    quartzCursor(300,150,400,200,0);
+    assert(quartzDrain(batch,0)==3 && !quartzOverflow());
+    assert(batch[0].kind==QHover && batch[1].kind==QTap && batch[2].kind==QHover);
+    assert(batch[1].a==32768 && batch[1].b==32768 && batch[2].a==49152);
+    assert(!quartz_input_snapshot(&events));
     quartzKey(4,1,1,'A');
     quartzKey(4,1,1,0);
     quartzKey(4,0,0,0);

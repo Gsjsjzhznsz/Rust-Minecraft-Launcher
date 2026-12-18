@@ -44,3 +44,9 @@
 
 - 游戏内三指单击与设置入口共用编辑器。保留长按保存、退出，移除常驻完成按钮。确认游戏后台切换、编辑中打开按键属性、取消与保存后输入恢复。
 - [MousePointer 图像](https://github.com/AngelAuraMC/Amethyst-iOS/tree/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/Assets.xcassets/MousePointer.imageset) 和 [ControlLayout 截图策略](https://github.com/AngelAuraMC/Amethyst-iOS/blob/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/customcontrols/ControlLayout.m) 来自同一上游版本，许可见 Amethyst-COPYING。disableUpdateMask 是非公开属性，发布前复核分发渠道限制与系统兼容性。日志仅说明掩码写入状态，截图效果以真机为准。
+
+## Q10E 输入、横屏和运行时预检
+
+虚拟鼠标的移动与轻点走独立队列，按键和相机仍沿用 Q10D 接口。横屏只约束游戏控制器。重点验证竖持冷启动、左右翻转、三指编辑返回和游戏退出恢复。核对 LANDSCAPE、native surface 与 GAME_SWAP 尺寸。
+
+Q11 前置扫描仅检查 java_runtimes 下最多 64 个非隐藏直接子目录，接受 lib/libjli.dylib 或 lib/jli/libjli.dylib、lib/server/libjvm.dylib 和 lib/modules。跳过符号链接，适用于已解压的模块化运行时。RUNTIME complete 不证明架构、签名、动态加载或 JVM 兼容，未启用外部运行时。
