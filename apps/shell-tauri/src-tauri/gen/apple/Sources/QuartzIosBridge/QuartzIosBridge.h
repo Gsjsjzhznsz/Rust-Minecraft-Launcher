@@ -13,6 +13,7 @@
 //   -5  进程内 JVM 已创建过（同进程二次 JLI_Launch 必崩，需重启 app）
 //   -100 plan_json 解析失败
 //   -101 参数为空（jre_root 缺失）
+//   -102 外部 Java 的 dyld 库签名绕过不可用（需要 JIT/调试会话或系统不支持）
 //   0   JVM 已在本线程启动完成并返回（Prisma 语义：JLI_Launch 的返回值）
 //
 // 进程内 JVM 只能创建一次：任何一次 JLI_Launch（游戏或 headless）后本进程

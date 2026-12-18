@@ -1,12 +1,12 @@
-# Quartz iOS 开发交接｜Q11C 之后
+# Quartz iOS 开发交接｜Q11D 之后
 
-**给下一位开发者**　这是原 Quartz 启动器 iOS 后端的改造记录。读取本文件即可了解目标、证据、代码入口和测试约定。快照对应 [Q11C 源码 2c2a507](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/tree/2c2a507756206279e457fd62cd51449a6842d7c9)。交接文档本身不占用构建编号。
+**给下一位开发者**　这是原 Quartz 启动器 iOS 后端的改造记录。读取本文件即可了解目标、证据、代码入口和测试约定。快照对应 [Q11D 源码](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/tree/新架构)。交接文档本身不占用构建编号。
 
 ## 1. 从这里继续
 
 - 仓库为 [Gsjsjzhznsz/Rust-Minecraft-Launcher](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher)，工作分支为 [新架构](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/tree/新架构)。从该分支最新提交继续。不要再从 main、旧实验分支或历史基线另起工程。
-- 下一次实际构建用 **Q11D**。任务是让 Quartz 使用用户安装在 Documents/java_runtimes 下的 iOS Java 运行时启动原版 1.20.1。最先验收 Java 17，保持相同渲染器、JIT 脚本、游戏版本和存档副本，减少变量。
-- **当前最大阻塞**　Q11B 两台设备均找到外部 Java 17，iOS 拒绝原生库签名，JLI 返回 -4，尚未创建 JVM。Q11C 改进状态显示和下载并发，Actions 成功，测试者明确跳过该版。不要把 Q11C 标为真机通过，也无需先让测试者补测它才能推进。
+- 当前轮为 **Q11D**：外部 Java 17 启动前启用 Amethyst dyld 库签名绕过。最先验收 iPad Air M3 / iPadOS 18.3.2；保持相同渲染器、JIT 脚本、游戏版本和存档副本，减少变量。
+- **当前阻塞**　Q11B 两台设备均找到外部 Java 17，iOS 拒绝原生库签名，JLI 返回 -4，尚未创建 JVM。Q11D 在 JLI 前安装 dyld_fcntl/dyld_mmap 绕过，并要求 JIT 调试会话。Q11C 只是下载状态改进，不能当作真机通过。
 - **重要正对照**　测试者把 Quartz 的 jre17 复制进 Amethyst 的 java_runtimes 后，在同一台 iPad 上成功启动了 1.20.1。该结果支持继续研究外部运行时。它没有证明 Quartz 目前可用，也没有证明另一台设备可复现。
 - 上一个有明确游玩反馈的参考版本是 [Q10F 50df030](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/50df030)。当时使用随 IPA 安装的 Java 17，不能把这个条件偷偷带回 Q11。若要恢复这个基准做对照，单独说明用途并先确认是否改变打包要求。
 - Android、main、已有存档、账户和自定义键位都要保留。不要把凭据、用户标识、容器 UUID、完整原始日志或私人测试对话写入仓库。交接不授予其他人账号权限。
