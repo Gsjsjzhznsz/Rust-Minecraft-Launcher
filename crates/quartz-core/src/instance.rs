@@ -905,15 +905,45 @@ async fn install_forge_like(
     let tmp = std::env::temp_dir().join(format!("qz-loader-installer-{}.jar", std::process::id()));
     std::fs::write(&tmp, &data)?;
 
-    // ④ 版本目录快照（安装后 diff 得到 installer 写入的版本 id）
-    let versions_before = list_dir_names(&crate::paths::versions_dir());
-
-    // ⑤ 无头安装：java -jar installer --installClient <minecraft_dir>
+    // ④ 优先走纯 Rust 免 JIT 注入管线（旧版 1.7.10–1.12.2 全程零 JVM；
+    // 现代 Forge/NeoForge 前 4 步与 binarypatcher 纯 Rust，仅 AutoRenamingTool 走 java -Xint）
     let java = crate::runtime::java_bin(major);
     let mc_dir = crate::paths::minecraft_dir();
+    send_progress(
+        &progress,
+        download_progress("loader-inject", "免 JIT 注入管线执行中", 0, 0, false, None),
+    )
+    .await;
+    if let Ok(report) = crate::modkit::forge_native::run_forge_installer_with_strategy(
+        client,
+        &data,
+        &mc_dir,
+        crate::modkit::forge_native::RenameStrategy::ZeroJitJvm(java.clone()),
+        true,
+    )
+    .await
+    {
+        let _ = std::fs::remove_file(&tmp);
+        let vid = report.version_id;
+        // 补齐 version.json 声明的运行期依赖库（走 Quartz 并发镜像下载器）
+        if let Ok(vjson_text) = std::fs::read_to_string(crate::paths::version_json(&vid)) {
+            if let Ok(profile) = serde_json::from_str::<crate::model::VersionJson>(&vjson_text) {
+                let ctx = standard_rules_ctx();
+                let libs_root = crate::paths::libraries_dir();
+                let tasks = meta_tasks(&profile, &ctx, &libs_root);
+                execute_download_plan(tasks, &progress).await?;
+            }
+        }
+        send_progress(&progress, download_progress("done", &vid, 1, 1, true, None)).await;
+        return Ok(vid);
+    }
+
+    // ⑤ 兜底：若遇到尚未内置的新型 processor，退回官方 installer（仍使用 -Xint 避免 JIT）
+    let versions_before = list_dir_names(&crate::paths::versions_dir());
     let tmp2 = tmp.clone();
     let output = tokio::task::spawn_blocking(move || {
         std::process::Command::new(java)
+            .arg("-Xint")
             .arg("-jar")
             .arg(&tmp2)
             .arg("--installClient")
