@@ -11,6 +11,9 @@ static int sink(void *user,int kind,double a,double b) {
     return 1;
 }
 int main(void) {
+    assert(qcPointerAxis(20,5,100)==25 && qcPointerAxis(5,-12,100)==0);
+    assert(qcPointerAxis(95,10,100)==99 && qcPointerAxis(600,0,400)==399);
+    assert(!qcPointerAxis(NAN,0,100) && !qcPointerAxis(7,0,0));
     assert(quartzFramebufferEvent(UINT64_C(0x1ffffffff),440,956)==((UINT64_C(1)<<32)|(439<<16)|955));
     assert(quartzFramebufferEvent(0x80008000,956,440)==((478<<16)|220));
     assert(quartzFramebufferEvent(0,1,1)==0);

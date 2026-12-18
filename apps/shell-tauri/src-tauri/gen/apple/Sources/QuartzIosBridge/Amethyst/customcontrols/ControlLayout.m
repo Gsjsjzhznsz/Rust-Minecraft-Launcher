@@ -5,10 +5,26 @@
 #import "ControlSubButton.h"
 #import "CustomControlsUtils.h"
 
+// Amethyst ControlLayout f98c413. Optional Core Animation API, game overlay only.
+@interface CALayer (QuartzCaptureMask)
+@property(nonatomic,assign) NSUInteger disableUpdateMask;
+@end
+
 @interface ControlLayout ()
 @end
 
 @implementation ControlLayout
+
+- (BOOL)hideViewFromCapture:(BOOL)hide {
+    CALayer *layer=self.layer;
+    if (![layer respondsToSelector:@selector(disableUpdateMask)] ||
+        ![layer respondsToSelector:@selector(setDisableUpdateMask:)]) return NO;
+    const NSUInteger mask=(1u<<1)|(1u<<4);
+    NSUInteger old=layer.disableUpdateMask;
+    layer.disableUpdateMask=hide ? old|mask : old&~mask;
+    return (layer.disableUpdateMask & mask)==(hide ? mask : 0);
+}
+
 
 - (void)loadControlLayout:(NSMutableDictionary *)layoutDictionary {
     self.layoutDictionary = layoutDictionary;

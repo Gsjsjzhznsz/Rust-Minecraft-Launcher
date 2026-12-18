@@ -9,6 +9,7 @@
 @end
 
 @interface CustomControlsViewController : UIViewController
+@property(nonatomic,copy) void (^onClose)(void);
 
 
 @property(nonatomic) UIGestureRecognizer* currentGesture;

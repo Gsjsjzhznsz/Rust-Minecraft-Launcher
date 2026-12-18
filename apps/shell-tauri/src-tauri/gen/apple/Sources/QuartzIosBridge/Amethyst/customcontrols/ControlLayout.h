@@ -10,6 +10,7 @@
 - (void)loadControlLayout:(NSMutableDictionary *)layoutDictionary;
 - (void)loadControlFile:(NSString *)path;
 - (void)removeAllButtons;
+- (BOOL)hideViewFromCapture:(BOOL)hide;
 
 
 @end

@@ -39,3 +39,8 @@
 ## Q10C 当前键位入口
 
 取代 Q10B 双预设方案。仅保留 v2.2 经典布局，从 Quartz 设置进入编辑器。未启动 JVM 时应能编辑、保存、放弃和恢复。游戏加载同一份 classic-2.2.json。旧版文件和选择不再参与布局决策。保留摇杆、抽屉等作为可添加的控件，不提供第二套预设。验收覆盖安装和冷启动后的一致性。
+
+## Q10D 截图与编辑
+
+- 游戏内三指单击与设置入口共用编辑器。保留长按保存、退出，移除常驻完成按钮。确认游戏后台切换、编辑中打开按键属性、取消与保存后输入恢复。
+- [MousePointer 图像](https://github.com/AngelAuraMC/Amethyst-iOS/tree/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/Assets.xcassets/MousePointer.imageset) 和 [ControlLayout 截图策略](https://github.com/AngelAuraMC/Amethyst-iOS/blob/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/customcontrols/ControlLayout.m) 来自同一上游版本，许可见 Amethyst-COPYING。disableUpdateMask 是非公开属性，发布前复核分发渠道限制与系统兼容性。日志仅说明掩码写入状态，截图效果以真机为准。

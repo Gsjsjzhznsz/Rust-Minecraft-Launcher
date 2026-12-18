@@ -91,21 +91,6 @@
     longpressGesture.delegate=self;
     [self loadControlFile:QCLayoutName];
 
-    // Always keep an exit path, even if a custom layout covers the whole screen.
-    UIButton *done=[UIButton buttonWithType:UIButtonTypeSystem];
-    [done setTitle:@"完成" forState:UIControlStateNormal];
-    done.tintColor=UIColor.whiteColor;
-    done.backgroundColor=[UIColor colorWithWhite:0 alpha:.65];
-    done.layer.cornerRadius=10;
-    done.translatesAutoresizingMaskIntoConstraints=NO;
-    [done addTarget:self action:@selector(actionMenuExit) forControlEvents:UIControlEventTouchUpInside];
-    [self.view insertSubview:done belowSubview:self.navigationBar];
-    [NSLayoutConstraint activateConstraints:@[
-        [done.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [done.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:4],
-        [done.widthAnchor constraintEqualToConstant:76],
-        [done.heightAnchor constraintEqualToConstant:44]
-    ]];
 
 }
 
@@ -119,7 +104,7 @@
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)sender shouldReceiveTouch:(UITouch *)touch {
     if(sender.view==self.ctrlView) {
         if([sender isKindOfClass:UILongPressGestureRecognizer.class])
-            return touch.view==self.ctrlView && self.navigationBar.hidden;
+            return self.navigationBar.hidden;
         return !self.navigationBar.hidden;
     }
     return YES;
@@ -230,14 +215,13 @@
 }
 
 - (void)showControlPopover:(UIGestureRecognizer *)sender {
-    self.currentGesture = sender;
-
     if ([sender isKindOfClass:UILongPressGestureRecognizer.class] && sender.state!=UIGestureRecognizerStateBegan) return;
     if (sender.state != UIGestureRecognizerStateBegan &&
         sender.state != UIGestureRecognizerStateEnded) {
         return;
     }
 
+    self.currentGesture = sender;
     UIMenuController *menuController = [UIMenuController sharedMenuController];
 
     if (![sender.view isKindOfClass:[ControlButton class]]) {
@@ -276,16 +260,16 @@
 
 - (void)actionMenuExit {
     if (!self.undoManager.canUndo && !self.resetPending) {
-        [self dismissViewControllerAnimated:YES completion:nil];
+        [self dismissViewControllerAnimated:YES completion:self.onClose];
         return;
     }
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"保存键位更改？"
         message:nil preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"保存并退出" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        if ([self saveControls]) [self dismissViewControllerAnimated:YES completion:nil];
+        if ([self saveControls]) [self dismissViewControllerAnimated:YES completion:self.onClose];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"放弃更改" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
-        [self dismissViewControllerAnimated:YES completion:nil];
+        [self dismissViewControllerAnimated:YES completion:self.onClose];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];

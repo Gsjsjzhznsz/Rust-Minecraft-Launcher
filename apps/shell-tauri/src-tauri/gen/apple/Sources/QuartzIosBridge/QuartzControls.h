@@ -3,6 +3,12 @@
 #include <math.h>
 #include <stdlib.h>
 #include <ctype.h>
+// Clamp the arrow tip (not its image center) inside the drawable.
+static inline double qcPointerAxis(double position, double delta, double extent) {
+    if (!isfinite(position+delta) || !isfinite(extent) || extent<=1) return 0;
+    double next=position+delta;
+    return next<0 ? 0 : next>extent-1 ? extent-1 : next;
+}
 // Direction bits W A S D. A zero component is valid for cardinal directions.
 static inline unsigned qcDirections(double x,double y) {
     if(!isfinite(x)||!isfinite(y)||x*x+y*y<.35*.35) return 0;
