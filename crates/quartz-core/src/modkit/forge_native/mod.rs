@@ -118,10 +118,23 @@ pub async fn run_forge_installer_with_strategy(
             }
         }
     }
+    let mut client_referenced_paths: HashSet<String> = HashSet::new();
+    for proc in &profile.processors {
+        if !proc.sides.is_empty() && !proc.sides.iter().any(|s| s == "client") {
+            continue;
+        }
+        for arg in &proc.args {
+            let resolved = resolve_arg(arg, &profile, mc_dir, &libs_dir, &data_dir, &mc_jar);
+            if let Ok(rel) = Path::new(&resolved).strip_prefix(&libs_dir) {
+                client_referenced_paths.insert(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
     for lib in &unpack.required_libraries {
         let lower = lib.coord.to_ascii_lowercase();
-        let needed = lower.contains("mcp_config")
-            || lower.contains("neoform")
+        let rel_norm = lib.rel_path.replace('\\', "/");
+        let needed = ((lower.contains("mcp_config") || lower.contains("neoform"))
+            && client_referenced_paths.contains(&rel_norm))
             || jvm_renamer_coords.contains(&lib.coord);
         if !needed {
             continue;
@@ -167,10 +180,17 @@ pub async fn run_forge_installer_with_strategy(
             let key = find_flag(&resolved_args, "--key").unwrap_or("mappings");
             mappings::extract_mcp_data(Path::new(input), key, Path::new(output))?;
             report.executed_processors.push("MCP_DATA".into());
+        } else if jar_lower.contains("installertools") && task_name == "CREATE_PARENTS" {
+            let target = req_flag(&resolved_args, "--target")?;
+            if let Some(parent) = Path::new(target).parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            report.executed_processors.push("CREATE_PARENTS".into());
         } else if jar_lower.contains("installertools") && task_name == "DOWNLOAD_MOJMAPS" {
             let mc_ver = find_flag(&resolved_args, "--version").unwrap_or(&profile.minecraft);
             let output = req_flag(&resolved_args, "--output")?;
-            download_mojmaps(client, mc_dir, mc_ver, Path::new(output)).await?;
+            let sanitize = resolved_args.iter().any(|a| a == "--sanitize");
+            download_mojmaps(client, mc_dir, mc_ver, Path::new(output), sanitize).await?;
             report.executed_processors.push("DOWNLOAD_MOJMAPS".into());
         } else if jar_lower.contains("installertools") && task_name == "MERGE_MAPPING" {
             let left_p = req_flag(&resolved_args, "--left")?;
@@ -197,12 +217,62 @@ pub async fn run_forge_installer_with_strategy(
             let input = req_flag(&resolved_args, "--input")?;
             let output = req_flag(&resolved_args, "--output")?;
             let apply_patches = req_flag(&resolved_args, "--apply-patches")?;
-            let bp = binpatch::apply_neoforge_patch_bundle(
-                Path::new(input),
-                Path::new(apply_patches),
-                Path::new(output),
-                strict_binpatch_checksum,
-            )?;
+            let input_mappings = find_flag(&resolved_args, "--input-mappings");
+            let neoform_data = find_flag(&resolved_args, "--neoform-data");
+
+            let bp = if let Some(mojmaps_path) = input_mappings {
+                // NeoForge 21.x（含 21.11）：先用 Mojmaps（+ 可选 neoform TSRG2 参数映射）纯 Rust 重命名原版 JAR，
+                // 再对重命名后的 JAR 应用 NFPATCHBUNDLE001 二进制补丁包。
+                let moj_text = std::fs::read_to_string(mojmaps_path)?;
+                let moj_rev = mappings::parse_mappings_auto(&moj_text, true)?;
+                let final_map = if let Some(nf_path) = neoform_data {
+                    let nf_map = mappings::parse_tsrg_lzma(Path::new(nf_path))?;
+                    mappings::merge_mappings(&nf_map, &moj_rev, true, true, true)
+                } else {
+                    moj_rev
+                };
+                let tmp_renamed = Path::new(output).with_extension("renamed.tmp.jar");
+                let r = class_renamer::rename_jar_with_options(
+                    Path::new(input),
+                    &tmp_renamed,
+                    &final_map,
+                    class_renamer::RenameOptions {
+                        src_fix: true,
+                        fresh_cp: true,
+                        asm6_mode: false,
+                        strip_sigs: true,
+                    },
+                )?;
+                report.renamed_classes = r.renamed_classes;
+                let mc_ver_opt = if profile.minecraft.is_empty() {
+                    None
+                } else {
+                    Some(profile.minecraft.as_str())
+                };
+                let res = binpatch::apply_neoforge_patch_bundle_with_mc_version(
+                    &tmp_renamed,
+                    Path::new(apply_patches),
+                    Path::new(output),
+                    strict_binpatch_checksum,
+                    mc_ver_opt,
+                );
+                let _ = std::fs::remove_file(&tmp_renamed);
+                res?
+            } else {
+                // NeoForge 26.x+（去混淆时代）：原版 JAR 本身已是 Mojmap，直接应用 NFPATCHBUNDLE001。
+                let mc_ver_opt = if profile.minecraft.is_empty() {
+                    None
+                } else {
+                    Some(profile.minecraft.as_str())
+                };
+                binpatch::apply_neoforge_patch_bundle_with_mc_version(
+                    Path::new(input),
+                    Path::new(apply_patches),
+                    Path::new(output),
+                    strict_binpatch_checksum,
+                    mc_ver_opt,
+                )?
+            };
             report.binpatch_report = Some(bp);
             report
                 .executed_processors
@@ -232,15 +302,34 @@ pub async fn run_forge_installer_with_strategy(
                     let output = req_flag(&resolved_args, "--output")?;
                     let names_p = req_flag(&resolved_args, "--names")?;
                     let src_fix = resolved_args.iter().any(|a| a == "--src-fix");
+                    let reverse = resolved_args.iter().any(|a| a == "--reverse");
+                    let strip_sigs = resolved_args.iter().any(|a| a == "--strip-sigs");
                     let map_set = match &cached_merged_mappings {
-                        Some(m) => m.clone(),
-                        None => mappings::parse_tsrg(&std::fs::read_to_string(names_p)?)?,
+                        Some(m) if !reverse => m.clone(),
+                        _ => mappings::parse_mappings_auto(
+                            &std::fs::read_to_string(names_p)?,
+                            reverse,
+                        )?,
                     };
-                    let r = class_renamer::rename_jar(
+                    let fresh_cp = strip_sigs
+                        || proc
+                            .jar
+                            .split(':')
+                            .nth(2)
+                            .and_then(|v| v.split('.').next())
+                            .and_then(|m| m.parse::<u32>().ok())
+                            .map(|m| m >= 1)
+                            .unwrap_or(false);
+                    let r = class_renamer::rename_jar_with_options(
                         Path::new(input),
                         Path::new(output),
                         &map_set,
-                        src_fix,
+                        class_renamer::RenameOptions {
+                            src_fix,
+                            fresh_cp,
+                            asm6_mode: false,
+                            strip_sigs,
+                        },
                     )?;
                     report.renamed_classes = r.renamed_classes;
                     report.executed_processors.push("class_renamer".into());
@@ -309,11 +398,18 @@ pub async fn run_forge_installer_with_strategy(
             let clean = req_flag(&resolved_args, "--clean")?;
             let output = req_flag(&resolved_args, "--output")?;
             let apply = req_flag(&resolved_args, "--apply")?;
-            let bp = binpatch::apply_binpatches(
+            let bp_opts = binpatch::BinPatchOptions {
+                include_data: resolved_args.iter().any(|a| a == "--data"),
+                include_unpatched: resolved_args.iter().any(|a| a == "--unpatched"),
+                store: resolved_args.iter().any(|a| a == "--store"),
+                marker: find_flag(&resolved_args, "--marker").map(String::from),
+                strict_checksum: strict_binpatch_checksum,
+            };
+            let bp = binpatch::apply_binpatches_with_options(
                 Path::new(clean),
                 Path::new(apply),
                 Path::new(output),
-                strict_binpatch_checksum,
+                &bp_opts,
             )?;
             report.binpatch_report = Some(bp);
             report.executed_processors.push("binarypatcher".into());
@@ -397,6 +493,7 @@ async fn download_mojmaps(
     mc_dir: &Path,
     mc_version: &str,
     output: &Path,
+    sanitize: bool,
 ) -> Result<()> {
     if output.is_file() && std::fs::metadata(output).map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(());
@@ -432,7 +529,14 @@ async fn download_mojmaps(
     if let Some(p) = output.parent() {
         std::fs::create_dir_all(p)?;
     }
-    std::fs::write(output, bytes)?;
+    if sanitize {
+        let text = String::from_utf8(bytes)
+            .map_err(|e| Error::Other(format!("Mojmaps 非 UTF-8: {e}")))?;
+        let parsed = mappings::parse_proguard(&text, false)?;
+        std::fs::write(output, parsed.to_tsrg1())?;
+    } else {
+        std::fs::write(output, bytes)?;
+    }
     Ok(())
 }
 
@@ -764,6 +868,93 @@ mod tests {
                 "=== FORGE 1.12.2 ({dt:.3}s) === version={} legacy={} procs={:?}",
                 rep.version_id, rep.is_legacy, rep.executed_processors
             );
+        }
+    }
+
+    /// 实机全世代攻克对比测试：Forge 26.4.1 + Forge 1.21.1 + NeoForge 21.11.48（100% PureRust, strict=true）。
+    #[tokio::test]
+    #[ignore]
+    async fn bench_compare_all_remaining_eras() {
+        let base = Path::new("/tmp/forge-all");
+        let client = crate::meta::http_client();
+
+        // 1. Forge 26.4.1-68.0.0 (binarypatcher:1.3.4 --data --unpatched --store --marker)
+        {
+            let official = base.join("official-forge-26.4.1");
+            let rust_mc = base.join("rust-forge-26.4.1");
+            let _ = std::fs::remove_dir_all(&rust_mc);
+            std::fs::create_dir_all(rust_mc.join("versions/26.4.1")).unwrap();
+            std::fs::copy(official.join("versions/26.4.1/26.4.1.json"), rust_mc.join("versions/26.4.1/26.4.1.json")).unwrap();
+            std::fs::copy(official.join("versions/26.4.1/26.4.1.jar"), rust_mc.join("versions/26.4.1/26.4.1.jar")).unwrap();
+
+            let installer_bytes = std::fs::read(base.join("forge-26.4.1-installer.jar")).unwrap();
+            let t0 = std::time::Instant::now();
+            let rep = run_forge_installer_native(&client, &installer_bytes, &rust_mc, true)
+                .await
+                .unwrap();
+            let dt = t0.elapsed().as_secs_f64();
+            let bp = rep.binpatch_report.as_ref().unwrap();
+            println!(
+                "=== FORGE 26.4.1 ({dt:.3}s) === version={} procs={:?} total={} patched={} added={} adler_ok={} adler_bad={}",
+                rep.version_id, rep.executed_processors, bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched
+            );
+            assert_eq!(bp.checksum_mismatched, 0);
+        }
+
+        // 2. Forge 1.21.1-52.0.40 (DOWNLOAD_MOJMAPS --sanitize + AutoRenamingTool --reverse --strip-sigs + binarypatcher --data --unpatched)
+        {
+            let official = base.join("official-forge-1.21.1");
+            let rust_mc = base.join("rust-forge-1.21.1");
+            let _ = std::fs::remove_dir_all(&rust_mc);
+            std::fs::create_dir_all(rust_mc.join("versions/1.21.1")).unwrap();
+            std::fs::copy(official.join("versions/1.21.1/1.21.1.json"), rust_mc.join("versions/1.21.1/1.21.1.json")).unwrap();
+            std::fs::copy(official.join("versions/1.21.1/1.21.1.jar"), rust_mc.join("versions/1.21.1/1.21.1.jar")).unwrap();
+            // 复用官方已下载的 sanitized mojmaps（避免重复拉外网）
+            let moj_rel = "libraries/net/minecraft/client/1.21.1/client-1.21.1-mappings.tsrg";
+            std::fs::create_dir_all(rust_mc.join(moj_rel).parent().unwrap()).unwrap();
+            std::fs::copy(official.join(moj_rel), rust_mc.join(moj_rel)).unwrap();
+
+            let installer_bytes = std::fs::read(base.join("forge-1.21.1-installer.jar")).unwrap();
+            let t0 = std::time::Instant::now();
+            let rep = run_forge_installer_native(&client, &installer_bytes, &rust_mc, true)
+                .await
+                .unwrap();
+            let dt = t0.elapsed().as_secs_f64();
+            let bp = rep.binpatch_report.as_ref().unwrap();
+            println!(
+                "=== FORGE 1.21.1 ({dt:.3}s) === version={} procs={:?} renamed={} total={} patched={} added={} adler_ok={} adler_bad={}",
+                rep.version_id, rep.executed_processors, rep.renamed_classes, bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched
+            );
+            assert_eq!(bp.checksum_mismatched, 0);
+        }
+
+        // 3. NeoForge 21.11.48 (DOWNLOAD_MOJMAPS + PROCESS_MINECRAFT_JAR --input-mappings --neoform-data --apply-patches)
+        {
+            let official = base.join("official-neoforge-21.11");
+            let rust_mc = base.join("rust-neoforge-21.11");
+            let _ = std::fs::remove_dir_all(&rust_mc);
+            std::fs::create_dir_all(rust_mc.join("versions/1.21.11")).unwrap();
+            std::fs::copy(official.join("versions/1.21.11/1.21.11.json"), rust_mc.join("versions/1.21.11/1.21.11.json")).unwrap();
+            std::fs::copy(official.join("versions/1.21.11/1.21.11.jar"), rust_mc.join("versions/1.21.11/1.21.11.jar")).unwrap();
+            let moj_rel = "libraries/net/minecraft/client/1.21.11/client-1.21.11-mappings.txt";
+            std::fs::create_dir_all(rust_mc.join(moj_rel).parent().unwrap()).unwrap();
+            std::fs::copy(official.join(moj_rel), rust_mc.join(moj_rel)).unwrap();
+            let nf_rel = "libraries/net/neoforged/neoform/1.21.11-20251209.172050/neoform-1.21.11-20251209.172050-mappings.tsrg.lzma";
+            std::fs::create_dir_all(rust_mc.join(nf_rel).parent().unwrap()).unwrap();
+            std::fs::copy(official.join(nf_rel), rust_mc.join(nf_rel)).unwrap();
+
+            let installer_bytes = std::fs::read(base.join("neoforge-21.11-installer.jar")).unwrap();
+            let t0 = std::time::Instant::now();
+            let rep = run_forge_installer_native(&client, &installer_bytes, &rust_mc, true)
+                .await
+                .unwrap();
+            let dt = t0.elapsed().as_secs_f64();
+            let bp = rep.binpatch_report.as_ref().unwrap();
+            println!(
+                "=== NEOFORGE 21.11.48 ({dt:.3}s) === version={} procs={:?} renamed={} total={} patched={} added={} adler_ok={} adler_bad={}",
+                rep.version_id, rep.executed_processors, rep.renamed_classes, bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched
+            );
+            assert_eq!(bp.checksum_mismatched, 0);
         }
     }
 }

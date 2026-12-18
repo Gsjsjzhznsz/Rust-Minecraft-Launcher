@@ -1553,7 +1553,9 @@ export async function loadLoaderVersions() {
   }
 }
 
-export async function installLoader(version: string) {
+export type ForgeInstallerMode = "rust" | "jvm";
+
+export async function installLoader(version: string, installerMode?: ForgeInstallerMode) {
   const mc = loaderState.mcInput.trim();
   if (!mc) {
     toast("请先输入 MC 版本", "err");
@@ -1564,8 +1566,19 @@ export async function installLoader(version: string) {
   loaderState.percent = 0;
   loaderState.status = null;
   try {
-    await invoke("install_loader_cmd", { mc, loader: loaderState.kind, loaderVersion: version });
-    toast("安装任务已开始，进度实时更新", "ok");
+    await invoke("install_loader_cmd", {
+      mc,
+      loader: loaderState.kind,
+      loaderVersion: version,
+      installerMode: installerMode ?? null,
+    });
+    const modeHint =
+      installerMode === "jvm"
+        ? "（官方 JVM 安装器）"
+        : installerMode === "rust"
+          ? "（Rust 免 JIT 安装器）"
+          : "";
+    toast(`安装任务已开始${modeHint}，进度实时更新`, "ok");
   } catch (e) {
     loaderState.visible = false;
     toast(String(e), "err");

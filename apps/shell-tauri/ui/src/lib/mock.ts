@@ -522,11 +522,12 @@ const commands: Record<string, Cmd> = {
     const mc = String(a?.mc ?? "");
     const loader = String(a?.loader ?? "fabric");
     const loaderVersion = String(a?.loaderVersion ?? "");
+    const installerMode = a?.installerMode === "jvm" ? "官方 JVM 安装器" : "纯 Rust 免 JIT 安装器";
     const artifact = `${mc}-${loader}-${loaderVersion}`;
     void simProgress(
       "loader://progress",
       [
-        { stage: "loader-meta", weight: 30, file: `${loader}-loader-meta.json` },
+        { stage: "loader-inject", weight: 30, file: `${loader} · ${installerMode}` },
         { stage: "libraries", weight: 50, file: `${loader}-libraries（共 24 个）` },
         { stage: "profile", weight: 20, file: artifact },
       ],

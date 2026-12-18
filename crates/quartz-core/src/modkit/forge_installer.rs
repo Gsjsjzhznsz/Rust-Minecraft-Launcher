@@ -370,6 +370,9 @@ fn collect_libraries_from_version_json(vjson: &serde_json::Value) -> Vec<Require
         return out;
     };
     for lib in libs {
+        if lib.get("clientreq").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
         let Some(name) = lib.get("name").and_then(|v| v.as_str()) else {
             continue;
         };

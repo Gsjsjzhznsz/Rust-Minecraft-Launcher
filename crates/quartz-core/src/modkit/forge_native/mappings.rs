@@ -52,6 +52,91 @@ impl MappingSet {
         out
     }
 
+    /// 反转映射方向（`left -> right` 变为 `right -> left`，含方法描述符同步转换）。
+    pub fn reverse(&self) -> MappingSet {
+        let mut rev = MappingSet::default();
+        for (l_cls, r_cls) in &self.classes {
+            rev.classes.insert(r_cls.clone(), l_cls.clone());
+        }
+        for (l_cls, fmaps) in &self.fields {
+            let r_cls = self.map_class(l_cls).to_string();
+            let entry = rev.fields.entry(r_cls).or_default();
+            for (l_f, r_f) in fmaps {
+                entry.insert(r_f.clone(), l_f.clone());
+            }
+        }
+        for (l_cls, mmaps) in &self.methods {
+            let r_cls = self.map_class(l_cls).to_string();
+            let entry = rev.methods.entry(r_cls).or_default();
+            for ((l_m, l_d), r_m) in mmaps {
+                let r_d = self.map_descriptor(l_d);
+                entry.insert((r_m.clone(), r_d), l_m.clone());
+            }
+        }
+        for (l_cls, pmaps) in &self.params {
+            let r_cls = self.map_class(l_cls).to_string();
+            let entry = rev.params.entry(r_cls).or_default();
+            for ((l_m, l_d), plist) in pmaps {
+                let r_m = self
+                    .methods
+                    .get(l_cls)
+                    .and_then(|mm| mm.get(&(l_m.clone(), l_d.clone())))
+                    .cloned()
+                    .unwrap_or_else(|| l_m.clone());
+                let r_d = self.map_descriptor(l_d);
+                let rev_plist = plist
+                    .iter()
+                    .map(|(idx, po, pm)| (*idx, pm.clone(), po.clone()))
+                    .collect();
+                entry.insert((r_m, r_d), rev_plist);
+            }
+        }
+        for (l_cls, l_m, l_d) in &self.static_methods {
+            let r_cls = self.map_class(l_cls).to_string();
+            let r_m = self
+                .methods
+                .get(l_cls)
+                .and_then(|mm| mm.get(&(l_m.clone(), l_d.clone())))
+                .cloned()
+                .unwrap_or_else(|| l_m.clone());
+            let r_d = self.map_descriptor(l_d);
+            rev.static_methods.insert((r_cls, r_m, r_d));
+        }
+        rev
+    }
+
+    /// 序列化为标准 TSRG1 格式（无 `tsrg2` 头，供 Forge 1.21+ `DOWNLOAD_MOJMAPS --sanitize` 使用）。
+    pub fn to_tsrg1(&self) -> String {
+        let mut out = String::with_capacity(1024 * 64);
+        for (l_cls, r_cls) in &self.classes {
+            out.push_str(l_cls);
+            out.push(' ');
+            out.push_str(r_cls);
+            out.push('\n');
+            if let Some(fmap) = self.fields.get(l_cls) {
+                for (l_f, r_f) in fmap {
+                    out.push('\t');
+                    out.push_str(l_f);
+                    out.push(' ');
+                    out.push_str(r_f);
+                    out.push('\n');
+                }
+            }
+            if let Some(mmap) = self.methods.get(l_cls) {
+                for ((l_m, l_d), r_m) in mmap {
+                    out.push('\t');
+                    out.push_str(l_m);
+                    out.push(' ');
+                    out.push_str(l_d);
+                    out.push(' ');
+                    out.push_str(r_m);
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
+
     /// 序列化为 `tsrg2 left right` 格式。
     pub fn to_tsrg2(&self) -> String {
         let mut out = String::with_capacity(1024 * 64);
@@ -143,6 +228,37 @@ pub fn extract_mcp_data(mcp_zip: &Path, key: &str, output: &Path) -> Result<()> 
     }
     std::fs::write(output, bytes)?;
     Ok(())
+}
+
+/// 自动识别 ProGuard `.txt` 或 TSRG/TSRG2 文本并解析（支持 `reverse` 反转）。
+pub fn parse_mappings_auto(text: &str, reverse: bool) -> Result<MappingSet> {
+    let first_data = text
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .find(|l| !l.is_empty() && !l.starts_with('#'));
+    let is_proguard = first_data
+        .map(|l| l.contains(" -> ") && l.ends_with(':'))
+        .unwrap_or(false);
+    if is_proguard {
+        parse_proguard(text, reverse)
+    } else {
+        let m = parse_tsrg(text)?;
+        Ok(if reverse { m.reverse() } else { m })
+    }
+}
+
+/// 读取并解析 LZMA1 压缩的 TSRG/TSRG2 文件（如 NeoForge `neoform-...-mappings.tsrg.lzma`）。
+pub fn parse_tsrg_lzma(path: &Path) -> Result<MappingSet> {
+    let raw = std::fs::read(path)
+        .map_err(|e| Error::Other(format!("无法读取 tsrg.lzma ({}): {e}", path.display())))?;
+    let text_bytes = if raw.starts_with(b"tsrg2 ") {
+        raw
+    } else {
+        crate::modkit::forge_native::binpatch::decompress_lzma1(&raw)?
+    };
+    let text = String::from_utf8(text_bytes)
+        .map_err(|e| Error::Other(format!("tsrg.lzma 解压后非 UTF-8: {e}")))?;
+    parse_tsrg(&text)
 }
 
 /// 解析 TSRG / TSRG2 文本。
