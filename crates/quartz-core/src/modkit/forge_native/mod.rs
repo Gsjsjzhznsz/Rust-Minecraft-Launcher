@@ -274,11 +274,12 @@ pub async fn run_forge_installer_with_strategy(
                         Some(m) => m.clone(),
                         None => mappings::parse_tsrg(&std::fs::read_to_string(srg_p)?)?,
                     };
-                    let r = class_renamer::rename_jar(
+                    let r = class_renamer::rename_jar_with_mode(
                         Path::new(input),
                         Path::new(output),
                         &map_set,
                         false,
+                        true,
                     )?;
                     report.renamed_classes = r.renamed_classes;
                     report
@@ -637,6 +638,35 @@ mod tests {
         let bp = report.binpatch_report.as_ref().unwrap();
         assert_eq!(bp.checksum_matched, 1408);
         assert_eq!(bp.checksum_mismatched, 0);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_compare_forge_1_16_5_pure_rust() {
+        let base = Path::new("/tmp/forge-1165");
+        let official = base.join("official");
+        let rust_mc = base.join("rust");
+        let _ = std::fs::remove_dir_all(&rust_mc);
+        std::fs::create_dir_all(rust_mc.join("versions/1.16.5")).unwrap();
+        std::fs::copy(official.join("versions/1.16.5/1.16.5.json"), rust_mc.join("versions/1.16.5/1.16.5.json")).unwrap();
+        std::fs::copy(official.join("versions/1.16.5/1.16.5.jar"), rust_mc.join("versions/1.16.5/1.16.5.jar")).unwrap();
+        let mcp_rel = "libraries/de/oceanlabs/mcp/mcp_config/1.16.5-20210115.111550/mcp_config-1.16.5-20210115.111550.zip";
+        std::fs::create_dir_all(rust_mc.join(mcp_rel).parent().unwrap()).unwrap();
+        std::fs::copy(official.join(mcp_rel), rust_mc.join(mcp_rel)).unwrap();
+
+        let installer_bytes = std::fs::read(base.join("forge-1.16.5-installer.jar")).unwrap();
+        let client = crate::meta::http_client();
+        let t0 = std::time::Instant::now();
+        let rep = run_forge_installer_native(&client, &installer_bytes, &rust_mc, true)
+            .await
+            .unwrap();
+        let dt = t0.elapsed().as_secs_f64();
+        let bp = rep.binpatch_report.as_ref().unwrap();
+        println!(
+            "=== PURE RUST FORGE 1.16.5 ({dt:.3}s) === procs={:?} slim={} extra={} renamed={} total={} patched={} added={} adler_ok={} adler_bad={} failed={}",
+            rep.executed_processors, rep.slim_classes, rep.extra_entries, rep.renamed_classes,
+            bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched, bp.failed_classes.len()
+        );
     }
 
     /// 多版本实机对比测试：NeoForge 26.4 + Forge 1.16.5（免 JIT 混合）+ Forge 1.12.2。
