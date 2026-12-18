@@ -97,6 +97,7 @@ pub fn start_vanilla(instance_id: Option<String>) -> Result<(), String> {
         3 => "包内 Java 17 或运行库不完整，请重新安装",
         4 => "原版 1.20.1 依赖缺失，请在下载页修复游戏",
         5 => "账号数据不完整，请重新选择账号",
+        6 => "外部 Java 已变更或不可用，请重新选择。下次启动使用内置 Java 17",
         _ => "无法准备 iOS 启动参数，请查看 quartz-probe.log",
     };
     Err(reason.to_string())

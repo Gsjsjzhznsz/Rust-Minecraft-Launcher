@@ -113,17 +113,8 @@ void quartzMouse(int index,int down) {
     append(QMouse,index,!!down);
     pthread_mutex_unlock(&queue.lock);
 }
-// Replace a pending preview as a unit. Never evict keys for transient text.
-void quartzCompose(const uint16_t *text,unsigned length) {
-    if(!quartzSurfaceReady()) return;
-    pthread_mutex_lock(&queue.lock);
-    while(used && extra[used-1].kind==QCompose) --used;
-    if(text && length && length<=96 && used+(int)length<QEventCapacity)
-        for(unsigned i=0;i<length;i++) append(QCompose,text[i],0);
-    append(QCompose,0,1);
-    pthread_mutex_unlock(&queue.lock);
-}
-
+// Only committed UTF-16 reaches this queue. Keep a candidate or phrase
+// together under one lock and skip malformed surrogate halves.
 void quartzCommitText(const uint16_t *text,unsigned length) {
     if(!text || !length || !quartzSurfaceReady()) return;
     pthread_mutex_lock(&queue.lock);

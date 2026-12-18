@@ -56,3 +56,12 @@ Q11 前置扫描仅检查 java_runtimes 下最多 64 个非隐藏直接子目录
 默认文件改为 controlmap/default.json，经典布局仍为唯一内置预设。已有安装首次进入编辑器或启动游戏时迁移，保留旧文件。选用自定义名称后，编辑器与游戏均读取 QuartzActiveControlFile。保存失败应保留原选择与当前编辑内容。预编辑通过 C 队列传递到 GLFW，渲染线程临时替换聚焦的 1.20.1 EditBox 选区，提交前撤回，再走字符回调。映射不匹配时降级为仅提交候选。验收两种编辑入口、取消和连续开关键盘。
 
 Q10F-02 使用 Amethyst f98c413 默认的单次会话策略，适用随包的 Java 17。替换手动绑定的旧脚本，核对 StikDebug 的 Q10F-r2 和 detach=OK。进入游戏后无需重复启用。此回执仅说明调试器断开，不能证明性能提升。对照测试保持同存档副本、视距、资源包和安装方式一致，分开记录冷启动与再次加载。前台停帧时等待 20 秒，导出三份游戏日志和脚本回执。STALL 表示连续轮询未见新帧，后台挂起也可能触发。整个进程暂停时 JVM 自身无法采样。
+
+## Q11A 外部 Java 单次启动
+
+替代 Q10F 的预编辑实验。仅提交选定字符，保留键位和脚本。首次测试使用 [项目 iOS Java 17](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/jre17-ios-arm64-20260708-release.tar.xz)，原始压缩包摘要见 ios/q6b/assets.sh。
+
+- 入口位于 Quartz 设置的 Java 管理。解压到 Documents/java_runtimes/<目录名>/，直接包含 release 和 lib。最多扫描 64 个非隐藏直接子目录。只保存选择的目录名，在交给 JLI 前消耗一次选择。启动前发现选择无效时明确报错并清除选择，避免误将内置运行结果计为外部成功。
+- C 检查 lib/modules、lib/libjli.dylib（或 lib/jli/libjli.dylib）、lib/server/libjvm.dylib。status 0 仅代表薄 Mach-O 结构初检通过，1 缺文件，2 版本不支持或缺少 release，3 架构或平台不符，4 缺少签名结构。只识别 17、21、25，版本可选不保证能运行。选择外部 Java 等同授权该目录内原生代码在应用进程执行。
+- 参考 [Amethyst JavaLauncher](https://github.com/AngelAuraMC/Amethyst-iOS/blob/f98c413/Natives/JavaLauncher.m) 的 JLI 路径和 [Prisma2](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2) 的原生依赖检查。启动 JVM 之前无法调用 Java 的 System.load。外部 JLI 失败后通过本地 dlopen 检查 VM 和 JNI_CreateJavaVM，结果不代表已启动虚拟机。禁止在同一进程混用两套 JVM。
+- 验收依次查 RUNTIME launch=external、JLI LOAD_OK、JLI SYMBOL_OK、RUNTIME feature 与 home_matches=true、GAME_SWAP 和同次世界日志。脚本沿用 Q10F-r2。每次比较保持 Minecraft 版本、存档副本、内存和视距一致。

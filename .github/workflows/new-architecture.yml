@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q10F：Show IME text in game and shorten JIT sessions"
+run-name: "⚠️[PrivateTest]⚠️Q11A：Select external iOS Java runtimes and diagnose native loading"
 on:
   push:
     branches: ['新架构']
@@ -76,6 +76,8 @@ jobs:
           bash ios/q6b/lwjgl.sh
           python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q10F-r2.js
           node ios/tests/session.cjs Quartz-JRE17-Q10F-r2.js
+          zip -j Quartz-JRE17-Q10F-r2.zip Quartz-JRE17-Q10F-r2.js
+          unzip -tq Quartz-JRE17-Q10F-r2.zip
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -98,7 +100,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q10F CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q11A CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -446,7 +448,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q10F-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q11A-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
@@ -468,10 +470,6 @@ jobs:
           path: Quartz-*.ipa
           archive: false
           if-no-files-found: error
-      - name: Package StikDebug script for Safari
-        run: |
-          zip -j Quartz-JRE17-Q10F-r2.zip Quartz-JRE17-Q10F-r2.js
-          unzip -tq Quartz-JRE17-Q10F-r2.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:

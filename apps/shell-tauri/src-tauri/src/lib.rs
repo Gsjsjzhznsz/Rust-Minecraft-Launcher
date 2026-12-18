@@ -1391,6 +1391,20 @@ fn read_log_tail(name: String) -> Result<String, String> {
 // 应用信息
 // ---------------------------------------------------------------------------
 
+#[tauri::command]
+async fn open_ios_runtimes() -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn quartz_ios_runtime_picker() -> std::ffi::c_int;
+        }
+        if unsafe { quartz_ios_runtime_picker() } == 0 {
+            return Ok(());
+        }
+    }
+    Err("请在 iOS 游戏启动前选择 Java，并关闭其他弹窗".into())
+}
+
 // Native UIKit owns the editor and layout. No game session is needed.
 #[tauri::command]
 async fn open_ios_controls() -> Result<(), String> {
@@ -6155,6 +6169,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_meta,
             open_ios_controls,
+            open_ios_runtimes,
             renderer_advice,
             plan_offline,
             offline_login,

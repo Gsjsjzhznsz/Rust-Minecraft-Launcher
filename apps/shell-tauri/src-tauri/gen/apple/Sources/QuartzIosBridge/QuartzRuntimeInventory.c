@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -35,7 +36,37 @@ static unsigned majorVersion(int home) {
     }
     return 0;
 }
+// Thin little-endian arm64 Mach-O. A signature blob is not a trust decision:
+// only dyld at launch can establish acceptance on the installed device.
+static QuartzRuntimeStatus inspect(int parent,const char *name) {
+    int fd=openat(parent,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd<0) return QRIncomplete;
+    struct stat st;
+    uint32_t h[8],cmd[4];
+    int ios=0,signedImage=0;
+    QuartzRuntimeStatus status=QRPlatform;
+    if(fstat(fd,&st) || !S_ISREG(st.st_mode) || read(fd,h,sizeof h)!=sizeof h ||
+       h[0]!=0xfeedfacf || h[1]!=0x0100000c || h[3]!=6 || h[4]>2048 ||
+       h[5]>1048576 || sizeof h+h[5]>(uint64_t)st.st_size) goto done;
+    off_t pos=sizeof h,end=pos+h[5];
+    for(uint32_t i=0;i<h[4];i++) {
+        if(pos+16>end || pread(fd,cmd,sizeof cmd,pos)!=sizeof cmd ||
+           cmd[1]<16 || pos+cmd[1]>end) goto done;
+        if(cmd[0]==0x25 || (cmd[0]==0x32 && cmd[1]>=24 && cmd[2]==2)) ios=1;
+        if(cmd[0]==0x1d && cmd[2]>=(uint64_t)end && cmd[3] &&
+           (uint64_t)cmd[2]+cmd[3]<=(uint64_t)st.st_size) signedImage=1;
+        pos+=cmd[1];
+    }
+    if(pos==end && ios) status=signedImage?QRReady:QRSignature;
+done:
+    close(fd);
+    return status;
+}
+
 int quartzScanRuntimes(const char *documents,void (*report)(const char *)) {
+    return quartzListRuntimes(documents,report,NULL,NULL);
+}
+int quartzListRuntimes(const char *documents,void (*report)(const char *),QuartzRuntimeVisitor visit,void *context) {
     int docs=open(documents,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if(docs<0) return -1;
     mkdirat(docs,"java_runtimes",0700);
@@ -51,13 +82,24 @@ int quartzScanRuntimes(const char *documents,void (*report)(const char *)) {
         int home=folder(fd,entry->d_name);
         if(home<0) continue;
         int lib=folder(home,"lib"),server=folder(lib,"server"),jli=folder(lib,"jli");
-        int launcher=present(lib,"libjli.dylib") || present(jli,"libjli.dylib");
+        struct stat primary;
+        int location=lib>=0 && !fstatat(lib,"libjli.dylib",&primary,AT_SYMLINK_NOFOLLOW)?lib:jli;
+        int launcher=present(location,"libjli.dylib");
         int vm=present(server,"libjvm.dylib"),modules=present(lib,"modules");
         unsigned major=majorVersion(home);
         ++seen;
         complete+=launcher && vm && modules;
+        QuartzRuntimeStatus status=QRIncomplete;
+        if(launcher && vm && modules) {
+            status=QRVersion;
+            if(major==17 || major==21 || major==25) {
+                status=inspect(location,"libjli.dylib");
+                if(status==QRReady) status=inspect(server,"libjvm.dylib");
+            }
+        }
+        if(visit) visit(context,entry->d_name,major,status);
         char msg[160];
-        snprintf(msg,sizeof msg,"RUNTIME candidate=%d java=%u jli=%d jvm=%d modules=%d",seen,major,launcher,vm,modules);
+        snprintf(msg,sizeof msg,"RUNTIME candidate=%d java=%u jli=%d jvm=%d modules=%d status=%d",seen,major,launcher,vm,modules,status);
         report(msg);
         if(jli>=0) close(jli);
         if(server>=0) close(server);
@@ -66,7 +108,25 @@ int quartzScanRuntimes(const char *documents,void (*report)(const char *)) {
     }
     closedir(dir);
     char summary[112];
-    snprintf(summary,sizeof summary,"RUNTIME scanned=%d complete=%d active=bundled-17",seen,complete);
+    snprintf(summary,sizeof summary,"RUNTIME scanned=%d complete=%d",seen,complete);
     report(summary);
     return complete;
+}
+
+#include <dlfcn.h>
+// After an external JLI failure, isolate the VM dependency without starting it.
+void quartzProbeVmLibrary(const char *path,void (*report)(const char *)) {
+    report("RUNTIME vm_probe=begin");
+    void *lib=dlopen(path,RTLD_NOW|RTLD_LOCAL);
+    if(!lib) {
+        const char *err=dlerror();
+        const char *reason="RUNTIME vm_probe=load_error";
+        if(err && (strstr(err,"signature") || strstr(err,"Team ID"))) reason="RUNTIME vm_probe=signature";
+        else if(err && strstr(err,"Library not loaded")) reason="RUNTIME vm_probe=dependency";
+        if(err) fprintf(stderr,"Quartz VM loader: %s\n",err);
+        report(reason);
+        return;
+    }
+    report(dlsym(lib,"JNI_CreateJavaVM")?"RUNTIME vm_probe=symbol_ok":"RUNTIME vm_probe=symbol_missing");
+    dlclose(lib);
 }

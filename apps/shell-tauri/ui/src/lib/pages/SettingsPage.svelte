@@ -443,6 +443,11 @@
         <Icon name="cube" />
         <h3>Java 运行时管理</h3>
       </div>
+      {#if envState.meta?.nativeControls}
+        <p class="page-sub">默认使用内置 Java 17。将可信的 iOS arm64 Java 17、21 或 25 解压至「文件」中的 Quartz 启动器目录。</p>
+        <p class="list-note">java_runtimes/名称/ 下需直接包含 release 和 lib。外部 Java 仅试用一次，能否加载取决于签名与运行时兼容性。</p>
+        <button class="btn btn-primary" onclick={() => invoke("open_ios_runtimes").catch(error => toast(String(error), "err"))}>扫描并选择 Java</button>
+      {:else}
       <p class="page-sub">
         按游戏版本自动选择合适的 Java 大版本（启动前自动下载对应运行时）；也可在此手动预下载。
         离线备用：把 .tar.xz / .zip 放进 <code>quartz-game/jre-import/</code>（文件 App / adb），点「导入」即装（iOS 仅 TrollStore 渠道可导伪签包）。
@@ -487,6 +492,7 @@
         visible={rtState.visible}
         status={null}
       />
+      {/if}
     </div>
 
   <!-- 控制管理分区：v0.2.41 布局库 + 可视化编辑器（FCL/ZL2 对标） -->

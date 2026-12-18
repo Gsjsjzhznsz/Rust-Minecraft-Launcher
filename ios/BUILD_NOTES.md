@@ -1,7 +1,7 @@
-## Quartz iOS · Q10F
+## Quartz iOS · Q11A
 
-- 原版 1.20.1 聚焦的 EditBox 内直接预览拼音，选字或取消时恢复原选区，候选文字只提交一次。其他输入控件保留选字上屏。Keyboard 映射再次触发时收起键盘，无需发送 Esc，不依赖按钮名称或位置。
-- 长按「保存」输入键位名称，默认 default，写入成功后自动应用并关闭。旧版正在使用的经典键位迁移至 controlmap/default.json，遇到不同的同名旧布局会先备份。另存名称不会覆盖其他已有文件。
-- iOS 26+ 使用 Quartz-JRE17-Q10F-r2.js，沿用 Amethyst 的首次映射后断开策略。记录映射耗时与断开回执。持续停帧时额外采样游戏线程。
+- 设置 → Java 管理 → 扫描并选择 Java。默认内置 Java 17，可为下一次启动选择已解压的 iOS arm64 Java 17、21 或 25。仅使用可信来源。尚未验证全部运行时。
+- C 检查目录、版本、动态库平台和签名结构。启动时重新检查目录，记录 JLI 加载结果和实际 Java 版本、路径匹配情况。外部 JLI 加载失败时单独诊断 JVM，保留系统签名检查。
+- 撤销输入法拼音预览，保留候选上屏、Keyboard 开关、布局保存及 Q10F-r2 脚本。游戏和渲染配置不变。
 
-覆盖安装后确认原键位位置。分别从设置和游戏内保存，重开核对名称和位置。在聊天框输入 dan，依次测试改拼音、选字、取消、连续输入和 Keyboard 开关。记录问题时提供 quartz-probe.log、quartz-q10f-jvm.log、quartz-latest.log，输入截图请使用测试文字。
+在「文件」中将运行时解压为 Quartz 启动器目录下的 java_runtimes/名称/release 和 java_runtimes/名称/lib。先试同源 Java 17。选择后从首页正常启动原版 1.20.1，记录是否进入世界。失败后重启验证内置 Java 17。回传 quartz-probe.log、quartz-q11a-jvm.log、同次 quartz-latest.log 和可用的系统崩溃报告。
