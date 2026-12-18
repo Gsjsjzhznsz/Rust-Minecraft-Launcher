@@ -2585,3 +2585,25 @@ index 36befa2e..a6ed3548 100644
                  .map_err(load)?;
              let mut prepared_entries = std::collections::HashMap::new();
              for (_, entries) in crate::boundary::PREPARED_EXPORTS {
+diff --git a/crates/sunrise-client/src/game/modding/mods/mod.rs b/crates/sunrise-client/src/game/modding/mods/mod.rs
+index d8f5c08a..dd99b2d8 100644
+--- a/crates/sunrise-client/src/game/modding/mods/mod.rs
++++ b/crates/sunrise-client/src/game/modding/mods/mod.rs
+@@ -1679,7 +1679,16 @@ impl Game<'_> {
+                     }
+                 };
+                 let m = &package.manifest;
+-                let refused = crate::entry::code_refusal(&m.id);
++                let refused = crate::entry::code_refusal(&m.id).or_else(|| {
++                    if m.native.is_some() && !self.mods.native.built().iter().any(|b| b.id == m.id) {
++                        Some(
++                            "native Rust source mod (.smod) requires desktop/CI compilation and cannot run code on mobile (only pure-content .smod or Sunrise-SDK WASM .smod mods run on iOS/Android)."
++                                .to_owned(),
++                        )
++                    } else {
++                        None
++                    }
++                });
+                 live_switch_of(
+                     path,
+                     &package,

@@ -25,15 +25,17 @@ pub fn spec_from_plan(
     executable_name: String,
     screen: (u32, u32),
 ) -> Result<LaunchSpec, HostError> {
-    let jli_path = {
-        let a = jre_root.join("lib/libjli.dylib");
-        let b = jre_root.join("jli/libjli.dylib");
-        if a.is_file() {
-            a
-        } else {
-            b
-        }
-    };
+    let jli_path = [
+        "lib/libjli.dylib",
+        "lib/jli/libjli.dylib",
+        "jre/lib/jli/libjli.dylib",
+        "jre/lib/libjli.dylib",
+        "jli/libjli.dylib",
+    ]
+    .iter()
+    .map(|rel| jre_root.join(rel))
+    .find(|cand| cand.is_file())
+    .unwrap_or_else(|| jre_root.join("lib/libjli.dylib"));
     let spec = LaunchSpec {
         jre_root,
         jli_path,
@@ -515,5 +517,35 @@ mod tests {
         };
         assert_eq!(rc, -2);
         assert!(out[0] != 0);
+    }
+
+    #[test]
+    fn spec_from_plan_finds_jre8_lib_jli() {
+        let root = std::env::temp_dir().join(format!("qz-ios-host-jre8-{}", std::process::id()));
+        let jli_dir = root.join("lib/jli");
+        let work_dir = root.join("work");
+        let natives_dir = root.join("natives");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&jli_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::create_dir_all(&natives_dir).unwrap();
+        let jli = jli_dir.join("libjli.dylib");
+        std::fs::write(&jli, b"stub").unwrap();
+        let jar = root.join("client.jar");
+        std::fs::write(&jar, b"jar").unwrap();
+        let plan = PlanDto {
+            jvm_args: vec![],
+            classpath: vec![jar.to_string_lossy().into_owned()],
+            main_class: "net.minecraft.client.Minecraft".into(),
+            game_args: vec![],
+            working_dir: work_dir.to_string_lossy().into_owned(),
+            natives_dir: natives_dir.to_string_lossy().into_owned(),
+            log_file: None,
+            verbose: false,
+        };
+        let spec = spec_from_plan(plan, root.clone(), root.clone(), "Quartz".into(), (1280, 720))
+            .expect("JRE 8 lib/jli/libjli.dylib should validate");
+        assert_eq!(spec.jli_path, jli);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

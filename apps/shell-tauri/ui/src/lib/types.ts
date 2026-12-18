@@ -292,7 +292,7 @@ export type PackMetaInfo = {
 };
 
 /* ---- Modrinth 内容生态（与 Rust modrinth.rs 契约一致，snake_case） ---- */
-export type JitRequirement = "none" | "native_build" | "required";
+export type JitRequirement = "none" | "native_build" | "horizon_legacy" | "required";
 
 export type SearchHit = {
   project_id: string;

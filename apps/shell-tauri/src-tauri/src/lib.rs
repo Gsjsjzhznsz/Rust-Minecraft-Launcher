@@ -2319,6 +2319,10 @@ fn find_installed_loader_version(
             (Some(format!("neoforge-{version}")), "neoforge", version.as_str())
         }
         instance::LoaderSpec::Forge { version } => {
+            let legacy_cand = format!("{mc_version}-Forge{version}");
+            if is_version_playable(&legacy_cand) {
+                return Some(legacy_cand);
+            }
             (Some(format!("{mc_version}-forge-{version}")), "forge", version.as_str())
         }
         instance::LoaderSpec::OptiFine { version } => {
@@ -2344,7 +2348,9 @@ fn find_installed_loader_version(
                 continue;
             }
             if let Ok(resolved) = meta::resolve_version_chain(&name) {
-                if resolved.base_id == mc_version && paths::version_jar(&resolved.jar_version).exists() {
+                let mc_prefix = format!("{}-", mc_version.to_ascii_lowercase());
+                let base_matches = resolved.base_id == mc_version || lower.starts_with(&mc_prefix);
+                if base_matches && paths::version_jar(&resolved.jar_version).exists() {
                     matches.push(name);
                 }
             }
@@ -2373,6 +2379,9 @@ fn resolve_instance_version(version_id: &str, instance_id: Option<&str>) -> Stri
         || version_id == inst.id;
     if should_resolve {
         if let Some(loader) = &inst.loader {
+            if inst.id != inst.mc_version && is_version_playable(&inst.id) {
+                return inst.id;
+            }
             if let Some(loader_vid) = find_installed_loader_version(&inst.mc_version, loader) {
                 return loader_vid;
             }
@@ -3562,10 +3571,63 @@ fn chrono_like_id() -> String {
     format!("{n:x}")
 }
 
-/// 删除实例（含目录）。
+/// 删除实例（含实例目录与不再被其他实例引用的 versions/<id> 目录，避免下次刷新时被自动重新导入）。
 #[tauri::command]
 fn delete_instance_cmd(id: String) -> Result<bool, String> {
-    let ok = instances_store().delete(&id).map_err(|e| e.to_string())?;
+    let store = instances_store();
+    let target = store.get(&id).map_err(|e| e.to_string())?;
+    let loader_vid = target.as_ref().and_then(|inst| {
+        inst.loader
+            .as_ref()
+            .and_then(|l| find_installed_loader_version(&inst.mc_version, l))
+    });
+    let ok = store.delete(&id).map_err(|e| e.to_string())?;
+
+    // 收集仍存活实例所依赖的所有版本目录（自身 id、mc_version、加载器版本及 inheritsFrom 基版本），
+    // 仅删除无任何剩余实例引用的 versions/<cand> 目录。
+    let remaining = store.load().unwrap_or_default();
+    let mut protected: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for other in &remaining {
+        protected.insert(other.id.clone());
+        protected.insert(other.mc_version.clone());
+        if let Some(l) = &other.loader {
+            if let Some(vid) = find_installed_loader_version(&other.mc_version, l) {
+                protected.insert(vid.clone());
+                if let Ok(resolved) = meta::resolve_version_chain(&vid) {
+                    protected.insert(resolved.base_id);
+                    protected.insert(resolved.jar_version);
+                }
+            }
+        }
+        if let Ok(resolved) = meta::resolve_version_chain(&other.id) {
+            protected.insert(resolved.base_id);
+            protected.insert(resolved.jar_version);
+        }
+    }
+
+    let mut candidates = Vec::new();
+    candidates.push(id.clone());
+    if let Some(vid) = loader_vid {
+        if !candidates.contains(&vid) {
+            candidates.push(vid);
+        }
+    }
+    let vdir = paths::versions_dir();
+    for cand in candidates {
+        if cand.is_empty()
+            || cand.contains('/')
+            || cand.contains('\')
+            || cand.contains("..")
+            || protected.contains(&cand)
+        {
+            continue;
+        }
+        let target_vdir = vdir.join(&cand);
+        if target_vdir.is_dir() {
+            let _ = std::fs::remove_dir_all(&target_vdir);
+        }
+    }
+
     let mut s = settings::load();
     if s.selected_instance.as_deref() == Some(id.as_str()) {
         s.selected_instance = None;

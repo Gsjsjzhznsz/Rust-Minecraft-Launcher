@@ -343,6 +343,21 @@
     void refreshInstances();
   }
 
+  let deleteContentArmed = $state<string | null>(null);
+  let deleteContentArmTimer: number | undefined;
+  async function handleDeleteContentClick(name: string) {
+    if (deleteContentArmed !== name) {
+      deleteContentArmed = name;
+      window.clearTimeout(deleteContentArmTimer);
+      deleteContentArmTimer = window.setTimeout(() => {
+        if (deleteContentArmed === name) deleteContentArmed = null;
+      }, 4000);
+      return;
+    }
+    deleteContentArmed = null;
+    await deleteContent(name);
+  }
+
   /* ---- 服务器列表 ---- */
   interface ServerEntryL {
     id: string;
@@ -891,9 +906,9 @@
                               {/if}
                               <button
                                 class="btn btn-sm btn-danger"
-                                onclick={() => deleteContent(item.name)}
+                                onclick={() => handleDeleteContentClick(item.name)}
                               >
-                                删除
+                                {deleteContentArmed === item.name ? "确认删除" : "删除"}
                               </button>
                             </span>
                           </div>

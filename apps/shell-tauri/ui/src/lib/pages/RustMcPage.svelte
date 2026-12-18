@@ -77,6 +77,9 @@
     isDir: boolean;
     modifiedAt: number;
     disabled: boolean;
+    compatBadge?: string;
+    compatLevel?: string;
+    compatNote?: string;
   };
 
   type ResTab = "mods" | "resourcepacks" | "shaderpacks" | "saves" | "screenshots";
@@ -1178,6 +1181,14 @@
                 </span>
                 <span class="v-badges">
                   {bytes(item.sizeBytes)}
+                  {#if item.compatBadge}
+                    <span
+                      class="badge {item.compatLevel === 'err' ? 'badge-err' : item.compatLevel === 'warn' ? 'badge-warn' : 'badge-ok'}"
+                      title={item.compatNote ?? ""}
+                    >
+                      {item.compatBadge}
+                    </span>
+                  {/if}
                   {#if item.disabled}
                     <span class="badge badge-warn">已禁用</span>
                   {/if}
