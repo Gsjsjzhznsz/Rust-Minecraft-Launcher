@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q11D：Bypass dyld validation for external Java runtime"
+run-name: "⚠️[PrivateTest]⚠️Q11E：Use persistent JIT26 script for iOS 26 dyld bypass"
 on:
   push:
     branches: ['新架构']
@@ -74,10 +74,10 @@ jobs:
           rustup toolchain install stable --profile minimal & rust_pid=$!
           bash ios/tests/native.sh & native_pid=$!
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q10F-r2.js
-          node ios/tests/session.cjs Quartz-JRE17-Q10F-r2.js
-          zip -j Quartz-JRE17-Q10F-r2.zip Quartz-JRE17-Q10F-r2.js
-          unzip -tq Quartz-JRE17-Q10F-r2.zip
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q11E.js
+          node ios/tests/session.cjs Quartz-JRE17-Q11E.js
+          zip -j Quartz-JRE17-Q11E.zip Quartz-JRE17-Q11E.js
+          unzip -tq Quartz-JRE17-Q11E.zip
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -100,7 +100,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q11D CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q11E CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -367,7 +367,7 @@ jobs:
           rm -rf "$APPDIR/jres"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q10F-r2.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q11E.js "$APPDIR/"
           (
             set -euo pipefail
             tools="$RUNNER_TEMP/quartz-tools"
@@ -447,13 +447,13 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q11D-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q11E-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT" & ipa_check=$!
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q10F-r2[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q11E[.]js$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/|java_runtimes/|bin/javac?$|jmods/|libjli[.]dylib$|libjvm[.]dylib$|lib/modules$)' "$RUNNER_TEMP/ipa-files"; then
             echo "::error::Unexpected extra runtime"
             exit 1
@@ -470,6 +470,6 @@ jobs:
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q10F-r2.zip
+          path: Quartz-JRE17-Q11E.zip
           archive: false
           if-no-files-found: error

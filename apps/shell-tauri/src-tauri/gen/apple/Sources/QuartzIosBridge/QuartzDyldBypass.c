@@ -14,6 +14,7 @@
 #include "QuartzLog.h"
 
 #include <TargetConditionals.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdint.h>
@@ -25,6 +26,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <limits.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -64,6 +67,36 @@ static int qb_os_major(void) {
     return atoi(version);
 }
 
+static int qb_txm_real(void) {
+    DIR *dir = opendir("/private/preboot");
+    if (dir) {
+        struct dirent *entry;
+        char path[PATH_MAX];
+        while ((entry = readdir(dir)) != NULL) {
+            if (strlen(entry->d_name) != 96) continue;
+            snprintf(path, sizeof path,
+                     "/private/preboot/%s/usr/standalone/firmware/FUD/Ap,TrustedExecutionMonitor.img4",
+                     entry->d_name);
+            closedir(dir);
+            return access(path, F_OK) == 0;
+        }
+        closedir(dir);
+    }
+    typedef uint64_t (*MGGetUInt64AnswerFn)(CFStringRef);
+    MGGetUInt64AnswerFn answer = (MGGetUInt64AnswerFn)dlsym(RTLD_DEFAULT, "MGGetSInt64Answer");
+    if (!answer) return 0;
+    CFStringRef key = CFStringCreateWithCString(kCFAllocatorDefault, "ChipID", kCFStringEncodingUTF8);
+    if (!key) return 0;
+    uint64_t chip = answer(key);
+    CFRelease(key);
+    int major = qb_os_major();
+    switch (chip) {
+        case 0x8020: case 0x8027: return 0;
+        case 0x8030: case 0x8101: case 0x8103: return major >= 27;
+        default: return major >= 19;
+    }
+}
+
 static int qb_can_create_rx_map(void) {
     void *map = mmap(NULL, (size_t)getpagesize(), PROT_READ | PROT_WRITE,
                      MAP_ANONYMOUS | MAP_SHARED, -1, 0);
@@ -85,7 +118,7 @@ static QJITFlags qb_get_jit_flags(void) {
             cached = (QJITFlags)strtoul(override + 2, NULL, 2);
         else
             cached = (QJITFlags)strtoul(override, NULL, 0);
-        QB_LOG("Q11D JIT flags override=%x", (unsigned)cached);
+        QB_LOG("Q11E JIT flags override=%x", (unsigned)cached);
         return cached;
     }
     int major = qb_os_major();
@@ -93,7 +126,8 @@ static QJITFlags qb_get_jit_flags(void) {
         cached |= QJIT_FLAG_IS_IOS_26;
         if (!qb_can_create_rx_map()) cached |= QJIT_FLAG_FORCE_MIRRORED;
     }
-    QB_LOG("Q11D JIT flags computed=%x os=%d txm=%d",
+    if (qb_txm_real()) cached |= QJIT_FLAG_HAS_TXM;
+    QB_LOG("Q11E JIT flags computed=%x os=%d txm=%d",
            (unsigned)cached, major, (cached & QJIT_FLAG_HAS_TXM) != 0);
     return cached;
 }
@@ -114,6 +148,9 @@ static unsigned char qb_syscall_sig[] = {0x01, 0x10, 0x00, 0xD4};
 
 static int (*qb_orig_fcntl)(int fildes, int cmd, void *param);
 static int (*qb_redirect_function)(const char *name, void *patch_addr, void *target) = NULL;
+
+void *qb_jit26_prepare_region(void *addr, size_t len);
+void qb_jit26_prepare_patching(void *addr, size_t len);
 
 extern void *__mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset);
 extern int __fcntl(int fildes, int cmd, void *param);
@@ -139,7 +176,7 @@ static int qb_redirect_direct(const char *name, void *patch_addr, void *target) 
                                             sizeof qb_patch, false,
                                             PROT_READ | PROT_WRITE | VM_PROT_COPY);
     if (kr != KERN_SUCCESS) {
-        QB_LOG("Q11D bypass vm_protect RW failed: %s kr=%d", name, (int)kr);
+        QB_LOG("Q11E bypass vm_protect RW failed: %s kr=%d", name, (int)kr);
         return 0;
     }
     qb_memcpy(patch_addr, qb_patch, sizeof qb_patch);
@@ -148,11 +185,48 @@ static int qb_redirect_direct(const char *name, void *patch_addr, void *target) 
     kr = qb_builtin_vm_protect(mach_task_self(), (mach_vm_address_t)patch_addr,
                                sizeof qb_patch, false, PROT_READ | PROT_EXEC);
     if (kr != KERN_SUCCESS) {
-        QB_LOG("Q11D bypass vm_protect RX failed: %s kr=%d", name, (int)kr);
+        QB_LOG("Q11E bypass vm_protect RX failed: %s kr=%d", name, (int)kr);
         return 0;
     }
-    QB_LOG("Q11D bypass hook %s ok", name);
+    QB_LOG("Q11E bypass hook %s ok", name);
     return 1;
+}
+
+// iOS 26+ TXM: ask the live JIT26 debugger to make the dyld page writable,
+// mirror it, then write the branch through the shared mirror.
+static int qb_redirect_mirrored(const char *name, void *patch_addr, void *target) {
+    if (qb_has_flags(QJIT_FLAG_FORCE_MIRRORED | QJIT_FLAG_HAS_TXM))
+        qb_jit26_prepare_patching(patch_addr, sizeof qb_patch);
+    vm_address_t mirrored = 0;
+    vm_prot_t current = 0, maximum = 0;
+    kern_return_t kr = vm_remap(mach_task_self(), &mirrored, sizeof qb_patch, 0,
+                                VM_FLAGS_ANYWHERE, mach_task_self(),
+                                (mach_vm_address_t)patch_addr, false,
+                                &current, &maximum, VM_INHERIT_SHARE);
+    if (kr != KERN_SUCCESS) {
+        QB_LOG("Q11E bypass vm_remap failed: %s kr=%d", name, (int)kr);
+        return 0;
+    }
+    mirrored += (vm_address_t)patch_addr & PAGE_MASK;
+    vm_protect(mach_task_self(), mirrored, sizeof qb_patch, false,
+               VM_PROT_READ | VM_PROT_WRITE);
+    qb_memcpy((void *)mirrored, qb_patch, sizeof qb_patch);
+    *(void **)((char *)mirrored + 16) = target;
+    sys_icache_invalidate(patch_addr, sizeof qb_patch);
+    vm_deallocate(mach_task_self(), mirrored, sizeof qb_patch);
+    QB_LOG("Q11E bypass mirror hook %s ok", name);
+    return 1;
+}
+
+// Amethyst JIT "syscalls": x16=1 prepares a mapping; x16=4 asks the
+// Q11E script to prepare a dyld page for patching.
+__attribute__((noinline, optnone, naked))
+void *qb_jit26_prepare_region(void *addr, size_t len) {
+    __asm__("mov x16, #1\nbrk #0xf00d\nret\n");
+}
+__attribute__((noinline, optnone, naked))
+void qb_jit26_prepare_patching(void *addr, size_t len) {
+    __asm__("mov x16, #4\nbrk #0xf00d\nret\n");
 }
 
 static int qb_search_and_patch(const char *name, char *base, unsigned char *sig,
@@ -165,10 +239,10 @@ static int qb_search_and_patch(const char *name, char *base, unsigned char *sig,
         }
     }
     if (!address) {
-        QB_LOG("Q11D bypass hook %s not found", name);
+        QB_LOG("Q11E bypass hook %s not found", name);
         return 0;
     }
-    QB_LOG("Q11D bypass found %s at %p", name, address);
+    QB_LOG("Q11E bypass found %s at %p", name, address);
     return qb_redirect_function ? qb_redirect_function(name, address, target) : 0;
 }
 
@@ -191,11 +265,26 @@ static void *qb_hooked_mmap(void *addr, size_t len, int prot, int flags, int fd,
     if (map == MAP_FAILED || mprotect(map, len, prot) == -1) {
         if (map != MAP_FAILED) munmap(map, len);
         map = __mmap(addr, len, prot, flags | MAP_PRIVATE | MAP_ANON, 0, 0);
+        if (qb_has_flags(QJIT_FLAG_FORCE_MIRRORED | QJIT_FLAG_HAS_TXM))
+            qb_jit26_prepare_region(map, len);
         void *loaded = __mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, offset);
         if (loaded != MAP_FAILED) {
-            mprotect(map, len, PROT_READ | PROT_WRITE);
-            memcpy(map, loaded, len);
-            mprotect(map, len, prot);
+            if (qb_redirect_function == qb_redirect_direct) {
+                mprotect(map, len, PROT_READ | PROT_WRITE);
+                memcpy(map, loaded, len);
+                mprotect(map, len, prot);
+            } else {
+                vm_address_t mirrored = 0;
+                vm_prot_t current = 0, maximum = 0;
+                if (vm_remap(mach_task_self(), &mirrored, len, 0, VM_FLAGS_ANYWHERE,
+                             mach_task_self(), (mach_vm_address_t)map, false,
+                             &current, &maximum, VM_INHERIT_SHARE) == KERN_SUCCESS) {
+                    vm_protect(mach_task_self(), mirrored, len, false,
+                               VM_PROT_READ | VM_PROT_WRITE);
+                    memcpy((void *)mirrored, loaded, len);
+                    vm_deallocate(mach_task_self(), mirrored, len);
+                }
+            }
             munmap(loaded, len);
         }
     }
@@ -223,22 +312,23 @@ int quartzDyldBypassInstall(void) {
     state = 0;
 
     QJITFlags flags = qb_get_jit_flags();
-    // Q11D ships the direct iOS 18 path.  The iOS 26 mirrored path needs
-    // JIT26PrepareRegionForPatching (script command 4) and a permanently
-    // attached debugger; the Q10F-r2 script is intentionally one-shot, so
-    // selecting the mirror path here would hit an unserviced breakpoint.
     if (flags & QJIT_FLAG_FORCE_MIRRORED) {
-        QB_LOG("Q11D bypass unsupported on mirrored iOS 26 (one-shot JIT script)");
-        return 0;
+        if (!(flags & QJIT_FLAG_HAS_TXM)) {
+            QB_LOG("Q11E bypass unsupported: mirrored non-TXM path needs hardware breakpoints");
+            return 0;
+        }
+        QB_LOG("Q11E bypass using mirrored dyld patching");
+        qb_redirect_function = qb_redirect_mirrored;
+    } else {
+        QB_LOG("Q11E bypass using direct dyld patching");
+        qb_redirect_function = qb_redirect_direct;
     }
-    QB_LOG("Q11D bypass using direct dyld patching");
-    qb_redirect_function = qb_redirect_direct;
 
     signal(SIGBUS, SIG_IGN);
     qb_orig_fcntl = __fcntl;
     char *dyld = qb_dyld_base();
     if (!dyld) {
-        QB_LOG("Q11D bypass dyld base unavailable");
+        QB_LOG("Q11E bypass dyld base unavailable");
         signal(SIGBUS, SIG_DFL);
         return 0;
     }
@@ -268,6 +358,6 @@ int quartzDyldBypassInstall(void) {
     }
     signal(SIGBUS, SIG_DFL);
     state = (mmap_ok && fcntl_ok) ? 1 : 0;
-    QB_LOG("Q11D bypass result mmap=%d fcntl=%d state=%d", mmap_ok, fcntl_ok, state);
+    QB_LOG("Q11E bypass result mmap=%d fcntl=%d state=%d", mmap_ok, fcntl_ok, state);
     return state;
 }

@@ -139,6 +139,7 @@ targets:
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: Security.framework
+      - sdk: CoreFoundation.framework
       - sdk: UIKit.framework
       - sdk: WebKit.framework
       # 联机/UDP（TouchController 回落通道 ::1:12450）与局域网端口探测
