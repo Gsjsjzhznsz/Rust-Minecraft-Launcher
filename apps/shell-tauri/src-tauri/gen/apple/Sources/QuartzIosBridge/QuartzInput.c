@@ -84,6 +84,11 @@ void quartzScroll(double x,double y) {
     append(QScroll,x/40.0,-y/40.0);
     pthread_mutex_unlock(&queue.lock);
 }
+void quartzIconify(int hidden) {
+    pthread_mutex_lock(&queue.lock);
+    if(quartzSurfaceReady()) append(QIconify,hidden,0);
+    pthread_mutex_unlock(&queue.lock);
+}
 void quartzFocus(int active) {
     pthread_mutex_lock(&queue.lock);
     if(!active) memset(held,0,sizeof held);

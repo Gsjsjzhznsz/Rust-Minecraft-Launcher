@@ -1721,8 +1721,8 @@ fn get_game_dir() -> String {
 #[tauri::command]
 fn get_runtime_status(java_major: u32) -> serde_json::Value {
     #[cfg(target_os = "ios")]
-    let selected = if java_major == 17 {
-        ios_bridge::probe_environment()["java_major"].as_u64()
+    let selected = if matches!(java_major, 17 | 21) {
+        ios_bridge::probe_environment(java_major)["java_major"].as_u64()
     } else { None };
     #[cfg(not(target_os = "ios"))]
     let selected: Option<u64> = None;
@@ -4860,11 +4860,17 @@ fn launch_preflight(version_id: String) -> serde_json::Value {
     // 可直接展示「TrollStore JIT 就绪 / 需侧载工具」与运行时下载引导。
     #[cfg(target_os = "ios")]
     {
-        let probe = ios_bridge::preflight_info();
-        // A missing custom selection requires an explicit change in Java settings.
-        pf["runtimeInstalled"] = json!(version_id == "1.20.1" && probe["jre_ready"] == true);
-        pf["runtimeSpecAvailable"] = json!(version_id == "1.20.1" && probe["java_default"] == true && !runtime::is_installed(17));
-        pf["javaMajor"] = json!(17);
+        let Some(required) = ios_bridge::required_java(&version_id) else {
+            pf["runtimeInstalled"] = json!(false);
+            pf["runtimeSpecAvailable"] = json!(false);
+            return pf;
+        };
+        let probe = ios_bridge::preflight_info(required);
+        pf["runtimeInstalled"] = json!(probe["jre_ready"] == true);
+        pf["runtimeSpecAvailable"] = json!(runtime::spec_available(required) && !runtime::is_installed(required));
+        pf["javaMajor"] = json!(required);
+        pf["runtimeDir"] = probe["jre_root"].clone();
+        pf["runtimeVersion"] = json!(runtime::installed_version(required));
         if let Some(obj) = pf.as_object_mut() {
             for (k, v) in probe.as_object().unwrap_or(&serde_json::Map::new()) {
                 obj.insert(k.clone(), v.clone());
@@ -5821,14 +5827,14 @@ async fn launch_game(
     quick_play_server: Option<String>,
     app: AppHandle,
 ) -> Result<(), String> {
-    if version_id != "1.20.1" {
-        return Err("当前 iOS 后端仅支持原版 1.20.1".into());
+    if ios_bridge::required_java(&version_id).is_none() {
+        return Err("当前 iOS 后端支持原版 1.20.1 和 1.21.11".into());
     }
     if quick_play_server.as_deref().is_some_and(|v| !v.trim().is_empty()) {
         return Err("暂不支持快速直连，请从游戏主菜单进入服务器".into());
     }
     emit_launch_phase(&app, "plan", "准备 iOS 游戏环境", 15.0, &version_id);
-    tauri::async_runtime::spawn_blocking(move || ios_bridge::start_vanilla(instance_id))
+    tauri::async_runtime::spawn_blocking(move || ios_bridge::start_vanilla(instance_id, &version_id))
         .await
         .map_err(|e| format!("iOS 启动任务失败：{e}"))?
 }

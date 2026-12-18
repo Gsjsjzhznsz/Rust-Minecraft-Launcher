@@ -5,6 +5,6 @@ JNIEXPORT void JNICALL Java_EntryTest_test(JNIEnv *env,jclass type,jint install)
     active=&f;
     if(install) quartzInstallProfile("Test_01","1234567890abcdef1234567890abcdef",install==1?"0":"synthetic-session-for-test",install==1);
     Java_quartz_ios_runtime_QuartzProbe_runEntry(env,type,(*env)->FindClass(env,"EntryTest$Sink"),
-        (*env)->NewStringUTF(env,"quartz-vanilla"),(*env)->NewStringUTF(env,"assets"));
+        (*env)->NewStringUTF(env,"quartz-vanilla"),(*env)->NewStringUTF(env,"assets"),install==2);
     active=NULL;
 }

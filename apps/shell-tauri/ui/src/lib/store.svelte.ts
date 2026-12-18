@@ -408,7 +408,7 @@ export async function refreshRuntimeBadge() {
   try {
     const st = await invoke<{ installed: boolean; version: string | null; path: string; specAvailable: boolean; selectedMajor?: number | null }>(
       "get_runtime_status",
-      { javaMajor: 17 },
+      { javaMajor: envState.meta?.nativeControls && versionsState.selected === "1.21.11" ? 21 : 17 },
     );
     if (st.selectedMajor != null) {
       const text = st.selectedMajor ? `已选 Java ${st.selectedMajor} · 文件已安装` : "所选 Java 未安装或不可用";
@@ -1164,6 +1164,10 @@ async function launchChecked(quickPlayServer?: string) {
     return;
   }
   try {
+    if (envState.meta?.nativeControls && !["1.20.1", "1.21.11"].includes(versionId)) {
+      toast("当前 iOS 支持原版 1.20.1 和 1.21.11", "warn");
+      return;
+    }
     const pf = await invoke<Preflight>("launch_preflight", { versionId });
     if (!pf.accountOk) {
       toast("请先在「账户」页登录", "err");
@@ -1177,7 +1181,7 @@ async function launchChecked(quickPlayServer?: string) {
     if (!pf.runtimeInstalled) {
       if (envState.meta?.nativeControls) { void refreshRuntimeBadge(); void refreshJavaRuntimes(); }
       if (!pf.runtimeSpecAvailable) {
-        toast(envState.meta?.nativeControls && versionId === "1.20.1"
+        toast(envState.meta?.nativeControls && ["1.20.1","1.21.11"].includes(versionId)
           ? "请在设置 → Java 管理中重新下载或选择可用的 Java"
           : `该版本需要 Java ${pf.javaMajor}，运行时下载源暂未收录`, "err");
         return;

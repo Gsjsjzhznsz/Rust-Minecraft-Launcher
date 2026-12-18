@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q11F：Force iOS 26 TXM onto the mirrored dyld bypass"
+run-name: "⚠️[PrivateTest]⚠️Q12A：Launch vanilla 1.21.11 with Java 21 and retain 1.20.1"
 on:
   push:
     branches: ['新架构']
@@ -100,7 +100,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q11F CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q12A CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -387,9 +387,10 @@ jobs:
           ) & tools_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
-          for module in openal stb tinyfd; do
+          for module in openal stb tinyfd freetype; do
             cp "$RUNNER_TEMP/lwjgl-$module.jar" "$APPDIR/"
             case "$module" in
+              freetype) lib=libfreetype; symbol=_FT_Init_FreeType ;;
               openal) lib=libopenal; symbol=_alcOpenDevice ;;
               stb) lib=liblwjgl_stb; symbol=_Java_org_lwjgl_stb_STBImage_ ;;
               tinyfd) lib=liblwjgl_tinyfd; symbol=_Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ ;;
@@ -447,7 +448,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q11F-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q12A-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload

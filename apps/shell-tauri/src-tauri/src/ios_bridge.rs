@@ -3,7 +3,7 @@ use quartz_core::auth;
 use std::ffi::{c_char, c_int, CString};
 
 extern "C" {
-    fn quartz_ios_probe_environment(out_buf: *mut c_char, out_len: c_int) -> c_int;
+    fn quartz_ios_probe_environment(out_buf: *mut c_char, out_len: c_int, required: u32) -> c_int;
     fn quartz_ios_start_vanilla(
         name: *const c_char,
         uuid: *const c_char,
@@ -11,12 +11,21 @@ extern "C" {
         offline: c_int,
         directory: *const c_char,
         memory: u32,
+        required: u32,
     ) -> c_int;
 }
 
-pub fn probe_environment() -> serde_json::Value {
+pub fn required_java(version: &str) -> Option<u32> {
+    match version {
+        "1.20.1" => Some(17),
+        "1.21.11" => Some(21),
+        _ => None,
+    }
+}
+
+pub fn probe_environment(required: u32) -> serde_json::Value {
     let mut buf = vec![0i8; 4096];
-    let rc = unsafe { quartz_ios_probe_environment(buf.as_mut_ptr() as *mut c_char, 4096) };
+    let rc = unsafe { quartz_ios_probe_environment(buf.as_mut_ptr() as *mut c_char, 4096, required) };
     if rc != 0 {
         return serde_json::json!({ "probe_rc": rc });
     }
@@ -26,12 +35,11 @@ pub fn probe_environment() -> serde_json::Value {
     serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "raw": text }))
 }
 
-pub fn preflight_info() -> serde_json::Value {
-    let p = probe_environment();
+pub fn preflight_info(required: u32) -> serde_json::Value {
+    let p = probe_environment(required);
     serde_json::json!({
         "os": "ios",
         "jit_state": p.get("jit_state").cloned().unwrap_or(serde_json::json!(0)),
-        "java_default": p.get("java_default").cloned().unwrap_or(serde_json::json!(false)),
         "jre_ready": p.get("jre_ready").cloned().unwrap_or(serde_json::json!(false)),
         "jre_root": p.get("jre_root").cloned().unwrap_or(serde_json::json!("")),
         "jvm_used": p.get("jvm_used").cloned().unwrap_or(serde_json::json!(false)),
@@ -51,7 +59,8 @@ pub fn preflight_info() -> serde_json::Value {
     })
 }
 
-pub fn start_vanilla(instance_id: Option<String>) -> Result<(), String> {
+pub fn start_vanilla(instance_id: Option<String>, version: &str) -> Result<(), String> {
+    let required = required_java(version).ok_or("请选择原版 1.20.1 或 1.21.11")?;
     let account = auth::active_account()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "请先选择账号".to_string())?;
@@ -73,12 +82,13 @@ pub fn start_vanilla(instance_id: Option<String>) -> Result<(), String> {
             .get(&id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "实例已不存在，请重新选择".to_string())?;
-        if instance.mc_version != "1.20.1" || instance.loader.is_some() {
-            return Err("请选择原版 1.20.1 实例".into());
+        if instance.mc_version != version || instance.loader.is_some() {
+            return Err(format!("请选择匹配的原版 {version} 实例"));
         }
         (store.instance_dir(&id), instance.memory_mb)
     } else {
-        (quartz_core::paths::game_root().join("quartz-vanilla"), 1536)
+        let folder = if required == 21 { "quartz-vanilla-1.21.11" } else { "quartz-vanilla" };
+        (quartz_core::paths::game_root().join(folder), 1536)
     };
     let directory = field(&directory.to_string_lossy())?;
     let status = unsafe {
@@ -89,6 +99,7 @@ pub fn start_vanilla(instance_id: Option<String>) -> Result<(), String> {
             offline as c_int,
             directory.as_ptr(),
             memory,
+            required,
         )
     };
     let reason = match status {
@@ -96,9 +107,9 @@ pub fn start_vanilla(instance_id: Option<String>) -> Result<(), String> {
         1 => "游戏正在启动或 JVM 已使用，请重启 Quartz",
         2 => "请开启 JIT。使用 StikDebug 时请开启本地 VPN，连接后重试",
         3 => "游戏桥接组件缺失，请检查安装包",
-        4 => "原版 1.20.1 依赖缺失，请在下载页修复游戏",
+        4 => "原版客户端、版本信息或依赖缺失，请在下载页修复游戏",
         5 => "账号数据不完整，请重新选择账号",
-        6 => "请在设置 → Java 管理中下载 Java 17 或重新选择运行时",
+        6 => "请在设置 → Java 管理中下载对应版本的 Java 或重新选择运行时",
         _ => "无法准备 iOS 启动参数，请查看 quartz-probe.log",
     };
     Err(reason.to_string())

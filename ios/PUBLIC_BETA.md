@@ -73,3 +73,7 @@ Q10F-02 使用 Amethyst f98c413 默认的单次会话策略，适用随包的 Ja
 默认启动选择 Documents/java_runtimes/jre17，缺失时从首页走下载预检，再次检查后进入游戏。也可先在设置手动下载。其他目录通过扫描选择，持久化目录名。图形库与游戏内容保留原位置。下载至临时文件后在同目录暂存，校验通过再替换。下载中断后重新下载，不支持断点续传。避免在下载或替换时直接编辑目录。
 
 验收按同一游戏版本先测 17。下载完成后核对 SESSION bundled_jres=0、RUNTIME launch=external、JLI LOAD_OK、RUNTIME feature=17 home_matches=true。若出现 signature_invalid 或 vm_probe=signature，保留 JVM 日志中的 dyld 原因；平台签名校验与归档摘要校验是两个独立阶段。若无法加载，重开应用可重新选择，但本包没有内置运行时可回退。已安装不代表新版 MC 兼容。
+
+## Q12A 双版本验收
+
+按 [Mojang 版本清单](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) 中各版本元数据选择运行时。1.20.1 使用 Java 17 与资源索引 5，1.21.11 使用 Java 21 与索引 29。26.x 的 Java 25 路径尚未启用。两档系统须分别完成冷启动、文字音频、前后台、进世界、保存重进和切换版本回归。桌面模拟到菜单仅证明部分接口兼容。

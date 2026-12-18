@@ -13,6 +13,37 @@ public final class GLFW {
     private static GLFWCursorPosCallbackI cursor;
     private static GLFWMouseButtonCallbackI button;
     private static GLFWWindowSizeCallbackI windowSize;
+    private static GLFWWindowCloseCallbackI closeCallback;
+    private static GLFWWindowIconifyCallbackI iconifyCallback;
+    private static boolean closing;
+    // UIKit has no desktop window manager. Use GLFW_PLATFORM_NULL and keep
+    // the overlay arrow as the fallback for all standard cursor shapes.
+    public static int glfwGetPlatform() { return 0x60005; }
+    public static long glfwCreateStandardCursor(int shape) {
+        return shape>=0x36001 && shape<=0x3600a ? shape : 0;
+    }
+    public static void glfwSetCursor(long id,long handle) {
+        require(id);
+        if(handle!=0 && (handle<0x36001 || handle>0x3600a)) report(0x10004);
+    }
+    // Size constraints cannot resize an iOS fullscreen surface.
+    public static void glfwSetWindowSizeLimits(long id,int minW,int minH,int maxW,int maxH) {
+        require(id);
+        if(minW < -1 || minH < -1 || maxW < -1 || maxH < -1 ||
+           (maxW!=-1 && minW>maxW) || (maxH!=-1 && minH>maxH)) report(0x10004);
+    }
+    public static GLFWWindowCloseCallback glfwSetWindowCloseCallback(long id,GLFWWindowCloseCallbackI cb) {
+        require(id);
+        var old=closeCallback;
+        closeCallback=cb;
+        return old==null?null:GLFWWindowCloseCallback.create(old);
+    }
+    public static GLFWWindowIconifyCallback glfwSetWindowIconifyCallback(long id,GLFWWindowIconifyCallbackI cb) {
+        require(id);
+        var old=iconifyCallback;
+        iconifyCallback=cb;
+        return old==null?null:GLFWWindowIconifyCallback.create(old);
+    }
     // The primary screen and origin are fixed for the lifetime of this surface.
     private static GLFWMonitorCallbackI monitorsChanged;
     private static GLFWWindowPosCallbackI moved;
@@ -36,7 +67,7 @@ public final class GLFW {
     }
     public static void glfwSetWindowIcon(long id,GLFWImage.Buffer images) {
         require(id);
-        System.err.println("Q11F UIKit uses the installed application icon");
+        System.err.println("Q12A UIKit uses the installed application icon");
     }
     private static GLFWFramebufferSizeCallbackI bufferSize;
     private static java.nio.ByteBuffer mode;
@@ -243,6 +274,12 @@ public final class GLFW {
         int count=NativeWindow.pollEvents(window,GLFW.class,seconds);
         if(count<0) throw new IllegalStateException("poll failed");
         received+=count;
+        if(closeCallback!=null) {
+            boolean requested=NativeWindow.closing(window,-1);
+            boolean notify=requested && !closing;
+            closing=requested;
+            if(notify) closeCallback.invoke(window);
+        }
     }
     public static GLFWCursorEnterCallback glfwSetCursorEnterCallback(long id,GLFWCursorEnterCallbackI cb) {
         require(id);
@@ -265,6 +302,7 @@ public final class GLFW {
         if(kind==5 && chars!=null) chars.invoke(window,(int)a,(int)b);
         if(kind==6 && scroll!=null) scroll.invoke(window,a,b);
         if(kind==7 && focus!=null) focus.invoke(window,a!=0);
+        if(kind==11 && iconifyCallback!=null) iconifyCallback.invoke(window,a!=0);
         if(kind==3 && enter!=null) enter.invoke(window,a!=0);
         if(kind==2) {
             if(windowSize!=null) windowSize.invoke(window,(int)a,(int)b);
@@ -284,6 +322,7 @@ public final class GLFW {
         if(button!=null) for(int i=0;i<3;i++) if((mask&(1<<i))!=0) button.invoke(id,i,0,0);
         NativeWindow.destroy(id);
         windowSize=null; bufferSize=null; moved=null; dropped=null;
+        closeCallback=null; iconifyCallback=null; closing=false;
         keys=null; chars=null; scroll=null; focus=null; enter=null; cursor=null; button=null; window=0;
     }
     public static void glfwTerminate() {

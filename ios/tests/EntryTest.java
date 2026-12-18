@@ -5,6 +5,8 @@ public class EntryTest {
         static int called;
         public static void main(String[] args) {
             var a=Arrays.asList(args);
+            if(!a.get(a.indexOf("--version")+1).equals(called==0?"1.20.1":"1.21.11") ||
+               !a.get(a.indexOf("--assetIndex")+1).equals(called==0?"5":"29")) throw new AssertionError(a);
             if(a.size()!=20 || a.contains("--demo") || !a.get(a.indexOf("--username")+1).equals("Test_01") ||
                !a.get(a.indexOf("--accessToken")+1).equals(called==0?"0":"synthetic-session-for-test") ||
                !a.get(a.indexOf("--userType")+1).equals(called==0?"legacy":"msa") ||

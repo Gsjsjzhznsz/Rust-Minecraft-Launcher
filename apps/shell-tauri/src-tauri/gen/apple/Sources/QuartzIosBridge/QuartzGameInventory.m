@@ -22,20 +22,28 @@ static BOOL validSize(long long bytes,id expected) {
     return quartzFileMatches(bytes,[expected isKindOfClass:NSNumber.class] ? [expected longLongValue] : -1);
 }
 
-NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString **firstMissing) {
-    NSString *base=[mc stringByAppendingPathComponent:@"versions/1.20.1/1.20.1"];
+NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString *gameVersion,unsigned required,NSString **firstMissing) {
+    NSString *base=[mc stringByAppendingPathComponent:[NSString stringWithFormat:@"versions/%@/%@",gameVersion,gameVersion]];
     NSString *metadata=[base stringByAppendingPathExtension:@"json"];
     NSDictionary *version=readJSON(metadata);
     long long bytes=fileSize([base stringByAppendingPathExtension:@"jar"]);
     NSDictionary *client=dict(dict(version[@"downloads"])[@"client"]);
-    BOOL vanilla=[version[@"id"] isEqual:@"1.20.1"] &&
+    NSString *index=required==21?@"29":@"5";
+    BOOL vanilla=[version[@"id"] isEqual:gameVersion] &&
+        [dict(version[@"assetIndex"])[@"id"] isEqual:index] &&
+        [dict(version[@"javaVersion"])[@"majorVersion"] isEqual:@(required)] &&
+        !version[@"inheritsFrom"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q11F GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q12A GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
-    if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=@"1.20.1";
+    if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=gameVersion;
     if(!vanilla) return @[];
+    NSString *assetPath=[mc stringByAppendingPathComponent:[NSString stringWithFormat:@"assets/indexes/%@.json",index]];
+    BOOL assets=fileSize(assetPath)>0;
+    quartz_probe_event([NSString stringWithFormat:@"Q12A TARGET version=%@ java=%u assets=%@ index_present=%d",gameVersion,required,index,assets]);
+    if(!assets && firstMissing) *firstMissing=assetPath.lastPathComponent;
     NSMutableOrderedSet<NSString *> *portable=[NSMutableOrderedSet orderedSet];
 
     // Separate platform-specific artifacts and desktop LWJGL from portable libraries.
@@ -64,12 +72,12 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString **firstMissing) {
             missing++;
             if(firstMissing && !*firstMissing) *firstMissing=relative.lastPathComponent;
             if(missing<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q11F LIB_MISMATCH file=%@ expected=%@ actual=%lld",
+                @"Q12A LIB_MISMATCH file=%@ expected=%@ actual=%lld",
                 relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q11F LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        @"Q12A LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
         present,missing,lwjgl,conditional,unknown]);
 
     // The shared Quartz launch_flow already checked and repaired the asset index.

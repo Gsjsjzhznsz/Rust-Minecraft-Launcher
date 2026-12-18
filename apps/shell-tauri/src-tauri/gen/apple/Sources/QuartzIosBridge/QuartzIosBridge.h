@@ -42,7 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
 //   jvm_used         bool（本进程 JVM 是否已创建过）
 //   device_model     UIDevice model（iPad/iPhone）
 //   os_version       iOS 版本串
-int quartz_ios_probe_environment(char *out_buf, int out_len);
+int quartz_ios_probe_environment(char *out_buf, int out_len, unsigned required);
 
 // 启动游戏 JVM（同进程 JLI_Launch）。
 // plan_json 字段（quartz-core LaunchPlan 序列化）：
