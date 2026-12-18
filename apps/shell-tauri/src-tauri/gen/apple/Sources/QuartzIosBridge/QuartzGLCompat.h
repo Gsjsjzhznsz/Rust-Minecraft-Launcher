@@ -29,13 +29,15 @@ static _Thread_local struct {
     int maximum, width, height;
     unsigned maps, unmaps;
 } qgl;
+#include "QuartzCloud.h"
 
 static int quartzGLPrepare(void *lib) {
     memset(&qgl,0,sizeof qgl);
+    qCloudPrepare(lib);
     void (*integer)(unsigned,int *)=dlsym(lib,"glGetIntegerv");
     if(!integer) return 0;
 #define QGL(field,symbol) do { qgl.field=dlsym(lib,#symbol); \
-    if(!qgl.field){LOG("Q12A GL missing " #symbol);return 0;} } while(0)
+    if(!qgl.field){LOG("Q12B GL missing " #symbol);return 0;} } while(0)
     QGL(parameter,glGetBufferParameteriv);
     QGL(range,glMapBufferRange);
     QGL(unmap,glUnmapBuffer);
@@ -58,7 +60,7 @@ static int quartzGLPrepare(void *lib) {
     QGL(programInfo,glGetProgramInfoLog);
 #undef QGL
     integer(0x0D33,&qgl.maximum); // GL_MAX_TEXTURE_SIZE
-    LOG("Q12A GL_COMPAT maxTexture=%d",qgl.maximum);
+    LOG("Q12B GL_COMPAT maxTexture=%d",qgl.maximum);
     return 1;
 }
 
@@ -69,13 +71,13 @@ static void *qMap(unsigned target,unsigned access) {
     qgl.parameter(target,0x8764,&size); // GL_BUFFER_SIZE
     void *ptr=size>0 && flags?qgl.range(target,0,size,flags):NULL;
     if(++qgl.maps<=6 || !ptr)
-        LOG("Q12A GL_MAP target=%x bytes=%d flags=%u ok=%d",target,size,flags,ptr!=NULL);
+        LOG("Q12B GL_MAP target=%x bytes=%d flags=%u ok=%d",target,size,flags,ptr!=NULL);
     return ptr;
 }
 
 static unsigned char qUnmap(unsigned target) {
     unsigned char ok=qgl.unmap(target);
-    if(++qgl.unmaps<=6 || !ok) LOG("Q12A GL_UNMAP target=%x ok=%d",target,ok);
+    if(++qgl.unmaps<=6 || !ok) LOG("Q12B GL_UNMAP target=%x ok=%d",target,ok);
     return ok;
 }
 
@@ -124,7 +126,7 @@ static int qDialect(int version) {
         qgl.status(id,0x8B81,&status);
         if(!status){
             qgl.info(id,sizeof reason-1,NULL,reason);
-            LOG("Q12A DIALECT %d stage=%d failed=%s",version,i,reason);
+            LOG("Q12B DIALECT %d stage=%d failed=%s",version,i,reason);
             goto cleanup;
         }
         qgl.attach(program,id);
@@ -134,7 +136,7 @@ static int qDialect(int version) {
     if(!ok){
         char reason[512]={0};
         qgl.programInfo(program,sizeof reason-1,NULL,reason);
-        LOG("Q12A DIALECT %d link failed=%s",version,reason);
+        LOG("Q12B DIALECT %d link failed=%s",version,reason);
     }
 cleanup:
     qgl.deleteProgram(program);
@@ -146,10 +148,10 @@ cleanup:
 static int quartzChooseDialect(void) {
     const int candidates[]={330,150};
     for(int i=0;i<2;i++) if(qDialect(candidates[i])){
-        LOG("Q12A DIALECT selected=%d",candidates[i]);
+        LOG("Q12B DIALECT selected=%d",candidates[i]);
         return 1;
     }
-    LOG("Q12A no compatible shader dialect");
+    LOG("Q12B no compatible shader dialect");
     return 0;
 }
 
@@ -181,6 +183,7 @@ static void qSource(unsigned id,int count,const char *const *strings,const int *
         offset+=n;
     }
     copy[total]=0;
+    if(qCloudSource(id,copy)){free(copy);return;}
     const char *body=qBody(copy);
     if(body && qgl.prefix){
         size_t n=total-(size_t)(body-copy);
@@ -191,7 +194,7 @@ static void qSource(unsigned id,int count,const char *const *strings,const int *
         copy[length]=0;
         const char *src=copy;
         qgl.source(id,1,&src,&length);
-        if(++qgl.converted==1) LOG("Q12A GLSL 150 translation active");
+        if(++qgl.converted==1) LOG("Q12B GLSL 150 translation active");
         free(copy);
         return;
     }
@@ -207,8 +210,8 @@ static void qCompile(unsigned id) {
     if(!ok){
         char reason[768]={0};
         qgl.info(id,sizeof reason-1,NULL,reason);
-        LOG("Q12A GL_COMPILE_FAIL shader=%u reason=%s",id,reason);
-    } else if(++qgl.compiled%16==0) LOG("Q12A GL_COMPILED count=%u translated=%u",qgl.compiled,qgl.converted);
+        LOG("Q12B GL_COMPILE_FAIL shader=%u reason=%s",id,reason);
+    } else if(++qgl.compiled%16==0) LOG("Q12B GL_COMPILED count=%u translated=%u",qgl.compiled,qgl.converted);
 }
 
 static void qParameterf(unsigned target,unsigned pname,float value) {
@@ -218,6 +221,8 @@ static void qParameterf(unsigned target,unsigned pname,float value) {
 }
 
 static void *quartzGLResolve(const char *name,void *original) {
+    if(cloud.bind && !strcmp(name,"glBindTexture")) return (void *)qCloudBind;
+    if(cloud.bind && !strcmp(name,"glTexBuffer")) return (void *)qCloudBuffer;
     if(!strcmp(name,"glShaderSource")) return (void *)qSource;
     if(!strcmp(name,"glCompileShader")) return (void *)qCompile;
     if(!strcmp(name,"glTexParameterf")) return (void *)qParameterf;

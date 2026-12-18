@@ -8,6 +8,47 @@ extern unsigned eglInitialize(void *,int *,int *),eglBindAPI(unsigned);
 extern unsigned eglChooseConfig(void *,const int *,void **,int,int *);
 extern void *eglCreateContext(void *,void *,void *,const int *);
 extern unsigned eglMakeCurrent(void *,void *,void *,void *);
+// Exercise the actual pixel-unpack path on a Mesa GL 3.3 context.
+static void testCloud(void *lib) {
+    void (*gen)(int,unsigned *)=dlsym(lib,"glGenTextures");
+    void (*buffers)(int,unsigned *)=dlsym(lib,"glGenBuffers");
+    void (*data)(unsigned,ptrdiff_t,const void *,unsigned)=dlsym(lib,"glBufferData");
+    void (*readback)(unsigned,int,unsigned,unsigned,void *)=dlsym(lib,"glGetTexImage");
+    unsigned (*error)(void)=dlsym(lib,"glGetError");
+    assert(gen && buffers && data && readback && error);
+    unsigned id=qgl.createShader(0x8B31);
+    const char *shader="#version 330\nuniform isamplerBuffer CloudFaces;\n"
+        "void main(){gl_Position=vec4(texelFetch(CloudFaces, gl_VertexID));}";
+    qSource(id,1,&shader,NULL);
+    qgl.compile(id);
+    int ok=0;
+    qgl.status(id,0x8B81,&ok);
+    assert(ok && cloud.enabled);
+    qgl.deleteShader(id);
+    unsigned tex,b[2];
+    gen(1,&tex);
+    buffers(2,b);
+    qCloudBind(QBufferTexture,tex);
+    unsigned char input[3072],output[3072];
+    for(int i=0;i<3072;i++) input[i]=(unsigned char)(i*13);
+    int sizes[]={3,1024,1027,3072};
+    for(int i=0;i<4;i++) {
+        cloud.buffer(QUnpack,b[0]);
+        data(QUnpack,sizes[i],input,0x88E4);
+        cloud.buffer(QUnpack,b[1]);
+        cloud.store(0x0CF5,8);
+        cloud.store(0x0CF2,17);
+        qCloudBuffer(QBufferTexture,QR8I,b[0]);
+        int x=0;
+        cloud.integer(0x88EF,&x); assert((unsigned)x==b[1]);
+        cloud.integer(0x0CF5,&x); assert(x==8);
+        cloud.integer(0x0CF2,&x); assert(x==17);
+        memset(output,0,sizeof output);
+        readback(QArrayTexture,0,0x8D94,0x1400,output);
+        assert(!error() && !memcmp(input,output,sizes[i]));
+    }
+    LOG("Cloud upload and state restoration OK");
+}
 int main(int argc,char **argv) {
     assert(argc==2);
     int n;
@@ -22,6 +63,7 @@ int main(int argc,char **argv) {
     assert(lib && quartzGLPrepare(lib) && (atoi(argv[1])==330?quartzChooseDialect():qDialect(150)));
     assert(qgl.prefix && strstr(qgl.prefix,argv[1]));
     assert(quartzGLResolve("glShaderSource",NULL)==(void *)qSource);
+    if(getenv("QUARTZ_TEST_CLOUD")) { testCloud(lib); return 0; }
     char name[256],src[65536],reason[1024];
     int total=0,failed=0;
     while(scanf("%255s",name)==1){

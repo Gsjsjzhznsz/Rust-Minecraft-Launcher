@@ -1,4 +1,4 @@
-# Quartz iOS 开发交接｜Q12A
+# Quartz iOS 开发交接｜Q12B
 
 ## 1. 从这里继续
 
@@ -7,8 +7,9 @@
 |阶段|证据与任务|
 |---|---|
 |Q11 已收口|Q11D 日志确认外置 Java 17，测试者确认 Q11F 在 iOS 27 可用。保留运行时加载机制。|
-|Q12A 待真机|原版 1.21.11 + 外置 Java 21 + ANGLE。Linux Mesa GL 3.3 模拟已到首次辅助页和主菜单，尚未验证 iOS、真实音频和存档。旧版 1.20.1 + Java 17 保留。|
-|下一次尝试 Q12B|先读第 8 节并定位两版本最早分歧。确认失败层后一起排查同类接口。若双端通过则优先评估渲染器。|
+|Q12A 真机|1.21.11 + 外置 Java 21 已出图。ANGLE Metal 缺失 ANGLE_texelFetch 导致 clouds、flat_clouds 链接失败，资源加载终止。|
+|Q12B 待真机|QuartzCloud.h 将原版云层的 R8I 缓冲纹理映射为单层数组纹理。Mesa 通过菜单和上传回读。先检查 CLOUD shader，再进世界检查 CLOUD upload 和两种云层效果。|
+|下一轮 Q12C|若失败先看首条 Metal 编译错误、必需管线清单、上传记录和 GL 错误。确认是否在世界渲染前。|
 
 ### 家法与代码规范
 
@@ -21,7 +22,7 @@
 每轮在 ios/BUILD_NOTES.md 顶部按以下结构新增，历史记录保留。长期验收更新 ios/PUBLIC_BETA.md，实测构建耗时写入 ios/BUILD_TIMING.md。公开说明用通用兼容性描述，不包含私人对话和设备昵称。
 
 ```md
-## Quartz iOS · Q12B
+## Quartz iOS · Q12C
 
 - 现象与已确认原因
 - 改动范围与保留行为
@@ -164,8 +165,8 @@ Documents/
 ## 7. 如何构建、检查、回报
 
 1. 确认工作树与分支，检查远端有无后续提交。只在新架构上工作。保留可回溯的源码提交，不强推、不重写历史。不要擅自删分支、合并 main 或操作其他人的提交。
-2. 每次尝试递进新号，包括失败重建。Q12A 后接 Q12B，不复用、不加 -02 或 -03。
-3. 提交和 Actions 标题格式为 `⚠️[PrivateTest]⚠️Q12B：Short English summary`。仓库公开可见，不写私人指令、私人机型定向修复或聊天内容。构建说明沿用 ios/BUILD_NOTES.md 的简洁格式，详细依据和验收记入长期文档。
+2. 每次尝试递进新号，包括失败重建。Q12B 后接 Q12C，不复用、不加 -02 或 -03。
+3. 提交和 Actions 标题格式为 `⚠️[PrivateTest]⚠️Q12C：Short English summary`。仓库公开可见，不写私人指令、私人机型定向修复或聊天内容。构建说明沿用 ios/BUILD_NOTES.md 的简洁格式，详细依据和验收记入长期文档。
 4. 同步工作流标题、IPA 文件名、日志版本、Java 测试断言和构建标记。脚本未改就保留旧脚本文件名。新架构工作流监听该分支的 ios/q2/build.txt 变动，也支持手动触发。一次提交只触发一次，不要在推送命中后再手动重复派发。单独更新文档不改标记。
 5. 交付一个 IPA 和一个供 Safari 下载的 JS ZIP。不打 TIPA，不构建 Sunrise 或 RustMC 引擎，不随包携带 Java。Actions 中的构建机 JDK 用于编译 Java 辅助组件和测试。区分下载产物与工作流内部缓存。
 6. 每轮检查 C 迁移、重复桥、内存与启动时序、日志、工作流耗时。看 Host input digest、主机静态库缓存、Cargo、前端缓存、Xcode、下载和排队耗时。历史反馈有 4 分 32 秒与 36 分钟的差别，不能根据修改行数判断快慢。不要把 Homebrew、Node 或工具安装目录直接塞进仓库。
@@ -200,10 +201,10 @@ cargo test -p quartz-core --lib runtime::tests
 
 ## 8. 下一次真机测试清单
 
-1. 使用 Q12A IPA 和原有脚本环境。保留存档备份，从设置下载 Java 21，下载原版 1.21.11 并新建独立实例。冷启动，点击原启动游戏按钮。
+1. 使用 Q12B IPA 和原有脚本环境。保留存档备份，从设置下载 Java 21，下载原版 1.21.11 并新建独立实例。冷启动，点击原启动游戏按钮。
 2. 核对预检和 JVM 实际版本、Java 目录、游戏目录、客户端 SHA1、资源索引 29。若未到 JLI 先查下载和选择。进 JVM 后优先找首个异常、缺失类、FreeType、GLFW 或着色器错误。
 3. 首次辅助功能页继续到菜单，检查文字、声音、键鼠、切后台恢复。创建新世界，移动、保存退出，重启重进。勿用新版打开旧存档。结束进程后用 1.20.1、Java 17 和索引 5 回归。
-4. 收集 quartz-probe.log、quartz-q12a-jvm.log、quartz-latest.log，异常时附 crash-reports、hs_err 或 .ips（若有），注明卡点及等待时间。分享前去除账号凭据。
+4. 收集 quartz-probe.log、quartz-q12b-jvm.log、quartz-latest.log，异常时附 crash-reports、hs_err 或 .ips（若有），注明卡点及等待时间。分享前去除账号凭据。
 
 ## 9. 后续路线与合并条件
 

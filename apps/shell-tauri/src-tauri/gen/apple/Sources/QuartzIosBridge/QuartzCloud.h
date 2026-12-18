@@ -1,0 +1,102 @@
+#pragma once
+// Vanilla 1.21.11 uses one signed byte per texel. ANGLE Metal lacks
+// texelFetch(isamplerBuffer, int). A single array layer avoids disturbing
+// the game's cached GL_TEXTURE_2D bindings. No CPU copy or readback.
+enum { QBufferTexture=0x8C2A, QArrayTexture=0x8C1A, QUnpack=0x88EC, QR8I=0x8231 };
+static _Thread_local struct {
+    void (*bind)(unsigned,unsigned), (*buffer)(unsigned,unsigned), (*sampler)(unsigned,unsigned);
+    void (*integer)(unsigned,int *), (*store)(unsigned,int), (*param)(unsigned,unsigned,int);
+    void (*image)(unsigned,int,int,int,int,int,int,unsigned,unsigned,const void *);
+    void (*upload)(unsigned,int,int,int,int,int,int,int,unsigned,unsigned,const void *);
+    void (*native)(unsigned,unsigned,unsigned);
+    unsigned enabled, uploads;
+} cloud;
+
+static void qCloudPrepare(void *lib) {
+    memset(&cloud,0,sizeof cloud);
+    cloud.bind=dlsym(lib,"glBindTexture");
+    cloud.buffer=dlsym(lib,"glBindBuffer");
+    cloud.sampler=dlsym(lib,"glBindSampler");
+    cloud.integer=dlsym(lib,"glGetIntegerv");
+    cloud.store=dlsym(lib,"glPixelStorei");
+    cloud.param=dlsym(lib,"glTexParameteri");
+    cloud.image=dlsym(lib,"glTexImage3D");
+    cloud.upload=dlsym(lib,"glTexSubImage3D");
+    cloud.native=dlsym(lib,"glTexBuffer");
+}
+
+static void qCloudBind(unsigned target,unsigned texture) {
+    if(!cloud.enabled || target!=QBufferTexture) {
+        cloud.bind(target,texture);
+        return;
+    }
+    cloud.bind(QArrayTexture,texture);
+    if(texture) {
+        int unit=0;
+        cloud.integer(0x84E0,&unit);
+        if(unit>=0x84C0) cloud.sampler((unsigned)(unit-0x84C0),0);
+    }
+}
+
+static void qCloudBuffer(unsigned target,unsigned format,unsigned buffer) {
+    if(!cloud.enabled || target!=QBufferTexture) {
+        if(cloud.native) cloud.native(target,format,buffer);
+        return;
+    }
+    if(!buffer) return;
+    if(format!=QR8I) { LOG("Q12B CLOUD unsupported format=%x",format); return; }
+    int previous=0,size=0;
+    cloud.integer(0x88EF,&previous);
+    cloud.buffer(QUnpack,buffer);
+    qgl.parameter(QUnpack,0x8764,&size);
+    int rows=size/1024,tail=size%1024;
+    if(size<=0 || rows+(tail!=0)>qgl.maximum) {
+        cloud.buffer(QUnpack,previous);
+        LOG("Q12B CLOUD invalid bytes=%d",size);
+        return;
+    }
+    const unsigned keys[]={0x0CF5,0x0CF2,0x0CF3,0x0CF4,0x806D,0x806E};
+    int saved[6];
+    for(int i=0;i<6;i++) {
+        cloud.integer(keys[i],&saved[i]);
+        cloud.store(keys[i],i==0?1:0);
+    }
+    cloud.param(QArrayTexture,0x2801,0x2600);
+    cloud.param(QArrayTexture,0x2800,0x2600);
+    cloud.param(QArrayTexture,0x813D,0);
+    cloud.buffer(QUnpack,0);
+    cloud.image(QArrayTexture,0,QR8I,1024,rows+(tail!=0),1,0,0x8D94,0x1400,NULL);
+    cloud.buffer(QUnpack,buffer);
+    if(rows) cloud.upload(QArrayTexture,0,0,0,0,1024,rows,1,0x8D94,0x1400,NULL);
+    if(tail) cloud.upload(QArrayTexture,0,0,rows,0,tail,1,1,0x8D94,0x1400,(void *)(size_t)(rows*1024));
+    for(int i=0;i<6;i++) cloud.store(keys[i],saved[i]);
+    cloud.buffer(QUnpack,previous);
+    if(++cloud.uploads<=3) LOG("Q12B CLOUD upload=%u bytes=%d",cloud.uploads,size);
+}
+
+// Replace only the vanilla declaration and its fetches, including FLAT variants.
+static int qCloudSource(unsigned id,char *src) {
+    static const char decl[]="uniform isamplerBuffer CloudFaces;";
+    static const char replacement[]="uniform isampler2DArray CloudFaces;\n"
+        "ivec4 quartzFace(isampler2DArray t,int i){return texelFetch(t,ivec3(i%1024,i/1024,0),0);}\n";
+    char *p=strstr(src,decl);
+    if(!p) return 0;
+    if(!cloud.bind || !cloud.buffer || !cloud.sampler || !cloud.integer || !cloud.store ||
+       !cloud.param || !cloud.image || !cloud.upload || qgl.maximum<1024) {
+        LOG("Q12B CLOUD missing array texture support");
+        return 0;
+    }
+    char *rest=p+sizeof decl-1;
+    unsigned count=0;
+    for(char *f=rest;(f=strstr(f,"texelFetch(CloudFaces,"));f+=10) {
+        memcpy(f,"quartzFace",10);
+        count++;
+    }
+    if(!count) return 0;
+    const char *parts[]={src,replacement,rest};
+    int lengths[]={(int)(p-src),(int)sizeof replacement-1,(int)strlen(rest)};
+    qgl.source(id,3,parts,lengths);
+    cloud.enabled=1;
+    LOG("Q12B CLOUD shader=%u fetches=%u",id,count);
+    return 1;
+}

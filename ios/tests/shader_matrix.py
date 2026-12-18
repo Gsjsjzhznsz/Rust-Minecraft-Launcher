@@ -20,6 +20,8 @@ with tempfile.TemporaryDirectory() as tmp:
     exe = tmp + '/matrix'
     subprocess.run(['cc','-Wall','-Werror','-Iapps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge',
                     'ios/tests/shader_matrix.c','-l:libEGL.so.1','-ldl','-o',exe],check=True)
+    subprocess.run([exe,"330"], check=True, env=dict(os.environ,EGL_PLATFORM="surfaceless",
+                   LIBGL_ALWAYS_SOFTWARE="1",QUARTZ_TEST_CLOUD="1"))
     for dialect in ('330','150'):
         subprocess.run([exe,dialect],input=data,check=True,
                        env=dict(os.environ,EGL_PLATFORM='surfaceless',LIBGL_ALWAYS_SOFTWARE='1'))
