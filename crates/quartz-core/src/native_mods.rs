@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 pub const SUNRISE_INDEX_URL: &str = "https://sunrise-org.github.io/sunrise-mods/v2/index.signed";
 pub const SUNRISE_SITE_BASE: &str = "https://sunrise-org.github.io/sunrise-mods/";
+pub const SUNRISE_WASM_AOT_INDEX_URL: &str =
+    "https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/wasm-aot-index.json";
 pub const HORIZON_INDEX_URL: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
 pub const NCLR_INDEX_BASE: &str = "https://nclauncher.top/api/v1/registry/";
 pub const NCLR_ROOT_URL: &str = "https://nclauncher.top/api/v1/registry/root.json";
@@ -1024,6 +1026,142 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String> {
     Ok(resp.text().await?)
 }
 
+
+// ---------------------------------------------------------------------------
+// 4. Quartz CI 每日预编译 Sunrise 26.3 WASM AOT 叠加层 (`wasm-aot-index.json`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct WasmAotIndex {
+    #[serde(default)]
+    engine_commit: String,
+    #[serde(default)]
+    mods: HashMap<String, WasmAotEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WasmAotEntry {
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    mod_id: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    asset_name: String,
+    #[serde(default)]
+    download_url: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    built_at: String,
+}
+
+/// 将 `sunrise-aot-mods` CI 每日自动预编译的 WASM AOT `.smod` 索引叠加到原生模组列表上：
+/// 匹配到的 `NativeBuild` 模组自动升级为 `JitRequirement::None`（移动端免 JIT 直跑），
+/// 并在版本列表首位插入可直接下载的 WASM AOT `.smod` 产物。
+pub fn apply_wasm_aot_overlay(projects: &mut [NormalizedProject], raw_json: &str) -> usize {
+    let Ok(idx) = serde_json::from_str::<WasmAotIndex>(raw_json) else {
+        return 0;
+    };
+    if idx.mods.is_empty() {
+        return 0;
+    }
+
+    let mut by_key: HashMap<String, &WasmAotEntry> = HashMap::new();
+    for (k, entry) in &idx.mods {
+        if entry.download_url.is_empty() {
+            continue;
+        }
+        by_key.insert(k.to_ascii_lowercase(), entry);
+        if !entry.slug.is_empty() {
+            by_key.insert(entry.slug.to_ascii_lowercase(), entry);
+        }
+        if !entry.mod_id.is_empty() {
+            by_key.insert(entry.mod_id.to_ascii_lowercase(), entry);
+        }
+    }
+
+    let mut upgraded = 0usize;
+    for proj in projects.iter_mut() {
+        if proj.hit.jit_requirement != JitRequirement::NativeBuild {
+            continue;
+        }
+        let matched = by_key
+            .get(&proj.hit.slug.to_ascii_lowercase())
+            .or_else(|| by_key.get(&proj.hit.project_id.to_ascii_lowercase()))
+            .copied();
+        let Some(entry) = matched else {
+            continue;
+        };
+
+        proj.hit.jit_requirement = JitRequirement::None;
+        proj.hit.package_format = ".smod (AOT WASM)".to_string();
+        proj.hit.jit_label = "AOT WASM · 移动端直跑".to_string();
+        proj.hit.jit_note = if idx.engine_commit.is_empty() {
+            "已由 Quartz CI 每日自动预编译为 Sunrise 26.3 WASM AOT（无需 JIT，iOS / Android 直接运行）"
+                .to_string()
+        } else {
+            format!(
+                "已由 Quartz CI 自动预编译为 Sunrise 26.3 WASM AOT（引擎 {}，无需 JIT，iOS / Android 直接运行）",
+                idx.engine_commit
+            )
+        };
+
+        for existing in &mut proj.versions {
+            existing.version.featured = false;
+        }
+
+        let filename = if !entry.asset_name.is_empty() {
+            entry.asset_name.clone()
+        } else {
+            filename_from_url(
+                &entry.download_url,
+                &format!("{}-{}-wasm.smod", proj.hit.slug, entry.version),
+            )
+        };
+        let mut hashes = BTreeMap::new();
+        if !entry.sha256.is_empty() {
+            hashes.insert("sha256".to_string(), entry.sha256.clone());
+        }
+        let ver_num = if entry.version.is_empty() {
+            "wasm-aot".to_string()
+        } else {
+            format!("{}-wasm-aot", entry.version)
+        };
+        let aot_version = NormalizedVersion {
+            version: ProjectVersion {
+                id: format!("{}:{ver_num}", proj.hit.project_id),
+                name: format!("{} {} (WASM AOT)", proj.hit.title, entry.version),
+                version_number: ver_num,
+                changelog: "Quartz CI 自动预编译 Sunrise 26.3 WASM AOT 移动端直跑包".to_string(),
+                game_versions: vec!["26.3".to_string()],
+                loaders: vec!["sunrise-wasm-aot".to_string()],
+                date_published: entry.built_at.clone(),
+                featured: true,
+                downloads: proj.hit.downloads,
+                files: vec![VersionFile {
+                    url: entry.download_url.clone(),
+                    filename,
+                    primary: true,
+                    size: entry.size,
+                    hashes,
+                }],
+                dependencies: Vec::new(),
+            },
+            mirrors: Vec::new(),
+        };
+        proj.versions.insert(0, aot_version);
+        if !entry.built_at.is_empty() {
+            proj.hit.date_modified = entry.built_at.clone();
+        }
+        upgraded += 1;
+    }
+    upgraded
+}
+
 pub async fn load_index(
     client: &reqwest::Client,
     source: NativeRegistry,
@@ -1034,11 +1172,19 @@ pub async fn load_index(
     let projects = match source {
         NativeRegistry::Sunrise => {
             let raw = fetch_text(client, SUNRISE_INDEX_URL).await?;
-            parse_sunrise_signed_index(&raw)?
+            let mut projects = parse_sunrise_signed_index(&raw)?;
+            if let Ok(aot_raw) = fetch_text(client, SUNRISE_WASM_AOT_INDEX_URL).await {
+                apply_wasm_aot_overlay(&mut projects, &aot_raw);
+            }
+            projects
         }
         NativeRegistry::Horizon => {
             let raw = fetch_text(client, HORIZON_INDEX_URL).await?;
-            parse_horizon_index(&raw)?
+            let mut projects = parse_horizon_index(&raw)?;
+            if let Ok(aot_raw) = fetch_text(client, SUNRISE_WASM_AOT_INDEX_URL).await {
+                apply_wasm_aot_overlay(&mut projects, &aot_raw);
+            }
+            projects
         }
         NativeRegistry::Nclr => {
             let root_raw = fetch_text(client, NCLR_ROOT_URL).await?;
@@ -1640,5 +1786,70 @@ UGXhhAEvSOZy2e3BfnH4OE2l+cCqN0hyllX8xbKcgu1DtTuahdZCHMb7eeebn4pXvixAJbcTIGJRTYFS
         assert_eq!(mods[0].hit.jit_requirement, JitRequirement::HorizonLegacy);
         assert_eq!(mods[0].hit.package_format, ".hmod (NCLR Horizon ABI)");
         assert_eq!(mods[0].versions[0].mirrors.len(), 1);
+    }
+
+    #[test]
+    fn overlays_sunrise_wasm_aot_index_onto_native_mods() {
+        let sunrise_raw = r#"untrusted comment: test
+RWSxxx
+trusted comment: test
+sig
+{
+  "projects": [
+    {
+      "id": "p_appleskin",
+      "slug": "appleskin",
+      "kind": "native-mod",
+      "name": "AppleSkin",
+      "summary": "Food HUD",
+      "authors": ["arismoko"],
+      "categories": ["hud"],
+      "downloads": 1000,
+      "releases": [
+        {
+          "version": "0.3.6",
+          "published": "2026-12-01",
+          "sunrise": "26.3",
+          "file": {
+            "url": "https://example.com/appleskin-0.3.6.smod",
+            "size": 10000,
+            "sha256": "orig"
+          }
+        }
+      ]
+    }
+  ],
+  "revoked": []
+}"#;
+        let mut projects = parse_sunrise_signed_index(sunrise_raw).unwrap();
+        assert_eq!(projects[0].hit.jit_requirement, JitRequirement::NativeBuild);
+
+        let aot_json = r#"{
+          "schema": 1,
+          "engine_commit": "8be3979f",
+          "mods": {
+            "appleskin": {
+              "slug": "appleskin",
+              "mod_id": "appleskin",
+              "version": "0.3.6",
+              "asset_name": "appleskin-0.3.6-wasm.smod",
+              "download_url": "https://github.com/Gsjsjzhznsz/sunrise-aot-mods/releases/download/wasm-aot-latest/appleskin-0.3.6-wasm.smod",
+              "sha256": "deadbeef",
+              "size": 98765,
+              "built_at": "2026-12-18T20:00:00+00:00"
+            }
+          }
+        }"#;
+        let count = apply_wasm_aot_overlay(&mut projects, aot_json);
+        assert_eq!(count, 1);
+        assert_eq!(projects[0].hit.jit_requirement, JitRequirement::None);
+        assert_eq!(projects[0].hit.package_format, ".smod (AOT WASM)");
+        assert_eq!(projects[0].versions.len(), 2);
+        assert!(projects[0].versions[0].version.featured);
+        assert!(!projects[0].versions[1].version.featured);
+        assert_eq!(
+            projects[0].versions[0].version.files[0].filename,
+            "appleskin-0.3.6-wasm.smod"
+        );
     }
 }
