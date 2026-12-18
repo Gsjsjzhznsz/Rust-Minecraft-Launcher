@@ -109,15 +109,21 @@ object GameIpc {
      *  —— 按下期间 cursor 移动直转 touch MOVED，菜单拖动指针跟手）。 */
     private var sunrisePointerDown: Boolean = false
 
+    /** SunriseGameView 移动虚拟光标或直触时同步坐标，避免控件按钮/滚轮落到 (0,0)。 */
+    fun syncCursor(x: Float, y: Float) {
+        lastCursorX = x
+        lastCursorY = y
+    }
+
     fun cursor(x: Float, y: Float) {
         if (sunriseDirect) {
             lastCursorX = x
             lastCursorY = y
-            // 按下期间 → touch MOVED（sunrise-embed PointerRouter 主指针
-            // 语义：拖动即移动指针，菜单拖选/列表滚动跟手）。
-            if (sunrisePointerDown) {
-                GameSunriseActivity.nativeTouchJNI(x, y, 1 /* PHASE_MOVED */, 0L)
-            }
+            GameSunriseActivity.nativeTouchJNI(
+                x, y,
+                if (sunrisePointerDown) 1 /* PHASE_MOVED */ else 4 /* PHASE_HOVER */,
+                1L
+            )
             return
         }
         if (sdlDirect) {
@@ -134,18 +140,11 @@ object GameIpc {
         if (sunriseDirect) {
             val pressed = if (action == 1) 1 else 0
             if (button == 0) {
-                // 左键 → 主指针 touch 相位（BEGAN/ENDED 自带坐标点击语义
-                // —— PointerRouter：BEGAN=pointer_move+左键 down）。
                 sunrisePointerDown = pressed == 1
-                GameSunriseActivity.nativeTouchJNI(
-                    lastCursorX, lastCursorY,
-                    if (pressed == 1) 0 else 2, // BEGAN / ENDED
-                    0L
-                )
-            } else {
-                // 右/中键 → 独立 mouse 通道（GLFW 口径按钮直转）。
-                GameSunriseActivity.nativeMouseJNI(button, pressed)
             }
+            // 所有鼠标键（含左键）统一走 nativeMouseJNI：
+            // 菜单态指针已由 PHASE_HOVER 定位，世界态无需把指针瞬移回 (0,0)。
+            GameSunriseActivity.nativeMouseJNI(button, pressed)
             return
         }
         if (sdlDirect) {

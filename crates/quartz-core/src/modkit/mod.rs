@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------
 
 pub const FABRIC_META: &str = "https://meta.fabricmc.net/v2";
-pub const QUILT_META: &str = "https://meta.quiltmc.org/v2";
+pub const QUILT_META: &str = "https://meta.quiltmc.org/v3";
 pub const NEOFORGE_MAVEN: &str = "https://maven.neoforged.net/releases";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
