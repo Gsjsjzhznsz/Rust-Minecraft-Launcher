@@ -1,15 +1,16 @@
 //! 纯 Rust JVM `.class` 字节码重命名器（等价 `ForgeAutoRenamingTool` / `AutoRenamingTool`）：
-//! 完整解析 JVM ClassFile（0xCAFEBABE），基于全 JAR 类继承树解析重写：
-//! - 常量池（Class / Fieldref / Methodref / InterfaceMethodref / MethodType / InvokeDynamic）
-//! - 类/字段/方法定义名称与描述符
-//! - 属性表（Signature / SourceFile / InnerClasses / EnclosingMethod / Record / Annotations /
-//!   Code 内的 LocalVariableTable 与 LocalVariableTypeTable）
+//! 完整实现 ASM 9 `ClassWriter(classReader, 0)` 追加式常量池与访问序语义，
+//! 以及 `--ann-fix`、`--ids-fix`、`--src-fix`、`--record-fix` 全部转换规则：
+//! - 常量池 `#1..#(N-1)` 与原始 `BootstrapMethods` 表 `#0..#(M-1)` 保持原样，所有新/映射符号按 ASM `ClassReader.accept()` 顺序去重追加
+//! - 完整重写类头、属性（InnerClasses/EnclosingMethod/Signature/SourceFile/Annotations/NestHost/NestMembers/PermittedSubclasses/Record）、
+//!   字段、方法、Code 字节码指令（含 ldc/ldc_w 宽化、Fieldref/Methodref/InterfaceMethodref/Class/InvokeDynamic）、
+//!   TryCatchBlock、StackMapTable (`ITEM_Object`)、LocalVariableTable/LocalVariableTypeTable（含 TSRG2 参数名映射）
 //! 全程零 JVM / 零 JIT，可直接在任意平台（含无 JIT 的 iOS / Android）运行。
 
 use crate::error::{Error, Result};
 use crate::modkit::forge_native::jarsplitter::forge_fixed_datetime;
 use crate::modkit::forge_native::mappings::MappingSet;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
@@ -25,33 +26,51 @@ pub struct RenameReport {
 /// 类继承图（obf_class -> [super_class, interfaces...]），用于查找父类/接口的字段与方法映射。
 #[derive(Debug, Default)]
 struct ClassHierarchy {
+    /// super_class (Option) + interfaces (Vec)
+    super_class: HashMap<String, String>,
+    interfaces: HashMap<String, Vec<String>>,
     parents: HashMap<String, Vec<String>>,
+    /// 每个类的访问标志（用于判断是否为接口等）
+    access: HashMap<String, u16>,
 }
 
 impl ClassHierarchy {
+    /// JVMS §5.4.3.2 字段解析顺序：本类 -> 直接/间接超接口 -> 父类（递归）。
     fn resolve_field<'a>(
         &self,
         mappings: &'a MappingSet,
         owner: &str,
         name: &str,
     ) -> Option<&'a str> {
-        let mut queue = VecDeque::new();
-        let mut visited = HashSet::new();
-        queue.push_back(owner);
-        visited.insert(owner);
-        while let Some(cur) = queue.pop_front() {
+        fn dfs<'a>(
+            h: &ClassHierarchy,
+            mappings: &'a MappingSet,
+            cur: &str,
+            name: &str,
+            visited: &mut HashSet<String>,
+        ) -> Option<&'a str> {
+            if !visited.insert(cur.to_string()) {
+                return None;
+            }
             if let Some(mapped) = mappings.fields.get(cur).and_then(|m| m.get(name)) {
                 return Some(mapped.as_str());
             }
-            if let Some(ps) = self.parents.get(cur) {
-                for p in ps {
-                    if visited.insert(p.as_str()) {
-                        queue.push_back(p.as_str());
+            if let Some(ifcs) = h.interfaces.get(cur) {
+                for ifc in ifcs {
+                    if let Some(found) = dfs(h, mappings, ifc, name, visited) {
+                        return Some(found);
                     }
                 }
             }
+            if let Some(sc) = h.super_class.get(cur) {
+                if let Some(found) = dfs(h, mappings, sc, name, visited) {
+                    return Some(found);
+                }
+            }
+            None
         }
-        None
+        let mut visited = HashSet::new();
+        dfs(self, mappings, owner, name, &mut visited)
     }
 
     fn resolve_method<'a>(
@@ -75,6 +94,36 @@ impl ClassHierarchy {
                 .and_then(|m| m.get(&(name.to_string(), desc.to_string())))
             {
                 return Some(mapped.as_str());
+            }
+            if let Some(ps) = self.parents.get(cur) {
+                for p in ps {
+                    if visited.insert(p.as_str()) {
+                        queue.push_back(p.as_str());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_params<'a>(
+        &self,
+        mappings: &'a MappingSet,
+        owner: &str,
+        name: &str,
+        desc: &str,
+    ) -> Option<&'a [(u32, String, String)]> {
+        let mut queue = VecDeque::new();
+        let mut visited = HashSet::new();
+        queue.push_back(owner);
+        visited.insert(owner);
+        while let Some(cur) = queue.pop_front() {
+            if let Some(plist) = mappings
+                .params
+                .get(cur)
+                .and_then(|m| m.get(&(name.to_string(), desc.to_string())))
+            {
+                return Some(plist.as_slice());
             }
             if let Some(ps) = self.parents.get(cur) {
                 for p in ps {
@@ -112,7 +161,15 @@ pub fn rename_jar(
         let mut bytes = Vec::with_capacity(entry.size() as usize);
         entry.read_to_end(&mut bytes)?;
         if name.ends_with(".class") {
-            if let Ok((this_cls, parents)) = parse_class_header(&bytes) {
+            if let Ok((this_cls, access, super_cls, ifcs)) = parse_class_header(&bytes) {
+                let mut parents = Vec::with_capacity(ifcs.len() + 1);
+                if let Some(sc) = super_cls {
+                    parents.push(sc.clone());
+                    hierarchy.super_class.insert(this_cls.clone(), sc);
+                }
+                parents.extend(ifcs.iter().cloned());
+                hierarchy.interfaces.insert(this_cls.clone(), ifcs);
+                hierarchy.access.insert(this_cls.clone(), access);
                 hierarchy.parents.insert(this_cls, parents);
             }
         }
@@ -153,7 +210,7 @@ pub fn rename_jar(
     Ok(report)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum CpEntry {
     Empty,
     Utf8(String),
@@ -175,12 +232,36 @@ enum CpEntry {
     Package(u16),
 }
 
-struct CpPool {
+/// 等价 ASM `SymbolTable`（基于 `ClassReader` 预填充，只追加不原地修改旧槽位）。
+struct SymbolTable {
     entries: Vec<CpEntry>,
-    utf8_index: HashMap<String, u16>,
+    /// 所有可去重符号表索引：`(CpEntry) -> slot_index`
+    index: HashMap<CpEntry, u16>,
+    /// 原始 + 追加的 BootstrapMethods：`(bsm_ref_cp_idx, Vec<bsm_arg_cp_idx>)`
+    bsms: Vec<(u16, Vec<u16>)>,
+    bsm_index: HashMap<(u16, Vec<u16>), u16>,
 }
 
-impl CpPool {
+impl SymbolTable {
+    fn from_parsed(entries: Vec<CpEntry>, bsms: Vec<(u16, Vec<u16>)>) -> Self {
+        let mut index = HashMap::with_capacity(entries.len() * 2);
+        for (i, e) in entries.iter().enumerate().skip(1) {
+            if !matches!(e, CpEntry::Empty) {
+                index.entry(e.clone()).or_insert(i as u16);
+            }
+        }
+        let mut bsm_index = HashMap::with_capacity(bsms.len() * 2);
+        for (i, b) in bsms.iter().enumerate() {
+            bsm_index.entry(b.clone()).or_insert(i as u16);
+        }
+        Self {
+            entries,
+            index,
+            bsms,
+            bsm_index,
+        }
+    }
+
     fn get_utf8(&self, idx: u16) -> Option<&str> {
         match self.entries.get(idx as usize) {
             Some(CpEntry::Utf8(s)) => Some(s.as_str()),
@@ -190,12 +271,11 @@ impl CpPool {
 
     fn get_class_name(&self, idx: u16) -> Option<&str> {
         match self.entries.get(idx as usize) {
-            Some(CpEntry::Class(name_idx)) => self.get_utf8(*name_idx),
+            Some(CpEntry::Class(ni)) => self.get_utf8(*ni),
             _ => None,
         }
     }
 
-    #[allow(dead_code)]
     fn get_nat(&self, idx: u16) -> Option<(&str, &str)> {
         match self.entries.get(idx as usize) {
             Some(CpEntry::NameAndType(n, d)) => Some((self.get_utf8(*n)?, self.get_utf8(*d)?)),
@@ -203,40 +283,155 @@ impl CpPool {
         }
     }
 
-    fn intern_utf8(&mut self, s: String) -> u16 {
-        if let Some(&idx) = self.utf8_index.get(&s) {
+    fn intern(&mut self, entry: CpEntry) -> u16 {
+        if let Some(&idx) = self.index.get(&entry) {
             return idx;
         }
         let idx = self.entries.len() as u16;
-        self.utf8_index.insert(s.clone(), idx);
-        self.entries.push(CpEntry::Utf8(s));
+        let is_wide = matches!(entry, CpEntry::Long(_) | CpEntry::Double(_));
+        self.index.insert(entry.clone(), idx);
+        self.entries.push(entry);
+        if is_wide {
+            self.entries.push(CpEntry::Empty);
+        }
         idx
     }
 
-    fn push_entry(&mut self, entry: CpEntry) -> u16 {
-        let idx = self.entries.len() as u16;
-        self.entries.push(entry);
+    fn add_utf8(&mut self, s: &str) -> u16 {
+        self.intern(CpEntry::Utf8(s.to_string()))
+    }
+
+    fn add_class(&mut self, internal_name: &str) -> u16 {
+        let ni = self.add_utf8(internal_name);
+        self.intern(CpEntry::Class(ni))
+    }
+
+    fn add_string(&mut self, s: &str) -> u16 {
+        let ui = self.add_utf8(s);
+        self.intern(CpEntry::String(ui))
+    }
+
+    fn add_method_type(&mut self, desc: &str) -> u16 {
+        let di = self.add_utf8(desc);
+        self.intern(CpEntry::MethodType(di))
+    }
+
+    fn add_nat(&mut self, name: &str, desc: &str) -> u16 {
+        let ni = self.add_utf8(name);
+        let di = self.add_utf8(desc);
+        self.intern(CpEntry::NameAndType(ni, di))
+    }
+
+    fn add_fieldref(&mut self, owner: &str, name: &str, desc: &str) -> u16 {
+        let ci = self.add_class(owner);
+        let nat = self.add_nat(name, desc);
+        self.intern(CpEntry::Fieldref(ci, nat))
+    }
+
+    fn add_methodref(&mut self, owner: &str, name: &str, desc: &str, is_interface: bool) -> u16 {
+        let ci = self.add_class(owner);
+        let nat = self.add_nat(name, desc);
+        if is_interface {
+            self.intern(CpEntry::InterfaceMethodref(ci, nat))
+        } else {
+            self.intern(CpEntry::Methodref(ci, nat))
+        }
+    }
+
+    fn add_method_handle(
+        &mut self,
+        kind: u8,
+        owner: &str,
+        name: &str,
+        desc: &str,
+        is_interface: bool,
+    ) -> u16 {
+        let ref_idx = if kind <= 4 {
+            self.add_fieldref(owner, name, desc)
+        } else {
+            self.add_methodref(owner, name, desc, is_interface)
+        };
+        self.intern(CpEntry::MethodHandle(kind, ref_idx))
+    }
+
+    fn add_bootstrap_method(&mut self, handle_idx: u16, args: Vec<u16>) -> u16 {
+        let key = (handle_idx, args);
+        if let Some(&idx) = self.bsm_index.get(&key) {
+            return idx;
+        }
+        let idx = self.bsms.len() as u16;
+        self.bsm_index.insert(key.clone(), idx);
+        self.bsms.push(key);
         idx
+    }
+
+    fn add_invoke_dynamic(
+        &mut self,
+        name: &str,
+        desc: &str,
+        bsm_handle_idx: u16,
+        bsm_args: Vec<u16>,
+    ) -> u16 {
+        let bsm_idx = self.add_bootstrap_method(bsm_handle_idx, bsm_args);
+        let nat = self.add_nat(name, desc);
+        self.intern(CpEntry::InvokeDynamic(bsm_idx, nat))
+    }
+
+    fn add_dynamic(
+        &mut self,
+        name: &str,
+        desc: &str,
+        bsm_handle_idx: u16,
+        bsm_args: Vec<u16>,
+    ) -> u16 {
+        let bsm_idx = self.add_bootstrap_method(bsm_handle_idx, bsm_args);
+        let nat = self.add_nat(name, desc);
+        self.intern(CpEntry::Dynamic(bsm_idx, nat))
+    }
+
+    /// 序列化 `BootstrapMethods` 属性体（不含 6 字节属性头）。
+    fn serialize_bsm_attr(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(2 + self.bsms.len() * 12);
+        wu16(&mut out, self.bsms.len() as u16);
+        for (h, args) in &self.bsms {
+            wu16(&mut out, *h);
+            wu16(&mut out, args.len() as u16);
+            for &a in args {
+                wu16(&mut out, a);
+            }
+        }
+        out
     }
 }
 
-struct MemberInfo {
+struct RawAttr {
+    name: String,
+    data: Vec<u8>,
+}
+
+struct RawMember {
     access_flags: u16,
     name_index: u16,
     descriptor_index: u16,
-    attributes: Vec<AttrInfo>,
+    attrs: Vec<RawAttr>,
 }
 
-struct AttrInfo {
+struct OutAttr {
     name_index: u16,
     data: Vec<u8>,
 }
 
-fn parse_cp(bytes: &[u8], pos: &mut usize) -> Result<CpPool> {
+struct OutMember {
+    access_flags: u16,
+    name_index: u16,
+    descriptor_index: u16,
+    attrs: Vec<OutAttr>,
+}
+
+fn parse_cp(bytes: &[u8], pos: &mut usize) -> Result<Vec<CpEntry>> {
     let cp_count = ru16(bytes, pos)? as usize;
-    let mut entries = Vec::with_capacity(cp_count + 32);
-    let mut utf8_index = HashMap::new();
-    entries.push(CpEntry::Empty); // slot 0 unused
+    let mut entries = Vec::with_capacity(cp_count + 64);
+    entries.push(CpEntry::Empty);
     let mut i = 1usize;
     while i < cp_count {
         let tag = ru8(bytes, pos)?;
@@ -245,7 +440,6 @@ fn parse_cp(bytes: &[u8], pos: &mut usize) -> Result<CpPool> {
                 let len = ru16(bytes, pos)? as usize;
                 let s = decode_mutf8(&bytes[*pos..*pos + len]);
                 *pos += len;
-                utf8_index.insert(s.clone(), i as u16);
                 CpEntry::Utf8(s)
             }
             3 => CpEntry::Int(ru32(bytes, pos)?),
@@ -276,46 +470,100 @@ fn parse_cp(bytes: &[u8], pos: &mut usize) -> Result<CpPool> {
             18 => CpEntry::InvokeDynamic(ru16(bytes, pos)?, ru16(bytes, pos)?),
             19 => CpEntry::Module(ru16(bytes, pos)?),
             20 => CpEntry::Package(ru16(bytes, pos)?),
-            other => return Err(Error::Other(format!("未知常量池 tag: {other}"))),
+            other => {
+                return Err(Error::Other(format!(
+                    "class_renamer 未知常量池 tag={other} @ {pos}"
+                )));
+            }
         };
         entries.push(entry);
         i += 1;
     }
-    Ok(CpPool {
-        entries,
-        utf8_index,
-    })
+    Ok(entries)
 }
 
-fn parse_class_header(bytes: &[u8]) -> Result<(String, Vec<String>)> {
+fn parse_class_header(bytes: &[u8]) -> Result<(String, u16, Option<String>, Vec<String>)> {
     let mut pos = 0usize;
-    if ru32(bytes, &mut pos)? != 0xCAFEBABE {
-        return Err(Error::Other("无效 class 魔数".into()));
+    let magic = ru32(bytes, &mut pos)?;
+    if magic != 0xCAFE_BABE {
+        return Err(Error::Other("非有效 class 文件".into()));
     }
     let _minor = ru16(bytes, &mut pos)?;
     let _major = ru16(bytes, &mut pos)?;
     let cp = parse_cp(bytes, &mut pos)?;
-    let _access = ru16(bytes, &mut pos)?;
+    let sym = SymbolTable::from_parsed(cp, Vec::new());
+    let access = ru16(bytes, &mut pos)?;
     let this_idx = ru16(bytes, &mut pos)?;
     let super_idx = ru16(bytes, &mut pos)?;
-    let iface_count = ru16(bytes, &mut pos)? as usize;
-
-    let this_name = cp.get_class_name(this_idx).unwrap_or("").to_string();
-    let mut parents = Vec::with_capacity(iface_count + 1);
-    if super_idx != 0 {
-        if let Some(s) = cp.get_class_name(super_idx) {
-            parents.push(s.to_string());
+    let ifc_count = ru16(bytes, &mut pos)?;
+    let this_cls = sym.get_class_name(this_idx).unwrap_or_default().to_string();
+    let super_cls = if super_idx != 0 {
+        sym.get_class_name(super_idx).map(|s| s.to_string())
+    } else {
+        None
+    };
+    let mut ifcs = Vec::with_capacity(ifc_count as usize);
+    for _ in 0..ifc_count {
+        let ii = ru16(bytes, &mut pos)?;
+        if let Some(ic) = sym.get_class_name(ii) {
+            ifcs.push(ic.to_string());
         }
     }
-    for _ in 0..iface_count {
-        let idx = ru16(bytes, &mut pos)?;
-        if let Some(s) = cp.get_class_name(idx) {
-            parents.push(s.to_string());
-        }
-    }
-    Ok((this_name, parents))
+    Ok((this_cls, access, super_cls, ifcs))
 }
 
+fn read_raw_attrs(bytes: &[u8], pos: &mut usize, cp: &[CpEntry]) -> Result<Vec<RawAttr>> {
+    let count = ru16(bytes, pos)? as usize;
+    let mut attrs = Vec::with_capacity(count);
+    for _ in 0..count {
+        let ni = ru16(bytes, pos)?;
+        let len = ru32(bytes, pos)? as usize;
+        let data = bytes[*pos..*pos + len].to_vec();
+        *pos += len;
+        let name = match cp.get(ni as usize) {
+            Some(CpEntry::Utf8(s)) => s.clone(),
+            _ => String::new(),
+        };
+        attrs.push(RawAttr { name, data });
+    }
+    Ok(attrs)
+}
+
+fn read_raw_members(bytes: &[u8], pos: &mut usize, cp: &[CpEntry]) -> Result<Vec<RawMember>> {
+    let count = ru16(bytes, pos)? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let access_flags = ru16(bytes, pos)?;
+        let name_index = ru16(bytes, pos)?;
+        let descriptor_index = ru16(bytes, pos)?;
+        let attrs = read_raw_attrs(bytes, pos, cp)?;
+        out.push(RawMember {
+            access_flags,
+            name_index,
+            descriptor_index,
+            attrs,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_bsms(data: &[u8]) -> Result<Vec<(u16, Vec<u16>)>> {
+    let mut p = 0usize;
+    let cnt = ru16(data, &mut p)? as usize;
+    let mut bsms = Vec::with_capacity(cnt);
+    for _ in 0..cnt {
+        let h = ru16(data, &mut p)?;
+        let argc = ru16(data, &mut p)? as usize;
+        let mut args = Vec::with_capacity(argc);
+        for _ in 0..argc {
+            args.push(ru16(data, &mut p)?);
+        }
+        bsms.push((h, args));
+    }
+    Ok(bsms)
+}
+
+/// 核心重命名函数：严格按 ASM 9 `ClassWriter(classReader, 0)` + `ForgeAutoRenamingTool` 语义重命名单个 `.class`。
 fn remap_class_bytes(
     bytes: &[u8],
     mappings: &MappingSet,
@@ -323,522 +571,2292 @@ fn remap_class_bytes(
     src_fix: bool,
 ) -> Result<(Vec<u8>, usize)> {
     let mut pos = 0usize;
-    if ru32(bytes, &mut pos)? != 0xCAFEBABE {
-        return Err(Error::Other("无效 class 魔数".into()));
+    let magic = ru32(bytes, &mut pos)?;
+    if magic != 0xCAFE_BABE {
+        return Ok((bytes.to_vec(), 0));
     }
     let minor = ru16(bytes, &mut pos)?;
     let major = ru16(bytes, &mut pos)?;
-    let mut cp = parse_cp(bytes, &mut pos)?;
+    let orig_cp = parse_cp(bytes, &mut pos)?;
 
     let access_flags = ru16(bytes, &mut pos)?;
-    let this_class = ru16(bytes, &mut pos)?;
-    let super_class = ru16(bytes, &mut pos)?;
-
-    let iface_count = ru16(bytes, &mut pos)? as usize;
-    let mut interfaces = Vec::with_capacity(iface_count);
-    for _ in 0..iface_count {
-        interfaces.push(ru16(bytes, &mut pos)?);
+    let orig_this_idx = ru16(bytes, &mut pos)?;
+    let orig_super_idx = ru16(bytes, &mut pos)?;
+    let ifc_count = ru16(bytes, &mut pos)? as usize;
+    let mut orig_ifcs = Vec::with_capacity(ifc_count);
+    for _ in 0..ifc_count {
+        orig_ifcs.push(ru16(bytes, &mut pos)?);
     }
 
-    let mut fields = parse_members(bytes, &mut pos)?;
-    let mut methods = parse_members(bytes, &mut pos)?;
-    let mut attrs = parse_attrs(bytes, &mut pos)?;
+    let raw_fields = read_raw_members(bytes, &mut pos, &orig_cp)?;
+    let raw_methods = read_raw_members(bytes, &mut pos, &orig_cp)?;
+    let raw_class_attrs = read_raw_attrs(bytes, &mut pos, &orig_cp)?;
 
-    let orig_this_name = cp.get_class_name(this_class).unwrap_or("").to_string();
-    let mapped_this_name = mappings.map_class(&orig_this_name).to_string();
+    // 预解析原始 BootstrapMethods 表（供 SymbolTable 预填充）
+    let orig_bsms = raw_class_attrs
+        .iter()
+        .find(|a| a.name == "BootstrapMethods")
+        .map(|a| parse_bsms(&a.data))
+        .transpose()?
+        .unwrap_or_default();
+
+    let mut sym = SymbolTable::from_parsed(orig_cp, orig_bsms);
     let mut remapped_count = 0usize;
 
-    // 1. 先快照原常量池长度，重映射所有 Ref / MethodType / InvokeDynamic
-    let orig_cp_len = cp.entries.len();
-    // 保存原始类名与 NameAndType 字符串以便在修改 Class 之前正确查找继承链
-    let mut orig_class_names: HashMap<u16, String> = HashMap::new();
-    let mut orig_nats: HashMap<u16, (String, String)> = HashMap::new();
-    for i in 1..orig_cp_len {
-        match cp.entries[i] {
-            CpEntry::Class(n) => {
-                if let Some(s) = cp.get_utf8(n) {
-                    orig_class_names.insert(i as u16, s.to_string());
-                }
+    let this_obf = sym
+        .get_class_name(orig_this_idx)
+        .unwrap_or_default()
+        .to_string();
+    let this_mapped = mappings.map_class(&this_obf).to_string();
+
+    // =========================================================================
+    // 1. ASM ClassReader.accept() — visit(version, access, name, sig, super, ifcs)
+    // =========================================================================
+    let out_this_idx = sym.add_class(&this_mapped);
+    let mut out_cls_sig: Option<OutAttr> = None;
+    if let Some(a) = raw_class_attrs.iter().find(|a| a.name == "Signature") {
+        let mut p = 0;
+        let orig_sig_idx = ru16(&a.data, &mut p)?;
+        let orig_sig = sym.get_utf8(orig_sig_idx).unwrap_or_default().to_string();
+        let new_sig = remap_signature(&orig_sig, mappings);
+        let name_idx = sym.add_utf8("Signature");
+        let val_idx = sym.add_utf8(&new_sig);
+        let mut d = Vec::with_capacity(2);
+        wu16(&mut d, val_idx);
+        out_cls_sig = Some(OutAttr {
+            name_index: name_idx,
+            data: d,
+        });
+    }
+    let out_super_idx = if orig_super_idx != 0 {
+        let sc = sym
+            .get_class_name(orig_super_idx)
+            .unwrap_or_default()
+            .to_string();
+        sym.add_class(mappings.map_class(&sc))
+    } else {
+        0
+    };
+    let mut out_ifcs = Vec::with_capacity(orig_ifcs.len());
+    for &ii in &orig_ifcs {
+        let ic = sym.get_class_name(ii).unwrap_or_default().to_string();
+        out_ifcs.push(sym.add_class(mappings.map_class(&ic)));
+    }
+
+    // 2. visitSource（如果 src_fix=false 在此处理；src_fix=true 时由 SourceFixer 在 visitEnd 处理）
+    let mut out_source_file: Option<OutAttr> = None;
+    if !src_fix {
+        if let Some(a) = raw_class_attrs.iter().find(|a| a.name == "SourceFile") {
+            let mut p = 0;
+            let orig_idx = ru16(&a.data, &mut p)?;
+            let name_idx = sym.add_utf8("SourceFile");
+            let mut d = Vec::with_capacity(2);
+            wu16(&mut d, orig_idx);
+            out_source_file = Some(OutAttr {
+                name_index: name_idx,
+                data: d,
+            });
+        }
+    }
+
+    // 3. visitNestHost
+    let mut out_nest_host: Option<OutAttr> = None;
+    if let Some(a) = raw_class_attrs.iter().find(|a| a.name == "NestHost") {
+        let mut p = 0;
+        let orig_idx = ru16(&a.data, &mut p)?;
+        let cls = sym
+            .get_class_name(orig_idx)
+            .unwrap_or_default()
+            .to_string();
+        let name_idx = sym.add_utf8("NestHost");
+        let new_idx = sym.add_class(mappings.map_class(&cls));
+        let mut d = Vec::with_capacity(2);
+        wu16(&mut d, new_idx);
+        out_nest_host = Some(OutAttr {
+            name_index: name_idx,
+            data: d,
+        });
+    }
+
+    // 4. visitOuterClass (EnclosingMethod)
+    let mut out_enclosing: Option<OutAttr> = None;
+    if let Some(a) = raw_class_attrs.iter().find(|a| a.name == "EnclosingMethod") {
+        let mut p = 0;
+        let cls_idx = ru16(&a.data, &mut p)?;
+        let nat_idx = ru16(&a.data, &mut p)?;
+        let owner_obf = sym
+            .get_class_name(cls_idx)
+            .unwrap_or_default()
+            .to_string();
+        let new_cls = sym.add_class(mappings.map_class(&owner_obf));
+        let new_nat = if nat_idx != 0 {
+            let (mname, mdesc) = sym
+                .get_nat(nat_idx)
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .unwrap_or_default();
+            let mapped_m = hierarchy
+                .resolve_method(mappings, &owner_obf, &mname, &mdesc)
+                .unwrap_or(&mname)
+                .to_string();
+            let mapped_d = mappings.map_descriptor(&mdesc);
+            sym.add_nat(&mapped_m, &mapped_d)
+        } else {
+            0
+        };
+        let name_idx = sym.add_utf8("EnclosingMethod");
+        let mut d = Vec::with_capacity(4);
+        wu16(&mut d, new_cls);
+        wu16(&mut d, new_nat);
+        out_enclosing = Some(OutAttr {
+            name_index: name_idx,
+            data: d,
+        });
+    }
+
+    // 5. Class Annotations (Visible, Invisible, TypeVisible, TypeInvisible)
+    let mut out_cls_rva = None;
+    let mut out_cls_ria = None;
+    let mut out_cls_rvta = None;
+    let mut out_cls_rita = None;
+    for a in &raw_class_attrs {
+        match a.name.as_str() {
+            "RuntimeVisibleAnnotations" => {
+                let d = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                let ni = sym.add_utf8("RuntimeVisibleAnnotations");
+                out_cls_rva = Some(OutAttr {
+                    name_index: ni,
+                    data: d,
+                });
             }
-            CpEntry::NameAndType(n, d) => {
-                if let (Some(ns), Some(ds)) = (cp.get_utf8(n), cp.get_utf8(d)) {
-                    orig_nats.insert(i as u16, (ns.to_string(), ds.to_string()));
-                }
+            "RuntimeInvisibleAnnotations" => {
+                let d = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                let ni = sym.add_utf8("RuntimeInvisibleAnnotations");
+                out_cls_ria = Some(OutAttr {
+                    name_index: ni,
+                    data: d,
+                });
+            }
+            "RuntimeVisibleTypeAnnotations" => {
+                let d = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                let ni = sym.add_utf8("RuntimeVisibleTypeAnnotations");
+                out_cls_rvta = Some(OutAttr {
+                    name_index: ni,
+                    data: d,
+                });
+            }
+            "RuntimeInvisibleTypeAnnotations" => {
+                let d = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                let ni = sym.add_utf8("RuntimeInvisibleTypeAnnotations");
+                out_cls_rita = Some(OutAttr {
+                    name_index: ni,
+                    data: d,
+                });
             }
             _ => {}
         }
     }
 
-    // 1a. 重映射 Fieldref / Methodref / InterfaceMethodref / MethodType / InvokeDynamic
-    for i in 1..orig_cp_len {
-        match cp.entries[i] {
-            CpEntry::Fieldref(cls_idx, nat_idx) => {
-                if let (Some(owner), Some((fname, fdesc))) =
-                    (orig_class_names.get(&cls_idx), orig_nats.get(&nat_idx))
-                {
-                    let new_name = hierarchy
-                        .resolve_field(mappings, owner, fname)
-                        .unwrap_or(fname.as_str())
-                        .to_string();
-                    let new_desc = mappings.map_descriptor(fdesc);
-                    if new_name != *fname || new_desc != *fdesc {
-                        let ni = cp.intern_utf8(new_name);
-                        let di = cp.intern_utf8(new_desc);
-                        let new_nat = cp.push_entry(CpEntry::NameAndType(ni, di));
-                        cp.entries[i] = CpEntry::Fieldref(cls_idx, new_nat);
-                        remapped_count += 1;
+    // 6. visitNestMember
+    let mut out_nest_members: Option<OutAttr> = None;
+    if let Some(a) = raw_class_attrs.iter().find(|a| a.name == "NestMembers") {
+        let mut p = 0;
+        let cnt = ru16(&a.data, &mut p)? as usize;
+        let mut d = Vec::with_capacity(2 + cnt * 2);
+        wu16(&mut d, cnt as u16);
+        for _ in 0..cnt {
+            let ci = ru16(&a.data, &mut p)?;
+            let cname = sym.get_class_name(ci).unwrap_or_default().to_string();
+            let new_ci = sym.add_class(mappings.map_class(&cname));
+            wu16(&mut d, new_ci);
+        }
+        let ni = sym.add_utf8("NestMembers");
+        out_nest_members = Some(OutAttr {
+            name_index: ni,
+            data: d,
+        });
+    }
+
+    // 7. visitPermittedSubclass
+    let mut out_permitted: Option<OutAttr> = None;
+    if let Some(a) = raw_class_attrs
+        .iter()
+        .find(|a| a.name == "PermittedSubclasses")
+    {
+        let mut p = 0;
+        let cnt = ru16(&a.data, &mut p)? as usize;
+        let mut d = Vec::with_capacity(2 + cnt * 2);
+        wu16(&mut d, cnt as u16);
+        for _ in 0..cnt {
+            let ci = ru16(&a.data, &mut p)?;
+            let cname = sym.get_class_name(ci).unwrap_or_default().to_string();
+            let new_ci = sym.add_class(mappings.map_class(&cname));
+            wu16(&mut d, new_ci);
+        }
+        let ni = sym.add_utf8("PermittedSubclasses");
+        out_permitted = Some(OutAttr {
+            name_index: ni,
+            data: d,
+        });
+    }
+
+    // 8. visitInnerClass（同时记录非静态内部类的 outer 类名供 --ann-fix 使用）
+    let mut non_static_outer_obf: Option<String> = None;
+    let mut out_inner_classes: Option<OutAttr> = None;
+    if let Some(a) = raw_class_attrs.iter().find(|a| a.name == "InnerClasses") {
+        let mut p = 0;
+        let cnt = ru16(&a.data, &mut p)? as usize;
+        let mut d = Vec::with_capacity(2 + cnt * 8);
+        wu16(&mut d, cnt as u16);
+        for _ in 0..cnt {
+            let inner_cls_idx = ru16(&a.data, &mut p)?;
+            let outer_cls_idx = ru16(&a.data, &mut p)?;
+            let inner_name_idx = ru16(&a.data, &mut p)?;
+            let inner_acc = ru16(&a.data, &mut p)?;
+
+            let inner_obf = sym
+                .get_class_name(inner_cls_idx)
+                .unwrap_or_default()
+                .to_string();
+            let inner_mapped = mappings.map_class(&inner_obf).to_string();
+            let new_inner_cls = sym.add_class(&inner_mapped);
+
+            let new_outer_cls = if outer_cls_idx != 0 {
+                let outer_obf = sym
+                    .get_class_name(outer_cls_idx)
+                    .unwrap_or_default()
+                    .to_string();
+                if inner_obf == this_obf && (inner_acc & 0x0008) == 0 {
+                    non_static_outer_obf = Some(outer_obf.clone());
+                }
+                sym.add_class(mappings.map_class(&outer_obf))
+            } else {
+                0
+            };
+
+            let new_inner_name = if inner_name_idx != 0 {
+                let orig_in = sym.get_utf8(inner_name_idx).unwrap_or_default().to_string();
+                let mapped_in = map_inner_class_name(&inner_obf, &inner_mapped, &orig_in);
+                sym.add_utf8(&mapped_in)
+            } else {
+                0
+            };
+
+            wu16(&mut d, new_inner_cls);
+            wu16(&mut d, new_outer_cls);
+            wu16(&mut d, new_inner_name);
+            wu16(&mut d, inner_acc);
+        }
+        let ni = sym.add_utf8("InnerClasses");
+        out_inner_classes = Some(OutAttr {
+            name_index: ni,
+            data: d,
+        });
+    }
+
+    // 9. visitRecordComponent (with --record-fix)
+    let mut record_component_fields: HashSet<(String, String)> = HashSet::new();
+    let mut out_record: Option<OutAttr> = None;
+    if let Some(a) = raw_class_attrs.iter().find(|a| a.name == "Record") {
+        let mut p = 0;
+        let cnt = ru16(&a.data, &mut p)? as usize;
+        let mut d = Vec::new();
+        wu16(&mut d, cnt as u16);
+        for _ in 0..cnt {
+            let name_idx = ru16(&a.data, &mut p)?;
+            let desc_idx = ru16(&a.data, &mut p)?;
+            let orig_name = sym.get_utf8(name_idx).unwrap_or_default().to_string();
+            let orig_desc = sym.get_utf8(desc_idx).unwrap_or_default().to_string();
+            let mapped_name = hierarchy
+                .resolve_field(mappings, &this_obf, &orig_name)
+                .unwrap_or(&orig_name)
+                .to_string();
+            record_component_fields.insert((orig_name.clone(), orig_desc.clone()));
+            let mapped_desc = mappings.map_descriptor(&orig_desc);
+            let new_ni = sym.add_utf8(&mapped_name);
+            let new_di = sym.add_utf8(&mapped_desc);
+            wu16(&mut d, new_ni);
+            wu16(&mut d, new_di);
+
+            let acnt = ru16(&a.data, &mut p)? as usize;
+            let mut comp_attrs = Vec::with_capacity(acnt);
+            for _ in 0..acnt {
+                let ani = ru16(&a.data, &mut p)?;
+                let alen = ru32(&a.data, &mut p)? as usize;
+                let adata = &a.data[p..p + alen];
+                p += alen;
+                let aname = sym.get_utf8(ani).unwrap_or_default().to_string();
+                match aname.as_str() {
+                    "Signature" => {
+                        let mut sp = 0;
+                        let si = ru16(adata, &mut sp)?;
+                        let os = sym.get_utf8(si).unwrap_or_default().to_string();
+                        let ns = remap_signature(&os, mappings);
+                        let new_si = sym.add_utf8(&ns);
+                        let mut sd = Vec::with_capacity(2);
+                        wu16(&mut sd, new_si);
+                        comp_attrs.push(OutAttr {
+                            name_index: sym.add_utf8("Signature"),
+                            data: sd,
+                        });
+                    }
+                    "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
+                        let rd = remap_annotations_attr(adata, &mut sym, mappings, hierarchy)?;
+                        comp_attrs.push(OutAttr {
+                            name_index: sym.add_utf8(&aname),
+                            data: rd,
+                        });
+                    }
+                    "RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations" => {
+                        let rd = remap_type_annotations_attr(adata, &mut sym, mappings, hierarchy)?;
+                        comp_attrs.push(OutAttr {
+                            name_index: sym.add_utf8(&aname),
+                            data: rd,
+                        });
+                    }
+                    _ => {
+                        comp_attrs.push(OutAttr {
+                            name_index: sym.add_utf8(&aname),
+                            data: adata.to_vec(),
+                        });
                     }
                 }
             }
-            CpEntry::Methodref(cls_idx, nat_idx) => {
-                if let (Some(owner), Some((mname, mdesc))) =
-                    (orig_class_names.get(&cls_idx), orig_nats.get(&nat_idx))
-                {
-                    let owner_clean = owner.trim_start_matches('[');
-                    let new_name = hierarchy
-                        .resolve_method(mappings, owner_clean, mname, mdesc)
-                        .unwrap_or(mname.as_str())
-                        .to_string();
-                    let new_desc = mappings.map_descriptor(mdesc);
-                    if new_name != *mname || new_desc != *mdesc {
-                        let ni = cp.intern_utf8(new_name);
-                        let di = cp.intern_utf8(new_desc);
-                        let new_nat = cp.push_entry(CpEntry::NameAndType(ni, di));
-                        cp.entries[i] = CpEntry::Methodref(cls_idx, new_nat);
-                        remapped_count += 1;
+            wu16(&mut d, comp_attrs.len() as u16);
+            for ca in comp_attrs {
+                wu16(&mut d, ca.name_index);
+                wu32(&mut d, ca.data.len() as u32);
+                d.extend_from_slice(&ca.data);
+            }
+        }
+        let ni = sym.add_utf8("Record");
+        out_record = Some(OutAttr {
+            name_index: ni,
+            data: d,
+        });
+    }
+
+    // =========================================================================
+    // 10. visitField (in input order)
+    // =========================================================================
+    let mut out_fields = Vec::with_capacity(raw_fields.len());
+    for f in &raw_fields {
+        let orig_name = sym.get_utf8(f.name_index).unwrap_or_default().to_string();
+        let orig_desc = sym
+            .get_utf8(f.descriptor_index)
+            .unwrap_or_default()
+            .to_string();
+        let mapped_name = hierarchy
+            .resolve_field(mappings, &this_obf, &orig_name)
+            .unwrap_or(&orig_name)
+            .to_string();
+        if mapped_name != orig_name {
+            remapped_count += 1;
+        }
+        let mapped_desc = mappings.map_descriptor(&orig_desc);
+        let new_ni = sym.add_utf8(&mapped_name);
+        let new_di = sym.add_utf8(&mapped_desc);
+
+        // ASM FieldWriter attribute order:
+        // ConstantValue, Synthetic, Deprecated, Signature, RVA, RIA, RVTA, RITA
+        let mut f_cv = None;
+        let mut f_syn = None;
+        let mut f_dep = None;
+        let mut f_sig = None;
+        let mut f_rva = None;
+        let mut f_ria = None;
+        let mut f_rvta = None;
+        let mut f_rita = None;
+
+        // First: Signature & ConstantValue (interned in visitField)
+        if let Some(a) = f.attrs.iter().find(|a| a.name == "Signature") {
+            let mut sp = 0;
+            let si = ru16(&a.data, &mut sp)?;
+            let os = sym.get_utf8(si).unwrap_or_default().to_string();
+            let ns = remap_signature(&os, mappings);
+            let new_si = sym.add_utf8(&ns);
+            let mut sd = Vec::with_capacity(2);
+            wu16(&mut sd, new_si);
+            f_sig = Some(OutAttr {
+                name_index: sym.add_utf8("Signature"),
+                data: sd,
+            });
+        }
+        if let Some(a) = f.attrs.iter().find(|a| a.name == "ConstantValue") {
+            f_cv = Some(OutAttr {
+                name_index: sym.add_utf8("ConstantValue"),
+                data: a.data.clone(),
+            });
+        }
+        if let Some(a) = f.attrs.iter().find(|a| a.name == "Synthetic") {
+            f_syn = Some(OutAttr {
+                name_index: sym.add_utf8("Synthetic"),
+                data: a.data.clone(),
+            });
+        }
+        if let Some(a) = f.attrs.iter().find(|a| a.name == "Deprecated") {
+            f_dep = Some(OutAttr {
+                name_index: sym.add_utf8("Deprecated"),
+                data: a.data.clone(),
+            });
+        }
+        for a in &f.attrs {
+            match a.name.as_str() {
+                "RuntimeVisibleAnnotations" => {
+                    let rd = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                    f_rva = Some(OutAttr {
+                        name_index: sym.add_utf8("RuntimeVisibleAnnotations"),
+                        data: rd,
+                    });
+                }
+                "RuntimeInvisibleAnnotations" => {
+                    let rd = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                    f_ria = Some(OutAttr {
+                        name_index: sym.add_utf8("RuntimeInvisibleAnnotations"),
+                        data: rd,
+                    });
+                }
+                "RuntimeVisibleTypeAnnotations" => {
+                    let rd = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                    f_rvta = Some(OutAttr {
+                        name_index: sym.add_utf8("RuntimeVisibleTypeAnnotations"),
+                        data: rd,
+                    });
+                }
+                "RuntimeInvisibleTypeAnnotations" => {
+                    let rd = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                    f_rita = Some(OutAttr {
+                        name_index: sym.add_utf8("RuntimeInvisibleTypeAnnotations"),
+                        data: rd,
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        let mut attrs = Vec::new();
+        for opt in [f_cv, f_syn, f_sig, f_dep, f_rva, f_ria, f_rvta, f_rita] {
+            if let Some(a) = opt {
+                attrs.push(a);
+            }
+        }
+        // RecordFixer (--record-fix): Record 组件对应的非静态 final 字段补齐 ACC_PRIVATE (0x0002)
+        let mut field_access = f.access_flags;
+        if (field_access & 0x0008) == 0
+            && (field_access & 0x0010) != 0
+            && record_component_fields.contains(&(orig_name.clone(), orig_desc.clone()))
+        {
+            field_access = (field_access & !0x0005) | 0x0002;
+        }
+        out_fields.push(OutMember {
+            access_flags: field_access,
+            name_index: new_ni,
+            descriptor_index: new_di,
+            attrs,
+        });
+    }
+
+    // =========================================================================
+    // 11. visitMethod (in input order)
+    // =========================================================================
+    let mut out_methods = Vec::with_capacity(raw_methods.len());
+    for m in &raw_methods {
+        let orig_name = sym.get_utf8(m.name_index).unwrap_or_default().to_string();
+        let orig_desc = sym
+            .get_utf8(m.descriptor_index)
+            .unwrap_or_default()
+            .to_string();
+        let mapped_name = hierarchy
+            .resolve_method(mappings, &this_obf, &orig_name, &orig_desc)
+            .unwrap_or(&orig_name)
+            .to_string();
+        if mapped_name != orig_name {
+            remapped_count += 1;
+        }
+        let mapped_desc = mappings.map_descriptor(&orig_desc);
+        let new_ni = sym.add_utf8(&mapped_name);
+        let new_di = sym.add_utf8(&mapped_desc);
+
+        // Build param slot -> mapped_param_name map from TSRG2 params
+        let param_slot_map = build_param_slot_map(
+            m.access_flags,
+            &orig_desc,
+            hierarchy.resolve_params(mappings, &this_obf, &orig_name, &orig_desc),
+        );
+
+        let mut m_sig = None;
+        let mut m_exc = None;
+        let mut m_syn = None;
+        let mut m_dep = None;
+        let mut m_ad = None;
+        let mut m_rva = None;
+        let mut m_ria = None;
+        let mut m_rvta = None;
+        let mut m_rita = None;
+        let mut m_rvpa = None;
+        let mut m_ripa = None;
+        let mut m_mp = None;
+        let mut m_code = None;
+
+        // 11a. Method header attrs visited in visitMethod: Signature, Exceptions
+        if let Some(a) = m.attrs.iter().find(|a| a.name == "Signature") {
+            let mut sp = 0;
+            let si = ru16(&a.data, &mut sp)?;
+            let os = sym.get_utf8(si).unwrap_or_default().to_string();
+            let ns = remap_signature(&os, mappings);
+            let new_si = sym.add_utf8(&ns);
+            let mut sd = Vec::with_capacity(2);
+            wu16(&mut sd, new_si);
+            m_sig = Some(OutAttr {
+                name_index: sym.add_utf8("Signature"),
+                data: sd,
+            });
+        }
+        if let Some(a) = m.attrs.iter().find(|a| a.name == "Exceptions") {
+            let mut ep = 0;
+            let cnt = ru16(&a.data, &mut ep)? as usize;
+            let mut ed = Vec::with_capacity(2 + cnt * 2);
+            wu16(&mut ed, cnt as u16);
+            for _ in 0..cnt {
+                let ci = ru16(&a.data, &mut ep)?;
+                let cname = sym.get_class_name(ci).unwrap_or_default().to_string();
+                let new_ci = sym.add_class(mappings.map_class(&cname));
+                wu16(&mut ed, new_ci);
+            }
+            m_exc = Some(OutAttr {
+                name_index: sym.add_utf8("Exceptions"),
+                data: ed,
+            });
+        }
+        if let Some(a) = m.attrs.iter().find(|a| a.name == "Synthetic") {
+            m_syn = Some(OutAttr {
+                name_index: sym.add_utf8("Synthetic"),
+                data: a.data.clone(),
+            });
+        }
+        if let Some(a) = m.attrs.iter().find(|a| a.name == "Deprecated") {
+            m_dep = Some(OutAttr {
+                name_index: sym.add_utf8("Deprecated"),
+                data: a.data.clone(),
+            });
+        }
+
+        // 11b. MethodParameters / Annotations (ASM visits these BEFORE Code)
+        if let Some(a) = m.attrs.iter().find(|a| a.name == "MethodParameters") {
+            m_mp = Some(OutAttr {
+                name_index: sym.add_utf8("MethodParameters"),
+                data: a.data.clone(),
+            });
+        }
+        if let Some(a) = m.attrs.iter().find(|a| a.name == "AnnotationDefault") {
+            let mut ap = 0;
+            let mut out_d = Vec::new();
+            remap_element_value(&a.data, &mut ap, &mut out_d, &mut sym, mappings, hierarchy)?;
+            m_ad = Some(OutAttr {
+                name_index: sym.add_utf8("AnnotationDefault"),
+                data: out_d,
+            });
+        }
+        for a in &m.attrs {
+            match a.name.as_str() {
+                "RuntimeVisibleAnnotations" => {
+                    let rd = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                    m_rva = Some(OutAttr {
+                        name_index: sym.add_utf8("RuntimeVisibleAnnotations"),
+                        data: rd,
+                    });
+                }
+                "RuntimeInvisibleAnnotations" => {
+                    let rd = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                    m_ria = Some(OutAttr {
+                        name_index: sym.add_utf8("RuntimeInvisibleAnnotations"),
+                        data: rd,
+                    });
+                }
+                "RuntimeVisibleTypeAnnotations" => {
+                    let rd = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                    m_rvta = Some(OutAttr {
+                        name_index: sym.add_utf8("RuntimeVisibleTypeAnnotations"),
+                        data: rd,
+                    });
+                }
+                "RuntimeInvisibleTypeAnnotations" => {
+                    let rd = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
+                    m_rita = Some(OutAttr {
+                        name_index: sym.add_utf8("RuntimeInvisibleTypeAnnotations"),
+                        data: rd,
+                    });
+                }
+                "RuntimeVisibleParameterAnnotations" => {
+                    let shift = compute_param_ann_shift(
+                        access_flags,
+                        &orig_name,
+                        &orig_desc,
+                        non_static_outer_obf.as_deref(),
+                        a.data.first().copied().unwrap_or(0),
+                    );
+                    if let Some(rd) = remap_param_annotations_attr(&a.data, shift, &mut sym, mappings, hierarchy)? {
+                        m_rvpa = Some(OutAttr {
+                            name_index: sym.add_utf8("RuntimeVisibleParameterAnnotations"),
+                            data: rd,
+                        });
                     }
                 }
-            }
-            CpEntry::InterfaceMethodref(cls_idx, nat_idx) => {
-                if let (Some(owner), Some((mname, mdesc))) =
-                    (orig_class_names.get(&cls_idx), orig_nats.get(&nat_idx))
-                {
-                    let new_name = hierarchy
-                        .resolve_method(mappings, owner, mname, mdesc)
-                        .unwrap_or(mname.as_str())
-                        .to_string();
-                    let new_desc = mappings.map_descriptor(mdesc);
-                    if new_name != *mname || new_desc != *mdesc {
-                        let ni = cp.intern_utf8(new_name);
-                        let di = cp.intern_utf8(new_desc);
-                        let new_nat = cp.push_entry(CpEntry::NameAndType(ni, di));
-                        cp.entries[i] = CpEntry::InterfaceMethodref(cls_idx, new_nat);
-                        remapped_count += 1;
+                "RuntimeInvisibleParameterAnnotations" => {
+                    let shift = compute_param_ann_shift(
+                        access_flags,
+                        &orig_name,
+                        &orig_desc,
+                        non_static_outer_obf.as_deref(),
+                        a.data.first().copied().unwrap_or(0),
+                    );
+                    if let Some(rd) = remap_param_annotations_attr(&a.data, shift, &mut sym, mappings, hierarchy)? {
+                        m_ripa = Some(OutAttr {
+                            name_index: sym.add_utf8("RuntimeInvisibleParameterAnnotations"),
+                            data: rd,
+                        });
                     }
                 }
+                _ => {}
             }
-            CpEntry::MethodType(desc_idx) => {
-                if let Some(d) = cp.get_utf8(desc_idx).map(str::to_string) {
-                    let nd = mappings.map_descriptor(&d);
-                    if nd != d {
-                        let di = cp.intern_utf8(nd);
-                        cp.entries[i] = CpEntry::MethodType(di);
-                    }
-                }
+        }
+
+        // 11c. Code attribute
+        if let Some(a) = m.attrs.iter().find(|a| a.name == "Code") {
+            let code_data = remap_code_attr(
+                &a.data,
+                &mut sym,
+                mappings,
+                hierarchy,
+                &param_slot_map,
+            )?;
+            m_code = Some(OutAttr {
+                name_index: sym.add_utf8("Code"),
+                data: code_data,
+            });
+        }
+
+        // ASM MethodWriter.putMethodInfo() attribute order:
+        // Code, Exceptions, Synthetic, Deprecated, Signature, RVA, RIA, RVTA, RITA, RVPA, RIPA, AnnotationDefault, MethodParameters
+        let mut attrs = Vec::new();
+        for opt in [
+            m_code, m_exc, m_syn, m_sig, m_dep, m_rva, m_ria, m_rvta, m_rita, m_rvpa, m_ripa,
+            m_ad, m_mp,
+        ] {
+            if let Some(a) = opt {
+                attrs.push(a);
             }
-            CpEntry::InvokeDynamic(bsm_idx, nat_idx) => {
-                if let Some((iname, idesc)) = orig_nats.get(&nat_idx) {
-                    let new_desc = mappings.map_descriptor(idesc);
-                    // 若返回类型是已知接口，尝试按 SAM 接口映射方法名
-                    let new_name = if let Some(ret_cls) = extract_return_class(idesc) {
-                        hierarchy
-                            .resolve_method(mappings, &ret_cls, iname, idesc)
-                            .unwrap_or(iname.as_str())
-                            .to_string()
-                    } else {
-                        iname.clone()
-                    };
-                    if new_name != *iname || new_desc != *idesc {
-                        let ni = cp.intern_utf8(new_name);
-                        let di = cp.intern_utf8(new_desc);
-                        let new_nat = cp.push_entry(CpEntry::NameAndType(ni, di));
-                        cp.entries[i] = CpEntry::InvokeDynamic(bsm_idx, new_nat);
-                    }
-                }
-            }
-            _ => {}
+        }
+        out_methods.push(OutMember {
+            access_flags: m.access_flags,
+            name_index: new_ni,
+            descriptor_index: new_di,
+            attrs,
+        });
+    }
+
+    // =========================================================================
+    // 12. visitEnd() — SourceFixer (--src-fix)
+    // =========================================================================
+    if src_fix {
+        let top = this_mapped
+            .rsplit('/')
+            .next()
+            .unwrap_or(&this_mapped)
+            .split('$')
+            .next()
+            .unwrap_or(&this_mapped);
+        let src_name = format!("{top}.java");
+        let name_idx = sym.add_utf8("SourceFile");
+        let val_idx = sym.add_utf8(&src_name);
+        let mut d = Vec::with_capacity(2);
+        wu16(&mut d, val_idx);
+        out_source_file = Some(OutAttr {
+            name_index: name_idx,
+            data: d,
+        });
+    }
+
+    // BootstrapMethods 属性（如果非空）
+    let out_bsm = if !sym.bsms.is_empty() {
+        let ni = sym.add_utf8("BootstrapMethods");
+        let d = sym.serialize_bsm_attr();
+        Some(OutAttr {
+            name_index: ni,
+            data: d,
+        })
+    } else {
+        None
+    };
+
+    let out_cls_syn = raw_class_attrs
+        .iter()
+        .find(|a| a.name == "Synthetic")
+        .map(|a| OutAttr {
+            name_index: sym.add_utf8("Synthetic"),
+            data: a.data.clone(),
+        });
+    let out_cls_dep = raw_class_attrs
+        .iter()
+        .find(|a| a.name == "Deprecated")
+        .map(|a| OutAttr {
+            name_index: sym.add_utf8("Deprecated"),
+            data: a.data.clone(),
+        });
+
+    // ASM ClassWriter.toByteArray() class attribute order:
+    // InnerClasses, EnclosingMethod, Synthetic, Signature, SourceFile, Deprecated,
+    // RVA, RIA, RVTA, RITA, BootstrapMethods, NestHost, NestMembers, PermittedSubclasses, Record
+    let mut final_class_attrs = Vec::new();
+    for opt in [
+        out_inner_classes,
+        out_enclosing,
+        out_cls_syn,
+        out_cls_sig,
+        out_source_file,
+        out_cls_dep,
+        out_cls_rva,
+        out_cls_ria,
+        out_cls_rvta,
+        out_cls_rita,
+        out_bsm,
+        out_nest_host,
+        out_nest_members,
+        out_permitted,
+        out_record,
+    ] {
+        if let Some(a) = opt {
+            final_class_attrs.push(a);
         }
     }
 
-    // 1b. 重映射所有 CONSTANT_Class 名称（包括数组类型 `[La/b;`）
-    for i in 1..orig_cp_len {
-        if let CpEntry::Class(_) = cp.entries[i] {
-            if let Some(orig) = orig_class_names.get(&(i as u16)) {
-                let mapped = if orig.starts_with('[') {
-                    mappings.map_descriptor(orig)
-                } else {
-                    mappings.map_class(orig).to_string()
-                };
-                if mapped != *orig {
-                    let ni = cp.intern_utf8(mapped);
-                    cp.entries[i] = CpEntry::Class(ni);
-                }
-            }
-        }
-    }
-
-    // 2. 重映射类自身字段定义
-    for f in &mut fields {
-        let fname = cp.get_utf8(f.name_index).unwrap_or("").to_string();
-        let fdesc = cp.get_utf8(f.descriptor_index).unwrap_or("").to_string();
-        if let Some(new_name) = hierarchy.resolve_field(mappings, &orig_this_name, &fname) {
-            if new_name != fname {
-                f.name_index = cp.intern_utf8(new_name.to_string());
-                remapped_count += 1;
-            }
-        }
-        let new_desc = mappings.map_descriptor(&fdesc);
-        if new_desc != fdesc {
-            f.descriptor_index = cp.intern_utf8(new_desc);
-        }
-        remap_attrs(&mut f.attributes, &mut cp, mappings, hierarchy, &orig_this_name, &mapped_this_name, false)?;
-    }
-
-    // 3. 重映射类自身方法定义
-    for m in &mut methods {
-        let mname = cp.get_utf8(m.name_index).unwrap_or("").to_string();
-        let mdesc = cp.get_utf8(m.descriptor_index).unwrap_or("").to_string();
-        if let Some(new_name) = hierarchy.resolve_method(mappings, &orig_this_name, &mname, &mdesc) {
-            if new_name != mname {
-                m.name_index = cp.intern_utf8(new_name.to_string());
-                remapped_count += 1;
-            }
-        }
-        let new_desc = mappings.map_descriptor(&mdesc);
-        if new_desc != mdesc {
-            m.descriptor_index = cp.intern_utf8(new_desc);
-        }
-        remap_attrs(&mut m.attributes, &mut cp, mappings, hierarchy, &orig_this_name, &mapped_this_name, false)?;
-    }
-
-    // 4. 重映射类级别属性（Signature / SourceFile / InnerClasses / Record / Annotations）
-    remap_attrs(
-        &mut attrs,
-        &mut cp,
-        mappings,
-        hierarchy,
-        &orig_this_name,
-        &mapped_this_name,
-        src_fix,
-    )?;
-
-    // 5. 序列化完整 .class 字节流
-    let mut out = Vec::with_capacity(bytes.len() + 256);
-    wu32(&mut out, 0xCAFEBABE);
+    // =========================================================================
+    // 13. 序列化输出 `.class` 字节流
+    // =========================================================================
+    let mut out = Vec::with_capacity(bytes.len() + 1024);
+    wu32(&mut out, 0xCAFE_BABE);
     wu16(&mut out, minor);
     wu16(&mut out, major);
-    write_cp(&mut out, &cp);
+    write_cp(&mut out, &sym.entries);
     wu16(&mut out, access_flags);
-    wu16(&mut out, this_class);
-    wu16(&mut out, super_class);
-    wu16(&mut out, interfaces.len() as u16);
-    for iface in interfaces {
-        wu16(&mut out, iface);
+    wu16(&mut out, out_this_idx);
+    wu16(&mut out, out_super_idx);
+    wu16(&mut out, out_ifcs.len() as u16);
+    for ii in out_ifcs {
+        wu16(&mut out, ii);
     }
-    write_members(&mut out, &fields);
-    write_members(&mut out, &methods);
-    write_attrs(&mut out, &attrs);
+    write_out_members(&mut out, &out_fields);
+    write_out_members(&mut out, &out_methods);
+    write_out_attrs(&mut out, &final_class_attrs);
+
     Ok((out, remapped_count))
 }
 
-fn remap_attrs(
-    attrs: &mut [AttrInfo],
-    cp: &mut CpPool,
-    mappings: &MappingSet,
-    hierarchy: &ClassHierarchy,
-    orig_this: &str,
-    mapped_this: &str,
-    src_fix: bool,
-) -> Result<()> {
-    for attr in attrs.iter_mut() {
-        let attr_name = cp.get_utf8(attr.name_index).unwrap_or("").to_string();
-        match attr_name.as_str() {
-            "Signature" if attr.data.len() == 2 => {
-                let idx = u16::from_be_bytes([attr.data[0], attr.data[1]]);
-                if let Some(sig) = cp.get_utf8(idx).map(str::to_string) {
-                    let new_sig = remap_generic_signature(&sig, mappings);
-                    if new_sig != sig {
-                        let ni = cp.intern_utf8(new_sig);
-                        attr.data = ni.to_be_bytes().to_vec();
+fn build_param_slot_map(
+    access_flags: u16,
+    method_desc: &str,
+    params: Option<&[(u32, String, String)]>,
+) -> HashMap<u16, String> {
+    let mut map = HashMap::new();
+    let Some(plist) = params else {
+        return map;
+    };
+    if plist.is_empty() {
+        return map;
+    }
+    let is_static = (access_flags & 0x0008) != 0;
+    let param_slots = compute_param_lvt_slots(is_static, method_desc);
+    for (pidx, _obf, mapped) in plist {
+        if let Some(&slot) = param_slots.get(*pidx as usize) {
+            map.insert(slot, mapped.clone());
+        }
+    }
+    map
+}
+
+fn compute_param_lvt_slots(is_static: bool, desc: &str) -> Vec<u16> {
+    let mut slots = Vec::new();
+    let mut cur_slot: u16 = if is_static { 0 } else { 1 };
+    let bytes = desc.as_bytes();
+    let mut i = 1usize; // skip '('
+    while i < bytes.len() && bytes[i] != b')' {
+        slots.push(cur_slot);
+        match bytes[i] {
+            b'J' | b'D' => {
+                cur_slot += 2;
+                i += 1;
+            }
+            b'L' => {
+                cur_slot += 1;
+                while i < bytes.len() && bytes[i] != b';' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'[' => {
+                cur_slot += 1;
+                while i < bytes.len() && bytes[i] == b'[' {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b'L' {
+                    while i < bytes.len() && bytes[i] != b';' {
+                        i += 1;
                     }
                 }
+                i += 1;
             }
-            "SourceFile" if src_fix && attr.data.len() == 2 => {
-                let top = mapped_this
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(mapped_this)
-                    .split('$')
-                    .next()
-                    .unwrap_or(mapped_this);
-                let src = format!("{top}.java");
-                let ni = cp.intern_utf8(src);
-                attr.data = ni.to_be_bytes().to_vec();
+            _ => {
+                cur_slot += 1;
+                i += 1;
             }
-            "Record" if attr.data.len() >= 2 => {
-                if let Ok(new_data) = remap_record_attr(&attr.data, cp, mappings, hierarchy, orig_this) {
-                    attr.data = new_data;
+        }
+    }
+    slots
+}
+
+/// 映射 `Code` 属性（严格按 ASM `ClassReader.readCode()` 的访问顺序：
+/// TryCatch -> Instructions + StackMapTable 交错 -> LocalVariableTable / LVTT -> LineNumberTable）。
+fn remap_code_attr(
+    data: &[u8],
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+    param_slot_map: &HashMap<u16, String>,
+) -> Result<Vec<u8>> {
+    let mut p = 0usize;
+    let max_stack = ru16(data, &mut p)?;
+    let max_locals = ru16(data, &mut p)?;
+    let code_len = ru32(data, &mut p)? as usize;
+    let orig_code = &data[p..p + code_len];
+    p += code_len;
+
+    // 1. 解析异常表
+    let exc_cnt = ru16(data, &mut p)? as usize;
+    let mut exc_table = Vec::with_capacity(exc_cnt);
+    for _ in 0..exc_cnt {
+        let start_pc = ru16(data, &mut p)?;
+        let end_pc = ru16(data, &mut p)?;
+        let handler_pc = ru16(data, &mut p)?;
+        let catch_type = ru16(data, &mut p)?;
+        exc_table.push((start_pc, end_pc, handler_pc, catch_type));
+    }
+
+    // 2. 解析 Code 子属性
+    let sub_cnt = ru16(data, &mut p)? as usize;
+    let mut raw_sub_attrs = Vec::with_capacity(sub_cnt);
+    for _ in 0..sub_cnt {
+        let ani = ru16(data, &mut p)?;
+        let alen = ru32(data, &mut p)? as usize;
+        let adata = &data[p..p + alen];
+        p += alen;
+        let aname = sym.get_utf8(ani).unwrap_or_default().to_string();
+        raw_sub_attrs.push((aname, adata));
+    }
+
+    // =========================================================================
+    // ASM ClassReader.readCode() 访问序 Step A: TryCatchBlock catch_type
+    // =========================================================================
+    let mut out_exc_table = Vec::with_capacity(exc_cnt);
+    for (sp, ep, hp, ct) in exc_table {
+        let new_ct = if ct != 0 {
+            let cname = sym.get_class_name(ct).unwrap_or_default().to_string();
+            sym.add_class(mappings.map_class(&cname))
+        } else {
+            0
+        };
+        out_exc_table.push((sp, ep, hp, new_ct));
+    }
+
+    // 预解析 StackMapTable 帧及其对应的 bytecode offset，以便与指令按 PC 交错访问！
+    let mut parsed_smt: Option<Vec<SmtFrame>> = None;
+    let mut smt_by_pc: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    if let Some((_, smt_bytes)) = raw_sub_attrs.iter().find(|(n, _)| n == "StackMapTable") {
+        let frames = parse_stack_map_table(smt_bytes)?;
+        let mut cur_pc: i32 = -1;
+        for (idx, f) in frames.iter().enumerate() {
+            let delta = f.offset_delta() as i32;
+            cur_pc = if idx == 0 { delta } else { cur_pc + delta + 1 };
+            smt_by_pc.entry(cur_pc.max(0) as usize).or_default().push(idx);
+        }
+        parsed_smt = Some(frames);
+    }
+
+    // =========================================================================
+    // ASM ClassReader.readCode() 访问序 Step B: Instructions + StackMapTable 交错
+    // =========================================================================
+    let mut new_code = orig_code.to_vec();
+    let mut pc = 0usize;
+    let mut widened_ldcs: HashMap<usize, u16> = HashMap::new();
+    while pc < new_code.len() {
+        // 先访问位于当前 PC 的 StackMapTable 帧中的 ITEM_Object 类引用
+        if let Some(frame_indices) = smt_by_pc.get(&pc) {
+            if let Some(frames) = parsed_smt.as_mut() {
+                for &fi in frame_indices {
+                    remap_smt_frame(&mut frames[fi], sym, mappings);
                 }
             }
-            "Code" if attr.data.len() >= 12 => {
-                if let Ok(new_data) = remap_code_subattrs(&attr.data, cp, mappings) {
-                    attr.data = new_data;
+        }
+
+        let op = new_code[pc];
+        match op {
+            // ldc (1-byte cp index)
+            0x12 => {
+                let idx = new_code[pc + 1] as u16;
+                let new_idx = remap_ldc_cp_index(idx, sym, mappings, hierarchy);
+                if new_idx <= 255 {
+                    new_code[pc + 1] = new_idx as u8;
+                } else {
+                    widened_ldcs.insert(pc, new_idx);
+                }
+                pc += 2;
+            }
+            // ldc_w / ldc2_w (2-byte cp index)
+            0x13 | 0x14 => {
+                let idx = u16::from_be_bytes([new_code[pc + 1], new_code[pc + 2]]);
+                let new_idx = remap_ldc_cp_index(idx, sym, mappings, hierarchy);
+                new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                pc += 3;
+            }
+            // Fieldref: getstatic, putstatic, getfield, putfield
+            0xb2 | 0xb3 | 0xb4 | 0xb5 => {
+                let idx = u16::from_be_bytes([new_code[pc + 1], new_code[pc + 2]]);
+                let new_idx = remap_fieldref_cp_index(idx, sym, mappings, hierarchy);
+                new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                pc += 3;
+            }
+            // Methodref / InterfaceMethodref: invokevirtual, invokespecial, invokestatic
+            0xb6 | 0xb7 | 0xb8 => {
+                let idx = u16::from_be_bytes([new_code[pc + 1], new_code[pc + 2]]);
+                let new_idx = remap_methodref_cp_index(idx, sym, mappings, hierarchy);
+                new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                pc += 3;
+            }
+            // invokeinterface (2-byte cp index + count + 0)
+            0xb9 => {
+                let idx = u16::from_be_bytes([new_code[pc + 1], new_code[pc + 2]]);
+                let new_idx = remap_methodref_cp_index(idx, sym, mappings, hierarchy);
+                new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                pc += 5;
+            }
+            // invokedynamic (2-byte cp index + 0 + 0)
+            0xba => {
+                let idx = u16::from_be_bytes([new_code[pc + 1], new_code[pc + 2]]);
+                let new_idx = remap_indy_cp_index(idx, sym, mappings, hierarchy);
+                new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                pc += 5;
+            }
+            // Class: new, anewarray, checkcast, instanceof
+            0xbb | 0xbd | 0xc0 | 0xc1 => {
+                let idx = u16::from_be_bytes([new_code[pc + 1], new_code[pc + 2]]);
+                let new_idx = remap_class_cp_index(idx, sym, mappings);
+                new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                pc += 3;
+            }
+            // multianewarray (2-byte cp index + 1-byte dims)
+            0xc5 => {
+                let idx = u16::from_be_bytes([new_code[pc + 1], new_code[pc + 2]]);
+                let new_idx = remap_class_cp_index(idx, sym, mappings);
+                new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                pc += 4;
+            }
+            // tableswitch
+            0xaa => {
+                let pad = (4 - ((pc + 1) % 4)) % 4;
+                let base = pc + 1 + pad;
+                let low = i32::from_be_bytes([
+                    new_code[base + 4],
+                    new_code[base + 5],
+                    new_code[base + 6],
+                    new_code[base + 7],
+                ]);
+                let high = i32::from_be_bytes([
+                    new_code[base + 8],
+                    new_code[base + 9],
+                    new_code[base + 10],
+                    new_code[base + 11],
+                ]);
+                let count = (high - low + 1).max(0) as usize;
+                pc = base + 12 + count * 4;
+            }
+            // lookupswitch
+            0xab => {
+                let pad = (4 - ((pc + 1) % 4)) % 4;
+                let base = pc + 1 + pad;
+                let npairs = i32::from_be_bytes([
+                    new_code[base + 4],
+                    new_code[base + 5],
+                    new_code[base + 6],
+                    new_code[base + 7],
+                ])
+                .max(0) as usize;
+                pc = base + 8 + npairs * 8;
+            }
+            // wide
+            0xc4 => {
+                let sub = new_code[pc + 1];
+                pc += if sub == 0x84 { 6 } else { 4 };
+            }
+            _ => {
+                pc += instr_len(op);
+            }
+        }
+    }
+
+    // 处理任何位于 code_len 末尾（或未命中的）SMT 帧
+    if let Some(frames) = parsed_smt.as_mut() {
+        for (&fpc, indices) in &smt_by_pc {
+            if fpc >= new_code.len() {
+                for &fi in indices {
+                    remap_smt_frame(&mut frames[fi], sym, mappings);
                 }
             }
-            "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
-                if let Ok(new_data) = remap_annotations_attr(&attr.data, cp, mappings) {
-                    attr.data = new_data;
-                }
+        }
+    }
+
+    // 若发生了 ldc (0x12) -> ldc_w (0x13) 宽化，重定位字节码指令、分支、switch、异常表、SMT、LNT、LVT/LVTT
+    let mut pc_map: Option<Vec<usize>> = None;
+    if !widened_ldcs.is_empty() {
+        let (relocated_code, map) = widen_ldc_instructions(&new_code, &widened_ldcs);
+        new_code = relocated_code;
+        for (sp, ep, hp, _) in &mut out_exc_table {
+            *sp = map[*sp as usize] as u16;
+            *ep = map[*ep as usize] as u16;
+            *hp = map[*hp as usize] as u16;
+        }
+        if let Some(frames) = parsed_smt.as_mut() {
+            relocate_smt_frames(frames, &map);
+        }
+        pc_map = Some(map);
+    }
+
+    // =========================================================================
+    // ASM ClassReader.readCode() 访问序 Step C: LVT / LVTT
+    // =========================================================================
+    let mut out_lnt: Option<OutAttr> = None;
+    let mut out_lvt: Option<OutAttr> = None;
+    let mut out_lvtt: Option<OutAttr> = None;
+    let mut out_smt: Option<OutAttr> = None;
+    let mut out_rvta: Option<OutAttr> = None;
+    let mut out_rita: Option<OutAttr> = None;
+
+    // 预解析 LVTT 到 map((sp, ln, slot) -> orig_sig_idx) 以便与 LVT 按 ASM visitLocalVariable 顺序同步 intern
+    let mut lvtt_map: HashMap<(u16, u16, u16), u16> = HashMap::new();
+    if let Some((_, lvtt_bytes)) = raw_sub_attrs
+        .iter()
+        .find(|(n, _)| n == "LocalVariableTypeTable")
+    {
+        let mut lp = 0usize;
+        let cnt = ru16(lvtt_bytes, &mut lp)? as usize;
+        for _ in 0..cnt {
+            let sp = ru16(lvtt_bytes, &mut lp)?;
+            let ln = ru16(lvtt_bytes, &mut lp)?;
+            let _ni = ru16(lvtt_bytes, &mut lp)?;
+            let si = ru16(lvtt_bytes, &mut lp)?;
+            let slot = ru16(lvtt_bytes, &mut lp)?;
+            lvtt_map.insert((sp, ln, slot), si);
+        }
+    }
+
+    if let Some((_, lvt_bytes)) = raw_sub_attrs
+        .iter()
+        .find(|(n, _)| n == "LocalVariableTable")
+    {
+        let mut lp = 0usize;
+        let cnt = ru16(lvt_bytes, &mut lp)? as usize;
+        let mut lvt_d = Vec::with_capacity(2 + cnt * 10);
+        wu16(&mut lvt_d, cnt as u16);
+        let mut lvtt_entries: Vec<(u16, u16, u16, u16, u16)> = Vec::new();
+        for _ in 0..cnt {
+            let sp = ru16(lvt_bytes, &mut lp)?;
+            let ln = ru16(lvt_bytes, &mut lp)?;
+            let ni = ru16(lvt_bytes, &mut lp)?;
+            let di = ru16(lvt_bytes, &mut lp)?;
+            let slot = ru16(lvt_bytes, &mut lp)?;
+            let orig_name = sym.get_utf8(ni).unwrap_or_default().to_string();
+            let orig_desc = sym.get_utf8(di).unwrap_or_default().to_string();
+            let new_name = if sp == 0 {
+                param_slot_map
+                    .get(&slot)
+                    .cloned()
+                    .unwrap_or(orig_name)
+            } else {
+                orig_name
+            };
+            // ASM MethodWriter.visitLocalVariable: 先 intern LVTT (name + signature)，再 intern LVT (name + descriptor)
+            if let Some(&si) = lvtt_map.get(&(sp, ln, slot)) {
+                let orig_sig = sym.get_utf8(si).unwrap_or_default().to_string();
+                let new_sig = remap_signature(&orig_sig, mappings);
+                let new_ni_sig = sym.add_utf8(&new_name);
+                let new_si = sym.add_utf8(&new_sig);
+                let (out_sp_t, out_ln_t) = if let Some(ref map) = pc_map {
+                    let nsp = map[sp as usize];
+                    let nep = map[(sp as usize + ln as usize).min(map.len() - 1)];
+                    (nsp as u16, (nep.saturating_sub(nsp)) as u16)
+                } else {
+                    (sp, ln)
+                };
+                lvtt_entries.push((out_sp_t, out_ln_t, new_ni_sig, new_si, slot));
+            }
+            let new_desc = mappings.map_descriptor(&orig_desc);
+            let new_ni = sym.add_utf8(&new_name);
+            let new_di = sym.add_utf8(&new_desc);
+            let (out_sp, out_ln) = if let Some(ref map) = pc_map {
+                let nsp = map[sp as usize];
+                let nep = map[(sp as usize + ln as usize).min(map.len() - 1)];
+                (nsp as u16, (nep.saturating_sub(nsp)) as u16)
+            } else {
+                (sp, ln)
+            };
+            wu16(&mut lvt_d, out_sp);
+            wu16(&mut lvt_d, out_ln);
+            wu16(&mut lvt_d, new_ni);
+            wu16(&mut lvt_d, new_di);
+            wu16(&mut lvt_d, slot);
+        }
+        out_lvt = Some(OutAttr {
+            name_index: sym.add_utf8("LocalVariableTable"),
+            data: lvt_d,
+        });
+        if !lvtt_entries.is_empty() {
+            let mut lvtt_d = Vec::with_capacity(2 + lvtt_entries.len() * 10);
+            wu16(&mut lvtt_d, lvtt_entries.len() as u16);
+            for (sp, ln, ni, si, slot) in lvtt_entries {
+                wu16(&mut lvtt_d, sp);
+                wu16(&mut lvtt_d, ln);
+                wu16(&mut lvtt_d, ni);
+                wu16(&mut lvtt_d, si);
+                wu16(&mut lvtt_d, slot);
+            }
+            out_lvtt = Some(OutAttr {
+                name_index: sym.add_utf8("LocalVariableTypeTable"),
+                data: lvtt_d,
+            });
+        }
+    }
+
+    if let Some((_, lnt_bytes)) = raw_sub_attrs.iter().find(|(n, _)| n == "LineNumberTable") {
+        let lnt_data = if let Some(ref map) = pc_map {
+            let mut lp = 0usize;
+            let cnt = ru16(lnt_bytes, &mut lp)? as usize;
+            let mut d = Vec::with_capacity(2 + cnt * 4);
+            wu16(&mut d, cnt as u16);
+            for _ in 0..cnt {
+                let sp = ru16(lnt_bytes, &mut lp)? as usize;
+                let line = ru16(lnt_bytes, &mut lp)?;
+                wu16(&mut d, map[sp.min(map.len() - 1)] as u16);
+                wu16(&mut d, line);
+            }
+            d
+        } else {
+            lnt_bytes.to_vec()
+        };
+        out_lnt = Some(OutAttr {
+            name_index: sym.add_utf8("LineNumberTable"),
+            data: lnt_data,
+        });
+    }
+
+    if let Some(frames) = parsed_smt {
+        let smt_data = serialize_stack_map_table(&frames);
+        out_smt = Some(OutAttr {
+            name_index: sym.add_utf8("StackMapTable"),
+            data: smt_data,
+        });
+    }
+
+    for (aname, adata) in &raw_sub_attrs {
+        match aname.as_str() {
+            "RuntimeVisibleTypeAnnotations" => {
+                let rd = remap_type_annotations_attr(adata, sym, mappings, hierarchy)?;
+                out_rvta = Some(OutAttr {
+                    name_index: sym.add_utf8("RuntimeVisibleTypeAnnotations"),
+                    data: rd,
+                });
+            }
+            "RuntimeInvisibleTypeAnnotations" => {
+                let rd = remap_type_annotations_attr(adata, sym, mappings, hierarchy)?;
+                out_rita = Some(OutAttr {
+                    name_index: sym.add_utf8("RuntimeInvisibleTypeAnnotations"),
+                    data: rd,
+                });
             }
             _ => {}
         }
     }
-    Ok(())
+
+    // 序列化 Code 属性（ASM MethodWriter 顺序：LineNumberTable, LocalVariableTable, LocalVariableTypeTable, StackMapTable, RVTA, RITA）
+    let mut out = Vec::with_capacity(data.len() + 64);
+    wu16(&mut out, max_stack);
+    wu16(&mut out, max_locals);
+    wu32(&mut out, new_code.len() as u32);
+    out.extend_from_slice(&new_code);
+    wu16(&mut out, out_exc_table.len() as u16);
+    for (sp, ep, hp, ct) in out_exc_table {
+        wu16(&mut out, sp);
+        wu16(&mut out, ep);
+        wu16(&mut out, hp);
+        wu16(&mut out, ct);
+    }
+    let mut sub_out = Vec::new();
+    for opt in [out_smt, out_lnt, out_lvt, out_lvtt, out_rvta, out_rita] {
+        if let Some(a) = opt {
+            sub_out.push(a);
+        }
+    }
+    write_out_attrs(&mut out, &sub_out);
+    Ok(out)
 }
 
-fn remap_record_attr(
-    data: &[u8],
-    cp: &mut CpPool,
+fn remap_class_cp_index(idx: u16, sym: &mut SymbolTable, mappings: &MappingSet) -> u16 {
+    let Some(name) = sym.get_class_name(idx).map(|s| s.to_string()) else {
+        return idx;
+    };
+    let mapped = map_class_or_array(&name, mappings);
+    sym.add_class(&mapped)
+}
+
+fn remap_fieldref_cp_index(
+    idx: u16,
+    sym: &mut SymbolTable,
     mappings: &MappingSet,
     hierarchy: &ClassHierarchy,
-    orig_this: &str,
-) -> Result<Vec<u8>> {
-    let mut pos = 0usize;
-    let count = ru16(data, &mut pos)? as usize;
-    let mut out = Vec::with_capacity(data.len());
-    wu16(&mut out, count as u16);
-    for _ in 0..count {
-        let mut name_idx = ru16(data, &mut pos)?;
-        let mut desc_idx = ru16(data, &mut pos)?;
-        if let Some(n) = cp.get_utf8(name_idx).map(str::to_string) {
-            if let Some(mapped) = hierarchy.resolve_field(mappings, orig_this, &n) {
-                if mapped != n {
-                    name_idx = cp.intern_utf8(mapped.to_string());
-                }
-            }
-        }
-        if let Some(d) = cp.get_utf8(desc_idx).map(str::to_string) {
-            let nd = mappings.map_descriptor(&d);
-            if nd != d {
-                desc_idx = cp.intern_utf8(nd);
-            }
-        }
-        wu16(&mut out, name_idx);
-        wu16(&mut out, desc_idx);
-        let mut sub_attrs = parse_attrs(data, &mut pos)?;
-        remap_attrs(&mut sub_attrs, cp, mappings, hierarchy, orig_this, orig_this, false)?;
-        write_attrs(&mut out, &sub_attrs);
-    }
-    Ok(out)
+) -> u16 {
+    let Some(CpEntry::Fieldref(ci, nat)) = sym.entries.get(idx as usize).cloned() else {
+        return idx;
+    };
+    let owner = sym.get_class_name(ci).unwrap_or_default().to_string();
+    let (name, desc) = sym
+        .get_nat(nat)
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .unwrap_or_default();
+    let mapped_owner = map_class_or_array(&owner, mappings);
+    let mapped_name = hierarchy
+        .resolve_field(mappings, &owner, &name)
+        .unwrap_or(&name)
+        .to_string();
+    let mapped_desc = mappings.map_descriptor(&desc);
+    sym.add_fieldref(&mapped_owner, &mapped_name, &mapped_desc)
 }
 
-fn remap_code_subattrs(data: &[u8], cp: &mut CpPool, mappings: &MappingSet) -> Result<Vec<u8>> {
-    let mut pos = 4usize; // max_stack, max_locals
-    let code_len = ru32(data, &mut pos)? as usize;
-    pos += code_len;
-    let exc_len = ru16(data, &mut pos)? as usize;
-    pos += exc_len * 8;
-    let prefix = &data[..pos];
-    let mut sub_attrs = parse_attrs(data, &mut pos)?;
-    for a in &mut sub_attrs {
-        let name = cp.get_utf8(a.name_index).unwrap_or("").to_string();
-        if (name == "LocalVariableTable" || name == "LocalVariableTypeTable") && a.data.len() >= 2 {
-            let mut p = 0usize;
-            let n = ru16(&a.data, &mut p)? as usize;
-            let mut buf = Vec::with_capacity(a.data.len());
-            wu16(&mut buf, n as u16);
-            for _ in 0..n {
-                let start_pc = ru16(&a.data, &mut p)?;
-                let length = ru16(&a.data, &mut p)?;
-                let name_idx = ru16(&a.data, &mut p)?;
-                let mut desc_idx = ru16(&a.data, &mut p)?;
-                let index = ru16(&a.data, &mut p)?;
-                if let Some(d) = cp.get_utf8(desc_idx).map(str::to_string) {
-                    let nd = if name == "LocalVariableTypeTable" {
-                        remap_generic_signature(&d, mappings)
-                    } else {
-                        mappings.map_descriptor(&d)
-                    };
-                    if nd != d {
-                        desc_idx = cp.intern_utf8(nd);
-                    }
-                }
-                wu16(&mut buf, start_pc);
-                wu16(&mut buf, length);
-                wu16(&mut buf, name_idx);
-                wu16(&mut buf, desc_idx);
-                wu16(&mut buf, index);
-            }
-            a.data = buf;
-        }
-    }
-    let mut out = Vec::with_capacity(data.len());
-    out.extend_from_slice(prefix);
-    write_attrs(&mut out, &sub_attrs);
-    Ok(out)
-}
-
-fn remap_annotations_attr(data: &[u8], cp: &mut CpPool, mappings: &MappingSet) -> Result<Vec<u8>> {
-    let mut pos = 0usize;
-    let count = ru16(data, &mut pos)? as usize;
-    let mut out = Vec::with_capacity(data.len());
-    wu16(&mut out, count as u16);
-    for _ in 0..count {
-        remap_single_annotation(data, &mut pos, &mut out, cp, mappings)?;
-    }
-    Ok(out)
-}
-
-fn remap_single_annotation(
-    data: &[u8],
-    pos: &mut usize,
-    out: &mut Vec<u8>,
-    cp: &mut CpPool,
+fn remap_methodref_cp_index(
+    idx: u16,
+    sym: &mut SymbolTable,
     mappings: &MappingSet,
-) -> Result<()> {
-    let mut type_idx = ru16(data, pos)?;
-    if let Some(d) = cp.get_utf8(type_idx).map(str::to_string) {
-        let nd = mappings.map_descriptor(&d);
-        if nd != d {
-            type_idx = cp.intern_utf8(nd);
+    hierarchy: &ClassHierarchy,
+) -> u16 {
+    let (ci, nat, is_itf) = match sym.entries.get(idx as usize).cloned() {
+        Some(CpEntry::Methodref(ci, nat)) => (ci, nat, false),
+        Some(CpEntry::InterfaceMethodref(ci, nat)) => (ci, nat, true),
+        _ => return idx,
+    };
+    let owner = sym.get_class_name(ci).unwrap_or_default().to_string();
+    let (name, desc) = sym
+        .get_nat(nat)
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .unwrap_or_default();
+    let mapped_owner = map_class_or_array(&owner, mappings);
+    let mapped_name = hierarchy
+        .resolve_method(mappings, &owner, &name, &desc)
+        .unwrap_or(&name)
+        .to_string();
+    let mapped_desc = mappings.map_descriptor(&desc);
+    sym.add_methodref(&mapped_owner, &mapped_name, &mapped_desc, is_itf)
+}
+
+fn remap_ldc_cp_index(
+    idx: u16,
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+) -> u16 {
+    match sym.entries.get(idx as usize).cloned() {
+        Some(CpEntry::Class(_)) => remap_class_cp_index(idx, sym, mappings),
+        Some(CpEntry::MethodType(di)) => {
+            let desc = sym.get_utf8(di).unwrap_or_default().to_string();
+            let mapped = mappings.map_descriptor(&desc);
+            sym.add_method_type(&mapped)
+        }
+        Some(CpEntry::MethodHandle(kind, ref_idx)) => {
+            remap_method_handle(kind, ref_idx, sym, mappings, hierarchy)
+        }
+        Some(CpEntry::Dynamic(bsm_idx, nat_idx)) => {
+            remap_condy(bsm_idx, nat_idx, sym, mappings, hierarchy)
+        }
+        _ => idx,
+    }
+}
+
+fn remap_method_handle(
+    kind: u8,
+    ref_idx: u16,
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+) -> u16 {
+    match sym.entries.get(ref_idx as usize).cloned() {
+        Some(CpEntry::Fieldref(ci, nat)) => {
+            let owner = sym.get_class_name(ci).unwrap_or_default().to_string();
+            let (name, desc) = sym
+                .get_nat(nat)
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .unwrap_or_default();
+            let mapped_owner = map_class_or_array(&owner, mappings);
+            let mapped_name = hierarchy
+                .resolve_field(mappings, &owner, &name)
+                .unwrap_or(&name)
+                .to_string();
+            let mapped_desc = mappings.map_descriptor(&desc);
+            sym.add_method_handle(kind, &mapped_owner, &mapped_name, &mapped_desc, false)
+        }
+        Some(CpEntry::Methodref(ci, nat)) => {
+            let owner = sym.get_class_name(ci).unwrap_or_default().to_string();
+            let (name, desc) = sym
+                .get_nat(nat)
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .unwrap_or_default();
+            let mapped_owner = map_class_or_array(&owner, mappings);
+            let mapped_name = hierarchy
+                .resolve_method(mappings, &owner, &name, &desc)
+                .unwrap_or(&name)
+                .to_string();
+            let mapped_desc = mappings.map_descriptor(&desc);
+            sym.add_method_handle(kind, &mapped_owner, &mapped_name, &mapped_desc, false)
+        }
+        Some(CpEntry::InterfaceMethodref(ci, nat)) => {
+            let owner = sym.get_class_name(ci).unwrap_or_default().to_string();
+            let (name, desc) = sym
+                .get_nat(nat)
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .unwrap_or_default();
+            let mapped_owner = map_class_or_array(&owner, mappings);
+            let mapped_name = hierarchy
+                .resolve_method(mappings, &owner, &name, &desc)
+                .unwrap_or(&name)
+                .to_string();
+            let mapped_desc = mappings.map_descriptor(&desc);
+            sym.add_method_handle(kind, &mapped_owner, &mapped_name, &mapped_desc, true)
+        }
+        _ => sym.intern(CpEntry::MethodHandle(kind, ref_idx)),
+    }
+}
+
+fn remap_indy_cp_index(
+    idx: u16,
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+) -> u16 {
+    let Some(CpEntry::InvokeDynamic(bsm_idx, nat_idx)) = sym.entries.get(idx as usize).cloned()
+    else {
+        return idx;
+    };
+    let (indy_name, indy_desc) = sym
+        .get_nat(nat_idx)
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .unwrap_or_default();
+    let Some((bsm_h, bsm_args)) = sym.bsms.get(bsm_idx as usize).cloned() else {
+        return idx;
+    };
+
+    // 检查 BSM handle 目标
+    let (bsm_owner, bsm_name) = get_mh_owner_name(sym, bsm_h);
+
+    // 1. 先 intern BSM handle 与 BSM args（与 ASM SymbolTable.addConstantDynamicOrInvokeDynamicReference 一致）
+    let new_bsm_h = match sym.entries.get(bsm_h as usize).cloned() {
+        Some(CpEntry::MethodHandle(k, r)) => remap_method_handle(k, r, sym, mappings, hierarchy),
+        _ => bsm_h,
+    };
+
+    let mut new_bsm_args = Vec::with_capacity(bsm_args.len());
+    if bsm_owner == "java/lang/runtime/ObjectMethods" && bsm_name == "bootstrap" && bsm_args.len() >= 2 {
+        // Record ObjectMethods.bootstrap(Lookup, String, TypeDescriptor, Class recordClass, String fieldNames, MethodHandle... getters)
+        let record_obf = sym
+            .get_class_name(bsm_args[0])
+            .unwrap_or_default()
+            .to_string();
+        new_bsm_args.push(remap_class_cp_index(bsm_args[0], sym, mappings));
+        // bsm_args[1] 是分号分隔的字段名字符串，如 "a;b;c"
+        let new_names_arg = match sym.entries.get(bsm_args[1] as usize).cloned() {
+            Some(CpEntry::String(ui)) => {
+                let raw = sym.get_utf8(ui).unwrap_or_default().to_string();
+                if raw.is_empty() {
+                    bsm_args[1]
+                } else {
+                    let mapped_fields: Vec<String> = raw
+                        .split(';')
+                        .map(|f| {
+                            hierarchy
+                                .resolve_field(mappings, &record_obf, f)
+                                .unwrap_or(f)
+                                .to_string()
+                        })
+                        .collect();
+                    let joined = mapped_fields.join(";");
+                    sym.add_string(&joined)
+                }
+            }
+            _ => bsm_args[1],
+        };
+        new_bsm_args.push(new_names_arg);
+        for &arg in &bsm_args[2..] {
+            new_bsm_args.push(remap_ldc_cp_index(arg, sym, mappings, hierarchy));
+        }
+    } else {
+        for &arg in &bsm_args {
+            new_bsm_args.push(remap_ldc_cp_index(arg, sym, mappings, hierarchy));
         }
     }
-    wu16(out, type_idx);
-    let num_pairs = ru16(data, pos)? as usize;
-    wu16(out, num_pairs as u16);
-    for _ in 0..num_pairs {
-        let elem_name = ru16(data, pos)?;
-        wu16(out, elem_name);
-        remap_element_value(data, pos, out, cp, mappings)?;
+
+    // 2. 映射 InvokeDynamic 的方法名（LambdaMetafactory 时解析函数式接口 SAM 方法名）与描述符
+    let mapped_indy_name = if bsm_owner == "java/lang/invoke/LambdaMetafactory" {
+        if let (Some(iface), Some(sam_desc)) = (
+            extract_return_class(&indy_desc),
+            bsm_args.first().and_then(|&a| match sym.entries.get(a as usize) {
+                Some(CpEntry::MethodType(di)) => sym.get_utf8(*di).map(|s| s.to_string()),
+                _ => None,
+            }),
+        ) {
+            hierarchy
+                .resolve_method(mappings, &iface, &indy_name, &sam_desc)
+                .unwrap_or(&indy_name)
+                .to_string()
+        } else {
+            indy_name
+        }
+    } else {
+        indy_name
+    };
+    let mapped_indy_desc = mappings.map_descriptor(&indy_desc);
+
+    sym.add_invoke_dynamic(&mapped_indy_name, &mapped_indy_desc, new_bsm_h, new_bsm_args)
+}
+
+fn remap_condy(
+    bsm_idx: u16,
+    nat_idx: u16,
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+) -> u16 {
+    let (name, desc) = sym
+        .get_nat(nat_idx)
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .unwrap_or_default();
+    let Some((bsm_h, bsm_args)) = sym.bsms.get(bsm_idx as usize).cloned() else {
+        return sym.intern(CpEntry::Dynamic(bsm_idx, nat_idx));
+    };
+    let new_bsm_h = match sym.entries.get(bsm_h as usize).cloned() {
+        Some(CpEntry::MethodHandle(k, r)) => remap_method_handle(k, r, sym, mappings, hierarchy),
+        _ => bsm_h,
+    };
+    let new_bsm_args: Vec<u16> = bsm_args
+        .iter()
+        .map(|&a| remap_ldc_cp_index(a, sym, mappings, hierarchy))
+        .collect();
+    let mapped_desc = mappings.map_descriptor(&desc);
+    sym.add_dynamic(&name, &mapped_desc, new_bsm_h, new_bsm_args)
+}
+
+fn get_mh_owner_name(sym: &SymbolTable, mh_idx: u16) -> (String, String) {
+    let Some(CpEntry::MethodHandle(_, ref_idx)) = sym.entries.get(mh_idx as usize) else {
+        return (String::new(), String::new());
+    };
+    let (ci, nat) = match sym.entries.get(*ref_idx as usize) {
+        Some(CpEntry::Methodref(c, n))
+        | Some(CpEntry::InterfaceMethodref(c, n))
+        | Some(CpEntry::Fieldref(c, n)) => (*c, *n),
+        _ => return (String::new(), String::new()),
+    };
+    let owner = sym.get_class_name(ci).unwrap_or_default().to_string();
+    let name = sym
+        .get_nat(nat)
+        .map(|(n, _)| n.to_string())
+        .unwrap_or_default();
+    (owner, name)
+}
+
+fn extract_return_class(method_desc: &str) -> Option<String> {
+    let ret = method_desc.split(')').nth(1)?;
+    ret.strip_prefix('L')
+        .and_then(|s| s.strip_suffix(';'))
+        .map(|s| s.to_string())
+}
+
+// =========================================================================
+// StackMapTable 解析、重映射、序列化
+// =========================================================================
+
+#[derive(Debug, Clone)]
+enum VerificationType {
+    Top,
+    Integer,
+    Float,
+    Double,
+    Long,
+    Null,
+    UninitializedThis,
+    Object(u16),
+    Uninitialized(u16),
+}
+
+#[derive(Debug, Clone)]
+enum SmtFrame {
+    Same(u8),
+    SameLocals1StackItem(u8, VerificationType),
+    SameLocals1StackItemExt(u16, VerificationType),
+    Chop(u8, u16),
+    SameExt(u16),
+    Append(u8, u16, Vec<VerificationType>),
+    Full(u16, Vec<VerificationType>, Vec<VerificationType>),
+}
+
+impl SmtFrame {
+    fn offset_delta(&self) -> u16 {
+        match *self {
+            SmtFrame::Same(t) => t as u16,
+            SmtFrame::SameLocals1StackItem(t, _) => (t - 64) as u16,
+            SmtFrame::SameLocals1StackItemExt(d, _)
+            | SmtFrame::Chop(_, d)
+            | SmtFrame::SameExt(d)
+            | SmtFrame::Append(_, d, _)
+            | SmtFrame::Full(d, _, _) => d,
+        }
+    }
+}
+
+fn read_vtype(data: &[u8], p: &mut usize) -> Result<VerificationType> {
+    let tag = ru8(data, p)?;
+    Ok(match tag {
+        0 => VerificationType::Top,
+        1 => VerificationType::Integer,
+        2 => VerificationType::Float,
+        3 => VerificationType::Double,
+        4 => VerificationType::Long,
+        5 => VerificationType::Null,
+        6 => VerificationType::UninitializedThis,
+        7 => VerificationType::Object(ru16(data, p)?),
+        8 => VerificationType::Uninitialized(ru16(data, p)?),
+        other => {
+            return Err(Error::Other(format!(
+                "StackMapTable 未知 verification_type_info tag={other}"
+            )));
+        }
+    })
+}
+
+fn write_vtype(out: &mut Vec<u8>, vt: &VerificationType) {
+    match *vt {
+        VerificationType::Top => out.push(0),
+        VerificationType::Integer => out.push(1),
+        VerificationType::Float => out.push(2),
+        VerificationType::Double => out.push(3),
+        VerificationType::Long => out.push(4),
+        VerificationType::Null => out.push(5),
+        VerificationType::UninitializedThis => out.push(6),
+        VerificationType::Object(ci) => {
+            out.push(7);
+            wu16(out, ci);
+        }
+        VerificationType::Uninitialized(off) => {
+            out.push(8);
+            wu16(out, off);
+        }
+    }
+}
+
+fn parse_stack_map_table(data: &[u8]) -> Result<Vec<SmtFrame>> {
+    let mut p = 0usize;
+    let cnt = ru16(data, &mut p)? as usize;
+    let mut frames = Vec::with_capacity(cnt);
+    for _ in 0..cnt {
+        let ft = ru8(data, &mut p)?;
+        let f = match ft {
+            0..=63 => SmtFrame::Same(ft),
+            64..=127 => SmtFrame::SameLocals1StackItem(ft, read_vtype(data, &mut p)?),
+            247 => {
+                let d = ru16(data, &mut p)?;
+                let vt = read_vtype(data, &mut p)?;
+                SmtFrame::SameLocals1StackItemExt(d, vt)
+            }
+            248..=250 => SmtFrame::Chop(ft, ru16(data, &mut p)?),
+            251 => SmtFrame::SameExt(ru16(data, &mut p)?),
+            252..=254 => {
+                let d = ru16(data, &mut p)?;
+                let k = (ft - 251) as usize;
+                let mut locals = Vec::with_capacity(k);
+                for _ in 0..k {
+                    locals.push(read_vtype(data, &mut p)?);
+                }
+                SmtFrame::Append(ft, d, locals)
+            }
+            255 => {
+                let d = ru16(data, &mut p)?;
+                let nl = ru16(data, &mut p)? as usize;
+                let mut locals = Vec::with_capacity(nl);
+                for _ in 0..nl {
+                    locals.push(read_vtype(data, &mut p)?);
+                }
+                let ns = ru16(data, &mut p)? as usize;
+                let mut stack = Vec::with_capacity(ns);
+                for _ in 0..ns {
+                    stack.push(read_vtype(data, &mut p)?);
+                }
+                SmtFrame::Full(d, locals, stack)
+            }
+            other => {
+                return Err(Error::Other(format!(
+                    "StackMapTable 未知 frame_type={other}"
+                )));
+            }
+        };
+        frames.push(f);
+    }
+    Ok(frames)
+}
+
+fn remap_vtype(vt: &mut VerificationType, sym: &mut SymbolTable, mappings: &MappingSet) {
+    if let VerificationType::Object(ci) = vt {
+        *ci = remap_class_cp_index(*ci, sym, mappings);
+    }
+}
+
+fn remap_smt_frame(frame: &mut SmtFrame, sym: &mut SymbolTable, mappings: &MappingSet) {
+    match frame {
+        SmtFrame::Same(_) | SmtFrame::Chop(_, _) | SmtFrame::SameExt(_) => {}
+        SmtFrame::SameLocals1StackItem(_, vt) | SmtFrame::SameLocals1StackItemExt(_, vt) => {
+            remap_vtype(vt, sym, mappings);
+        }
+        SmtFrame::Append(_, _, locals) => {
+            for vt in locals {
+                remap_vtype(vt, sym, mappings);
+            }
+        }
+        SmtFrame::Full(_, locals, stack) => {
+            for vt in locals {
+                remap_vtype(vt, sym, mappings);
+            }
+            for vt in stack {
+                remap_vtype(vt, sym, mappings);
+            }
+        }
+    }
+}
+
+fn serialize_stack_map_table(frames: &[SmtFrame]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + frames.len() * 8);
+    wu16(&mut out, frames.len() as u16);
+    for f in frames {
+        match f {
+            SmtFrame::Same(t) => out.push(*t),
+            SmtFrame::SameLocals1StackItem(t, vt) => {
+                out.push(*t);
+                write_vtype(&mut out, vt);
+            }
+            SmtFrame::SameLocals1StackItemExt(d, vt) => {
+                out.push(247);
+                wu16(&mut out, *d);
+                write_vtype(&mut out, vt);
+            }
+            SmtFrame::Chop(t, d) => {
+                out.push(*t);
+                wu16(&mut out, *d);
+            }
+            SmtFrame::SameExt(d) => {
+                out.push(251);
+                wu16(&mut out, *d);
+            }
+            SmtFrame::Append(t, d, locals) => {
+                out.push(*t);
+                wu16(&mut out, *d);
+                for vt in locals {
+                    write_vtype(&mut out, vt);
+                }
+            }
+            SmtFrame::Full(d, locals, stack) => {
+                out.push(255);
+                wu16(&mut out, *d);
+                wu16(&mut out, locals.len() as u16);
+                for vt in locals {
+                    write_vtype(&mut out, vt);
+                }
+                wu16(&mut out, stack.len() as u16);
+                for vt in stack {
+                    write_vtype(&mut out, vt);
+                }
+            }
+        }
+    }
+    out
+}
+
+// =========================================================================
+// Annotations 重映射
+// =========================================================================
+
+fn remap_annotations_attr(
+    data: &[u8],
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+) -> Result<Vec<u8>> {
+    let mut p = 0usize;
+    let cnt = ru16(data, &mut p)?;
+    let mut out = Vec::with_capacity(data.len() + 16);
+    wu16(&mut out, cnt);
+    for _ in 0..cnt {
+        remap_annotation(data, &mut p, &mut out, sym, mappings, hierarchy)?;
+    }
+    Ok(out)
+}
+
+/// 计算 `--ann-fix` (`ParameterAnnotationFixer`) 对 `<init>` 参数注解的左移量：
+/// - 枚举构造函数 `(Ljava/lang/String;I...)` 且 `ann_count == total_params - 2` -> 左移 2
+/// - 非静态内部类构造函数 `(L<outer>;...)` 且 `ann_count == total_params - 1` -> 左移 1
+fn compute_param_ann_shift(
+    class_access: u16,
+    method_name: &str,
+    method_desc: &str,
+    non_static_outer: Option<&str>,
+    ann_num_params: u8,
+) -> usize {
+    if method_name != "<init>" {
+        return 0;
+    }
+    let total_params = compute_param_lvt_slots(true, method_desc).len();
+    if (class_access & 0x4000) != 0
+        && method_desc.starts_with("(Ljava/lang/String;I")
+        && (ann_num_params as usize) + 2 == total_params
+    {
+        return 2;
+    }
+    if let Some(outer) = non_static_outer {
+        let prefix = format!("(L{outer};");
+        if method_desc.starts_with(&prefix) && (ann_num_params as usize) + 1 == total_params {
+            return 1;
+        }
+    }
+    0
+}
+
+fn remap_param_annotations_attr(
+    data: &[u8],
+    shift: usize,
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+) -> Result<Option<Vec<u8>>> {
+    let mut p = 0usize;
+    let num_params = ru8(data, &mut p)? as usize;
+    let mut per_param: Vec<Vec<u8>> = vec![Vec::new(); num_params];
+    let mut per_param_cnt: Vec<u16> = vec![0; num_params];
+
+    for i in 0..num_params {
+        let cnt = ru16(data, &mut p)?;
+        let mut buf = Vec::new();
+        for _ in 0..cnt {
+            if i < shift {
+                // 丢弃落在 synthetic 前缀上的注解（但仍须消费输入流）
+                let mut sink = Vec::new();
+                remap_annotation(data, &mut p, &mut sink, sym, mappings, hierarchy)?;
+            } else {
+                remap_annotation(data, &mut p, &mut buf, sym, mappings, hierarchy)?;
+            }
+        }
+        if i >= shift {
+            let dst = i - shift;
+            per_param_cnt[dst] = cnt;
+            per_param[dst] = buf;
+        }
+    }
+
+    if per_param_cnt.iter().all(|&c| c == 0) {
+        return Ok(None);
+    }
+
+    let mut out = Vec::with_capacity(data.len() + 16);
+    out.push(num_params as u8);
+    for i in 0..num_params {
+        wu16(&mut out, per_param_cnt[i]);
+        out.extend_from_slice(&per_param[i]);
+    }
+    Ok(Some(out))
+}
+
+fn remap_type_annotations_attr(
+    data: &[u8],
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+) -> Result<Vec<u8>> {
+    let mut p = 0usize;
+    let cnt = ru16(data, &mut p)?;
+    let mut out = Vec::with_capacity(data.len() + 16);
+    wu16(&mut out, cnt);
+    for _ in 0..cnt {
+        let target_type = ru8(data, &mut p)?;
+        out.push(target_type);
+        let ti_len = match target_type {
+            0x00 | 0x01 | 0x16 => 1,
+            0x10 | 0x11 | 0x12 | 0x17 | 0x42 | 0x43 | 0x44 | 0x45 | 0x46 => 2,
+            0x13 | 0x14 | 0x15 => 0,
+            0x40 | 0x41 => {
+                let tbl_len = ru16(data, &mut p)? as usize;
+                wu16(&mut out, tbl_len as u16);
+                let byte_len = tbl_len * 6;
+                out.extend_from_slice(&data[p..p + byte_len]);
+                p += byte_len;
+                0
+            }
+            0x47..=0x4B => 3,
+            _ => 0,
+        };
+        if ti_len > 0 {
+            out.extend_from_slice(&data[p..p + ti_len]);
+            p += ti_len;
+        }
+        let path_len = ru8(data, &mut p)? as usize;
+        out.push(path_len as u8);
+        out.extend_from_slice(&data[p..p + path_len * 2]);
+        p += path_len * 2;
+        remap_annotation(data, &mut p, &mut out, sym, mappings, hierarchy)?;
+    }
+    Ok(out)
+}
+
+fn remap_annotation(
+    data: &[u8],
+    p: &mut usize,
+    out: &mut Vec<u8>,
+    sym: &mut SymbolTable,
+    mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
+) -> Result<()> {
+    let type_idx = ru16(data, p)?;
+    let orig_desc = sym.get_utf8(type_idx).unwrap_or_default().to_string();
+    let new_desc = mappings.map_descriptor(&orig_desc);
+    let new_ti = sym.add_utf8(&new_desc);
+    wu16(out, new_ti);
+
+    let pairs = ru16(data, p)?;
+    wu16(out, pairs);
+    for _ in 0..pairs {
+        let name_idx = ru16(data, p)?;
+        // 注解属性名（若注解类被映射，通常保持原名或按注解方法映射）
+        wu16(out, name_idx);
+        remap_element_value(data, p, out, sym, mappings, hierarchy)?;
     }
     Ok(())
 }
 
 fn remap_element_value(
     data: &[u8],
-    pos: &mut usize,
+    p: &mut usize,
     out: &mut Vec<u8>,
-    cp: &mut CpPool,
+    sym: &mut SymbolTable,
     mappings: &MappingSet,
+    hierarchy: &ClassHierarchy,
 ) -> Result<()> {
-    let tag = ru8(data, pos)?;
+    let tag = ru8(data, p)?;
     out.push(tag);
-    match tag as char {
-        'B' | 'C' | 'D' | 'F' | 'I' | 'J' | 'S' | 'Z' | 's' => {
-            wu16(out, ru16(data, pos)?);
+    match tag {
+        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' => {
+            wu16(out, ru16(data, p)?);
         }
-        'e' => {
-            let mut type_idx = ru16(data, pos)?;
-            let const_idx = ru16(data, pos)?;
-            if let Some(d) = cp.get_utf8(type_idx).map(str::to_string) {
-                let nd = mappings.map_descriptor(&d);
-                if nd != d {
-                    type_idx = cp.intern_utf8(nd);
-                }
+        b'e' => {
+            let ti = ru16(data, p)?;
+            let ci = ru16(data, p)?;
+            let orig_desc = sym.get_utf8(ti).unwrap_or_default().to_string();
+            let orig_const = sym.get_utf8(ci).unwrap_or_default().to_string();
+            let new_desc = mappings.map_descriptor(&orig_desc);
+            let enum_obf = orig_desc
+                .strip_prefix('L')
+                .and_then(|s| s.strip_suffix(';'))
+                .unwrap_or(&orig_desc);
+            let new_const = hierarchy
+                .resolve_field(mappings, enum_obf, &orig_const)
+                .unwrap_or(&orig_const)
+                .to_string();
+            wu16(out, sym.add_utf8(&new_desc));
+            wu16(out, sym.add_utf8(&new_const));
+        }
+        b'c' => {
+            let ci = ru16(data, p)?;
+            let orig_desc = sym.get_utf8(ci).unwrap_or_default().to_string();
+            let new_desc = mappings.map_descriptor(&orig_desc);
+            wu16(out, sym.add_utf8(&new_desc));
+        }
+        b'@' => {
+            remap_annotation(data, p, out, sym, mappings, hierarchy)?;
+        }
+        b'[' => {
+            let cnt = ru16(data, p)?;
+            wu16(out, cnt);
+            for _ in 0..cnt {
+                remap_element_value(data, p, out, sym, mappings, hierarchy)?;
             }
-            wu16(out, type_idx);
-            wu16(out, const_idx);
         }
-        'c' => {
-            let mut class_info = ru16(data, pos)?;
-            if let Some(d) = cp.get_utf8(class_info).map(str::to_string) {
-                let nd = mappings.map_descriptor(&d);
-                if nd != d {
-                    class_info = cp.intern_utf8(nd);
-                }
-            }
-            wu16(out, class_info);
+        other => {
+            return Err(Error::Other(format!(
+                "class_renamer 未知 annotation element_value tag={other}"
+            )));
         }
-        '@' => remap_single_annotation(data, pos, out, cp, mappings)?,
-        '[' => {
-            let n = ru16(data, pos)? as usize;
-            wu16(out, n as u16);
-            for _ in 0..n {
-                remap_element_value(data, pos, out, cp, mappings)?;
-            }
-        }
-        _ => return Err(Error::Other(format!("未知注解值 tag: {tag}"))),
     }
     Ok(())
 }
 
-/// 重映射 JVM 泛型 Signature 中的 `Lclass/Name<...>;` 类名。
-fn remap_generic_signature(sig: &str, mappings: &MappingSet) -> String {
-    let bytes = sig.as_bytes();
-    let mut out = String::with_capacity(sig.len() + 16);
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'L' {
-            let start = i + 1;
-            let mut j = start;
-            while j < bytes.len() && bytes[j] != b';' && bytes[j] != b'<' {
-                j += 1;
-            }
-            if j < bytes.len() {
-                let cls = &sig[start..j];
-                out.push('L');
-                out.push_str(mappings.map_class(cls));
-                out.push(bytes[j] as char);
-                i = j + 1;
-                continue;
-            }
+// =========================================================================
+// 字符串 / 签名 / 内部类名辅助函数
+// =========================================================================
+
+fn map_class_or_array(name: &str, mappings: &MappingSet) -> String {
+    if name.starts_with('[') {
+        mappings.map_descriptor(name)
+    } else {
+        mappings.map_class(name).to_string()
+    }
+}
+
+fn map_inner_class_name(inner_obf: &str, inner_mapped: &str, orig_inner_name: &str) -> String {
+    if inner_obf == inner_mapped {
+        return orig_inner_name.to_string();
+    }
+    if let Some((_, tail)) = inner_mapped.rsplit_once('$') {
+        let trimmed = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        return tail.to_string();
+    }
+    orig_inner_name.to_string()
+}
+
+/// 映射 JVM 泛型 Signature 字符串（支持 `Lpkg/Outer<T>.Inner<U>;` 嵌套内部类形式）。
+fn remap_signature(sig: &str, mappings: &MappingSet) -> String {
+    let mut out = String::with_capacity(sig.len() + 32);
+    let bytes = sig.as_bytes();
+    let mut i = 0usize;
+    // Some(obf_class) for 'L...;' class types, None for 'T...;' type variables
+    let mut stack: Vec<Option<String>> = Vec::new();
+    let mut in_formal_type_params = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'<' && i == 0 {
+            // FormalTypeParameters header: <T:LBound;U::LBound;>
+            in_formal_type_params = true;
+            out.push('<');
+            i += 1;
+            // Skip first type param identifier up to ':'
+            while i < bytes.len() && bytes[i] != b':' {
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+        } else if b == b'L' {
+            out.push('L');
+            i += 1;
+            let start = i;
+            while i < bytes.len()
+                && bytes[i] != b';'
+                && bytes[i] != b'<'
+                && bytes[i] != b'.'
+            {
+                i += 1;
+            }
+            let cls = &sig[start..i];
+            let mapped = mappings.map_class(cls);
+            out.push_str(mapped);
+            stack.push(Some(cls.to_string()));
+        } else if b == b'T' {
+            // TypeVariableSignature: T<ident>;
+            out.push('T');
+            i += 1;
+            while i < bytes.len() && bytes[i] != b';' {
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+            stack.push(None);
+        } else if b == b'.' {
+            out.push('.');
+            i += 1;
+            let start = i;
+            while i < bytes.len()
+                && bytes[i] != b';'
+                && bytes[i] != b'<'
+                && bytes[i] != b'.'
+            {
+                i += 1;
+            }
+            let inner_simple = &sig[start..i];
+            if let Some(Some(outer_obf)) = stack.last().cloned() {
+                let full_obf = format!("{outer_obf}${inner_simple}");
+                let mapped_full = mappings.map_class(&full_obf);
+                let mapped_simple = mapped_full
+                    .rsplit_once('$')
+                    .map(|(_, s)| s)
+                    .unwrap_or(inner_simple);
+                out.push_str(mapped_simple);
+                if let Some(last) = stack.last_mut() {
+                    *last = Some(full_obf);
+                }
+            } else {
+                out.push_str(inner_simple);
+            }
+        } else if b == b';' {
+            out.push(';');
+            stack.pop();
+            i += 1;
+            // Inside FormalTypeParameters at top-level (stack empty), next token before '>' or ':' is another TypeParam ident
+            if in_formal_type_params && stack.is_empty() && i < bytes.len() {
+                if bytes[i] == b'>' {
+                    in_formal_type_params = false;
+                } else if bytes[i] != b':' {
+                    while i < bytes.len() && bytes[i] != b':' && bytes[i] != b'>' {
+                        out.push(bytes[i] as char);
+                        i += 1;
+                    }
+                }
+            }
+        } else {
+            if b == b'>' && in_formal_type_params && stack.is_empty() {
+                in_formal_type_params = false;
+            }
+            out.push(b as char);
+            i += 1;
+        }
     }
     out
 }
 
-fn extract_return_class(desc: &str) -> Option<String> {
-    let ret = desc.split_once(')')?.1;
-    let inner = ret.strip_prefix('L')?.strip_suffix(';')?;
-    Some(inner.to_string())
-}
-
-fn parse_members(bytes: &[u8], pos: &mut usize) -> Result<Vec<MemberInfo>> {
-    let count = ru16(bytes, pos)? as usize;
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        let access_flags = ru16(bytes, pos)?;
-        let name_index = ru16(bytes, pos)?;
-        let descriptor_index = ru16(bytes, pos)?;
-        let attributes = parse_attrs(bytes, pos)?;
-        out.push(MemberInfo {
-            access_flags,
-            name_index,
-            descriptor_index,
-            attributes,
-        });
+/// 将 `widened_ldcs` 中的 `ldc` (0x12) 宽化为 `ldc_w` (0x13)，并重算所有指令偏移、分支目标与 switch 对齐填充。
+fn widen_ldc_instructions(code: &[u8], widened_ldcs: &HashMap<usize, u16>) -> (Vec<u8>, Vec<usize>) {
+    // Pass 1: 解码每条指令的 (orig_pc, orig_len)
+    let mut instrs: Vec<(usize, usize)> = Vec::new();
+    let mut pc = 0usize;
+    while pc < code.len() {
+        let op = code[pc];
+        let len = match op {
+            0xaa => {
+                let pad = (4 - ((pc + 1) % 4)) % 4;
+                let base = pc + 1 + pad;
+                let low = i32::from_be_bytes([code[base + 4], code[base + 5], code[base + 6], code[base + 7]]);
+                let high = i32::from_be_bytes([code[base + 8], code[base + 9], code[base + 10], code[base + 11]]);
+                let count = (high - low + 1).max(0) as usize;
+                (base + 12 + count * 4) - pc
+            }
+            0xab => {
+                let pad = (4 - ((pc + 1) % 4)) % 4;
+                let base = pc + 1 + pad;
+                let npairs = i32::from_be_bytes([code[base + 4], code[base + 5], code[base + 6], code[base + 7]]).max(0) as usize;
+                (base + 8 + npairs * 8) - pc
+            }
+            0xc4 => if code[pc + 1] == 0x84 { 6 } else { 4 },
+            _ => instr_len(op),
+        };
+        instrs.push((pc, len));
+        pc += len;
     }
-    Ok(out)
-}
 
-fn parse_attrs(bytes: &[u8], pos: &mut usize) -> Result<Vec<AttrInfo>> {
-    let count = ru16(bytes, pos)? as usize;
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        let name_index = ru16(bytes, pos)?;
-        let len = ru32(bytes, pos)? as usize;
-        if *pos + len > bytes.len() {
-            return Err(Error::Other("class 属性长度越界".into()));
+    // Pass 2: 计算 old_pc -> new_pc 映射表（包含末尾哨兵 code.len()）
+    let mut map = vec![0usize; code.len() + 1];
+    let mut new_pc = 0usize;
+    for &(opc, olen) in &instrs {
+        map[opc] = new_pc;
+        let op = code[opc];
+        let nlen = if op == 0x12 && widened_ldcs.contains_key(&opc) {
+            3
+        } else if op == 0xaa {
+            let old_pad = (4 - ((opc + 1) % 4)) % 4;
+            let new_pad = (4 - ((new_pc + 1) % 4)) % 4;
+            olen - old_pad + new_pad
+        } else if op == 0xab {
+            let old_pad = (4 - ((opc + 1) % 4)) % 4;
+            let new_pad = (4 - ((new_pc + 1) % 4)) % 4;
+            olen - old_pad + new_pad
+        } else {
+            olen
+        };
+        new_pc += nlen;
+    }
+    map[code.len()] = new_pc;
+
+    // Pass 3: 按新偏移重写字节码
+    let mut out = Vec::with_capacity(new_pc);
+    for &(opc, olen) in &instrs {
+        let npc = map[opc];
+        let op = code[opc];
+        if op == 0x12 {
+            if let Some(&new_idx) = widened_ldcs.get(&opc) {
+                out.push(0x13); // ldc_w
+                out.extend_from_slice(&new_idx.to_be_bytes());
+                continue;
+            }
         }
-        let data = bytes[*pos..*pos + len].to_vec();
-        *pos += len;
-        out.push(AttrInfo { name_index, data });
+        match op {
+            // 16-bit signed branch targets: if*, goto, jsr, ifnull, ifnonnull
+            0x99..=0xa8 | 0xc6 | 0xc7 => {
+                let rel = i16::from_be_bytes([code[opc + 1], code[opc + 2]]) as isize;
+                let target_old = (opc as isize + rel) as usize;
+                let target_new = map[target_old] as isize;
+                let new_rel = (target_new - npc as isize) as i16;
+                out.push(op);
+                out.extend_from_slice(&new_rel.to_be_bytes());
+            }
+            // 32-bit signed branch targets: goto_w, jsr_w
+            0xc8 | 0xc9 => {
+                let rel = i32::from_be_bytes([code[opc + 1], code[opc + 2], code[opc + 3], code[opc + 4]]) as isize;
+                let target_old = (opc as isize + rel) as usize;
+                let target_new = map[target_old] as isize;
+                let new_rel = (target_new - npc as isize) as i32;
+                out.push(op);
+                out.extend_from_slice(&new_rel.to_be_bytes());
+            }
+            // tableswitch
+            0xaa => {
+                out.push(0xaa);
+                let new_pad = (4 - ((npc + 1) % 4)) % 4;
+                for _ in 0..new_pad {
+                    out.push(0);
+                }
+                let old_pad = (4 - ((opc + 1) % 4)) % 4;
+                let base = opc + 1 + old_pad;
+                let def = i32::from_be_bytes([code[base], code[base + 1], code[base + 2], code[base + 3]]) as isize;
+                let new_def = (map[(opc as isize + def) as usize] as isize - npc as isize) as i32;
+                out.extend_from_slice(&new_def.to_be_bytes());
+                // low, high verbatim
+                out.extend_from_slice(&code[base + 4..base + 12]);
+                let low = i32::from_be_bytes([code[base + 4], code[base + 5], code[base + 6], code[base + 7]]);
+                let high = i32::from_be_bytes([code[base + 8], code[base + 9], code[base + 10], code[base + 11]]);
+                let count = (high - low + 1).max(0) as usize;
+                for k in 0..count {
+                    let off_p = base + 12 + k * 4;
+                    let rel = i32::from_be_bytes([code[off_p], code[off_p + 1], code[off_p + 2], code[off_p + 3]]) as isize;
+                    let nrel = (map[(opc as isize + rel) as usize] as isize - npc as isize) as i32;
+                    out.extend_from_slice(&nrel.to_be_bytes());
+                }
+            }
+            // lookupswitch
+            0xab => {
+                out.push(0xab);
+                let new_pad = (4 - ((npc + 1) % 4)) % 4;
+                for _ in 0..new_pad {
+                    out.push(0);
+                }
+                let old_pad = (4 - ((opc + 1) % 4)) % 4;
+                let base = opc + 1 + old_pad;
+                let def = i32::from_be_bytes([code[base], code[base + 1], code[base + 2], code[base + 3]]) as isize;
+                let new_def = (map[(opc as isize + def) as usize] as isize - npc as isize) as i32;
+                out.extend_from_slice(&new_def.to_be_bytes());
+                out.extend_from_slice(&code[base + 4..base + 8]);
+                let npairs = i32::from_be_bytes([code[base + 4], code[base + 5], code[base + 6], code[base + 7]]).max(0) as usize;
+                for k in 0..npairs {
+                    let pair_p = base + 8 + k * 8;
+                    out.extend_from_slice(&code[pair_p..pair_p + 4]); // match key
+                    let rel = i32::from_be_bytes([code[pair_p + 4], code[pair_p + 5], code[pair_p + 6], code[pair_p + 7]]) as isize;
+                    let nrel = (map[(opc as isize + rel) as usize] as isize - npc as isize) as i32;
+                    out.extend_from_slice(&nrel.to_be_bytes());
+                }
+            }
+            _ => {
+                out.extend_from_slice(&code[opc..opc + olen]);
+            }
+        }
     }
-    Ok(out)
+    (out, map)
 }
 
-fn write_cp(out: &mut Vec<u8>, cp: &CpPool) {
-    wu16(out, cp.entries.len() as u16);
-    for entry in cp.entries.iter().skip(1) {
-        match entry {
+fn relocate_vtype_uninit(vt: &mut VerificationType, map: &[usize]) {
+    if let VerificationType::Uninitialized(off) = vt {
+        *off = map[(*off as usize).min(map.len() - 1)] as u16;
+    }
+}
+
+fn relocate_smt_frames(frames: &mut [SmtFrame], map: &[usize]) {
+    let mut old_pc: i32 = -1;
+    let mut prev_new_pc: i32 = -1;
+    for (idx, f) in frames.iter_mut().enumerate() {
+        let old_delta = f.offset_delta() as i32;
+        old_pc = if idx == 0 { old_delta } else { old_pc + old_delta + 1 };
+        let new_pc = map[(old_pc.max(0) as usize).min(map.len() - 1)] as i32;
+        let new_delta = if idx == 0 { new_pc } else { new_pc - prev_new_pc - 1 } as u16;
+        prev_new_pc = new_pc;
+
+        match f {
+            SmtFrame::Same(t) => {
+                if new_delta <= 63 {
+                    *t = new_delta as u8;
+                } else {
+                    *f = SmtFrame::SameExt(new_delta);
+                }
+            }
+            SmtFrame::SameLocals1StackItem(t, vt) => {
+                relocate_vtype_uninit(vt, map);
+                if new_delta <= 63 {
+                    *t = (64 + new_delta) as u8;
+                } else {
+                    *f = SmtFrame::SameLocals1StackItemExt(new_delta, vt.clone());
+                }
+            }
+            SmtFrame::SameLocals1StackItemExt(d, vt) => {
+                *d = new_delta;
+                relocate_vtype_uninit(vt, map);
+            }
+            SmtFrame::Chop(_, d) | SmtFrame::SameExt(d) => {
+                *d = new_delta;
+            }
+            SmtFrame::Append(_, d, locals) => {
+                *d = new_delta;
+                for vt in locals {
+                    relocate_vtype_uninit(vt, map);
+                }
+            }
+            SmtFrame::Full(d, locals, stack) => {
+                *d = new_delta;
+                for vt in locals {
+                    relocate_vtype_uninit(vt, map);
+                }
+                for vt in stack {
+                    relocate_vtype_uninit(vt, map);
+                }
+            }
+        }
+    }
+}
+
+/// 固定长度 JVM 指令字节数查表（tableswitch / lookupswitch / wide 已单独处理）。
+fn instr_len(op: u8) -> usize {
+    match op {
+        0x10 | 0x12 | 0x15..=0x19 | 0x36..=0x3a | 0xa9 | 0xbc => 2,
+        0x11
+        | 0x13
+        | 0x14
+        | 0x84
+        | 0x99..=0xa8
+        | 0xb2..=0xb8
+        | 0xbb
+        | 0xbd
+        | 0xc0
+        | 0xc1
+        | 0xc6
+        | 0xc7 => 3,
+        0xc5 => 4,
+        0xb9 | 0xba | 0xc8 | 0xc9 => 5,
+        _ => 1,
+    }
+}
+
+// =========================================================================
+// 二进制读写与 Modified UTF-8
+// =========================================================================
+
+fn write_cp(out: &mut Vec<u8>, entries: &[CpEntry]) {
+    wu16(out, entries.len() as u16);
+    let mut i = 1usize;
+    while i < entries.len() {
+        match &entries[i] {
             CpEntry::Empty => {}
             CpEntry::Utf8(s) => {
                 out.push(1);
-                let b = s.as_bytes();
-                wu16(out, b.len() as u16);
-                out.extend_from_slice(b);
+                let enc = encode_mutf8(s);
+                wu16(out, enc.len() as u16);
+                out.extend_from_slice(&enc);
             }
             CpEntry::Int(v) => {
                 out.push(3);
@@ -851,81 +2869,84 @@ fn write_cp(out: &mut Vec<u8>, cp: &CpPool) {
             CpEntry::Long(v) => {
                 out.push(5);
                 wu64(out, *v);
+                i += 1;
             }
             CpEntry::Double(v) => {
                 out.push(6);
                 wu64(out, *v);
+                i += 1;
             }
-            CpEntry::Class(i) => {
+            CpEntry::Class(a) => {
                 out.push(7);
-                wu16(out, *i);
+                wu16(out, *a);
             }
-            CpEntry::String(i) => {
+            CpEntry::String(a) => {
                 out.push(8);
-                wu16(out, *i);
+                wu16(out, *a);
             }
-            CpEntry::Fieldref(c, n) => {
+            CpEntry::Fieldref(a, b) => {
                 out.push(9);
-                wu16(out, *c);
-                wu16(out, *n);
+                wu16(out, *a);
+                wu16(out, *b);
             }
-            CpEntry::Methodref(c, n) => {
+            CpEntry::Methodref(a, b) => {
                 out.push(10);
-                wu16(out, *c);
-                wu16(out, *n);
+                wu16(out, *a);
+                wu16(out, *b);
             }
-            CpEntry::InterfaceMethodref(c, n) => {
+            CpEntry::InterfaceMethodref(a, b) => {
                 out.push(11);
-                wu16(out, *c);
-                wu16(out, *n);
+                wu16(out, *a);
+                wu16(out, *b);
             }
-            CpEntry::NameAndType(n, d) => {
+            CpEntry::NameAndType(a, b) => {
                 out.push(12);
-                wu16(out, *n);
-                wu16(out, *d);
+                wu16(out, *a);
+                wu16(out, *b);
             }
             CpEntry::MethodHandle(k, r) => {
                 out.push(15);
                 out.push(*k);
                 wu16(out, *r);
             }
-            CpEntry::MethodType(d) => {
+            CpEntry::MethodType(a) => {
                 out.push(16);
-                wu16(out, *d);
+                wu16(out, *a);
             }
-            CpEntry::Dynamic(b, n) => {
+            CpEntry::Dynamic(a, b) => {
                 out.push(17);
+                wu16(out, *a);
                 wu16(out, *b);
-                wu16(out, *n);
             }
-            CpEntry::InvokeDynamic(b, n) => {
+            CpEntry::InvokeDynamic(a, b) => {
                 out.push(18);
+                wu16(out, *a);
                 wu16(out, *b);
-                wu16(out, *n);
             }
-            CpEntry::Module(n) => {
+            CpEntry::Module(a) => {
                 out.push(19);
-                wu16(out, *n);
+                wu16(out, *a);
             }
-            CpEntry::Package(n) => {
+            CpEntry::Package(a) => {
                 out.push(20);
-                wu16(out, *n);
+                wu16(out, *a);
             }
         }
+        i += 1;
     }
 }
 
-fn write_members(out: &mut Vec<u8>, members: &[MemberInfo]) {
+fn write_out_members(out: &mut Vec<u8>, members: &[OutMember]) {
     wu16(out, members.len() as u16);
     for m in members {
         wu16(out, m.access_flags);
         wu16(out, m.name_index);
         wu16(out, m.descriptor_index);
-        write_attrs(out, &m.attributes);
+        write_out_attrs(out, &m.attrs);
     }
 }
 
-fn write_attrs(out: &mut Vec<u8>, attrs: &[AttrInfo]) {
+fn write_out_attrs(out: &mut Vec<u8>, attrs: &[OutAttr]) {
     wu16(out, attrs.len() as u16);
     for a in attrs {
         wu16(out, a.name_index);
@@ -934,55 +2955,134 @@ fn write_attrs(out: &mut Vec<u8>, attrs: &[AttrInfo]) {
     }
 }
 
-fn decode_mutf8(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn ru8(b: &[u8], p: &mut usize) -> Result<u8> {
-    if *p >= b.len() {
-        return Err(Error::Other("class EOF (u8)".into()));
+fn ru8(b: &[u8], pos: &mut usize) -> Result<u8> {
+    if *pos >= b.len() {
+        return Err(Error::Other("class 文件意外截断 (u8)".into()));
     }
-    let v = b[*p];
-    *p += 1;
+    let v = b[*pos];
+    *pos += 1;
     Ok(v)
 }
 
-fn ru16(b: &[u8], p: &mut usize) -> Result<u16> {
-    if *p + 2 > b.len() {
-        return Err(Error::Other("class EOF (u16)".into()));
+fn ru16(b: &[u8], pos: &mut usize) -> Result<u16> {
+    if *pos + 2 > b.len() {
+        return Err(Error::Other("class 文件意外截断 (u16)".into()));
     }
-    let v = u16::from_be_bytes([b[*p], b[*p + 1]]);
-    *p += 2;
+    let v = u16::from_be_bytes([b[*pos], b[*pos + 1]]);
+    *pos += 2;
     Ok(v)
 }
 
-fn ru32(b: &[u8], p: &mut usize) -> Result<u32> {
-    if *p + 4 > b.len() {
-        return Err(Error::Other("class EOF (u32)".into()));
+fn ru32(b: &[u8], pos: &mut usize) -> Result<u32> {
+    if *pos + 4 > b.len() {
+        return Err(Error::Other("class 文件意外截断 (u32)".into()));
     }
-    let v = u32::from_be_bytes([b[*p], b[*p + 1], b[*p + 2], b[*p + 3]]);
-    *p += 4;
+    let v = u32::from_be_bytes([b[*pos], b[*pos + 1], b[*pos + 2], b[*pos + 3]]);
+    *pos += 4;
     Ok(v)
 }
 
-fn ru64(b: &[u8], p: &mut usize) -> Result<u64> {
-    if *p + 8 > b.len() {
-        return Err(Error::Other("class EOF (u64)".into()));
+fn ru64(b: &[u8], pos: &mut usize) -> Result<u64> {
+    if *pos + 8 > b.len() {
+        return Err(Error::Other("class 文件意外截断 (u64)".into()));
     }
-    let mut arr = [0u8; 8];
-    arr.copy_from_slice(&b[*p..*p + 8]);
-    *p += 8;
-    Ok(u64::from_be_bytes(arr))
+    let v = u64::from_be_bytes([
+        b[*pos],
+        b[*pos + 1],
+        b[*pos + 2],
+        b[*pos + 3],
+        b[*pos + 4],
+        b[*pos + 5],
+        b[*pos + 6],
+        b[*pos + 7],
+    ]);
+    *pos += 8;
+    Ok(v)
 }
 
 fn wu16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_be_bytes());
 }
-
 fn wu32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_be_bytes());
 }
-
 fn wu64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn decode_mutf8(bytes: &[u8]) -> String {
+    if !bytes.contains(&0xC0) {
+        if let Ok(s) = std::str::from_utf8(bytes) {
+            return s.to_string();
+        }
+    }
+    let mut utf16 = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let a = bytes[i];
+        if a & 0x80 == 0 {
+            utf16.push(a as u16);
+            i += 1;
+        } else if (a & 0xE0) == 0xC0 && i + 1 < bytes.len() {
+            let b = bytes[i + 1];
+            utf16.push((((a & 0x1F) as u16) << 6) | ((b & 0x3F) as u16));
+            i += 2;
+        } else if (a & 0xF0) == 0xE0 && i + 2 < bytes.len() {
+            let b = bytes[i + 1];
+            let c = bytes[i + 2];
+            utf16.push(
+                (((a & 0x0F) as u16) << 12)
+                    | (((b & 0x3F) as u16) << 6)
+                    | ((c & 0x3F) as u16),
+            );
+            i += 3;
+        } else {
+            utf16.push(a as u16);
+            i += 1;
+        }
+    }
+    String::from_utf16_lossy(&utf16)
+}
+
+fn encode_mutf8(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    for u in s.encode_utf16() {
+        if u >= 0x0001 && u <= 0x007F {
+            out.push(u as u8);
+        } else if u == 0 || (0x0080..=0x07FF).contains(&u) {
+            out.push(0xC0 | ((u >> 6) as u8 & 0x1F));
+            out.push(0x80 | (u as u8 & 0x3F));
+        } else {
+            out.push(0xE0 | ((u >> 12) as u8 & 0x0F));
+            out.push(0x80 | ((u >> 6) as u8 & 0x3F));
+            out.push(0x80 | (u as u8 & 0x3F));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_remap_preserves_generics_and_inner() {
+        let mut m = MappingSet::default();
+        m.classes.insert("a".into(), "com/example/Foo".into());
+        m.classes.insert("b".into(), "com/example/Bar".into());
+        m.classes
+            .insert("a$c".into(), "com/example/Foo$Inner".into());
+        assert_eq!(
+            remap_signature("Ljava/util/List<La;>;", &m),
+            "Ljava/util/List<Lcom/example/Foo;>;"
+        );
+        assert_eq!(
+            remap_signature("(La$c<Lb;>;)V", &m),
+            "(Lcom/example/Foo$Inner<Lcom/example/Bar;>;)V"
+        );
+        assert_eq!(
+            remap_signature("La<Lb;>.c;", &m),
+            "Lcom/example/Foo<Lcom/example/Bar;>.Inner;"
+        );
+    }
 }
