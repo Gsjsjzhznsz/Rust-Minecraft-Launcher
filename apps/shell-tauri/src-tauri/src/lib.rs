@@ -2947,7 +2947,42 @@ async fn install_loader_cmd(
         let client = meta::http_client();
         let result = instance::install_loader(&client, &mc, &spec, tx).await;
         match &result {
-            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成"),
+            Ok(vid) => {
+                // 安装完成后立即登记为实例，避免 Fabric/Quilt 等继承型版本在「版本」页消失。
+                let store = instances_store();
+                if let Ok(existing) = store.load() {
+                    if !existing.iter().any(|i| i.id == *vid) {
+                        let loader_label = match &spec {
+                            instance::LoaderSpec::Fabric { loader_version } => {
+                                format!("Fabric {loader_version}")
+                            }
+                            instance::LoaderSpec::Quilt { loader_version } => {
+                                format!("Quilt {loader_version}")
+                            }
+                            instance::LoaderSpec::Forge { version } => format!("Forge {version}"),
+                            instance::LoaderSpec::NeoForge { version } => {
+                                format!("NeoForge {version}")
+                            }
+                            instance::LoaderSpec::OptiFine { version } => {
+                                format!("OptiFine {version}")
+                            }
+                        };
+                        let java_major = quartz_core::modkit::loader_requires_jvm_major(
+                            &loader,
+                            &mc,
+                        );
+                        let _ = store.create(instance::CreateInstance {
+                            id: vid.clone(),
+                            name: format!("{mc} · {loader_label}"),
+                            mc_version: mc.clone(),
+                            loader: Some(spec.clone()),
+                            java_major,
+                            memory_mb: get_memory_mb_inner(),
+                        });
+                    }
+                }
+                quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成");
+            }
             Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
         }
         if let Err(e) = &result {
@@ -2997,7 +3032,21 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
             let dir = entry.path();
             let json_path = dir.join(format!("{name}.json"));
             let jar_path = dir.join(format!("{name}.jar"));
-            if !(json_path.is_file() && jar_path.is_file()) || have.contains(&name) {
+            if !json_path.is_file() || have.contains(&name) {
+                continue;
+            }
+            // 支持 Fabric/Quilt/Forge 等 inheritsFrom 继承型版本（无自身 .jar，复用基版本 jar）。
+            let inherits_ready = if jar_path.is_file() {
+                true
+            } else {
+                std::fs::read_to_string(&json_path)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|v| v.get("inheritsFrom").and_then(|s| s.as_str()).map(String::from))
+                    .map(|base| vdir.join(&base).join(format!("{base}.jar")).is_file())
+                    .unwrap_or(false)
+            };
+            if !inherits_ready {
                 continue;
             }
             // 版本 JSON 解析失败也照样导入（jar 存在即可启动；mc_version 取目录名）。
@@ -3038,7 +3087,8 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                             }
                         });
                     let loader = detect_loader_from_json(&v);
-                    (v.id.clone(), major, loader)
+                    let base_mc = v.inherits_from.clone().unwrap_or_else(|| v.id.clone());
+                    (base_mc, major, loader)
                 })
                 .unwrap_or((name.clone(), 17, None));
             let input = instance::CreateInstance {
