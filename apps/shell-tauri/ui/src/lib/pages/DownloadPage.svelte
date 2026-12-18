@@ -10,6 +10,7 @@
     downloadNav,
     downloadState,
     installLoader,
+    type ForgeInstallerMode,
     loadLoaderVersions,
     loaderState,
     retryLoadVersions,
@@ -119,6 +120,42 @@
     if (id) {
       loaderState.mcInput = pickedVersion ?? "";
       void loadLoaderVersions();
+    }
+  }
+
+  /* ---- Forge / NeoForge 安装前方式选择弹窗 ---- */
+  let pendingForgeInstall = $state<{
+    loader: "forge" | "neoforge";
+    version: string;
+    mc: string;
+  } | null>(null);
+
+  function onClickInstallLoader(version: string) {
+    if (loaderState.kind === "forge" || loaderState.kind === "neoforge") {
+      pendingForgeInstall = {
+        loader: loaderState.kind,
+        version,
+        mc: loaderState.mcInput.trim() || pickedVersion || "",
+      };
+      return;
+    }
+    void installLoader(version);
+  }
+
+  function confirmForgeInstall(mode: ForgeInstallerMode) {
+    const req = pendingForgeInstall;
+    pendingForgeInstall = null;
+    if (!req) return;
+    void installLoader(req.version, mode);
+  }
+
+  function cancelForgeInstall() {
+    pendingForgeInstall = null;
+  }
+
+  function onModalKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape" && pendingForgeInstall) {
+      cancelForgeInstall();
     }
   }
 
@@ -314,7 +351,7 @@
                         {/if}
                       </span>
                       <span class="v-actions">
-                        <button class="btn btn-primary btn-sm" onclick={() => installLoader(v.version)}>安装</button>
+                        <button class="btn btn-primary btn-sm" onclick={() => onClickInstallLoader(v.version)}>安装</button>
                       </span>
                     </div>
                   {/each}
@@ -435,6 +472,61 @@
     </div>
   </div>
 </section>
+
+<svelte:window onkeydown={onModalKeydown} />
+
+{#if pendingForgeInstall}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="forge-modal-backdrop" onclick={cancelForgeInstall}>
+    <div
+      class="forge-modal"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      aria-labelledby="forge-modal-title"
+      onclick={(e) => e.stopPropagation()}
+    >
+      <div class="forge-modal-head">
+        <div>
+          <h3 id="forge-modal-title" class="forge-modal-title">
+            选择 {pendingForgeInstall.loader === "neoforge" ? "NeoForge" : "Forge"} 安装方式
+          </h3>
+          <div class="forge-modal-sub">
+            MC {pendingForgeInstall.mc} · {pendingForgeInstall.version}
+          </div>
+        </div>
+        <button class="forge-modal-close" aria-label="关闭" onclick={cancelForgeInstall}>✕</button>
+      </div>
+
+      <div class="forge-modal-options">
+        <button class="forge-option forge-option-rust" onclick={() => confirmForgeInstall("rust")}>
+          <div class="forge-option-top">
+            <span class="forge-option-name">使用 Rust 安装器安装</span>
+            <span class="badge badge-ok">推荐 · 免 JIT</span>
+          </div>
+          <p class="forge-option-desc">
+            纯 Rust 零 JVM 注入管线，无需本地 Java，全世代字节精确兼容，安装速度提升 4–10×。
+          </p>
+        </button>
+
+        <button class="forge-option" onclick={() => confirmForgeInstall("jvm")}>
+          <div class="forge-option-top">
+            <span class="forge-option-name">使用官方 JVM 安装器安装</span>
+            <span class="badge badge-dim">官方标准</span>
+          </div>
+          <p class="forge-option-desc">
+            调用官方 installer.jar 并使用本地 Java 运行时执行标准安装流程（需先安装对应 JRE）。
+          </p>
+        </button>
+      </div>
+
+      <div class="forge-modal-foot">
+        <button class="btn btn-sm" onclick={cancelForgeInstall}>取消</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   .page-wide { width: 100%; }
@@ -603,4 +695,118 @@
     .dl-content { width: 100%; }
   }
   .v-row-click { cursor: pointer; text-align: left; width: 100%; }
+
+  /* Forge / NeoForge 安装方式选择弹窗 */
+  .forge-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    background: rgba(0, 0, 0, 0.52);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .forge-modal {
+    width: min(460px, 100%);
+    background: var(--bg-panel, var(--bg));
+    border: var(--border-w, 1px) solid var(--border-strong);
+    border-radius: var(--r-md, 16px);
+    padding: 18px 20px;
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.38);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .forge-modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .forge-modal-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .forge-modal-sub {
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .forge-modal-close {
+    border: none;
+    background: transparent;
+    color: var(--text-faint);
+    font-size: 15px;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 6px;
+  }
+  .forge-modal-close:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .forge-modal-options {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .forge-option {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: var(--r-sm, 12px);
+    border: var(--border-w, 1px) solid var(--border-dim);
+    background: var(--bg-inset);
+    color: var(--text);
+    text-align: left;
+    font-family: inherit;
+    cursor: pointer;
+    transition:
+      border-color var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
+  }
+  .forge-option:hover {
+    border-color: var(--accent);
+    background: var(--bg-hover);
+    transform: translateY(-1px);
+  }
+  .forge-option-rust {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+  .forge-option-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+  }
+  .forge-option-name {
+    font-size: 14px;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .forge-option-rust .forge-option-name {
+    color: var(--accent);
+  }
+  .forge-option-desc {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-faint);
+  }
+  .forge-modal-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 2px;
+  }
 </style>

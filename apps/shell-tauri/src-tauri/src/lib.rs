@@ -2913,6 +2913,7 @@ async fn install_loader_cmd(
     mc: String,
     loader: String,
     loader_version: String,
+    installer_mode: Option<String>,
 ) -> Result<(), String> {
     if state
         .downloading
@@ -2945,7 +2946,13 @@ async fn install_loader_cmd(
             }
         });
         let client = meta::http_client();
-        let result = instance::install_loader(&client, &mc, &spec, tx).await;
+        let forge_mode = match installer_mode.as_deref() {
+            Some("jvm") | Some("official") | Some("official_jvm") => {
+                instance::ForgeInstallerMode::OfficialJvm
+            }
+            _ => instance::ForgeInstallerMode::Rust,
+        };
+        let result = instance::install_loader_with_mode(&client, &mc, &spec, forge_mode, tx).await;
         match &result {
             Ok(vid) => {
                 // 安装完成后立即登记为实例，避免 Fabric/Quilt 等继承型版本在「版本」页消失。

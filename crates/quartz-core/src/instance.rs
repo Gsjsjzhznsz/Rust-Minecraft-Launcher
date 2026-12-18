@@ -706,16 +706,40 @@ fn profile_version_id(text: &str) -> Result<String> {
         .to_string())
 }
 
-/// loader 版本安装的统一入口。返回安装后的版本 id。
+/// Forge / NeoForge 安装器执行模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ForgeInstallerMode {
+    /// 纯 Rust 零 JVM / 免 JIT 注入管线（默认，全世代字节精确支持）。
+    #[default]
+    Rust,
+    /// 官方 JVM 安装器（直接调用官方 installer.jar + 本地 Java 运行时）。
+    OfficialJvm,
+}
+
+/// loader 版本安装的统一入口（默认使用纯 Rust 安装器处理 Forge/NeoForge）。返回安装后的版本 id。
 pub async fn install_loader(
     client: &reqwest::Client,
     mc_version: &str,
     spec: &LoaderSpec,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<String> {
+    install_loader_with_mode(client, mc_version, spec, ForgeInstallerMode::Rust, progress).await
+}
+
+/// loader 版本安装入口（允许显式指定 Forge/NeoForge 使用 Rust 安装器或官方 JVM 安装器）。
+pub async fn install_loader_with_mode(
+    client: &reqwest::Client,
+    mc_version: &str,
+    spec: &LoaderSpec,
+    forge_mode: ForgeInstallerMode,
+    progress: tokio::sync::mpsc::Sender<DownloadProgress>,
+) -> Result<String> {
     // v0.2.66：加载器安装（Fabric/Quilt/Forge/NeoForge/OptiFine）入事件日志。
-    crate::eventlog::event("INST", &format!("开始安装加载器：{spec:?} @ {mc_version}"));
-    match install_loader_inner(client, mc_version, spec, progress).await {
+    crate::eventlog::event(
+        "INST",
+        &format!("开始安装加载器：{spec:?} @ {mc_version}（mode={forge_mode:?}）"),
+    );
+    match install_loader_inner(client, mc_version, spec, forge_mode, progress).await {
         Ok(id) => {
             crate::eventlog::event(
                 "INST",
@@ -737,6 +761,7 @@ async fn install_loader_inner(
     client: &reqwest::Client,
     mc_version: &str,
     spec: &LoaderSpec,
+    forge_mode: ForgeInstallerMode,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<String> {
     crate::paths::ensure_layout()?;
@@ -750,6 +775,7 @@ async fn install_loader_inner(
                 client,
                 mc_version,
                 &crate::modkit::loaders::forge_installer_url(mc_version, version),
+                forge_mode,
                 progress,
             )
             .await
@@ -759,6 +785,7 @@ async fn install_loader_inner(
                 client,
                 mc_version,
                 &crate::modkit::loaders::neoforge_installer_url(version),
+                forge_mode,
                 progress,
             )
             .await
@@ -848,12 +875,13 @@ fn meta_tasks(
     tasks
 }
 
-/// Forge / NeoForge：下载官方 installer，用已装运行时 java 无头安装。
-/// installer 会写 versions/<id>/ 与 libraries/（与标准布局一致）。
+/// Forge / NeoForge：支持「纯 Rust 免 JIT 安装器」与「官方 JVM 安装器」双模式。
+/// 安装完成后写入 versions/<id>/ 与 libraries/（与标准布局一致）。
 async fn install_forge_like(
     client: &reqwest::Client,
     mc_version: &str,
     installer_url: &str,
+    mode: ForgeInstallerMode,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<String> {
     // ① 基版本必须就绪
@@ -873,16 +901,17 @@ async fn install_forge_like(
         install_standard(client, mc_version, progress.clone()).await?;
     }
 
-    // ② 安装 installer 运行所需的 java 运行时（Forge 1.17+ 要 16+；按基版本 javaVersion）
+    // ② 计算基版本所需的 Java 主版本号；仅官方 JVM 模式强制前置校验 JRE
     let base = crate::meta::load_version(mc_version)?;
     let major = base
         .java_version
         .as_ref()
         .map(|j| j.major_version)
         .unwrap_or(8);
-    if !crate::runtime::is_installed(major) {
+    let has_jre = crate::runtime::is_installed(major);
+    if mode == ForgeInstallerMode::OfficialJvm && !has_jre {
         return Err(crate::error::Error::MissingConfig(format!(
-            "安装 Forge/NeoForge 需要运行时 JRE {major}，请先在「设置 → 运行时」下载"
+            "使用官方 JVM 安装器需要运行时 JRE {major}，请先在「设置 → 运行时」下载，或改用 Rust 安装器（免 JVM）"
         )));
     }
 
@@ -902,66 +931,68 @@ async fn install_forge_like(
             "installer 下载为空：{installer_url}"
         )));
     }
-    let tmp = std::env::temp_dir().join(format!("qz-loader-installer-{}.jar", std::process::id()));
-    std::fs::write(&tmp, &data)?;
-
-    // ④ 优先走 100% 纯 Rust 零 JVM / 免 JIT 注入管线（ASM 9 字节精确重命名 + 严格 Adler-32 校验）；
-    // 仅当遇到未知处理器或严格校验失败时，自动降级到 ZeroJitJvm (-Xint) 或官方安装器。
-    let java = crate::runtime::java_bin(major);
     let mc_dir = crate::paths::minecraft_dir();
-    send_progress(
-        &progress,
-        download_progress("loader-inject", "纯 Rust 免 JIT 注入管线执行中", 0, 0, false, None),
-    )
-    .await;
-    let native_result = match crate::modkit::forge_native::run_forge_installer_with_strategy(
-        client,
-        &data,
-        &mc_dir,
-        crate::modkit::forge_native::RenameStrategy::PureRust,
-        true,
-    )
-    .await
-    {
-        Ok(report) => Ok(report),
-        Err(pure_err) => {
-            eprintln!(
-                "纯 Rust 注入管线回退到 ZeroJitJvm (-Xint): {pure_err}"
-            );
-            crate::modkit::forge_native::run_forge_installer_with_strategy(
-                client,
-                &data,
-                &mc_dir,
-                crate::modkit::forge_native::RenameStrategy::ZeroJitJvm(java.clone()),
-                true,
-            )
-            .await
-        }
-    };
-    if let Ok(report) = native_result
-    {
-        let _ = std::fs::remove_file(&tmp);
-        let vid = report.version_id;
-        // 补齐 version.json 声明的运行期依赖库（走 Quartz 并发镜像下载器）
-        if let Ok(vjson_text) = std::fs::read_to_string(crate::paths::version_json(&vid)) {
-            if let Ok(profile) = serde_json::from_str::<crate::model::VersionJson>(&vjson_text) {
-                let ctx = standard_rules_ctx();
-                let libs_root = crate::paths::libraries_dir();
-                let tasks = meta_tasks(&profile, &ctx, &libs_root);
-                execute_download_plan(tasks, &progress).await?;
+
+    // ④ Rust 安装器模式：100% 纯 Rust 零 JVM / 免 JIT 注入管线（全世代字节精确兼容）
+    if mode == ForgeInstallerMode::Rust {
+        send_progress(
+            &progress,
+            download_progress("loader-inject", "纯 Rust 免 JIT 安装器执行中", 0, 0, false, None),
+        )
+        .await;
+        match crate::modkit::forge_native::run_forge_installer_with_strategy(
+            client,
+            &data,
+            &mc_dir,
+            crate::modkit::forge_native::RenameStrategy::PureRust,
+            true,
+        )
+        .await
+        {
+            Ok(report) => {
+                let vid = report.version_id;
+                // 补齐 version.json 声明的运行期依赖库（走 Quartz 并发镜像下载器）
+                if let Ok(vjson_text) = std::fs::read_to_string(crate::paths::version_json(&vid)) {
+                    if let Ok(profile) =
+                        serde_json::from_str::<crate::model::VersionJson>(&vjson_text)
+                    {
+                        let ctx = standard_rules_ctx();
+                        let libs_root = crate::paths::libraries_dir();
+                        let tasks = meta_tasks(&profile, &ctx, &libs_root);
+                        execute_download_plan(tasks, &progress).await?;
+                    }
+                }
+                send_progress(&progress, download_progress("done", &vid, 1, 1, true, None)).await;
+                return Ok(vid);
+            }
+            Err(pure_err) => {
+                if !has_jre {
+                    return Err(pure_err);
+                }
+                crate::eventlog::event(
+                    "INST",
+                    &format!("纯 Rust 安装器遇到未支持格式，自动回退到官方 JVM 安装器：{pure_err}"),
+                );
             }
         }
-        send_progress(&progress, download_progress("done", &vid, 1, 1, true, None)).await;
-        return Ok(vid);
     }
 
-    // ⑤ 兜底：若遇到尚未内置的新型 processor，退回官方 installer（仍使用 -Xint 避免 JIT）
+    // ⑤ 官方 JVM 安装器模式（或 Rust 遇未知格式时的自动兜底）
+    let tmp = std::env::temp_dir().join(format!("qz-loader-installer-{}.jar", std::process::id()));
+    std::fs::write(&tmp, &data)?;
+    let java = crate::runtime::java_bin(major);
+    send_progress(
+        &progress,
+        download_progress("loader-inject", "官方 JVM 安装器执行中", 0, 0, false, None),
+    )
+    .await;
     let versions_before = list_dir_names(&crate::paths::versions_dir());
     let tmp2 = tmp.clone();
     let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(java)
-            .arg("-Xint")
-            .arg("-jar")
+        let mut cmd = std::process::Command::new(java);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        cmd.arg("-Xint");
+        cmd.arg("-jar")
             .arg(&tmp2)
             .arg("--installClient")
             .arg(&mc_dir)

@@ -8,7 +8,7 @@
 
 use crate::error::{Error, Result};
 use crate::modkit::forge_native::jarsplitter::forge_fixed_datetime;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
@@ -167,6 +167,16 @@ pub fn apply_gdiff(base: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// `binarypatcher` 扩展选项（覆盖 Forge 1.21+ `--data --unpatched` 与 Forge 26.x+ `--store --marker`）。
+#[derive(Debug, Clone, Default)]
+pub struct BinPatchOptions {
+    pub include_data: bool,
+    pub include_unpatched: bool,
+    pub store: bool,
+    pub marker: Option<String>,
+    pub strict_checksum: bool,
+}
+
 /// 等价 `binarypatcher --clean <clean_jar> --output <output_jar> --apply <patch_lzma>`。
 pub fn apply_binpatches(
     clean_jar: &Path,
@@ -174,12 +184,32 @@ pub fn apply_binpatches(
     output_jar: &Path,
     strict_checksum: bool,
 ) -> Result<BinPatchReport> {
-    // 1. 读入 clean_jar 所有 .class 字节
+    apply_binpatches_with_options(
+        clean_jar,
+        patch_lzma,
+        output_jar,
+        &BinPatchOptions {
+            strict_checksum,
+            ..Default::default()
+        },
+    )
+}
+
+/// 带完整 CLI 开关的 `binarypatcher`（支持 `--data`、`--unpatched`、`--store`、`--marker`）。
+pub fn apply_binpatches_with_options(
+    clean_jar: &Path,
+    patch_lzma: &Path,
+    output_jar: &Path,
+    options: &BinPatchOptions,
+) -> Result<BinPatchReport> {
+    let strict_checksum = options.strict_checksum;
+    // 1. 读入 clean_jar 所有条目（保留原始顺序以便 --data/--unpatched 输出）
     let clean_file = std::fs::File::open(clean_jar)
         .map_err(|e| Error::Other(format!("binarypatcher 无法打开 clean jar: {e}")))?;
     let mut clean_zip = zip::ZipArchive::new(clean_file)
         .map_err(|e| Error::Other(format!("clean jar 不是有效 ZIP: {e}")))?;
-    let mut clean_classes: HashMap<String, Vec<u8>> = HashMap::with_capacity(clean_zip.len());
+    let mut clean_order: Vec<String> = Vec::with_capacity(clean_zip.len());
+    let mut clean_entries: HashMap<String, Vec<u8>> = HashMap::with_capacity(clean_zip.len());
     for i in 0..clean_zip.len() {
         let mut entry = clean_zip.by_index(i)?;
         if entry.is_dir() {
@@ -188,7 +218,8 @@ pub fn apply_binpatches(
         let name = entry.name().to_string();
         let mut bytes = Vec::with_capacity(entry.size() as usize);
         entry.read_to_end(&mut bytes)?;
-        clean_classes.insert(name, bytes);
+        clean_order.push(name.clone());
+        clean_entries.insert(name, bytes);
     }
 
     // 2. 解压 patch_lzma → ZIP
@@ -202,11 +233,17 @@ pub fn apply_binpatches(
         std::fs::create_dir_all(p)?;
     }
     let mut out_zip = zip::ZipWriter::new(std::fs::File::create(output_jar)?);
+    let comp = if options.store {
+        CompressionMethod::Stored
+    } else {
+        CompressionMethod::Deflated
+    };
     let opts = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
+        .compression_method(comp)
         .last_modified_time(forge_fixed_datetime());
 
     let mut report = BinPatchReport::default();
+    let mut handled_classes: HashSet<String> = HashSet::new();
 
     for i in 0..patch_zip.len() {
         let mut entry = patch_zip.by_index(i)?;
@@ -219,8 +256,9 @@ pub fn apply_binpatches(
         report.total_patches += 1;
 
         let class_path = format!("{}.class", bp.srg_name);
+        handled_classes.insert(class_path.clone());
         let patched_bytes = if bp.exists {
-            let Some(base) = clean_classes.get(&class_path) else {
+            let Some(base) = clean_entries.get(&class_path) else {
                 if strict_checksum {
                     return Err(Error::Other(format!(
                         "binarypatcher 缺少基类: {class_path}"
@@ -268,12 +306,54 @@ pub fn apply_binpatches(
         out_zip.write_all(&patched_bytes)?;
     }
 
+    // 3. 若开启 --unpatched 或 --data，补齐未修改类及非 .class 资源（剔除数字签名文件）
+    if options.include_unpatched || options.include_data {
+        for name in clean_order {
+            let is_class = name.ends_with(".class");
+            if is_class {
+                if !options.include_unpatched || handled_classes.contains(&name) {
+                    continue;
+                }
+            } else {
+                if !options.include_data || is_jar_signature_file(&name) {
+                    continue;
+                }
+            }
+            if let Some(bytes) = clean_entries.get(&name) {
+                out_zip.start_file(&name, opts)?;
+                if name.eq_ignore_ascii_case("META-INF/MANIFEST.MF") {
+                    out_zip.write_all(&strip_manifest_digests(bytes))?;
+                } else {
+                    out_zip.write_all(bytes)?;
+                }
+            }
+        }
+    }
+
+    // 4. 若指定 --marker（如 Forge 26.x+ `.forge_patched_minecraft`），写入 0 字节标记文件
+    if let Some(marker) = &options.marker {
+        if !marker.is_empty() {
+            out_zip.start_file(marker, opts)?;
+        }
+    }
+
     out_zip.finish()?;
     Ok(report)
 }
 
+/// 剥离 `META-INF/MANIFEST.MF` 中逐条目的签名摘要段（保留主节 `Manifest-Version` / `Main-Class` 等）。
+pub(crate) fn strip_manifest_digests(bytes: &[u8]) -> Vec<u8> {
+    if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+        return bytes[..pos + 4].to_vec();
+    }
+    if let Some(pos) = bytes.windows(2).position(|w| w == b"\n\n") {
+        return bytes[..pos + 2].to_vec();
+    }
+    bytes.to_vec()
+}
+
 /// 判断是否为 JAR 数字签名文件（修改 JAR 内容后必须剔除，保留 `MANIFEST.MF`）。
-fn is_jar_signature_file(name: &str) -> bool {
+pub(crate) fn is_jar_signature_file(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("META-INF/") else {
         return false;
     };
@@ -299,6 +379,16 @@ pub fn apply_neoforge_patch_bundle(
     output_jar: &Path,
     strict_checksum: bool,
 ) -> Result<BinPatchReport> {
+    apply_neoforge_patch_bundle_with_mc_version(input_jar, patch_lzma, output_jar, strict_checksum, None)
+}
+
+pub fn apply_neoforge_patch_bundle_with_mc_version(
+    input_jar: &Path,
+    patch_lzma: &Path,
+    output_jar: &Path,
+    strict_checksum: bool,
+    mc_version: Option<&str>,
+) -> Result<BinPatchReport> {
     let raw_patch = std::fs::read(patch_lzma)
         .map_err(|e| Error::Other(format!("无法读取 NeoForge 补丁包: {e}")))?;
     let bundle = if raw_patch.starts_with(NF_PATCH_BUNDLE_MAGIC) {
@@ -318,13 +408,17 @@ pub fn apply_neoforge_patch_bundle(
 
     let mut modifications: HashMap<String, (u32, Vec<u8>)> = HashMap::with_capacity(entry_count);
     let mut additions: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut addition_paths: HashSet<String> = HashSet::new();
+    let mut deletions: HashSet<String> = HashSet::new();
     let mut report = BinPatchReport::default();
 
     for _ in 0..entry_count {
         let op = read_u8(&bundle, &mut pos)?;
         let path = read_modified_utf8(&bundle, &mut pos)?;
         let is_client = (op & 0x01) != 0;
-        let is_modify = (op & 0x08) != 0;
+        let action = (op >> 3) & 0x03; // 0 = ADD, 1 = MODIFY, 2 = DELETE
+        let is_modify = action == 1;
+        let is_delete = action == 2;
 
         let expected_adler = if is_modify {
             read_u32_be(&bundle, &mut pos)?
@@ -346,9 +440,12 @@ pub fn apply_neoforge_patch_bundle(
             continue;
         }
         report.total_patches += 1;
-        if is_modify {
+        if is_delete {
+            deletions.insert(path);
+        } else if is_modify {
             modifications.insert(path, (expected_adler, payload.to_vec()));
         } else {
+            addition_paths.insert(path.clone());
             additions.push((path, payload.to_vec()));
         }
     }
@@ -373,7 +470,7 @@ pub fn apply_neoforge_patch_bundle(
             out_zip.add_directory(&name, opts)?;
             continue;
         }
-        if is_jar_signature_file(&name) {
+        if is_jar_signature_file(&name) || deletions.contains(&name) || addition_paths.contains(&name) {
             continue;
         }
 
@@ -410,7 +507,11 @@ pub fn apply_neoforge_patch_bundle(
             out_zip.write_all(&patched)?;
         } else {
             out_zip.start_file(&name, opts)?;
-            out_zip.write_all(&bytes)?;
+            if name.eq_ignore_ascii_case("META-INF/MANIFEST.MF") {
+                out_zip.write_all(&strip_manifest_digests(&bytes))?;
+            } else {
+                out_zip.write_all(&bytes)?;
+            }
         }
     }
 
@@ -427,10 +528,21 @@ pub fn apply_neoforge_patch_bundle(
         report.failed_classes.extend(missing);
     }
 
+    let has_mods_toml = addition_paths.contains("META-INF/neoforge.mods.toml");
     for (path, bytes) in additions {
         out_zip.start_file(&path, opts)?;
         out_zip.write_all(&bytes)?;
         report.added_new += 1;
+    }
+    if !has_mods_toml {
+        if let Some(mc_ver) = mc_version {
+            let toml = format!(
+                "modLoader=\"minecraft\"\nlicense=\"Minecraft EULA\"\n[[mods]]\nmodId=\"minecraft\"\nversion=\"{mc_ver}\"\ndisplayName=\"Minecraft\"\nauthors=\"Mojang Studios\"\ndescription=\"\"\n"
+            );
+            out_zip.start_file("META-INF/neoforge.mods.toml", opts)?;
+            out_zip.write_all(toml.as_bytes())?;
+            report.added_new += 1;
+        }
     }
 
     out_zip.finish()?;
