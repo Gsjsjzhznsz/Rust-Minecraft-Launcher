@@ -44,6 +44,7 @@ extern "C" {
     fn sunrise_embed_turn(dyaw: f32, dpitch: f32);
     fn sunrise_embed_resize(width: u32, height: u32);
     fn sunrise_embed_focus(focused: std::ffi::c_int);
+    fn sunrise_embed_is_grabbed() -> std::ffi::c_int;
 }
 
 // libandroid.so（ndk-sys 已链接）：SurfaceView holder Surface → ANativeWindow。
@@ -62,6 +63,7 @@ const PHASE_BEGAN: std::ffi::c_int = 0;
 const PHASE_MOVED: std::ffi::c_int = 1;
 const PHASE_ENDED: std::ffi::c_int = 2;
 const PHASE_CANCELLED: std::ffi::c_int = 3;
+const PHASE_HOVER: std::ffi::c_int = 4;
 
 /// 当前宿主持有的 ANativeWindow 指针（nativeStart acquire / nativeStop release）。
 static HOST_WINDOW: Mutex<usize> = Mutex::new(0);
@@ -309,7 +311,7 @@ pub unsafe extern "system" fn Java_com_quartz_launcher_GameSunriseActivity_nativ
     phase: jni::sys::jint,
     pointer_id: jni::sys::jlong,
 ) {
-    if !(PHASE_BEGAN..=PHASE_CANCELLED).contains(&phase) {
+    if !(PHASE_BEGAN..=PHASE_HOVER).contains(&phase) {
         return;
     }
     sunrise_embed_touch(x, y, phase, pointer_id);
@@ -370,6 +372,15 @@ pub unsafe extern "system" fn Java_com_quartz_launcher_GameSunriseActivity_nativ
     }
     let c = CString::new(name.to_ascii_lowercase()).unwrap_or_default();
     sunrise_embed_key(c.as_ptr(), pressed);
+}
+
+/// 当前是否处于游戏内锁定视角态（1 = 3D 世界内，0 = 标题/暂停/背包菜单）。
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_quartz_launcher_GameSunriseActivity_nativeIsGrabbed(
+    _env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+) -> jni::sys::jint {
+    sunrise_embed_is_grabbed()
 }
 
 /// 引擎状态 JSON（jstring；宿主停止链路/调试面板直读，主路径仍走落盘文件）。

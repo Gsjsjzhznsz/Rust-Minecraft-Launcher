@@ -98,6 +98,15 @@ class GameSunriseActivity : Activity() {
             instance?.nativeTouch(x, y, phase, pointerId)
         }
 
+        @JvmStatic
+        fun nativeIsGrabbedJNI(): Boolean {
+            return try {
+                (instance?.nativeIsGrabbed() ?: 0) != 0
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         @Volatile
         private var libLoaded = false
 
@@ -142,8 +151,18 @@ class GameSunriseActivity : Activity() {
 
     private external fun nativeKey(name: String, pressed: Int)
 
+    private external fun nativeIsGrabbed(): Int
+
     private lateinit var gameView: SunriseGameView
     private var started = false
+    private val grabPollHandler = Handler(Looper.getMainLooper())
+    private val grabPollRunnable = object : Runnable {
+        override fun run() {
+            if (!started) return
+            gameView.syncEngineGrabbed(nativeIsGrabbedJNI())
+            grabPollHandler.postDelayed(this, 100L)
+        }
+    }
 
     // v0.2.81：启动日志 overlay（用户报障「为什么不像 wasm-port 一样启动过程
     // 显示日志」—— wasm-port 启动页实时滚动引擎日志，Rust 版此前启动期
@@ -269,6 +288,8 @@ class GameSunriseActivity : Activity() {
             return
         }
         started = true
+        grabPollHandler.removeCallbacks(grabPollRunnable)
+        grabPollHandler.post(grabPollRunnable)
     }
 
     /** nativeStart 失败兜底：直写 failed 状态（watcher 未起，主进程状态卡
@@ -351,6 +372,7 @@ class GameSunriseActivity : Activity() {
     }
 
     private fun stopEngine() {
+        grabPollHandler.removeCallbacks(grabPollRunnable)
         if (!started) return
         started = false
         try {
