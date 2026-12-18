@@ -84,6 +84,13 @@ pub fn library_jar_url(lib: &Library) -> Option<String> {
             }
             return Some(a.url.clone());
         }
+        // downloads 存在但无 artifact（如 1.1~1.12 的 lwjgl-platform / jinput-platform
+        // 这类纯 natives classifier 库）：不存在主 jar，绝不能回退拼出 404 URL。
+        if dl.classifiers.is_some() || lib.natives.is_some() {
+            return None;
+        }
+    } else if lib.natives.is_some() {
+        return None;
     }
     if let Some(base) = &lib.url {
         if base.is_empty() {
@@ -103,6 +110,11 @@ pub fn library_jar_path(lib: &Library) -> Option<String> {
         if let Some(a) = &dl.artifact {
             return Some(a.path.clone());
         }
+        if dl.classifiers.is_some() || lib.natives.is_some() {
+            return None;
+        }
+    } else if lib.natives.is_some() {
+        return None;
     }
     maven_rel_path(&lib.name, None)
 }
@@ -548,5 +560,28 @@ mod tests {
             .source
             .source_url()
             .contains("https://resources.download.minecraft.net/ab/"));
+    }
+
+    #[test]
+    fn natives_only_library_has_no_main_jar_url_or_path() {
+        let lib: Library = serde_json::from_str(
+            r#"{
+                "name": "org.lwjgl.lwjgl:lwjgl-platform:2.9.1-nightly-20130708-debug3",
+                "natives": { "osx": "natives-osx", "linux": "natives-linux" },
+                "downloads": {
+                    "classifiers": {
+                        "natives-osx": {
+                            "path": "org/lwjgl/lwjgl/lwjgl-platform/2.9.1-nightly-20130708-debug3/lwjgl-platform-2.9.1-nightly-20130708-debug3-natives-osx.jar",
+                            "sha1": "0000000000000000000000000000000000000000",
+                            "size": 1234,
+                            "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/lwjgl-platform/2.9.1-nightly-20130708-debug3/lwjgl-platform-2.9.1-nightly-20130708-debug3-natives-osx.jar"
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(library_jar_url(&lib), None);
+        assert_eq!(library_jar_path(&lib), None);
     }
 }
