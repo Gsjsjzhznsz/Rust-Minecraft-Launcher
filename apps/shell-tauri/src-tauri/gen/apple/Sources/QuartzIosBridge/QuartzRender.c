@@ -49,11 +49,11 @@ static uint64_t quartzNowNs(void) {
 
 static int presentFrame(QuartzFrame *f) {
     if(!boundFrame(f)) {
-        LOG("Q12F GAME_SWAP unbound after=%d",f->frames);
+        LOG("Q12G GAME_SWAP unbound after=%d",f->frames);
         return 0;
     }
     if(!f->swap(f->display,f->surface)) {
-        LOG("Q12F GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
+        LOG("Q12G GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
         return 0;
     }
     if(f->pending) pojavRewindEvents();
@@ -61,7 +61,7 @@ static int presentFrame(QuartzFrame *f) {
     ++f->frames;
     if(f->frames==1 || f->frames==120) quartzCheckGameLogs(f->frames);
     if(quartzFrameMilestone(f->frames))
-        LOG("Q12F GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
+        LOG("Q12G GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
             (unsigned long long)((quartzNowNs()-f->startedNs)/1000000),f->received);
     return 1;
 }
@@ -92,6 +92,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     E(unsigned,eglReleaseThread,void)
     E(int,eglGetError,void)
     G(const unsigned char *,glGetString,unsigned)
+    G(void,glDeleteSync,void *)
     G(void,glGetIntegerv,unsigned,int *)
     G(void,glViewport,int,int,int,int)
     int received=0,peak=0,status=-2;
@@ -128,7 +129,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     }
     glViewport(0,0,w,h);
     if(!quartzGLPrepare(g)) goto done;
-    LOG("Q12F GLSL reported=%s",glGetString(0x8B8C));
+    LOG("Q12G GLSL reported=%s",glGetString(0x8B8C));
     if(desktop && !quartzChooseDialect()) goto done;
     QuartzFrame state={
         .resolve=quartzGLResolve,
@@ -138,6 +139,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
         .refresh=refresh,.integer=glGetIntegerv,
         .ctx=ctx,.display=d,.surface=surface,.w=w,.h=h,
         .getString=(void *)glGetString,
+        .deleteSync=glDeleteSync,
         .current=eglGetCurrentContext,.currentSurface=eglGetCurrentSurface,
         .bind=eglMakeCurrent,.query=eglQuerySurface,.interval=eglSwapInterval,
         .startedNs=quartzNowNs(),.eglError=eglGetError,.swap=eglSwapBuffers,
@@ -150,8 +152,8 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q12F input received=%d peak=%d",received,peak);
-    if(layer) LOG("Q12F GAME_END swaps=%d",frames);
+    if(layer) LOG("Q12G input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q12G GAME_END swaps=%d",frames);
 
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);

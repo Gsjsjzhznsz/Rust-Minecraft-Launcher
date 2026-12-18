@@ -3,6 +3,7 @@ use quartz_core::auth;
 use std::ffi::{c_char, c_int, CString};
 
 extern "C" {
+    fn quartz_ios_physical_memory_mb() -> c_int;
     fn quartz_ios_probe_environment(out_buf: *mut c_char, out_len: c_int, required: u32) -> c_int;
     fn quartz_ios_start_vanilla(
         name: *const c_char,
@@ -13,6 +14,10 @@ extern "C" {
         memory: u32,
         required: u32,
     ) -> c_int;
+}
+
+pub fn physical_mb() -> u32 {
+    (unsafe { quartz_ios_physical_memory_mb() }).max(1024) as u32
 }
 
 pub fn required_java(version: &str) -> Option<u32> {
@@ -75,28 +80,44 @@ pub fn start_vanilla(instance_id: Option<String>, version: &str) -> Result<(), S
     let name = field(&account.username)?;
     let uuid = field(&account.uuid.replace('-', ""))?;
     let token = field(if offline { "0" } else { &account.access_token })?;
-    let (directory, memory) = if let Some(id) = instance_id {
-        if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
-            return Err("无效实例目录".into());
+    let store = crate::instances_store();
+    let list = store.load().map_err(|e| e.to_string())?;
+    let vanilla = || {
+        list.iter().filter(|i| {
+            i.loader.is_none()
+                && !matches!(i.id.as_str(), "" | "." | "..")
+                && !i.id.contains('/')
+                && !i.id.contains('\\')
+        })
+    };
+    let matched = vanilla()
+        .filter(|i| i.mc_version == version)
+        .min_by_key(|i| {
+            (
+                instance_id.as_deref() != Some(i.id.as_str()),
+                i.id != version,
+            )
+        });
+    let memory = matched.map_or_else(crate::default_instance_memory, |i| i.memory_mb);
+    let directory = if crate::ios_data::shared(version) {
+        let root = quartz_core::paths::minecraft_dir();
+        for i in vanilla().filter(|i| crate::ios_data::shared(&i.mc_version)) {
+            crate::ios_data::import(
+                &root,
+                &store.instance_dir(&i.id),
+                &format!("instance-{}", i.id),
+            )
+            .map_err(|e| format!("合并实例 {} 失败：{e}", i.id))?;
         }
-        let store = crate::instances_store();
-        let instance = store
-            .get(&id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "实例已不存在，请重新选择".to_string())?;
-        if instance.mc_version != version || instance.loader.is_some() {
-            return Err(format!("请选择匹配的原版 {version} 实例"));
+        for folder in ["quartz-vanilla", "quartz-vanilla-1.21.11"] {
+            crate::ios_data::import(&root, &quartz_core::paths::game_root().join(folder), folder)
+                .map_err(|e| format!("合并 {folder} 失败：{e}"))?;
         }
-        (store.instance_dir(&id), instance.memory_mb)
+        root
+    } else if let Some(i) = matched {
+        store.instance_dir(&i.id)
     } else {
-        let folder = if required == 25 {
-            "quartz-vanilla-26.2"
-        } else if required == 21 {
-            "quartz-vanilla-1.21.11"
-        } else {
-            "quartz-vanilla"
-        };
-        (quartz_core::paths::game_root().join(folder), 1536)
+        quartz_core::paths::game_root().join("quartz-vanilla-26.2")
     };
     let directory = field(&directory.to_string_lossy())?;
     let status = unsafe {

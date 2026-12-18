@@ -47,6 +47,8 @@ mod game_bridge;
 // Rust 对端；无独立进程，fork 禁止，JLI_Launch 同进程分线程）。
 #[cfg(target_os = "ios")]
 mod ios_bridge;
+#[cfg(target_os = "ios")]
+mod ios_data;
 
 mod multiplayer;
 
@@ -2192,6 +2194,28 @@ async fn install_loader_cmd(
 
 // ---- 实例体系（FCL 版本隔离语义） ----
 
+fn instance_memory_limit() -> u32 {
+    #[cfg(target_os = "ios")]
+    { ios_bridge::physical_mb() }
+    #[cfg(not(target_os = "ios"))]
+    { 4096 }
+}
+
+fn default_instance_memory() -> u32 {
+    #[cfg(target_os = "ios")]
+    { instance_memory_limit() / 2 }
+    #[cfg(not(target_os = "ios"))]
+    { get_memory_mb_inner() }
+}
+
+fn instance_java(i: &instance::Instance) -> u32 {
+    #[cfg(target_os = "ios")]
+    if i.loader.is_none() {
+        return ios_bridge::required_java(&i.mc_version).unwrap_or(i.java_major);
+    }
+    i.java_major
+}
+
 fn instances_store() -> instance::InstanceStore {
     instance::InstanceStore::new(paths::minecraft_dir().join("instances"))
 }
@@ -2264,7 +2288,7 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                 mc_version: mc_version.clone(),
                 loader,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: default_instance_memory(),
             };
             match store.create(input) {
                 Ok(inst) => imported.push(inst),
@@ -2294,7 +2318,8 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                 "name": i.name,
                 "mcVersion": i.mc_version,
                 "loaderDesc": loader_desc_of(&i),
-                "javaMajor": i.java_major,
+                "javaMajor": instance_java(&i),
+                "memoryLimitMb": instance_memory_limit(),
                 "memoryMb": i.memory_mb,
                 "renderer": i.renderer,
                 "createdAt": i.created_at,
@@ -2386,7 +2411,8 @@ fn list_instances() -> Result<Vec<serde_json::Value>, String> {
                 "name": i.name,
                 "mcVersion": i.mc_version,
                 "loaderDesc": loader_desc,
-                "javaMajor": i.java_major,
+                "javaMajor": instance_java(&i),
+                "memoryLimitMb": instance_memory_limit(),
                 "memoryMb": i.memory_mb,
                 "renderer": i.renderer,
                 "createdAt": i.created_at,
@@ -2627,7 +2653,7 @@ fn create_instance_cmd(
         mc_version: mc_version.clone(),
         loader: spec,
         java_major,
-        memory_mb: get_memory_mb_inner(),
+        memory_mb: default_instance_memory(),
     };
     let inst = instances_store().create(input).map_err(|e| e.to_string())?;
     settings::save(&settings::Settings {
@@ -2677,6 +2703,8 @@ fn select_instance(id: Option<String>) -> Result<(), String> {
 /// 修改实例内存分配。
 #[tauri::command]
 fn set_instance_memory(id: String, memory_mb: u32) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    let memory_mb = memory_mb.clamp(512, instance_memory_limit());
     instances_store()
         .update(&id, |i| i.memory_mb = memory_mb)
         .map_err(|e| e.to_string())?;
@@ -3763,7 +3791,7 @@ async fn import_mrpack(
                 mc_version: mc,
                 loader: spec,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: default_instance_memory(),
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
             spawn_modpack_install(app, state.downloading.clone(), inst, index);
@@ -3784,7 +3812,7 @@ async fn import_mrpack(
                 mc_version: meta.mc_version.clone(),
                 loader: spec,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: default_instance_memory(),
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
             let inst_dir = instances_store().instance_dir(&inst.id);
@@ -3924,10 +3952,7 @@ async fn launch_flow(
     }
 
     // ② ScanMods（实例隔离目录优先，与启动时 mods 目录解析一致）
-    let mods_dir = match &instance_id {
-        Some(id) => instances_store().instance_dir(id).join("mods"),
-        None => paths::minecraft_dir().join("mods"),
-    };
+    let mods_dir = instance_dir_for(&instance_id).unwrap_or_else(paths::minecraft_dir).join("mods");
     let s2 = flow::scan_mods(&mods_dir);
     sys.update(&task_id, s2.step.label(), 100.0);
 
@@ -4448,7 +4473,7 @@ async fn spawn_modpack_install_from_file(
         mc_version: mc,
         loader: spec,
         java_major,
-        memory_mb: get_memory_mb_inner(),
+        memory_mb: default_instance_memory(),
     };
     let inst = instances_store().create(input).map_err(|e| e.to_string())?;
     let app2 = app.clone();
@@ -4564,6 +4589,14 @@ fn read_screenshot_data(instance_id: Option<String>, name: String) -> Result<Str
 
 /// 实例内容目录解析（None = 全局 .minecraft）。
 fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "ios")]
+    if let Some(id) = instance_id {
+        if let Ok(Some(i)) = instances_store().get(id) {
+            if i.loader.is_none() && ios_data::shared(&i.mc_version) {
+                return Some(paths::minecraft_dir());
+            }
+        }
+    }
     instance_id
         .as_ref()
         .map(|id| instances_store().instance_dir(id))

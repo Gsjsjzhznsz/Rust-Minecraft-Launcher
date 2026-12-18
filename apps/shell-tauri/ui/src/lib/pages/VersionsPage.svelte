@@ -405,10 +405,14 @@
                     <input
                       type="range"
                       min="512"
-                      max="4096"
-                      step="256"
+                      max={inst.memoryLimitMb ?? 4096}
+                      step={envState.meta?.nativeControls ? 128 : 256}
                       value={memDraft[inst.id] ?? inst.memoryMb}
-                      oninput={(e) => (memDraft[inst.id] = Number((e.target as HTMLInputElement).value))}
+                      oninput={(e) => {
+                        const mb = Number(e.currentTarget.value);
+                        const limit = inst.memoryLimitMb ?? 4096;
+                        memDraft[inst.id] = envState.meta?.nativeControls && mb + 128 > limit ? limit : mb;
+                      }}
                     />
                     <button
                       class="btn btn-sm btn-primary"
@@ -417,6 +421,12 @@
                     >
                       保存内存
                     </button>
+                    {#if envState.meta?.nativeControls && inst.memoryLimitMb}
+                      <button class="btn btn-sm" onclick={() => {
+                        memDraft[inst.id] = Math.floor((inst.memoryLimitMb ?? 4096) / 2);
+                      }}>恢复一半</button>
+                      <div>设备 {inst.memoryLimitMb} MB · 默认 {Math.floor(inst.memoryLimitMb / 2)} MB · 实际堆大小受系统可用内存限制</div>
+                    {/if}
                     <div class="kv" style="margin-top:10px">
                       <span class="kv-key">渲染层（按版本覆盖）</span>
                       <select

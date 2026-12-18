@@ -73,6 +73,7 @@ export type InstanceEntry = {
   loaderDesc: string;
   javaMajor: number;
   memoryMb: number;
+  memoryLimitMb?: number;
   renderer: string | null;
   createdAt: string;
   selected: boolean;

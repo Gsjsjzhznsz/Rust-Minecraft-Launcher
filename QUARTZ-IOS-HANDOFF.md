@@ -1,4 +1,4 @@
-# Quartz iOS 开发交接｜Q12F
+# Quartz iOS 开发交接｜Q12G
 
 ## 1. 从这里继续
 
@@ -12,8 +12,9 @@
 |Q12C 真机|按钮恢复，文字丢失。仅改 24 字节布局并临时改写游戏 VAO 的方案已删除。|
 |Q12D 真机|1.21.11 控件和文字均显示，日志确认两种属性布局及存档保存。保留 QuartzIndexed.h。|
 |Q12E 真机|手势通过，SDL3 3.4.0 的 uikit=1、event_roundtrip=1 两次，旧版存档保存成功。|
-|Q12F 待真机|原版 26.2 + 外置 Java 25 + GLFW 3.4.1 + ANGLE。Linux Java 25 Mesa 3.3 已到 TitleScreen 并正常退出。iOS 尚未验证。详见 ios/q12/README.md。|
-|下一次 Q12G|读第 8 节回传。26.2 通过后推进 26.3 的 SDL3 窗口、图形和输入。26.4 的 Air SPVC 修复仅为待核查线索。Q13 多渲染器与性能。|
+|Q12F 真机|26.2 首帧 GL32C.glDeleteSync 链接失败。|
+|Q12G 待真机|C 注册实际 GL 删除接口，桌面 Java 25 已到标题页。旧版共享数据，分版本选实例及内存，编辑器补数值。详见 ios/BUILD_NOTES.md。|
+|下一次 Q12H|读第 8 节回传。26.2 通过后推进 26.3 的 SDL3 窗口、图形和输入。26.4 的 Air SPVC 修复仅为待核查线索。Q13 多渲染器与性能。|
 
 ### 家法与代码规范
 
@@ -26,7 +27,7 @@
 每轮在 ios/BUILD_NOTES.md 顶部按以下结构新增，历史记录保留。长期验收更新 ios/PUBLIC_BETA.md，实测构建耗时写入 ios/BUILD_TIMING.md。公开说明用通用兼容性描述，不包含私人对话和设备昵称。
 
 ```md
-## Quartz iOS · Q12G
+## Quartz iOS · Q12H
 
 - 现象与已确认原因
 - 改动范围与保留行为
@@ -169,7 +170,7 @@ Documents/
 ## 7. 如何构建、检查、回报
 
 1. 确认工作树与分支，检查远端有无后续提交。只在新架构上工作。保留可回溯的源码提交，不强推、不重写历史。不要擅自删分支、合并 main 或操作其他人的提交。
-2. 每次尝试递进新号，包括失败重建。Q12F 后接 Q12G，不复用、不加 -02 或 -03。
+2. 每次尝试递进新号，包括失败重建。Q12G 后接 Q12H，不复用、不加 -02 或 -03。
 3. 提交和 Actions 标题格式为 `⚠️[PrivateTest]⚠️Q12G：Short English summary`。仓库公开可见，不写私人指令、私人机型定向修复或聊天内容。构建说明沿用 ios/BUILD_NOTES.md 的简洁格式，详细依据和验收记入长期文档。
 4. 同步工作流标题、IPA 文件名、日志版本、Java 测试断言和构建标记。脚本未改就保留旧脚本文件名。新架构工作流监听该分支的 ios/q2/build.txt 变动，也支持手动触发。一次提交只触发一次，不要在推送命中后再手动重复派发。单独更新文档不改标记。
 5. 交付一个 IPA 和一个供 Safari 下载的 JS ZIP。不打 TIPA，不构建 Sunrise 或 RustMC 引擎，不随包携带 Java。Actions 中的构建机 JDK 用于编译 Java 辅助组件和测试。区分下载产物与工作流内部缓存。
@@ -205,10 +206,10 @@ cargo test -p quartz-core --lib runtime::tests
 
 ## 8. 下一次真机测试清单
 
-1. 使用 Q12F IPA 和原有脚本环境。保留存档备份，从设置下载 Java 25，下载原版 26.2 并新建独立实例。冷启动，点击原启动游戏按钮。
+1. 使用 Q12G IPA 和原有脚本环境。保留存档备份，从设置下载 Java 25，下载原版 26.2 并新建独立实例。冷启动，点击原启动游戏按钮。
 2. 核对预检和 JVM 实际版本、Java 目录、游戏目录、客户端 SHA1、资源索引 32。若未到 JLI 先查下载和选择。进 JVM 后优先找首个异常、缺失类、FreeType、GLFW 或着色器错误。
 3. 首次辅助功能页继续到菜单，检查文字、声音、键鼠、切后台恢复。创建新世界，移动、保存退出，重启重进。勿用新版打开旧存档。结束进程后用 1.20.1、Java 17 和索引 5 回归。
-4. 收集 quartz-probe.log、quartz-q12f-jvm.log、quartz-latest.log，异常时附 crash-reports、hs_err 或 .ips（若有），注明卡点及等待时间。分享前去除账号凭据。
+4. 收集 quartz-probe.log、quartz-q12g-jvm.log、quartz-latest.log，异常时附 crash-reports、hs_err 或 .ips（若有），注明卡点及等待时间。分享前去除账号凭据。
 
 ## 9. 后续路线与合并条件
 

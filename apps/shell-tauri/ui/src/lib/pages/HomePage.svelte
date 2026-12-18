@@ -3,6 +3,7 @@
   import Icon from "../components/Icon.svelte";
   import {
     launch,
+    launchInstanceId,
     envState,
     rtState,
     refreshRuntimeBadge,
@@ -25,7 +26,7 @@
 
   const selected = $derived(versionsState.selected);
   const curInst = $derived(
-    (instancesState.list ?? []).find((i) => i.id === instancesState.selectedId) ?? null,
+    (instancesState.list ?? []).find((i) => i.id === launchInstanceId(selected)) ?? null,
   );
 
   /* ---- HomeGrid：版本卡片（参照实现 VersionCardContent 同构） ---- */
@@ -69,7 +70,11 @@
     if (envState.meta?.nativeControls) void refreshRuntimeBadge();
   });
   function launchInstance(instId: string | null) {
-    if (instId) instancesState.selectedId = instId;
+    if (instId) {
+      instancesState.selectedId = instId;
+      const inst = instancesState.list.find(i => i.id === instId);
+      if (envState.meta?.nativeControls && inst) pickVersion(inst.mcVersion);
+    }
     void launch();
   }
   /* v0.2.38：服务器卡快速联机 = 真实 --quickPlayServer 启动（MC 1.20+ / 26.x，

@@ -637,6 +637,30 @@ CGFloat currentY;
 
 @implementation CCMenuViewController
 
+- (void)refreshSliderNumber:(UISlider *)slider {
+    UILabel *number = (UILabel *)[slider viewWithTag:7401];
+    number.text = [NSString stringWithFormat:@"%ld%@", (long)slider.value,
+                   slider == self.sliderStrokeWidth ? @"" : @"%"];
+    slider.accessibilityValue = number.text;
+}
+
+- (void)addNumberedSlider:(UISlider *)slider {
+    CGRect frame = slider.frame;
+    frame.size.width = MAX(1, frame.size.width - 46);
+    slider.frame = frame;
+    slider.clipsToBounds = NO;
+    UILabel *number = [[UILabel alloc] initWithFrame:CGRectMake(frame.size.width + 2, 0, 44, frame.size.height)];
+    number.tag = 7401;
+    number.userInteractionEnabled = NO;
+    number.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
+    number.textAlignment = NSTextAlignmentRight;
+    number.textColor = UIColor.labelColor;
+    [slider addSubview:number];
+    [self.scrollView addSubview:slider];
+    [self refreshSliderNumber:slider];
+}
+
+
 - (UILabel*)addLabel:(NSString *)name {
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0.0, currentY, 0.0, 0.0)];
     label.text = name;
@@ -832,7 +856,7 @@ CGFloat currentY;
     self.sliderStrokeWidth.tag = TAG_SLIDER_STROKEWIDTH;
     self.sliderStrokeWidth.value = [self.targetButton.properties[@"strokeWidth"] intValue];
     [self.sliderStrokeWidth addTarget:self action:@selector(sliderValueChanged:) forControlEvents:UIControlEventValueChanged];
-    [self.scrollView addSubview:self.sliderStrokeWidth];
+    [self addNumberedSlider:self.sliderStrokeWidth];
     currentY += labelStrokeWidth.frame.size.height + 15.0;
 
 
@@ -853,7 +877,7 @@ CGFloat currentY;
         self.sliderCornerRadius.maximumValue = 100;
         self.sliderCornerRadius.value = [self.targetButton.properties[@"cornerRadius"] intValue];
         [self.sliderCornerRadius addTarget:self action:@selector(sliderValueChanged:) forControlEvents:UIControlEventValueChanged];
-        [self.scrollView addSubview:self.sliderCornerRadius];
+        [self addNumberedSlider:self.sliderCornerRadius];
         currentY += labelCornerRadius.frame.size.height + 15.0;
     }
 
@@ -866,7 +890,7 @@ CGFloat currentY;
     self.sliderOpacity.maximumValue = 100;
     self.sliderOpacity.value = [self.targetButton.properties[@"opacity"] floatValue] * 100.0;
     [self.sliderOpacity addTarget:self action:@selector(sliderValueChanged:) forControlEvents:UIControlEventValueChanged];
-    [self.scrollView addSubview:self.sliderOpacity];
+    [self addNumberedSlider:self.sliderOpacity];
     currentY += labelOpacity.frame.size.height + 15.0;
 
 
@@ -949,13 +973,15 @@ CGFloat currentY;
 }
 
 - (void)sliderValueChanged:(UISlider *)sender {
-    if (sender.tag == TAG_SLIDER_STROKEWIDTH) {
+    sender.value = (NSInteger)(sender.value + 0.5f);
+    [self refreshSliderNumber:sender];
+    if (sender == self.sliderStrokeWidth) {
         self.colorWellStroke.enabled = sender.value != 0;
-        self.targetButton.properties[@"strokeWidth"] = @((NSInteger) self.sliderStrokeWidth.value);
-    } else {
-        [sender setValue:(NSInteger)sender.value animated:NO];
-        self.targetButton.properties[@"cornerRadius"] = @((NSInteger) self.sliderCornerRadius.value);
-        self.targetButton.properties[@"opacity"] = @(self.sliderOpacity.value / 100.0);
+        self.targetButton.properties[@"strokeWidth"] = @((NSInteger)sender.value);
+    } else if (sender == self.sliderCornerRadius) {
+        self.targetButton.properties[@"cornerRadius"] = @((NSInteger)sender.value);
+    } else if (sender == self.sliderOpacity) {
+        self.targetButton.properties[@"opacity"] = @(sender.value / 100.0);
     }
     [self.targetButton update];
 }

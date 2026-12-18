@@ -1098,12 +1098,19 @@ function sanitizeQuickPlayServer(v: unknown): string | undefined {
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
 }
 
+export function launchInstanceId(version: string) {
+  if (!envState.meta?.nativeControls) return instancesState.selectedId;
+  const matches = instancesState.list.filter(i => i.mcVersion === version && i.loaderDesc === "原版");
+  return (matches.find(i => i.id === instancesState.selectedId) ??
+    matches.find(i => i.id === version) ?? matches[0])?.id ?? null;
+}
+
 async function doLaunch(versionId: string, quickPlayServer?: string) {
   quickPlayServer = sanitizeQuickPlayServer(quickPlayServer);
   try {
     setLaunchBadge("启动中…", "warn");
     if (instancesState.selectedId) {
-      appendLog("quartz", `[quartz] 实例隔离模式：${instancesState.selectedId}`);
+      appendLog("quartz", `[quartz] 启动实例：${instancesState.selectedId}`);
     }
     if (quickPlayServer) {
       appendLog("quartz", `[quartz] 服务器快速启动：${quickPlayServer}`);
@@ -1111,7 +1118,7 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
     appendLog("quartz", `[quartz] 启动 Minecraft ${versionId}…`);
     await invoke("launch_game", {
       versionId,
-      instanceId: instancesState.selectedId || null,
+      instanceId: launchInstanceId(versionId) || null,
       quickPlayServer: quickPlayServer ?? null,
     });
     setLaunchBadge(envState.meta?.nativeControls ? "启动请求已提交" : "运行中", "ok");
@@ -1142,7 +1149,7 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
 
 export async function launch(quickPlayServer?: string) {
   if (runtimeDownloading) {
-    toast("Java 正在下载或安装，可在 Java 管理中查看进度", "warn");
+    toast("Java 正在下载或安装，可在 Java 管理中查看进度");
     return;
   }
   if (launchChecking) return;
@@ -1167,8 +1174,14 @@ async function launchChecked(quickPlayServer?: string) {
   }
   try {
     if (envState.meta?.nativeControls && !iosJava.has(versionId)) {
-      toast("当前 iOS 支持原版 1.20.1、1.21.11 和 26.2", "warn");
+      toast("当前 iOS 支持原版 1.20.1、1.21.11 和 26.2", "err");
       return;
+    }
+    if (envState.meta?.nativeControls) {
+      if (!launchInstanceId(versionId)) await refreshInstances();
+      const id = launchInstanceId(versionId);
+      await invoke("select_instance", { id });
+      instancesState.selectedId = id;
     }
     const pf = await invoke<Preflight>("launch_preflight", { versionId });
     if (!pf.accountOk) {
@@ -1217,7 +1230,7 @@ async function launchChecked(quickPlayServer?: string) {
       setLaunchBadge("启动编排中…", "warn");
       const report = await invoke<LaunchFlowReport>("launch_flow", {
         versionId,
-        instanceId: instancesState.selectedId,
+        instanceId: launchInstanceId(versionId),
       });
       for (const s of report.steps) {
         appendLog("quartz", `[quartz] 启动编排 · ${FLOW_STEP_LABELS[s.step] ?? s.step}：${s.detail}`);
@@ -1311,6 +1324,11 @@ export async function instanceAction(act: string, id: string) {
   try {
     if (act === "select") {
       await invoke("select_instance", { id });
+      const inst = instancesState.list.find(i => i.id === id);
+      if (envState.meta?.nativeControls && inst) {
+        versionsState.selected = inst.mcVersion;
+        window.localStorage.setItem("quartz.selectedVersion", inst.mcVersion);
+      }
       toast("已切换实例", "ok");
     } else if (act === "unselect") {
       await invoke("select_instance", { id: null });
@@ -2341,7 +2359,7 @@ export async function refreshJavaRuntimes() {
 
 export async function downloadJavaRuntime(major: number) {
   if (runtimeDownloading || launchChecking) {
-    toast(runtimeDownloading ? "Java 正在下载或安装" : "正在检查启动条件", "warn");
+    toast(runtimeDownloading ? "Java 正在下载或安装" : "正在检查启动条件");
     return;
   }
   appendLog("quartz", `[quartz] 手动下载 Java ${major} 运行时…`);

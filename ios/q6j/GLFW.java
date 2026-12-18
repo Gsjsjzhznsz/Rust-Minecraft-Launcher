@@ -67,7 +67,7 @@ public final class GLFW {
     }
     public static void glfwSetWindowIcon(long id,GLFWImage.Buffer images) {
         require(id);
-        System.err.println("Q12F UIKit uses the installed application icon");
+        System.err.println("Q12G UIKit uses the installed application icon");
     }
     private static GLFWFramebufferSizeCallbackI bufferSize;
     private static java.nio.ByteBuffer mode;
