@@ -3616,7 +3616,7 @@ fn delete_instance_cmd(id: String) -> Result<bool, String> {
     for cand in candidates {
         if cand.is_empty()
             || cand.contains('/')
-            || cand.contains('\')
+            || cand.contains('\\')
             || cand.contains("..")
             || protected.contains(&cand)
         {
