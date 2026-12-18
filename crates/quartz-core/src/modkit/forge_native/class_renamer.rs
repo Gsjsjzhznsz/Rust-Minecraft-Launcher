@@ -144,6 +144,18 @@ pub fn rename_jar(
     mappings: &MappingSet,
     src_fix: bool,
 ) -> Result<RenameReport> {
+    rename_jar_with_mode(input_jar, output_jar, mappings, src_fix, false)
+}
+
+/// 支持两种常量池模式：`fresh_cp = false`（ASM 9 `ClassWriter(cr, 0)`，用于 Forge/NeoForge 1.17+ AutoRenamingTool），
+/// `fresh_cp = true`（ASM 6.1.1 `ClassWriter(0)` 从零构建常量池，用于 Forge 1.13–1.16.5 SpecialSource）。
+pub fn rename_jar_with_mode(
+    input_jar: &Path,
+    output_jar: &Path,
+    mappings: &MappingSet,
+    src_fix: bool,
+    fresh_cp: bool,
+) -> Result<RenameReport> {
     let infile = std::fs::File::open(input_jar)
         .map_err(|e| Error::Other(format!("class_renamer 无法打开 {}: {e}", input_jar.display())))?;
     let mut zin = zip::ZipArchive::new(infile)?;
@@ -195,7 +207,7 @@ pub fn rename_jar(
                 report.renamed_classes += 1;
             }
             let (new_bytes, remapped) =
-                remap_class_bytes(&bytes, mappings, &hierarchy, src_fix)?;
+                remap_class_bytes(&bytes, mappings, &hierarchy, src_fix, fresh_cp)?;
             report.remapped_members += remapped;
             let out_name = format!("{mapped_name}.class");
             zout.start_file(&out_name, opts)?;
@@ -234,6 +246,9 @@ enum CpEntry {
 
 /// 等价 ASM `SymbolTable`（基于 `ClassReader` 预填充，只追加不原地修改旧槽位）。
 struct SymbolTable {
+    orig_entries: Vec<CpEntry>,
+    orig_bsms: Vec<(u16, Vec<u16>)>,
+    fresh_cp: bool,
     entries: Vec<CpEntry>,
     /// 所有可去重符号表索引：`(CpEntry) -> slot_index`
     index: HashMap<CpEntry, u16>,
@@ -243,7 +258,20 @@ struct SymbolTable {
 }
 
 impl SymbolTable {
-    fn from_parsed(entries: Vec<CpEntry>, bsms: Vec<(u16, Vec<u16>)>) -> Self {
+    fn from_parsed(orig_entries: Vec<CpEntry>, orig_bsms: Vec<(u16, Vec<u16>)>, fresh_cp: bool) -> Self {
+        if fresh_cp {
+            return Self {
+                orig_entries,
+                orig_bsms,
+                fresh_cp: true,
+                entries: vec![CpEntry::Empty],
+                index: HashMap::with_capacity(256),
+                bsms: Vec::new(),
+                bsm_index: HashMap::new(),
+            };
+        }
+        let entries = orig_entries.clone();
+        let bsms = orig_bsms.clone();
         let mut index = HashMap::with_capacity(entries.len() * 2);
         for (i, e) in entries.iter().enumerate().skip(1) {
             if !matches!(e, CpEntry::Empty) {
@@ -255,6 +283,9 @@ impl SymbolTable {
             bsm_index.entry(b.clone()).or_insert(i as u16);
         }
         Self {
+            orig_entries,
+            orig_bsms,
+            fresh_cp: false,
             entries,
             index,
             bsms,
@@ -262,24 +293,66 @@ impl SymbolTable {
         }
     }
 
+    fn orig_entry(&self, idx: u16) -> Option<&CpEntry> {
+        self.orig_entries.get(idx as usize)
+    }
+
+    fn orig_bsm(&self, idx: u16) -> Option<&(u16, Vec<u16>)> {
+        self.orig_bsms.get(idx as usize)
+    }
+
     fn get_utf8(&self, idx: u16) -> Option<&str> {
-        match self.entries.get(idx as usize) {
+        match self.orig_entries.get(idx as usize) {
             Some(CpEntry::Utf8(s)) => Some(s.as_str()),
             _ => None,
         }
     }
 
     fn get_class_name(&self, idx: u16) -> Option<&str> {
-        match self.entries.get(idx as usize) {
+        match self.orig_entries.get(idx as usize) {
             Some(CpEntry::Class(ni)) => self.get_utf8(*ni),
             _ => None,
         }
     }
 
     fn get_nat(&self, idx: u16) -> Option<(&str, &str)> {
-        match self.entries.get(idx as usize) {
+        match self.orig_entries.get(idx as usize) {
             Some(CpEntry::NameAndType(n, d)) => Some((self.get_utf8(*n)?, self.get_utf8(*d)?)),
             _ => None,
+        }
+    }
+
+    fn copy_cp_const(&mut self, orig_idx: u16) -> u16 {
+        if !self.fresh_cp || orig_idx == 0 {
+            return orig_idx;
+        }
+        match self.orig_entries.get(orig_idx as usize).cloned() {
+            Some(CpEntry::Utf8(s)) => self.add_utf8(&s),
+            Some(CpEntry::Int(v)) => self.intern(CpEntry::Int(v)),
+            Some(CpEntry::Float(v)) => self.intern(CpEntry::Float(v)),
+            Some(CpEntry::Long(v)) => self.intern(CpEntry::Long(v)),
+            Some(CpEntry::Double(v)) => self.intern(CpEntry::Double(v)),
+            Some(CpEntry::String(ui)) => {
+                let s = self.get_utf8(ui).unwrap_or_default().to_string();
+                self.add_string(&s)
+            }
+            Some(CpEntry::Class(ui)) => {
+                let s = self.get_utf8(ui).unwrap_or_default().to_string();
+                self.add_class(&s)
+            }
+            Some(CpEntry::MethodType(ui)) => {
+                let s = self.get_utf8(ui).unwrap_or_default().to_string();
+                self.add_method_type(&s)
+            }
+            _ => orig_idx,
+        }
+    }
+
+    fn attr_name(&mut self, name: &'static str) -> (u16, Option<&'static str>) {
+        if self.fresh_cp {
+            (0, Some(name))
+        } else {
+            (self.add_utf8(name), None)
         }
     }
 
@@ -418,7 +491,21 @@ struct RawMember {
 
 struct OutAttr {
     name_index: u16,
+    deferred_name: Option<&'static str>,
     data: Vec<u8>,
+    code_sub_attrs: Vec<OutAttr>,
+}
+
+impl OutAttr {
+    fn new(sym: &mut SymbolTable, name: &'static str, data: Vec<u8>) -> Self {
+        let (name_index, deferred_name) = sym.attr_name(name);
+        Self {
+            name_index,
+            deferred_name,
+            data,
+            code_sub_attrs: Vec::new(),
+        }
+    }
 }
 
 struct OutMember {
@@ -491,7 +578,7 @@ fn parse_class_header(bytes: &[u8]) -> Result<(String, u16, Option<String>, Vec<
     let _minor = ru16(bytes, &mut pos)?;
     let _major = ru16(bytes, &mut pos)?;
     let cp = parse_cp(bytes, &mut pos)?;
-    let sym = SymbolTable::from_parsed(cp, Vec::new());
+    let sym = SymbolTable::from_parsed(cp, Vec::new(), false);
     let access = ru16(bytes, &mut pos)?;
     let this_idx = ru16(bytes, &mut pos)?;
     let super_idx = ru16(bytes, &mut pos)?;
@@ -569,6 +656,7 @@ fn remap_class_bytes(
     mappings: &MappingSet,
     hierarchy: &ClassHierarchy,
     src_fix: bool,
+    fresh_cp: bool,
 ) -> Result<(Vec<u8>, usize)> {
     let mut pos = 0usize;
     let magic = ru32(bytes, &mut pos)?;
@@ -600,7 +688,7 @@ fn remap_class_bytes(
         .transpose()?
         .unwrap_or_default();
 
-    let mut sym = SymbolTable::from_parsed(orig_cp, orig_bsms);
+    let mut sym = SymbolTable::from_parsed(orig_cp, orig_bsms, fresh_cp);
     let mut remapped_count = 0usize;
 
     let this_obf = sym
@@ -619,13 +707,15 @@ fn remap_class_bytes(
         let orig_sig_idx = ru16(&a.data, &mut p)?;
         let orig_sig = sym.get_utf8(orig_sig_idx).unwrap_or_default().to_string();
         let new_sig = remap_signature(&orig_sig, mappings);
-        let name_idx = sym.add_utf8("Signature");
+        let (name_idx, deferred_name) = sym.attr_name("Signature");
         let val_idx = sym.add_utf8(&new_sig);
         let mut d = Vec::with_capacity(2);
         wu16(&mut d, val_idx);
         out_cls_sig = Some(OutAttr {
             name_index: name_idx,
+            deferred_name,
             data: d,
+            code_sub_attrs: Vec::new(),
         });
     }
     let out_super_idx = if orig_super_idx != 0 {
@@ -649,13 +739,10 @@ fn remap_class_bytes(
         if let Some(a) = raw_class_attrs.iter().find(|a| a.name == "SourceFile") {
             let mut p = 0;
             let orig_idx = ru16(&a.data, &mut p)?;
-            let name_idx = sym.add_utf8("SourceFile");
+            let val_idx = sym.copy_cp_const(orig_idx);
             let mut d = Vec::with_capacity(2);
-            wu16(&mut d, orig_idx);
-            out_source_file = Some(OutAttr {
-                name_index: name_idx,
-                data: d,
-            });
+            wu16(&mut d, val_idx);
+            out_source_file = Some(OutAttr::new(&mut sym, "SourceFile", d));
         }
     }
 
@@ -668,13 +755,15 @@ fn remap_class_bytes(
             .get_class_name(orig_idx)
             .unwrap_or_default()
             .to_string();
-        let name_idx = sym.add_utf8("NestHost");
+        let (name_idx, deferred_name) = sym.attr_name("NestHost");
         let new_idx = sym.add_class(mappings.map_class(&cls));
         let mut d = Vec::with_capacity(2);
         wu16(&mut d, new_idx);
         out_nest_host = Some(OutAttr {
             name_index: name_idx,
+            deferred_name,
             data: d,
+            code_sub_attrs: Vec::new(),
         });
     }
 
@@ -703,14 +792,10 @@ fn remap_class_bytes(
         } else {
             0
         };
-        let name_idx = sym.add_utf8("EnclosingMethod");
         let mut d = Vec::with_capacity(4);
         wu16(&mut d, new_cls);
         wu16(&mut d, new_nat);
-        out_enclosing = Some(OutAttr {
-            name_index: name_idx,
-            data: d,
-        });
+        out_enclosing = Some(OutAttr::new(&mut sym, "EnclosingMethod", d));
     }
 
     // 5. Class Annotations (Visible, Invisible, TypeVisible, TypeInvisible)
@@ -722,35 +807,19 @@ fn remap_class_bytes(
         match a.name.as_str() {
             "RuntimeVisibleAnnotations" => {
                 let d = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                let ni = sym.add_utf8("RuntimeVisibleAnnotations");
-                out_cls_rva = Some(OutAttr {
-                    name_index: ni,
-                    data: d,
-                });
+                out_cls_rva = Some(OutAttr::new(&mut sym, "RuntimeVisibleAnnotations", d));
             }
             "RuntimeInvisibleAnnotations" => {
                 let d = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                let ni = sym.add_utf8("RuntimeInvisibleAnnotations");
-                out_cls_ria = Some(OutAttr {
-                    name_index: ni,
-                    data: d,
-                });
+                out_cls_ria = Some(OutAttr::new(&mut sym, "RuntimeInvisibleAnnotations", d));
             }
             "RuntimeVisibleTypeAnnotations" => {
                 let d = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                let ni = sym.add_utf8("RuntimeVisibleTypeAnnotations");
-                out_cls_rvta = Some(OutAttr {
-                    name_index: ni,
-                    data: d,
-                });
+                out_cls_rvta = Some(OutAttr::new(&mut sym, "RuntimeVisibleTypeAnnotations", d));
             }
             "RuntimeInvisibleTypeAnnotations" => {
                 let d = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                let ni = sym.add_utf8("RuntimeInvisibleTypeAnnotations");
-                out_cls_rita = Some(OutAttr {
-                    name_index: ni,
-                    data: d,
-                });
+                out_cls_rita = Some(OutAttr::new(&mut sym, "RuntimeInvisibleTypeAnnotations", d));
             }
             _ => {}
         }
@@ -769,11 +838,7 @@ fn remap_class_bytes(
             let new_ci = sym.add_class(mappings.map_class(&cname));
             wu16(&mut d, new_ci);
         }
-        let ni = sym.add_utf8("NestMembers");
-        out_nest_members = Some(OutAttr {
-            name_index: ni,
-            data: d,
-        });
+        out_nest_members = Some(OutAttr::new(&mut sym, "NestMembers", d));
     }
 
     // 7. visitPermittedSubclass
@@ -792,11 +857,7 @@ fn remap_class_bytes(
             let new_ci = sym.add_class(mappings.map_class(&cname));
             wu16(&mut d, new_ci);
         }
-        let ni = sym.add_utf8("PermittedSubclasses");
-        out_permitted = Some(OutAttr {
-            name_index: ni,
-            data: d,
-        });
+        out_permitted = Some(OutAttr::new(&mut sym, "PermittedSubclasses", d));
     }
 
     // 8. visitInnerClass（同时记录非静态内部类的 outer 类名供 --ann-fix 使用）
@@ -846,11 +907,7 @@ fn remap_class_bytes(
             wu16(&mut d, new_inner_name);
             wu16(&mut d, inner_acc);
         }
-        let ni = sym.add_utf8("InnerClasses");
-        out_inner_classes = Some(OutAttr {
-            name_index: ni,
-            data: d,
-        });
+        out_inner_classes = Some(OutAttr::new(&mut sym, "InnerClasses", d));
     }
 
     // 9. visitRecordComponent (with --record-fix)
@@ -894,29 +951,32 @@ fn remap_class_bytes(
                         let new_si = sym.add_utf8(&ns);
                         let mut sd = Vec::with_capacity(2);
                         wu16(&mut sd, new_si);
-                        comp_attrs.push(OutAttr {
-                            name_index: sym.add_utf8("Signature"),
-                            data: sd,
-                        });
+                        comp_attrs.push(OutAttr::new(&mut sym, "Signature", sd));
                     }
                     "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
                         let rd = remap_annotations_attr(adata, &mut sym, mappings, hierarchy)?;
                         comp_attrs.push(OutAttr {
                             name_index: sym.add_utf8(&aname),
+                            deferred_name: None,
                             data: rd,
+                            code_sub_attrs: Vec::new(),
                         });
                     }
                     "RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations" => {
                         let rd = remap_type_annotations_attr(adata, &mut sym, mappings, hierarchy)?;
                         comp_attrs.push(OutAttr {
                             name_index: sym.add_utf8(&aname),
+                            deferred_name: None,
                             data: rd,
+                            code_sub_attrs: Vec::new(),
                         });
                     }
                     _ => {
                         comp_attrs.push(OutAttr {
                             name_index: sym.add_utf8(&aname),
+                            deferred_name: None,
                             data: adata.to_vec(),
+                            code_sub_attrs: Vec::new(),
                         });
                     }
                 }
@@ -928,11 +988,7 @@ fn remap_class_bytes(
                 d.extend_from_slice(&ca.data);
             }
         }
-        let ni = sym.add_utf8("Record");
-        out_record = Some(OutAttr {
-            name_index: ni,
-            data: d,
-        });
+        out_record = Some(OutAttr::new(&mut sym, "Record", d));
     }
 
     // =========================================================================
@@ -976,58 +1032,39 @@ fn remap_class_bytes(
             let new_si = sym.add_utf8(&ns);
             let mut sd = Vec::with_capacity(2);
             wu16(&mut sd, new_si);
-            f_sig = Some(OutAttr {
-                name_index: sym.add_utf8("Signature"),
-                data: sd,
-            });
+            f_sig = Some(OutAttr::new(&mut sym, "Signature", sd));
         }
         if let Some(a) = f.attrs.iter().find(|a| a.name == "ConstantValue") {
-            f_cv = Some(OutAttr {
-                name_index: sym.add_utf8("ConstantValue"),
-                data: a.data.clone(),
-            });
+            let mut cp = 0;
+            let orig_cv = ru16(&a.data, &mut cp)?;
+            let new_cv = sym.copy_cp_const(orig_cv);
+            let mut cd = Vec::with_capacity(2);
+            wu16(&mut cd, new_cv);
+            f_cv = Some(OutAttr::new(&mut sym, "ConstantValue", cd));
         }
         if let Some(a) = f.attrs.iter().find(|a| a.name == "Synthetic") {
-            f_syn = Some(OutAttr {
-                name_index: sym.add_utf8("Synthetic"),
-                data: a.data.clone(),
-            });
+            f_syn = Some(OutAttr::new(&mut sym, "Synthetic", a.data.clone()));
         }
         if let Some(a) = f.attrs.iter().find(|a| a.name == "Deprecated") {
-            f_dep = Some(OutAttr {
-                name_index: sym.add_utf8("Deprecated"),
-                data: a.data.clone(),
-            });
+            f_dep = Some(OutAttr::new(&mut sym, "Deprecated", a.data.clone()));
         }
         for a in &f.attrs {
             match a.name.as_str() {
                 "RuntimeVisibleAnnotations" => {
                     let rd = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                    f_rva = Some(OutAttr {
-                        name_index: sym.add_utf8("RuntimeVisibleAnnotations"),
-                        data: rd,
-                    });
+                    f_rva = Some(OutAttr::new(&mut sym, "RuntimeVisibleAnnotations", rd));
                 }
                 "RuntimeInvisibleAnnotations" => {
                     let rd = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                    f_ria = Some(OutAttr {
-                        name_index: sym.add_utf8("RuntimeInvisibleAnnotations"),
-                        data: rd,
-                    });
+                    f_ria = Some(OutAttr::new(&mut sym, "RuntimeInvisibleAnnotations", rd));
                 }
                 "RuntimeVisibleTypeAnnotations" => {
                     let rd = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                    f_rvta = Some(OutAttr {
-                        name_index: sym.add_utf8("RuntimeVisibleTypeAnnotations"),
-                        data: rd,
-                    });
+                    f_rvta = Some(OutAttr::new(&mut sym, "RuntimeVisibleTypeAnnotations", rd));
                 }
                 "RuntimeInvisibleTypeAnnotations" => {
                     let rd = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                    f_rita = Some(OutAttr {
-                        name_index: sym.add_utf8("RuntimeInvisibleTypeAnnotations"),
-                        data: rd,
-                    });
+                    f_rita = Some(OutAttr::new(&mut sym, "RuntimeInvisibleTypeAnnotations", rd));
                 }
                 _ => {}
             }
@@ -1106,10 +1143,7 @@ fn remap_class_bytes(
             let new_si = sym.add_utf8(&ns);
             let mut sd = Vec::with_capacity(2);
             wu16(&mut sd, new_si);
-            m_sig = Some(OutAttr {
-                name_index: sym.add_utf8("Signature"),
-                data: sd,
-            });
+            m_sig = Some(OutAttr::new(&mut sym, "Signature", sd));
         }
         if let Some(a) = m.attrs.iter().find(|a| a.name == "Exceptions") {
             let mut ep = 0;
@@ -1122,98 +1156,80 @@ fn remap_class_bytes(
                 let new_ci = sym.add_class(mappings.map_class(&cname));
                 wu16(&mut ed, new_ci);
             }
-            m_exc = Some(OutAttr {
-                name_index: sym.add_utf8("Exceptions"),
-                data: ed,
-            });
+            m_exc = Some(OutAttr::new(&mut sym, "Exceptions", ed));
         }
         if let Some(a) = m.attrs.iter().find(|a| a.name == "Synthetic") {
-            m_syn = Some(OutAttr {
-                name_index: sym.add_utf8("Synthetic"),
-                data: a.data.clone(),
-            });
+            m_syn = Some(OutAttr::new(&mut sym, "Synthetic", a.data.clone()));
         }
         if let Some(a) = m.attrs.iter().find(|a| a.name == "Deprecated") {
-            m_dep = Some(OutAttr {
-                name_index: sym.add_utf8("Deprecated"),
-                data: a.data.clone(),
-            });
+            m_dep = Some(OutAttr::new(&mut sym, "Deprecated", a.data.clone()));
         }
 
         // 11b. MethodParameters / Annotations (ASM visits these BEFORE Code)
         if let Some(a) = m.attrs.iter().find(|a| a.name == "MethodParameters") {
-            m_mp = Some(OutAttr {
-                name_index: sym.add_utf8("MethodParameters"),
-                data: a.data.clone(),
-            });
+            let mp_data = if sym.fresh_cp && !a.data.is_empty() {
+                let mut mp = 0;
+                let cnt = ru8(&a.data, &mut mp)? as usize;
+                let mut out_mp = Vec::with_capacity(a.data.len());
+                out_mp.push(cnt as u8);
+                for _ in 0..cnt {
+                    let ni = ru16(&a.data, &mut mp)?;
+                    let acc = ru16(&a.data, &mut mp)?;
+                    wu16(&mut out_mp, sym.copy_cp_const(ni));
+                    wu16(&mut out_mp, acc);
+                }
+                out_mp
+            } else {
+                a.data.clone()
+            };
+            m_mp = Some(OutAttr::new(&mut sym, "MethodParameters", mp_data));
         }
         if let Some(a) = m.attrs.iter().find(|a| a.name == "AnnotationDefault") {
             let mut ap = 0;
             let mut out_d = Vec::new();
             remap_element_value(&a.data, &mut ap, &mut out_d, &mut sym, mappings, hierarchy)?;
-            m_ad = Some(OutAttr {
-                name_index: sym.add_utf8("AnnotationDefault"),
-                data: out_d,
-            });
+            m_ad = Some(OutAttr::new(&mut sym, "AnnotationDefault", out_d));
         }
         for a in &m.attrs {
             match a.name.as_str() {
                 "RuntimeVisibleAnnotations" => {
                     let rd = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                    m_rva = Some(OutAttr {
-                        name_index: sym.add_utf8("RuntimeVisibleAnnotations"),
-                        data: rd,
-                    });
+                    m_rva = Some(OutAttr::new(&mut sym, "RuntimeVisibleAnnotations", rd));
                 }
                 "RuntimeInvisibleAnnotations" => {
                     let rd = remap_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                    m_ria = Some(OutAttr {
-                        name_index: sym.add_utf8("RuntimeInvisibleAnnotations"),
-                        data: rd,
-                    });
+                    m_ria = Some(OutAttr::new(&mut sym, "RuntimeInvisibleAnnotations", rd));
                 }
                 "RuntimeVisibleTypeAnnotations" => {
                     let rd = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                    m_rvta = Some(OutAttr {
-                        name_index: sym.add_utf8("RuntimeVisibleTypeAnnotations"),
-                        data: rd,
-                    });
+                    m_rvta = Some(OutAttr::new(&mut sym, "RuntimeVisibleTypeAnnotations", rd));
                 }
                 "RuntimeInvisibleTypeAnnotations" => {
                     let rd = remap_type_annotations_attr(&a.data, &mut sym, mappings, hierarchy)?;
-                    m_rita = Some(OutAttr {
-                        name_index: sym.add_utf8("RuntimeInvisibleTypeAnnotations"),
-                        data: rd,
-                    });
+                    m_rita = Some(OutAttr::new(&mut sym, "RuntimeInvisibleTypeAnnotations", rd));
                 }
                 "RuntimeVisibleParameterAnnotations" => {
-                    let shift = compute_param_ann_shift(
+                    let shift = if sym.fresh_cp { 0 } else { compute_param_ann_shift(
                         access_flags,
                         &orig_name,
                         &orig_desc,
                         non_static_outer_obf.as_deref(),
                         a.data.first().copied().unwrap_or(0),
-                    );
+                    ) };
                     if let Some(rd) = remap_param_annotations_attr(&a.data, shift, &mut sym, mappings, hierarchy)? {
-                        m_rvpa = Some(OutAttr {
-                            name_index: sym.add_utf8("RuntimeVisibleParameterAnnotations"),
-                            data: rd,
-                        });
+                        m_rvpa = Some(OutAttr::new(&mut sym, "RuntimeVisibleParameterAnnotations", rd));
                     }
                 }
                 "RuntimeInvisibleParameterAnnotations" => {
-                    let shift = compute_param_ann_shift(
+                    let shift = if sym.fresh_cp { 0 } else { compute_param_ann_shift(
                         access_flags,
                         &orig_name,
                         &orig_desc,
                         non_static_outer_obf.as_deref(),
                         a.data.first().copied().unwrap_or(0),
-                    );
+                    ) };
                     if let Some(rd) = remap_param_annotations_attr(&a.data, shift, &mut sym, mappings, hierarchy)? {
-                        m_ripa = Some(OutAttr {
-                            name_index: sym.add_utf8("RuntimeInvisibleParameterAnnotations"),
-                            data: rd,
-                        });
+                        m_ripa = Some(OutAttr::new(&mut sym, "RuntimeInvisibleParameterAnnotations", rd));
                     }
                 }
                 _ => {}
@@ -1222,17 +1238,16 @@ fn remap_class_bytes(
 
         // 11c. Code attribute
         if let Some(a) = m.attrs.iter().find(|a| a.name == "Code") {
-            let code_data = remap_code_attr(
+            let (code_data, code_sub_attrs) = remap_code_attr(
                 &a.data,
                 &mut sym,
                 mappings,
                 hierarchy,
                 &param_slot_map,
             )?;
-            m_code = Some(OutAttr {
-                name_index: sym.add_utf8("Code"),
-                data: code_data,
-            });
+            let mut attr = OutAttr::new(&mut sym, "Code", code_data);
+            attr.code_sub_attrs = code_sub_attrs;
+            m_code = Some(attr);
         }
 
         // ASM MethodWriter.putMethodInfo() attribute order:
@@ -1266,24 +1281,22 @@ fn remap_class_bytes(
             .next()
             .unwrap_or(&this_mapped);
         let src_name = format!("{top}.java");
-        let name_idx = sym.add_utf8("SourceFile");
+        let (name_idx, deferred_name) = sym.attr_name("SourceFile");
         let val_idx = sym.add_utf8(&src_name);
         let mut d = Vec::with_capacity(2);
         wu16(&mut d, val_idx);
         out_source_file = Some(OutAttr {
             name_index: name_idx,
+            deferred_name,
             data: d,
+            code_sub_attrs: Vec::new(),
         });
     }
 
     // BootstrapMethods 属性（如果非空）
     let out_bsm = if !sym.bsms.is_empty() {
-        let ni = sym.add_utf8("BootstrapMethods");
         let d = sym.serialize_bsm_attr();
-        Some(OutAttr {
-            name_index: ni,
-            data: d,
-        })
+        Some(OutAttr::new(&mut sym, "BootstrapMethods", d))
     } else {
         None
     };
@@ -1291,17 +1304,11 @@ fn remap_class_bytes(
     let out_cls_syn = raw_class_attrs
         .iter()
         .find(|a| a.name == "Synthetic")
-        .map(|a| OutAttr {
-            name_index: sym.add_utf8("Synthetic"),
-            data: a.data.clone(),
-        });
+        .map(|a| OutAttr::new(&mut sym, "Synthetic", a.data.clone()));
     let out_cls_dep = raw_class_attrs
         .iter()
         .find(|a| a.name == "Deprecated")
-        .map(|a| OutAttr {
-            name_index: sym.add_utf8("Deprecated"),
-            data: a.data.clone(),
-        });
+        .map(|a| OutAttr::new(&mut sym, "Deprecated", a.data.clone()));
 
     // ASM ClassWriter.toByteArray() class attribute order:
     // InnerClasses, EnclosingMethod, Synthetic, Signature, SourceFile, Deprecated,
@@ -1326,6 +1333,41 @@ fn remap_class_bytes(
     ] {
         if let Some(a) = opt {
             final_class_attrs.push(a);
+        }
+    }
+
+    if sym.fresh_cp {
+        // ASM 6.1.1 ClassWriter.toByteArray() 精确属性名常量池写入顺序：
+        // 1) 每个 FieldWriter.getSize()
+        for f in &mut out_fields {
+            for a in &mut f.attrs {
+                if let Some(dn) = a.deferred_name.take() {
+                    a.name_index = sym.add_utf8(dn);
+                }
+            }
+        }
+        // 2) 每个 MethodWriter.getSize()（Code 后紧跟其子属性 LNT/LVT/LVTT/SMT/RVTA/RITA）
+        for m in &mut out_methods {
+            for a in &mut m.attrs {
+                if let Some(dn) = a.deferred_name.take() {
+                    a.name_index = sym.add_utf8(dn);
+                }
+                if a.name_index == sym.index.get(&CpEntry::Utf8("Code".to_string())).copied().unwrap_or(u16::MAX) {
+                    for sa in &mut a.code_sub_attrs {
+                        if let Some(sdn) = sa.deferred_name.take() {
+                            sa.name_index = sym.add_utf8(sdn);
+                        }
+                    }
+                    write_out_attrs(&mut a.data, &a.code_sub_attrs);
+                    a.code_sub_attrs.clear();
+                }
+            }
+        }
+        // 3) ClassWriter.toByteArray() 类级属性（保持 final_class_attrs 的精确 ASM 顺序）
+        for a in &mut final_class_attrs {
+            if let Some(dn) = a.deferred_name.take() {
+                a.name_index = sym.add_utf8(dn);
+            }
         }
     }
 
@@ -1421,7 +1463,7 @@ fn remap_code_attr(
     mappings: &MappingSet,
     hierarchy: &ClassHierarchy,
     param_slot_map: &HashMap<u16, String>,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, Vec<OutAttr>)> {
     let mut p = 0usize;
     let max_stack = ru16(data, &mut p)?;
     let max_locals = ru16(data, &mut p)?;
@@ -1513,7 +1555,11 @@ fn remap_code_attr(
             0x13 | 0x14 => {
                 let idx = u16::from_be_bytes([new_code[pc + 1], new_code[pc + 2]]);
                 let new_idx = remap_ldc_cp_index(idx, sym, mappings, hierarchy);
-                new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                if op == 0x13 && sym.fresh_cp && new_idx <= 255 {
+                    widened_ldcs.insert(pc, new_idx);
+                } else {
+                    new_code[pc + 1..pc + 3].copy_from_slice(&new_idx.to_be_bytes());
+                }
                 pc += 3;
             }
             // Fieldref: getstatic, putstatic, getfield, putfield
@@ -1712,10 +1758,7 @@ fn remap_code_attr(
             wu16(&mut lvt_d, new_di);
             wu16(&mut lvt_d, slot);
         }
-        out_lvt = Some(OutAttr {
-            name_index: sym.add_utf8("LocalVariableTable"),
-            data: lvt_d,
-        });
+        out_lvt = Some(OutAttr::new(sym, "LocalVariableTable", lvt_d));
         if !lvtt_entries.is_empty() {
             let mut lvtt_d = Vec::with_capacity(2 + lvtt_entries.len() * 10);
             wu16(&mut lvtt_d, lvtt_entries.len() as u16);
@@ -1726,10 +1769,7 @@ fn remap_code_attr(
                 wu16(&mut lvtt_d, si);
                 wu16(&mut lvtt_d, slot);
             }
-            out_lvtt = Some(OutAttr {
-                name_index: sym.add_utf8("LocalVariableTypeTable"),
-                data: lvtt_d,
-            });
+            out_lvtt = Some(OutAttr::new(sym, "LocalVariableTypeTable", lvtt_d));
         }
     }
 
@@ -1749,35 +1789,23 @@ fn remap_code_attr(
         } else {
             lnt_bytes.to_vec()
         };
-        out_lnt = Some(OutAttr {
-            name_index: sym.add_utf8("LineNumberTable"),
-            data: lnt_data,
-        });
+        out_lnt = Some(OutAttr::new(sym, "LineNumberTable", lnt_data));
     }
 
     if let Some(frames) = parsed_smt {
         let smt_data = serialize_stack_map_table(&frames);
-        out_smt = Some(OutAttr {
-            name_index: sym.add_utf8("StackMapTable"),
-            data: smt_data,
-        });
+        out_smt = Some(OutAttr::new(sym, "StackMapTable", smt_data));
     }
 
     for (aname, adata) in &raw_sub_attrs {
         match aname.as_str() {
             "RuntimeVisibleTypeAnnotations" => {
                 let rd = remap_type_annotations_attr(adata, sym, mappings, hierarchy)?;
-                out_rvta = Some(OutAttr {
-                    name_index: sym.add_utf8("RuntimeVisibleTypeAnnotations"),
-                    data: rd,
-                });
+                out_rvta = Some(OutAttr::new(sym, "RuntimeVisibleTypeAnnotations", rd));
             }
             "RuntimeInvisibleTypeAnnotations" => {
                 let rd = remap_type_annotations_attr(adata, sym, mappings, hierarchy)?;
-                out_rita = Some(OutAttr {
-                    name_index: sym.add_utf8("RuntimeInvisibleTypeAnnotations"),
-                    data: rd,
-                });
+                out_rita = Some(OutAttr::new(sym, "RuntimeInvisibleTypeAnnotations", rd));
             }
             _ => {}
         }
@@ -1796,14 +1824,25 @@ fn remap_code_attr(
         wu16(&mut out, hp);
         wu16(&mut out, ct);
     }
-    let mut sub_out = Vec::new();
-    for opt in [out_smt, out_lnt, out_lvt, out_lvtt, out_rvta, out_rita] {
-        if let Some(a) = opt {
-            sub_out.push(a);
+    if sym.fresh_cp {
+        // ASM 6.1.1 MethodWriter.getSize() / put() order: SMT, LNT, LVT, LVTT, RVTA, RITA
+        let mut sub_out = Vec::new();
+        for opt in [out_smt, out_lnt, out_lvt, out_lvtt, out_rvta, out_rita] {
+            if let Some(a) = opt {
+                sub_out.push(a);
+            }
         }
+        Ok((out, sub_out))
+    } else {
+        let mut sub_out = Vec::new();
+        for opt in [out_smt, out_lnt, out_lvt, out_lvtt, out_rvta, out_rita] {
+            if let Some(a) = opt {
+                sub_out.push(a);
+            }
+        }
+        write_out_attrs(&mut out, &sub_out);
+        Ok((out, Vec::new()))
     }
-    write_out_attrs(&mut out, &sub_out);
-    Ok(out)
 }
 
 fn remap_class_cp_index(idx: u16, sym: &mut SymbolTable, mappings: &MappingSet) -> u16 {
@@ -1820,7 +1859,7 @@ fn remap_fieldref_cp_index(
     mappings: &MappingSet,
     hierarchy: &ClassHierarchy,
 ) -> u16 {
-    let Some(CpEntry::Fieldref(ci, nat)) = sym.entries.get(idx as usize).cloned() else {
+    let Some(CpEntry::Fieldref(ci, nat)) = sym.orig_entry(idx).cloned() else {
         return idx;
     };
     let owner = sym.get_class_name(ci).unwrap_or_default().to_string();
@@ -1843,7 +1882,7 @@ fn remap_methodref_cp_index(
     mappings: &MappingSet,
     hierarchy: &ClassHierarchy,
 ) -> u16 {
-    let (ci, nat, is_itf) = match sym.entries.get(idx as usize).cloned() {
+    let (ci, nat, is_itf) = match sym.orig_entry(idx).cloned() {
         Some(CpEntry::Methodref(ci, nat)) => (ci, nat, false),
         Some(CpEntry::InterfaceMethodref(ci, nat)) => (ci, nat, true),
         _ => return idx,
@@ -1868,7 +1907,7 @@ fn remap_ldc_cp_index(
     mappings: &MappingSet,
     hierarchy: &ClassHierarchy,
 ) -> u16 {
-    match sym.entries.get(idx as usize).cloned() {
+    match sym.orig_entry(idx).cloned() {
         Some(CpEntry::Class(_)) => remap_class_cp_index(idx, sym, mappings),
         Some(CpEntry::MethodType(di)) => {
             let desc = sym.get_utf8(di).unwrap_or_default().to_string();
@@ -1881,7 +1920,7 @@ fn remap_ldc_cp_index(
         Some(CpEntry::Dynamic(bsm_idx, nat_idx)) => {
             remap_condy(bsm_idx, nat_idx, sym, mappings, hierarchy)
         }
-        _ => idx,
+        _ => sym.copy_cp_const(idx),
     }
 }
 
@@ -1892,7 +1931,7 @@ fn remap_method_handle(
     mappings: &MappingSet,
     hierarchy: &ClassHierarchy,
 ) -> u16 {
-    match sym.entries.get(ref_idx as usize).cloned() {
+    match sym.orig_entry(ref_idx).cloned() {
         Some(CpEntry::Fieldref(ci, nat)) => {
             let owner = sym.get_class_name(ci).unwrap_or_default().to_string();
             let (name, desc) = sym
@@ -1945,7 +1984,7 @@ fn remap_indy_cp_index(
     mappings: &MappingSet,
     hierarchy: &ClassHierarchy,
 ) -> u16 {
-    let Some(CpEntry::InvokeDynamic(bsm_idx, nat_idx)) = sym.entries.get(idx as usize).cloned()
+    let Some(CpEntry::InvokeDynamic(bsm_idx, nat_idx)) = sym.orig_entry(idx).cloned()
     else {
         return idx;
     };
@@ -1953,7 +1992,7 @@ fn remap_indy_cp_index(
         .get_nat(nat_idx)
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .unwrap_or_default();
-    let Some((bsm_h, bsm_args)) = sym.bsms.get(bsm_idx as usize).cloned() else {
+    let Some((bsm_h, bsm_args)) = sym.orig_bsm(bsm_idx).cloned() else {
         return idx;
     };
 
@@ -1961,7 +2000,7 @@ fn remap_indy_cp_index(
     let (bsm_owner, bsm_name) = get_mh_owner_name(sym, bsm_h);
 
     // 1. 先 intern BSM handle 与 BSM args（与 ASM SymbolTable.addConstantDynamicOrInvokeDynamicReference 一致）
-    let new_bsm_h = match sym.entries.get(bsm_h as usize).cloned() {
+    let new_bsm_h = match sym.orig_entry(bsm_h).cloned() {
         Some(CpEntry::MethodHandle(k, r)) => remap_method_handle(k, r, sym, mappings, hierarchy),
         _ => bsm_h,
     };
@@ -1975,7 +2014,7 @@ fn remap_indy_cp_index(
             .to_string();
         new_bsm_args.push(remap_class_cp_index(bsm_args[0], sym, mappings));
         // bsm_args[1] 是分号分隔的字段名字符串，如 "a;b;c"
-        let new_names_arg = match sym.entries.get(bsm_args[1] as usize).cloned() {
+        let new_names_arg = match sym.orig_entry(bsm_args[1]).cloned() {
             Some(CpEntry::String(ui)) => {
                 let raw = sym.get_utf8(ui).unwrap_or_default().to_string();
                 if raw.is_empty() {
@@ -2010,7 +2049,7 @@ fn remap_indy_cp_index(
     let mapped_indy_name = if bsm_owner == "java/lang/invoke/LambdaMetafactory" {
         if let (Some(iface), Some(sam_desc)) = (
             extract_return_class(&indy_desc),
-            bsm_args.first().and_then(|&a| match sym.entries.get(a as usize) {
+            bsm_args.first().and_then(|&a| match sym.orig_entry(a) {
                 Some(CpEntry::MethodType(di)) => sym.get_utf8(*di).map(|s| s.to_string()),
                 _ => None,
             }),
@@ -2041,10 +2080,10 @@ fn remap_condy(
         .get_nat(nat_idx)
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .unwrap_or_default();
-    let Some((bsm_h, bsm_args)) = sym.bsms.get(bsm_idx as usize).cloned() else {
+    let Some((bsm_h, bsm_args)) = sym.orig_bsm(bsm_idx).cloned() else {
         return sym.intern(CpEntry::Dynamic(bsm_idx, nat_idx));
     };
-    let new_bsm_h = match sym.entries.get(bsm_h as usize).cloned() {
+    let new_bsm_h = match sym.orig_entry(bsm_h).cloned() {
         Some(CpEntry::MethodHandle(k, r)) => remap_method_handle(k, r, sym, mappings, hierarchy),
         _ => bsm_h,
     };
@@ -2057,10 +2096,10 @@ fn remap_condy(
 }
 
 fn get_mh_owner_name(sym: &SymbolTable, mh_idx: u16) -> (String, String) {
-    let Some(CpEntry::MethodHandle(_, ref_idx)) = sym.entries.get(mh_idx as usize) else {
+    let Some(CpEntry::MethodHandle(_, ref_idx)) = sym.orig_entry(mh_idx) else {
         return (String::new(), String::new());
     };
-    let (ci, nat) = match sym.entries.get(*ref_idx as usize) {
+    let (ci, nat) = match sym.orig_entry(*ref_idx) {
         Some(CpEntry::Methodref(c, n))
         | Some(CpEntry::InterfaceMethodref(c, n))
         | Some(CpEntry::Fieldref(c, n)) => (*c, *n),
@@ -2440,8 +2479,7 @@ fn remap_annotation(
     wu16(out, pairs);
     for _ in 0..pairs {
         let name_idx = ru16(data, p)?;
-        // 注解属性名（若注解类被映射，通常保持原名或按注解方法映射）
-        wu16(out, name_idx);
+        wu16(out, sym.copy_cp_const(name_idx));
         remap_element_value(data, p, out, sym, mappings, hierarchy)?;
     }
     Ok(())
@@ -2459,7 +2497,8 @@ fn remap_element_value(
     out.push(tag);
     match tag {
         b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' => {
-            wu16(out, ru16(data, p)?);
+            let ci = ru16(data, p)?;
+            wu16(out, sym.copy_cp_const(ci));
         }
         b'e' => {
             let ti = ru16(data, p)?;
@@ -2662,6 +2701,8 @@ fn widen_ldc_instructions(code: &[u8], widened_ldcs: &HashMap<usize, u16>) -> (V
         let op = code[opc];
         let nlen = if op == 0x12 && widened_ldcs.contains_key(&opc) {
             3
+        } else if op == 0x13 && widened_ldcs.contains_key(&opc) {
+            2
         } else if op == 0xaa {
             let old_pad = (4 - ((opc + 1) % 4)) % 4;
             let new_pad = (4 - ((new_pc + 1) % 4)) % 4;
@@ -2686,6 +2727,12 @@ fn widen_ldc_instructions(code: &[u8], widened_ldcs: &HashMap<usize, u16>) -> (V
             if let Some(&new_idx) = widened_ldcs.get(&opc) {
                 out.push(0x13); // ldc_w
                 out.extend_from_slice(&new_idx.to_be_bytes());
+                continue;
+            }
+        } else if op == 0x13 {
+            if let Some(&new_idx) = widened_ldcs.get(&opc) {
+                out.push(0x12); // ldc (narrowed from ldc_w in fresh_cp mode)
+                out.push(new_idx as u8);
                 continue;
             }
         }
