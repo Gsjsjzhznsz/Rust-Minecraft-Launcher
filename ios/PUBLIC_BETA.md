@@ -50,3 +50,7 @@
 虚拟鼠标的移动与轻点走独立队列，按键和相机仍沿用 Q10D 接口。横屏只约束游戏控制器。重点验证竖持冷启动、左右翻转、三指编辑返回和游戏退出恢复。核对 LANDSCAPE、native surface 与 GAME_SWAP 尺寸。
 
 Q11 前置扫描仅检查 java_runtimes 下最多 64 个非隐藏直接子目录，接受 lib/libjli.dylib 或 lib/jli/libjli.dylib、lib/server/libjvm.dylib 和 lib/modules。跳过符号链接，适用于已解压的模块化运行时。RUNTIME complete 不证明架构、签名、动态加载或 JVM 兼容，未启用外部运行时。
+
+## Q10F 输入法与布局命名
+
+默认文件改为 controlmap/default.json，经典布局仍为唯一内置预设。已有安装首次进入编辑器或启动游戏时迁移，保留旧文件。选用自定义名称后，编辑器与游戏均读取 QuartzActiveControlFile。保存失败应保留原选择与当前编辑内容。中文预编辑显示在 UIKit 游戏覆盖层，不把拼音写入 MC 聊天记录，不在日志中记录组合文本。验收两种编辑入口、取消和连续开关键盘。

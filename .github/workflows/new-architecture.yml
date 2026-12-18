@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q10E：Separate pointer drags from taps and keep gameplay in landscape"
+run-name: "⚠️[PrivateTest]⚠️Q10F：Preview IME composition, toggle keyboard and save named layouts"
 on:
   push:
     branches: ['新架构']
@@ -51,13 +51,30 @@ jobs:
           path: ${{ runner.temp }}/quartz-lwjgl
           key: quartz-lwjgl-v1-${{ hashFiles('ios/q6b/lwjgl.sh') }}
 
-      - name: Verify native backend, platform policy, Java 17 and JNI
+      - name: Prepare pinned tools and verify native backend, Java 17 and JNI
         run: |
+          (
+            set -euo pipefail
+            tools="$RUNNER_TEMP/quartz-tools"
+            mkdir -p "$tools"
+            cd "$tools"
+            curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip & xcodegen_pid=$!
+            curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+            wait "$xcodegen_pid"
+            echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
+            echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
+            unzip -q xcodegen.zip
+            chmod +x xcodegen/bin/xcodegen ldid
+            echo "$tools/xcodegen/bin" >> "$GITHUB_PATH"
+            echo "$tools" >> "$GITHUB_PATH"
+            ./xcodegen/bin/xcodegen --version
+            file ./ldid
+          ) & tools_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
           rustup toolchain install stable --profile minimal & rust_pid=$!
           bash ios/tests/native.sh & native_pid=$!
           bash ios/q6b/lwjgl.sh
-          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q10E.js
+          python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q10F.js
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
@@ -80,30 +97,13 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q10E CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q10F CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
           wait "$rust_pid"
+          wait "$tools_pid"
           rustc --version && cargo --version
-
-      - name: Install pinned XcodeGen and ldid locally
-        run: |
-          set -euo pipefail
-          tools="$RUNNER_TEMP/quartz-tools"
-          mkdir -p "$tools"
-          cd "$tools"
-          curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip & xcodegen_pid=$!
-          curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
-          wait "$xcodegen_pid"
-          echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
-          echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
-          unzip -q xcodegen.zip
-          chmod +x xcodegen/bin/xcodegen ldid
-          echo "$tools/xcodegen/bin" >> "$GITHUB_PATH"
-          echo "$tools" >> "$GITHUB_PATH"
-          ./xcodegen/bin/xcodegen --version
-          file ./ldid
 
       - name: Fingerprint shared host inputs
         id: inputs
@@ -365,7 +365,24 @@ jobs:
           bash ios/q5/bundle17.sh "$APPDIR"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
-          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q10E.js "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q10F.js "$APPDIR/"
+          (
+            set -euo pipefail
+            tools="$RUNNER_TEMP/quartz-tools"
+            mkdir -p "$tools"
+            cd "$tools"
+            curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip & xcodegen_pid=$!
+            curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+            wait "$xcodegen_pid"
+            echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
+            echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
+            unzip -q xcodegen.zip
+            chmod +x xcodegen/bin/xcodegen ldid
+            echo "$tools/xcodegen/bin" >> "$GITHUB_PATH"
+            echo "$tools" >> "$GITHUB_PATH"
+            ./xcodegen/bin/xcodegen --version
+            file ./ldid
+          ) & tools_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           for module in openal stb tinyfd; do
@@ -428,13 +445,13 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q10E-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q10F-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT" & ipa_check=$!
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
-          grep -E '/Quartz-JRE17-Q10E[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E '/Quartz-JRE17-Q10F[.]js$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/libjli[.]dylib$' "$RUNNER_TEMP/ipa-files"
           grep -E '/jres/jre17/lib/server/libjvm[.]dylib$' "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/[^/]+/|java_runtimes/|bin/javac$|jmods/)' "$RUNNER_TEMP/ipa-files" | grep -v '/jres/jre17/'; then
@@ -452,11 +469,11 @@ jobs:
           if-no-files-found: error
       - name: Package StikDebug script for Safari
         run: |
-          zip -j Quartz-JRE17-Q10E.zip Quartz-JRE17-Q10E.js
-          unzip -tq Quartz-JRE17-Q10E.zip
+          zip -j Quartz-JRE17-Q10F.zip Quartz-JRE17-Q10F.js
+          unzip -tq Quartz-JRE17-Q10F.zip
       - name: Upload StikDebug script
         uses: actions/upload-artifact@v7
         with:
-          path: Quartz-JRE17-Q10E.zip
+          path: Quartz-JRE17-Q10F.zip
           archive: false
           if-no-files-found: error

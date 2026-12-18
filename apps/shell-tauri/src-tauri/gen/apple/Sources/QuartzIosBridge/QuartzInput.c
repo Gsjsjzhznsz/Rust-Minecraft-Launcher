@@ -113,11 +113,20 @@ void quartzMouse(int index,int down) {
     append(QMouse,index,!!down);
     pthread_mutex_unlock(&queue.lock);
 }
-void quartzCharacter(uint32_t scalar) {
-    if(!quartzSurfaceReady() || scalar<32 || scalar>0x10ffff ||
-       (scalar>=0xd800 && scalar<=0xdfff)) return;
+// Only committed UTF-16 reaches this queue. Keep a candidate or phrase
+// together under one lock and skip malformed surrogate halves.
+void quartzCommitText(const uint16_t *text,unsigned length) {
+    if(!text || !length || !quartzSurfaceReady()) return;
     pthread_mutex_lock(&queue.lock);
-    append(QText,scalar,0);
+    for(unsigned i=0;i<length;i++) {
+        uint32_t value=text[i];
+        if(value>=0xd800 && value<0xdc00 && i+1<length &&
+           text[i+1]>=0xdc00 && text[i+1]<=0xdfff) {
+            value=0x10000+((value-0xd800)<<10)+(text[++i]-0xdc00);
+        }
+        if(value>=32 && value!=127 && !(value>=0xd800 && value<=0xdfff))
+            append(QText,value,0);
+    }
     pthread_mutex_unlock(&queue.lock);
 }
 

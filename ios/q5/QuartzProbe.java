@@ -18,7 +18,7 @@ public final class QuartzProbe {
                 try { auditGlfw(loader); } finally { output.flush(); }
                 Class<?> check = loader.loadClass("quartz.ios.graphics.GLCheck");
                 if (check.getClassLoader()!=loader) throw new IllegalStateException("loader mismatch");
-                output.println("Q10E PROBE_PACKAGE_OK "+check.getName());
+                output.println("Q10F PROBE_PACKAGE_OK "+check.getName());
                 output.println("Q6b LWJGL_BEGIN");
                 stage=-22;
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
@@ -28,7 +28,7 @@ public final class QuartzProbe {
             }
             return 1;
         } catch (Throwable failure) {
-            output.println("Q10E CLIENT_FAIL stage="+stage);
+            output.println("Q10F CLIENT_FAIL stage="+stage);
             failure.printStackTrace(output);
             return stage;
         }
@@ -68,23 +68,23 @@ public final class QuartzProbe {
                 try {
                     Class.forName(name.replace('/','.'),false,loader);
                 } catch(ClassNotFoundException | LinkageError | SecurityException problem) {
-                    if(linkFailures++<64) output.println("Q10E LWJGL_LINK_FAIL "+name+" "+problem);
+                    if(linkFailures++<64) output.println("Q10F LWJGL_LINK_FAIL "+name+" "+problem);
                 }
             }
-            output.println("Q10E LWJGL_LINK checked="+lwjgl.size()+" failed="+linkFailures);
+            output.println("Q10F LWJGL_LINK checked="+lwjgl.size()+" failed="+linkFailures);
             for(String name:lwjgl) if(loader.getResource(name+".class")==null) {
-                if(absent++<64) output.println("Q10E LWJGL_MISSING "+name);
+                if(absent++<64) output.println("Q10F LWJGL_MISSING "+name);
             }
-            output.println("Q10E LWJGL_CLASSES referenced="+lwjgl.size()+" absent="+absent);
+            output.println("Q10F LWJGL_CLASSES referenced="+lwjgl.size()+" absent="+absent);
             int total=needed.size();
             needed.removeAll(provided);
-            output.println("Q10E GLFW_AUDIT classes="+classes+" skipped="+skipped+
+            output.println("Q10F GLFW_AUDIT classes="+classes+" skipped="+skipped+
                 " required="+total+" missing="+needed.size());
-            needed.stream().limit(96).forEach(name->output.println("Q10E GLFW_MISSING "+name));
+            needed.stream().limit(96).forEach(name->output.println("Q10F GLFW_MISSING "+name));
             if(skipped>0 || total==0 || !needed.isEmpty() || absent>0 || linkFailures>0)
                 throw new IllegalStateException("Incomplete vanilla LWJGL or GLFW bindings");
         } catch(IOException | ReflectiveOperationException | RuntimeException | LinkageError error) {
-            output.println("Q10E GLFW_AUDIT failed="+error);
+            output.println("Q10F GLFW_AUDIT failed="+error);
             throw new IllegalStateException("Client binding audit failed",error);
         }
     }
@@ -132,7 +132,7 @@ public final class QuartzProbe {
         double other=sample.get(5,java.util.concurrent.TimeUnit.SECONDS);
         if(!(other>start && other<=quartz.ios.NativeWindow.time()))
             throw new IllegalStateException("GLFW clock did not advance across threads");
-        log.println("Q10E CLOCK shared=true delta_ms="+Math.round((other-start)*1000));
+        log.println("Q10F CLOCK shared=true delta_ms="+Math.round((other-start)*1000));
     }
 
     // Bounded diagnostics for integrated-server startup. Never record arguments.
@@ -151,7 +151,7 @@ public final class QuartzProbe {
                         if(!name.equals("Server thread") && !name.equals("Render thread") &&
                            !name.startsWith("Netty Local")) continue;
                         var stack=entry.getValue();
-                        StringBuilder line=new StringBuilder("Q10E WORLD sample=").append(samples)
+                        StringBuilder line=new StringBuilder("Q10F WORLD sample=").append(samples)
                             .append(" thread=").append(name).append(" state=").append(thread.getState());
                         for(int j=0;j<Math.min(10,stack.length);j++)
                             line.append(' ').append(stack[j].getClassName()).append('.')
@@ -195,13 +195,13 @@ public final class QuartzProbe {
             else System.setProperty("os.name",original);
         }
         boolean cocoa=desktop.getField("a").getBoolean(null);
-        output.println("Q10E CLIENT_PLATFORM appkit="+cocoa+" restored="+
+        output.println("Q10F CLIENT_PLATFORM appkit="+cocoa+" restored="+
             java.util.Objects.equals(original,System.getProperty("os.name")));
         if(cocoa) throw new IllegalStateException("unexpected AppKit window route");
         observeWorld();
-        output.println("Q10E MC_MAIN_BEGIN vanilla=1.20.1 profile=quartz");
+        output.println("Q10F MC_MAIN_BEGIN vanilla=1.20.1 profile=quartz");
         runEntry(main,game.getAbsolutePath(),new File(root,"assets").getAbsolutePath());
-        output.println("Q10E MC_MAIN_RETURN");
+        output.println("Q10F MC_MAIN_RETURN");
     }
     // Keep desktop dependencies out of the live LWJGL loader. Never initialize Main here.
     private static void linkClient(String[] args,PrintWriter log,net.kdt.pojavlaunch.PojavClassLoader loader) {
@@ -212,45 +212,45 @@ public final class QuartzProbe {
             java.net.URL[] urls=new java.net.URL[args.length-8];
             urls[0]=client.toURI().toURL();
             for(int i=9;i<args.length;i++) urls[i-8]=new File(args[i]).toURI().toURL();
-            log.println("Q10E CLASSPATH portable="+(urls.length-1));
+            log.println("Q10F CLASSPATH portable="+(urls.length-1));
             for(var url:urls) loader.addURL(url);
             {
                 boolean same=Class.forName("org.lwjgl.glfw.GLFW",false,loader).getClassLoader()==loader;
-                log.println("Q10E UNIFIED_LOADER glfw="+same);
+                log.println("Q10F UNIFIED_LOADER glfw="+same);
                 Class<?> main=Class.forName("net.minecraft.client.main.Main",false,loader);
                 var method=main.getMethod("main",String[].class);
                 boolean valid=main.getClassLoader()==loader && method.getReturnType()==void.class
                     && java.lang.reflect.Modifier.isStatic(method.getModifiers());
-                log.println("Q10E ENTRY linked="+valid+" initialized=false");
+                log.println("Q10F ENTRY linked="+valid+" initialized=false");
                 for(String name:new String[]{"com.mojang.brigadier.CommandDispatcher",
                         "com.google.gson.Gson","org.joml.Matrix4f","org.slf4j.Logger"}) {
                     try {
                         Class.forName(name,false,loader);
-                        log.println("Q10E DEP "+name+" OK");
+                        log.println("Q10F DEP "+name+" OK");
                     } catch(ClassNotFoundException | LinkageError problem) {
-                        log.println("Q10E DEP "+name+" "+problem);
+                        log.println("Q10F DEP "+name+" "+problem);
                     }
                 }
             }
         } catch(IOException | ReflectiveOperationException | LinkageError | RuntimeException failure) {
-            log.println("Q10E ENTRY failed="+failure);
+            log.println("Q10F ENTRY failed="+failure);
         }
     }
 
     private static void inspectClient(File dir,PrintWriter log) {
         File client=new File(dir,"versions/1.20.1/1.20.1.jar");
-        if (!client.isFile()) { log.println("Q10E CLIENT missing"); return; }
+        if (!client.isFile()) { log.println("Q10F CLIENT missing"); return; }
         try (ZipFile zip=new ZipFile(client)) {
             var entry=zip.getEntry("net/minecraft/client/main/Main.class");
-            if(entry==null) { log.println("Q10E CLIENT main_missing"); return; }
+            if(entry==null) { log.println("Q10F CLIENT main_missing"); return; }
             try(DataInputStream in=new DataInputStream(zip.getInputStream(entry))) {
                 if(in.readInt()!=0xcafebabe) throw new IOException("class header");
                 in.readUnsignedShort();
                 int major=in.readUnsignedShort();
-                log.println("Q10E CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
+                log.println("Q10F CLIENT main=true major="+major+" java17="+(major>=45 && major<=61));
             }
         } catch(IOException failure) {
-            log.println("Q10E CLIENT unreadable="+failure.getClass().getSimpleName());
+            log.println("Q10F CLIENT unreadable="+failure.getClass().getSimpleName());
         }
     }
     public static void main(String[] args) throws Exception {
@@ -285,7 +285,7 @@ public final class QuartzProbe {
                     new Thread(task, "Quartz-Render").start();
                     int result = task.get();
                     log.println("Q6 JNI_RENDER_RETURN=" + result);
-                    if (result == 1) log.println("Q10E GAME_RETURN_AFTER_SWAP");
+                    if (result == 1) log.println("Q10F GAME_RETURN_AFTER_SWAP");
                     Thread.sleep(2500);
                 }
                 log.println("Q6 MAIN_RETURN");

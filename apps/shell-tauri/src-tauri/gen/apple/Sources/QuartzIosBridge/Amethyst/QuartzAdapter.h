@@ -25,4 +25,5 @@ void setSafeArea(CGSize size,CGRect frame);
 #define SPECIALBTN_MOUSEMID -6
 #define SPECIALBTN_SCROLLUP -7
 #define SPECIALBTN_SCROLLDOWN -8
-#define QCLayoutName @"classic-2.2.json"
+NSString *qcActiveLayout(void);
+void qcActivateLayout(NSString *file);

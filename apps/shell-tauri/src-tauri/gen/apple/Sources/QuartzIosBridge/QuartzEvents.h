@@ -5,7 +5,7 @@ typedef struct { int kind; double a,b; } QuartzEvent;
 void quartzKey(int hid,int down,int mods,uint32_t scalar);
 void qcMove(unsigned oldMask,unsigned mask);
 void quartzMouse(int index,int down);
-void quartzCharacter(uint32_t scalar);
+void quartzCommitText(const uint16_t *text, unsigned length);
 void quartzScroll(double x,double y);
 void quartzFocus(int active);
 int quartzDrain(QuartzEvent *out,double timeout);

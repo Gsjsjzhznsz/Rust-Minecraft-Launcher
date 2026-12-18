@@ -326,11 +326,51 @@ NSMutableDictionary *qcDefaultLayout(void) {
     return dict;
 }
 
+static NSString *const activeLayoutKey=@"QuartzActiveControlFile";
+
+void qcActivateLayout(NSString *file) {
+    [NSUserDefaults.standardUserDefaults setObject:file.lastPathComponent forKey:activeLayoutKey];
+}
+
+NSString *qcActiveLayout(void) {
+    NSString *file=[NSUserDefaults.standardUserDefaults stringForKey:activeLayoutKey].lastPathComponent;
+    if(file.length && [NSFileManager.defaultManager fileExistsAtPath:[qcDirectory() stringByAppendingPathComponent:file]])
+        return file;
+    return @"default.json";
+}
+
 void generateClassicControl(void) {
-    NSString *path=[qcDirectory() stringByAppendingPathComponent:QCLayoutName];
-    if ([NSFileManager.defaultManager fileExistsAtPath:path]) return;
-    NSData *data=[NSJSONSerialization dataWithJSONObject:qcDefaultLayout() options:NSJSONWritingPrettyPrinted error:nil];
-    if (![data writeToFile:path atomically:YES]) qcError(@"Controls", @"Cannot create classic layout");
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSString *dir=qcDirectory();
+    NSString *path=[dir stringByAppendingPathComponent:@"default.json"];
+    if([NSUserDefaults.standardUserDefaults stringForKey:activeLayoutKey] &&
+       [fm fileExistsAtPath:[dir stringByAppendingPathComponent:qcActiveLayout()]]) return;
+
+    // Q10B could leave a different preset named default.json beside the
+    // subsequently edited classic layout. Preserve both before changing names.
+    NSString *legacy=[dir stringByAppendingPathComponent:@"classic-2.2.json"];
+    NSData *data=[NSData dataWithContentsOfFile:legacy];
+    if(data.length && [fm fileExistsAtPath:path]) {
+        if(![fm contentsEqualAtPath:path andPath:legacy]) {
+            NSString *backup=[dir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"default-%@.bak",NSUUID.UUID.UUIDString]];
+            if(![fm copyItemAtPath:path toPath:backup error:nil]) {
+                qcActivateLayout(legacy);
+                qcError(@"Controls",@"Migration deferred: unable to preserve previous default");
+                return;
+            }
+        }
+    } else if(!data.length && [fm fileExistsAtPath:path]) {
+        qcActivateLayout(@"default.json");
+        return;
+    }
+    if(!data.length)
+        data=[NSJSONSerialization dataWithJSONObject:qcDefaultLayout() options:NSJSONWritingPrettyPrinted error:nil];
+    if([data writeToFile:path atomically:YES]) qcActivateLayout(@"default.json");
+    else {
+        if([fm fileExistsAtPath:legacy]) qcActivateLayout(@"classic-2.2.json");
+        qcError(@"Controls",@"Cannot write default layout");
+    }
 }
 
 void loadControlObject(UIView* targetView, NSMutableDictionary* controlDictionary) {

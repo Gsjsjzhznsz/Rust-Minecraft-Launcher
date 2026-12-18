@@ -16,7 +16,7 @@
 }
 
 @property(nonatomic) BOOL resetPending;
-- (BOOL)saveControls;
+- (void)promptForName:(BOOL)exiting;
 @property(nonatomic) CGRect selectedPoint;
 @property(nonatomic) UINavigationBar* navigationBar;
 
@@ -93,7 +93,7 @@
     longpressGesture.minimumPressDuration = 0.5;
     [self.ctrlView addGestureRecognizer:longpressGesture];
     longpressGesture.delegate=self;
-    [self loadControlFile:QCLayoutName];
+    [self loadControlFile:qcActiveLayout()];
 
 
 }
@@ -231,7 +231,7 @@
     if (![sender.view isKindOfClass:[ControlButton class]]) {
         UIMenuItem *actionExit = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.exit", nil) action:@selector(actionMenuExit)];
         UIMenuItem *actionSave = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.save", nil) action:@selector(actionMenuSave)];
-        UIMenuItem *actionLoad = [[UIMenuItem alloc] initWithTitle:@"恢复 2.2 默认键位" action:@selector(actionMenuReset)];
+        UIMenuItem *actionLoad = [[UIMenuItem alloc] initWithTitle:@"恢复默认键位" action:@selector(actionMenuReset)];
         UIMenuItem *actionSafeArea = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.safe_area", nil) action:@selector(actionMenuSafeArea)];
         UIMenuItem *actionAddButton = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.add_button", nil) action:@selector(actionMenuAddButton)];
         UIMenuItem *actionAddDrawer = [[UIMenuItem alloc] initWithTitle:localize(@"custom_controls.control_menu.add_drawer", nil) action:@selector(actionMenuAddDrawer)];
@@ -263,42 +263,77 @@
 }
 
 - (void)actionMenuExit {
-    if (!self.undoManager.canUndo && !self.resetPending) {
-        [self dismissViewControllerAnimated:YES completion:self.onClose];
-        return;
-    }
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"保存键位更改？"
-        message:nil preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"保存并退出" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        if ([self saveControls]) [self dismissViewControllerAnimated:YES completion:self.onClose];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"放弃更改" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
-        [self dismissViewControllerAnimated:YES completion:self.onClose];
+    if (self.undoManager.canUndo || self.resetPending) [self promptForName:YES];
+    else [self dismissViewControllerAnimated:YES completion:self.onClose];
+}
+
+- (void)actionMenuSave { [self promptForName:NO]; }
+
+- (void)afterPrompt:(UIAlertController *)alert perform:(void (^)(void))block {
+    id<UIViewControllerTransitionCoordinator> transition=alert.transitionCoordinator;
+    if(transition && [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){
+        if(!ctx.isCancelled) block();
+    }]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if(self.presentedViewController==alert) [alert dismissViewControllerAnimated:NO completion:block];
+        else block();
+    });
+}
+
+- (void)promptForName:(BOOL)exiting {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"保存键位"
+        message:@"输入键位名称，保存后自动应用并退出。" preferredStyle:UIAlertControllerStyleAlert];
+    NSString *current=qcActiveLayout();
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder=@"default";
+        field.autocorrectionType=UITextAutocorrectionTypeNo;
+        field.autocapitalizationType=UITextAutocapitalizationTypeNone;
+        field.clearButtonMode=UITextFieldViewModeWhileEditing;
+        field.text=[current isEqualToString:@"classic-2.2.json"] ? @"default" : current.stringByDeletingPathExtension;
+    }];
+    __weak UIAlertController *weakAlert=alert;
+    UIAlertAction *save=[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        UIAlertController *prompt=weakAlert;
+        NSString *name=[prompt.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if([name.pathExtension.lowercaseString isEqualToString:@"json"]) name=name.stringByDeletingPathExtension;
+        if(!name.length) name=@"default";
+        NSString *file=[name stringByAppendingPathExtension:@"json"];
+        NSString *path=[qcDirectory() stringByAppendingPathComponent:file];
+        NSString *failure=nil;
+        if([name hasPrefix:@"."] || [name containsString:@"/"] || [name containsString:@":"] || [file lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>255)
+            failure=@"请换用较短的名称，不能以点开头或包含斜杠、冒号。";
+        else if(![file isEqualToString:current] && [NSFileManager.defaultManager fileExistsAtPath:path])
+            failure=@"该名称已存在，请换一个名称。";
+        else {
+            NSError *error=nil;
+            NSData *data=[NSJSONSerialization dataWithJSONObject:self.ctrlView.layoutDictionary options:NSJSONWritingPrettyPrinted error:&error];
+            if(!data || ![data writeToFile:path options:NSDataWritingAtomic error:&error])
+                failure=error.localizedDescription ?: @"无法写入键位文件";
+        }
+        if(failure) {
+            [self afterPrompt:prompt perform:^{
+                UIAlertController *error=[UIAlertController alertControllerWithTitle:@"键位保存失败" message:failure preferredStyle:UIAlertControllerStyleAlert];
+                [error addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:error animated:YES completion:nil];
+            }];
+            return;
+        }
+        qcActivateLayout(file);
+        [self.undoManager removeAllActions];
+        quartz_probe_event(@"CONTROLS saved active layout");
+        [self afterPrompt:prompt perform:^{ [self dismissViewControllerAnimated:YES completion:self.onClose]; }];
+    }];
+    [alert addAction:save];
+    alert.preferredAction=save;
+    if(exiting) [alert addAction:[UIAlertAction actionWithTitle:@"放弃更改" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+        [self afterPrompt:weakAlert perform:^{ [self dismissViewControllerAnimated:YES completion:self.onClose]; }];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (BOOL)saveControls {
-    NSError *error=nil;
-    NSData *data=[NSJSONSerialization dataWithJSONObject:self.ctrlView.layoutDictionary options:NSJSONWritingPrettyPrinted error:&error];
-    NSString *path=[qcDirectory() stringByAppendingPathComponent:QCLayoutName];
-    if(!data || ![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
-        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"键位保存失败" message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
-        return NO;
-    }
-    self.resetPending=NO;
-    [self.undoManager removeAllActions];
-    quartz_probe_event(@"CONTROLS saved classic-2.2");
-    return YES;
-}
-
-- (void)actionMenuSave { [self saveControls]; }
-
 - (void)actionMenuReset {
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"恢复 2.2 默认键位？"
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"恢复默认键位？"
         message:@"当前编辑内容将丢失，保存后才会覆盖原文件。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
         self.resizeView.hidden=YES;

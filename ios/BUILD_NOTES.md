@@ -1,7 +1,7 @@
-## Quartz iOS · Q10E
+## Quartz iOS · Q10F
 
-- 虚拟鼠标拖动只移动箭头。单指轻点抬起时才点击，超过 6 点或 300 毫秒、取消和多指操作不点击。显式按住 PRI 可拖动物品。相邻移动事件在 C 队列内合并。
-- 游戏独立使用左右横屏，竖屏窗口下将画面和触控层一起旋转。设置页仍跟随启动器方向。游戏截图继续保留箭头并隐藏键位，三指轻点可检查编辑器。
-- 启动时后台检查 Documents/java_runtimes 一级子目录的 release、libjli、libjvm 和 modules，只记录结构，仍使用内置 JRE 17。ANGLE 依赖核验与 IPA 压缩并行，两项均成功才允许上传。
+- 游戏画面顶部预览系统输入法的组合文本，选定候选后再将已提交字符批量交给 C 输入队列。Keyboard 映射再次触发时收起键盘，无需发送 Esc，不依赖按钮名称或位置。
+- 长按「保存」输入键位名称，默认 default，写入成功后自动应用并关闭。旧版正在使用的经典键位迁移至 controlmap/default.json，遇到不同的同名旧布局会先备份。另存名称不会覆盖其他已有文件。
+- XcodeGen 和 ldid 下载校验与原生、Java 测试并行。保留 iOS 宿主缓存、JRE 17 和独立脚本 ZIP。
 
-竖持启动原版 1.20.1，先在菜单用 Mouse 拖过按钮，再轻点选中。进世界后旋转设备、转视角、测试背包 PRI 拖动与三指编辑。导出 quartz-probe.log、quartz-q10e-jvm.log、quartz-latest.log 及方向异常时的截图。
+覆盖安装后确认原键位位置。分别从设置和游戏内保存，重开核对名称和位置。在聊天框输入 dan，依次测试改拼音、选字、取消、连续输入和 Keyboard 开关。记录问题时提供 quartz-probe.log、quartz-q10f-jvm.log、quartz-latest.log，输入截图请使用测试文字。
