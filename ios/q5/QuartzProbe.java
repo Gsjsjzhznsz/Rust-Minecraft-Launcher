@@ -5,9 +5,10 @@ import java.util.zip.ZipFile;
 
 public final class QuartzProbe {
     private static final String VERSION=System.getProperty("quartz.minecraft","1.20.1");
+    private static final boolean RELEASE26="26.2".equals(VERSION);
     private static final boolean MODERN="1.21.11".equals(VERSION);
     private static final String CLIENT="versions/"+VERSION+"/"+VERSION+".jar";
-    private static final String SHA1=MODERN?"ba2df812c2d12e0219c489c4cd9a5e1f0760f5bd":"0c3ec587af28e5a785c0b4a7b8a30f9a8f78f838";
+    private static final String SHA1=RELEASE26?"2dc72797acbc1b63fc16a11c4ac393605f453754":MODERN?"ba2df812c2d12e0219c489c4cd9a5e1f0760f5bd":"0c3ec587af28e5a785c0b4a7b8a30f9a8f78f838";
     private static PrintWriter output;
     private static String[] files;
     private static int checkGL(long address) {
@@ -22,7 +23,7 @@ public final class QuartzProbe {
                 try { auditGlfw(loader); } finally { output.flush(); }
                 Class<?> check = loader.loadClass("quartz.ios.graphics.GLCheck");
                 if (check.getClassLoader()!=loader) throw new IllegalStateException("loader mismatch");
-                output.println("Q12E PROBE_PACKAGE_OK "+check.getName());
+                output.println("Q12F PROBE_PACKAGE_OK "+check.getName());
                 output.println("Q6b LWJGL_BEGIN");
                 stage=-22;
                 String version = (String) check.getMethod("version", long.class).invoke(null, address);
@@ -32,7 +33,7 @@ public final class QuartzProbe {
             }
             return 1;
         } catch (Throwable failure) {
-            output.println("Q12E CLIENT_FAIL stage="+stage);
+            output.println("Q12F CLIENT_FAIL stage="+stage);
             failure.printStackTrace(output);
             return stage;
         }
@@ -72,23 +73,23 @@ public final class QuartzProbe {
                 try {
                     Class.forName(name.replace('/','.'),false,loader);
                 } catch(ClassNotFoundException | LinkageError | SecurityException problem) {
-                    if(linkFailures++<64) output.println("Q12E LWJGL_LINK_FAIL "+name+" "+problem);
+                    if(linkFailures++<64) output.println("Q12F LWJGL_LINK_FAIL "+name+" "+problem);
                 }
             }
-            output.println("Q12E LWJGL_LINK checked="+lwjgl.size()+" failed="+linkFailures);
+            output.println("Q12F LWJGL_LINK checked="+lwjgl.size()+" failed="+linkFailures);
             for(String name:lwjgl) if(loader.getResource(name+".class")==null) {
-                if(absent++<64) output.println("Q12E LWJGL_MISSING "+name);
+                if(absent++<64) output.println("Q12F LWJGL_MISSING "+name);
             }
-            output.println("Q12E LWJGL_CLASSES referenced="+lwjgl.size()+" absent="+absent);
+            output.println("Q12F LWJGL_CLASSES referenced="+lwjgl.size()+" absent="+absent);
             int total=needed.size();
             needed.removeAll(provided);
-            output.println("Q12E GLFW_AUDIT classes="+classes+" skipped="+skipped+
+            output.println("Q12F GLFW_AUDIT classes="+classes+" skipped="+skipped+
                 " required="+total+" missing="+needed.size());
-            needed.stream().limit(96).forEach(name->output.println("Q12E GLFW_MISSING "+name));
+            needed.stream().limit(96).forEach(name->output.println("Q12F GLFW_MISSING "+name));
             if(skipped>0 || total==0 || !needed.isEmpty() || absent>0 || linkFailures>0)
                 throw new IllegalStateException("Incomplete vanilla LWJGL or GLFW bindings");
         } catch(IOException | ReflectiveOperationException | RuntimeException | LinkageError error) {
-            output.println("Q12E GLFW_AUDIT failed="+error);
+            output.println("Q12F GLFW_AUDIT failed="+error);
             throw new IllegalStateException("Client binding audit failed",error);
         }
     }
@@ -125,7 +126,7 @@ public final class QuartzProbe {
 
     private static native int bridgeMask();
     private static native int render();
-    private static native void runEntry(Class<?> main,String root,String assets,boolean modern);
+    private static native void runEntry(Class<?> main,String root,String assets,int javaMajor);
     private static void verifyClock(PrintWriter log) throws Exception {
         double start=quartz.ios.NativeWindow.time();
         var sample=new java.util.concurrent.FutureTask<Double>(() -> {
@@ -136,7 +137,7 @@ public final class QuartzProbe {
         double other=sample.get(5,java.util.concurrent.TimeUnit.SECONDS);
         if(!(other>start && other<=quartz.ios.NativeWindow.time()))
             throw new IllegalStateException("GLFW clock did not advance across threads");
-        log.println("Q12E CLOCK shared=true delta_ms="+Math.round((other-start)*1000));
+        log.println("Q12F CLOCK shared=true delta_ms="+Math.round((other-start)*1000));
     }
 
     // Bounded diagnostics for integrated-server startup. Never record arguments.
@@ -152,7 +153,7 @@ public final class QuartzProbe {
                     stalls=now>0 && now==last ? stalls+1 : 0;
                     last=now;
                     boolean stalled=stalls==2 || stalls==5 || stalls==10;
-                    if(stalled) output.println("Q12E STALL frames="+now+" polls="+stalls+" time="+System.currentTimeMillis());
+                    if(stalled) output.println("Q12F STALL frames="+now+" polls="+stalls+" time="+System.currentTimeMillis());
                     if(!stalled && (++polls>180 || samples>=20 || now==0)) continue;
                     var threads=Thread.getAllStackTraces();
                     if(!stalled && threads.keySet().stream().noneMatch(t->t.getName().equals("Server thread"))) continue;
@@ -163,7 +164,7 @@ public final class QuartzProbe {
                         if(!name.equals("Server thread") && !name.equals("Render thread") &&
                            !name.startsWith("Netty Local")) continue;
                         var stack=entry.getValue();
-                        StringBuilder line=new StringBuilder("Q12E WORLD sample=").append(samples)
+                        StringBuilder line=new StringBuilder("Q12F WORLD sample=").append(samples)
                             .append(" frames=").append(now).append(" time=").append(System.currentTimeMillis()).append(" thread=").append(name).append(" state=").append(thread.getState());
                         for(int j=0;j<Math.min(10,stack.length);j++)
                             line.append(' ').append(stack[j].getClassName()).append('.')
@@ -194,7 +195,7 @@ public final class QuartzProbe {
         if(!game.isDirectory() && !game.mkdirs()) throw new IOException("game directory");
         Thread.currentThread().setContextClassLoader(loader);
         // Official client mappings: Minecraft.ON_OSX (legacy), MacosUtil.IS_MACOS (modern).
-        String platform=MODERN?"fye":"enn";
+        String platform=RELEASE26?"com.mojang.blaze3d.platform.MacosUtil":MODERN?"fye":"enn";
         // LWJGL and the JVM retain the platform they detected at startup.
         var desktop=Class.forName(platform,false,loader);
         if(desktop.getClassLoader()!=loader ||
@@ -207,16 +208,16 @@ public final class QuartzProbe {
             if(original==null) System.clearProperty("os.name");
             else System.setProperty("os.name",original);
         }
-        var flag=desktop.getDeclaredField("a");
+        var flag=desktop.getDeclaredField(RELEASE26?"IS_MACOS":"a");
         flag.setAccessible(true);
         boolean cocoa=flag.getBoolean(null);
-        output.println("Q12E CLIENT_PLATFORM appkit="+cocoa+" restored="+
+        output.println("Q12F CLIENT_PLATFORM appkit="+cocoa+" restored="+
             java.util.Objects.equals(original,System.getProperty("os.name")));
         if(cocoa) throw new IllegalStateException("unexpected AppKit window route");
         observeWorld();
-        output.println("Q12E MC_MAIN_BEGIN vanilla="+VERSION+" profile=quartz");
-        runEntry(main,game.getAbsolutePath(),new File(root,"assets").getAbsolutePath(),MODERN);
-        output.println("Q12E MC_MAIN_RETURN");
+        output.println("Q12F MC_MAIN_BEGIN vanilla="+VERSION+" profile=quartz");
+        runEntry(main,game.getAbsolutePath(),new File(root,"assets").getAbsolutePath(),RELEASE26?25:MODERN?21:17);
+        output.println("Q12F MC_MAIN_RETURN");
     }
     // Keep desktop dependencies out of the live LWJGL loader. Never initialize Main here.
     private static void linkClient(String[] args,PrintWriter log,net.kdt.pojavlaunch.PojavClassLoader loader) {
@@ -227,45 +228,45 @@ public final class QuartzProbe {
             java.net.URL[] urls=new java.net.URL[args.length-8];
             urls[0]=client.toURI().toURL();
             for(int i=9;i<args.length;i++) urls[i-8]=new File(args[i]).toURI().toURL();
-            log.println("Q12E CLASSPATH portable="+(urls.length-1));
+            log.println("Q12F CLASSPATH portable="+(urls.length-1));
             for(var url:urls) loader.addURL(url);
             {
                 boolean same=Class.forName("org.lwjgl.glfw.GLFW",false,loader).getClassLoader()==loader;
-                log.println("Q12E UNIFIED_LOADER glfw="+same);
+                log.println("Q12F UNIFIED_LOADER glfw="+same);
                 Class<?> main=Class.forName("net.minecraft.client.main.Main",false,loader);
                 var method=main.getMethod("main",String[].class);
                 boolean valid=main.getClassLoader()==loader && method.getReturnType()==void.class
                     && java.lang.reflect.Modifier.isStatic(method.getModifiers());
-                log.println("Q12E ENTRY linked="+valid+" initialized=false");
+                log.println("Q12F ENTRY linked="+valid+" initialized=false");
                 for(String name:new String[]{"com.mojang.brigadier.CommandDispatcher",
                         "com.google.gson.Gson","org.joml.Matrix4f","org.slf4j.Logger"}) {
                     try {
                         Class.forName(name,false,loader);
-                        log.println("Q12E DEP "+name+" OK");
+                        log.println("Q12F DEP "+name+" OK");
                     } catch(ClassNotFoundException | LinkageError problem) {
-                        log.println("Q12E DEP "+name+" "+problem);
+                        log.println("Q12F DEP "+name+" "+problem);
                     }
                 }
             }
         } catch(IOException | ReflectiveOperationException | LinkageError | RuntimeException failure) {
-            log.println("Q12E ENTRY failed="+failure);
+            log.println("Q12F ENTRY failed="+failure);
         }
     }
 
     private static void inspectClient(File dir,PrintWriter log) {
         File client=new File(dir,CLIENT);
-        if (!client.isFile()) { log.println("Q12E CLIENT missing"); return; }
+        if (!client.isFile()) { log.println("Q12F CLIENT missing"); return; }
         try (ZipFile zip=new ZipFile(client)) {
             var entry=zip.getEntry("net/minecraft/client/main/Main.class");
-            if(entry==null) { log.println("Q12E CLIENT main_missing"); return; }
+            if(entry==null) { log.println("Q12F CLIENT main_missing"); return; }
             try(DataInputStream in=new DataInputStream(zip.getInputStream(entry))) {
                 if(in.readInt()!=0xcafebabe) throw new IOException("class header");
                 in.readUnsignedShort();
                 int major=in.readUnsignedShort();
-                log.println("Q12E CLIENT main=true major="+major+" compatible="+(major>=45 && major<=Runtime.version().feature()+44));
+                log.println("Q12F CLIENT main=true major="+major+" compatible="+(major>=45 && major<=Runtime.version().feature()+44));
             }
         } catch(IOException failure) {
-            log.println("Q12E CLIENT unreadable="+failure.getClass().getSimpleName());
+            log.println("Q12F CLIENT unreadable="+failure.getClass().getSimpleName());
         }
     }
     public static void main(String[] args) throws Exception {
@@ -278,14 +279,15 @@ public final class QuartzProbe {
                 } catch (IOException ignored) {}
             }));
             try {
-                if(!MODERN && !"1.20.1".equals(VERSION)) throw new IOException("Unsupported client");
+                if(!RELEASE26 && !MODERN && !"1.20.1".equals(VERSION)) throw new IOException("Unsupported client");
+                if(RELEASE26 && Runtime.version().feature()!=25) throw new IOException("26.2 requires Java 25");
                 if(MODERN && Runtime.version().feature()!=21) throw new IOException("1.21.11 requires Java 21");
                 int expected=Integer.getInteger("quartz.expectedJava",Runtime.version().feature());
                 if (Runtime.version().feature()!=expected) throw new IllegalStateException("Java version mismatch");
                 if(System.getProperty("quartz.expectedJava")!=null) {
                     File selected=new File(System.getenv("JAVA_HOME"));
                     boolean same=selected.getCanonicalFile().equals(new File(System.getProperty("java.home")).getCanonicalFile());
-                    log.println("Q12E RUNTIME feature="+expected+" home_matches="+same);
+                    log.println("Q12F RUNTIME feature="+expected+" home_matches="+same);
                     if(!same) throw new IllegalStateException("Java home mismatch");
                 }
                 try (ZipFile jar = new ZipFile(args[1])) {
@@ -296,6 +298,7 @@ public final class QuartzProbe {
                 worker.start();
                 worker.join();
                 log.println("Q5 JAVA_ZIP_OK JNI_LOAD_BEGIN");
+                System.setProperty("quartz.window.library",new File(args[2]).getAbsolutePath());
                 System.load(args[2]);
                 verifyClock(log);
                 int mask = bridgeMask();
@@ -309,7 +312,7 @@ public final class QuartzProbe {
                     new Thread(task, "Quartz-Render").start();
                     int result = task.get();
                     log.println("Q6 JNI_RENDER_RETURN=" + result);
-                    if (result == 1) log.println("Q12E GAME_RETURN_AFTER_SWAP");
+                    if (result == 1) log.println("Q12F GAME_RETURN_AFTER_SWAP");
                     Thread.sleep(2500);
                 }
                 log.println("Q6 MAIN_RETURN");

@@ -16,11 +16,11 @@ static inline void quartzSDLCheck(const char *path) {
     lib=dlopen(path,RTLD_NOW|RTLD_LOCAL);
     if(!lib) {
         const char *why=dlerror();
-        quartzRenderLog(why?why:"Q12E SDL3 load failed");
+        quartzRenderLog(why?why:"Q12F SDL3 load failed");
         return;
     }
 #define SDL_API(ret,name,...) ret (*name)(__VA_ARGS__)= (void *)dlsym(lib,#name); \
-    if(!name){ quartzRenderLog("Q12E SDL3 missing " #name); return; }
+    if(!name){ quartzRenderLog("Q12F SDL3 missing " #name); return; }
     SDL_API(int,SDL_GetVersion,void)
     SDL_API(int,SDL_GetNumVideoDrivers,void)
     SDL_API(const char *,SDL_GetVideoDriver,int)
@@ -33,7 +33,7 @@ static inline void quartzSDLCheck(const char *path) {
     SDL_API(const char *,SDL_GetError,void)
 #undef SDL_API
     int version=SDL_GetVersion(),uikit=0;
-    if(version/1000000!=3){quartzRenderLog("Q12E SDL3 incompatible ABI");return;}
+    if(version/1000000!=3){quartzRenderLog("Q12F SDL3 incompatible ABI");return;}
     for(int i=0,n=SDL_GetNumVideoDrivers();i<n;i++) {
         const char *driver=SDL_GetVideoDriver(i);
         if(driver && !strcmp(driver,"uikit")) uikit=1;
@@ -41,7 +41,7 @@ static inline void quartzSDLCheck(const char *path) {
     SDL_SetMainReady();
     const uint32_t events=0x4000;
     if(!SDL_InitSubSystem(events)){
-        quartzRenderLog("Q12E SDL3 event init failed");
+        quartzRenderLog("Q12F SDL3 event init failed");
         quartzRenderLog(SDL_GetError());
         return;
     }
@@ -51,7 +51,7 @@ static inline void quartzSDLCheck(const char *path) {
     int ok=type>=0x8000 && type<0xffff && SDL_PushEvent(&out) &&
         SDL_PeepEvents(&in,1,2,type,type)==1 && in.type==type;
     char line[160];
-    snprintf(line,sizeof line,"Q12E SDL3 version=%d uikit=%d event_roundtrip=%d",version,uikit,ok);
+    snprintf(line,sizeof line,"Q12F SDL3 version=%d uikit=%d event_roundtrip=%d",version,uikit,ok);
     quartzRenderLog(line);
     if(!ok) quartzRenderLog(SDL_GetError());
     SDL_QuitSubSystem(events);

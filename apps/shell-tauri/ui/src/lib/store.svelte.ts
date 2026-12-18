@@ -404,11 +404,13 @@ export function openDiagnostics() {
 }
 
 /* ============ Java 运行时状态 ============ */
+const iosJava = new Map<string, number>([["1.20.1", 17], ["1.21.11", 21], ["26.2", 25]]);
 export async function refreshRuntimeBadge() {
+  const javaMajor = envState.meta?.nativeControls ? (iosJava.get(versionsState.selected ?? "") ?? 17) : 17;
   try {
     const st = await invoke<{ installed: boolean; version: string | null; path: string; specAvailable: boolean; selectedMajor?: number | null }>(
       "get_runtime_status",
-      { javaMajor: envState.meta?.nativeControls && versionsState.selected === "1.21.11" ? 21 : 17 },
+      { javaMajor },
     );
     if (st.selectedMajor != null) {
       const text = st.selectedMajor ? `已选 Java ${st.selectedMajor} · 文件已安装` : "所选 Java 未安装或不可用";
@@ -417,8 +419,8 @@ export async function refreshRuntimeBadge() {
       return;
     }
     if (st.installed) {
-      envState.runtimeBadge = { text: `Java 运行时就绪（${st.version ?? "17"}）`, cls: "ok" };
-      envState.runtimeText = `就绪（${st.version ?? "17"}）`;
+      envState.runtimeBadge = { text: `Java 运行时就绪（${st.version ?? javaMajor}）`, cls: "ok" };
+      envState.runtimeText = `就绪（${st.version ?? javaMajor}）`;
     } else if (st.specAvailable) {
       envState.runtimeBadge = { text: "运行时未下载（启动时自动获取）", cls: "warn" };
       envState.runtimeText = "未下载（启动时自动获取）";
@@ -1164,8 +1166,8 @@ async function launchChecked(quickPlayServer?: string) {
     return;
   }
   try {
-    if (envState.meta?.nativeControls && !["1.20.1", "1.21.11"].includes(versionId)) {
-      toast("当前 iOS 支持原版 1.20.1 和 1.21.11", "warn");
+    if (envState.meta?.nativeControls && !iosJava.has(versionId)) {
+      toast("当前 iOS 支持原版 1.20.1、1.21.11 和 26.2", "warn");
       return;
     }
     const pf = await invoke<Preflight>("launch_preflight", { versionId });
@@ -1181,7 +1183,7 @@ async function launchChecked(quickPlayServer?: string) {
     if (!pf.runtimeInstalled) {
       if (envState.meta?.nativeControls) { void refreshRuntimeBadge(); void refreshJavaRuntimes(); }
       if (!pf.runtimeSpecAvailable) {
-        toast(envState.meta?.nativeControls && ["1.20.1","1.21.11"].includes(versionId)
+        toast(envState.meta?.nativeControls && iosJava.has(versionId)
           ? "请在设置 → Java 管理中重新下载或选择可用的 Java"
           : `该版本需要 Java ${pf.javaMajor}，运行时下载源暂未收录`, "err");
         return;

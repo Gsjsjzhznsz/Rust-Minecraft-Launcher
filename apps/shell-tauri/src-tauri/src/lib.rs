@@ -1721,7 +1721,7 @@ fn get_game_dir() -> String {
 #[tauri::command]
 fn get_runtime_status(java_major: u32) -> serde_json::Value {
     #[cfg(target_os = "ios")]
-    let selected = if matches!(java_major, 17 | 21) {
+    let selected = if matches!(java_major, 17 | 21 | 25) {
         ios_bridge::probe_environment(java_major)["java_major"].as_u64()
     } else { None };
     #[cfg(not(target_os = "ios"))]
@@ -5828,7 +5828,7 @@ async fn launch_game(
     app: AppHandle,
 ) -> Result<(), String> {
     if ios_bridge::required_java(&version_id).is_none() {
-        return Err("当前 iOS 后端支持原版 1.20.1 和 1.21.11".into());
+        return Err("当前 iOS 后端支持原版 1.20.1、1.21.11 和 26.2".into());
     }
     if quick_play_server.as_deref().is_some_and(|v| !v.trim().is_empty()) {
         return Err("暂不支持快速直连，请从游戏主菜单进入服务器".into());

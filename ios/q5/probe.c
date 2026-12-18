@@ -15,6 +15,7 @@ JNIEXPORT jint JNICALL Java_quartz_ios_runtime_QuartzProbe_bridgeMask(JNIEnv *en
 #include <stdint.h>
 struct JavaCall { JNIEnv *env; jclass type; jmethodID method; };
 #include "../../apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge/QuartzFrame.h"
+#include "../../apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge/QuartzTarget.h"
 
 static _Thread_local QuartzFrame *active;
 #include <pthread.h>
@@ -53,7 +54,7 @@ static QuartzFrame *lookup(jlong id) {
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass type,jint key,jint value) {
     if(!active) return JNI_FALSE;
-    fprintf(stderr,"Q12E WINDOW_HINT 0x%x=0x%x\n",key,value);
+    fprintf(stderr,"Q12F WINDOW_HINT 0x%x=0x%x\n",key,value);
     if(!key) { quartzDefaultHints(&active->window); return JNI_TRUE; }
     return quartzHint(&active->window,key,value);
 }
@@ -63,7 +64,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q12E C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q12F C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -89,7 +90,7 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_inputMode(JNIEnv *env,jc
     QuartzFrame *f=lookup(token);
     if(!f || !quartzMode(&f->window,mode,value)) return JNI_FALSE;
     if(f->capture) f->capture(value==0x34003);
-    fprintf(stderr,"Q12E CURSOR captured=%d\n",value==0x34003);
+    fprintf(stderr,"Q12F CURSOR captured=%d\n",value==0x34003);
     return JNI_TRUE;
 }
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_position(JNIEnv *env,jclass type,jlong token,jdouble x,jdouble y) {
@@ -134,7 +135,7 @@ JNIEXPORT jint JNICALL Java_quartz_ios_NativeWindow_pollEvents(JNIEnv *env,jclas
         }
         if(e.kind==QKey && (e.a==26 || e.a==4 || e.a==22 || e.a==7)) {
             static unsigned traces;
-            if(traces++<64) fprintf(stderr,"Q12E INPUT glfw=%d action=%d\n",quartzHID((int)e.a),(int)e.b&255);
+            if(traces++<64) fprintf(stderr,"Q12F INPUT glfw=%d action=%d\n",quartzHID((int)e.a),(int)e.b&255);
         }
         if(e.kind==QKey) f->keys[(int)e.a]=((int)e.b&255)!=0;
         if(e.kind==QFocus && !e.a) {
@@ -197,10 +198,11 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_interval(JNIEnv *env,jcl
 }
 
 #include "QuartzProfile.h"
-JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets,jboolean modern) {
+JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets,jint javaMajor) {
     QuartzFrame *f=active;
     QuartzProfile profile;
-    if(!f || !f->ctx || !quartzTakeProfile(&profile)) {
+    QuartzTarget target=quartzTarget(javaMajor);
+    if(!target.version || !f || !f->ctx || !quartzTakeProfile(&profile)) {
         jclass error=(*env)->FindClass(env,"java/lang/IllegalStateException");
         if(error) (*env)->ThrowNew(env,error,"Missing session or game context");
         return;
@@ -208,8 +210,8 @@ JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,
     char width[16],height[16];
     snprintf(width,sizeof width,"%d",f->w);
     snprintf(height,sizeof height,"%d",f->h);
-    const char *values[]={"--version",modern?"1.21.11":"1.20.1","--gameDir",NULL,"--assetsDir",NULL,
-                          "--assetIndex",modern?"29":"5","--width",width,"--height",height,
+    const char *values[]={"--version",target.version,"--gameDir",NULL,"--assetsDir",NULL,
+                          "--assetIndex",target.assetIndex,"--width",width,"--height",height,
                           "--username",profile.name,"--uuid",profile.uuid,
                           "--accessToken",profile.token,"--userType",profile.offline?"legacy":"msa"};
     jclass string=(*env)->FindClass(env,"java/lang/String");

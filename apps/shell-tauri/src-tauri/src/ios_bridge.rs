@@ -19,13 +19,15 @@ pub fn required_java(version: &str) -> Option<u32> {
     match version {
         "1.20.1" => Some(17),
         "1.21.11" => Some(21),
+        "26.2" => Some(25),
         _ => None,
     }
 }
 
 pub fn probe_environment(required: u32) -> serde_json::Value {
     let mut buf = vec![0i8; 4096];
-    let rc = unsafe { quartz_ios_probe_environment(buf.as_mut_ptr() as *mut c_char, 4096, required) };
+    let rc =
+        unsafe { quartz_ios_probe_environment(buf.as_mut_ptr() as *mut c_char, 4096, required) };
     if rc != 0 {
         return serde_json::json!({ "probe_rc": rc });
     }
@@ -60,7 +62,7 @@ pub fn preflight_info(required: u32) -> serde_json::Value {
 }
 
 pub fn start_vanilla(instance_id: Option<String>, version: &str) -> Result<(), String> {
-    let required = required_java(version).ok_or("请选择原版 1.20.1 或 1.21.11")?;
+    let required = required_java(version).ok_or("请选择原版 1.20.1、1.21.11 或 26.2")?;
     let account = auth::active_account()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "请先选择账号".to_string())?;
@@ -87,7 +89,13 @@ pub fn start_vanilla(instance_id: Option<String>, version: &str) -> Result<(), S
         }
         (store.instance_dir(&id), instance.memory_mb)
     } else {
-        let folder = if required == 21 { "quartz-vanilla-1.21.11" } else { "quartz-vanilla" };
+        let folder = if required == 25 {
+            "quartz-vanilla-26.2"
+        } else if required == 21 {
+            "quartz-vanilla-1.21.11"
+        } else {
+            "quartz-vanilla"
+        };
         (quartz_core::paths::game_root().join(folder), 1536)
     };
     let directory = field(&directory.to_string_lossy())?;

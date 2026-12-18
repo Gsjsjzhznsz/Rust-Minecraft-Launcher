@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q12E：Isolate two-finger scrolling and integrate SDL3 event support"
+run-name: "⚠️[PrivateTest]⚠️Q12F：Launch vanilla 26.2 with external Java 25"
 on:
   push:
     branches: ['新架构']
@@ -81,13 +81,21 @@ jobs:
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
+          zip -qd "$RUNNER_TEMP/lwjgl-glfw-341.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class' 'org/lwjgl/glfw/GLFWVulkan*.class' 'org/lwjgl/glfw/Callbacks.class'
+          python3 ios/q12/glfw341.py "$RUNNER_TEMP/GLFW.java"
           clang -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" ios/tests/entry.c -o "$RUNNER_TEMP/host.dylib" &
           entry_pid=$!
           "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java ios/q6j/NativeWindow.java "$RUNNER_TEMP/PojavClassLoader.java"
+          (
+            mkdir -p "$RUNNER_TEMP/gl341"
+            "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl-341.jar:$RUNNER_TEMP/lwjgl-glfw-341.jar:$RUNNER_TEMP/lwjgl-opengl-341.jar" -d "$RUNNER_TEMP/gl341" "$RUNNER_TEMP/GLFW.java" ios/q12/GLFWVulkan.java ios/q12/Callbacks.java ios/q6b/GLCheck.java
+            "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck-341.jar" -C "$RUNNER_TEMP/gl341" .
+          ) & modern_pid=$!
           "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar:$RUNNER_TEMP/lwjgl-opengl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6j/GLFW.java ios/q6b/GLCheck.java
           "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" . & gl_jar=$!
           "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" . -C ios/q5 quartz-log4j2.xml
           wait "$gl_jar"
+          wait "$modern_pid"
           # Keep unsigned helpers out of the signed client's unnamed package.
           for jar in GLCheck QuartzProbe; do
             unzip -Z1 "$RUNNER_TEMP/$jar.jar" > "$RUNNER_TEMP/$jar.list"
@@ -100,7 +108,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q12E CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q12F CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -388,6 +396,14 @@ jobs:
           ) & tools_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
+          cp "$RUNNER_TEMP"/*-341.jar "$APPDIR/"
+          mkdir -p "$APPDIR/Frameworks/lwjgl341"
+          for lib in lwjgl lwjgl_stb; do
+            target="$APPDIR/Frameworks/lwjgl341/lib$lib.dylib"
+            cp "$RUNNER_TEMP/lib${lib}341.dylib" "$target"
+            xcrun lipo "$target" -verify_arch arm64
+            ldid -S "$target"
+          done
           sdl="$APPDIR/Frameworks/libSDL3.dylib"
           cp "$RUNNER_TEMP/libSDL3.dylib" "$sdl"
           xcrun lipo "$sdl" -verify_arch arm64
@@ -461,13 +477,18 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q12E-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q12F-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT" & ipa_check=$!
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
           grep -E '/Quartz-JRE17-Q11E[.]js$' "$RUNNER_TEMP/ipa-files"
+          for module in GLCheck lwjgl lwjgl-{glfw,opengl,openal,stb,tinyfd,freetype,shaderc,spvc,vma,vulkan,jemalloc}; do
+            grep -Fq "/$module-341.jar" "$RUNNER_TEMP/ipa-files"
+          done
+          grep -Fq '/Frameworks/lwjgl341/liblwjgl.dylib' "$RUNNER_TEMP/ipa-files"
+          grep -Fq '/Frameworks/lwjgl341/liblwjgl_stb.dylib' "$RUNNER_TEMP/ipa-files"
           grep -E "/Frameworks/libSDL3[.]dylib$" "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/|java_runtimes/|bin/javac?$|jmods/|libjli[.]dylib$|libjvm[.]dylib$|lib/modules$)' "$RUNNER_TEMP/ipa-files"; then
             echo "::error::Unexpected extra runtime"

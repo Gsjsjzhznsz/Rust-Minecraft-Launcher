@@ -40,6 +40,21 @@ schedule_fetch JavaApp/libs/lwjgl/lwjgl-tinyfd.jar lwjgl-tinyfd.jar 2a1ddbc57259
 schedule_fetch Natives/resources/Frameworks/libopenal.dylib libopenal.dylib bbb2ae66e1e8bb05d6ba7e5253abbeafd8b65d195b066ebba8ea28db0530416a
 schedule_fetch Natives/resources/Frameworks/liblwjgl_stb.dylib liblwjgl_stb.dylib 7b23e0aa6ff3a1d8091a0b40aa77b5b50c3955d479c9d6566881d2cb7f34f59c
 schedule_fetch Natives/resources/Frameworks/liblwjgl_tinyfd.dylib liblwjgl_tinyfd.dylib c1efe5739e6ef17b85bf75f63dfb3c0ff44a1eebedd6ca8a4f523b500b0747ff
+# Vanilla 26.2: keep LWJGL 3.4.1 Java modules and matching iOS JNI binaries isolated.
+schedule_fetch org/lwjgl/lwjgl-freetype/3.4.1-mojang-2.15.0.3/lwjgl-freetype-3.4.1-mojang-2.15.0.3.jar lwjgl-freetype-341.jar a58281f0c3513615b0a5dbfc573a62aa2a29f9c66cdd8753e71c6d4f6281d773 https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-glfw/3.4.1/lwjgl-glfw-3.4.1.jar lwjgl-glfw-341.jar c2d93964f0a8b2a846708c7fb1b0a095e7d79dce8ea4c543969ffef508027190 https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-jemalloc/3.4.1/lwjgl-jemalloc-3.4.1.jar lwjgl-jemalloc-341.jar 184866f4dcb444666e9062f690c389d69e4a62dd7fd9e2bb13ab7bdf3d03bd1e https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-openal/3.4.1/lwjgl-openal-3.4.1.jar lwjgl-openal-341.jar 824a68b6f22220feb45cdaf06ebd5496b96e38c50e2588fc3ea0e819f910cf28 https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-opengl/3.4.1/lwjgl-opengl-3.4.1.jar lwjgl-opengl-341.jar a76b8fd9ff7428ae5e0f01b8f91a4e44debba87285048e965757742093418702 https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-shaderc/3.4.1/lwjgl-shaderc-3.4.1.jar lwjgl-shaderc-341.jar 72293c0d58aa07205f67233efed3769111e8312c73bd8e1f4c13a44ab255f27f https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-spvc/3.4.1/lwjgl-spvc-3.4.1.jar lwjgl-spvc-341.jar 3c453700ea383d6f9ad736ed1d268d45b716d5acf27e9cc4f8c15c8fca1c421c https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-stb/3.4.1/lwjgl-stb-3.4.1.jar lwjgl-stb-341.jar 3d77b0a242b8a52788934356560191db910ed242ab23c521d55f030b4e867970 https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-tinyfd/3.4.1/lwjgl-tinyfd-3.4.1.jar lwjgl-tinyfd-341.jar 3ffad01103b6cbc8c12c7156691fd87a96f063600a5ff5c9087d321c6736963a https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-vma/3.4.1/lwjgl-vma-3.4.1.jar lwjgl-vma-341.jar d6a9677b5d487c97b874c18cb9c726197e9a8773f6a1c031ea9f5950b8c0b3c2 https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-vulkan/3.4.1/lwjgl-vulkan-3.4.1.jar lwjgl-vulkan-341.jar 7f39be7c1e7b14b47d18ec5e23dd25240d2e41c090393524615d760203bf14a6 https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl/3.4.1/lwjgl-3.4.1-unsafe.jar lwjgl-341.jar 28b8dd3421e11e90d4d93dd3b7c9261aeda2d67645324bee0194e175f6963de2 https://libraries.minecraft.net
+schedule_fetch Natives/resources/Frameworks/liblwjgl.dylib liblwjgl341.dylib 2cc8f20bc357d1415b594557c9d82ea4f99b83460a84b2686bb21af9b6403240 https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/151f522214d29173514179d1ff1075bec935e6e3
+schedule_fetch Natives/resources/Frameworks/liblwjgl_stb.dylib liblwjgl_stb341.dylib 4fdf43399f8f2215fef68d4f51fa3939760f296fd49b1d849ec81d7de6a861cb https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/151f522214d29173514179d1ff1075bec935e6e3
 if (( ${#pids[@]} )); then
   for pid in "${pids[@]}"; do wait "$pid"; done
 fi
