@@ -133,9 +133,9 @@
     }
     if (hit.jit_requirement === "horizon_legacy") {
       return {
-        label: hit.jit_label ?? "Horizon 旧版 ABI",
-        cls: "badge-err",
-        title: hit.jit_note ?? "Horizon v0.2 旧版 WASM 接口（horizon::host），与 Sunrise 26.3 不兼容，启动时会被拒绝加载",
+        label: hit.jit_label ?? "Horizon v1 兼容桥",
+        cls: "badge-ok",
+        title: hit.jit_note ?? "基于 Horizon v1 WASM 接口（horizon::host），由 Sunrise 26.3 内置兼容桥在移动端加载",
       };
     }
     if (hit.jit_requirement === "required") {

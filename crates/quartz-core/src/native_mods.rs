@@ -80,7 +80,7 @@ impl JitRequirement {
         match self {
             Self::None => "移动端直跑",
             Self::NativeBuild => "仅桌面编译",
-            Self::HorizonLegacy => "Horizon 旧版 ABI",
+            Self::HorizonLegacy => "Horizon v1 兼容桥",
             Self::Required => "需要 JIT",
         }
     }
@@ -92,7 +92,7 @@ impl JitRequirement {
                 "原生 Rust 源码模组（需桌面端或 CI 预编译为原生库），在 iOS/Android 移动端不会执行代码（无物品与界面）"
             }
             Self::HorizonLegacy => {
-                "基于 Horizon v0.2 旧版 WASM 接口（horizon::host），与 Sunrise 26.3 不兼容，启动时会被引擎拒绝加载"
+                "基于 Horizon v1 WASM 接口（horizon::host），由 Sunrise 26.3 内置 Horizon v1 兼容桥在移动端加载（无需 JIT）"
             }
             Self::Required => "Java 字节码模组，在 iOS 上运行需要 JIT 支持",
         }

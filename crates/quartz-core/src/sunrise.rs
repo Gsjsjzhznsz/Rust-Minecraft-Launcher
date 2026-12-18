@@ -3015,11 +3015,21 @@ pub fn inspect_sunrise_mod(path: &Path) -> Option<SunriseModCompat> {
         let is_legacy_horizon = imports.iter().any(|(m, n)| {
             m == "horizon" && (n == "host" || n == "host_reply")
         });
+        let has_extra_horizon = imports.iter().any(|(m, n)| {
+            m == "horizon" && n != "host" && n != "host_reply"
+        });
         if is_legacy_horizon {
+            if has_extra_horizon {
+                return Some(SunriseModCompat {
+                    badge: "Horizon 过渡 ABI",
+                    level: "warn",
+                    note: "此 .hmod 除 horizon::host 外还导入了扩展 horizon::Host::* 符号，部分接口可能无法在 Sunrise 26.3 兼容桥中映射",
+                });
+            }
             return Some(SunriseModCompat {
-                badge: "Horizon 旧版 ABI",
-                level: "err",
-                note: "此 .hmod 基于 Horizon v0.2 旧版接口（horizon::host），与 Sunrise 26.3 不兼容，启动时会被拒绝加载",
+                badge: "Horizon v1 兼容桥",
+                level: "ok",
+                note: "已通过内置 Horizon ABI v1 兼容桥与 Rust v0 符号归一化支持在 Sunrise 26.3 移动端直接加载",
             });
         }
         return Some(SunriseModCompat {

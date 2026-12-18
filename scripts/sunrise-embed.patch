@@ -1357,6 +1357,28 @@ index fd6d8215..dc75efad 100644
      }
  
      /// A renderer made again from the resources loaded takes over: what named the old one's
+diff --git a/crates/sunrise-client/src/game/modding/mods/mod.rs b/crates/sunrise-client/src/game/modding/mods/mod.rs
+index d8f5c08a..dd99b2d8 100644
+--- a/crates/sunrise-client/src/game/modding/mods/mod.rs
++++ b/crates/sunrise-client/src/game/modding/mods/mod.rs
+@@ -1679,7 +1679,16 @@ impl Game<'_> {
+                     }
+                 };
+                 let m = &package.manifest;
+-                let refused = crate::entry::code_refusal(&m.id);
++                let refused = crate::entry::code_refusal(&m.id).or_else(|| {
++                    if m.native.is_some() && !self.mods.native.built().iter().any(|b| b.id == m.id) {
++                        Some(
++                            "native Rust source mod (.smod) requires desktop/CI compilation and cannot run code on mobile (only pure-content .smod or Sunrise-SDK WASM .smod mods run on iOS/Android)."
++                                .to_owned(),
++                        )
++                    } else {
++                        None
++                    }
++                });
+                 live_switch_of(
+                     path,
+                     &package,
 diff --git a/crates/sunrise-client/src/game/runtime/control.rs b/crates/sunrise-client/src/game/runtime/control.rs
 index 90b602bc..a68a5863 100644
 --- a/crates/sunrise-client/src/game/runtime/control.rs
@@ -2252,6 +2274,2124 @@ index 7e1f7dae..3178eab9 100644
                      .ok()?
                      .take(limit)
                      .read_to_string(&mut text)
+diff --git a/crates/sunrise-mod-wasm/src/horizon_v1.rs b/crates/sunrise-mod-wasm/src/horizon_v1.rs
+new file mode 100644
+index 00000000..c7045eec
+--- /dev/null
++++ b/crates/sunrise-mod-wasm/src/horizon_v1.rs
+@@ -0,0 +1,2112 @@
++//! Native Wasmtime compatibility bridge for legacy Horizon ABI v1 (`.hmod`) modules.
++//!
++//! Legacy Horizon `.hmod` modules import `("horizon", "host")` and `("horizon", "host_reply")`
++//! instead of Sunrise v2 named imports (`<kind>:<owner>::<method>#<hash>`), and export
++//! `horizon_in(u32) -> u32` and `horizon_hook(i32) -> u64`. This module runs them inside
++//! Wasmtime (including `pulley64` on iOS) and translates Horizon ABI v1 host opcodes
++//! synchronously into Sunrise 26.3's `mod_api` traits.
++#![allow(
++    dead_code,
++    unused_variables,
++    unused_mut,
++    unused_imports,
++    clippy::all
++)]
++
++use std::cell::RefCell;
++use std::collections::HashSet;
++use std::sync::{Arc, Mutex};
++
++use mod_api::wire::{Reader, Writer};
++use mod_api::{
++    AttackEntityEvent, BlockClick, BlockEntityPart, BlockEntityTypeKey, BlockKey, BlockPart,
++    ClientHost, ClientTickPostEvent, ClientTickPreEvent, ComputeFovEvent, Dist, DrawContext,
++    Flow, HookId, Host, HostSide, Identifier, InteractionResult, ItemAttributeModifierEvent, ItemClick,
++    ItemKey, ItemPart, ItemStack, LevelTickPostEvent, LifecycleContext, MenuClick,
++    MenuClickedEvent, MenuPart, MenuRef, MenuClosedEvent, ModContainer, ModEnergyBuffer,
++    ModEntry, ModFluidTanks, MouseScrollingEvent, PlayerBreakSpeedEvent,
++    PlayerDestroyedBlockEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerRef,
++    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
++    RenderGuiPostEvent, RenderGuiPreEvent, RightClickBlockEvent, RightClickItemEvent,
++    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
++    ScreenMouseButtonReleasedPreEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, ScreenView,
++    ServerHost, ServerTickEvent, SettingSpec, Text, TriState,
++};
++use wasmtime::{Caller, Engine, Extern, Func, Memory, Store, TypedFunc};
++
++use crate::{Refusal, WasmPackage, link, module_cache, runtime};
++
++/// Returns true when a WASM module uses the legacy Horizon ABI v1 (`horizon::host` /
++/// `horizon::host_reply`) without Sunrise v2 `sunrise::*` protocol imports.
++pub(crate) fn is_legacy_horizon_v1(bytes: &[u8]) -> bool {
++    let mut has_horizon_host = false;
++    let mut has_sunrise_v2 = false;
++    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
++        if let Ok(wasmparser::Payload::ImportSection(section)) = payload {
++            for import in section.into_imports().flatten() {
++                if import.module == "sunrise" {
++                    has_sunrise_v2 = true;
++                } else if import.module == "horizon"
++                    && matches!(import.name, "host" | "host_reply")
++                {
++                    has_horizon_host = true;
++                }
++            }
++        }
++    }
++    has_horizon_host && !has_sunrise_v2
++}
++
++fn horizon_hook_name_to_id(name: &str) -> Option<i32> {
++    Some(match name {
++        "register" => hook_id::REGISTER,
++        "server_tick" => hook_id::SERVER_TICK,
++        "level_tick_post" => hook_id::LEVEL_TICK_POST,
++        "register_commands" => hook_id::REGISTER_COMMANDS,
++        "menu_clicked" => hook_id::MENU_CLICKED,
++        "menu_closed" => hook_id::MENU_CLOSED,
++        "right_click_block" => hook_id::RIGHT_CLICK_BLOCK,
++        "attack_entity" => hook_id::ATTACK_ENTITY,
++        "player_tick_post" => hook_id::PLAYER_TICK_POST,
++        "player_logged_in" => hook_id::PLAYER_LOGGED_IN,
++        "player_logged_out" => hook_id::PLAYER_LOGGED_OUT,
++        "screen_render_post" => hook_id::SCREEN_RENDER_POST,
++        "screen_mouse_button_pressed_pre" => hook_id::SCREEN_MOUSE_BUTTON_PRESSED_PRE,
++        "screen_mouse_button_released_pre" => hook_id::SCREEN_MOUSE_BUTTON_RELEASED_PRE,
++        "screen_key_pressed_pre" => hook_id::SCREEN_KEY_PRESSED_PRE,
++        "screen_char_typed_pre" => hook_id::SCREEN_CHAR_TYPED_PRE,
++        "compute_fov" => hook_id::COMPUTE_FOV,
++        "mouse_scrolling" => hook_id::MOUSE_SCROLLING,
++        "client_tick_post" => hook_id::CLIENT_TICK_POST,
++        "client_tick_pre" => hook_id::CLIENT_TICK_PRE,
++        "item_attribute_modifier" => hook_id::ITEM_ATTRIBUTE_MODIFIER,
++        "player_break_speed" => hook_id::PLAYER_BREAK_SPEED,
++        "player_destroyed_block" => hook_id::PLAYER_DESTROYED_BLOCK,
++        "right_click_item" => hook_id::RIGHT_CLICK_ITEM,
++        "screen_render_pre" => hook_id::SCREEN_RENDER_PRE,
++        _ => return None,
++    })
++}
++
++fn decode_horizon_subscriptions(bytes: &[u8]) -> (Vec<String>, HashSet<i32>) {
++    let mut names = Vec::new();
++    let mut ids = HashSet::new();
++    ids.insert(hook_id::REGISTER);
++    if bytes.len() < 4 {
++        return (names, ids);
++    }
++    let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
++    let mut off = 4usize;
++    for _ in 0..count {
++        if off + 4 > bytes.len() {
++            break;
++        }
++        let slen = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
++            as usize;
++        off += 4;
++        if off + slen > bytes.len() {
++            break;
++        }
++        let name = String::from_utf8_lossy(&bytes[off..off + slen]).into_owned();
++        off += slen;
++        if let Some(id) = horizon_hook_name_to_id(&name) {
++            ids.insert(id);
++        }
++        names.push(name);
++    }
++    (names, ids)
++}
++
++struct HorizonV1State {
++    limits: runtime::Limits,
++    memory: Option<Memory>,
++    pending_reply: Vec<u8>,
++    mod_id: String,
++}
++
++struct HorizonV1Inner {
++    store: Store<HorizonV1State>,
++    memory: Memory,
++    in_fn: TypedFunc<u32, u32>,
++    hook_fn: TypedFunc<i32, u64>,
++    poisoned: bool,
++}
++
++pub(crate) struct HorizonV1Runtime {
++    id: String,
++    inner: Mutex<HorizonV1Inner>,
++    subscribed_ids: HashSet<i32>,
++    subscribed_hook_ids: &'static [Option<HookId>],
++}
++
++impl HorizonV1Runtime {
++    fn has_hook(&self, id: i32) -> bool {
++        self.subscribed_ids.contains(&id)
++    }
++
++    fn call_hook_wire(&self, hook_id: i32, req: &[u8]) -> Option<Vec<u8>> {
++        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
++        if inner.poisoned {
++            return None;
++        }
++        let HorizonV1Inner {
++            store,
++            memory,
++            in_fn,
++            hook_fn,
++            poisoned,
++        } = &mut *inner;
++        store.set_epoch_deadline(sunrise_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
++        let ptr = match in_fn.call(&mut *store, req.len() as u32) {
++            Ok(p) => p,
++            Err(e) => {
++                log::warn!("horizon-v1 {}: horizon_in({}) trapped: {e:#}", self.id, req.len());
++                *poisoned = true;
++                return None;
++            }
++        };
++        if !req.is_empty() {
++            if let Err(e) = memory.write(&mut *store, ptr as usize, req) {
++                log::warn!("horizon-v1 {}: memory write failed: {e:#}", self.id);
++                *poisoned = true;
++                return None;
++            }
++        }
++        store.set_epoch_deadline(sunrise_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
++        let ret = match hook_fn.call(&mut *store, hook_id) {
++            Ok(v) => v,
++            Err(e) => {
++                log::warn!("horizon-v1 {}: horizon_hook({hook_id}) trapped: {e:#}", self.id);
++                *poisoned = true;
++                return None;
++            }
++        };
++        let out_ptr = ((ret >> 32) & 0xffff_ffff) as usize;
++        let out_len = (ret & 0xffff_ffff) as usize;
++        if out_len == 0xffff_ffff {
++            let mut hdr = [0u8; 4];
++            if memory.read(&*store, out_ptr, &mut hdr).is_ok() {
++                let mlen = u32::from_le_bytes(hdr) as usize;
++                if mlen > 0 && mlen < 4096 {
++                    let mut msg = vec![0u8; mlen];
++                    if memory.read(&*store, out_ptr + 4, &mut msg).is_ok() {
++                        log::warn!(
++                            "horizon-v1 {}: hook({hook_id}) error: {}",
++                            self.id,
++                            String::from_utf8_lossy(&msg)
++                        );
++                    }
++                }
++            }
++            return None;
++        }
++        if out_len == 0 {
++            return Some(Vec::new());
++        }
++        let mut out = vec![0u8; out_len];
++        if let Err(e) = memory.read(&*store, out_ptr, &mut out) {
++            log::warn!("horizon-v1 {}: memory read failed: {e:#}", self.id);
++            *poisoned = true;
++            return None;
++        }
++        Some(out)
++    }
++}
++
++pub(crate) fn load_package(
++    engine: &Engine,
++    std_member: &[u8],
++    package: &WasmPackage,
++    cache: Option<&module_cache::ModuleCache>,
++    memory_mib: u32,
++) -> Result<ModEntry, Refusal> {
++    let mod_id = package.manifest.id.clone();
++    let member_name = format!("lib{mod_id}.so");
++    let members = [
++        link::Member {
++            name: "libstd.so",
++            module: std_member,
++        },
++        link::Member {
++            name: &member_name,
++            module: &package.module,
++        },
++    ];
++    let state = HorizonV1State {
++        limits: runtime::Limits::new(Arc::from(mod_id.as_str()), memory_mib),
++        memory: None,
++        pending_reply: Vec::new(),
++        mod_id: mod_id.clone(),
++    };
++    let mut store = Store::new(engine, state);
++    store.limiter(|s| &mut s.limits);
++    store.set_epoch_deadline(sunrise_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
++
++    let mut group = link::Group::link_cached_with(
++        store,
++        &members,
++        cache,
++        |store, module, name| {
++            if module != "horizon" {
++                return None;
++            }
++            match name {
++                "host" => Some(Extern::Func(Func::wrap(
++                    store,
++                    |mut caller: Caller<'_, HorizonV1State>,
++                     op: i32,
++                     ptr: u32,
++                     len: u32,
++                     out: u32,
++                     cap: u32|
++                     -> wasmtime::Result<i32> {
++                        let Some(memory) = caller.data().memory else {
++                            return Ok(0);
++                        };
++                        let mut req = vec![0u8; len as usize];
++                        if len > 0 {
++                            memory.read(&caller, ptr as usize, &mut req)?;
++                        }
++                        let reply = dispatch_horizon_host(op, &req);
++                        if reply.is_empty() {
++                            return Ok(0);
++                        }
++                        let n = reply.len() as i32;
++                        if reply.len() <= cap as usize {
++                            memory.write(&mut caller, out as usize, &reply)?;
++                        } else {
++                            caller.data_mut().pending_reply = reply;
++                        }
++                        Ok(n)
++                    },
++                ))),
++                "host_reply" => Some(Extern::Func(Func::wrap(
++                    store,
++                    |mut caller: Caller<'_, HorizonV1State>, out: u32| -> wasmtime::Result<()> {
++                        let Some(memory) = caller.data().memory else {
++                            return Ok(());
++                        };
++                        let reply = std::mem::take(&mut caller.data_mut().pending_reply);
++                        if !reply.is_empty() {
++                            memory.write(&mut caller, out as usize, &reply)?;
++                        }
++                        Ok(())
++                    },
++                ))),
++                _ => {
++                    // Transitional Horizon mods may import extra horizon::Host::* markers;
++                    // bind unknown horizon imports to a no-op stub only if not a known host call.
++                    None
++                }
++            }
++        },
++    )
++    .map_err(|e| Refusal::Runtime(format!("horizon-v1 link failed: {e}")))?;
++
++    group.store.data_mut().memory = Some(group.memory);
++    let Some((_, instance)) = group.members.iter().find(|(n, _)| n == &member_name) else {
++        return Err(Refusal::Runtime("horizon-v1: missing mod instance".into()));
++    };
++    let in_fn = instance
++        .get_typed_func::<u32, u32>(&mut group.store, "horizon_in")
++        .map_err(|e| Refusal::Runtime(format!("horizon-v1 missing horizon_in: {e:#}")))?;
++    let hook_fn = instance
++        .get_typed_func::<i32, u64>(&mut group.store, "horizon_hook")
++        .map_err(|e| Refusal::Runtime(format!("horizon-v1 missing horizon_hook: {e:#}")))?;
++
++    let mut rt = HorizonV1Runtime {
++        id: mod_id.clone(),
++        inner: Mutex::new(HorizonV1Inner {
++            store: group.store,
++            memory: group.memory,
++            in_fn,
++            hook_fn,
++            poisoned: false,
++        }),
++        subscribed_ids: HashSet::new(),
++        subscribed_hook_ids: &[],
++    };
++
++    let (sub_names, sub_ids) = rt
++        .call_hook_wire(0, &[])
++        .map(|b| decode_horizon_subscriptions(&b))
++        .unwrap_or_else(|| (Vec::new(), HashSet::from([hook_id::REGISTER])));
++    let mut hook_ids: Vec<Option<HookId>> = sub_names
++        .iter()
++        .filter_map(|n| crate::boundary::hook_id(n))
++        .map(Some)
++        .collect();
++    if let Some(reg) = crate::boundary::hook_id("register") {
++        if !hook_ids.iter().any(|h| matches!(h, Some(x) if *x as usize == reg as usize)) {
++            hook_ids.push(Some(reg));
++        }
++    }
++    log::info!(
++        "horizon-v1: linked legacy .hmod {} ({}) with {} subscribed hook(s): {:?}",
++        mod_id,
++        package.manifest.version,
++        sub_names.len(),
++        sub_names
++    );
++    rt.subscribed_ids = sub_ids;
++    rt.subscribed_hook_ids = hook_ids.leak();
++
++    let id_static: &'static str = Box::leak(mod_id.into_boxed_str());
++    Ok(ModEntry::wasm(id_static, Box::new(HorizonV1Mod { rt: Arc::new(rt) })))
++}
++
++mod hook_id {
++    pub const REGISTER: i32 = 1;
++    pub const SERVER_TICK: i32 = 10;
++    pub const LEVEL_TICK_POST: i32 = 12;
++    pub const REGISTER_COMMANDS: i32 = 20;
++    pub const MENU_CLICKED: i32 = 22;
++    pub const MENU_CLOSED: i32 = 23;
++    pub const RIGHT_CLICK_BLOCK: i32 = 25;
++    pub const ATTACK_ENTITY: i32 = 31;
++    pub const PLAYER_TICK_POST: i32 = 41;
++    pub const PLAYER_LOGGED_IN: i32 = 51;
++    pub const PLAYER_LOGGED_OUT: i32 = 52;
++    pub const SCREEN_RENDER_POST: i32 = 59;
++    pub const SCREEN_MOUSE_BUTTON_PRESSED_PRE: i32 = 61;
++    pub const SCREEN_MOUSE_BUTTON_RELEASED_PRE: i32 = 62;
++    pub const SCREEN_KEY_PRESSED_PRE: i32 = 72;
++    pub const SCREEN_CHAR_TYPED_PRE: i32 = 73;
++    pub const COMPUTE_FOV: i32 = 77;
++    pub const MOUSE_SCROLLING: i32 = 91;
++    pub const CLIENT_TICK_POST: i32 = 333;
++    pub const CLIENT_TICK_PRE: i32 = 334;
++    pub const ITEM_ATTRIBUTE_MODIFIER: i32 = 462;
++    pub const PLAYER_BREAK_SPEED: i32 = 497;
++    pub const PLAYER_DESTROYED_BLOCK: i32 = 557;
++    pub const RIGHT_CLICK_ITEM: i32 = 588;
++    pub const SCREEN_RENDER_PRE: i32 = 595;
++}
++
++
++// ─── Opaque Key & Handle Tables (1-based u32 handles) ────────────────────────
++
++struct HandleTable<T: Copy> {
++    items: Mutex<Vec<T>>,
++}
++
++impl<T: Copy> HandleTable<T> {
++    const fn new() -> Self {
++        Self {
++            items: Mutex::new(Vec::new()),
++        }
++    }
++
++    fn insert(&self, value: T) -> u32 {
++        let mut guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
++        guard.push(value);
++        guard.len() as u32
++    }
++
++    fn get(&self, handle: u32) -> Option<T> {
++        if handle == 0 {
++            return None;
++        }
++        let guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
++        guard.get((handle - 1) as usize).copied()
++    }
++}
++
++static BET_KEYS: HandleTable<BlockEntityTypeKey> = HandleTable::new();
++static BLOCK_KEYS: HandleTable<BlockKey> = HandleTable::new();
++static ITEM_KEYS: HandleTable<ItemKey> = HandleTable::new();
++static MENU_REFS: HandleTable<MenuRef> = HandleTable::new();
++static PLAYER_REFS: HandleTable<PlayerRef> = HandleTable::new();
++
++// ─── Manual Wire Encoders for Non-Wire Context/View Structs ──────────────────
++
++fn put_registration_context(w: &mut Writer, ctx: &RegistrationContext) {
++    // data: Option<RegistrationData> -> None
++    w.put(&0u8);
++    // runtime: Option<RuntimeEnvironment> -> Some
++    w.put(&1u8);
++    let dist_tag: u32 = match ctx.dist() {
++        Dist::Client => 0,
++        _ => 1,
++    };
++    w.put(&dist_tag);
++    w.put_str(ctx.game_version());
++    w.put_str(ctx.sunrise_version());
++    w.put(&ctx.game_tests_enabled());
++    // startup: Option<Arc<dyn StartupScreen>> -> None
++    w.put(&0u8);
++}
++
++fn put_lifecycle_context(w: &mut Writer, ctx: &LifecycleContext) {
++    // authority discriminant (0 = default/integrated)
++    w.put(&0u32);
++    w.put(&ctx.epoch);
++    w.put(&ctx.tick);
++}
++
++fn put_screen_view(w: &mut Writer, screen: &ScreenView<'_>) {
++    w.put_str(screen.id);
++    w.put_opt::<&str>(None);
++    w.put_opt(screen.menu);
++    w.put_opt(screen.title);
++    w.put(&screen.rect);
++    w.put(&(screen.slots as u32));
++    w.put(&screen.mouse);
++    w.put(&screen.partial_tick);
++    w.put(&0u32);
++}
++
++fn put_block_click(w: &mut Writer, click: &BlockClick<'_>) {
++    w.put(&click.side);
++    w.put(&click.dimension);
++    w.put(&click.pos);
++    w.put(&click.hit);
++    w.put(&click.hand);
++    w.put_opt(click.stack);
++    w.put(&click.player);
++    w.put(&click.player_entity_id);
++}
++
++fn put_item_click(w: &mut Writer, click: &ItemClick<'_>) {
++    w.put(&click.side);
++    w.put(&click.dimension);
++    w.put(&click.pos);
++    w.put(&click.hand);
++    w.put(click.stack);
++    w.put(&click.player);
++    w.put(&click.player_entity_id);
++}
++
++
++// ─── Thread-local Active Host Scope (RAII-guarded) ───────────────────────────
++
++#[derive(Default, Clone)]
++struct ActiveScope {
++    registrar: Option<*mut dyn Registrar>,
++    server_mut: Option<*mut dyn ServerHost>,
++    server: Option<*const dyn ServerHost>,
++    client_mut: Option<*mut dyn ClientHost>,
++    client: Option<*const dyn ClientHost>,
++    draw: Option<*mut dyn DrawContext>,
++    runtime: Option<Arc<HorizonV1Runtime>>,
++}
++
++thread_local! {
++    static ACTIVE_SCOPE: RefCell<ActiveScope> = RefCell::new(ActiveScope::default());
++    static WARNED_OPS: RefCell<HashSet<i32>> = RefCell::new(HashSet::new());
++}
++
++struct ScopeGuard {
++    prev: ActiveScope,
++}
++
++impl ScopeGuard {
++    fn push(next: ActiveScope) -> Self {
++        let prev = ACTIVE_SCOPE.with(|cell| {
++            let prev = cell.borrow().clone();
++            *cell.borrow_mut() = next;
++            prev
++        });
++        Self { prev }
++    }
++}
++
++impl Drop for ScopeGuard {
++    fn drop(&mut self) {
++        ACTIVE_SCOPE.with(|cell| {
++            *cell.borrow_mut() = self.prev.clone();
++        });
++    }
++}
++
++impl ActiveScope {
++    fn from_registrar(r: &mut dyn Registrar, rt: &Arc<HorizonV1Runtime>) -> Self {
++        let ptr: *mut (dyn Registrar + '_) = r;
++        let ptr: *mut (dyn Registrar + 'static) = unsafe { std::mem::transmute(ptr) };
++        Self { registrar: Some(ptr), runtime: Some(rt.clone()), ..Self::default() }
++    }
++    fn from_server_mut(h: &mut dyn ServerHost, rt: &Arc<HorizonV1Runtime>) -> Self {
++        let ptr: *mut (dyn ServerHost + '_) = h;
++        let ptr: *mut (dyn ServerHost + 'static) = unsafe { std::mem::transmute(ptr) };
++        Self { server_mut: Some(ptr), runtime: Some(rt.clone()), ..Self::default() }
++    }
++    fn from_server(h: &dyn ServerHost, rt: &Arc<HorizonV1Runtime>) -> Self {
++        let ptr: *const (dyn ServerHost + '_) = h;
++        let ptr: *const (dyn ServerHost + 'static) = unsafe { std::mem::transmute(ptr) };
++        Self { server: Some(ptr), runtime: Some(rt.clone()), ..Self::default() }
++    }
++    fn from_client_mut(h: &mut dyn ClientHost, rt: &Arc<HorizonV1Runtime>) -> Self {
++        let ptr: *mut (dyn ClientHost + '_) = h;
++        let ptr: *mut (dyn ClientHost + 'static) = unsafe { std::mem::transmute(ptr) };
++        Self { client_mut: Some(ptr), runtime: Some(rt.clone()), ..Self::default() }
++    }
++    fn from_client(h: &dyn ClientHost, rt: &Arc<HorizonV1Runtime>) -> Self {
++        let ptr: *const (dyn ClientHost + '_) = h;
++        let ptr: *const (dyn ClientHost + 'static) = unsafe { std::mem::transmute(ptr) };
++        Self { client: Some(ptr), runtime: Some(rt.clone()), ..Self::default() }
++    }
++    fn from_client_draw(h: &dyn ClientHost, d: &mut dyn DrawContext, rt: &Arc<HorizonV1Runtime>) -> Self {
++        let h_ptr: *const (dyn ClientHost + '_) = h;
++        let h_ptr: *const (dyn ClientHost + 'static) = unsafe { std::mem::transmute(h_ptr) };
++        let d_ptr: *mut (dyn DrawContext + '_) = d;
++        let d_ptr: *mut (dyn DrawContext + 'static) = unsafe { std::mem::transmute(d_ptr) };
++        Self { client: Some(h_ptr), draw: Some(d_ptr), runtime: Some(rt.clone()), ..Self::default() }
++    }
++    fn from_host_side(h: HostSide<'_>, rt: &Arc<HorizonV1Runtime>) -> Self {
++        match h {
++            HostSide::Server(s) => Self::from_server_mut(s, rt),
++            HostSide::Client(c) => Self::from_client_mut(c, rt),
++        }
++    }
++}
++
++// ─── Proxy Part Implementations for Guest Registrations ──────────────────────
++
++struct WasmProxyBlockPart;
++
++#[mod_api::sunrise_part]
++impl BlockPart for WasmProxyBlockPart {}
++
++struct WasmProxyBlockEntityPart;
++
++#[mod_api::sunrise_part]
++impl BlockPart for WasmProxyBlockEntityPart {}
++
++#[mod_api::sunrise_part]
++impl BlockEntityPart for WasmProxyBlockEntityPart {}
++
++struct WasmProxyItemPart;
++
++#[mod_api::sunrise_part]
++impl ItemPart for WasmProxyItemPart {}
++
++struct WasmProxyMenuPart {
++    rt: Option<Arc<HorizonV1Runtime>>,
++}
++
++#[mod_api::sunrise_part]
++impl MenuPart for WasmProxyMenuPart {}
++
++fn leak_kind_str(s: String) -> &'static str {
++    Box::leak(s.into_boxed_str())
++}
++
++fn with_scope<R>(f: impl FnOnce(ActiveScope) -> R) -> R {
++    let scope = ACTIVE_SCOPE.with(|cell| cell.borrow().clone());
++    f(scope)
++}
++
++fn ok_unit() -> Vec<u8> {
++    vec![0u8]
++}
++
++fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
++    // Special Horizon ABI v1 panic / diagnostic channel.
++    if op == -253 {
++        let mut r = Reader::new(req);
++        if let Ok(msg) = r.take::<String>() {
++            log::error!("[hmod-panic] {msg}");
++        }
++        return Vec::new();
++    }
++
++    let mut r = Reader::new(req);
++    let mut w = Writer::new();
++
++    match op {
++        // ── Registrars (1163..1225) ──────────────────────────────────────────
++        1165 => {
++            // BlockEntitiesRegistrar::declare_block_entity_type(path: String, blocks: Vec<String>) -> BlockEntityTypeKey
++            if let (Ok(path), Ok(blocks)) = (r.take::<String>(), r.take::<Vec<String>>()) {
++                if let Some(key) = with_scope(|s| {
++                    s.registrar
++                        .map(|p| unsafe { (&mut *p).declare_block_entity_type(&path, blocks) })
++                }) {
++                    w.put(&BET_KEYS.insert(key));
++                    return w.into_bytes();
++                }
++            }
++            w.put(&0u32);
++            w.into_bytes()
++        }
++        1166 => {
++            // BlockEntitiesRegistrar::attach_block_entity_part(key, kind, ...) -> Result<(), BlockEntityPartError>
++            if let (Ok(h), Ok(kind)) = (r.take::<u32>(), r.take::<String>()) {
++                if let Some(key) = BET_KEYS.get(h) {
++                    let res = with_scope(|s| {
++                        s.registrar.map(|p| unsafe {
++                            (&mut *p).attach_block_entity_part(
++                                &key,
++                                leak_kind_str(kind),
++                                Arc::new(WasmProxyBlockEntityPart),
++                            )
++                        })
++                    });
++                    if let Some(Err(err)) = res {
++                        log::warn!("wasm-bridge: attach_block_entity_part refused: {err:?}");
++                    }
++                }
++            }
++            ok_unit()
++        }
++        1169 => {
++            // BlocksRegistrar::block_key(id: String) -> BlockKey
++            if let Ok(id) = r.take::<String>() {
++                if let Some(key) =
++                    with_scope(|s| s.registrar.map(|p| unsafe { (&mut *p).block_key(&id) }))
++                {
++                    w.put(&BLOCK_KEYS.insert(key));
++                    return w.into_bytes();
++                }
++            }
++            w.put(&0u32);
++            w.into_bytes()
++        }
++        1170 => {
++            // BlocksRegistrar::attach_block_part(block: BlockKey, kind: String, ...)
++            if let (Ok(h), Ok(kind)) = (r.take::<u32>(), r.take::<String>()) {
++                if let Some(block) = BLOCK_KEYS.get(h) {
++                    with_scope(|s| {
++                        if let Some(p) = s.registrar {
++                            unsafe {
++                                (&mut *p).attach_block_part(
++                                    block,
++                                    leak_kind_str(kind),
++                                    Arc::new(WasmProxyBlockPart),
++                                );
++                            }
++                        }
++                    });
++                }
++            }
++            ok_unit()
++        }
++        1171 => {
++            // BlocksRegistrar::attach_block_part_tag(tag: String, kind: String, ...)
++            if let (Ok(tag), Ok(kind)) = (r.take::<String>(), r.take::<String>()) {
++                with_scope(|s| {
++                    if let Some(p) = s.registrar {
++                        unsafe {
++                            (&mut *p).attach_block_part_tag(
++                                &tag,
++                                leak_kind_str(kind),
++                                Arc::new(WasmProxyBlockPart),
++                            );
++                        }
++                    }
++                });
++            }
++            ok_unit()
++        }
++        1181 => {
++            // RecipeSerializersRegistrar::add_recipe_serializer(name, recipe_type, ...)
++            ok_unit()
++        }
++        1182 => {
++            // RecipeSerializersRegistrar::register_recipe_type(id: String)
++            if let Ok(id) = r.take::<String>() {
++                with_scope(|s| {
++                    if let Some(p) = s.registrar {
++                        unsafe { (&mut *p).register_recipe_type(&id) };
++                    }
++                });
++            }
++            ok_unit()
++        }
++        1185 => {
++            // CustomStatsRegistrar::register_custom_stat(id: String)
++            if let Ok(id) = r.take::<String>() {
++                with_scope(|s| {
++                    if let Some(p) = s.registrar {
++                        unsafe { (&mut *p).register_custom_stat(&id) };
++                    }
++                });
++            }
++            ok_unit()
++        }
++        1187 => {
++            // DefaultCapabilitiesRegistrar::block_container(block: BlockKey, container: ModContainer)
++            if let (Ok(h), Ok(container)) = (r.take::<u32>(), r.take::<ModContainer>()) {
++                if let Some(block) = BLOCK_KEYS.get(h) {
++                    with_scope(|s| {
++                        if let Some(p) = s.registrar {
++                            unsafe { (&mut *p).block_container(&block, container) };
++                        }
++                    });
++                }
++            }
++            ok_unit()
++        }
++        1188 => {
++            // DefaultCapabilitiesRegistrar::block_fluids(block: BlockKey, fluids: ModFluidTanks)
++            if let (Ok(h), Ok(fluids)) = (r.take::<u32>(), r.take::<ModFluidTanks>()) {
++                if let Some(block) = BLOCK_KEYS.get(h) {
++                    with_scope(|s| {
++                        if let Some(p) = s.registrar {
++                            unsafe { (&mut *p).block_fluids(&block, fluids) };
++                        }
++                    });
++                }
++            }
++            ok_unit()
++        }
++        1189 => {
++            // DefaultCapabilitiesRegistrar::block_energy(block: BlockKey, energy: ModEnergyBuffer)
++            if let (Ok(h), Ok(energy)) = (r.take::<u32>(), r.take::<ModEnergyBuffer>()) {
++                if let Some(block) = BLOCK_KEYS.get(h) {
++                    with_scope(|s| {
++                        if let Some(p) = s.registrar {
++                            unsafe { (&mut *p).block_energy(&block, energy) };
++                        }
++                    });
++                }
++            }
++            ok_unit()
++        }
++        1205 => {
++            // ItemsRegistrar::item_key(id: String) -> ItemKey
++            if let Ok(id) = r.take::<String>() {
++                if let Some(key) =
++                    with_scope(|s| s.registrar.map(|p| unsafe { (&mut *p).item_key(&id) }))
++                {
++                    w.put(&ITEM_KEYS.insert(key));
++                    return w.into_bytes();
++                }
++            }
++            w.put(&0u32);
++            w.into_bytes()
++        }
++        1206 => {
++            // ItemsRegistrar::attach_item_part(item: ItemKey, kind: String, ...)
++            if let (Ok(h), Ok(kind)) = (r.take::<u32>(), r.take::<String>()) {
++                if let Some(item) = ITEM_KEYS.get(h) {
++                    with_scope(|s| {
++                        if let Some(p) = s.registrar {
++                            unsafe {
++                                (&mut *p).attach_item_part(
++                                    item,
++                                    leak_kind_str(kind),
++                                    Arc::new(WasmProxyItemPart),
++                                );
++                            }
++                        }
++                    });
++                }
++            }
++            ok_unit()
++        }
++        1207 => {
++            // ItemsRegistrar::attach_item_part_tag(tag: String, kind: String, ...)
++            if let (Ok(tag), Ok(kind)) = (r.take::<String>(), r.take::<String>()) {
++                with_scope(|s| {
++                    if let Some(p) = s.registrar {
++                        unsafe {
++                            (&mut *p).attach_item_part_tag(
++                                &tag,
++                                leak_kind_str(kind),
++                                Arc::new(WasmProxyItemPart),
++                            );
++                        }
++                    }
++                });
++            }
++            ok_unit()
++        }
++        1213 => {
++            // MenusRegistrar::attach_menu_part(menu: String, kind: String, ...)
++            if let (Ok(menu), Ok(kind)) = (r.take::<String>(), r.take::<String>()) {
++                with_scope(|s| {
++                    if let Some(p) = s.registrar {
++                        unsafe {
++                            (&mut *p).attach_menu_part(
++                                &menu,
++                                leak_kind_str(kind),
++                                Arc::new(WasmProxyMenuPart { rt: s.runtime.clone() }),
++                            );
++                        }
++                    }
++                });
++            }
++            ok_unit()
++        }
++        1222 => {
++            // SettingsRegistrar::register_setting(spec: SettingSpec) -> Result<SettingKey, SettingError>
++            if let Ok(spec) = r.take::<SettingSpec>() {
++                let res = with_scope(|s| {
++                    s.registrar
++                        .map(|p| unsafe { (&mut *p).register_setting(spec) })
++                });
++                match res {
++                    Some(Ok(_key)) => {
++                        w.put(&0u8);
++                        w.put(&1u32);
++                        return w.into_bytes();
++                    }
++                    Some(Err(err)) => {
++                        w.put(&1u8);
++                        w.put(&err);
++                        return w.into_bytes();
++                    }
++                    None => {}
++                }
++            }
++            ok_unit()
++        }
++
++        // ── DrawContext (1032..1054) ─────────────────────────────────────────
++        1032 => {
++            // DrawContext::size() -> [f32; 2]
++            let sz = with_scope(|s| {
++                s.draw
++                    .map(|p| unsafe { (&*p).size() })
++                    .unwrap_or([0.0, 0.0])
++            });
++            w.put(&sz);
++            w.into_bytes()
++        }
++        1033 => {
++            // DrawContext::item_model(item, model, at, size) -> bool
++            let ok = if let (Ok(h), Ok(model), Ok(at), Ok(size)) = (
++                r.take::<u32>(),
++                r.take::<String>(),
++                r.take::<[f32; 2]>(),
++                r.take::<f32>(),
++            ) {
++                ITEM_KEYS
++                    .get(h)
++                    .and_then(|item| {
++                        with_scope(|s| {
++                            s.draw
++                                .map(|p| unsafe { (&mut *p).item_model(item, &model, at, size) })
++                        })
++                    })
++                    .unwrap_or(false)
++            } else {
++                false
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++        1034 => {
++            // DrawContext::quad(points, argb)
++            if let (Ok(points), Ok(argb)) = (r.take::<[[f32; 2]; 4]>(), r.take::<u32>()) {
++                with_scope(|s| {
++                    if let Some(p) = s.draw {
++                        unsafe { (&mut *p).quad(points, argb) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        1035 => {
++            // DrawContext::fill(rect, argb)
++            if let (Ok(rect), Ok(argb)) = (r.take::<[f32; 4]>(), r.take::<u32>()) {
++                with_scope(|s| {
++                    if let Some(p) = s.draw {
++                        unsafe { (&mut *p).fill(rect, argb) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        1036 => {
++            // DrawContext::fill_gradient(rect, top, bottom)
++            if let (Ok(rect), Ok(top), Ok(bottom)) =
++                (r.take::<[f32; 4]>(), r.take::<u32>(), r.take::<u32>())
++            {
++                with_scope(|s| {
++                    if let Some(p) = s.draw {
++                        unsafe { (&mut *p).fill_gradient(rect, top, bottom) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        1037 => {
++            // DrawContext::sprite(name, src, dst, tint) -> bool
++            let ok = if let (Ok(name), Ok(src), Ok(dst), Ok(tint)) = (
++                r.take::<String>(),
++                r.take::<[f32; 4]>(),
++                r.take::<[f32; 4]>(),
++                r.take::<Option<u32>>(),
++            ) {
++                with_scope(|s| {
++                    s.draw
++                        .map(|p| unsafe { (&mut *p).sprite(&name, src, dst, tint) })
++                        .unwrap_or(false)
++                })
++            } else {
++                false
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++        1038 => {
++            // DrawContext::item(item, at, size) -> bool
++            let ok = if let (Ok(h), Ok(at), Ok(size)) =
++                (r.take::<u32>(), r.take::<[f32; 2]>(), r.take::<f32>())
++            {
++                ITEM_KEYS
++                    .get(h)
++                    .and_then(|item| {
++                        with_scope(|s| {
++                            s.draw.map(|p| unsafe { (&mut *p).item(item, at, size) })
++                        })
++                    })
++                    .unwrap_or(false)
++            } else {
++                false
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++        1039 => {
++            // DrawContext::text(text, at, argb, shadow)
++            if let (Ok(text), Ok(at), Ok(argb), Ok(shadow)) = (
++                r.take::<String>(),
++                r.take::<[f32; 2]>(),
++                r.take::<u32>(),
++                r.take::<bool>(),
++            ) {
++                with_scope(|s| {
++                    if let Some(p) = s.draw {
++                        unsafe { (&mut *p).text(&text, at, argb, shadow) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        1040 => {
++            // DrawContext::item_stack(stack, at, size) -> bool
++            let ok = if let (Ok(stack), Ok(at), Ok(size)) = (
++                r.take::<ItemStack>(),
++                r.take::<[f32; 2]>(),
++                r.take::<f32>(),
++            ) {
++                with_scope(|s| {
++                    s.draw
++                        .map(|p| unsafe { (&mut *p).item_stack(&stack, at, size) })
++                        .unwrap_or(false)
++                })
++            } else {
++                false
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++        1042 => {
++            // DrawContext::gui_nine_slice(sprite, rect, color)
++            if let (Ok(sprite), Ok(rect), Ok(color)) =
++                (r.take::<String>(), r.take::<[f32; 4]>(), r.take::<u32>())
++            {
++                with_scope(|s| {
++                    if let Some(p) = s.draw {
++                        unsafe { (&mut *p).gui_nine_slice(&sprite, rect, color) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        1043 => {
++            // DrawContext::gui_tooltip(lines: Vec<Text>, at: [f32; 2]) -> Result<(), TextFormError>
++            if let (Ok(lines), Ok(at)) = (r.take::<Vec<Text>>(), r.take::<[f32; 2]>()) {
++                if let Some(res) = with_scope(|s| {
++                    s.draw
++                        .map(|p| unsafe { (&mut *p).gui_tooltip(&lines, at) })
++                }) {
++                    w.put(&res);
++                    return w.into_bytes();
++                }
++            }
++            ok_unit()
++        }
++        1044 => {
++            // DrawContext::text_width(text) -> f32
++            let width = if let Ok(text) = r.take::<String>() {
++                with_scope(|s| {
++                    s.draw
++                        .map(|p| unsafe { (&*p).text_width(&text) })
++                        .unwrap_or(0.0)
++                })
++            } else {
++                0.0
++            };
++            w.put(&width);
++            w.into_bytes()
++        }
++        1045 => {
++            // DrawContext::fluid(fluid, at, size)
++            if let (Ok(fluid), Ok(at), Ok(size)) =
++                (r.take::<String>(), r.take::<[f32; 2]>(), r.take::<f32>())
++            {
++                with_scope(|s| {
++                    if let Some(p) = s.draw {
++                        unsafe { (&mut *p).fluid(&fluid, at, size) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        1050 => {
++            // DrawContext::draw_menu_background(rect, in_world)
++            if let (Ok(rect), Ok(in_world)) = (r.take::<[f32; 4]>(), r.take::<bool>()) {
++                with_scope(|s| {
++                    if let Some(p) = s.draw {
++                        unsafe { (&mut *p).draw_menu_background(rect, in_world) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        1051 => {
++            // DrawContext::tiled_sprite(sprite, rect, size, argb) -> bool
++            let ok = if let (Ok(sprite), Ok(rect), Ok(size), Ok(argb)) = (
++                r.take::<String>(),
++                r.take::<[f32; 4]>(),
++                r.take::<f32>(),
++                r.take::<u32>(),
++            ) {
++                with_scope(|s| {
++                    s.draw
++                        .map(|p| unsafe { (&mut *p).tiled_sprite(&sprite, rect, size, argb) })
++                        .unwrap_or(false)
++                })
++            } else {
++                false
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++        1052 => {
++            // DrawContext::gui_draw_item_with(stack, at, text)
++            if let (Ok(stack), Ok(at), Ok(text)) = (
++                r.take::<ItemStack>(),
++                r.take::<[f32; 2]>(),
++                r.take::<Option<String>>(),
++            ) {
++                with_scope(|s| {
++                    if let Some(p) = s.draw {
++                        unsafe { (&mut *p).gui_draw_item_with(&stack, at, text.as_deref()) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++
++        // ── Screens (239..254) ───────────────────────────────────────────────
++        239 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).screen_pos() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).screen_pos() }))
++                    .flatten()
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        241 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).screen_exclusion() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).screen_exclusion() }))
++                    .unwrap_or_default()
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        242 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).screen_hovered_item() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).screen_hovered_item() }))
++                    .flatten()
++                    .map(|k| ItemStack::of(k))
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        243 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).apply_screen_blur() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).apply_screen_blur() }))
++                    .unwrap_or(false)
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        244 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).menu_blur_radius() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).menu_blur_radius() }))
++                    .unwrap_or(0.0)
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        245 => {
++            let ok = if let Ok(id) = r.take::<String>() {
++                with_scope(|s| {
++                    s.client_mut
++                        .map(|p| unsafe { (&mut *p).mod_screen_open(&id) })
++                        .unwrap_or(false)
++                })
++            } else {
++                false
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++        246 => {
++            if let Ok(id) = r.take::<String>() {
++                with_scope(|s| {
++                    if let Some(p) = s.client_mut {
++                        unsafe { (&mut *p).mod_screen_close(&id) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        247 => {
++            let ok = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&mut *p).close_screen() })
++                    .unwrap_or(false)
++            });
++            w.put(&ok);
++            w.into_bytes()
++        }
++        248 => {
++            let ok = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&mut *p).open_inventory() })
++                    .unwrap_or(false)
++            });
++            w.put(&ok);
++            w.into_bytes()
++        }
++        250 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).mod_screen().map(str::to_owned) })
++                    .or_else(|| {
++                        s.client
++                            .map(|p| unsafe { (&*p).mod_screen().map(str::to_owned) })
++                    })
++                    .flatten()
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        251 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).screen_title() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).screen_title() }))
++                    .flatten()
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        252 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).window_focused() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).window_focused() }))
++                    .unwrap_or(true)
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++
++        // ── Client Input & View (141..152, 180) ──────────────────────────────
++        141 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).cursor() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).cursor() }))
++                    .unwrap_or([0.0, 0.0])
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        143 => {
++            let v = if let Ok(key) = r.take::<String>() {
++                with_scope(|s| {
++                    s.client_mut
++                        .map(|p| unsafe { (&*p).is_key_down(&key) })
++                        .or_else(|| s.client.map(|p| unsafe { (&*p).is_key_down(&key) }))
++                        .unwrap_or(false)
++                })
++            } else {
++                false
++            };
++            w.put(&v);
++            w.into_bytes()
++        }
++        144 => {
++            let _ = r.take::<String>();
++            w.put(&false);
++            w.into_bytes()
++        }
++        145 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).playing() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).playing() }))
++                    .unwrap_or(false)
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        149 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).millis() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).millis() }))
++                    .unwrap_or(0)
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        150 => {
++            let v: u32 = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).modifiers().bits })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).modifiers().bits }))
++                    .unwrap_or(0)
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        151 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).clipboard_text() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).clipboard_text() }))
++                    .unwrap_or_default()
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        152 => {
++            let ok = if let Ok(text) = r.take::<String>() {
++                with_scope(|s| {
++                    s.client_mut
++                        .map(|p| unsafe { (&mut *p).set_clipboard_text(&text) })
++                        .unwrap_or(false)
++                })
++            } else {
++                false
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++        180 => {
++            let v = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).is_paused() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).is_paused() }))
++                    .unwrap_or(false)
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++
++        // ── Menus & Players via Backend (217, 564..573, 916, 1028..1030) ─────
++        217 => {
++            let h = with_scope(|s| {
++                s.client_mut
++                    .map(|p| unsafe { (&*p).local_player() })
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).local_player() }))
++                    .flatten()
++            })
++            .map(|pr| PLAYER_REFS.insert(pr));
++            w.put(&h);
++            w.into_bytes()
++        }
++        564 => {
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| MENU_REFS.get(h))
++                .and_then(|menu| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe { menu.container_id(&*p) })
++                            .or_else(|| {
++                                s.server
++                                    .and_then(|p| unsafe { menu.container_id(&*p) })
++                            })
++                            .or_else(|| {
++                                s.client_mut
++                                    .and_then(|p| unsafe { menu.container_id(&*p) })
++                            })
++                            .or_else(|| {
++                                s.client
++                                    .and_then(|p| unsafe { menu.container_id(&*p) })
++                            })
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        565 => {
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| MENU_REFS.get(h))
++                .and_then(|menu| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe { menu.kind(&*p) })
++                            .or_else(|| {
++                                s.server
++                                    .and_then(|p| unsafe { menu.kind(&*p) })
++                            })
++                            .or_else(|| {
++                                s.client_mut
++                                    .and_then(|p| unsafe { menu.kind(&*p) })
++                            })
++                            .or_else(|| {
++                                s.client
++                                    .and_then(|p| unsafe { menu.kind(&*p) })
++                            })
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        566 => {
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| MENU_REFS.get(h))
++                .and_then(|menu| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe { menu.slot_count(&*p) })
++                            .or_else(|| {
++                                s.server
++                                    .and_then(|p| unsafe { menu.slot_count(&*p) })
++                            })
++                            .or_else(|| {
++                                s.client_mut
++                                    .and_then(|p| unsafe { menu.slot_count(&*p) })
++                            })
++                            .or_else(|| {
++                                s.client
++                                    .and_then(|p| unsafe { menu.slot_count(&*p) })
++                            })
++                    })
++                })
++                .map(|n| n as u32);
++            w.put(&v);
++            w.into_bytes()
++        }
++        567 => {
++            let v = match (r.take::<u32>(), r.take::<u32>()) {
++                (Ok(h), Ok(slot)) => MENU_REFS.get(h).and_then(|menu| {
++                    let slot = slot as usize;
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe { menu.slot(&*p, slot) })
++                            .or_else(|| {
++                                s.server
++                                    .and_then(|p| unsafe { menu.slot(&*p, slot) })
++                            })
++                            .or_else(|| {
++                                s.client_mut
++                                    .and_then(|p| unsafe { menu.slot(&*p, slot) })
++                            })
++                            .or_else(|| {
++                                s.client
++                                    .and_then(|p| unsafe { menu.slot(&*p, slot) })
++                            })
++                    })
++                }),
++                _ => None,
++            };
++            w.put(&v);
++            w.into_bytes()
++        }
++        568 => {
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| MENU_REFS.get(h))
++                .and_then(|menu| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe { menu.carried(&*p) })
++                            .or_else(|| {
++                                s.server
++                                    .and_then(|p| unsafe { menu.carried(&*p) })
++                            })
++                            .or_else(|| {
++                                s.client_mut
++                                    .and_then(|p| unsafe { menu.carried(&*p) })
++                            })
++                            .or_else(|| {
++                                s.client
++                                    .and_then(|p| unsafe { menu.carried(&*p) })
++                            })
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        916 => {
++            let ok = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| MENU_REFS.get(h))
++                .and_then(|menu| {
++                    with_scope(|s| {
++                        s.server_mut.and_then(|p| unsafe {
++                            Some(menu.close_container(&mut *p))
++                        })
++                    })
++                })
++                .unwrap_or(false);
++            w.put(&ok);
++            w.into_bytes()
++        }
++        1028 => {
++            let ok = match (r.take::<u32>(), r.take::<Vec<MenuClick>>()) {
++                (Ok(h), Ok(clicks)) => MENU_REFS
++                    .get(h)
++                    .and_then(|menu| {
++                        with_scope(|s| {
++                            s.client_mut.and_then(|p| unsafe {
++                                Some(menu.click(&mut *p, &clicks))
++                            })
++                        })
++                    })
++                    .unwrap_or(false),
++                _ => false,
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++        1029 => {
++            let ok = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| MENU_REFS.get(h))
++                .and_then(|menu| {
++                    with_scope(|s| {
++                        s.client_mut.and_then(|p| unsafe {
++                            Some(menu.close(&mut *p))
++                        })
++                    })
++                })
++                .unwrap_or(false);
++            w.put(&ok);
++            w.into_bytes()
++        }
++        1030 => {
++            let ok = match (r.take::<u32>(), r.take::<i32>()) {
++                (Ok(h), Ok(button)) => MENU_REFS
++                    .get(h)
++                    .and_then(|menu| {
++                        with_scope(|s| {
++                            s.client_mut.and_then(|p| unsafe {
++                                Some(menu.click_button(&mut *p, button))
++                            })
++                        })
++                    })
++                    .unwrap_or(false),
++                _ => false,
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++
++        // ── Common Items & Players (29, 31, 60, 213, 638, 642, 643) ──────────
++        29 => {
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| ITEM_KEYS.get(h))
++                .and_then(|item| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { (&*p).max_stack_size(item) })
++                            .or_else(|| s.server.map(|p| unsafe { (&*p).max_stack_size(item) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).max_stack_size(item) }))
++                            .or_else(|| s.client.map(|p| unsafe { (&*p).max_stack_size(item) }))
++                            .flatten()
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        31 => {
++            let v = r
++                .take::<Identifier>()
++                .ok()
++                .and_then(|id| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { (&*p).item_key(&id) })
++                            .or_else(|| s.server.map(|p| unsafe { (&*p).item_key(&id) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).item_key(&id) }))
++                            .or_else(|| s.client.map(|p| unsafe { (&*p).item_key(&id) }))
++                            .flatten()
++                    })
++                })
++                .map(|k| ITEM_KEYS.insert(k));
++            w.put(&v);
++            w.into_bytes()
++        }
++        60 => {
++            let v = r
++                .take::<u128>()
++                .ok()
++                .and_then(|uuid| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { (&*p).player(uuid) })
++                            .or_else(|| s.server.map(|p| unsafe { (&*p).player(uuid) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).player(uuid) }))
++                            .or_else(|| s.client.map(|p| unsafe { (&*p).player(uuid) }))
++                            .flatten()
++                    })
++                })
++                .map(|pr| PLAYER_REFS.insert(pr));
++            w.put(&v);
++            w.into_bytes()
++        }
++        213 => {
++            let v = r.take::<ItemStack>().ok().and_then(|stack| {
++                with_scope(|s| {
++                    s.client_mut
++                        .map(|p| unsafe { (&*p).hover_name(&stack) })
++                        .or_else(|| s.client.map(|p| unsafe { (&*p).hover_name(&stack) }))
++                        .and_then(|res| res.ok())
++                })
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        638 => {
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| PLAYER_REFS.get(h))
++                .and_then(|player| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe {
++                                player.name(&*p)
++                            })
++                            .or_else(|| {
++                                s.server.and_then(|p| unsafe {
++                                    player.name(&*p)
++                                })
++                            })
++                            .or_else(|| {
++                                s.client_mut.and_then(|p| unsafe {
++                                    player.name(&*p)
++                                })
++                            })
++                            .or_else(|| {
++                                s.client.and_then(|p| unsafe {
++                                    player.name(&*p)
++                                })
++                            })
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        642 => {
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| PLAYER_REFS.get(h))
++                .and_then(|player| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe { player.selected_slot(&*p) })
++                            .or_else(|| {
++                                s.server.and_then(|p| unsafe {
++                                    player.selected_slot(&*p)
++                                })
++                            })
++                            .or_else(|| {
++                                s.client_mut.and_then(|p| unsafe {
++                                    player.selected_slot(&*p)
++                                })
++                            })
++                            .or_else(|| {
++                                s.client.and_then(|p| unsafe {
++                                    player.selected_slot(&*p)
++                                })
++                            })
++                    })
++                })
++                .map(|n| n as u32);
++            w.put(&v);
++            w.into_bytes()
++        }
++        643 => {
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| PLAYER_REFS.get(h))
++                .and_then(|player| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe { player.container_menu(&*p) })
++                            .or_else(|| {
++                                s.server.and_then(|p| unsafe {
++                                    player.container_menu(&*p)
++                                })
++                            })
++                            .or_else(|| {
++                                s.client_mut.and_then(|p| unsafe {
++                                    player.container_menu(&*p)
++                                })
++                            })
++                            .or_else(|| {
++                                s.client.and_then(|p| unsafe {
++                                    player.container_menu(&*p)
++                                })
++                            })
++                    })
++                })
++                .map(|m| MENU_REFS.insert(m));
++            w.put(&v);
++            w.into_bytes()
++        }
++
++        _ => {
++            WARNED_OPS.with(|set| {
++                if set.borrow_mut().insert(op) {
++                    log::debug!(
++                        "wasm-bridge: unhandled horizon host op={op} (req_len={})",
++                        req.len()
++                    );
++                }
++            });
++            Vec::new()
++        }
++    }
++}
++
++
++// ─── Synthetic `Hooks` Implementation Forwarding to Browser WASM Guests ──────
++
++pub(crate) struct HorizonV1Mod {
++    rt: Arc<HorizonV1Runtime>,
++}
++
++impl mod_api::Hooks for HorizonV1Mod {
++    fn subscribed(&self) -> &'static [Option<HookId>] {
++        self.rt.subscribed_hook_ids
++    }
++
++    fn register(&self, registrar: &mut dyn Registrar, ctx: &RegistrationContext) {
++        if !self.rt.has_hook(hook_id::REGISTER) {
++            return;
++        }
++        let mut w = Writer::new();
++        put_registration_context(&mut w, ctx);
++        let _guard = ScopeGuard::push(ActiveScope::from_registrar(registrar, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::REGISTER, &w.into_bytes());
++    }
++
++    fn register_commands(
++        &self,
++        host: &mut dyn ServerHost,
++        _event: &mut RegisterCommandsEvent<'_>,
++    ) {
++        if !self.rt.has_hook(hook_id::REGISTER_COMMANDS) {
++            return;
++        }
++        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::REGISTER_COMMANDS, &[]);
++    }
++
++    fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
++        if !self.rt.has_hook(hook_id::SERVER_TICK) {
++            return;
++        }
++        let mut w = Writer::new();
++        put_lifecycle_context(&mut w, event.context);
++        w.put(&event.phase);
++        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::SERVER_TICK, &w.into_bytes());
++    }
++
++    fn client_tick_pre(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
++        if !self.rt.has_hook(hook_id::CLIENT_TICK_PRE) {
++            return;
++        }
++        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::CLIENT_TICK_PRE, &[]);
++    }
++
++    fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
++        if !self.rt.has_hook(hook_id::CLIENT_TICK_POST) {
++            return;
++        }
++        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::CLIENT_TICK_POST, &[]);
++    }
++
++    fn level_tick_post(&self, host: HostSide<'_>, _event: &mut LevelTickPostEvent) {
++        if !self.rt.has_hook(hook_id::LEVEL_TICK_POST) {
++            return;
++        }
++        let scope = match host {
++            HostSide::Server(s) => ActiveScope::from_server_mut(s, &self.rt),
++            HostSide::Client(c) => ActiveScope::from_client_mut(c, &self.rt),
++        };
++        let _guard = ScopeGuard::push(scope);
++        let _ = self.rt.call_hook_wire(hook_id::LEVEL_TICK_POST, &[]);
++    }
++
++    fn right_click_block(
++        &self,
++        host: HostSide<'_>,
++        event: &mut RightClickBlockEvent<'_>,
++    ) -> Flow {
++        if !self.rt.has_hook(hook_id::RIGHT_CLICK_BLOCK) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        put_block_click(&mut w, event.click);
++        w.put(&*event.use_block);
++        w.put(&*event.use_item);
++        w.put(&*event.cancellation_result);
++        w.put(&event.cancelled);
++        let scope = match host {
++            HostSide::Server(s) => ActiveScope::from_server_mut(s, &self.rt),
++            HostSide::Client(c) => ActiveScope::from_client_mut(c, &self.rt),
++        };
++        let _guard = ScopeGuard::push(scope);
++        if let Some(reply) = self.rt.call_hook_wire(hook_id::RIGHT_CLICK_BLOCK, &w.into_bytes()) {
++            let mut r = Reader::new(&reply);
++            if let Ok(ub) = r.take::<TriState>() {
++                *event.use_block = ub;
++            }
++            if let Ok(ui) = r.take::<TriState>() {
++                *event.use_item = ui;
++            }
++            if let Ok(cr) = r.take::<InteractionResult>() {
++                *event.cancellation_result = cr;
++            }
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn right_click_item(
++        &self,
++        host: HostSide<'_>,
++        event: &mut RightClickItemEvent<'_>,
++    ) -> Flow {
++        if !self.rt.has_hook(hook_id::RIGHT_CLICK_ITEM) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        put_item_click(&mut w, event.click);
++        w.put(&*event.cancellation_result);
++        w.put(&event.cancelled);
++        let scope = match host {
++            HostSide::Server(s) => ActiveScope::from_server_mut(s, &self.rt),
++            HostSide::Client(c) => ActiveScope::from_client_mut(c, &self.rt),
++        };
++        let _guard = ScopeGuard::push(scope);
++        if let Some(reply) = self.rt.call_hook_wire(hook_id::RIGHT_CLICK_ITEM, &w.into_bytes()) {
++            let mut r = Reader::new(&reply);
++            if let Ok(cr) = r.take::<InteractionResult>() {
++                *event.cancellation_result = cr;
++            }
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn screen_render_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenRenderPreEvent<'_>,
++    ) -> Flow {
++        if !self.rt.has_hook(hook_id::SCREEN_RENDER_PRE) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        w.put(&event.cancelled);
++        let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw, &self.rt));
++        if let Some(reply) = self.rt.call_hook_wire(hook_id::SCREEN_RENDER_PRE, &w.into_bytes()) {
++            let mut r = Reader::new(&reply);
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
++        if !self.rt.has_hook(hook_id::SCREEN_RENDER_POST) {
++            return;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::SCREEN_RENDER_POST, &w.into_bytes());
++    }
++
++    fn screen_mouse_button_pressed_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
++    ) -> Flow {
++        if !self.rt.has_hook(hook_id::SCREEN_MOUSE_BUTTON_PRESSED_PRE) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        w.put(&event.button);
++        w.put(&event.modifiers);
++        w.put(&false);
++        w.put(&event.cancelled);
++        let _guard = ScopeGuard::push(ActiveScope::from_client(host, &self.rt));
++        if let Some(reply) =
++            self.rt.call_hook_wire(hook_id::SCREEN_MOUSE_BUTTON_PRESSED_PRE, &w.into_bytes())
++        {
++            let mut r = Reader::new(&reply);
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn screen_mouse_button_released_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
++    ) -> Flow {
++        if !self.rt.has_hook(hook_id::SCREEN_MOUSE_BUTTON_RELEASED_PRE) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        w.put(&event.button);
++        w.put(&event.modifiers);
++        w.put(&event.cancelled);
++        let _guard = ScopeGuard::push(ActiveScope::from_client(host, &self.rt));
++        if let Some(reply) =
++            self.rt.call_hook_wire(hook_id::SCREEN_MOUSE_BUTTON_RELEASED_PRE, &w.into_bytes())
++        {
++            let mut r = Reader::new(&reply);
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn screen_key_pressed_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenKeyPressedPreEvent<'_>,
++    ) -> Flow {
++        if !self.rt.has_hook(hook_id::SCREEN_KEY_PRESSED_PRE) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        w.put_str(event.key);
++        w.put(&event.repeat);
++        w.put(&event.modifiers);
++        w.put(&event.cancelled);
++        let _guard = ScopeGuard::push(ActiveScope::from_client(host, &self.rt));
++        if let Some(reply) = self.rt.call_hook_wire(hook_id::SCREEN_KEY_PRESSED_PRE, &w.into_bytes()) {
++            let mut r = Reader::new(&reply);
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn screen_char_typed_pre(
++        &self,
++        host: &dyn ClientHost,
++        event: &mut ScreenCharTypedPreEvent<'_>,
++    ) -> Flow {
++        if !self.rt.has_hook(hook_id::SCREEN_CHAR_TYPED_PRE) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        w.put(&(event.c as u32));
++        w.put(&event.modifiers);
++        w.put(&event.cancelled);
++        let _guard = ScopeGuard::push(ActiveScope::from_client(host, &self.rt));
++        if let Some(reply) = self.rt.call_hook_wire(hook_id::SCREEN_CHAR_TYPED_PRE, &w.into_bytes()) {
++            let mut r = Reader::new(&reply);
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn render_gui_pre(&self, _host: &dyn ClientHost, _event: &mut RenderGuiPreEvent) -> Flow {
++        Flow::Continue
++    }
++
++    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
++        let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw, &self.rt));
++    }
++
++    fn player_tick_post(&self, host: HostSide<'_>, _event: &mut PlayerTickPostEvent) {
++        if !self.rt.has_hook(hook_id::PLAYER_TICK_POST) {
++            return;
++        }
++        let scope = match host {
++            HostSide::Server(s) => ActiveScope::from_server_mut(s, &self.rt),
++            HostSide::Client(c) => ActiveScope::from_client_mut(c, &self.rt),
++        };
++        let _guard = ScopeGuard::push(scope);
++        let _ = self.rt.call_hook_wire(hook_id::PLAYER_TICK_POST, &[]);
++    }
++
++    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
++        if !self.rt.has_hook(hook_id::PLAYER_LOGGED_IN) {
++            return;
++        }
++        let mut w = Writer::new();
++        w.put(&event.player);
++        w.put_str(event.name);
++        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::PLAYER_LOGGED_IN, &w.into_bytes());
++    }
++
++    fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
++        if !self.rt.has_hook(hook_id::PLAYER_LOGGED_OUT) {
++            return;
++        }
++        let mut w = Writer::new();
++        w.put(&event.player);
++        w.put_str(event.name);
++        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::PLAYER_LOGGED_OUT, &w.into_bytes());
++    }
++
++    fn player_break_speed(
++        &self,
++        host: HostSide<'_>,
++        event: &mut PlayerBreakSpeedEvent,
++    ) -> Flow {
++        if !self.rt.has_hook(hook_id::PLAYER_BREAK_SPEED) {
++            return Flow::Continue;
++        }
++        let scope = match host {
++            HostSide::Server(s) => ActiveScope::from_server_mut(s, &self.rt),
++            HostSide::Client(c) => ActiveScope::from_client_mut(c, &self.rt),
++        };
++        let _guard = ScopeGuard::push(scope);
++        let _ = event;
++        Flow::Continue
++    }
++
++    fn player_destroyed_block(
++        &self,
++        host: &mut dyn ServerHost,
++        event: &mut PlayerDestroyedBlockEvent,
++    ) {
++        if !self.rt.has_hook(hook_id::PLAYER_DESTROYED_BLOCK) {
++            return;
++        }
++        let mut w = Writer::new();
++        w.put(&event.pos);
++        w.put(&event.state);
++        w.put(&event.block_entity);
++        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host, &self.rt));
++        let _ = self.rt.call_hook_wire(hook_id::PLAYER_DESTROYED_BLOCK, &w.into_bytes());
++    }
++
++    fn attack_entity(&self, host: &mut dyn ServerHost, event: &mut AttackEntityEvent<'_>) -> Flow {
++        if !self.rt.has_hook(hook_id::ATTACK_ENTITY) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        w.put(&event.entity);
++        w.put_str(event.kind);
++        w.put(&event.pos);
++        w.put(&event.cancelled);
++        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host, &self.rt));
++        if let Some(reply) = self.rt.call_hook_wire(hook_id::ATTACK_ENTITY, &w.into_bytes()) {
++            let mut r = Reader::new(&reply);
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn item_attribute_modifier(&self, _event: &mut ItemAttributeModifierEvent<'_>) {
++        if !self.rt.has_hook(hook_id::ITEM_ATTRIBUTE_MODIFIER) {
++            return;
++        }
++    }
++
++    fn compute_fov(&self, host: &dyn ClientHost, event: &mut ComputeFovEvent) {
++        if self.rt.has_hook(hook_id::COMPUTE_FOV) {
++            let mut w = Writer::new();
++            w.put(&event.partial);
++            w.put(&event.degrees);
++            let _guard = ScopeGuard::push(ActiveScope::from_client(host, &self.rt));
++            if let Some(reply) = self.rt.call_hook_wire(hook_id::COMPUTE_FOV, &w.into_bytes()) {
++                let mut r = Reader::new(&reply);
++                if let Ok(deg) = r.take::<f32>() {
++                    if deg.is_finite() && (1.0..=179.0).contains(&deg) {
++                        event.degrees = deg;
++                    }
++                }
++            }
++        }
++    }
++
++    fn mouse_scrolling(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut MouseScrollingEvent,
++    ) -> Flow {
++        if self.rt.has_hook(hook_id::MOUSE_SCROLLING) {
++            let mut w = Writer::new();
++            w.put(&event.scroll);
++            w.put(&event.accumulated);
++            let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host, &self.rt));
++            if let Some(reply) = self.rt.call_hook_wire(hook_id::MOUSE_SCROLLING, &w.into_bytes()) {
++                let mut r = Reader::new(&reply);
++                if matches!(r.take::<bool>(), Ok(true)) {
++                    return Flow::Cancel;
++                }
++            }
++        }
++        Flow::Continue
++    }
++}
 diff --git a/crates/sunrise-mod-wasm/src/imports.rs b/crates/sunrise-mod-wasm/src/imports.rs
 index 563d092b..2895cefa 100644
 --- a/crates/sunrise-mod-wasm/src/imports.rs
@@ -2266,10 +4406,18 @@ index 563d092b..2895cefa 100644
                      }
                  }
 diff --git a/crates/sunrise-mod-wasm/src/lib.rs b/crates/sunrise-mod-wasm/src/lib.rs
-index 93a850ea..2cc8b30b 100644
+index 93a850ea..850f87c6 100644
 --- a/crates/sunrise-mod-wasm/src/lib.rs
 +++ b/crates/sunrise-mod-wasm/src/lib.rs
-@@ -587,12 +587,24 @@ pub fn load_installed(
+@@ -10,6 +10,7 @@ mod compile_child;
+ pub mod copy_probe;
+ #[cfg(feature = "runtime-fixture")]
+ pub mod fixture;
++mod horizon_v1;
+ mod imports;
+ pub mod link;
+ mod load_times;
+@@ -587,12 +588,24 @@ pub fn load_installed(
              ..Loaded::default()
          },
          Ok(_) => {
@@ -2297,7 +4445,7 @@ index 93a850ea..2cc8b30b 100644
                  packages,
                  Some(&cache),
                  memory_cap_mib,
-@@ -616,9 +628,11 @@ pub fn load_installed(
+@@ -616,9 +629,11 @@ pub fn load_installed(
  }
  
  const STD_FILE: &str = "sunrise-wasm-std.wasm";
@@ -2309,7 +4457,7 @@ index 93a850ea..2cc8b30b 100644
  fn read_std(executable: Option<&Path>, private_home: Option<&Path>) -> Option<Vec<u8>> {
      executable
          .map(|exe| exe.with_file_name(STD_FILE))
-@@ -627,6 +641,50 @@ fn read_std(executable: Option<&Path>, private_home: Option<&Path>) -> Option<Ve
+@@ -627,6 +642,50 @@ fn read_std(executable: Option<&Path>, private_home: Option<&Path>) -> Option<Ve
          .find_map(|path| std::fs::read(path).ok())
  }
  
@@ -2360,7 +4508,7 @@ index 93a850ea..2cc8b30b 100644
  /// Loaded wasm entries are installed in the same dispatch list as native entries.
  #[derive(Default)]
  pub struct Loaded {
-@@ -709,6 +767,7 @@ fn initialize_modules(modules: &[WasmMod], inventory: &[mod_api::PackageInfo]) -
+@@ -709,6 +768,7 @@ fn initialize_modules(modules: &[WasmMod], inventory: &[mod_api::PackageInfo]) -
      succeeded
  }
  
@@ -2368,7 +4516,7 @@ index 93a850ea..2cc8b30b 100644
  fn load_available_std(
      std: Option<&[u8]>,
      packages: Vec<WasmPackage>,
-@@ -716,15 +775,33 @@ fn load_available_std(
+@@ -716,15 +776,33 @@ fn load_available_std(
      memory_cap_mib: u32,
      side: sunrise_mod_package::manifest::Side,
  ) -> Loaded {
@@ -2405,7 +4553,7 @@ index 93a850ea..2cc8b30b 100644
      }
  }
  
-@@ -747,6 +824,19 @@ fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Re
+@@ -747,6 +825,19 @@ fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Re
          .filter_map(|(_, manifest)| manifest.wasm_memory_mib)
          .max()
      {
@@ -2425,11 +4573,10 @@ index 93a850ea..2cc8b30b 100644
          Some(declared_mib) if declared_mib > cap_mib => Err(Refusal::Memory {
              group: manifests
                  .iter()
-@@ -767,6 +857,17 @@ fn load_with_cache(
-     cache: Option<&module_cache::ModuleCache>,
+@@ -768,10 +859,33 @@ fn load_with_cache(
      memory_cap_mib: u32,
      side: sunrise_mod_package::manifest::Side,
-+) -> Loaded {
+ ) -> Loaded {
 +    load_with_cache_and_horizon(Some(std_member), None, packages, cache, memory_cap_mib, side)
 +}
 +
@@ -2440,12 +4587,56 @@ index 93a850ea..2cc8b30b 100644
 +    cache: Option<&module_cache::ModuleCache>,
 +    memory_cap_mib: u32,
 +    side: sunrise_mod_package::manifest::Side,
- ) -> Loaded {
++) -> Loaded {
++    // Partition legacy Horizon ABI v1 (.hmod) packages from Sunrise v2 packages before
++    // running v2 named-import verification: legacy modules import `horizon::host` /
++    // `horizon::host_reply` and are served through `horizon_v1`.
++    let mut legacy_horizon = Vec::new();
++    let mut modern_packages = Vec::new();
++    for package in packages {
++        if horizon_v1::is_legacy_horizon_v1(&package.module) {
++            legacy_horizon.push(package);
++        } else {
++            modern_packages.push(package);
++        }
++    }
      // Each mod's imports are checked on their own, before any group forms: a mod whose items
      // are gone is refused by name, and no mod that merely shares a library with it is.
-@@ -805,9 +906,25 @@ fn load_with_cache(
+     let mut import_refused = Vec::new();
+-    let packages: Vec<WasmPackage> = packages
++    let packages: Vec<WasmPackage> = modern_packages
+         .into_iter()
+         .filter(|package| {
+             let member = link::Member {
+@@ -799,15 +913,51 @@ fn load_with_cache(
+             loaded.refused.extend(
+                 packages
+                     .iter()
++                    .chain(legacy_horizon.iter())
+                     .map(|p| (p.manifest.id.clone(), Refusal::Runtime(error.to_string()))),
+             );
+             return loaded;
          }
      };
++    for package in legacy_horizon {
++        let Some(chosen_std) = horizon_std_member.or(std_member) else {
++            loaded.refused.push((package.manifest.id.clone(), Refusal::NoStd));
++            continue;
++        };
++        let manifest_name = format!("lib{}.so", package.manifest.id);
++        let mem_res = group_memory(&[(manifest_name.as_str(), &package.manifest)], memory_cap_mib);
++        match mem_res.and_then(|memory_mib| {
++            horizon_v1::load_package(&engine, chosen_std, &package, cache, memory_mib)
++        }) {
++            Ok(entry) => {
++                loaded.mods.push(entry);
++                loaded.manifests.push(package.manifest);
++            }
++            Err(why) => {
++                loaded.refused.push((package.manifest.id, why));
++            }
++        }
++    }
      for indices in groups {
 +        let uses_horizon = indices
 +            .iter()
@@ -2471,13 +4662,68 @@ index 93a850ea..2cc8b30b 100644
          let names: Vec<_> = indices
              .iter()
 diff --git a/crates/sunrise-mod-wasm/src/link.rs b/crates/sunrise-mod-wasm/src/link.rs
-index c57b95f6..b0714939 100644
+index c57b95f6..7cbd5fe5 100644
 --- a/crates/sunrise-mod-wasm/src/link.rs
 +++ b/crates/sunrise-mod-wasm/src/link.rs
-@@ -286,8 +286,15 @@ impl<T: 'static> Group<T> {
+@@ -134,6 +134,44 @@ impl LinkError {
+     }
+ }
+ 
++/// Normalizes Rust v0 mangled symbols (`_R...`) by erasing crate disambiguator hashes
++/// (`Cs<base62>_` -> `Cs_`) and backref offsets (`B<base62>_` -> `B_`), so legacy `.hmod`
++/// modules built with a different nightly rustc can still link against `libstd.so`.
++fn normalize_rust_v0(name: &str) -> Option<String> {
++    if !name.starts_with("_R") {
++        return None;
++    }
++    let bytes = name.as_bytes();
++    let mut out = String::with_capacity(name.len());
++    let mut i = 0;
++    while i < bytes.len() {
++        if i + 2 < bytes.len() && bytes[i] == b'C' && bytes[i + 1] == b's' {
++            let mut j = i + 2;
++            while j < bytes.len() && bytes[j].is_ascii_alphanumeric() {
++                j += 1;
++            }
++            if j > i + 2 && j < bytes.len() && bytes[j] == b'_' {
++                out.push_str("Cs_");
++                i = j + 1;
++                continue;
++            }
++        } else if bytes[i] == b'B' {
++            let mut j = i + 1;
++            while j < bytes.len() && bytes[j].is_ascii_alphanumeric() {
++                j += 1;
++            }
++            if j < bytes.len() && bytes[j] == b'_' {
++                out.push_str("B_");
++                i = j + 1;
++                continue;
++            }
++        }
++        out.push(bytes[i] as char);
++        i += 1;
++    }
++    Some(out.replace("4SyncNtB_4Send", "4SendNtB_4Sync"))
++}
++
+ /// A linked group: its store, and each member's instance.
+ pub struct Group<T: 'static = ()> {
+     pub(crate) store: Store<T>,
+@@ -229,6 +267,7 @@ impl<T: 'static> Group<T> {
+ 
+         // Where each exported function and data symbol is, by name.
+         let mut symbols: BTreeMap<String, (usize, Extern)> = BTreeMap::new();
++        let mut symbols_norm: BTreeMap<String, (usize, Extern)> = BTreeMap::new();
+         let mut instances: Vec<(String, Instance)> = Vec::with_capacity(members.len());
+         let mut table_slot = table_next;
+         let mut func_slots: BTreeMap<String, u32> = BTreeMap::new();
+@@ -286,8 +325,17 @@ impl<T: 'static> Group<T> {
                              )
                          }
                          ("GOT.mem", symbol, _) => {
+-                            let Some((owner, Extern::Global(global))) = symbols
+-                                .get(symbol)
 +                            let lookup = if symbol == "horizon_group_state"
 +                                && !symbols.contains_key(symbol)
 +                            {
@@ -2485,13 +4731,47 @@ index c57b95f6..b0714939 100644
 +                            } else {
 +                                symbol
 +                            };
-                             let Some((owner, Extern::Global(global))) = symbols
--                                .get(symbol)
-+                                .get(lookup)
++                            let found_sym = symbols.get(lookup).or_else(|| {
++                                normalize_rust_v0(lookup).and_then(|n| symbols_norm.get(&n))
++                            });
++                            let Some((owner, Extern::Global(global))) = found_sym
                                  .filter(|_| !layout.private_exports.contains(symbol))
                              else {
                                  if !matches!(own_exports.get(symbol), Some(ExternType::Global(_))) {
-@@ -424,7 +431,7 @@ impl<T: 'static> Group<T> {
+@@ -317,8 +365,10 @@ impl<T: 'static> Group<T> {
+                             )
+                         }
+                         ("GOT.func", symbol, _) => {
+-                            let Some((_, Extern::Func(func))) = symbols
+-                                .get(symbol)
++                            let found_func = symbols.get(symbol).or_else(|| {
++                                normalize_rust_v0(symbol).and_then(|n| symbols_norm.get(&n))
++                            });
++                            let Some((_, Extern::Func(func))) = found_func
+                                 .filter(|_| !layout.private_exports.contains(symbol))
+                             else {
+                                 if !matches!(own_exports.get(symbol), Some(ExternType::Func(_))) {
+@@ -367,10 +417,15 @@ impl<T: 'static> Group<T> {
+                                 .map_err(|e| load(e, member.name))?,
+                             )
+                         }
+-                        ("env", symbol, ExternType::Func(_)) => match symbols.get(symbol) {
+-                            Some((_, found @ Extern::Func(_))) => found.clone(),
+-                            _ => return Err(unresolved()),
+-                        },
++                        ("env", symbol, ExternType::Func(_)) => {
++                            let found_env = symbols.get(symbol).or_else(|| {
++                                normalize_rust_v0(symbol).and_then(|n| symbols_norm.get(&n))
++                            });
++                            match found_env {
++                                Some((_, found @ Extern::Func(_))) => found.clone(),
++                                _ => return Err(unresolved()),
++                            }
++                        }
+                         _ => return Err(unresolved()),
+                     }
+                 };
+@@ -424,7 +479,7 @@ impl<T: 'static> Group<T> {
              for (name, extern_) in exports {
                  if layout.private_exports.contains(&name)
                      || name.starts_with("__wasm_")
@@ -2500,7 +4780,17 @@ index c57b95f6..b0714939 100644
                      || crate::boundary::PREPARED_EXPORTS
                          .iter()
                          .any(|(_, entries)| entries.iter().any(|(entry, _)| *entry == name))
-@@ -541,7 +548,7 @@ impl Layout {
+@@ -440,6 +495,9 @@ impl<T: 'static> Group<T> {
+                         second: member.name.to_owned(),
+                     });
+                 }
++                if let Some(norm) = normalize_rust_v0(&name) {
++                    symbols_norm.entry(norm).or_insert((index, extern_.clone()));
++                }
+                 symbols.insert(name, (index, extern_));
+             }
+             instances.push((member.name.to_owned(), instance));
+@@ -541,7 +599,7 @@ impl Layout {
                  _ => {}
              }
              if let Payload::CustomSection(section) = &payload
@@ -2585,25 +4875,3 @@ index 36befa2e..a6ed3548 100644
                  .map_err(load)?;
              let mut prepared_entries = std::collections::HashMap::new();
              for (_, entries) in crate::boundary::PREPARED_EXPORTS {
-diff --git a/crates/sunrise-client/src/game/modding/mods/mod.rs b/crates/sunrise-client/src/game/modding/mods/mod.rs
-index d8f5c08a..dd99b2d8 100644
---- a/crates/sunrise-client/src/game/modding/mods/mod.rs
-+++ b/crates/sunrise-client/src/game/modding/mods/mod.rs
-@@ -1679,7 +1679,16 @@ impl Game<'_> {
-                     }
-                 };
-                 let m = &package.manifest;
--                let refused = crate::entry::code_refusal(&m.id);
-+                let refused = crate::entry::code_refusal(&m.id).or_else(|| {
-+                    if m.native.is_some() && !self.mods.native.built().iter().any(|b| b.id == m.id) {
-+                        Some(
-+                            "native Rust source mod (.smod) requires desktop/CI compilation and cannot run code on mobile (only pure-content .smod or Sunrise-SDK WASM .smod mods run on iOS/Android)."
-+                                .to_owned(),
-+                        )
-+                    } else {
-+                        None
-+                    }
-+                });
-                 live_switch_of(
-                     path,
-                     &package,
