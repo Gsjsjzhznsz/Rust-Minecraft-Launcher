@@ -6,7 +6,7 @@
 
 - 仓库为 [Gsjsjzhznsz/Rust-Minecraft-Launcher](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher)，工作分支为 [新架构](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/tree/新架构)。从该分支最新提交继续。不要再从 main、旧实验分支或历史基线另起工程。
 - 当前轮为 **Q11D**：外部 Java 17 启动前启用 Amethyst dyld 库签名绕过。最先验收 iPad Air M3 / iPadOS 18.3.2；保持相同渲染器、JIT 脚本、游戏版本和存档副本，减少变量。
-- **当前阻塞**　Q11B 两台设备均找到外部 Java 17，iOS 拒绝原生库签名，JLI 返回 -4，尚未创建 JVM。Q11D 在 JLI 前安装 dyld_fcntl/dyld_mmap 绕过，并要求 JIT 调试会话。Q11C 只是下载状态改进，不能当作真机通过。
+- **当前阻塞**　Q11B 两台设备均找到外部 Java 17，iOS 拒绝原生库签名，JLI 返回 -4，尚未创建 JVM。Q11D 已在 JLI 前安装 dyld_fcntl/dyld_mmap 绕过，构建成功（`50269489936`），等待 M3 真机验证。Q11D 只启用 iOS 18 的 direct 页改写；iOS 26 的 mirrored 路径需要常驻 JIT 脚本命令 `commands[4]`，留给 Q11E。Q11C 只是下载状态改进，不能当作真机通过。
 - **重要正对照**　测试者把 Quartz 的 jre17 复制进 Amethyst 的 java_runtimes 后，在同一台 iPad 上成功启动了 1.20.1。该结果支持继续研究外部运行时。它没有证明 Quartz 目前可用，也没有证明另一台设备可复现。
 - 上一个有明确游玩反馈的参考版本是 [Q10F 50df030](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/50df030)。当时使用随 IPA 安装的 Java 17，不能把这个条件偷偷带回 Q11。若要恢复这个基准做对照，单独说明用途并先确认是否改变打包要求。
 - Android、main、已有存档、账户和自定义键位都要保留。不要把凭据、用户标识、容器 UUID、完整原始日志或私人测试对话写入仓库。交接不授予其他人账号权限。
@@ -56,6 +56,7 @@
 | Q11A | 开始选择外部 Java，仍有内置 17，一次性选择。删除拼音预编辑实验。 | 附件无法下载，未获得该版外部启动验收。 |
 | Q11B | 恢复 Quartz Java 下载列表，取消 IPA 内置 Java，持久化选择，直接从 java_runtimes 启动。 | 两机均在加载阶段返回 -4。 |
 | Q11C | 区分实例配置和文件状态，回前台刷新，下载防重、进度与错误提示，增加 JAVA_DOWNLOAD。 | CI 成功，用户没有测试。没有改变系统拒签这一事实。 |
+| Q11D | 外部 Java 启动前安装 Amethyst dyld 库签名绕过；JIT 门禁后改写 dyld_fcntl/dyld_mmap；失败返回 -102 并记录 Q11D 日志。 | CI 成功（`50269489936`），等待 M3 真机。只启用 iOS 18 direct 路径。 |
 
 **输入细节**　不要恢复浮层拼音或临时改写 Minecraft EditBox 的实现。用户试过背包搜索后决定只提交选中的字符。不要为圆角遮住聊天框单独改布局。不要新增常驻“完成”按钮。保存与退出遵循长按菜单。控制方案以后优先回归，避免再把大量构建花在已接受的细节上。
 
@@ -168,6 +169,7 @@ cargo test -p quartz-core --lib runtime::tests
 | Q11A | [ea597ab](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/ea597ab) · [50245292428](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50245292428) | 构建成功，外部包未实测。 |
 | Q11B | [2f70efa](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/2f70efa) · [50251563009](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50251563009) | 构建成功，两台真机拒签。 |
 | Q11C | [2c2a507](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/2c2a507) · [50254808414](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50254808414) | 构建成功，用户未测。 |
+| Q11D | [e3ec2bb](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/commit/e3ec2bbea9f17ef0d51e19357f69af0d7f4b65c5) · [50269489936](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/runs/50269489936) | 构建成功；等待 M3 外部 Java 验证。 |
 
 历史 Actions 产物可能过期，保留源码和 Run 链接用于核对。
 
@@ -182,7 +184,7 @@ cargo test -p quartz-core --lib runtime::tests
 
 ## 9. 后续路线与合并条件
 
-1. 先解决 Q11 外部 Java 的可靠启动、签名兼容性、下载恢复、版本选择和清晰报错。Q11C 的界面修订可并入此轮回归。不要把重复下载当作通用签名修复。
+1. Q11D 先验证 M3 / iPadOS 18.3.2 的 dyld direct 绕过；iOS 26 需要在 Q11E 提供常驻调试脚本命令 `commands[4]` 后再启用 mirrored 路径。不要把重复下载当作通用签名修复。
 2. 保持 1.20.1 + Java 17 + ANGLE 为回归组合。下一目标可用 Java 21 的原版 1.21.x，按实际版本元数据处理 Java 要求、主类、依赖、资产、启动参数和图形请求。固定版本检查必须按版本替换，不能直接删掉所有校验。
 3. 评估 MobileGlues、Zink 等实际可用的 iOS 图形路径。现有 WebView 中显示的跨平台渲染器列表不证明已接通 iOS。建立同世界的画面正确性、帧时间、内存和功耗对照。若新游戏版本遇到图形硬阻塞，可提前做对应后端。
 4. 按目标版本需要研究 SDL 的窗口、输入及生命周期。FSR 作为可选画质功能独立评估。继续跟踪长时运行、JIT 稳定性和键位回归。
