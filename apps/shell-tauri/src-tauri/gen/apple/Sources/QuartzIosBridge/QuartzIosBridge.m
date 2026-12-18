@@ -1462,8 +1462,18 @@ typedef struct {
     const char *text;
 } QzSdlTextInputEvent;
 
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t timestamp;
+    uint32_t windowID;
+    int32_t data1;
+    int32_t data2;
+} QzSdlWindowEvent;
+
 typedef union {
     uint32_t type;
+    QzSdlWindowEvent window;
     QzSdlKeyboardEvent key;
     QzSdlMouseMotionEvent motion;
     QzSdlMouseButtonEvent button;
@@ -1585,6 +1595,10 @@ typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
 static void *gQzSdlCapturedWindow = NULL;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
 static volatile BOOL gQzAppBackgrounded = NO;
+static void *gQzSdlSyncedWindow = NULL;
+static int gQzSdlSyncedWinW = 0;
+static int gQzSdlSyncedWinH = 0;
+static BOOL gQzSdlSyncedAfterTouch = NO;
 
 static qz_fn_SDL_CreateWindow gQzRealSdlCreateWindow = NULL;
 static qz_fn_SDL_CreateWindowWithProperties gQzRealSdlCreateWindowWithProps = NULL;
@@ -1612,6 +1626,37 @@ static void *quartz_sdl3_primary_window(void) {
     return win;
 }
 
+// 同步 SDL3 逻辑窗口尺寸到 MC 的 Window.width / Window.height。
+// MC 26.x Window.<init> 把 width/height 初始化为默认 854x480 后仅调用 SDL_GetWindowSizeInPixels
+// 更新 framebufferWidth/Height，从不主动调用 SDL_GetWindowSize；除非收到 SDL_EVENT_WINDOW_RESIZED(0x206)，
+// 否则 MouseHandler.getScaledXPos 会用 854x480 缩放实际按 SDL_GetWindowSize(如 1180x820) 发送的坐标，导致严重偏移。
+static void quartz_sdl3_sync_window_size(BOOL force) {
+    if (!quartz_sdl3_ensure_symbols() || !gQzSdlPushEvent || !gQzSdlGetWindowSize) return;
+    void *win = quartz_sdl3_primary_window();
+    if (!win) return;
+    uint32_t wid = gQzSdlGetWindowID ? gQzSdlGetWindowID(win) : 0;
+    if (wid == 0) return;
+    int ww = 0, wh = 0;
+    if (!gQzSdlGetWindowSize(win, &ww, &wh) || ww <= 0 || wh <= 0) return;
+    if (!force && win == gQzSdlSyncedWindow && ww == gQzSdlSyncedWinW && wh == gQzSdlSyncedWinH) {
+        return;
+    }
+    QzSdlEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = 0x206u; // SDL_EVENT_WINDOW_RESIZED
+    ev.window.timestamp = gQzSdlGetTicksNS ? gQzSdlGetTicksNS() : 0;
+    ev.window.windowID = wid;
+    ev.window.data1 = (int32_t)ww;
+    ev.window.data2 = (int32_t)wh;
+    if (gQzSdlPushEvent(&ev)) {
+        gQzSdlSyncedWindow = win;
+        gQzSdlSyncedWinW = ww;
+        gQzSdlSyncedWinH = wh;
+        QLOG(@"[QuartzSdlHook] pushed SDL_EVENT_WINDOW_RESIZED(%dx%d, wid=%u, force=%d)",
+             ww, wh, wid, force ? 1 : 0);
+    }
+}
+
 static void quartz_sdl3_push_focus_events(void) {
     if (!quartz_sdl3_ensure_symbols() || !gQzSdlPushEvent) return;
     void *win = quartz_sdl3_primary_window();
@@ -1622,10 +1667,11 @@ static void quartz_sdl3_push_focus_events(void) {
         QzSdlEvent ev;
         memset(&ev, 0, sizeof(ev));
         ev.type = types[i];
-        ev.key.timestamp = gQzSdlGetTicksNS ? gQzSdlGetTicksNS() : 0;
-        ev.key.windowID = wid;
+        ev.window.timestamp = gQzSdlGetTicksNS ? gQzSdlGetTicksNS() : 0;
+        ev.window.windowID = wid;
         gQzSdlPushEvent(&ev);
     }
+    quartz_sdl3_sync_window_size(NO);
 }
 
 static void *qz_hook_SDL_CreateWindow(const char *title, int w, int h, uint64_t flags) {
@@ -1651,6 +1697,12 @@ static void *qz_hook_SDL_CreateWindowWithProperties(uint32_t props) {
 static void qz_hook_SDL_DestroyWindow(void *window) {
     if (window && window == gQzSdlCapturedWindow) {
         gQzSdlCapturedWindow = NULL;
+    }
+    if (window && window == gQzSdlSyncedWindow) {
+        gQzSdlSyncedWindow = NULL;
+        gQzSdlSyncedWinW = 0;
+        gQzSdlSyncedWinH = 0;
+        gQzSdlSyncedAfterTouch = NO;
     }
     if (gQzRealSdlDestroyWindow) gQzRealSdlDestroyWindow(window);
 }
@@ -1892,6 +1944,12 @@ static void quartz_sdl3_point_to_sdl_coords(CGPoint pt, CGSize viewBounds, float
     float sy = 1.0f;
     void *win = quartz_sdl3_primary_window();
     if (win && gQzSdlGetWindowSize) {
+        if (!gQzSdlSyncedAfterTouch) {
+            quartz_sdl3_sync_window_size(YES);
+            gQzSdlSyncedAfterTouch = YES;
+        } else {
+            quartz_sdl3_sync_window_size(NO);
+        }
         int ww = 0, wh = 0;
         if (gQzSdlGetWindowSize(win, &ww, &wh) && ww > 0 && wh > 0) {
             sx = (float)((double)ww / (double)bw);
@@ -2373,9 +2431,17 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
                  NSStringFromClass([sdlWin class]),
                  sdlWin.rootViewController ? NSStringFromClass([sdlWin.rootViewController class]) : @"nil",
                  sdlWin.bounds.size.width, sdlWin.bounds.size.height);
-        } else if (sdlWin.subviews.lastObject != overlay) {
-            [sdlWin bringSubviewToFront:overlay];
+        } else {
+            if (!CGRectEqualToRect(overlay.frame, sdlWin.bounds)) {
+                overlay.frame = sdlWin.bounds;
+                [overlay setNeedsLayout];
+                [self quartzUpdateCursorVisual];
+            }
+            if (sdlWin.subviews.lastObject != overlay) {
+                [sdlWin bringSubviewToFront:overlay];
+            }
         }
+        quartz_sdl3_sync_window_size(NO);
     } else if (overlay.superview != self) {
         overlay.frame = self.bounds;
         overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

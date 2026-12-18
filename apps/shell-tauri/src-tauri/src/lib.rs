@@ -3127,25 +3127,8 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                 .join(", ")
         );
     }
-    // 返回合并后的完整列表（与 list_instances 同构）。
-    let selected = settings::load().selected_instance;
-    let list = store.load().map_err(|e| e.to_string())?;
-    Ok(list
-        .into_iter()
-        .map(|i| {
-            json!({
-                "id": i.id,
-                "name": i.name,
-                "mcVersion": i.mc_version,
-                "loaderDesc": loader_desc_of(&i),
-                "javaMajor": i.java_major,
-                "memoryMb": i.memory_mb,
-                "renderer": i.renderer,
-                "createdAt": i.created_at,
-                "selected": selected.as_deref() == Some(i.id.as_str()),
-            })
-        })
-        .collect())
+    // 返回合并后的完整列表（与 list_instances 同构，同时触发旧实例 javaMajor 自动修正）。
+    list_instances()
 }
 
 /// 从版本 JSON 推断 loader（fabric/forge/quilt/neoforge 的 library 特征）。
@@ -3229,13 +3212,36 @@ fn list_instances() -> Result<Vec<serde_json::Value>, String> {
                 .loader
                 .as_ref()
                 .and_then(|l| find_installed_loader_version(&i.mc_version, l));
+            // 自动修复旧版 instances.json 中残留的过低 javaMajor（如 26.x 之前被写入 8/21）：
+            // 仅在记录值低于版本链/MC 最低要求时升级并回写，保留用户显式调高的版本。
+            let required_java = loader_version_id
+                .as_deref()
+                .and_then(|vid| meta::resolve_version_chain(vid).ok())
+                .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                .or_else(|| {
+                    meta::resolve_version_chain(&i.id)
+                        .ok()
+                        .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                })
+                .or_else(|| {
+                    meta::resolve_version_chain(&i.mc_version)
+                        .ok()
+                        .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                })
+                .unwrap_or_else(|| modkit::loader_requires_jvm_major("", &i.mc_version));
+            let java_major = if i.java_major < required_java {
+                let _ = store.update(&i.id, |inst| inst.java_major = required_java);
+                required_java
+            } else {
+                i.java_major
+            };
             json!({
                 "id": i.id,
                 "name": i.name,
                 "mcVersion": i.mc_version,
                 "loaderDesc": loader_desc,
                 "loaderVersionId": loader_version_id,
-                "javaMajor": i.java_major,
+                "javaMajor": java_major,
                 "memoryMb": i.memory_mb,
                 "renderer": i.renderer,
                 "createdAt": i.created_at,
@@ -3530,7 +3536,7 @@ fn create_instance_cmd(
     let java_major = spec
         .as_ref()
         .map(|_| modkit::loader_requires_jvm_major(loader.as_ref().unwrap(), &mc_version))
-        .unwrap_or(17);
+        .unwrap_or_else(|| modkit::loader_requires_jvm_major("", &mc_version));
     let input = instance::CreateInstance {
         id: format!("{}-{}", mc_version.replace('.', "_"), chrono_like_id()),
         name: name.trim().to_string(),
@@ -4656,7 +4662,7 @@ async fn import_mrpack(
                     Some(parse_loader_spec(k, v)?),
                     modkit::loader_requires_jvm_major(k, &mc),
                 ),
-                None => (None, 17),
+                None => (None, modkit::loader_requires_jvm_major("", &mc)),
             };
             let input = instance::CreateInstance {
                 id: format!("mrpack-{}", chrono_like_id()),
@@ -4677,7 +4683,7 @@ async fn import_mrpack(
                     Some(parse_loader_spec(k, v)?),
                     modkit::loader_requires_jvm_major(k, &meta.mc_version),
                 ),
-                None => (None, 17),
+                None => (None, modkit::loader_requires_jvm_major("", &meta.mc_version)),
             };
             let input = instance::CreateInstance {
                 id: format!("mrpack-{}", chrono_like_id()),
@@ -5553,7 +5559,7 @@ async fn spawn_modpack_install_from_file(
             Some(parse_loader_spec(k, v)?),
             modkit::loader_requires_jvm_major(k, &mc),
         ),
-        None => (None, 17),
+        None => (None, modkit::loader_requires_jvm_major("", &mc)),
     };
     let input = instance::CreateInstance {
         id: format!("mrpack-{}", chrono_like_id()),
