@@ -33,8 +33,8 @@ static void testGui(void *lib) {
     glViewport(0,0,8,8);
     const char *src[]={
         "#version 330\nlayout(location=0) in vec3 p;layout(location=1) in vec2 UV0;"
-        "layout(location=2) in vec4 Color;out vec2 texCoord0;out vec4 c;"
-        "void main(){gl_Position=vec4(p,1);texCoord0 = UV0;c=Color;}",
+        "layout(location=2) in vec4 Color;layout(location=3) in ivec2 light;out vec2 texCoord0;out vec4 c;"
+        "void main(){gl_Position=vec4(p,1);texCoord0 = UV0;c=Color;c.b+=float(light.x)/255.;}",
         "#version 330\nin vec2 texCoord0;in vec4 c;out vec4 o;void main(){o=vec4(texCoord0,c.b,1);}"};
     unsigned program=qgl.createProgram();
     for(int i=0;i<2;i++){
@@ -43,7 +43,7 @@ static void testGui(void *lib) {
         qgl.attach(program,shader); qgl.deleteShader(shader);
     }
     qgl.link(program);
-    int ok=0; qgl.programStatus(program,0x8B82,&ok); assert(ok && gui.ready);
+    int ok=0; qgl.programStatus(program,0x8B82,&ok); assert(ok && indexed.available);
     glUseProgram(program);
     glGenVertexArrays(1,&vao); glBindVertexArray(vao);
     glGenBuffers(2,v);
@@ -54,19 +54,43 @@ static void testGui(void *lib) {
     unsigned short ix[]={0,1,2,2,3,0};
     cloud.buffer(0x8892,v[0]);glBufferData(0x8892,sizeof vertices,vertices,0x88E4);
     cloud.buffer(0x8893,v[1]);glBufferData(0x8893,sizeof ix,ix,0x88E4);
-    qGuiPointers(0);
+    indexed.set(0,3,0x1406,0,24,NULL);
+    indexed.set(1,2,0x1406,0,24,(void *)12);
+    indexed.set(2,4,0x1401,1,24,(void *)20);
     for(int i=0;i<3;i++) glEnableVertexAttribArray(i);
-    cloud.buffer(0x8892,0);
-    unsigned char pixels[3][256];
-    for(int i=0;i<3;i++) {
-        glClear(0x4000);
-        if(i==1) qGuiBase(4,6,0x1403,NULL,4);
-        else gui.base(4,6,0x1403,NULL,4);
-        glReadPixels(0,0,8,8,0x1908,0x1401,pixels[i]);
-        assert(pixels[i][2]==255 && !memcmp(pixels[i],pixels[0],256));
-        int bound=-1; cloud.integer(0x8894,&bound); assert(bound==0);
+    unsigned text,buf;
+    glGenVertexArrays(1,&text); glBindVertexArray(text);
+    glGenBuffers(1,&buf); cloud.buffer(0x8892,buf);
+    cloud.buffer(0x8893,v[1]);
+    struct Glyph { float p[3]; unsigned color; float uv[2]; short light[2]; } glyphs[8]={0};
+    for(int i=4;i<8;i++){
+        memcpy(glyphs[i].p,vertices[i].p,12);
+        memcpy(glyphs[i].uv,vertices[i].uv,8);
+        glyphs[i].light[0]=120;
     }
-    assert(gui.logged==1);
+    glBufferData(0x8892,sizeof glyphs,glyphs,0x88E4);
+    indexed.set(0,3,0x1406,0,28,NULL);
+    indexed.set(1,2,0x1406,0,28,(void *)16);
+    indexed.set(2,4,0x1401,1,28,(void *)12);
+    indexed.iset(3,2,0x1402,28,(void *)24);
+    for(int i=0;i<4;i++) glEnableVertexAttribArray(i);
+    cloud.buffer(0x8892,0);
+    unsigned char pixels[256],reference[2][256];
+    for(int i=0;i<12;i++) {
+        int k=i%2,bound=-1;
+        unsigned current=k?text:vao;
+        glBindVertexArray(current);
+        glClear(0x4000);
+        if(i>=2 && i<10) qIndexedBase(4,6,0x1403,NULL,4);
+        else indexed.base(4,6,0x1403,NULL,4);
+        glReadPixels(0,0,8,8,0x1908,0x1401,pixels);
+        if(i<2) memcpy(reference[k],pixels,256);
+        assert(pixels[2]==(k?120:255) && !memcmp(pixels,reference[k],256));
+        cloud.integer(0x8894,&bound); assert(bound==0);
+        cloud.integer(0x85B5,&bound); assert((unsigned)bound==current);
+        cloud.integer(0x8895,&bound); assert((unsigned)bound==v[1]);
+    }
+    assert(indexed.logged==6);
     LOG("GUI base vertex pixel and state checks OK");
 }
 // Exercise the actual pixel-unpack path on a Mesa GL 3.3 context.
