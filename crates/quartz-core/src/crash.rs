@@ -387,7 +387,7 @@ const RULES: &[CrashRule] = &[
         severity: Severity::Fatal,
         needles: &["unsupportedclassversionerror"],
         detail: "class 文件主版本高于当前 JVM（如 Java 8 跑 1.20.5+）。",
-        suggestion: "该版本需要更高 Java：删除该实例的 java 版本覆盖，让启动器自动选择（1.20.5+/26.x 需 Java 21）。",
+        suggestion: "该版本需要更高 Java：删除该实例的 java 版本覆盖，让启动器自动选择（1.20.5+ 需 Java 21，26.x 需 Java 25）。",
         confidence: 95,
     },
     CrashRule {
