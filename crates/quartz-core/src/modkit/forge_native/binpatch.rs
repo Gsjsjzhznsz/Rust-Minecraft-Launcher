@@ -1,7 +1,10 @@
-//! 纯 Rust 实现 `binarypatcher`：
-//! 解压 Forge/NeoForge `data/client.lzma`（LZMA1 → ZIP），解析每条 `.binpatch`（v1），
-//! 校验 clean `.class` 的 Adler-32，应用 GDiff（`0xD1 0xFF 0xD1 0xFF 0x04`）生成补丁后的
-//! `forge-*-client.jar` / `neoforge-*-client.jar`。
+//! 纯 Rust 实现 `binarypatcher`（Forge / NeoForge 1.13–1.21）与
+//! `PROCESS_MINECRAFT_JAR`（NeoForge 26.x+ `NFPATCHBUNDLE001`）：
+//! - 传统模式：解压 `data/client.lzma`（LZMA1 → ZIP），解析每条 `.binpatch`（v1），
+//!   校验 clean `.class` 的 Adler-32，应用 GDiff（`0xD1 0xFF 0xD1 0xFF 0x04`）。
+//! - 新版 NeoForge 26.x+ 模式：解压 `data/client.lzma`（LZMA1 → `NFPATCHBUNDLE001` 二进制包），
+//!   直接基于原版 `minecraft.jar` 校验 Adler-32、应用 GDiff 修改并注入新增文件（含 `META-INF/neoforge.mods.toml`），
+//!   剔除签名文件（`META-INF/*.SF|RSA|DSA|EC`），保留原版 `MANIFEST.MF` 与所有未修改资源。
 
 use crate::error::{Error, Result};
 use crate::modkit::forge_native::jarsplitter::forge_fixed_datetime;
@@ -12,6 +15,7 @@ use zip::write::SimpleFileOptions;
 use zip::CompressionMethod;
 
 const GDIFF_MAGIC: [u8; 5] = [0xD1, 0xFF, 0xD1, 0xFF, 0x04];
+const NF_PATCH_BUNDLE_MAGIC: &[u8; 16] = b"NFPATCHBUNDLE001";
 
 #[derive(Debug, Clone)]
 pub struct BinPatchEntry {
@@ -33,14 +37,19 @@ pub struct BinPatchReport {
     pub failed_classes: Vec<String>,
 }
 
-/// 标准 Adler-32（与 `java.util.zip.Adler32` 一致）。
+/// 标准 Adler-32（与 `java.util.zip.Adler32` 一致，按 zlib NMAX=5552 分块加速）。
 pub fn adler32(data: &[u8]) -> u32 {
     const MOD_ADLER: u32 = 65521;
+    const NMAX: usize = 5552;
     let mut a: u32 = 1;
     let mut b: u32 = 0;
-    for &byte in data {
-        a = (a + byte as u32) % MOD_ADLER;
-        b = (b + a) % MOD_ADLER;
+    for chunk in data.chunks(NMAX) {
+        for &byte in chunk {
+            a += byte as u32;
+            b += a;
+        }
+        a %= MOD_ADLER;
+        b %= MOD_ADLER;
     }
     (b << 16) | a
 }
@@ -232,6 +241,10 @@ pub fn apply_binpatches(
                     )));
                 }
             }
+            if bp.patch_bytes.is_empty() {
+                // 空补丁表示该类在补丁包中被删除/跳过，官方 binarypatcher 不写入输出 JAR
+                continue;
+            }
             match apply_gdiff(base, &bp.patch_bytes) {
                 Ok(b) => {
                     report.patched_existing += 1;
@@ -253,6 +266,171 @@ pub fn apply_binpatches(
 
         out_zip.start_file(&class_path, opts)?;
         out_zip.write_all(&patched_bytes)?;
+    }
+
+    out_zip.finish()?;
+    Ok(report)
+}
+
+/// 判断是否为 JAR 数字签名文件（修改 JAR 内容后必须剔除，保留 `MANIFEST.MF`）。
+fn is_jar_signature_file(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("META-INF/") else {
+        return false;
+    };
+    if rest.contains('/') {
+        return false;
+    }
+    let upper = rest.to_ascii_uppercase();
+    upper.ends_with(".SF")
+        || upper.ends_with(".RSA")
+        || upper.ends_with(".DSA")
+        || upper.ends_with(".EC")
+}
+
+/// 等价 NeoForge 26.x+ `installertools --task PROCESS_MINECRAFT_JAR --input <mc_jar> --output <out> --apply-patches <client.lzma>`。
+///
+/// 解析 LZMA1 解压后的 `NFPATCHBUNDLE001` 补丁包：
+/// - `op & 0x01`: client 侧生效
+/// - `op & 0x08`: `1` = 修改已有条目（`input_adler32: u32 BE` + `data_len: u32 BE` + GDiff），
+///                `0` = 新增条目（无校验和，`data_len: u32 BE` + 原始字节）。
+pub fn apply_neoforge_patch_bundle(
+    input_jar: &Path,
+    patch_lzma: &Path,
+    output_jar: &Path,
+    strict_checksum: bool,
+) -> Result<BinPatchReport> {
+    let raw_patch = std::fs::read(patch_lzma)
+        .map_err(|e| Error::Other(format!("无法读取 NeoForge 补丁包: {e}")))?;
+    let bundle = if raw_patch.starts_with(NF_PATCH_BUNDLE_MAGIC) {
+        raw_patch
+    } else {
+        decompress_lzma1(&raw_patch)?
+    };
+
+    if bundle.len() < 21 || &bundle[..16] != NF_PATCH_BUNDLE_MAGIC {
+        return Err(Error::Other(
+            "NeoForge 补丁包魔数不匹配（预期 NFPATCHBUNDLE001）".into(),
+        ));
+    }
+    let mut pos = 16usize;
+    let entry_count = read_u32_be(&bundle, &mut pos)? as usize;
+    let _header_flags = read_u8(&bundle, &mut pos)?;
+
+    let mut modifications: HashMap<String, (u32, Vec<u8>)> = HashMap::with_capacity(entry_count);
+    let mut additions: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut report = BinPatchReport::default();
+
+    for _ in 0..entry_count {
+        let op = read_u8(&bundle, &mut pos)?;
+        let path = read_modified_utf8(&bundle, &mut pos)?;
+        let is_client = (op & 0x01) != 0;
+        let is_modify = (op & 0x08) != 0;
+
+        let expected_adler = if is_modify {
+            read_u32_be(&bundle, &mut pos)?
+        } else {
+            0
+        };
+        let data_len = read_u32_be(&bundle, &mut pos)? as usize;
+        if pos + data_len > bundle.len() {
+            return Err(Error::Other(format!(
+                "NFPATCHBUNDLE001({path}) 长度越界: need {}, have {}",
+                data_len,
+                bundle.len() - pos
+            )));
+        }
+        let payload = &bundle[pos..pos + data_len];
+        pos += data_len;
+
+        if !is_client {
+            continue;
+        }
+        report.total_patches += 1;
+        if is_modify {
+            modifications.insert(path, (expected_adler, payload.to_vec()));
+        } else {
+            additions.push((path, payload.to_vec()));
+        }
+    }
+
+    let in_file = std::fs::File::open(input_jar)
+        .map_err(|e| Error::Other(format!("PROCESS_MINECRAFT_JAR 无法打开原版 JAR: {e}")))?;
+    let mut in_zip = zip::ZipArchive::new(in_file)
+        .map_err(|e| Error::Other(format!("原版 JAR 不是有效 ZIP: {e}")))?;
+
+    if let Some(p) = output_jar.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    let mut out_zip = zip::ZipWriter::new(std::fs::File::create(output_jar)?);
+    let opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .last_modified_time(forge_fixed_datetime());
+
+    for i in 0..in_zip.len() {
+        let mut entry = in_zip.by_index(i)?;
+        let name = entry.name().to_string();
+        if entry.is_dir() {
+            out_zip.add_directory(&name, opts)?;
+            continue;
+        }
+        if is_jar_signature_file(&name) {
+            continue;
+        }
+
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        entry.read_to_end(&mut bytes)?;
+
+        if let Some((expected_adler, patch_bytes)) = modifications.remove(&name) {
+            let actual = adler32(&bytes);
+            if actual == expected_adler {
+                report.checksum_matched += 1;
+            } else {
+                report.checksum_mismatched += 1;
+                if strict_checksum {
+                    return Err(Error::Other(format!(
+                        "PROCESS_MINECRAFT_JAR Adler-32 不匹配 ({name}): expected=0x{:08x}, actual=0x{:08x}",
+                        expected_adler, actual
+                    )));
+                }
+            }
+            let patched = match apply_gdiff(&bytes, &patch_bytes) {
+                Ok(b) => {
+                    report.patched_existing += 1;
+                    b
+                }
+                Err(e) => {
+                    if strict_checksum {
+                        return Err(e);
+                    }
+                    report.failed_classes.push(name);
+                    continue;
+                }
+            };
+            out_zip.start_file(&name, opts)?;
+            out_zip.write_all(&patched)?;
+        } else {
+            out_zip.start_file(&name, opts)?;
+            out_zip.write_all(&bytes)?;
+        }
+    }
+
+    if !modifications.is_empty() {
+        let mut missing: Vec<String> = modifications.into_keys().collect();
+        missing.sort();
+        if strict_checksum {
+            return Err(Error::Other(format!(
+                "PROCESS_MINECRAFT_JAR 缺少 {} 个待补丁原版文件（首个: {}）",
+                missing.len(),
+                missing[0]
+            )));
+        }
+        report.failed_classes.extend(missing);
+    }
+
+    for (path, bytes) in additions {
+        out_zip.start_file(&path, opts)?;
+        out_zip.write_all(&bytes)?;
+        report.added_new += 1;
     }
 
     out_zip.finish()?;
