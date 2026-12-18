@@ -1,12 +1,13 @@
 //! 通用纯 Rust Forge / NeoForge 免 JIT 注入引擎。
 //!
-//! 整合 6 个标准处理器：
+//! 整合全世代标准处理器（覆盖 Forge 1.12.2 / 1.13–1.16.5 / 1.17–1.21 / NeoForge 1.20–26.x+）：
 //! 1. `MCP_DATA`（解包 `mcp_config.zip` / `neoform.zip` 映射）
 //! 2. `DOWNLOAD_MOJMAPS`（拉取 Mojang 官方映射）
 //! 3. `MERGE_MAPPING`（合并 TSRG2 + ProGuard 映射）
 //! 4. `jarsplitter`（拆分 `client.jar` → `slim.jar` + `extra.jar`）
-//! 5. `class_renamer`（纯 Rust JVM 字节码重命名，等价 `AutoRenamingTool`）
+//! 5. `class_renamer`（纯 Rust JVM 字节码重命名，等价 `AutoRenamingTool` 与 `SpecialSource`）
 //! 6. `binarypatcher`（纯 Rust LZMA1 + BINPATCH v1 + GDiff + Adler-32 补丁注入）
+//! 7. `PROCESS_MINECRAFT_JAR`（NeoForge 26.x+ 去混淆架构 `NFPATCHBUNDLE001` 补丁包注入）
 
 pub mod binpatch;
 pub mod class_renamer;
@@ -18,6 +19,8 @@ use crate::modkit::forge_installer::{
     inspect_installer_zip, maven_coord_to_path, unpack_installer_without_jvm, InstallerKind,
     ModernInstallProfile,
 };
+use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -35,10 +38,9 @@ pub struct NativeInjectReport {
 /// 重命名阶段执行策略。
 #[derive(Debug, Clone)]
 pub enum RenameStrategy {
-    /// 纯 Rust JVM 字节码重命名（零 JVM；若后续存在 GDiff 严格 Adler-32 补丁可能因常量池布局差异不匹配）。
+    /// 纯 Rust JVM 字节码重命名（零 JVM，精确复现 ASM 9 `ClassWriter(cr, 0)` 常量池布局）。
     PureRust,
-    /// 免 JIT 混合模式：其余 5 步 100% 纯 Rust，仅 `AutoRenamingTool` 用 `java -Xint`（纯解释执行、零 JIT）
-    /// 保证与 ASM `ClassWriter` 常量池字节布局 100% 一致，使 `binarypatcher` 通过 100% Adler-32 严格校验。
+    /// 免 JIT 混合模式：其余步骤 100% 纯 Rust，仅重命名器用 `java -Xint`（纯解释执行、零 JIT）。
     ZeroJitJvm(PathBuf),
 }
 
@@ -86,6 +88,11 @@ pub async fn run_forge_installer_with_strategy(
         return Ok(report);
     };
 
+    // 例如 Forge 1.12.2 (spec=0) 无任何处理器，解包 version.json 与内置 maven/ 通用 JAR 后即完成
+    if profile.processors.is_empty() {
+        return Ok(report);
+    }
+
     let libs_dir = mc_dir.join("libraries");
     let vdir = mc_dir.join("versions").join(&profile.version);
     let data_dir = vdir.join("installer-data");
@@ -94,14 +101,28 @@ pub async fn run_forge_installer_with_strategy(
         .join(&profile.minecraft)
         .join(format!("{}.jar", profile.minecraft));
 
-    // 仅拉取纯 Rust 处理器实际读取的输入库（如 mcp_config.zip / neoform.zip）；
-    // 游戏运行期库由上层并发下载计划负责，避免串行阻塞。
-    let need_art_jar = matches!(rename_strategy, RenameStrategy::ZeroJitJvm(_));
+    // 仅拉取纯 Rust 处理器实际读取的输入库（如 mcp_config.zip / neoform.zip），
+    // 若使用 ZeroJitJvm 策略，同时拉取重命名器 JAR 及其 classpath 依赖。
+    let mut jvm_renamer_coords: HashSet<String> = HashSet::new();
+    if matches!(rename_strategy, RenameStrategy::ZeroJitJvm(_)) {
+        for proc in &profile.processors {
+            if !proc.sides.is_empty() && !proc.sides.iter().any(|s| s == "client") {
+                continue;
+            }
+            let jl = proc.jar.to_ascii_lowercase();
+            if jl.contains("autorenamingtool") || jl.contains("specialsource") {
+                jvm_renamer_coords.insert(proc.jar.clone());
+                for cp in &proc.classpath {
+                    jvm_renamer_coords.insert(cp.clone());
+                }
+            }
+        }
+    }
     for lib in &unpack.required_libraries {
         let lower = lib.coord.to_ascii_lowercase();
         let needed = lower.contains("mcp_config")
             || lower.contains("neoform")
-            || (need_art_jar && lower.contains("autorenamingtool"));
+            || jvm_renamer_coords.contains(&lib.coord);
         if !needed {
             continue;
         }
@@ -134,7 +155,7 @@ pub async fn run_forge_installer_with_strategy(
         let resolved_args: Vec<String> = proc
             .args
             .iter()
-            .map(|a| resolve_arg(a, &profile, &libs_dir, &data_dir, &mc_jar))
+            .map(|a| resolve_arg(a, &profile, mc_dir, &libs_dir, &data_dir, &mc_jar))
             .collect();
 
         let jar_lower = proc.jar.to_ascii_lowercase();
@@ -172,6 +193,20 @@ pub async fn run_forge_installer_with_strategy(
             std::fs::write(output, merged.to_tsrg2())?;
             cached_merged_mappings = Some(merged);
             report.executed_processors.push("MERGE_MAPPING".into());
+        } else if jar_lower.contains("installertools") && task_name == "PROCESS_MINECRAFT_JAR" {
+            let input = req_flag(&resolved_args, "--input")?;
+            let output = req_flag(&resolved_args, "--output")?;
+            let apply_patches = req_flag(&resolved_args, "--apply-patches")?;
+            let bp = binpatch::apply_neoforge_patch_bundle(
+                Path::new(input),
+                Path::new(apply_patches),
+                Path::new(output),
+                strict_binpatch_checksum,
+            )?;
+            report.binpatch_report = Some(bp);
+            report
+                .executed_processors
+                .push("PROCESS_MINECRAFT_JAR".into());
         } else if jar_lower.contains("jarsplitter") {
             let input = req_flag(&resolved_args, "--input")?;
             let slim = req_flag(&resolved_args, "--slim")?;
@@ -211,30 +246,62 @@ pub async fn run_forge_installer_with_strategy(
                     report.executed_processors.push("class_renamer".into());
                 }
                 RenameStrategy::ZeroJitJvm(java_bin) => {
-                    let jar_rel = maven_coord_to_path(&proc.jar)?;
-                    let jar_path = libs_dir.join(&jar_rel);
-                    let java_bin = java_bin.clone();
-                    let args_owned = resolved_args.clone();
-                    let output_cmd = tokio::task::spawn_blocking(move || {
-                        std::process::Command::new(&java_bin)
-                            .arg("-Xint")
-                            .arg("-jar")
-                            .arg(&jar_path)
-                            .args(&args_owned)
-                            .output()
-                    })
-                    .await
-                    .map_err(|e| Error::Other(format!("AutoRenamingTool(-Xint) 任务异常: {e}")))??;
-                    if !output_cmd.status.success() {
-                        return Err(Error::Other(format!(
-                            "AutoRenamingTool(-Xint) 退出码 {}: {}",
-                            output_cmd.status.code().unwrap_or(-1),
-                            String::from_utf8_lossy(&output_cmd.stderr)
-                        )));
-                    }
+                    let cp_paths: Vec<PathBuf> = proc
+                        .classpath
+                        .iter()
+                        .filter_map(|c| maven_coord_to_path(c).ok().map(|r| libs_dir.join(r)))
+                        .collect();
+                    run_zero_jit_jar(
+                        java_bin,
+                        &libs_dir.join(maven_coord_to_path(&proc.jar)?),
+                        &cp_paths,
+                        &resolved_args,
+                        "AutoRenamingTool",
+                    )
+                    .await?;
                     report
                         .executed_processors
                         .push("AutoRenamingTool(-Xint)".into());
+                }
+            }
+        } else if jar_lower.contains("specialsource") {
+            match &rename_strategy {
+                RenameStrategy::PureRust => {
+                    let input = req_flag(&resolved_args, "--in-jar")?;
+                    let output = req_flag(&resolved_args, "--out-jar")?;
+                    let srg_p = req_flag(&resolved_args, "--srg-in")?;
+                    let map_set = match &cached_merged_mappings {
+                        Some(m) => m.clone(),
+                        None => mappings::parse_tsrg(&std::fs::read_to_string(srg_p)?)?,
+                    };
+                    let r = class_renamer::rename_jar(
+                        Path::new(input),
+                        Path::new(output),
+                        &map_set,
+                        false,
+                    )?;
+                    report.renamed_classes = r.renamed_classes;
+                    report
+                        .executed_processors
+                        .push("SpecialSource(class_renamer)".into());
+                }
+                RenameStrategy::ZeroJitJvm(java_bin) => {
+                    let cp_paths: Vec<PathBuf> = proc
+                        .classpath
+                        .iter()
+                        .filter_map(|c| maven_coord_to_path(c).ok().map(|r| libs_dir.join(r)))
+                        .collect();
+                    run_zero_jit_jar(
+                        java_bin,
+                        &libs_dir.join(maven_coord_to_path(&proc.jar)?),
+                        &cp_paths,
+                        &resolved_args,
+                        "SpecialSource",
+                    )
+                    .await?;
+                    report
+                        .executed_processors
+                        .push("SpecialSource(-Xint)".into());
                 }
             }
         } else if jar_lower.contains("binarypatcher") {
@@ -258,6 +325,70 @@ pub async fn run_forge_installer_with_strategy(
     }
 
     Ok(report)
+}
+
+fn read_jar_main_class(jar_path: &Path) -> Result<String> {
+    let f = std::fs::File::open(jar_path)
+        .map_err(|e| Error::Other(format!("无法打开处理器 JAR {}: {e}", jar_path.display())))?;
+    let mut zip = zip::ZipArchive::new(f)?;
+    let mut mf = zip.by_name("META-INF/MANIFEST.MF")?;
+    let mut text = String::new();
+    mf.read_to_string(&mut text)?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Main-Class:") {
+            let mc = rest.trim();
+            if !mc.is_empty() {
+                return Ok(mc.to_string());
+            }
+        }
+    }
+    Err(Error::Other(format!(
+        "处理器 JAR 缺少 Main-Class: {}",
+        jar_path.display()
+    )))
+}
+
+async fn run_zero_jit_jar(
+    java_bin: &Path,
+    jar_path: &Path,
+    classpath: &[PathBuf],
+    args: &[String],
+    label: &str,
+) -> Result<()> {
+    let java_bin = java_bin.to_path_buf();
+    let jar_path = jar_path.to_path_buf();
+    let classpath = classpath.to_vec();
+    let args_owned = args.to_vec();
+    let label_owned = label.to_string();
+    let output_cmd = tokio::task::spawn_blocking(move || -> Result<std::process::Output> {
+        let mut cmd = std::process::Command::new(&java_bin);
+        cmd.arg("-Xint");
+        if classpath.is_empty() {
+            cmd.arg("-jar").arg(&jar_path);
+        } else {
+            let main_class = read_jar_main_class(&jar_path)?;
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            let mut cp_items = Vec::with_capacity(classpath.len() + 1);
+            cp_items.push(jar_path.to_string_lossy().into_owned());
+            for p in &classpath {
+                cp_items.push(p.to_string_lossy().into_owned());
+            }
+            cmd.arg("-cp").arg(cp_items.join(sep)).arg(main_class);
+        }
+        cmd.args(&args_owned);
+        cmd.output()
+            .map_err(|e| Error::Other(format!("启动 {label_owned}(-Xint) 失败: {e}")))
+    })
+    .await
+    .map_err(|e| Error::Other(format!("{label}(-Xint) 任务异常: {e}")))??;
+    if !output_cmd.status.success() {
+        return Err(Error::Other(format!(
+            "{label}(-Xint) 退出码 {}: {}",
+            output_cmd.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output_cmd.stderr)
+        )));
+    }
+    Ok(())
 }
 
 async fn download_mojmaps(
@@ -307,6 +438,7 @@ async fn download_mojmaps(
 fn resolve_arg(
     raw: &str,
     profile: &ModernInstallProfile,
+    mc_dir: &Path,
     libs_dir: &Path,
     data_dir: &Path,
     mc_jar: &Path,
@@ -316,6 +448,12 @@ fn resolve_arg(
     }
     if raw == "{MINECRAFT_JAR}" {
         return mc_jar.to_string_lossy().into_owned();
+    }
+    if raw == "{ROOT}" {
+        return mc_dir.to_string_lossy().into_owned();
+    }
+    if raw.contains("{ROOT}") {
+        return raw.replace("{ROOT}", &mc_dir.to_string_lossy());
     }
     if raw.starts_with('{') && raw.ends_with('}') {
         let key = &raw[1..raw.len() - 1];
@@ -388,6 +526,78 @@ mod tests {
         assert_eq!(merged_neo.methods["a"][&("b".into(), "(La;)V".into())], "baz");
     }
 
+    #[test]
+    fn neoforge_patch_bundle_roundtrip() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("qz-nf-bundle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let in_jar = dir.join("in.jar");
+        let out_jar = dir.join("out.jar");
+        let patch_path = dir.join("client.bundle");
+
+        let base_class = b"hello world from mc 26.4";
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&in_jar).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("META-INF/MANIFEST.MF", opts).unwrap();
+            z.write_all(b"Manifest-Version: 1.0\n").unwrap();
+            z.start_file("META-INF/MOJANGCS.SF", opts).unwrap();
+            z.write_all(b"sig").unwrap();
+            z.start_file("META-INF/MOJANGCS.RSA", opts).unwrap();
+            z.write_all(b"rsa").unwrap();
+            z.start_file("net/minecraft/Main.class", opts).unwrap();
+            z.write_all(base_class).unwrap();
+            z.finish().unwrap();
+        }
+
+        let mut gdiff = vec![0xD1, 0xFF, 0xD1, 0xFF, 0x04];
+        gdiff.extend_from_slice(&[249, 0, 0, 6]);
+        gdiff.push(8);
+        gdiff.extend_from_slice(b"neoforge");
+        gdiff.push(0);
+
+        let mut bundle = Vec::new();
+        bundle.extend_from_slice(b"NFPATCHBUNDLE001");
+        bundle.extend_from_slice(&2u32.to_be_bytes());
+        bundle.push(0x07);
+        bundle.push(0x0f);
+        let p1 = b"net/minecraft/Main.class";
+        bundle.extend_from_slice(&(p1.len() as u16).to_be_bytes());
+        bundle.extend_from_slice(p1);
+        bundle.extend_from_slice(&binpatch::adler32(base_class).to_be_bytes());
+        bundle.extend_from_slice(&(gdiff.len() as u32).to_be_bytes());
+        bundle.extend_from_slice(&gdiff);
+        bundle.push(0x05);
+        let p2 = b"META-INF/neoforge.mods.toml";
+        bundle.extend_from_slice(&(p2.len() as u16).to_be_bytes());
+        bundle.extend_from_slice(p2);
+        let toml = b"modLoader=\"javafml\"\n";
+        bundle.extend_from_slice(&(toml.len() as u32).to_be_bytes());
+        bundle.extend_from_slice(toml);
+        std::fs::write(&patch_path, &bundle).unwrap();
+
+        let rep = binpatch::apply_neoforge_patch_bundle(&in_jar, &patch_path, &out_jar, true).unwrap();
+        assert_eq!(rep.patched_existing, 1);
+        assert_eq!(rep.added_new, 1);
+        assert_eq!(rep.checksum_matched, 1);
+        assert_eq!(rep.checksum_mismatched, 0);
+
+        let mut oz = zip::ZipArchive::new(std::fs::File::open(&out_jar).unwrap()).unwrap();
+        assert!(oz.by_name("META-INF/MOJANGCS.SF").is_err());
+        assert!(oz.by_name("META-INF/MOJANGCS.RSA").is_err());
+        assert!(oz.by_name("META-INF/MANIFEST.MF").is_ok());
+        let mut main_out = Vec::new();
+        oz.by_name("net/minecraft/Main.class").unwrap().read_to_end(&mut main_out).unwrap();
+        assert_eq!(main_out, b"hello neoforge");
+        let mut toml_out = Vec::new();
+        oz.by_name("META-INF/neoforge.mods.toml").unwrap().read_to_end(&mut toml_out).unwrap();
+        assert_eq!(toml_out, toml);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 实机基准对比测试（需先在 /tmp/forge-bench 准备官方对照组，用 --ignored --nocapture 运行）。
     #[tokio::test]
     #[ignore]
@@ -407,7 +617,6 @@ mod tests {
             rust_mc.join("versions/1.20.1/1.20.1.jar"),
         )
         .unwrap();
-        // 复用已下载的 mcp_config.zip 与 client-mappings.txt（仅纯输入文件，不含任何处理器产物）
         let mcp_rel = "libraries/de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412.zip";
         std::fs::create_dir_all(rust_mc.join(mcp_rel).parent().unwrap()).unwrap();
         std::fs::copy(official_mc.join(mcp_rel), rust_mc.join(mcp_rel)).unwrap();
@@ -425,44 +634,106 @@ mod tests {
         println!("=== PURE RUST FORGE 1.20.1-47.3.0 REPORT ({:.3}s) ===", elapsed.as_secs_f64());
         println!("version_id: {}", report.version_id);
         println!("executed_processors: {:?}", report.executed_processors);
-        println!("slim_classes={} extra_entries={} renamed_classes={}", report.slim_classes, report.extra_entries, report.renamed_classes);
         let bp = report.binpatch_report.as_ref().unwrap();
-        println!(
-            "binpatch (on pure-rust srg, strict=true): total={} patched={} added={} adler_match={} adler_mismatch={} failed={}",
-            bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched, bp.failed_classes.len()
-        );
         assert_eq!(bp.checksum_matched, 1408);
         assert_eq!(bp.checksum_mismatched, 0);
+    }
 
-        // 分别计时各个阶段（单阶段精确微基准）
-        let t_split = std::time::Instant::now();
-        let slim_path = rust_mc.join("libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-slim.jar");
-        let extra_path = rust_mc.join("libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-extra.jar");
-        let srg_path = rust_mc.join("libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar");
-        let merged_path = rust_mc.join("libraries/de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412-mappings-merged.txt");
-        let merged = mappings::parse_tsrg(&std::fs::read_to_string(&merged_path).unwrap()).unwrap();
-        let _ = jarsplitter::split_jar(&rust_mc.join("versions/1.20.1/1.20.1.jar"), &slim_path, &extra_path, &merged.class_set()).unwrap();
-        let dt_split = t_split.elapsed().as_secs_f64();
+    /// 多版本实机对比测试：NeoForge 26.4 + Forge 1.16.5（免 JIT 混合）+ Forge 1.12.2。
+    #[tokio::test]
+    #[ignore]
+    async fn bench_compare_multi_versions() {
+        let base = Path::new("/tmp/forge-multi");
+        let client = crate::meta::http_client();
 
-        let t_rename = std::time::Instant::now();
-        let _ = class_renamer::rename_jar(&slim_path, &srg_path, &merged, true).unwrap();
-        let dt_rename = t_rename.elapsed().as_secs_f64();
+        // 1. NeoForge 26.4.0.34-beta (100% PureRust, strict=true)
+        {
+            let official = base.join("official-neoforge-26.4");
+            let rust_mc = base.join("rust-neoforge-26.4");
+            let _ = std::fs::remove_dir_all(&rust_mc);
+            std::fs::create_dir_all(rust_mc.join("versions/26.4")).unwrap();
+            std::fs::copy(official.join("versions/26.4/26.4.json"), rust_mc.join("versions/26.4/26.4.json")).unwrap();
+            std::fs::copy(official.join("versions/26.4/26.4.jar"), rust_mc.join("versions/26.4/26.4.jar")).unwrap();
 
-        let t_bp = std::time::Instant::now();
-        let patch_lzma_b = rust_mc.join("versions/1.20.1-forge-47.3.0/installer-data/client.lzma");
-        let client_out = rust_mc.join("libraries/net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-client.jar");
-        let _ = binpatch::apply_binpatches(&srg_path, &patch_lzma_b, &client_out, true).unwrap();
-        let dt_bp = t_bp.elapsed().as_secs_f64();
-        println!("STAGE_TIMINGS: jarsplitter={dt_split:.3}s class_renamer={dt_rename:.3}s binarypatcher={dt_bp:.3}s");
+            let installer_bytes = std::fs::read(base.join("neoforge-26.4-installer.jar")).unwrap();
+            let t0 = std::time::Instant::now();
+            let rep = run_forge_installer_native(&client, &installer_bytes, &rust_mc, true)
+                .await
+                .unwrap();
+            let dt = t0.elapsed().as_secs_f64();
+            let bp = rep.binpatch_report.as_ref().unwrap();
+            println!(
+                "=== NEOFORGE 26.4 ({dt:.3}s) === version={} procs={:?} total={} patched={} added={} adler_ok={} adler_bad={}",
+                rep.version_id, rep.executed_processors, bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched
+            );
+            assert_eq!(bp.checksum_mismatched, 0);
+        }
 
-        // 单独验证纯 Rust binarypatcher 对官方 srg.jar 的字节级保真度
-        let official_srg = official_mc.join("libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar");
-        let patch_lzma = rust_mc.join("versions/1.20.1-forge-47.3.0/installer-data/client.lzma");
-        let rust_patched_from_official_srg = Path::new("/tmp/forge-bench/rust-patched-from-official-srg.jar");
-        let bp_exact = binpatch::apply_binpatches(&official_srg, &patch_lzma, rust_patched_from_official_srg, true).unwrap();
-        println!(
-            "binpatch (on official srg, strict=true): total={} patched={} added={} adler_match={} adler_mismatch={}",
-            bp_exact.total_patches, bp_exact.patched_existing, bp_exact.added_new, bp_exact.checksum_matched, bp_exact.checksum_mismatched
-        );
+        // 2. Forge 1.16.5-36.2.42 (ZeroJitJvm fallback for SpecialSource -Xint + PureRust MCP_DATA/jarsplitter/binarypatcher, strict=true)
+        {
+            let official = base.join("official-forge-1.16.5");
+            let rust_mc = base.join("rust-forge-1.16.5-xint");
+            let _ = std::fs::remove_dir_all(&rust_mc);
+            std::fs::create_dir_all(rust_mc.join("versions/1.16.5")).unwrap();
+            std::fs::copy(official.join("versions/1.16.5/1.16.5.json"), rust_mc.join("versions/1.16.5/1.16.5.json")).unwrap();
+            std::fs::copy(official.join("versions/1.16.5/1.16.5.jar"), rust_mc.join("versions/1.16.5/1.16.5.jar")).unwrap();
+            // 仅复制输入库（mcp_config + SpecialSource 及其 classpath），不复制任何处理器输出
+            let input_libs = [
+                "libraries/de/oceanlabs/mcp/mcp_config/1.16.5-20210115.111550/mcp_config-1.16.5-20210115.111550.zip",
+                "libraries/net/md-5/SpecialSource/1.8.5/SpecialSource-1.8.5.jar",
+                "libraries/org/ow2/asm/asm-commons/6.1.1/asm-commons-6.1.1.jar",
+                "libraries/net/sf/jopt-simple/jopt-simple/4.9/jopt-simple-4.9.jar",
+                "libraries/com/google/guava/guava/20.0/guava-20.0.jar",
+                "libraries/net/sf/opencsv/opencsv/2.3/opencsv-2.3.jar",
+                "libraries/org/ow2/asm/asm-analysis/6.1.1/asm-analysis-6.1.1.jar",
+                "libraries/org/ow2/asm/asm-tree/6.1.1/asm-tree-6.1.1.jar",
+                "libraries/org/ow2/asm/asm/6.1.1/asm-6.1.1.jar",
+            ];
+            for rel in &input_libs {
+                std::fs::create_dir_all(rust_mc.join(rel).parent().unwrap()).unwrap();
+                std::fs::copy(official.join(rel), rust_mc.join(rel)).unwrap();
+            }
+
+            let installer_bytes = std::fs::read(base.join("forge-1.16.5-installer.jar")).unwrap();
+            let t0 = std::time::Instant::now();
+            let rep = run_forge_installer_with_strategy(
+                &client,
+                &installer_bytes,
+                &rust_mc,
+                RenameStrategy::ZeroJitJvm(PathBuf::from("java")),
+                true,
+            )
+            .await
+            .unwrap();
+            let dt = t0.elapsed().as_secs_f64();
+            let bp = rep.binpatch_report.as_ref().unwrap();
+            println!(
+                "=== FORGE 1.16.5 Zero-JIT ({dt:.3}s) === version={} procs={:?} slim={} extra={} total={} patched={} added={} adler_ok={} adler_bad={}",
+                rep.version_id, rep.executed_processors, rep.slim_classes, rep.extra_entries,
+                bp.total_patches, bp.patched_existing, bp.added_new, bp.checksum_matched, bp.checksum_mismatched
+            );
+            assert_eq!(bp.checksum_mismatched, 0);
+        }
+
+        // 3. Forge 1.12.2-14.23.5.2860 (100% PureRust, 0 processors)
+        {
+            let official = base.join("official-forge-1.12.2");
+            let rust_mc = base.join("rust-forge-1.12.2");
+            let _ = std::fs::remove_dir_all(&rust_mc);
+            std::fs::create_dir_all(rust_mc.join("versions/1.12.2")).unwrap();
+            std::fs::copy(official.join("versions/1.12.2/1.12.2.json"), rust_mc.join("versions/1.12.2/1.12.2.json")).unwrap();
+            std::fs::copy(official.join("versions/1.12.2/1.12.2.jar"), rust_mc.join("versions/1.12.2/1.12.2.jar")).unwrap();
+
+            let installer_bytes = std::fs::read(base.join("forge-1.12.2-installer.jar")).unwrap();
+            let t0 = std::time::Instant::now();
+            let rep = run_forge_installer_native(&client, &installer_bytes, &rust_mc, true)
+                .await
+                .unwrap();
+            let dt = t0.elapsed().as_secs_f64();
+            println!(
+                "=== FORGE 1.12.2 ({dt:.3}s) === version={} legacy={} procs={:?}",
+                rep.version_id, rep.is_legacy, rep.executed_processors
+            );
+        }
     }
 }
