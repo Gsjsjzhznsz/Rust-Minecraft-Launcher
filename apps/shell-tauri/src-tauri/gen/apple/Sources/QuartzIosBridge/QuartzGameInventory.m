@@ -31,7 +31,7 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString **firstMissing) {
     BOOL vanilla=[version[@"id"] isEqual:@"1.20.1"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q11E GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q11F GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
     if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=@"1.20.1";
@@ -64,12 +64,12 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString **firstMissing) {
             missing++;
             if(firstMissing && !*firstMissing) *firstMissing=relative.lastPathComponent;
             if(missing<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q11E LIB_MISMATCH file=%@ expected=%@ actual=%lld",
+                @"Q11F LIB_MISMATCH file=%@ expected=%@ actual=%lld",
                 relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q11E LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        @"Q11F LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
         present,missing,lwjgl,conditional,unknown]);
 
     // The shared Quartz launch_flow already checked and repaired the asset index.
