@@ -1720,13 +1720,28 @@ fn get_game_dir() -> String {
 /// JVM pack 状态：installed / version / path / 是否有下载源。
 #[tauri::command]
 fn get_runtime_status(java_major: u32) -> serde_json::Value {
+    #[cfg(target_os = "ios")]
+    let selected = if java_major == 17 {
+        ios_bridge::probe_environment()["java_major"].as_u64()
+    } else { None };
+    #[cfg(not(target_os = "ios"))]
+    let selected: Option<u64> = None;
     json!({
+        "selectedMajor": selected,
         "installed": runtime::is_installed(java_major),
         "version": runtime::installed_version(java_major),
         "path": runtime::install_dir(java_major).to_string_lossy(),
         // M-i1：平台路由收录（iOS 走 ios pack 口径，与下载入口同源）
         "specAvailable": runtime::spec_available(java_major),
     })
+}
+
+#[cfg(target_os = "ios")]
+fn log_java_download(major: u32, phase: u32) {
+    extern "C" {
+        fn quartz_ios_java_download(major: u32, phase: u32);
+    }
+    unsafe { quartz_ios_java_download(major, phase) }
 }
 
 /// 后台下载 JVM 运行时 pack，进度经 `runtime://progress` 上报（与下载游戏事件同构）。
@@ -1741,22 +1756,39 @@ async fn download_runtime(
         .runtime_busy
         .swap(true, std::sync::atomic::Ordering::SeqCst)
     {
+        #[cfg(target_os = "ios")]
+        log_java_download(java_major, 1);
         return Err("已有运行时下载任务正在进行".to_string());
     }
-    let busy = state.runtime_busy.clone();
-    let app = app.clone();
-
+    struct RuntimeGuard(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for RuntimeGuard {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let guard = RuntimeGuard(state.runtime_busy.clone());
+    #[cfg(target_os = "ios")]
+    log_java_download(java_major, 0);
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                if ev.done { return Some(ev); }
                 let _ = forwarder_app.emit("runtime://progress", &ev);
             }
+            None
         });
 
         let client = meta::http_client();
         let result = runtime::download_and_install(&client, java_major, host_arch(), tx).await;
+        let terminal = forwarder.await.ok().flatten();
+        #[cfg(target_os = "ios")]
+        log_java_download(java_major, if result.is_ok() { 2 } else { 3 });
+        drop(guard);
+        if let Some(done) = terminal {
+            let _ = app.emit("runtime://progress", &done);
+        }
         if let Err(e) = &result {
             let _ = app.emit(
                 "runtime://progress",
@@ -1771,9 +1803,7 @@ async fn download_runtime(
                 },
             );
         }
-        drop(result);
-        busy.store(false, std::sync::atomic::Ordering::SeqCst);
-        let _ = forwarder.await;
+
     });
 
     Ok(())

@@ -367,7 +367,7 @@
                       {#if inst.renderer}<span class="badge badge-dim">渲染层覆盖：{inst.renderer}</span>{/if}
                     </div>
                     <div class="account-sub">
-                      {inst.mcVersion} · {inst.loaderDesc} · Java {inst.javaMajor} · {inst.memoryMb}MB
+                      {inst.mcVersion} · {inst.loaderDesc} · {envState.meta?.nativeControls ? "实例配置 " : ""}Java {inst.javaMajor} · {inst.memoryMb}MB
                     </div>
                   {/if}
                 </div>

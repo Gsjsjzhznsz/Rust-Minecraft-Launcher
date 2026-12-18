@@ -3,6 +3,9 @@
   import Icon from "../components/Icon.svelte";
   import {
     launch,
+    envState,
+    rtState,
+    refreshRuntimeBadge,
     versionsState,
     instancesState,
     session,
@@ -62,6 +65,9 @@
     ensureDefaultCards();
   });
 
+  $effect(() => {
+    if (envState.meta?.nativeControls) void refreshRuntimeBadge();
+  });
   function launchInstance(instId: string | null) {
     if (instId) instancesState.selectedId = instId;
     void launch();
@@ -125,7 +131,7 @@
                   </div>
                 </div>
                 {#if inst.javaMajor || inst.memoryMb}
-                  <p class="home-card-desc">Java {inst.javaMajor} · 内存 {inst.memoryMb}MB{inst.renderer ? ` · 渲染层 ${inst.renderer}` : ""}</p>
+                  <p class="home-card-desc">{envState.meta?.nativeControls ? "实例配置 " : ""}Java {inst.javaMajor} · 内存 {inst.memoryMb}MB{inst.renderer ? ` · 渲染层 ${inst.renderer}` : ""}</p>
                 {:else}
                   <p class="home-card-desc">版本隔离实例</p>
                 {/if}
@@ -241,7 +247,13 @@
           >
             <span class="action-version-name">{curInst ? curInst.name : selected}</span>
             <span class="action-version-summary">
-              {curInst ? `${curInst.mcVersion} · ${curInst.loaderDesc}` : "未安装，可在下载页获取"}
+              {#if envState.meta?.nativeControls && rtState.visible}
+                Java {rtState.stage} {Math.round(rtState.percent)}%
+              {:else if envState.meta?.nativeControls}
+                {curInst?.mcVersion ?? selected} · {envState.runtimeText}
+              {:else}
+                {curInst ? `${curInst.mcVersion} · ${curInst.loaderDesc}` : "未安装，可在下载页获取"}
+              {/if}
             </span>
           </button>
           <!-- v0.2.40：不得 onclick={launch} 直传——Svelte 会把 MouseEvent 塞进

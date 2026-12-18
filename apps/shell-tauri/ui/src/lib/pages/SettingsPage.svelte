@@ -83,6 +83,7 @@
   };
   $effect(() => {
     setSubTitle(secFullNames[sec]);
+    if (sec === "java" && envState.meta?.nativeControls) void refreshJavaRuntimes();
   });
 
   let jvmInput = $state("");
@@ -469,11 +470,11 @@
               {/if}
             </span>
             {#if j.installed && envState.meta?.nativeControls}
-              <button class="btn btn-sm" onclick={() => downloadJavaRuntime(j.major)}>重新下载</button>
+              <button class="btn btn-sm" disabled={rtState.visible} onclick={() => downloadJavaRuntime(j.major)}>重新下载</button>
             {:else if j.installed}
               <span class="badge badge-ok">就绪</span>
             {:else if j.specAvailable}
-              <button class="btn btn-sm btn-primary" onclick={() => downloadJavaRuntime(j.major)}>下载</button>
+              <button class="btn btn-sm btn-primary" disabled={rtState.visible} onclick={() => downloadJavaRuntime(j.major)}>下载</button>
             {:else}
               <span class="badge badge-dim">无源</span>
             {/if}

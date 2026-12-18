@@ -153,6 +153,7 @@ export const rtState = $state({
   file: "",
 });
 let runtimeDownloading = false;
+let launchChecking = false;
 let pendingLaunchVersion: string | null = null;
 /* v0.2.38：运行时自动下载完成后续启时要透传的快速启动地址（服务器卡）。 */
 let pendingQuickPlayServer: string | undefined = undefined;
@@ -403,12 +404,18 @@ export function openDiagnostics() {
 }
 
 /* ============ Java 运行时状态 ============ */
-async function refreshRuntimeBadge() {
+export async function refreshRuntimeBadge() {
   try {
-    const st = await invoke<{ installed: boolean; version: string | null; path: string; specAvailable: boolean }>(
+    const st = await invoke<{ installed: boolean; version: string | null; path: string; specAvailable: boolean; selectedMajor?: number | null }>(
       "get_runtime_status",
       { javaMajor: 17 },
     );
+    if (st.selectedMajor != null) {
+      const text = st.selectedMajor ? `已选 Java ${st.selectedMajor} · 文件已安装` : "所选 Java 未安装或不可用";
+      envState.runtimeText = text;
+      envState.runtimeBadge = { text, cls: st.selectedMajor ? "ok" : "warn" };
+      return;
+    }
     if (st.installed) {
       envState.runtimeBadge = { text: `Java 运行时就绪（${st.version ?? "17"}）`, cls: "ok" };
       envState.runtimeText = `就绪（${st.version ?? "17"}）`;
@@ -456,7 +463,7 @@ function onRuntimeProgress(p: DownloadProgress) {
     const qs = pendingQuickPlayServer;
     pendingQuickPlayServer = undefined;
     if (v && envState.meta?.nativeControls) {
-      if (versionsState.selected === v) void launch(qs);
+      if (versionsState.selected === v) void launchChecked(qs);
     } else if (v) void doLaunch(v, qs);
     return;
   }
@@ -1105,8 +1112,8 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
       instanceId: instancesState.selectedId || null,
       quickPlayServer: quickPlayServer ?? null,
     });
-    setLaunchBadge("运行中", "ok");
-    launchState.stopVisible = true;
+    setLaunchBadge(envState.meta?.nativeControls ? "启动请求已提交" : "运行中", "ok");
+    launchState.stopVisible = !envState.meta?.nativeControls;
   } catch (e) {
     const msg = String(e);
     if (msg.startsWith("RUNTIME_MISSING:")) {
@@ -1132,6 +1139,20 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
 }
 
 export async function launch(quickPlayServer?: string) {
+  if (runtimeDownloading) {
+    toast("Java 正在下载或安装，可在 Java 管理中查看进度", "warn");
+    return;
+  }
+  if (launchChecking) return;
+  launchChecking = true;
+  try {
+    await launchChecked(quickPlayServer);
+  } finally {
+    launchChecking = false;
+  }
+}
+
+async function launchChecked(quickPlayServer?: string) {
   quickPlayServer = sanitizeQuickPlayServer(quickPlayServer);
   const versionId = versionsState.selected;
   if (!versionId) {
@@ -1154,6 +1175,7 @@ export async function launch(quickPlayServer?: string) {
       return;
     }
     if (!pf.runtimeInstalled) {
+      if (envState.meta?.nativeControls) { void refreshRuntimeBadge(); void refreshJavaRuntimes(); }
       if (!pf.runtimeSpecAvailable) {
         toast(envState.meta?.nativeControls && versionId === "1.20.1"
           ? "请在设置 → Java 管理中重新下载或选择可用的 Java"
@@ -1598,6 +1620,10 @@ export function enterApp() {
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && session.entered) {
+      if (envState.meta?.nativeControls) {
+        void refreshRuntimeBadge();
+        void refreshJavaRuntimes();
+      }
       void takePendingImport();
     }
   });
@@ -2308,8 +2334,8 @@ export async function refreshJavaRuntimes() {
 }
 
 export async function downloadJavaRuntime(major: number) {
-  if (runtimeDownloading) {
-    toast("已有运行时下载任务", "");
+  if (runtimeDownloading || launchChecking) {
+    toast(runtimeDownloading ? "Java 正在下载或安装" : "正在检查启动条件", "warn");
     return;
   }
   appendLog("quartz", `[quartz] 手动下载 Java ${major} 运行时…`);
@@ -2327,7 +2353,7 @@ export async function downloadJavaRuntime(major: number) {
    quartz-game/jre-import/（文件 App / adb），按钮扫目录取最新的包；
    也可传入具体路径。iOS 仅 TrollStore 渠道可导入伪签包 —— 缺签报错。 */
 export async function importJavaRuntimePack(source?: string) {
-  if (runtimeDownloading) {
+  if (runtimeDownloading || launchChecking) {
     toast("已有运行时下载/导入任务", "");
     return;
   }
