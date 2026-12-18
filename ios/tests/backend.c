@@ -1,3 +1,4 @@
+#include "QuartzContact.h"
 #include "QuartzEvents.h"
 #include "QuartzFiles.h"
 #include "QuartzMemory.h"
@@ -30,6 +31,26 @@ int main(void) {
     assert(quartzAssetHash("0123456789abcdef0123456789abcdef01234567"));
     assert(!quartzAssetHash("xyz"));
     QuartzEvent batch[QEventCapacity];
+    QuartzContact c={0};
+    // The first contact must not press a slider while waiting for a second.
+    qcDirectContact(&c,10,20,100,100,0,1,0,0,0);
+    qcDirectContact(&c,20,22,100,100,0.03,0,0,0,0);
+    qcFinishContact(&c,100,100);
+    qcListPan(0,40); qcListPan(0,-40);
+    assert(!quartz_input_snapshot(&events));
+    assert(quartzDrain(batch,0)==2 && batch[0].kind==QScroll && batch[0].b==1 && batch[1].b==-1);
+    qcDirectContact(&c,10,20,100,100,1,1,0,0,0);
+    qcDirectContact(&c,10,20,100,100,1.1,0,1,0,0);
+    assert(quartzDrain(batch,0)==1 && batch[0].kind==QTap);
+    qcDirectContact(&c,10,20,100,100,2,1,0,0,0);
+    qcDirectContact(&c,35,20,100,100,2.2,0,0,0,0);
+    qcFinishContact(&c,100,100);
+    qcFinishContact(&c,100,100);
+    assert(quartz_input_snapshot(&events)==3 && (events[2]>>32)%2==0);
+    pojavRewindEvents();
+    qcDirectContact(&c,10,20,100,100,3,1,0,0,0);
+    qcDirectContact(&c,10,20,100,100,3.1,0,0,1,0);
+    assert(!quartzDrain(batch,0) && !quartz_input_snapshot(&events));
     assert(quartzHID(4)==65 && quartzHID(41)==256 && quartzHID(79)==262);
     assert(quartzHID(225)==340 && quartzKeyLabel(-1,4)=='a');
     for(int i=0;i<200;i++) quartzCursor(i,0,400,200,0);

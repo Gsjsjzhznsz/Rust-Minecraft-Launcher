@@ -6,7 +6,7 @@ mkdir -p quartz-lwjgl
 fetch() {
   local dest="quartz-lwjgl/$2"
   if ! [[ -s "$dest" ]] || ! echo "$3  $dest" | shasum -a 256 -c - >/dev/null; then
-    curl -fsSL --retry 3 "$base/$1" -o "$dest.part"
+    curl -fsSL --retry 3 "${4:-$base}/$1" -o "$dest.part"
     echo "$3  $dest.part" | shasum -a 256 -c -
     mv "$dest.part" "$dest"
   fi
@@ -22,6 +22,7 @@ schedule_fetch() {
     pids=()
   fi
 }
+schedule_fetch Natives/resources/Frameworks/libSDL3.dylib libSDL3.dylib 5f4558880be44b70f2c7e4402cc504374ac04a6b1a30044cbd1f5a48ab4c9bce https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/151f522214d29173514179d1ff1075bec935e6e3
 schedule_fetch JavaApp/src/launcher/net/kdt/pojavlaunch/PojavClassLoader.java PojavClassLoader.java 97d299b80c40c420d85f6e7f724e9a2b1100811a441daaaca6e06a13ad802128
 schedule_fetch JavaApp/libs/lwjgl/lwjgl.jar lwjgl.jar 9cce29844cb81adaee40a0e4b590d366f9014a88e6605c9cc503c881add636c9
 schedule_fetch Natives/resources/Frameworks/liblwjgl.dylib liblwjgl.dylib e75a256e691a0da3837c271ed6a5fd29115ff3339c46c2856196b5e4313439e5

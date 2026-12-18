@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q12D：Isolate indexed draws across vertex layouts"
+run-name: "⚠️[PrivateTest]⚠️Q12E：Isolate two-finger scrolling and integrate SDL3 event support"
 on:
   push:
     branches: ['新架构']
@@ -100,7 +100,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q12D CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q12E CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -366,6 +366,7 @@ jobs:
 
           rm -rf "$APPDIR/jres"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
+          cp ios/q2/SDL3-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
           cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q11E.js "$APPDIR/"
           (
@@ -387,6 +388,18 @@ jobs:
           ) & tools_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
+          sdl="$APPDIR/Frameworks/libSDL3.dylib"
+          cp "$RUNNER_TEMP/libSDL3.dylib" "$sdl"
+          xcrun lipo "$sdl" -verify_arch arm64
+          xcrun otool -L "$sdl"
+          ldid -S "$sdl"
+          xcrun nm -gU "$sdl" | awk '{print $NF}' > "$RUNNER_TEMP/sdl.exports"
+          awk 'NR==FNR {exports[$1]=1; next}
+               !("_" $1 in exports) {print "Missing SDL3 export", $1; failed=1}
+               END {exit failed}' "$RUNNER_TEMP/sdl.exports" ios/q12/sdl-26.3.txt
+          for api in GetVersion GetNumVideoDrivers GetVideoDriver SetMainReady InitSubSystem QuitSubSystem RegisterEvents PushEvent PeepEvents GetError; do
+            grep -Fxq "_SDL_${api}" "$RUNNER_TEMP/sdl.exports"
+          done
           for module in openal stb tinyfd freetype; do
             cp "$RUNNER_TEMP/lwjgl-$module.jar" "$APPDIR/"
             case "$module" in
@@ -448,13 +461,14 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q12D-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q12E-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT" & ipa_check=$!
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
           grep -E '/Quartz-JRE17-Q11E[.]js$' "$RUNNER_TEMP/ipa-files"
+          grep -E "/Frameworks/libSDL3[.]dylib$" "$RUNNER_TEMP/ipa-files"
           if grep -E '/(jres/|java_runtimes/|bin/javac?$|jmods/|libjli[.]dylib$|libjvm[.]dylib$|lib/modules$)' "$RUNNER_TEMP/ipa-files"; then
             echo "::error::Unexpected extra runtime"
             exit 1
