@@ -46,7 +46,7 @@ static int qIndexAttr(unsigned i,unsigned key) {
     return value;
 }
 typedef struct {
-    int buffer,size,type,normalized,integer,stride;
+    int buffer,size,type,normalized,stride;
     uintptr_t start;
 } QIndexAttribute;
 
@@ -68,7 +68,7 @@ static void qIndexedBase(unsigned mode,int count,unsigned type,const void *indic
         a->size=qIndexAttr(i,0x8623);
         a->type=qIndexAttr(i,0x8625);
         a->normalized=qIndexAttr(i,0x886A);
-        a->integer=qIndexAttr(i,0x88FD);
+        if(qIndexAttr(i,0x88FD)) integers|=1u<<i;
         a->stride=qIndexAttr(i,0x8624);
         if(!a->buffer || a->size<1 || a->size>4) goto native;
         if(a->stride>0) {
@@ -86,7 +86,6 @@ static void qIndexedBase(unsigned mode,int count,unsigned type,const void *indic
         if(a->start>INTPTR_MAX || (uintptr_t)base>(INTPTR_MAX-a->start)/a->stride) goto native;
         a->start+=(uintptr_t)base*a->stride;
         mask|=1u<<i;
-        if(a->integer) integers|=1u<<i;
     }
     if(!mask) goto native;
     if(!indexed.scratch) indexed.gen(1,&indexed.scratch);
@@ -104,7 +103,7 @@ static void qIndexedBase(unsigned mode,int count,unsigned type,const void *indic
         QIndexAttribute *a=&attrs[i];
         if(last!=a->buffer) indexed.buffer(0x8892,last=a->buffer);
         if(!(indexed.enabled&bit)) indexed.enable(i);
-        if(a->integer) indexed.iset(i,a->size,a->type,a->stride,(const void *)a->start);
+        if(integers&bit) indexed.iset(i,a->size,a->type,a->stride,(const void *)a->start);
         else indexed.set(i,a->size,a->type,a->normalized,a->stride,(const void *)a->start);
     }
     indexed.enabled=mask;
