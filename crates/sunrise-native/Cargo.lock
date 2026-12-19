@@ -120,10 +120,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "arbitrary"
-version = "1.5.0"
+name = "ar_archive_writer"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
+dependencies = [
+ "object",
+]
 
 [[package]]
 name = "arboard"
@@ -168,17 +171,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
  "libloading",
-]
-
-[[package]]
-name = "async-trait"
-version = "0.1.92"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -260,13 +252,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
-dependencies = [
- "allocator-api2",
-]
 
 [[package]]
 name = "bytemuck"
@@ -339,6 +338,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-fs-ext-wasm"
+version = "3.4.6"
+dependencies = [
+ "cap-std-wasm",
+]
+
+[[package]]
 name = "cap-primitives"
 version = "3.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -367,6 +373,10 @@ dependencies = [
  "io-lifetimes",
  "rustix 1.1.6",
 ]
+
+[[package]]
+name = "cap-std-wasm"
+version = "3.4.6"
 
 [[package]]
 name = "cc"
@@ -524,15 +534,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
-name = "cpp_demangle"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0667304c32ea56cb4cd6d2d7c0cfe9a2f8041229db8c033af7f8d69492429def"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -542,160 +543,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "cranelift-assembler-x64"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f38bf5d4505bbdbb7b5703a5a9fe33479f1de3bfe5784848df0851c1d8e8964a"
-dependencies = [
- "cranelift-assembler-x64-meta",
-]
-
-[[package]]
-name = "cranelift-assembler-x64-meta"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2306010ef312ac5b75914520f48f530ec1f9b2e5cde66535c99777e96b3b7ef"
-dependencies = [
- "cranelift-srcgen",
-]
-
-[[package]]
-name = "cranelift-bforest"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2d5f61872f4d70c6b01c6daba211bdd13868ee0b037303f770d26a8c0f7ad2a"
-dependencies = [
- "cranelift-entity",
- "wasmtime-internal-core",
-]
-
-[[package]]
-name = "cranelift-bitset"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "978c27ac4fc70edb3125e93822eeda4ddda09762004f3241d39d919bb4bde1ce"
-dependencies = [
- "serde",
- "serde_derive",
- "wasmtime-internal-core",
-]
-
-[[package]]
-name = "cranelift-codegen"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3debb84e4a6d8799134b546cf2f6d7e23dad13e87cd590a8bd583c59bab9677f"
-dependencies = [
- "bumpalo",
- "cranelift-assembler-x64",
- "cranelift-bforest",
- "cranelift-bitset",
- "cranelift-codegen-meta",
- "cranelift-codegen-shared",
- "cranelift-control",
- "cranelift-entity",
- "cranelift-isle",
- "gimli",
- "hashbrown 0.17.2",
- "libm",
- "log",
- "postcard",
- "pulley-interpreter",
- "regalloc2",
- "rustc-hash 2.1.4",
- "serde",
- "serde_derive",
- "sha2",
- "smallvec",
- "target-lexicon",
- "wasmtime-internal-core",
-]
-
-[[package]]
-name = "cranelift-codegen-meta"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ba5da58e6613818d80a7df8f3db8a4a92660385071a01ecc81a94393132f9ca"
-dependencies = [
- "cranelift-assembler-x64-meta",
- "cranelift-codegen-shared",
- "cranelift-srcgen",
- "heck",
- "pulley-interpreter",
-]
-
-[[package]]
-name = "cranelift-codegen-shared"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d551c69e6c47a3dcf7eb14311b33536cada4d77ada4b5c051f6691ff09f44e9c"
-
-[[package]]
-name = "cranelift-control"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a86cc0d0b3efcbc0b58f32b42e4a62fb7407564c5e73044afae9201670442cbb"
-dependencies = [
- "arbitrary",
-]
-
-[[package]]
-name = "cranelift-entity"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0198d1cbae8035d2c6b819bfcd76d8b70b48f9c576d8635ab68bbce47cf8015d"
-dependencies = [
- "cranelift-bitset",
- "serde",
- "serde_derive",
- "wasmtime-internal-core",
-]
-
-[[package]]
-name = "cranelift-frontend"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a702f06f1c2ca8bf9f2d793a12353232f29c918ef894c053638d3bf096e66b54"
-dependencies = [
- "cranelift-codegen",
- "hashbrown 0.17.2",
- "log",
- "smallvec",
- "target-lexicon",
-]
-
-[[package]]
-name = "cranelift-isle"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5f395540ba008ebd90dcee392cf056cc7013af0e83e910a8cdf10efb1f2c70e"
-
-[[package]]
-name = "cranelift-native"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a210a586bb6acdc3cca81e9b85f1f7fec52644d6b6225ac15eb49f1bb8f0ed0"
-dependencies = [
- "cranelift-codegen",
- "libc",
- "mach2",
- "target-lexicon",
-]
-
-[[package]]
-name = "cranelift-srcgen"
-version = "0.137.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b83f46d2bed8db39aaca16b85570e4da8f1e4b6ecf7df77bd18cf4452b42b014"
-
-[[package]]
 name = "crc-fast"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e75b2483e97a5a7da73ac68a05b629f9c53cff58d8ed1c77866079e18b00dba5"
 dependencies = [
  "digest",
- "spin",
+ "spin 0.10.1",
 ]
 
 [[package]]
@@ -1021,46 +875,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "futures"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
-dependencies = [
- "futures-channel",
- "futures-core",
- "futures-io",
- "futures-sink",
- "futures-task",
- "futures-util",
-]
-
-[[package]]
-name = "futures-channel"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
-dependencies = [
- "futures-core",
- "futures-sink",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-io"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
-
-[[package]]
-name = "futures-sink"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
 
 [[package]]
 name = "futures-task"
@@ -1074,12 +892,8 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
- "futures-channel",
  "futures-core",
- "futures-io",
- "futures-sink",
  "futures-task",
- "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -1111,8 +925,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1122,9 +938,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1146,9 +964,6 @@ version = "0.33.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bf7f043f89559805f8c7cacc432749b2fa0d0a0a9ee46ce47164ed5ba7f126c"
 dependencies = [
- "fnv",
- "hashbrown 0.16.1",
- "indexmap",
  "stable_deref_trait",
 ]
 
@@ -1168,6 +983,19 @@ name = "glam"
 version = "0.30.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+
+[[package]]
+name = "globset"
+version = "0.4.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71217a07f20b48b4938c14203b77b610f8a7fa6762c3f75394a10c5f31e5aee0"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
 
 [[package]]
 name = "glow"
@@ -1243,8 +1071,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash 0.2.0",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -1388,6 +1214,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignore"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df0a7d5f105e76bda602bed0a44af048542d3c9af12ec35aaf16f106c6f34270"
+dependencies = [
+ "crossbeam-deque",
+ "globset",
+ "log",
+ "memchr",
+ "regex-automata",
+ "same-file",
+ "walkdir",
+ "winapi-util",
+]
+
+[[package]]
 name = "image-webp"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1405,8 +1247,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -1440,7 +1280,7 @@ version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d40460c0ce33d6ce4b0630ad68ff63d6661961c48b6dba35e5a4d81cfb48222"
 dependencies = [
- "socket2 0.6.5",
+ "socket2",
  "widestring",
  "windows-registry",
  "windows-result",
@@ -1474,15 +1314,6 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
@@ -1495,6 +1326,16 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jei"
+version = "26.3.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "sunrise-mod-api",
+]
 
 [[package]]
 name = "jni"
@@ -1582,9 +1423,9 @@ dependencies = [
 
 [[package]]
 name = "js-sys"
-version = "0.3.107"
+version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
+checksum = "7883d941dae510fb2d978fc3fe018c71c9e2892fd38854de3e8b92c2e5ad9cc5"
 dependencies = [
  "cfg-if",
  "futures-util",
@@ -1613,12 +1454,6 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-
-[[package]]
-name = "leb128fmt"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "libc"
@@ -1774,12 +1609,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
-name = "mach2"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
-
-[[package]]
 name = "maybe-owned"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1800,15 +1629,6 @@ name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
-
-[[package]]
-name = "memfd"
-version = "0.6.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90"
-dependencies = [
- "rustix 1.1.6",
-]
 
 [[package]]
 name = "memmap2"
@@ -1887,6 +1707,12 @@ dependencies = [
  "wasi",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "multi-stash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "685a9ac4b61f4e728e1d2c6a7844609c16527aeb5e6c865915c08e619c16410f"
 
 [[package]]
 name = "multimap"
@@ -2326,18 +2152,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "object"
-version = "0.40.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
-dependencies = [
- "crc32fast",
- "hashbrown 0.17.2",
- "indexmap",
- "memchr",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2662,7 +2476,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6e4d69d0fa3e7f6f9cf6b53a0e83e4fc99ba3586f65ce166cff30bd13bb4ad2"
 dependencies = [
  "heck",
- "itertools 0.15.0",
+ "itertools",
  "log",
  "multimap",
  "petgraph",
@@ -2681,7 +2495,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -2736,26 +2550,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "pulley-interpreter"
-version = "50.0.4"
+name = "psm"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b873aa99d158ccb3dda25ee63f58ecf6eacf9a2aade8a0fca5c19c3bad643e7b"
+checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
 dependencies = [
- "cranelift-bitset",
- "log",
- "pulley-macros",
- "wasmtime-internal-core",
-]
-
-[[package]]
-name = "pulley-macros"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b0286e22b76b83345337f67713ab8e027968405edbb72de2fabfe36a61c6e0a"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
+ "ar_archive_writer",
+ "cc",
 ]
 
 [[package]]
@@ -2893,21 +2694,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
-]
-
-[[package]]
-name = "regalloc2"
-version = "0.15.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f96f9aafc8017a29aac9910047746450f7379d9e9bb9c7dae1cf6ff925aac4e0"
-dependencies = [
- "allocator-api2",
- "bumpalo",
- "hashbrown 0.17.2",
- "log",
- "rustc-hash 2.1.4",
- "serde",
- "smallvec",
 ]
 
 [[package]]
@@ -3249,9 +3035,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "smithay-client-toolkit"
@@ -3289,16 +3072,6 @@ dependencies = [
 
 [[package]]
 name = "socket2"
-version = "0.5.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
-dependencies = [
- "libc",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
@@ -3306,6 +3079,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
 name = "spin"
@@ -3329,6 +3108,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "stacker"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "psm",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3339,6 +3131,16 @@ name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
+
+[[package]]
+name = "string-interner"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a3275464d7a9f2d4cac57c89c2ef96a8524dba2864c8d6f82e3980baf136f9b"
+dependencies = [
+ "hashbrown 0.15.5",
+ "serde",
+]
 
 [[package]]
 name = "subtle"
@@ -3382,8 +3184,6 @@ dependencies = [
 name = "sunrise-client"
 version = "0.1.0"
 dependencies = [
- "ab_glyph",
- "bytemuck",
  "cap-fs-ext",
  "cap-std",
  "chrono",
@@ -3397,31 +3197,78 @@ dependencies = [
  "indexmap",
  "libc",
  "log",
- "naga",
  "png",
- "pollster",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
- "socket2 0.6.5",
+ "socket2",
  "sunrise-assets",
  "sunrise-bench",
- "sunrise-client-core",
  "sunrise-client-gameplay",
  "sunrise-client-input",
  "sunrise-client-lib",
  "sunrise-client-render",
  "sunrise-command",
  "sunrise-core",
- "sunrise-engine-slots",
+ "sunrise-game-data",
  "sunrise-game-discovery",
  "sunrise-gameplay",
- "sunrise-guest-stack",
+ "sunrise-gameplay-common",
  "sunrise-hooks",
  "sunrise-items",
  "sunrise-java-properties",
+ "sunrise-level",
+ "sunrise-mod-api-macros",
+ "sunrise-mod-package",
+ "sunrise-mod-runtime",
+ "sunrise-mod-vocab",
+ "sunrise-narrator",
+ "sunrise-perf-format",
+ "sunrise-protocol",
+ "sunrise-server-files",
+ "sunrise-server-profiles-http",
+ "sunrise-sim",
+ "sunrise-system",
+ "sunrise-telemetry",
+ "sunrise-threads",
+ "sunrise-world",
+ "toml",
+ "ureq",
+ "winit",
+ "zip",
+]
+
+[[package]]
+name = "sunrise-client-gameplay"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "bytemuck",
+ "chrono",
+ "glam",
+ "indexmap",
+ "log",
+ "naga",
+ "png",
+ "pollster",
+ "serde",
+ "serde_json",
+ "sunrise-assets",
+ "sunrise-bench",
+ "sunrise-client-input",
+ "sunrise-client-lib",
+ "sunrise-client-render",
+ "sunrise-command",
+ "sunrise-core",
+ "sunrise-game-data",
+ "sunrise-game-discovery",
+ "sunrise-gameplay-common",
+ "sunrise-hooks",
+ "sunrise-items",
+ "sunrise-java-properties",
+ "sunrise-level",
  "sunrise-mod-api-gen",
  "sunrise-mod-api-macros",
  "sunrise-mod-package",
@@ -3432,37 +3279,18 @@ dependencies = [
  "sunrise-perf-format",
  "sunrise-protocol",
  "sunrise-server-files",
- "sunrise-shader-api",
+ "sunrise-server-profiles-http",
  "sunrise-shaders",
+ "sunrise-sim",
  "sunrise-system",
  "sunrise-telemetry",
  "sunrise-theme",
  "sunrise-threads",
  "sunrise-world",
- "toml",
- "ureq",
+ "wasm-bindgen-futures",
  "wgpu",
  "winit",
- "winresource",
  "zip",
-]
-
-[[package]]
-name = "sunrise-client-core"
-version = "0.1.0"
-dependencies = [
- "log",
- "serde_json",
- "sunrise-assets",
- "sunrise-core",
- "sunrise-world",
-]
-
-[[package]]
-name = "sunrise-client-gameplay"
-version = "0.1.0"
-dependencies = [
- "sunrise-client-lib",
 ]
 
 [[package]]
@@ -3472,9 +3300,8 @@ dependencies = [
  "arboard",
  "log",
  "png",
- "sunrise-client-core",
  "sunrise-core",
- "sunrise-engine-slots",
+ "sunrise-game-data",
  "sunrise-mod-api-macros",
  "winit",
 ]
@@ -3503,19 +3330,18 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "stacker",
  "sunrise-assets",
  "sunrise-bench",
- "sunrise-client-core",
  "sunrise-client-input",
  "sunrise-client-render",
  "sunrise-command",
  "sunrise-core",
- "sunrise-engine-slots",
- "sunrise-game-discovery",
- "sunrise-guest-stack",
+ "sunrise-game-data",
  "sunrise-hooks",
  "sunrise-items",
  "sunrise-java-properties",
+ "sunrise-level",
  "sunrise-mcp",
  "sunrise-mod-api-macros",
  "sunrise-mod-package",
@@ -3526,12 +3352,13 @@ dependencies = [
  "sunrise-perf-format",
  "sunrise-protocol",
  "sunrise-server-files",
- "sunrise-shader-api",
  "sunrise-shaders",
+ "sunrise-sim",
  "sunrise-telemetry",
  "sunrise-threads",
  "sunrise-world",
  "ureq",
+ "ureq-wasm-stub",
  "wgpu",
  "winit",
  "xxhash-rust",
@@ -3559,24 +3386,24 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "sha1",
  "sha2",
  "smallvec",
  "sunrise-assets",
  "sunrise-border",
- "sunrise-client-core",
  "sunrise-client-input",
  "sunrise-command",
  "sunrise-connected",
  "sunrise-core",
- "sunrise-engine-slots",
- "sunrise-guest-stack",
+ "sunrise-game-data",
+ "sunrise-glsl",
  "sunrise-hdr",
  "sunrise-hooks",
  "sunrise-items",
  "sunrise-java-properties",
+ "sunrise-level",
  "sunrise-mod-api-macros",
  "sunrise-mod-package",
+ "sunrise-mod-pipeline",
  "sunrise-mod-runtime",
  "sunrise-mod-vocab",
  "sunrise-narrator",
@@ -3585,7 +3412,8 @@ dependencies = [
  "sunrise-polytone",
  "sunrise-protocol",
  "sunrise-render-core",
- "sunrise-shader-api",
+ "sunrise-render-shaderpack",
+ "sunrise-server-profiles-http",
  "sunrise-shaders",
  "sunrise-system",
  "sunrise-threads",
@@ -3593,6 +3421,9 @@ dependencies = [
  "symphonia",
  "unicode-bidi",
  "ureq",
+ "ureq-wasm-stub",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wgpu",
  "winit",
  "zip",
@@ -3603,9 +3434,10 @@ dependencies = [
 name = "sunrise-command"
 version = "0.1.0"
 dependencies = [
- "sunrise-client-core",
  "sunrise-core",
+ "sunrise-game-data",
  "sunrise-items",
+ "sunrise-mod-vocab",
  "sunrise-protocol",
  "sunrise-world",
 ]
@@ -3626,6 +3458,7 @@ dependencies = [
  "safe_arch",
  "serde",
  "serde_json",
+ "stacker",
  "unicode_names2",
 ]
 
@@ -3650,22 +3483,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "sunrise-engine-slots"
+name = "sunrise-entity-data"
 version = "0.1.0"
 dependencies = [
- "sunrise-mod-api-gen",
+ "sunrise-core",
+ "sunrise-game-data",
  "sunrise-mod-vocab",
+ "sunrise-world",
 ]
 
 [[package]]
 name = "sunrise-game"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "sunrise-client",
  "sunrise-client-lib",
+ "sunrise-core",
  "sunrise-mod-host",
  "sunrise-mod-package",
+ "sunrise-web-builtins",
  "winresource",
+]
+
+[[package]]
+name = "sunrise-game-data"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "sunrise-assets",
+ "sunrise-core",
+ "sunrise-mod-api-macros",
+ "sunrise-mod-vocab",
+ "sunrise-world",
 ]
 
 [[package]]
@@ -3683,14 +3536,77 @@ dependencies = [
 name = "sunrise-gameplay"
 version = "0.1.0"
 dependencies = [
- "sunrise-client-lib",
+ "chrono",
+ "glam",
+ "indexmap",
+ "log",
+ "serde",
+ "serde_json",
+ "sunrise-assets",
+ "sunrise-bench",
+ "sunrise-command",
+ "sunrise-core",
+ "sunrise-game-data",
+ "sunrise-game-discovery",
+ "sunrise-gameplay-common",
+ "sunrise-hooks",
+ "sunrise-items",
+ "sunrise-level",
+ "sunrise-mod-api-gen",
+ "sunrise-mod-api-macros",
+ "sunrise-mod-package",
+ "sunrise-mod-runtime",
+ "sunrise-mod-vocab",
+ "sunrise-perf-format",
+ "sunrise-protocol",
+ "sunrise-server-files",
+ "sunrise-sim",
+ "sunrise-threads",
+ "sunrise-world",
+ "toml",
 ]
 
 [[package]]
-name = "sunrise-guest-stack"
+name = "sunrise-gameplay-common"
 version = "0.1.0"
 dependencies = [
- "libc",
+ "cap-fs-ext",
+ "cap-fs-ext-wasm",
+ "cap-std",
+ "cap-std-wasm",
+ "chrono",
+ "glam",
+ "indexmap",
+ "log",
+ "png",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sunrise-assets",
+ "sunrise-command",
+ "sunrise-core",
+ "sunrise-game-data",
+ "sunrise-game-discovery",
+ "sunrise-hooks",
+ "sunrise-items",
+ "sunrise-level",
+ "sunrise-mod-api-gen",
+ "sunrise-mod-package",
+ "sunrise-mod-runtime",
+ "sunrise-mod-vocab",
+ "sunrise-perf-format",
+ "sunrise-protocol",
+ "sunrise-sim",
+ "sunrise-threads",
+ "sunrise-world",
+]
+
+[[package]]
+name = "sunrise-glsl"
+version = "0.1.0"
+dependencies = [
+ "naga",
+ "wgpu-types",
 ]
 
 [[package]]
@@ -3709,21 +3625,65 @@ name = "sunrise-hooks"
 version = "0.1.0"
 
 [[package]]
+name = "sunrise-inventory"
+version = "0.1.0"
+dependencies = [
+ "sunrise-mod-api",
+]
+
+[[package]]
 name = "sunrise-items"
 version = "0.1.0"
 dependencies = [
  "log",
  "serde",
  "serde_json",
- "sunrise-client-core",
  "sunrise-core",
+ "sunrise-game-data",
  "sunrise-mod-package",
+ "sunrise-mod-vocab",
  "sunrise-world",
 ]
 
 [[package]]
 name = "sunrise-java-properties"
 version = "0.1.0"
+
+[[package]]
+name = "sunrise-level"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytemuck",
+ "chrono",
+ "flate2",
+ "glam",
+ "log",
+ "png",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "smallvec",
+ "sunrise-assets",
+ "sunrise-border",
+ "sunrise-command",
+ "sunrise-core",
+ "sunrise-game-data",
+ "sunrise-items",
+ "sunrise-mod-api-macros",
+ "sunrise-mod-package",
+ "sunrise-mod-runtime",
+ "sunrise-mod-vocab",
+ "sunrise-perf-format",
+ "sunrise-protocol",
+ "sunrise-system",
+ "sunrise-threads",
+ "sunrise-world",
+ "unicode-bidi",
+ "zip",
+]
 
 [[package]]
 name = "sunrise-mcp"
@@ -3760,8 +3720,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "sunrise-game-discovery",
- "sunrise-mod-call",
- "sunrise-mod-point-shape",
  "sunrise-mod-source",
  "sunrise-mod-surface",
  "syn 2.0.119",
@@ -3774,15 +3732,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "sunrise-mod-point-shape",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "sunrise-mod-call"
-version = "0.1.0"
-dependencies = [
- "sha2",
 ]
 
 [[package]]
@@ -3791,34 +3741,30 @@ version = "0.1.0"
 dependencies = [
  "libloading",
  "log",
- "object 0.39.1",
+ "memchr",
+ "object",
  "serde",
  "serde_json",
  "sha2",
  "sunrise-client",
- "sunrise-engine-slots",
- "sunrise-guest-stack",
+ "sunrise-core",
  "sunrise-hooks",
  "sunrise-mod-api",
  "sunrise-mod-package",
- "sunrise-mod-points",
  "sunrise-mod-render",
- "sunrise-mod-wasm",
-]
-
-[[package]]
-name = "sunrise-mod-marks"
-version = "0.1.0"
-dependencies = [
- "sunrise-mod-api-gen",
+ "wasmi",
+ "zip",
 ]
 
 [[package]]
 name = "sunrise-mod-package"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "cap-fs-ext",
+ "cap-fs-ext-wasm",
  "cap-std",
+ "cap-std-wasm",
  "getrandom 0.4.4",
  "libc",
  "log",
@@ -3826,54 +3772,30 @@ dependencies = [
  "os_pipe",
  "png",
  "rustix 1.1.6",
+ "same-file",
  "semver",
  "serde",
  "serde_json",
  "sha2",
- "socket2 0.6.5",
+ "socket2",
  "subtle",
- "sunrise-assets",
  "sunrise-core",
- "sunrise-mod-api-macros",
- "sunrise-mod-call",
- "sunrise-mod-point-shape",
+ "sunrise-mod-source",
  "sunrise-mod-surface",
  "sunrise-mod-vocab",
- "sunrise-shader-api",
  "toml",
- "wasmparser",
  "windows-sys 0.61.2",
  "zip",
 ]
 
 [[package]]
-name = "sunrise-mod-point-emit"
+name = "sunrise-mod-pipeline"
 version = "0.1.0"
 dependencies = [
- "serde",
- "sunrise-mod-package",
-]
-
-[[package]]
-name = "sunrise-mod-point-shape"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde",
- "serde_json",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "sunrise-mod-points"
-version = "0.1.0"
-dependencies = [
- "sunrise-engine-slots",
- "sunrise-mod-api",
- "sunrise-mod-api-gen",
- "sunrise-mod-call",
- "syn 2.0.119",
+ "naga",
+ "sunrise-glsl",
+ "sunrise-mod-vocab",
+ "wgpu-types",
 ]
 
 [[package]]
@@ -3882,7 +3804,6 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "sunrise-client-render",
- "sunrise-engine-slots",
  "sunrise-mod-api",
  "sunrise-mod-api-gen",
  "sunrise-mod-api-macros",
@@ -3900,6 +3821,7 @@ dependencies = [
 name = "sunrise-mod-source"
 version = "0.1.0"
 dependencies = [
+ "ignore",
  "proc-macro2",
  "quote",
  "sunrise-mod-surface",
@@ -3915,7 +3837,7 @@ dependencies = [
  "proc-macro2",
  "serde",
  "serde_json",
- "sunrise-mod-call",
+ "sha2",
  "syn 2.0.119",
 ]
 
@@ -3931,31 +3853,7 @@ dependencies = [
  "sunrise-core",
  "sunrise-mod-api-gen",
  "sunrise-mod-api-macros",
- "sunrise-mod-marks",
  "sunrise-mod-runtime",
-]
-
-[[package]]
-name = "sunrise-mod-wasm"
-version = "0.1.0"
-dependencies = [
- "log",
- "rustix 1.1.6",
- "serde_json",
- "sha2",
- "sunrise-core",
- "sunrise-guest-stack",
- "sunrise-java-properties",
- "sunrise-mod-api",
- "sunrise-mod-api-gen",
- "sunrise-mod-call",
- "sunrise-mod-package",
- "sunrise-mod-point-emit",
- "sunrise-mod-points",
- "sunrise-mod-runtime",
- "sunrise-wasmtime",
- "syn 2.0.119",
- "wasmparser",
 ]
 
 [[package]]
@@ -4006,7 +3904,6 @@ version = "0.1.0"
 dependencies = [
  "sunrise-bench",
  "sunrise-core",
- "sunrise-guest-stack",
  "sunrise-hooks",
  "sunrise-perf-format",
  "sunrise-system",
@@ -4030,20 +3927,42 @@ dependencies = [
  "getrandom 0.3.4",
  "ipconfig",
  "log",
+ "serde",
  "serde_json",
  "sha1",
  "sha2",
- "socket2 0.5.10",
+ "socket2",
  "sunrise-core",
  "sunrise-mod-runtime",
  "sunrise-world",
+ "zlib-rs",
 ]
 
 [[package]]
 name = "sunrise-render-core"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "glam",
+]
+
+[[package]]
+name = "sunrise-render-shaderpack"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "half",
+ "log",
+ "naga",
+ "pollster",
+ "serde_json",
+ "smallvec",
+ "sunrise-core",
+ "sunrise-render-core",
+ "sunrise-shaders",
+ "wasm-bindgen-futures",
+ "wgpu",
 ]
 
 [[package]]
@@ -4057,22 +3976,19 @@ dependencies = [
  "sunrise-core",
  "sunrise-java-properties",
  "sunrise-protocol",
- "ureq",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "sunrise-shader-api"
+name = "sunrise-server-profiles-http"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
- "naga",
- "png",
- "serde",
+ "log",
  "serde_json",
- "sha2",
- "toml",
- "zip",
+ "sunrise-core",
+ "sunrise-level",
+ "sunrise-server-files",
+ "ureq",
+ "ureq-wasm-stub",
 ]
 
 [[package]]
@@ -4083,6 +3999,50 @@ dependencies = [
  "naga",
  "png",
  "sunrise-core",
+ "sunrise-glsl",
+ "sunrise-mod-pipeline",
+ "zip",
+]
+
+[[package]]
+name = "sunrise-sim"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "fs4",
+ "getrandom 0.3.4",
+ "glam",
+ "indexmap",
+ "log",
+ "mio",
+ "rayon",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "sunrise-assets",
+ "sunrise-bench",
+ "sunrise-border",
+ "sunrise-command",
+ "sunrise-core",
+ "sunrise-entity-data",
+ "sunrise-game-data",
+ "sunrise-items",
+ "sunrise-java-properties",
+ "sunrise-level",
+ "sunrise-mod-api-macros",
+ "sunrise-mod-package",
+ "sunrise-mod-runtime",
+ "sunrise-mod-vocab",
+ "sunrise-perf-format",
+ "sunrise-protocol",
+ "sunrise-server-files",
+ "sunrise-system",
+ "sunrise-threads",
+ "sunrise-world",
+ "xxhash-rust",
  "zip",
 ]
 
@@ -4100,6 +4060,7 @@ dependencies = [
  "serde_json",
  "sunrise-addresses",
  "sunrise-platform",
+ "ureq-wasm-stub",
 ]
 
 [[package]]
@@ -4116,17 +4077,26 @@ dependencies = [
  "libmimalloc-sys",
  "memmap2",
  "mimalloc",
- "object 0.39.1",
+ "object",
  "rustc-demangle",
- "sunrise-guest-stack",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "sunrise-wasmtime"
+name = "sunrise-video-plus"
 version = "0.1.0"
 dependencies = [
- "wasmtime",
+ "sunrise-mod-api",
+]
+
+[[package]]
+name = "sunrise-web-builtins"
+version = "0.1.0"
+dependencies = [
+ "jei",
+ "sunrise-inventory",
+ "sunrise-mod-host",
+ "sunrise-video-plus",
 ]
 
 [[package]]
@@ -4148,8 +4118,8 @@ dependencies = [
  "sunrise-assets",
  "sunrise-core",
  "sunrise-deflate",
- "sunrise-engine-slots",
  "sunrise-mod-api-macros",
+ "sunrise-mod-vocab",
  "sunrise-threads",
  "xxhash-rust",
 ]
@@ -4257,12 +4227,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "target-lexicon"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
 name = "tempfile"
@@ -4549,6 +4513,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ureq-wasm-stub"
+version = "2.0.0"
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4608,11 +4576,12 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.130"
+version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
+checksum = "9bb54f33acc68fd454578d9820b0bde1a1a3d17aa17bb7b6595806d02886d409"
 dependencies = [
  "cfg-if",
+ "once_cell",
  "rustversion",
  "wasm-bindgen-macro",
  "wasm-bindgen-shared",
@@ -4620,9 +4589,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-futures"
-version = "0.4.80"
+version = "0.4.79"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501"
+checksum = "3cbab34de2d982e9b48e18d216d04c4a6f641066ff19ffb699980f591ee3610e"
 dependencies = [
  "js-sys",
  "tokio",
@@ -4631,9 +4600,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.130"
+version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
+checksum = "2e29d0c35b16e224a7eeb5cd2d25e3e1968fbd65604117b44d3b789d00ee8535"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -4641,9 +4610,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.130"
+version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
+checksum = "6f501a8bc3719dba86ef8ae4728879c08001bea749eb1333ac5b91e040e2a6b7"
 dependencies = [
  "bumpalo",
  "proc-macro2",
@@ -4654,215 +4623,65 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.130"
+version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
+checksum = "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6"
 dependencies = [
  "unicode-ident",
 ]
 
 [[package]]
-name = "wasm-encoder"
-version = "0.261.0"
+name = "wasmi"
+version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2608e8bb6d67fd68f5a8d0eb1363d6e7bcbc1f8ded5a0bd3a1e382462b876b22"
+checksum = "a19af97fcb96045dd1d6b4d23e2b4abdbbe81723dbc5c9f016eb52145b320063"
 dependencies = [
- "leb128fmt",
+ "arrayvec",
+ "multi-stash",
+ "smallvec",
+ "spin 0.9.9",
+ "wasmi_collections",
+ "wasmi_core",
+ "wasmi_ir",
  "wasmparser",
+]
+
+[[package]]
+name = "wasmi_collections"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e80d6b275b1c922021939d561574bf376613493ae2b61c6963b15db0e8813562"
+dependencies = [
+ "string-interner",
+]
+
+[[package]]
+name = "wasmi_core"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a8c51482cc32d31c2c7ff211cd2bedd73c5bd057ba16a2ed0110e7a96097c33"
+dependencies = [
+ "downcast-rs",
+ "libm",
+]
+
+[[package]]
+name = "wasmi_ir"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e431a14c186db59212a88516788bd68ed51f87aa1e08d1df742522867b5289a"
+dependencies = [
+ "wasmi_core",
 ]
 
 [[package]]
 name = "wasmparser"
-version = "0.261.0"
+version = "0.221.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f20f20e44f7e8aeb6744823ea9d869ede51e51be4fdaedede2852282e54d2d8"
+checksum = "d06bfa36ab3ac2be0dee563380147a5b81ba10dd8885d7fbbc9eb574be67d185"
 dependencies = [
  "bitflags 2.13.2",
- "hashbrown 0.17.2",
  "indexmap",
- "semver",
- "serde",
-]
-
-[[package]]
-name = "wasmprinter"
-version = "0.261.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a21c9e3325655ba02de3e645bc8357a8b3651a2e3ada25b6dbc37560deb9b7"
-dependencies = [
- "anyhow",
- "termcolor",
- "wasmparser",
-]
-
-[[package]]
-name = "wasmtime"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3734a35a03318ab6d39220039e5cc754de6322241efa34247ce23034298e41e7"
-dependencies = [
- "addr2line",
- "async-trait",
- "bitflags 2.13.2",
- "bumpalo",
- "cc",
- "futures",
- "libc",
- "log",
- "mach2",
- "memfd",
- "object 0.40.0",
- "once_cell",
- "postcard",
- "pulley-interpreter",
- "rayon",
- "rustix 1.1.6",
- "serde",
- "serde_derive",
- "smallvec",
- "target-lexicon",
- "wasmparser",
- "wasmtime-environ",
- "wasmtime-internal-core",
- "wasmtime-internal-cranelift",
- "wasmtime-internal-fiber",
- "wasmtime-internal-jit-debug",
- "wasmtime-internal-jit-icache-coherence",
- "wasmtime-internal-unwinder",
- "wasmtime-internal-versioned-export-macros",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "wasmtime-environ"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b01f0cafa0c74744447476886ca1c0baa99c07d2002369140f5832fbef6fb1a5"
-dependencies = [
- "anyhow",
- "cpp_demangle",
- "cranelift-bforest",
- "cranelift-bitset",
- "cranelift-entity",
- "gimli",
- "hashbrown 0.17.2",
- "indexmap",
- "log",
- "object 0.40.0",
- "postcard",
- "rustc-demangle",
- "semver",
- "serde",
- "serde_derive",
- "smallvec",
- "target-lexicon",
- "wasm-encoder",
- "wasmparser",
- "wasmprinter",
- "wasmtime-internal-component-util",
- "wasmtime-internal-core",
-]
-
-[[package]]
-name = "wasmtime-internal-component-util"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37825b5597cb8e708468dcb3529b421e1de90eed8cc2e61448c6df210294bfb3"
-
-[[package]]
-name = "wasmtime-internal-core"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50c48d3a7d53cd72b149ef54031783c7b66cbdf9fc4bc3b264e63992fb4051d9"
-dependencies = [
- "anyhow",
- "hashbrown 0.17.2",
- "libm",
- "serde",
-]
-
-[[package]]
-name = "wasmtime-internal-cranelift"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5e555b7c6bcd18267698e51d4e713b2a51c599502f3d1988fbc4dbef8a7dbd1"
-dependencies = [
- "cranelift-codegen",
- "cranelift-control",
- "cranelift-entity",
- "cranelift-frontend",
- "cranelift-native",
- "gimli",
- "itertools 0.14.0",
- "log",
- "object 0.40.0",
- "pulley-interpreter",
- "smallvec",
- "target-lexicon",
- "thiserror 2.0.21",
- "wasmparser",
- "wasmtime-environ",
- "wasmtime-internal-core",
- "wasmtime-internal-unwinder",
- "wasmtime-internal-versioned-export-macros",
-]
-
-[[package]]
-name = "wasmtime-internal-fiber"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68fd76f217ab62fe7058bf13adb41596662f8dce3020768a86996032ac35b235"
-dependencies = [
- "cc",
- "libc",
- "rustix 1.1.6",
- "wasmtime-environ",
- "wasmtime-internal-versioned-export-macros",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "wasmtime-internal-jit-debug"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9d6ff8c3cdd29e7021429bb09a5952d37866a7ed9c1ad0929252c374000c44c"
-dependencies = [
- "cc",
- "wasmtime-internal-versioned-export-macros",
-]
-
-[[package]]
-name = "wasmtime-internal-jit-icache-coherence"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d8175e665e809047c26c5cb1b8b077c3f10cc450adcef5d845ed1a6b708885a"
-dependencies = [
- "libc",
- "wasmtime-internal-core",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "wasmtime-internal-unwinder"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8990417ef2011a2155be1884af6f5f2f9f2773e2e11be3e88592c85cc74f84a2"
-dependencies = [
- "cranelift-codegen",
- "log",
- "object 0.40.0",
- "wasmtime-environ",
-]
-
-[[package]]
-name = "wasmtime-internal-versioned-export-macros"
-version = "50.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc87bd20576bd108d1496af1c1f6fdbb3cc6a57a0a98a1c3c54352b93e38362f"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -4976,9 +4795,9 @@ dependencies = [
 
 [[package]]
 name = "web-sys"
-version = "0.3.107"
+version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
+checksum = "88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
@@ -5070,6 +4889,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
+ "wgpu-core-deps-wasm",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
  "wgpu-naga-bridge",
@@ -5090,6 +4910,15 @@ name = "wgpu-core-deps-emscripten"
 version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55ccf093bd215ae9dc4f96df293e675513ac1f2569f8293a2911cc34ca3505d1"
+dependencies = [
+ "wgpu-hal",
+]
+
+[[package]]
+name = "wgpu-core-deps-wasm"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b20f43aeb9962d05e61e3ccb717e2e27ba1b04e979d4ca7e361384f8ee03db56"
 dependencies = [
  "wgpu-hal",
 ]
@@ -5805,7 +5634,6 @@ dependencies = [
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
- "zopfli",
 ]
 
 [[package]]
@@ -5819,18 +5647,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zopfli"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
-]
 
 [[package]]
 name = "zune-core"
