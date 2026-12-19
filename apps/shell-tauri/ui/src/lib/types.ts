@@ -305,8 +305,8 @@ export type SearchHit = {
   downloads: number;
   author: string;
   date_modified: string;
-  source?: "sunrise" | "horizon" | "nclr";
-  source_platform?: "modrinth" | "curseforge" | "sunrise" | "horizon" | "nclr";
+  source?: "sunrise" | "sunrise_aot" | "horizon" | "nclr";
+  source_platform?: "modrinth" | "curseforge" | "sunrise" | "sunrise_aot" | "horizon" | "nclr";
   raw_kind?: string;
   launcher_kind?: string;
   package_format?: string;
@@ -388,6 +388,7 @@ export type AddonPlatform =
   | "curseforge"
   | "sunrise"
   | "horizon"
+  | "sunrise_aot"
   | "nclr";
 export type AddonKind = "mod" | "modpack" | "resourcepack" | "shaderpack" | "saves";
 export type AddonInstallPlan = {
@@ -427,7 +428,7 @@ export type ProjectDetail = {
   icon_url: string | null;
   gallery: GalleryItem[];
   downloads: number;
-  source?: "sunrise" | "horizon" | "nclr";
+  source?: "sunrise" | "sunrise_aot" | "horizon" | "nclr";
   raw_kind?: string;
   package_format?: string;
   jit_requirement?: JitRequirement;

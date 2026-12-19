@@ -696,6 +696,7 @@ const commands: Record<string, Cmd> = {
           homepage: "https://github.com/AdLf0208/additional_lights",
         },
       ],
+      sunrise_aot: [],
       nclr: [],
     };
     let hits = demo[source] ?? [];

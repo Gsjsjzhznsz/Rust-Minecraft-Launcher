@@ -421,11 +421,13 @@ pub async fn search_rust(
         limit,
     };
 
+    let q_aot = mk_query();
     let q_nclr = mk_query();
     let q_horizon = mk_query();
     let q_sunrise = mk_query();
 
-    let (nclr_res, horizon_res, sunrise_res) = tokio::join!(
+    let (aot_res, nclr_res, horizon_res, sunrise_res) = tokio::join!(
+        native_mods::search(client, NativeRegistry::SunriseAot, &q_aot),
         native_mods::search(client, NativeRegistry::Nclr, &q_nclr),
         native_mods::search(client, NativeRegistry::Horizon, &q_horizon),
         native_mods::search(client, NativeRegistry::Sunrise, &q_sunrise),
@@ -437,6 +439,7 @@ pub async fn search_rust(
     let mut errors: Vec<String> = Vec::new();
 
     for (label, key, res) in [
+        ("Sunrise AOT", "sunrise_aot", aot_res),
         ("NCLR", "nclr", nclr_res),
         ("Horizon", "horizon", horizon_res),
         ("Sunrise", "sunrise", sunrise_res),

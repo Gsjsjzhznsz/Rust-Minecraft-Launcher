@@ -66,11 +66,12 @@
   const platform = $derived(modrinthState.platforms[kind] ?? "java_aggregate");
   const platformItems = [
     { id: "java_aggregate", label: "Java 聚合 (MR + CF)" },
-    { id: "rust_aggregate", label: "Rust MC 聚合 (NCLR + Horizon + Sunrise)" },
+    { id: "rust_aggregate", label: "Rust MC 聚合 (AOT + NCLR + Horizon + Sunrise)" },
     { id: "modrinth", label: "Modrinth (Java)" },
     { id: "curseforge", label: "CurseForge (Java)" },
     { id: "nclr", label: "NCLR (.hmod WASM)" },
     { id: "horizon", label: "Horizon (.hmod)" },
+    { id: "sunrise_aot", label: "Sunrise AOT (.smod WASM 直跑)" },
     { id: "sunrise", label: "Sunrise (.smod)" },
   ];
   const PLATFORM_LABELS: Record<AddonPlatform, string> = {
@@ -79,6 +80,7 @@
     modrinth: "Modrinth",
     curseforge: "CurseForge",
     sunrise: "Sunrise (.smod)",
+    sunrise_aot: "Sunrise AOT (.smod WASM)",
     horizon: "Horizon (.hmod)",
     nclr: "NCLR (.hmod WASM)",
   };
@@ -87,6 +89,7 @@
     curseforge: { label: "CurseForge", cls: "badge-warn" },
     nclr: { label: "NCLR", cls: "badge-purple" },
     horizon: { label: "Horizon", cls: "badge-dim" },
+    sunrise_aot: { label: "Sunrise AOT", cls: "badge-ok" },
     sunrise: { label: "Sunrise", cls: "badge-dim" },
   };
   /* 每分区可用平台：
@@ -96,11 +99,11 @@
      - saves：仅 CurseForge */
   const platformDisabled = $derived.by(() => {
     if (kind === "saves") {
-      return ["java_aggregate", "rust_aggregate", "modrinth", "sunrise", "horizon", "nclr"];
+      return ["java_aggregate", "rust_aggregate", "modrinth", "sunrise_aot", "sunrise", "horizon", "nclr"];
     }
-    if (kind === "modpack") return ["rust_aggregate", "sunrise", "horizon", "nclr"];
+    if (kind === "modpack") return ["rust_aggregate", "sunrise_aot", "sunrise", "horizon", "nclr"];
     if (kind === "resourcepack" || kind === "shaderpack") {
-      return ["rust_aggregate", "sunrise", "nclr"];
+      return ["rust_aggregate", "sunrise_aot", "sunrise", "nclr"];
     }
     return [];
   });
@@ -187,6 +190,9 @@
       { id: "jit_free", label: "仅看免 JIT 直跑 (WASM/数据)" },
       { id: "wasm", label: "WASM 模组 (.hmod)" },
       { id: "native_build", label: "原生 Rust (.hmod 需编译)" },
+    ],
+    sunrise_aot: [
+      { id: "jit_free", label: "全量 AOT WASM 移动端直跑 (.smod)" },
     ],
     nclr: [
       { id: "jit_free", label: "仅看免 JIT 直跑 (NCLR WASM)" },
@@ -434,6 +440,7 @@
   function webLink(hit: SearchHit): string {
     if (hit.homepage) return hit.homepage;
     const eff = resolveHitPlatform(hit, platform);
+    if (eff === "sunrise_aot") return "https://github.com/Gsjsjzhznsz/sunrise-aot-mods";
     if (eff === "sunrise") return `https://playsunrise.net/mods/${hit.slug}`;
     if (eff === "horizon") return "https://github.com/horizon-rust/horizon-mods";
     if (eff === "nclr") return "https://nclauncher.top";
@@ -470,7 +477,9 @@
         <div class="list-note">搜索失败：{modrinthState.error}</div>
       {:else if (modrinthState.hits ?? []).length === 0}
         <div class="list-note">
-          {#if platform === "nclr" && !modrinthState.query.trim()}
+          {#if platform === "sunrise_aot" && !modrinthState.query.trim()}
+            Sunrise AOT 仓库已连接（每日自动预编译 Sunrise 26.3 WASM .smod，免 JIT 移动端直跑），若 CI 正在首次构建，稍后刷新即可看到预编译模组。
+          {:else if platform === "nclr" && !modrinthState.query.trim()}
             NCLR 模组源已连接（全量 .hmod WASM · 无需 JIT），当前官方目录暂无已发布模组，上游发布后将自动同步。
           {:else}
             没有匹配的 {kindMeta[kind].label}
