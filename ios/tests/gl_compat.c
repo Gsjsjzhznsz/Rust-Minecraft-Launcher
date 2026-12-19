@@ -16,6 +16,14 @@ static void *range(unsigned target,ptrdiff_t offset,ptrdiff_t count,unsigned fla
 }
 static unsigned char unmap(unsigned target) { return target==0x8893; }
 int main(void) {
+    char frame[512],again[512];
+    const char *saved="version:4903\r\nenableVsync:true\nrenderDistance:16\nmaxFps:120\nmaxFps:60";
+    size_t n=quartzFrameOptions(frame,saved,strlen(saved),25);
+    assert(!strcmp(frame,"version:4903\r\nrenderDistance:16\nenableVsync:false\nmaxFps:260\n"));
+    assert(n==quartzFrameOptions(again,frame,n,25) && !strcmp(frame,again));
+    quartzFrameOptions(frame,NULL,0,21);
+    assert(!strcmp(frame,"version:4671\nenableVsync:false\nmaxFps:260\n"));
+    assert(quartzWorldWorkers(6)==3 && quartzWorldWorkers(8)==4);
     char opt[]="maxFps:120\r\n", privateOpt[]="lastServer:123", bad[]="guiScale:abc";
     assert(quartzGraphicsOption(opt) && !strcmp(opt,"maxFps:120"));
     assert(!quartzGraphicsOption(privateOpt) && !quartzGraphicsOption(bad));

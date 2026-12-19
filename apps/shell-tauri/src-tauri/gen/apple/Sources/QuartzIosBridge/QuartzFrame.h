@@ -24,6 +24,8 @@ typedef struct QuartzFrame {
     unsigned (*query)(void *,void *,int,int *);
     unsigned (*interval)(void *,int);
     uint64_t startedNs;
+    uint64_t sampleNs,previousNs,swapNs,slowestNs;
+    unsigned sampleFrames,slowFrames;
     int refresh,w,h,frames,received,peak,pending;
     int (*poll)(struct QuartzFrame *,const uint64_t **);
     int (*present)(struct QuartzFrame *);

@@ -38,14 +38,14 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString *gameVersion,unsign
         !version[@"inheritsFrom"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q12G GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q12H GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
     if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=gameVersion;
     if(!vanilla) return @[];
     NSString *assetPath=[mc stringByAppendingPathComponent:[NSString stringWithFormat:@"assets/indexes/%@.json",index]];
     BOOL assets=fileSize(assetPath)>0;
-    quartz_probe_event([NSString stringWithFormat:@"Q12G TARGET version=%@ java=%u assets=%@ index_present=%d",gameVersion,required,index,assets]);
+    quartz_probe_event([NSString stringWithFormat:@"Q12H TARGET version=%@ java=%u assets=%@ index_present=%d",gameVersion,required,index,assets]);
     if(!assets && firstMissing) *firstMissing=assetPath.lastPathComponent;
     NSMutableOrderedSet<NSString *> *portable=[NSMutableOrderedSet orderedSet];
 
@@ -75,12 +75,12 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString *gameVersion,unsign
             missing++;
             if(firstMissing && !*firstMissing) *firstMissing=relative.lastPathComponent;
             if(missing<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q12G LIB_MISMATCH file=%@ expected=%@ actual=%lld",
+                @"Q12H LIB_MISMATCH file=%@ expected=%@ actual=%lld",
                 relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q12G LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
+        @"Q12H LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
         present,missing,lwjgl,conditional,unknown]);
 
     // The shared Quartz launch_flow already checked and repaired the asset index.

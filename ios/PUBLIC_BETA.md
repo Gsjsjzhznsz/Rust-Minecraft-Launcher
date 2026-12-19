@@ -92,3 +92,10 @@ Q12 先完成 1.21.11 的 GUI 与世界回归，再将目标推进到 26.2 和 J
 - 新实例内存默认物理内存一半，滑条按 128 MB 调整至设备总量，旧配置保留，实际堆受系统限制。编辑器实时显示描边、圆角和透明度。
 
 真机验证时交替启动两个旧版本，检查存档可见性及各自内存，拖动编辑器滑条。用外置 Java 25 启动 26.2，检查标题页、新世界及保存退出。回传 quartz-probe.log、quartz-q12g-jvm.log、quartz-latest.log，异常附崩溃报告。
+## Quartz iOS · Q12H
+
+- 26.2 真机已可进入世界。跑图时曾出现 300 帧耗时 29.47 秒。仅对 Java 25 的目标按在线核心数限制原版后台线程池，保留视距、模拟距离和画质。可能延长新地形生成时间，待对照。
+- 参考 Amethyst 的 SurfaceViewController、Info.plist 和 Prisma2 的 JavaLauncher。高刷屏游戏期间请求最高 120 Hz。每次启动将 enableVsync 写为 false、maxFps 写为 260（原版无限制），EGL 初始间隔请求 0。游戏内仍可调整，退出后设置文件保留变更。系统和 ANGLE 仍可能限制实际显示频率。
+- C 侧每约三秒汇总 PACE，swap_ms 只计 EGL 交换，other_ms 包含其余全部耗时。DISPLAY 为屏幕回调频率，不能当作可见游戏帧率。日志增加 GC 暂停记录，不修改同步对象或跳过绘制。
+
+同一存档、16 区块、相同模拟距离，依次静止、沿已生成路线移动、向新区域探索，各 30 秒。对比 F3 与 Metal HUD，回传 quartz-probe.log、quartz-q12h-jvm.log 和 quartz-latest.log。用 1.21.11 对照。桌面 Java 25 已到标题页，iOS 性能待测。
