@@ -498,6 +498,7 @@ fn read_zip_bytes(archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, name: &
 pub const FML_1_5_2_DEOBF_FILE: &str = "deobfuscation_data_1.5.2.zip";
 pub const FML_1_5_2_DEOBF_SHA1: &str = "446e55cd986582c70fcf12cb27bc00114c5adfd9";
 pub const FML_1_5_2_DEOBF_MIRRORS: &[&str] = &[
+    "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/deobfuscation_data_1.5.2.zip",
     "https://files.prismlauncher.org/fmllibs/deobfuscation_data_1.5.2.zip",
     "https://files.multimc.org/fmllibs/deobfuscation_data_1.5.2.zip",
 ];
@@ -526,21 +527,10 @@ pub async fn ensure_legacy_fml_1_5_2_deobf(
     std::fs::create_dir_all(&lib_dir)?;
     let mut last_err = String::new();
     for url in FML_1_5_2_DEOBF_MIRRORS {
-        let resp = match client.get(*url).send().await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = format!("{url}: {e}");
-                continue;
-            }
-        };
-        if !resp.status().is_success() {
-            last_err = format!("{url}: HTTP {}", resp.status());
-            continue;
-        }
-        let bytes = match resp.bytes().await {
+        let bytes = match crate::mirror::get_bytes(client, url).await {
             Ok(b) => b,
             Err(e) => {
-                last_err = format!("{url}: 读取失败: {e}");
+                last_err = format!("{url}: {e}");
                 continue;
             }
         };
