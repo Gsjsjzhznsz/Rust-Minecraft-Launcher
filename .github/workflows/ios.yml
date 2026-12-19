@@ -354,6 +354,9 @@ jobs:
           test -f .ios-jna-stage/quartz-ios-compat-agent.jar || { echo "::error::缺少 quartz-ios-compat-agent.jar"; exit 1; }
           cp -R .ios-jna-stage/jna "$APPDIR/ios-lwjgl/jna"
           cp .ios-jna-stage/quartz-ios-compat-agent.jar "$APPDIR/ios-lwjgl/quartz-ios-compat-agent.jar"
+          # Java 8 Caciocavallo（消除 Minecraft 1.5.2 等旧版 AWT Frame.<init> 的 HeadlessException）
+          mkdir -p "$APPDIR/ios-lwjgl/caciocavallo"
+          cp scripts/ios-tools/caciocavallo/*.jar "$APPDIR/ios-lwjgl/caciocavallo/"
           # 构建 iOS SPIRV-Tools 桩库（适配 MC 26.4 RenderPearl PipelineValidator.validateSPIRV）
           SDK_SPV=$(xcrun -sdk iphoneos -show-sdk-path)
           xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib             -isysroot "$SDK_SPV" -O2             -install_name @rpath/libquartz_spirv_tools_stub.dylib             -o "$APPDIR/ios-lwjgl/libquartz_spirv_tools_stub.dylib"             scripts/ios-tools/quartz_spirv_tools_stub.c             || { echo "::error::libquartz_spirv_tools_stub.dylib 构建失败"; exit 1; }

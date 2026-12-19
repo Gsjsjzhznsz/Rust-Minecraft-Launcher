@@ -326,11 +326,18 @@ pub async fn search(client: &reqwest::Client, q: &SearchQuery) -> Result<SearchR
     ))?;
     let limit = q.limit.to_string();
     let offset = q.offset.to_string();
+    let effective_index = if q.query.trim().is_empty()
+        && (q.index.is_empty() || q.index == "relevance")
+    {
+        "downloads".to_string()
+    } else {
+        q.index.clone()
+    };
     let query: Vec<(&str, String)> = vec![
         ("query", q.query.clone()),
         ("limit", limit),
         ("offset", offset),
-        ("index", q.index.clone()),
+        ("index", effective_index),
         ("facets", facets),
     ];
     get_json::<SearchResp>(client, "/search", &query).await

@@ -393,7 +393,16 @@ pub async fn search(client: &reqwest::Client, q: &CfSearchQuery) -> Result<Searc
     let class_id = class_id_for(&q.kind)
         .ok_or_else(|| Error::Other(format!("不支持的内容类型：{}", q.kind)))?;
     let class_id = class_id.to_string();
-    let sort = sort_code_for(&q.sort).to_string();
+    let trimmed_q = q.query.trim();
+    // 无搜索词且排序为「相关度」时自动改按下载量降序，避免默认展示 Featured 冷门条目。
+    let effective_sort = if trimmed_q.is_empty()
+        && (q.sort.is_empty() || q.sort == "relevance")
+    {
+        "downloads"
+    } else {
+        q.sort.as_str()
+    };
+    let sort = sort_code_for(effective_sort).to_string();
     let index = q.offset.to_string();
     let limit = q.limit.min(MAX_PAGE_SIZE).to_string();
     let mut query: Vec<(&str, String)> = vec![
@@ -404,7 +413,6 @@ pub async fn search(client: &reqwest::Client, q: &CfSearchQuery) -> Result<Searc
         ("index", index),
         ("pageSize", limit),
     ];
-    let trimmed_q = q.query.trim();
     if !trimmed_q.is_empty() {
         query.push(("searchFilter", trimmed_q.to_string()));
     }
