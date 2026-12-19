@@ -1897,7 +1897,7 @@ index 0736bc98..48d4f03b 100644
                      if !declared_ids.contains(block.as_str()) {
 -                        return Err(format!(
 -                            "block entity type {}: {block} is not a block",
-+                        tracing::warn!(
++                        log::warn!(
 +                            target: "mods",
 +                            "skipping block entity type {} binding for undeclared block {block} (legacy mod compatibility)",
                              kind.id
