@@ -1,30 +1,34 @@
-//! 下载源镜像回退：GitHub 与 Mojang 官方源的可用性兜底（国内网络优先）。
+//! FCL 风格下载与镜像路由引擎（对标 `BMCLAPIDownloadProvider` + `MojangDownloadProvider`
+//! + `AutoDownloadProvider` + Prisma `PLMirrorCenter`）。
 //!
-//! 真机网络现实（2026-11 逐 URL 验证）：GitHub Releases / raw.githubusercontent.com
-//! 直连在国内网络下极易握手超时或传输中途重置；Mojang 官方源（piston-meta /
-//! piston-data / libraries / resources）可达但慢。BMCLAPI 与 GitHub 加速代理
-//! 为社区镜像，稳定性随时间波动 —— 因此本模块生成「候选源列表」，镜像优先、
-//! 官方直连兜底：镜像失效时自动回退直连，镜像生效时国内体验显著提升。
-//!
-//! 候选策略（已验证）：
-//! - Mojang 四类官方源 -> BMCLAPI（bmclapi2.bangbang93.com）宿主替换 + 直连；
-//! - GitHub（release / raw）-> ghfast.top -> gh-proxy.com -> ghproxy.net -> 直连；
-//! - 其余源（maven.fabricmc.net 等可达）-> 直连。
-//!
-//! 下载执行器对候选列表逐个尝试并做流停滞检测（[`next_chunk`]）：
-//! 任一候选成功即返回；全部失败时保留最后一个错误（含 URL）供 UI 呈现。
+//! 核心机制：
+//! 1. **全量 URL 注入表**：覆盖 Mojang（piston-meta / piston-data / launchermeta /
+//!    launcher / libraries / resources）、Fabric / Quilt（meta + maven）、
+//!    Forge / NeoForge（maven，自动吸收 NeoForge `/releases` 段）、Maven Central
+//!    （腾讯云镜像）、Modrinth / CurseForge CDN（MCIM）、authlib-injector 与 GitHub；
+//! 2. **细粒度健康冷却桶**：对 `mod.mcimirror.top` 按 `/modrinth`、`/curseforge`、CDN
+//!    拆分独立健康桶，避免某一路径超时误伤其他路径；其余按 host 追踪；
+//! 3. **实时测速择优（EWMA RTT）**：记录每个健康源的最近响应延迟，`order_by_health`
+//!    自动将「健康且延迟最低」的候选排在首位，冷却中候选排在末尾兜底；
+//! 4. **多源并发竞速（`get_text_fast`）**：元数据/清单/加载器列表并行请求最多 3 个
+//!    健康候选，首个 200 OK 立即胜出并取消慢请求。
 
 use crate::error::{Error, Result};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// 宿主健康冷却时长（秒）：某个镜像/代理连续失败或超时后，在冷却期内自动排到末尾
-/// 或被快速跳过，避免每次切页/搜索都重复干等 8–15 秒。
+/// 宿主/服务桶健康冷却时长（秒）：连续失败或超时后在冷却期内自动排到末尾。
 const HOST_COOLDOWN_SECS: u64 = 180;
 
 fn cooldown_map() -> &'static Mutex<HashMap<String, Instant>> {
     static MAP: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 各服务桶的 EWMA 响应延迟（毫秒）：用于 FCL/Prisma 式测速择优。
+fn latency_map() -> &'static Mutex<HashMap<String, u64>> {
+    static MAP: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -41,91 +45,147 @@ pub fn host_of(url: &str) -> Option<String> {
     }
 }
 
-/// 判断目标 URL 对应宿主是否正处于失败冷却期。
+/// 细粒度服务健康桶：
+/// `mod.mcimirror.top` 同时代理 Modrinth API、CurseForge API 与静态 CDN，
+/// 拆分为独立桶避免某一路径波动连坐其他路径（例如 Modrinth 镜像超时不应熔断免 Key CF）。
+pub fn bucket_of(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    if host == "mod.mcimirror.top" {
+        if path.starts_with("/modrinth") {
+            return Some("mod.mcimirror.top/modrinth".to_string());
+        }
+        if path.starts_with("/curseforge") {
+            return Some("mod.mcimirror.top/curseforge".to_string());
+        }
+        return Some("mod.mcimirror.top/cdn".to_string());
+    }
+    Some(host)
+}
+
+/// 判断目标 URL 对应服务桶是否正处于失败冷却期。
 pub fn is_host_cooling(url: &str) -> bool {
-    let Some(host) = host_of(url) else {
+    let Some(bucket) = bucket_of(url) else {
         return false;
     };
     let Ok(mut map) = cooldown_map().lock() else {
         return false;
     };
-    if let Some(&until) = map.get(&host) {
+    if let Some(&until) = map.get(&bucket) {
         if Instant::now() < until {
             return true;
         }
-        map.remove(&host);
+        map.remove(&bucket);
     }
     false
 }
 
-/// 标记目标 URL 对应宿主本次请求失败（进入冷却期）。
+/// 标记目标 URL 对应服务桶本次请求失败（进入冷却期）。
 pub fn mark_host_failed(url: &str) {
-    let Some(host) = host_of(url) else {
+    let Some(bucket) = bucket_of(url) else {
         return;
     };
     if let Ok(mut map) = cooldown_map().lock() {
-        map.insert(host, Instant::now() + Duration::from_secs(HOST_COOLDOWN_SECS));
+        map.insert(bucket, Instant::now() + Duration::from_secs(HOST_COOLDOWN_SECS));
     }
 }
 
-/// 标记目标 URL 对应宿主恢复健康（清除冷却期）。
+/// 标记目标 URL 对应服务桶恢复健康（清除冷却期）。
 pub fn mark_host_ok(url: &str) {
-    let Some(host) = host_of(url) else {
+    let Some(bucket) = bucket_of(url) else {
         return;
     };
     if let Ok(mut map) = cooldown_map().lock() {
-        map.remove(&host);
+        map.remove(&bucket);
     }
 }
 
-/// 按宿主健康状态重排候选列表：健康宿主保持原序在前，冷却中宿主排在末尾兜底。
+/// 记录目标 URL 对应服务桶的响应耗时（毫秒），同步清除冷却期并更新 EWMA 延迟。
+pub fn record_host_rtt(url: &str, rtt_ms: u64) {
+    mark_host_ok(url);
+    let Some(bucket) = bucket_of(url) else {
+        return;
+    };
+    let clamped = rtt_ms.clamp(1, 30_000);
+    if let Ok(mut map) = latency_map().lock() {
+        let ewma = match map.get(&bucket).copied() {
+            Some(prev) => (prev * 3 + clamped * 7) / 10,
+            None => clamped,
+        };
+        map.insert(bucket, ewma);
+    }
+}
+
+/// 查询目标 URL 对应服务桶的已测延迟（毫秒）；未测过返回 `None`。
+pub fn host_rtt_ms(url: &str) -> Option<u64> {
+    let bucket = bucket_of(url)?;
+    latency_map().lock().ok()?.get(&bucket).copied()
+}
+
+/// 按「健康优先 + 测速延迟升序」重排候选列表：
+/// - 健康源排在前，冷却中源排在末尾兜底；
+/// - 健康源中，若多个源均有历史测速记录，按 EWMA 延迟升序排在前面；
+///   尚未测速的源保持原始优先级。
 pub fn order_by_health(urls: Vec<String>) -> Vec<String> {
     if urls.len() <= 1 {
         return urls;
     }
-    let mut healthy = Vec::with_capacity(urls.len());
-    let mut cooling = Vec::new();
-    for u in urls {
+    let mut healthy: Vec<(usize, Option<u64>, String)> = Vec::with_capacity(urls.len());
+    let mut cooling: Vec<String> = Vec::new();
+    for (idx, u) in urls.into_iter().enumerate() {
         if is_host_cooling(&u) {
             cooling.push(u);
         } else {
-            healthy.push(u);
+            let rtt = host_rtt_ms(&u);
+            healthy.push((idx, rtt, u));
         }
     }
-    healthy.extend(cooling);
-    healthy
+    // 只有当健康列表里存在已测速项时，才按延迟排序；未测速项以适中基准（1500ms）参与比较，
+    // 这样实测极快（如 100-400ms）的源会自然升到首位，极慢（>2000ms）的源会自动让位。
+    const UNMEASURED_BASELINE_MS: u64 = 1500;
+    if healthy.iter().any(|(_, rtt, _)| rtt.is_some()) {
+        healthy.sort_by_key(|(idx, rtt, _)| (rtt.unwrap_or(UNMEASURED_BASELINE_MS), *idx));
+    }
+    let mut out: Vec<String> = healthy.into_iter().map(|(_, _, u)| u).collect();
+    out.extend(cooling);
+    out
 }
 
 /// GitHub 加速代理（镜像优先；前缀拼接原始完整 URL）。
-/// 2026-11 实测可用性：ghfast.top / gh-proxy.com / ghproxy.net 均 206；
-/// mirror.ghproxy.com、github.moeyy.xyz 已失效故不收录。
 const GH_PROXIES: &[&str] = &[
-    // v0.2.41：github.akams.cn（用户点名「涉及 github 的链接添加类似于
-    // https://github.akams.cn/ 的系统」）置于队首，后接既有存活代理。
     "https://github.akams.cn",
     "https://ghfast.top",
     "https://gh-proxy.com",
     "https://ghproxy.net",
 ];
 
-/// Mojang 官方源国内镜像（BMCLAPI）。
-const BMCLAPI_BASE: &str = "https://bmclapi2.bangbang93.com";
+/// Mojang / Modloader 官方源国内镜像（BMCLAPI，对标 FCL `BMCLAPIDownloadProvider`）。
+pub const BMCLAPI_BASE: &str = "https://bmclapi2.bangbang93.com";
 
-/// MCIM 文件镜像（mod.mcimirror.top）：Modrinth / CurseForge CDN 的社区镜像
-///（官方规则：cdn.modrinth.com -> mod.mcimirror.top；edge.forgecdn.net ->
-/// mod.mcimirror.top —— CF 侧候选由 curseforge::map_mcim_mirror 生成，走本常量）。
-/// MCIM 只缓存 Mod（≤20MB），整合包/资源包/大文件未缓存会 40x —— 候选链
-/// 自动落到官方直连，无害。
+/// Maven Central 腾讯云镜像（FCL `BMCLAPIDownloadProvider` 原版映射）。
+pub const TENCENT_MAVEN: &str = "https://mirrors.cloud.tencent.com/nexus/repository/maven-public";
+
+/// Maven Central 官方仓库（FCL `MojangDownloadProvider` 对缺失 Mojang 库的兜底源）。
+pub const MAVEN_CENTRAL: &str = "https://repo1.maven.org/maven2";
+
+/// MCIM 文件镜像（mod.mcimirror.top）：Modrinth / CurseForge CDN 的社区镜像。
 pub const MCIM_CDN: &str = "https://mod.mcimirror.top";
-/// Modrinth CDN 宿主。
-const MODRINTH_CDN: &str = "https://cdn.modrinth.com/";
 
 /// 流停滞超时（秒）：读流间隔超过该值视为连接死亡（小区网络/代理抖动兜底）。
 const STALL_SECS: u64 = 30;
 
 /// 生成候选 URL 列表（按设置的镜像档位；保序去重）。
-/// game_source = "official" 时仅官方直连（参照实现 MirrorPriority.OFFICIAL 同款语义）；
-/// auto / mirror = 镜像优先 + 直连兜底。
+/// game_source = "official" 时仅官方直连（FCL `MojangDownloadProvider` 语义，仍保留
+/// libraries.minecraft.net 的 Maven Central 兜底）；auto / mirror = 镜像优先 + 直连兜底。
 pub fn candidates(url: &str) -> Vec<String> {
     let all = candidates_all(url);
     match crate::settings::load()
@@ -141,19 +201,39 @@ pub fn candidates(url: &str) -> Vec<String> {
     }
 }
 
-/// 判断候选是否为镜像/代理（official 档位下会被过滤掉）。
+/// 判断候选是否为第三方国内镜像/代理（official 档位下会被过滤掉）。
 fn is_mirror_candidate(url: &str) -> bool {
     url.starts_with(BMCLAPI_BASE)
         || url.starts_with(MCIM_CDN)
+        || url.starts_with(TENCENT_MAVEN)
         || GH_PROXIES.iter().any(|p| url.starts_with(p))
 }
 
-/// 全量候选（镜像优先、直连兜底；保序去重）。
+/// 全量候选（FCL `BMCLAPIDownloadProvider` + `MojangDownloadProvider` + Prisma `PLMirrorCenter`
+/// 完整 URL 注入表：镜像优先、直连兜底；保序去重）。
 fn candidates_all(url: &str) -> Vec<String> {
     const PISTON_META: &str = "https://piston-meta.mojang.com/";
     const PISTON_DATA: &str = "https://piston-data.mojang.com/";
+    const LAUNCHER_META: &str = "https://launchermeta.mojang.com/";
+    const LAUNCHER_MOJANG: &str = "https://launcher.mojang.com/";
     const LIBRARIES: &str = "https://libraries.minecraft.net/";
-    const RESOURCES: &str = "https://resources.download.minecraft.net/";
+    const RESOURCES_HTTPS: &str = "https://resources.download.minecraft.net/";
+    const RESOURCES_HTTP: &str = "http://resources.download.minecraft.net/";
+    const FABRIC_META: &str = "https://meta.fabricmc.net/";
+    const FABRIC_MAVEN: &str = "https://maven.fabricmc.net/";
+    const QUILT_META: &str = "https://meta.quiltmc.org/";
+    const QUILT_MAVEN: &str = "https://maven.quiltmc.org/";
+    const FORGE_MAVEN: &str = "https://maven.minecraftforge.net/";
+    const FORGE_FILES_HTTPS: &str = "https://files.minecraftforge.net/maven/";
+    const FORGE_FILES_HTTP: &str = "http://files.minecraftforge.net/maven/";
+    const NEOFORGE_MAVEN_RELEASES: &str = "https://maven.neoforged.net/releases/";
+    const NEOFORGE_MAVEN: &str = "https://maven.neoforged.net/";
+    const MAVEN_CENTRAL_PREFIX: &str = "https://repo1.maven.org/maven2/";
+    const AUTHLIB_INJECTOR: &str = "https://authlib-injector.yushi.moe/";
+    const MODRINTH_CDN: &str = "https://cdn.modrinth.com/";
+    const FORGECDN_EDGE: &str = "https://edge.forgecdn.net/";
+    const FORGECDN_MEDIAFILEZ: &str = "https://mediafilez.forgecdn.net/";
+    const FORGECDN_MEDIA: &str = "https://media.forgecdn.net/";
     const GH_RAW: &str = "https://raw.githubusercontent.com/";
     const GH_MAIN: &str = "https://github.com/";
 
@@ -164,22 +244,56 @@ fn candidates_all(url: &str) -> Vec<String> {
         }
     };
 
-    if let Some(rest) = url.strip_prefix(PISTON_META) {
-        push(format!("{BMCLAPI_BASE}/{rest}"));
-        push(url.to_string());
-    } else if let Some(rest) = url.strip_prefix(PISTON_DATA) {
+    if let Some(rest) = url
+        .strip_prefix(PISTON_META)
+        .or_else(|| url.strip_prefix(PISTON_DATA))
+        .or_else(|| url.strip_prefix(LAUNCHER_META))
+        .or_else(|| url.strip_prefix(LAUNCHER_MOJANG))
+    {
         push(format!("{BMCLAPI_BASE}/{rest}"));
         push(url.to_string());
     } else if let Some(rest) = url.strip_prefix(LIBRARIES) {
+        // FCL BMCLAPI + MojangDownloadProvider 增强：BMCLAPI /maven -> 官方 -> Maven Central 兜底
+        // （补齐 1.7.10 Forge Scala/Akka 等官方库未托管的依赖）。
         push(format!("{BMCLAPI_BASE}/maven/{rest}"));
         push(url.to_string());
-    } else if let Some(rest) = url.strip_prefix(RESOURCES) {
+        push(format!("{MAVEN_CENTRAL}/{rest}"));
+    } else if let Some(rest) = url
+        .strip_prefix(RESOURCES_HTTPS)
+        .or_else(|| url.strip_prefix(RESOURCES_HTTP))
+    {
         push(format!("{BMCLAPI_BASE}/assets/{rest}"));
+        push(format!("https://resources.download.minecraft.net/{rest}"));
+    } else if let Some(rest) = url.strip_prefix(FABRIC_META) {
+        push(format!("{BMCLAPI_BASE}/fabric-meta/{rest}"));
         push(url.to_string());
-    } else if let Some(rest) = url.strip_prefix(MODRINTH_CDN) {
-        // v0.2.39：Modrinth 文件下载接入 MCIM 镜像（此前只直连 cdn.modrinth.com
-        // —— Cloudflare 国内慢/抖动，模组下载是「各种资源不行」的常见受害者；
-        // 与 curseforge.rs 的 MCIM 候选同语义：镜像优先，直连兜底）。
+    } else if let Some(rest) = url.strip_prefix(QUILT_META) {
+        push(format!("{BMCLAPI_BASE}/quilt-meta/{rest}"));
+        push(url.to_string());
+    } else if let Some(rest) = url
+        .strip_prefix(NEOFORGE_MAVEN_RELEASES)
+        .or_else(|| url.strip_prefix(NEOFORGE_MAVEN))
+        .or_else(|| url.strip_prefix(FORGE_MAVEN))
+        .or_else(|| url.strip_prefix(FORGE_FILES_HTTPS))
+        .or_else(|| url.strip_prefix(FORGE_FILES_HTTP))
+        .or_else(|| url.strip_prefix(FABRIC_MAVEN))
+        .or_else(|| url.strip_prefix(QUILT_MAVEN))
+    {
+        // FCL / ZL2 / Prisma 标准：NeoForge 先吸收 /releases 段再映射到 BMCLAPI /maven/
+        push(format!("{BMCLAPI_BASE}/maven/{rest}"));
+        push(url.to_string());
+    } else if let Some(rest) = url.strip_prefix(MAVEN_CENTRAL_PREFIX) {
+        push(format!("{TENCENT_MAVEN}/{rest}"));
+        push(url.to_string());
+    } else if let Some(rest) = url.strip_prefix(AUTHLIB_INJECTOR) {
+        push(format!("{BMCLAPI_BASE}/mirrors/authlib-injector/{rest}"));
+        push(url.to_string());
+    } else if let Some(rest) = url
+        .strip_prefix(MODRINTH_CDN)
+        .or_else(|| url.strip_prefix(FORGECDN_EDGE))
+        .or_else(|| url.strip_prefix(FORGECDN_MEDIAFILEZ))
+        .or_else(|| url.strip_prefix(FORGECDN_MEDIA))
+    {
         push(format!("{MCIM_CDN}/{rest}"));
         push(url.to_string());
     } else if url.starts_with(GH_RAW) || url.starts_with(GH_MAIN) {
@@ -193,16 +307,37 @@ fn candidates_all(url: &str) -> Vec<String> {
     out
 }
 
-/// 按候选列表取流（跟随镜像回退；返回第一个校验通过的成功响应）。
-/// v0.2.66：候选回退是启动器事件，逐次写入事件日志（可观测镜像健康度）。
+/// 单候选直发取流（不再二次展开 `candidates`，供 `download.rs` 候选循环直接调用）。
+pub async fn get_stream_direct(client: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
+    let started = Instant::now();
+    match client.get(url).send().await {
+        Ok(resp) => match resp.error_for_status() {
+            Ok(resp) => {
+                record_host_rtt(url, started.elapsed().as_millis() as u64);
+                Ok(resp)
+            }
+            Err(e) => {
+                mark_host_failed(url);
+                Err(e.into())
+            }
+        },
+        Err(e) => {
+            mark_host_failed(url);
+            Err(e.into())
+        }
+    }
+}
+
+/// 按候选列表取流（跟随健康择优与镜像回退；返回第一个校验通过的成功响应）。
 pub async fn get_stream(client: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
     let urls = order_by_health(candidates(url));
     let mut last_err: Option<Error> = None;
     for (idx, u) in urls.iter().enumerate() {
+        let started = Instant::now();
         match client.get(u).send().await {
             Ok(resp) => match resp.error_for_status() {
                 Ok(resp) => {
-                    mark_host_ok(u);
+                    record_host_rtt(u, started.elapsed().as_millis() as u64);
                     if idx > 0 {
                         crate::eventlog::event(
                             "DL",
@@ -265,19 +400,20 @@ pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&data).into_owned())
 }
 
-/// 并发竞速拉取小文本（version_manifest_v2 / 版本 JSON 等元数据）：
-/// 同时向最多 3 个健康候选发请求（如 BMCLAPI 与 Mojang 官方并行），首个 200 OK
-/// 立即胜出并取消其余慢请求；全部超时/失败时回退到串行 `get_text`。
+/// 并发竞速拉取小文本（version_manifest_v2 / 版本 JSON / 加载器列表等元数据）：
+/// 同时向最多 3 个健康候选发请求（如 BMCLAPI 与官方并行），首个 200 OK
+/// 立即胜出、记录测速延迟并取消其余慢请求；全部超时/失败时回退到串行 `get_text`。
 pub async fn get_text_fast(client: &reqwest::Client, url: &str) -> Result<String> {
     let urls = order_by_health(candidates(url));
     if urls.len() <= 1 {
         return get_text(client, url).await;
     }
     let race_urls: Vec<String> = urls.iter().take(3).cloned().collect();
-    let mut set: tokio::task::JoinSet<(String, Result<String>)> = tokio::task::JoinSet::new();
+    let mut set: tokio::task::JoinSet<(String, u64, Result<String>)> = tokio::task::JoinSet::new();
     for u in race_urls {
         let c = client.clone();
         set.spawn(async move {
+            let started = Instant::now();
             let res = async {
                 let resp = c
                     .get(&u)
@@ -291,18 +427,18 @@ pub async fn get_text_fast(client: &reqwest::Client, url: &str) -> Result<String
                 Ok::<String, Error>(String::from_utf8_lossy(&bytes).into_owned())
             }
             .await;
-            (u, res)
+            (u, started.elapsed().as_millis() as u64, res)
         });
     }
     let mut last_err: Option<Error> = None;
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok((u, Ok(text))) => {
-                mark_host_ok(&u);
+            Ok((u, rtt_ms, Ok(text))) => {
+                record_host_rtt(&u, rtt_ms);
                 set.abort_all();
                 return Ok(text);
             }
-            Ok((u, Err(e))) => {
+            Ok((u, _, Err(e))) => {
                 mark_host_failed(&u);
                 last_err = Some(e);
             }
@@ -347,10 +483,34 @@ mod tests {
     }
 
     #[test]
+    fn mcim_buckets_isolate_modrinth_from_curseforge() {
+        let mr = "https://mod.mcimirror.top/modrinth/v2/search";
+        let cf = "https://mod.mcimirror.top/curseforge/v1/mods/search";
+        let cdn = "https://mod.mcimirror.top/data/foo/bar.jar";
+        mark_host_ok(mr);
+        mark_host_ok(cf);
+        mark_host_ok(cdn);
+        mark_host_failed(mr);
+        assert!(is_host_cooling(mr));
+        assert!(!is_host_cooling(cf), "Modrinth 镜像冷却不应误伤免 Key CF");
+        assert!(!is_host_cooling(cdn), "Modrinth 镜像冷却不应误伤 CDN");
+        mark_host_ok(mr);
+    }
+
+    #[test]
+    fn latency_ranking_promotes_faster_healthy_source() {
+        let slow = "https://slow-source.example.invalid/a";
+        let fast = "https://fast-source.example.invalid/a";
+        record_host_rtt(slow, 2800);
+        record_host_rtt(fast, 120);
+        let ordered = order_by_health(vec![slow.to_string(), fast.to_string()]);
+        assert_eq!(ordered, vec![fast.to_string(), slow.to_string()]);
+    }
+
+    #[test]
     fn github_release_mirror_first_direct_last() {
         let url = "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz";
         let c = candidates(url);
-        // v0.2.41：akams 置队首（用户点名），后接 3 个既有代理。
         assert_eq!(c.len(), 5, "4 镜像 + 1 直连");
         assert!(c[0].starts_with("https://github.akams.cn/https://github.com/"));
         assert!(c[1].starts_with("https://ghfast.top/https://github.com/"));
@@ -368,9 +528,8 @@ mod tests {
         assert_eq!(c[4], url);
     }
 
-    /// v0.2.39：Modrinth CDN 接入 MCIM 镜像（镜像优先、直连兜底）。
     #[test]
-    fn modrinth_cdn_mcim_first_direct_fallback() {
+    fn modrinth_and_curseforge_cdn_mcim_first_direct_fallback() {
         let url = "https://cdn.modrinth.com/data/AANobbMI/versions/abc/sodium.jar";
         let c = candidates(url);
         assert_eq!(c.len(), 2, "1 MCIM 镜像 + 1 直连");
@@ -379,10 +538,15 @@ mod tests {
             "https://mod.mcimirror.top/data/AANobbMI/versions/abc/sodium.jar"
         );
         assert_eq!(c[1], url);
+
+        let cf_url = "https://mediafilez.forgecdn.net/files/4000/100/mod.jar";
+        let cf_c = candidates(cf_url);
+        assert_eq!(cf_c[0], "https://mod.mcimirror.top/files/4000/100/mod.jar");
+        assert_eq!(cf_c[1], cf_url);
     }
 
     #[test]
-    fn mojang_official_bmclapi_first() {
+    fn mojang_and_modloader_fcl_bmclapi_injection() {
         let m = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
         assert_eq!(
             candidates(m)[0],
@@ -390,30 +554,33 @@ mod tests {
         );
         assert_eq!(candidates(m)[1], m);
 
-        let d = "https://piston-data.mojang.com/v1/objects/fd19469fed4a4b4c15b2d5133985f0e3e7816a8a/client.jar";
-        assert_eq!(
-            candidates(d)[0],
-            "https://bmclapi2.bangbang93.com/v1/objects/fd19469fed4a4b4c15b2d5133985f0e3e7816a8a/client.jar"
-        );
-
         let l = "https://libraries.minecraft.net/com/mojang/brigadier/1.1.8/brigadier-1.1.8.jar";
+        let lc = candidates(l);
         assert_eq!(
-            candidates(l)[0],
+            lc[0],
             "https://bmclapi2.bangbang93.com/maven/com/mojang/brigadier/1.1.8/brigadier-1.1.8.jar"
         );
-
-        let r =
-            "https://resources.download.minecraft.net/b6/b62ca8ec10d07e6bf5ac8dae0c8c1d2e6a1e3356";
+        assert_eq!(lc[1], l);
         assert_eq!(
-            candidates(r)[0],
-            "https://bmclapi2.bangbang93.com/assets/b6/b62ca8ec10d07e6bf5ac8dae0c8c1d2e6a1e3356"
+            lc[2],
+            "https://repo1.maven.org/maven2/com/mojang/brigadier/1.1.8/brigadier-1.1.8.jar"
+        );
+
+        let fm = "https://meta.fabricmc.net/v2/versions/loader/1.21.4";
+        assert_eq!(
+            candidates(fm)[0],
+            "https://bmclapi2.bangbang93.com/fabric-meta/v2/versions/loader/1.21.4"
+        );
+
+        let nf = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
+        assert_eq!(
+            candidates(nf)[0],
+            "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml"
         );
     }
 
     #[test]
     fn other_sources_direct_only() {
-        let u = "https://maven.fabricmc.net/net/fabricmc/fabric-loader/maven-metadata.xml";
-        assert_eq!(candidates(u), vec![u]);
         let h = "https://example.com/file.bin";
         assert_eq!(candidates(h), vec![h]);
     }

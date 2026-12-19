@@ -69,7 +69,7 @@ async fn get_json_from_bases<T: serde::de::DeserializeOwned + Send + 'static>(
         .collect();
     let targets = if healthy.is_empty() { ordered } else { healthy };
 
-    let mut set: tokio::task::JoinSet<(String, Result<T>)> = tokio::task::JoinSet::new();
+    let mut set: tokio::task::JoinSet<(String, u64, Result<T>)> = tokio::task::JoinSet::new();
     for base in targets {
         let c = client.clone();
         let url = format!("{base}{path}");
@@ -79,6 +79,7 @@ async fn get_json_from_bases<T: serde::de::DeserializeOwned + Send + 'static>(
             .collect::<Vec<_>>();
         let timeout_secs = if base == MCIM_API { 5 } else { 8 };
         set.spawn(async move {
+            let started = std::time::Instant::now();
             let res = async {
                 let mut req = c
                     .get(&url)
@@ -97,19 +98,19 @@ async fn get_json_from_bases<T: serde::de::DeserializeOwned + Send + 'static>(
                     .map_err(|e| Error::Other(format!("JSON 解析失败: {e}")))
             }
             .await;
-            (base, res)
+            (base, started.elapsed().as_millis() as u64, res)
         });
     }
 
     let mut last_err: Option<Error> = None;
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok((base, Ok(parsed))) => {
-                crate::mirror::mark_host_ok(&base);
+            Ok((base, rtt_ms, Ok(parsed))) => {
+                crate::mirror::record_host_rtt(&base, rtt_ms);
                 set.abort_all();
                 return Ok(parsed);
             }
-            Ok((base, Err(e))) => {
+            Ok((base, _, Err(e))) => {
                 crate::mirror::mark_host_failed(&base);
                 last_err = Some(e);
             }
