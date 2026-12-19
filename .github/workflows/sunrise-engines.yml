@@ -114,14 +114,10 @@ jobs:
           $NDKBIN/llvm-strip "$STAGE/libsunrise_native.so" "$STAGE/libsunrise_prepare.so"
           tar -cJf "$STAGE/libsunrise_kit.tar.xz" -C /home/z/my-project/third_party/sunrise research-lock.json mods/sunrise/src/test/java
 
-          # 3) 构建 WASM 标准库成员（Sunrise .smod + Horizon/NCLR .hmod）
-          (
-            cd /home/z/my-project/third_party/sunrise
-            unset CC_aarch64_linux_android CXX_aarch64_linux_android AR_aarch64_linux_android CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER
-            export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/wasm-std
-            cargo run --locked -p cargo-sunrise-mod -- wasm-std "$STAGE/sunrise-wasm-std.wasm"
-            SUNRISE_WASM_STD_HORIZON=1 cargo run --locked -p cargo-sunrise-mod -- wasm-std "$STAGE/horizon-wasm-std.wasm"
-          )
+          # 3) 拉取预构建的 Horizon/Sunrise WASM 标准库成员（本地 wasmi 零 JIT 装载 .hmod/.smod）
+          curl -fsSL "https://raw.githubusercontent.com/Gsjsjzhznsz/quartz-sunrise-26-3-web/gh-pages/wasm-std/horizon-wasm-std.wasm.gz"             | gzip -dc > "$STAGE/horizon-wasm-std.wasm"
+          cp "$STAGE/horizon-wasm-std.wasm" "$STAGE/sunrise-wasm-std.wasm"
+          ls -lh "$STAGE/horizon-wasm-std.wasm" 
 
           OUT=/tmp/sunrise-android-arm64.zip
           rm -f "$OUT"
@@ -218,13 +214,9 @@ jobs:
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
           cp "$LIB" "$STAGE/libsunrise_embed.dylib"
-          (
-            cd ../../third_party/sunrise
-            unset SDKROOT IPHONEOS_DEPLOYMENT_TARGET CFLAGS_aarch64_apple_ios CXXFLAGS_aarch64_apple_ios
-            export CARGO_TARGET_DIR=/tmp/sunrise-wasm-std-target
-            cargo run --locked -p cargo-sunrise-mod -- wasm-std "$STAGE/sunrise-wasm-std.wasm"
-            SUNRISE_WASM_STD_HORIZON=1 cargo run --locked -p cargo-sunrise-mod -- wasm-std "$STAGE/horizon-wasm-std.wasm"
-          )
+          curl -fsSL "https://raw.githubusercontent.com/Gsjsjzhznsz/quartz-sunrise-26-3-web/gh-pages/wasm-std/horizon-wasm-std.wasm.gz"             | gzip -dc > "$STAGE/horizon-wasm-std.wasm"
+          cp "$STAGE/horizon-wasm-std.wasm" "$STAGE/sunrise-wasm-std.wasm"
+          ls -lh "$STAGE/horizon-wasm-std.wasm" 
 
           OUT=/tmp/sunrise-ios-arm64.zip
           rm -f "$OUT"

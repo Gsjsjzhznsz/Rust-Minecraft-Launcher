@@ -19,10 +19,10 @@ description = "Sunrise 26.3 引擎进程内宿主（阶段二）：无窗口、�
 crate-type = ["cdylib", "rlib"]
 
 # 仅链接上游 submodule（third_party/sunrise，补丁应用后）。features 只开
-# `client`：无 audio（cpal 无移动端 host）、无 sunrise-extras —— 与 CI 移动端
-# 引擎腿同一口径（docs/SUNRISE.md 阶段二第 3 步）。
+# `client` + `system-allocator`：无 audio（cpal 无移动端 host）、无 sunrise-extras
+# —— 与 CI 移动端引擎腿同一口径（docs/SUNRISE.md 阶段二第 3 步）。
 [dependencies]
-sunrise-game = { path = "../../third_party/sunrise/crates/sunrise-game", default-features = false, features = ["system-allocator"] }
+sunrise-game = { path = "../../third_party/sunrise/crates/sunrise-game", default-features = false, features = ["client", "system-allocator"] }
 wgpu = "30"
 # Android：winit 的 NDK 后端需显式选实现（NativeActivity）；其余平台无作用。
 winit = { version = "0.30", features = ["android-native-activity"] }
@@ -31,7 +31,7 @@ raw-window-handle = "0.6"
 log = { version = "0.4", features = ["alloc"] }
 serde_json = "1"
 
-# 上游同款补丁（third_party/sunrise/Cargo.toml 的四 fork，均为桌面特定修复，
+# 上游同款补丁（third_party/sunrise/Cargo.toml 的 fork，均为桌面特定修复，
 # 但 naga 的 GLSL InterfaceLimits 是 sunrise-glsl 的硬依赖，必须带）。
 [patch.crates-io]
 wgpu-hal = { path = "../../third_party/sunrise/third_party/wgpu-hal" }
