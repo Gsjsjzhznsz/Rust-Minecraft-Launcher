@@ -8130,21 +8130,36 @@ async fn launch_game(
         .await
         {
             Ok(true) => {
+                let msg = format!(
+                    "已从镜像预下载并校验 FML 1.5.2 所需 deobfuscation_data_1.5.2.zip -> {}",
+                    plan.working_dir.join("lib/deobfuscation_data_1.5.2.zip").display()
+                );
+                quartz_core::eventlog::event("INST", &msg);
                 let _ = app.emit(
                     "launch://log",
                     &LaunchLog {
                         source: "quartz".into(),
-                        line: "[quartz] 已从镜像预下载并校验 FML 1.5.2 所需 deobfuscation_data_1.5.2.zip".into(),
+                        line: format!("[quartz] {msg}"),
                     },
                 );
             }
-            Ok(false) => {}
+            Ok(false) => {
+                quartz_core::eventlog::event(
+                    "INST",
+                    &format!(
+                        "FML 1.5.2 deobfuscation_data_1.5.2.zip 已就绪：{}",
+                        plan.working_dir.join("lib/deobfuscation_data_1.5.2.zip").display()
+                    ),
+                );
+            }
             Err(e) => {
+                let msg = format!("预下载 deobfuscation_data_1.5.2.zip 失败：{e}");
+                quartz_core::eventlog::warn("INST", &msg);
                 let _ = app.emit(
                     "launch://log",
                     &LaunchLog {
                         source: "quartz".into(),
-                        line: format!("[quartz] WARN: 预下载 deobfuscation_data_1.5.2.zip 失败：{e}"),
+                        line: format!("[quartz] WARN: {msg}"),
                     },
                 );
             }

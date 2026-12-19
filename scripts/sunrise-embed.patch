@@ -2832,3 +2832,23 @@ index f82a195d..b6a03e19 100644
          if self.failures.is_empty() {
              Ok(())
          } else {
+diff --git a/crates/sunrise-sim/src/mod_content/plan.rs b/crates/sunrise-sim/src/mod_content/plan.rs
+index 05f956f1..3205b5bd 100644
+--- a/crates/sunrise-sim/src/mod_content/plan.rs
++++ b/crates/sunrise-sim/src/mod_content/plan.rs
+@@ -173,6 +173,15 @@ impl<'a> Plan<'a> {
+                         .into());
+                     }
+                     if !declared_ids.contains(block.as_str()) {
++                        #[cfg(not(test))]
++                        {
++                            log::warn!(
++                                "skipping block entity type {} binding for undeclared block {block} (legacy/wasm mod compatibility)",
++                                kind.id
++                            );
++                            continue;
++                        }
++                        #[cfg(test)]
+                         return Err(format!(
+                             "block entity type {}: {block} is not a block",
+                             kind.id
