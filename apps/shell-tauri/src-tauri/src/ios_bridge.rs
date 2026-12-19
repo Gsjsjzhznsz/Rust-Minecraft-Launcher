@@ -456,7 +456,10 @@ pub fn launch_in_process(
             logs_dir.join("hs_err_%p.log").display()
         ));
     }
-    if plan.java_major >= 17
+    // iOS 26+ TXM（FORCE_MIRRORED）：上游 angelauramc-openjdk-build 的 JRE 8/17/21/25
+    // 均内置 MirrorMappedCodeCache + [JIT26] 双映射补丁；缺此开关时 JRE 8 走普通 mmap
+    // 会在首跳 ~StubRoutines::call_stub 立即 SIGBUS (BUS_ADRALN)。
+    if plan.java_major >= 8
         && unsafe { quartz_ios_needs_mirrored_codecache() } != 0
         && !plan
             .jvm_args

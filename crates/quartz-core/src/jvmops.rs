@@ -205,6 +205,15 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
     let index_name = meta::assets_index_name(version).unwrap_or_else(|| "legacy".into());
     vars.insert("assets_index_name".into(), index_name.clone());
     vars.insert(
+        "game_assets".into(),
+        input
+            .assets_root
+            .join("virtual")
+            .join(&index_name)
+            .display()
+            .to_string(),
+    );
+    vars.insert(
         "natives_directory".into(),
         natives_dir.display().to_string(),
     );
@@ -257,7 +266,7 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
         }
         _ => {
             jvm_args.push(format!("-Djava.library.path={}", natives_dir.display()));
-            jvm_args.push("-Djna.tmpdir=${natives_directory}".to_string());
+            jvm_args.push(format!("-Djna.tmpdir={}", natives_dir.display()));
         }
     }
     if !jvm_args.iter().any(|s| s.starts_with("-Xmx")) {
