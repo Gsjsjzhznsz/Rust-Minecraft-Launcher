@@ -1691,6 +1691,11 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     QuartzTarget target=quartzTarget(required);
     if(!target.version) return 4;
     NSString *gameVersion=[NSString stringWithUTF8String:target.version];
+    if(!docs) return 3;
+    NSString *mc=[docs stringByAppendingPathComponent:@"quartz-game/.minecraft"];
+    NSString *missing=nil;
+    NSMutableArray<NSString *> *portable=[quartzInspectGame(mc,gameVersion,required,&missing) mutableCopy];
+    if(missing || !portable.count) return 4;
     NSString *root=quartzSelectedJava(required,&major);
     if(!root.length) {
         quartzRenderLog("RUNTIME selection unavailable");
@@ -1702,10 +1707,6 @@ static int quartzStartSelected(const char *name,const char *uuid,const char *tok
     if (!jar || !docs || !root.length) { quartz_probe_event(@"Q5 invalid paths"); return 3; }
     quartz_probe_event([NSString stringWithFormat:@"Q5 JNI file=%d",
         [NSFileManager.defaultManager isReadableFileAtPath:jni]]);
-    NSString *mc=[docs stringByAppendingPathComponent:@"quartz-game/.minecraft"];
-    NSString *missing=nil;
-    NSMutableArray<NSString *> *portable=[quartzInspectGame(mc,gameVersion,required,&missing) mutableCopy];
-    if(missing || !portable.count) return 4;
     if(!quartzPrepareJit()) return 2;
     [@"--- Q12J launch ---\n" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSArray *modules=@[@"lwjgl-openal",@"lwjgl-stb",@"lwjgl-tinyfd"];

@@ -22,6 +22,23 @@ public final class GLCheck {
             GLCapabilities caps=GL.createCapabilities();
             String actual=GL11.glGetString(GL11.GL_VERSION);
             System.err.println("Q12J GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
+            String docs=System.getProperty("quartz.documents");
+            if(docs!=null) try(var out=new java.io.PrintWriter(new java.io.BufferedWriter(
+                    new java.io.FileWriter(new java.io.File(docs,"quartz-dependencies.log"),true)))) {
+                out.println("GL version="+actual+" renderer="+GL11.glGetString(GL11.GL_RENDERER));
+                out.println("GL capability flags and function addresses (availability only, not required calls)");
+                int ready=0,missing=0;
+                for(var f:GLCapabilities.class.getFields()) {
+                    if(java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                    if(f.getType()==boolean.class) out.println("CAP "+f.getName()+"="+f.getBoolean(caps));
+                    if(f.getType()==long.class && f.getName().startsWith("gl")) {
+                        boolean found=f.getLong(caps)!=0;
+                        if(found) ready++; else missing++;
+                        out.println((found?"GL_AVAILABLE ":"GL_UNAVAILABLE ")+f.getName());
+                    }
+                }
+                out.println("GL_SUMMARY available="+ready+" unavailable="+missing);
+            } catch(Exception|LinkageError ignored) { System.err.println("Q12J GL inventory incomplete"); }
             if(!expected.equals(actual)) throw new IllegalStateException("GL version mismatch");
 
         } catch (LinkageError | RuntimeException problem) {

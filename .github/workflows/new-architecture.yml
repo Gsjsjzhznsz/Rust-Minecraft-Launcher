@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q12J：Stabilize Java 25 compilation and trace render stalls after resume"
+run-name: "⚠️[PrivateTest]⚠️Q12J：Fix IPA packaging and audit game dependencies"
 on:
   push:
     branches: ['新架构']
@@ -53,10 +53,10 @@ jobs:
 
       - name: Prepare pinned tools and verify native backend, Java 17 and JNI
         run: |
+          test "$(grep -c '^[[:space:]]*curl .* -o ldid ' .github/workflows/new-architecture.yml)" -eq 1
           (
             set -euo pipefail
-            tools="$RUNNER_TEMP/quartz-tools"
-            mkdir -p "$tools"
+            tools=$(mktemp -d "$RUNNER_TEMP/quartz-tools.XXXXXX")
             cd "$tools"
             curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip & xcodegen_pid=$!
             curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
@@ -69,6 +69,7 @@ jobs:
             echo "$tools" >> "$GITHUB_PATH"
             ./xcodegen/bin/xcodegen --version
             file ./ldid
+            chmod a-w ldid xcodegen/bin/xcodegen
           ) & tools_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
           rustup toolchain install stable --profile minimal & rust_pid=$!
@@ -364,6 +365,8 @@ jobs:
             -isysroot "$SDK" -install_name @executable_path/libquartzjlihook.dylib \
             -o "$HL_OUT" "$HL_SRC" \
             || { echo "jlihook dylib 构建失败"; exit 1; }
+          # Signing consumes the verified binary prepared before project generation.
+          test -x "$(command -v ldid)"
           ldid -S "$HL_OUT" || { echo "jlihook dylib 伪签失败"; exit 1; }
           if xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
             echo "jlihook dylib 导出 _main 验证通过（apple_main dlsym 命中点就绪）"
@@ -378,23 +381,6 @@ jobs:
           cp ios/q2/SDL3-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
           cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q11E.js "$APPDIR/"
-          (
-            set -euo pipefail
-            tools="$RUNNER_TEMP/quartz-tools"
-            mkdir -p "$tools"
-            cd "$tools"
-            curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip & xcodegen_pid=$!
-            curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
-            wait "$xcodegen_pid"
-            echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
-            echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
-            unzip -q xcodegen.zip
-            chmod +x xcodegen/bin/xcodegen ldid
-            echo "$tools/xcodegen/bin" >> "$GITHUB_PATH"
-            echo "$tools" >> "$GITHUB_PATH"
-            ./xcodegen/bin/xcodegen --version
-            file ./ldid
-          ) & tools_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
           cp "$RUNNER_TEMP"/*-341.jar "$APPDIR/"

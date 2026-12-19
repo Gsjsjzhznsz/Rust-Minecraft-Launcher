@@ -23,3 +23,12 @@
 - 上游审查：[Prisma2](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/tree/151f522/Natives) 和 [Air](https://github.com/Gsjsjzhznsz/Air-Minecraft-iOS-Launcher/tree/037a26e/Natives) 的 JavaLauncher.m、SceneDelegate.m、ctxbridges/gl_bridge.m。两者都有同源的暂停机制，不能视为两次独立验证。两组实测 JVM 均请求 240 MiB，未套用上游旧环境代码缓存总量。已记录的最长单次 GC 暂停约 35 ms，热路径需要排查安全点及原生等待。
 - 26.2 链接检查 231 类通过，但 GL32/33 能力布尔值均为 false。与 1.21.11 共有 LWJGL 版本警告，26.2 另有 Vulkan 加载失败，实际已进入 OpenGL。比较三份 libGLESv2 的 SHA256 完全相同。按 LWJGL 3.4.1 GLCapabilities.java 的 GL32 和 GL33 核心条件检查 Mach-O 原始导出，各缺 4、13 个，包括 glProvokingVertex 和 glQueryCounter。导出差异不能直接断定实际调用或性能后果，不伪造支持标志。
 - GPU_CALL 的 upload、blit、sync、map、clear 对应 glBufferSubData、glBlitFramebuffer、glClientWaitSync、glMapBufferRange、glClear。只拦截真实地址匹配的调用，不改变参数或返回值。每组直方图为 ≤10、(10,17]、(17,34]、(34,50]、>50 ms 的帧数。仅覆盖这些入口，不能将剩余时间都算作 Java。WATCH 全部停止时还需要系统终止、内存压力或调试器状态等证据。
+
+### Q12J 内置依赖报告
+
+启动进入 iOS 原生检查时重写文稿根目录 quartz-dependencies.log，后续阶段追加。每次启动前保存上一份。若未通过启动器下载、账号或 Java 预检，可能没有本轮报告。检查第一行版本。
+
+1. CLIENT、INVENTORY、SIZE_OK、REQUIRED_MISMATCH 为客户端和便携依赖的预检。declared_sha1 来自版本清单；只有 CLIENT_SHA1 verified 证明实际校验客户端。资源对象检查大小与存在性，异常样例最多 128 个。PLATFORM_REPLACED 是单独处理的桌面 LWJGL 条目，RULE_FILTERED 是规则筛除，均不表示实际替换已成功。
+2. CLASSPATH 是计划加入统一加载器的顺序与 JAR 条目统计，DUPLICATE 标出客户端引用的同名类。RESOLVED_REF 是加载器资源可见性，PROVIDER 是来源汇总。扫描限原版客户端常量池 Class 条目，最多 65536 种，单类不超过 2 MiB，总计 128 MiB。未覆盖全部反射、动态下载、描述符和模组依赖。UNRESOLVED_REF 对照异常栈确认。GLFW_OK / GLFW_MISSING 对比静态方法签名。
+3. CAP 与 GL_AVAILABLE / GL_UNAVAILABLE 是本上下文能力与函数地址是否存在，不列地址。GL_SUMMARY 计入可选扩展。BUNDLED 为包内文件，LOADED_IMAGE 为第 1、120 帧的应用或 Java 运行时镜像快照，不能据此推断所有接口实际执行或后续库缺失。
+4. 避免输出令牌、完整参数与私人路径。诊断不自动下载或替换库，沿用原有完整性与启动判定。

@@ -16,7 +16,7 @@
 |Q12G 真机已进世界|C 注册实际 GL 删除接口，桌面 Java 25 已到标题页。旧版共享数据，分版本选实例及内存，编辑器补数值。详见 ios/BUILD_NOTES.md。|
 |Q12H 已验证|高刷可用，跑图提升不明显。|
 |Q12I 真机|26.2 后台恢复后跑图定屏，1.21.11 对照可用。|
-|Q12J 待真机|先验证 26.2 恢复、Java 25 与渲染阶段，未稳定前暂缓 SDL3。|
+|Q12J 待真机|已修复重复准备签名工具，新增 quartz-dependencies.log。先验证 26.2 恢复、Java 25 与渲染阶段，未稳定前暂缓 SDL3。|
 |下一次 Q12K|读第 8 节回传。26.2 通过后推进 26.3 的 SDL3 窗口、图形和输入。26.4 的 Air SPVC 修复仅为待核查线索。Q13 多渲染器与性能。|
 
 ### 家法与代码规范
@@ -212,7 +212,7 @@ cargo test -p quartz-core --lib runtime::tests
 1. 使用 Q12J IPA，沿用原脚本环境与外置 Java 25，按 ios/BUILD_NOTES.md 测试 26.2 跑图。
 2. 核对预检和 JVM 实际版本、Java 目录、游戏目录、客户端 SHA1、资源索引 32。若未到 JLI 先查下载和选择。进 JVM 后优先找首个异常、缺失类、FreeType、GLFW 或着色器错误。
 3. 首次辅助功能页继续到菜单，检查文字、声音、键鼠、切后台恢复。创建新世界，移动、保存退出，重启重进。勿用新版打开旧存档。结束进程后用 1.20.1、Java 17 和索引 5 回归。
-4. 收集 quartz-probe.log、quartz-q12j-jvm.log、quartz-latest.log，异常时附 crash-reports、hs_err 或 .ips（若有），注明卡点及等待时间。分享前去除账号凭据。
+4. 收集 quartz-dependencies.log、quartz-probe.log、quartz-q12j-jvm.log、quartz-latest.log，异常时附 crash-reports、hs_err 或 .ips（若有），注明卡点及等待时间。分享前去除账号凭据。
 
 ## 9. 后续路线与合并条件
 

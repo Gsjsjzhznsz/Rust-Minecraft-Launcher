@@ -40,6 +40,58 @@ public final class QuartzProbe {
         }
     }
     // Inspect references without executing any game code or loading a desktop GLFW.
+    // Reuse the launch-time constant pool pass. No eager initialization of
+    // Minecraft, optional desktop services, or any referenced library.
+    private static void dependencyReport(ClassLoader loader,java.util.Set<String> refs,
+            java.util.Set<String> methods,java.util.Set<String> provided,int scanned,int skipped) {
+        String docs=System.getProperty("quartz.documents");
+        if(docs==null) return;
+        try(var out=new PrintWriter(new BufferedWriter(new FileWriter(new File(docs,"quartz-dependencies.log"),true)))) {
+            out.println("JVM version="+System.getProperty("java.runtime.version")+" arch="+System.getProperty("os.arch")+
+                " loader="+loader.getClass().getName()+" max_heap="+Runtime.getRuntime().maxMemory());
+            var sources=new java.util.TreeMap<String,Integer>();
+            var duplicates=new java.util.TreeMap<String,String>();
+            for(int i=4;i<files.length;i++) {
+                var file=i==8?new File(files[i],CLIENT):new File(files[i]);
+                try(var jar=new java.util.jar.JarFile(file)) {
+                    var manifest=jar.getManifest();
+                    String impl=manifest==null?null:manifest.getMainAttributes().getValue("Implementation-Version");
+                    out.println("CLASSPATH index="+i+" file="+file.getName()+" entries="+jar.size()+
+                        " bytes="+file.length()+" implementation="+impl);
+                    var entries=jar.entries();
+                    while(entries.hasMoreElements()) {
+                        String path=entries.nextElement().getName();
+                        if(!path.endsWith(".class") || !refs.contains(path.substring(0,path.length()-6))) continue;
+                        String prior=duplicates.putIfAbsent(path,file.getName());
+                        if(prior!=null) out.println("DUPLICATE "+path+" in="+prior+","+file.getName());
+                    }
+                } catch(IOException bad) {out.println("JAR_UNREADABLE "+file.getName()+" "+bad.getClass().getName());}
+            }
+            int absent=0;
+            out.println("STATIC_REFERENCES classes_scanned="+scanned+" skipped="+skipped+" external="+refs.size());
+            for(String name:refs) {
+                var u=loader.getResource(name+".class");
+                String provider="unresolved";
+                if(u==null) absent++;
+                else if(u.getProtocol().equals("jrt")) provider="JDK:"+u.getPath().split("/")[1];
+                else if(u.getProtocol().equals("jar")) {
+                    String path=u.getPath();
+                    int end=path.indexOf("!/");
+                    provider=end<0?"jar":new File(path.substring(0,end)).getName();
+                } else provider=u.getProtocol();
+                sources.merge(provider,1,Integer::sum);
+                out.println((u==null?"UNRESOLVED_REF ":"RESOLVED_REF ")+name+" source="+provider);
+            }
+            for(var e:sources.entrySet()) out.println("PROVIDER "+e.getKey()+" references="+e.getValue());
+            for(String method:methods) out.println((provided.contains(method)?"GLFW_OK ":"GLFW_MISSING ")+method);
+            out.println("SUMMARY external="+refs.size()+" unresolved="+absent+
+                " (static references may be optional; reflection and dynamic paths require runtime evidence)");
+            output.println("Q12J DEPENDENCIES external="+refs.size()+" unresolved="+absent);
+        } catch(IOException|RuntimeException|LinkageError failure) {
+            output.println("Q12J DEPENDENCIES partial="+failure.getClass().getName());
+        }
+    }
+
     private static void auditGlfw(ClassLoader loader) {
         if(files.length<9) return;
         File jar=new File(files[8],CLIENT);
@@ -55,6 +107,7 @@ public final class QuartzProbe {
             }
             var needed=new java.util.TreeSet<String>();
             var lwjgl=new java.util.TreeSet<String>();
+            var refs=new java.util.HashSet<String>();
             var entries=zip.entries();
             int skipped=0, classes=0;
             long budget=128L<<20;
@@ -65,10 +118,12 @@ public final class QuartzProbe {
                 if(size<10 || size>2_097_152 || size>budget) { skipped++; continue; }
                 budget-=size;
                 try(var in=new DataInputStream(new BufferedInputStream(zip.getInputStream(entry)))) {
-                    scanMethods(in,needed,lwjgl);
+                    scanMethods(in,needed,lwjgl,refs);
                     classes++;
                 } catch(IOException | RuntimeException malformed) { skipped++; }
             }
+            refs.removeIf(name->zip.getEntry(name+".class")!=null);
+            dependencyReport(loader,new java.util.TreeSet<>(refs),needed,provided,classes,skipped);
             int absent=0,linkFailures=0;
             for(String name:lwjgl) {
                 try {
@@ -95,7 +150,7 @@ public final class QuartzProbe {
         }
     }
 
-    private static void scanMethods(DataInputStream in,java.util.Set<String> needed,java.util.Set<String> lwjgl) throws IOException {
+    private static void scanMethods(DataInputStream in,java.util.Set<String> needed,java.util.Set<String> lwjgl,java.util.Set<String> refs) throws IOException {
         if(in.readInt()!=0xcafebabe) throw new IOException("class");
         in.skipNBytes(4);
         int count=in.readUnsignedShort();
@@ -117,8 +172,16 @@ public final class QuartzProbe {
                 default -> throw new IOException("constant pool tag");
             }
         }
-        for(int i=1;i<count;i++) if(tags[i]==7 && text[a[i]].startsWith("org/lwjgl/"))
-            lwjgl.add(text[a[i]]);
+        for(int i=1;i<count;i++) if(tags[i]==7) {
+            String type=text[a[i]];
+            if(type.startsWith("org/lwjgl/")) lwjgl.add(type);
+            if(type.startsWith("[")) {
+                int start=type.indexOf('L');
+                if(start<0 || !type.endsWith(";")) continue;
+                type=type.substring(start+1,type.length()-1);
+            }
+            if(refs.size()<65536) refs.add(type);
+        }
         if(glfw) for(int i=1;i<count;i++) {
             if(tags[i]==10 && "org/lwjgl/glfw/GLFW".equals(text[a[a[i]]]))
                 needed.add(text[a[b[i]]]+text[b[b[i]]]);
@@ -188,6 +251,10 @@ public final class QuartzProbe {
         }
         if(!java.util.HexFormat.of().formatHex(digest.digest()).equals(SHA1))
             throw new IOException("Client SHA-1 mismatch for "+VERSION);
+        String docs=System.getProperty("quartz.documents");
+        if(docs!=null) try(var report=new FileWriter(new File(docs,"quartz-dependencies.log"),true)) {
+            report.write("CLIENT_SHA1 verified="+SHA1+"\n");
+        } catch(IOException ignored) {}
         var main=Class.forName("net.minecraft.client.main.Main",false,loader);
         if(main.getClassLoader()!=loader || !client.getCanonicalFile().equals(
             new File(main.getProtectionDomain().getCodeSource().getLocation().toURI()).getCanonicalFile()))

@@ -62,6 +62,26 @@ void quartzRenderLog(const char *message) {
 
 // Observe the files Log4j actually opened. A successful chdir alone does not
 // establish that the instance log or either user-facing copy is writable.
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+static char dependencyFile[PATH_MAX];
+// Only image basenames from the application and its external runtime.
+// A loaded image is evidence of mapping, not proof that every API was used.
+static void reportImages(int frame) {
+    if(!dependencyFile[0]) return;
+    FILE *out=fopen(dependencyFile,"a");
+    if(!out) return;
+    uint32_t count=_dyld_image_count();
+    for(uint32_t i=0;i<count;i++) {
+        const char *image=_dyld_get_image_name(i);
+        if(!image || (!strstr(image,".app/Frameworks/") && !strstr(image,"/java_runtimes/"))) continue;
+        const char *name=strrchr(image,'/');
+        if(name) fprintf(out,"LOADED_IMAGE frame=%d group=%s name=%s\n",frame,
+            strstr(image,"/java_runtimes/")?"java":strstr(image,"/lwjgl341/")?"341":"app",name+1);
+    }
+    fclose(out);
+}
+#endif
 static char targets[3][PATH_MAX];
 static long long logBytes(const char *file) {
     struct stat info;
@@ -71,6 +91,10 @@ static long long logBytes(const char *file) {
 }
 
 void quartzGameLogPaths(const char *docs,const char *game) {
+#ifdef __APPLE__
+    int written=snprintf(dependencyFile,sizeof dependencyFile,"%s/quartz-dependencies.log",docs);
+    if(written<0 || (size_t)written>=sizeof dependencyFile) dependencyFile[0]=0;
+#endif
     const char *roots[]={game,docs,docs};
     const char *suffix[]={"logs/latest.log","quartz-latest.log","quartz-game/logs/game-latest.log"};
     pthread_mutex_lock(&lock);
@@ -88,6 +112,9 @@ void quartzGameLogPaths(const char *docs,const char *game) {
 
 void quartzCheckGameLogs(int frame) {
     int saved=errno;
+#ifdef __APPLE__
+    reportImages(frame);
+#endif
     char line[240];
     pthread_mutex_lock(&lock);
     snprintf(line,sizeof line,"GAME_LOG frame=%d instance_bytes=%lld files_bytes=%lld viewer_bytes=%lld",

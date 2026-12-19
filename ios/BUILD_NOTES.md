@@ -1,5 +1,13 @@
 ## Quartz iOS · Q12J
 
+- 修复打包阶段重复下载 XcodeGen 与 ldid 的竞争。每轮仅在独立临时目录准备一次，校验后只读，打包复用。保留 Java 25 与恢复时序实验。
+- 内置依赖检查，随原版启动写入文稿根目录 quartz-dependencies.log。清单、资源、类引用、GLFW、GL 能力及原生加载分阶段记录。复用已有类文件扫描，附加文件索引可能增加启动时间。
+- 桌面 Java 25 运行 26.2 至标题页，扫描出 1441 个外部类引用，三个 ca.weblite.objc 引用未解析。静态引用不代表必需；真机库映射和启动耗时待验证。
+
+每版启动后单独保留 quartz-dependencies.log，连同 quartz-probe.log、quartz-q12j-jvm.log、quartz-latest.log 回传。详细读法见 ios/q12/README.md。
+
+### Java 25 与恢复时序
+
 - 26.2 第二次恢复后仍有约 16 秒的提交，末段 7.2 FPS、平均交换 1.46 ms，随后日志中断。日志没有证明某一条 GL 调用、JVM 或主线程已挂起。对照组视距 12，故障组 16，不能直接按版本归因。
 - 仅 Java 25 试验初始代码缓存 48 MiB、扩容 8 MiB、编译线程 2、GC 暂停目标 50 ms，保留最大代码缓存。恢复渲染推迟至应用激活与视图布局完成。保留高刷、同步呈现及视距。可能增加冷启动内存或延长编译预热。
 - 记录 JVM 安全点、WATCH 阶段及 GPU_CALL 中五种 GL 调用的 CPU 耗时和帧间隔分布。GL 调用时间可能包含前序 GPU 等待。不是 GPU 时间戳。详见 ios/q12/README.md。
