@@ -214,10 +214,53 @@ pub fn unpack_installer_without_jvm(
     std::fs::create_dir_all(&versions_dir)?;
 
     match kind {
-        InstallerKind::Legacy { profile } => {
+        InstallerKind::Legacy { mut profile } => {
             let vid = profile.install.target.clone();
             let vdir = versions_dir.join(&vid);
             std::fs::create_dir_all(&vdir)?;
+
+            // 旧版 Forge（如 1.5.2-Forge7.8.1.738 / 1.6.4 / 1.7.2）的 versionInfo 常不带
+            // inheritsFrom 与 jar 字段：官方 ClientInstall.java 会把基版本 <mc>.jar 复制为
+            // <vid>.jar，并在缺失时沿用基版本的 assetIndex/assets。否则 is_version_playable
+            // 因找不到 <vid>.jar 判为不可启动，导致启动回退到原版。
+            let base_mc = profile.install.minecraft.trim().to_string();
+            let has_inherits = profile
+                .version_info
+                .get("inheritsFrom")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.is_empty())
+                .unwrap_or(false);
+            if !base_mc.is_empty() && !has_inherits {
+                let base_jar = versions_dir.join(&base_mc).join(format!("{base_mc}.jar"));
+                let target_jar = vdir.join(format!("{vid}.jar"));
+                if base_jar.is_file() && !target_jar.is_file() {
+                    let _ = std::fs::copy(&base_jar, &target_jar);
+                }
+                if let Some(obj) = profile.version_info.as_object_mut() {
+                    if !obj.contains_key("jar") {
+                        obj.insert("jar".to_string(), serde_json::Value::String(base_mc.clone()));
+                    }
+                    // 若旧版 Forge JSON 缺 assetIndex/assets，从基版本 JSON 继承以保音效与资源完整
+                    if !obj.contains_key("assetIndex") || !obj.contains_key("assets") {
+                        let base_json_path = versions_dir.join(&base_mc).join(format!("{base_mc}.json"));
+                        if let Ok(base_text) = std::fs::read_to_string(&base_json_path) {
+                            if let Ok(base_val) = serde_json::from_str::<serde_json::Value>(&base_text) {
+                                if !obj.contains_key("assetIndex") {
+                                    if let Some(ai) = base_val.get("assetIndex") {
+                                        obj.insert("assetIndex".to_string(), ai.clone());
+                                    }
+                                }
+                                if !obj.contains_key("assets") {
+                                    if let Some(a) = base_val.get("assets") {
+                                        obj.insert("assets".to_string(), a.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let vjson = serde_json::to_string_pretty(&profile.version_info)?;
             std::fs::write(vdir.join(format!("{vid}.json")), vjson)?;
 

@@ -61,6 +61,10 @@ pub struct Settings {
     /// 跳过启动前游戏文件完整性校验（默认 false = 启动前校验客户端 JAR、依赖库与资源文件并自动补全）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_integrity_check: Option<bool>,
+    /// 用户显式删除但因仍被其他加载器实例依赖而保留在 versions/ 下的基版本 ID，
+    /// 防止 import_existing_versions 刷新时立即复活被删实例。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_versions: Vec<String>,
 }
 
 /// 生效的下载并发数：设置 > 自动（数百并发量级，v0.2.66 对齐主流启动器）。
