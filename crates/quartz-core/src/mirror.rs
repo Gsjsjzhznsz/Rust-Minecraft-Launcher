@@ -15,6 +15,86 @@
 //! 任一候选成功即返回；全部失败时保留最后一个错误（含 URL）供 UI 呈现。
 
 use crate::error::{Error, Result};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// 宿主健康冷却时长（秒）：某个镜像/代理连续失败或超时后，在冷却期内自动排到末尾
+/// 或被快速跳过，避免每次切页/搜索都重复干等 8–15 秒。
+const HOST_COOLDOWN_SECS: u64 = 180;
+
+fn cooldown_map() -> &'static Mutex<HashMap<String, Instant>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 从 URL 提取 host（含端口），小写；无法解析时返回 None。
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split('/').next()?.trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+/// 判断目标 URL 对应宿主是否正处于失败冷却期。
+pub fn is_host_cooling(url: &str) -> bool {
+    let Some(host) = host_of(url) else {
+        return false;
+    };
+    let Ok(mut map) = cooldown_map().lock() else {
+        return false;
+    };
+    if let Some(&until) = map.get(&host) {
+        if Instant::now() < until {
+            return true;
+        }
+        map.remove(&host);
+    }
+    false
+}
+
+/// 标记目标 URL 对应宿主本次请求失败（进入冷却期）。
+pub fn mark_host_failed(url: &str) {
+    let Some(host) = host_of(url) else {
+        return;
+    };
+    if let Ok(mut map) = cooldown_map().lock() {
+        map.insert(host, Instant::now() + Duration::from_secs(HOST_COOLDOWN_SECS));
+    }
+}
+
+/// 标记目标 URL 对应宿主恢复健康（清除冷却期）。
+pub fn mark_host_ok(url: &str) {
+    let Some(host) = host_of(url) else {
+        return;
+    };
+    if let Ok(mut map) = cooldown_map().lock() {
+        map.remove(&host);
+    }
+}
+
+/// 按宿主健康状态重排候选列表：健康宿主保持原序在前，冷却中宿主排在末尾兜底。
+pub fn order_by_health(urls: Vec<String>) -> Vec<String> {
+    if urls.len() <= 1 {
+        return urls;
+    }
+    let mut healthy = Vec::with_capacity(urls.len());
+    let mut cooling = Vec::new();
+    for u in urls {
+        if is_host_cooling(&u) {
+            cooling.push(u);
+        } else {
+            healthy.push(u);
+        }
+    }
+    healthy.extend(cooling);
+    healthy
+}
 
 /// GitHub 加速代理（镜像优先；前缀拼接原始完整 URL）。
 /// 2026-11 实测可用性：ghfast.top / gh-proxy.com / ghproxy.net 均 206；
@@ -116,12 +196,13 @@ fn candidates_all(url: &str) -> Vec<String> {
 /// 按候选列表取流（跟随镜像回退；返回第一个校验通过的成功响应）。
 /// v0.2.66：候选回退是启动器事件，逐次写入事件日志（可观测镜像健康度）。
 pub async fn get_stream(client: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
-    let urls = candidates(url);
+    let urls = order_by_health(candidates(url));
     let mut last_err: Option<Error> = None;
     for (idx, u) in urls.iter().enumerate() {
         match client.get(u).send().await {
             Ok(resp) => match resp.error_for_status() {
                 Ok(resp) => {
+                    mark_host_ok(u);
                     if idx > 0 {
                         crate::eventlog::event(
                             "DL",
@@ -131,6 +212,7 @@ pub async fn get_stream(client: &reqwest::Client, url: &str) -> Result<reqwest::
                     return Ok(resp);
                 }
                 Err(e) => {
+                    mark_host_failed(u);
                     if urls.len() > 1 {
                         crate::eventlog::warn(
                             "DL",
@@ -141,6 +223,7 @@ pub async fn get_stream(client: &reqwest::Client, url: &str) -> Result<reqwest::
                 }
             },
             Err(e) => {
+                mark_host_failed(u);
                 if urls.len() > 1 {
                     crate::eventlog::warn(
                         "DL",
@@ -182,6 +265,58 @@ pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&data).into_owned())
 }
 
+/// 并发竞速拉取小文本（version_manifest_v2 / 版本 JSON 等元数据）：
+/// 同时向最多 3 个健康候选发请求（如 BMCLAPI 与 Mojang 官方并行），首个 200 OK
+/// 立即胜出并取消其余慢请求；全部超时/失败时回退到串行 `get_text`。
+pub async fn get_text_fast(client: &reqwest::Client, url: &str) -> Result<String> {
+    let urls = order_by_health(candidates(url));
+    if urls.len() <= 1 {
+        return get_text(client, url).await;
+    }
+    let race_urls: Vec<String> = urls.iter().take(3).cloned().collect();
+    let mut set: tokio::task::JoinSet<(String, Result<String>)> = tokio::task::JoinSet::new();
+    for u in race_urls {
+        let c = client.clone();
+        set.spawn(async move {
+            let res = async {
+                let resp = c
+                    .get(&u)
+                    .timeout(Duration::from_secs(6))
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                let bytes = tokio::time::timeout(Duration::from_secs(6), resp.bytes())
+                    .await
+                    .map_err(|_| Error::Other("读取元数据响应超时".into()))??;
+                Ok::<String, Error>(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            .await;
+            (u, res)
+        });
+    }
+    let mut last_err: Option<Error> = None;
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((u, Ok(text))) => {
+                mark_host_ok(&u);
+                set.abort_all();
+                return Ok(text);
+            }
+            Ok((u, Err(e))) => {
+                mark_host_failed(&u);
+                last_err = Some(e);
+            }
+            Err(e) => {
+                last_err = Some(Error::Other(format!("竞速任务异常：{e}")));
+            }
+        }
+    }
+    if urls.len() > 3 {
+        return get_text(client, url).await;
+    }
+    Err(last_err.unwrap_or_else(|| Error::Other("获取元数据失败".into())))
+}
+
 /// 按候选列表取全量字节。
 pub async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
     let mut resp = get_stream(client, url).await?;
@@ -195,6 +330,21 @@ pub async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_health_cooldown_demotes_failed_mirrors() {
+        let bad = "https://bad-mirror.example.invalid/foo";
+        let good = "https://good-origin.example.invalid/foo";
+        mark_host_ok(bad);
+        mark_host_ok(good);
+        assert!(!is_host_cooling(bad));
+        mark_host_failed(bad);
+        assert!(is_host_cooling(bad));
+        let ordered = order_by_health(vec![bad.to_string(), good.to_string()]);
+        assert_eq!(ordered, vec![good.to_string(), bad.to_string()]);
+        mark_host_ok(bad);
+        assert!(!is_host_cooling(bad));
+    }
 
     #[test]
     fn github_release_mirror_first_direct_last() {

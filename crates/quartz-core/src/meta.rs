@@ -39,10 +39,46 @@ pub fn http_client() -> reqwest::Client {
         .clone()
 }
 
+/// 内存清单缓存（5 分钟 TTL）：避免每次切到「下载 → 游戏」页都重复拉取远端 manifest。
+fn manifest_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, VersionManifest)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(std::time::Instant, VersionManifest)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 pub async fn fetch_version_manifest(client: &reqwest::Client) -> Result<VersionManifest> {
-    // 镜像回退：BMCLAPI 优先，官方直连兑底（见 mirror 模块）。
-    let text = crate::mirror::get_text(client, VERSION_MANIFEST_URL).await?;
-    parse_version_manifest(&text)
+    const TTL_SECS: u64 = 300;
+    if let Ok(guard) = manifest_cache().lock() {
+        if let Some((at, ref cached)) = *guard {
+            if at.elapsed() < std::time::Duration::from_secs(TTL_SECS) {
+                return Ok(cached.clone());
+            }
+        }
+    }
+    let disk_cache = crate::paths::minecraft_dir().join("version_manifest_v2.json");
+    // 并发竞速拉取（BMCLAPI 与 Mojang 官方并行，先到先得）；失败时回退本地磁盘缓存。
+    match crate::mirror::get_text_fast(client, VERSION_MANIFEST_URL).await {
+        Ok(text) => {
+            let parsed = parse_version_manifest(&text)?;
+            if let Ok(mut guard) = manifest_cache().lock() {
+                *guard = Some((std::time::Instant::now(), parsed.clone()));
+            }
+            if let Some(parent) = disk_cache.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&disk_cache, &text);
+            Ok(parsed)
+        }
+        Err(err) => {
+            if let Ok(cached_text) = std::fs::read_to_string(&disk_cache) {
+                if let Ok(parsed) = parse_version_manifest(&cached_text) {
+                    return Ok(parsed);
+                }
+            }
+            Err(err)
+        }
+    }
 }
 
 pub fn parse_version_manifest(text: &str) -> Result<VersionManifest> {
@@ -50,7 +86,7 @@ pub fn parse_version_manifest(text: &str) -> Result<VersionManifest> {
 }
 
 pub async fn fetch_version_json(client: &reqwest::Client, url: &str) -> Result<VersionJson> {
-    let text = crate::mirror::get_text(client, url).await?;
+    let text = crate::mirror::get_text_fast(client, url).await?;
     parse_version_json(&text)
 }
 
