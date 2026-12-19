@@ -99,3 +99,10 @@ Q12 先完成 1.21.11 的 GUI 与世界回归，再将目标推进到 26.2 和 J
 - C 侧每约三秒汇总 PACE，swap_ms 只计 EGL 交换，other_ms 包含其余全部耗时。DISPLAY 为屏幕回调频率，不能当作可见游戏帧率。日志增加 GC 暂停记录，不修改同步对象或跳过绘制。
 
 同一存档、16 区块、相同模拟距离，依次静止、沿已生成路线移动、向新区域探索，各 30 秒。对比 F3 与 Metal HUD，回传 quartz-probe.log、quartz-q12h-jvm.log 和 quartz-latest.log。用 1.21.11 对照。桌面 Java 25 已到标题页，iOS 性能待测。
+## Quartz iOS · Q12I
+
+- 保留高刷请求。撤销强制解锁，EGL 初始交换间隔回到 1。已有 options.txt 同时包含 maxFps:260 和 enableVsync:false 时恢复到 120 和 true；无法区分手动设置的相同组合。没有配置文件时由游戏生成。移除未明显获益的 26.2 后台线程限制。
+- 参考 Prisma2 和 Air 的 SceneDelegate、ctxbridges/gl_bridge 与 SurfaceViewController。应用失活时在轮询或提交边界等待，回前台、重新激活或销毁时唤醒。不能撤回已经提交的 GPU 工作。前台定屏的根因尚未证实。
+- 移除正常游戏期间的周期性 Java 全线程抓栈。原生 WATCH 每两秒检查一次主队列响应和提交计数，连续异常、恢复或每十秒汇总。in_swap 代表采样时正在交换，parked 表示生命周期暂停。保留停帧抓栈、PACE 和 GC 日志。
+
+覆盖安装，先纯前台跑图，再单独测控制中心与前后台切换。若停帧，保持前台约 20 秒，记录声音、触控和发生时间，导出 quartz-probe.log、quartz-q12i-jvm.log、quartz-latest.log。避免在重要世界中强退。

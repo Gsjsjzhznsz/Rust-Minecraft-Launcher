@@ -1,3 +1,11 @@
+## Quartz iOS · Q12I
+
+- 保留高刷请求。撤销强制解锁，EGL 初始交换间隔回到 1。已有 options.txt 同时包含 maxFps:260 和 enableVsync:false 时恢复到 120 和 true；无法区分手动设置的相同组合。没有配置文件时由游戏生成。移除未明显获益的 26.2 后台线程限制。
+- 参考 Prisma2 和 Air 的 SceneDelegate、ctxbridges/gl_bridge 与 SurfaceViewController。应用失活时在轮询或提交边界等待，回前台、重新激活或销毁时唤醒。不能撤回已经提交的 GPU 工作。前台定屏的根因尚未证实。
+- 移除正常游戏期间的周期性 Java 全线程抓栈。原生 WATCH 每两秒检查一次主队列响应和提交计数，连续异常、恢复或每十秒汇总。in_swap 代表采样时正在交换，parked 表示生命周期暂停。保留停帧抓栈、PACE 和 GC 日志。
+
+覆盖安装，先纯前台跑图，再单独测控制中心与前后台切换。若停帧，保持前台约 20 秒，记录声音、触控和发生时间，导出 quartz-probe.log、quartz-q12i-jvm.log、quartz-latest.log。避免在重要世界中强退。
+
 ## Quartz iOS · Q12H
 
 - 26.2 真机已可进入世界。跑图时曾出现 300 帧耗时 29.47 秒。仅对 Java 25 的目标按在线核心数限制原版后台线程池，保留视距、模拟距离和画质。可能延长新地形生成时间，待对照。
