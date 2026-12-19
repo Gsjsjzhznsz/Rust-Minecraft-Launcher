@@ -24,31 +24,43 @@ static BOOL validSize(long long bytes,id expected) {
 }
 
 // Report local metadata only. No account fields, arguments or absolute paths.
-static void reportInventory(NSString *mc, NSString *game, unsigned required,
-                            NSDictionary *version, NSString *index, long long bytes) {
+static NSArray<NSString *> *reportInventory(NSString *mc, NSString *game, unsigned required,
+                            NSDictionary *version, NSString *index, long long bytes, NSString **firstMissing) {
     NSString *docs=[mc.stringByDeletingLastPathComponent stringByDeletingLastPathComponent];
     NSString *destination=[docs stringByAppendingPathComponent:@"quartz-dependencies.log"];
     NSMutableString *r=[NSMutableString stringWithFormat:
-        @"Quartz Q12J | target=%@ java_required=%u metadata_java=%@ index=%@\n"
+        @"Quartz Q12K | target=%@ java_required=%u metadata_java=%@ index=%@\n"
          "CLIENT bytes=%lld expected=%@\n",game,required,dict(version[@"javaVersion"])[@"majorVersion"],
          index,bytes,dict(dict(version[@"downloads"])[@"client"])[@"size"]];
     NSString *libs=[mc stringByAppendingPathComponent:@"libraries"];
     NSArray *entries=version[@"libraries"];
     if(![entries isKindOfClass:NSArray.class]) entries=@[];
-    unsigned failures=0;
+    // Report and build the classpath from the same stat and rule evaluation.
+    NSMutableOrderedSet<NSString *> *portable=[NSMutableOrderedSet orderedSet];
+    unsigned failures=0,present=0,lwjgl=0,conditional=0,unknown=0;
     for(id item in entries) {
         NSDictionary *lib=dict(item), *a=dict(dict(lib[@"downloads"])[@"artifact"]);
         NSString *rel=a[@"path"];
         const char *name=[rel isKindOfClass:NSString.class]?rel.UTF8String:NULL;
         enum QuartzLibrary kind=quartzLibraryKind(name,lib[@"rules"] || lib[@"natives"]);
-        if(kind==QuartzInvalid) { [r appendString:@"UNKNOWN invalid artifact path\n"]; continue; }
+        if(kind==QuartzInvalid) { unknown++; [r appendString:@"UNKNOWN invalid artifact path\n"]; continue; }
         if(kind!=QuartzPortable) {
+            if(kind==QuartzDesktop) lwjgl++; else conditional++;
             [r appendFormat:@"%@ %@\n",kind==QuartzDesktop?@"PLATFORM_REPLACED":@"RULE_FILTERED",rel.lastPathComponent];
             continue;
         }
-        long long size=fileSize([libs stringByAppendingPathComponent:rel]);
+        NSString *path=[libs stringByAppendingPathComponent:rel];
+        long long size=fileSize(path);
         BOOL ok=validSize(size,a[@"size"]);
-        if(!ok) failures++;
+        if(ok) {
+            present++;
+            if([rel.pathExtension isEqual:@"jar"] && portable.count<512) [portable addObject:path];
+        } else {
+            failures++;
+            if(firstMissing && !*firstMissing) *firstMissing=rel.lastPathComponent;
+            if(failures<=8) quartz_probe_event([NSString stringWithFormat:
+                @"Q12K LIB_MISMATCH file=%@ expected=%@ actual=%lld",rel.lastPathComponent,a[@"size"],size]);
+        }
         [r appendFormat:@"%@ %@ bytes=%lld expected=%@ declared_sha1=%@\n",
             ok?@"SIZE_OK":@"REQUIRED_MISMATCH",rel.lastPathComponent,size,a[@"size"],a[@"sha1"]];
     }
@@ -83,8 +95,12 @@ static void reportInventory(NSString *mc, NSString *game, unsigned required,
                 fileSize([dir stringByAppendingPathComponent:file])];
         }
     }
+    quartz_probe_event([NSString stringWithFormat:
+        @"Q12K LIBRARIES present=%u missing_or_wrong_size=%u lwjgl=%u conditional=%u unknown=%u",
+        present,failures,lwjgl,conditional,unknown]);
     BOOL saved=[r writeToFile:destination atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    quartz_probe_event([NSString stringWithFormat:@"Q12J DEPENDENCIES report=%d library_errors=%u asset_errors=%u",saved,failures,invalid]);
+    quartz_probe_event([NSString stringWithFormat:@"Q12K DEPENDENCIES report=%d library_errors=%u asset_errors=%u",saved,failures,invalid]);
+    return portable.array;
 }
 
 NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString *gameVersion,unsigned required,NSString **firstMissing) {
@@ -96,58 +112,22 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString *gameVersion,unsign
     QuartzTarget target=quartzTarget(required);
     if(!target.assetIndex) return @[];
     NSString *index=[NSString stringWithUTF8String:target.assetIndex];
-    reportInventory(mc,gameVersion,required,version,index,bytes);
+
     BOOL vanilla=[version[@"id"] isEqual:gameVersion] &&
         [dict(version[@"assetIndex"])[@"id"] isEqual:index] &&
         [dict(version[@"javaVersion"])[@"majorVersion"] isEqual:@(required)] &&
         !version[@"inheritsFrom"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q12J GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q12K GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
     if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=gameVersion;
+    NSArray *selected=reportInventory(mc,gameVersion,required,version,index,bytes,firstMissing);
     if(!vanilla) return @[];
     NSString *assetPath=[mc stringByAppendingPathComponent:[NSString stringWithFormat:@"assets/indexes/%@.json",index]];
     BOOL assets=fileSize(assetPath)>0;
-    quartz_probe_event([NSString stringWithFormat:@"Q12J TARGET version=%@ java=%u assets=%@ index_present=%d",gameVersion,required,index,assets]);
+    quartz_probe_event([NSString stringWithFormat:@"Q12K TARGET version=%@ java=%u assets=%@ index_present=%d",gameVersion,required,index,assets]);
     if(!assets && firstMissing) *firstMissing=assetPath.lastPathComponent;
-    NSMutableOrderedSet<NSString *> *portable=[NSMutableOrderedSet orderedSet];
-
-    // Separate platform-specific artifacts and desktop LWJGL from portable libraries.
-    int present=0,missing=0,lwjgl=0,conditional=0,unknown=0;
-    NSString *libs=[mc stringByAppendingPathComponent:@"libraries"];
-    NSArray *entries=version[@"libraries"];
-    if(![entries isKindOfClass:NSArray.class]) entries=nil;
-    for(id item in entries) {
-        NSDictionary *lib=dict(item);
-        NSDictionary *artifact=dict(dict(lib[@"downloads"])[@"artifact"]);
-        NSString *relative=artifact[@"path"];
-        const char *name=[relative isKindOfClass:NSString.class] ? relative.UTF8String : NULL;
-        switch(quartzLibraryKind(name,lib[@"rules"] || lib[@"natives"])) {
-            case QuartzInvalid: unknown++; continue;
-            case QuartzDesktop: lwjgl++; continue;
-            case QuartzConditional: conditional++; continue;
-            case QuartzPortable: break;
-        }
-        NSString *path=[libs stringByAppendingPathComponent:relative];
-        if(validSize(fileSize(path),artifact[@"size"])) {
-            present++;
-            if([relative.pathExtension isEqual:@"jar"] && portable.count<512)
-                [portable addObject:path];
-        }
-        else {
-            missing++;
-            if(firstMissing && !*firstMissing) *firstMissing=relative.lastPathComponent;
-            if(missing<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q12J LIB_MISMATCH file=%@ expected=%@ actual=%lld",
-                relative.lastPathComponent,artifact[@"size"],fileSize(path)]);
-        }
-    }
-    quartz_probe_event([NSString stringWithFormat:
-        @"Q12J LIBRARIES present=%d missing_or_wrong_size=%d lwjgl=%d conditional=%d unknown=%d",
-        present,missing,lwjgl,conditional,unknown]);
-
-    // The shared Quartz launch_flow already checked and repaired the asset index.
-    return portable.array;
+    return selected;
 }

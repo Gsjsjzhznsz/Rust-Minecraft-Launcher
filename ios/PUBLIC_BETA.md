@@ -121,3 +121,11 @@ Q12 先完成 1.21.11 的 GUI 与世界回归，再将目标推进到 26.2 和 J
 - 记录 JVM 安全点、WATCH 阶段及 GPU_CALL 中五种 GL 调用的 CPU 耗时和帧间隔分布。GL 调用时间可能包含前序 GPU 等待。不是 GPU 时间戳。详见 ios/q12/README.md。
 
 用外置 Java 25 在 26.2 测纯前台、两次后台返回和相同路线。视距与模拟距离均先设 12；稳定后视距升至 16。定屏保持前台 20 秒，重启前取 quartz-probe.log、quartz-q12j-jvm.log、quartz-latest.log，记录时间、声音及系统响应。
+
+## Quartz iOS · Q12K
+
+- 26.2 跑图有一段 4.9 FPS，平均帧时约 203 ms，其中 glBufferSubData 占 164.51 ms，EGL 交换仅 0.04 ms。仅该版本请求 ANGLE 暂存上传，其他版本保留默认策略，尊重外部配置。保留视距、同步呈现与 Java 参数。
+- UPLOAD 记录驱动状态、对齐情况、慢调用数、最长写入的目标及偏移。暂存可能增加瞬时内存、复制或其他阶段等待。以整体帧时和画面正确性为准。后台恢复定屏尚未验证。
+- 合并依赖清单与类路径的文件扫描。脚本内容不变，离线校验和归档与 Java 编译并行，保留失败检查。
+
+外置 Java 25，原版 26.2，视距 16、模拟距离 5，沿相同路线分别经过已生成区块和新区块。再单独验证后台恢复。导出 quartz-probe.log、quartz-q12k-jvm.log、quartz-dependencies.log、quartz-latest.log。

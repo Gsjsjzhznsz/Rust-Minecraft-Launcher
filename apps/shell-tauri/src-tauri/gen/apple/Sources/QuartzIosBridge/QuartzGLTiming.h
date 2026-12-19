@@ -8,7 +8,9 @@ static const char *const qStageNames[]={"other","upload","blit","sync","map","cl
 static atomic_int qCurrentStage;
 static _Thread_local struct {
     unsigned calls[QStages],bins[5];
-    uint64_t ns[QStages],bytes;
+    uint64_t ns[QStages],bytes,unalignedNs,peakUploadNs;
+    unsigned unaligned,slowUploads,peakTarget;
+    ptrdiff_t peakSize,peakOffset;
 } qTiming;
 static struct {
     void (*upload)(unsigned,ptrdiff_t,ptrdiff_t,const void *);
@@ -30,7 +32,21 @@ static inline void qEnd(int stage,uint64_t start) {
 static void qTimedUpload(unsigned target,ptrdiff_t offset,ptrdiff_t size,const void *p) {
     uint64_t t=qStart(QUpload);
     qTimingGL.upload(target,offset,size,p);
-    qEnd(QUpload,t);
+    uint64_t elapsed=quartzNowNs()-t;
+    atomic_store_explicit(&qCurrentStage,QIdle,memory_order_relaxed);
+    qTiming.ns[QUpload]+=elapsed;
+    qTiming.calls[QUpload]++;
+    if((offset|size)&3) {
+        qTiming.unaligned++;
+        qTiming.unalignedNs+=elapsed;
+    }
+    if(elapsed>1000000) qTiming.slowUploads++;
+    if(elapsed>qTiming.peakUploadNs) {
+        qTiming.peakUploadNs=elapsed;
+        qTiming.peakTarget=target;
+        qTiming.peakSize=size;
+        qTiming.peakOffset=offset;
+    }
     if(size>0) qTiming.bytes+=size;
 }
 static void qTimedBlit(int x,int y,int r,int b,int dx,int dy,int dr,int db,unsigned mask,unsigned filter) {
@@ -79,9 +95,14 @@ static void *qTimedResolve(const char *name,void *original) {
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q12J GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q12K GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
+    if(qTiming.calls[QUpload])
+        LOG("Q12K UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+            qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
+            qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
+            qTiming.peakSize,qTiming.peakOffset);
     memset(&qTiming,0,sizeof qTiming);
 }

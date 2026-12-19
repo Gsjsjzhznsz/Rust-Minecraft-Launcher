@@ -5,6 +5,14 @@
 #include "QuartzSettings.h"
 #include <stdint.h>
 #include "QuartzGLTiming.h"
+#include "QuartzUploads.h"
+static unsigned attribute(void *d,int key,intptr_t *n) {
+    assert(key==0x3465); *n=2; return 1;
+}
+static const char *feature(void *d,int key,int index) {
+    if(index==0) return "other";
+    return key==0x3460?QUARTZ_STAGE_FEATURE:"enabled";
+}
 static uint64_t quartzNowNs(void) { static uint64_t t; return ++t; }
 static unsigned waitStub(void *s,unsigned flags,uint64_t timeout) {
     assert(s && flags==1 && timeout==UINT64_MAX);
@@ -26,6 +34,9 @@ static void *range(unsigned target,ptrdiff_t offset,ptrdiff_t count,unsigned fla
 }
 static unsigned char unmap(unsigned target) { return target==0x8893; }
 int main(void) {
+    assert(quartzStageTarget("26.2") && !quartzStageTarget("1.21.11") && !quartzStageTarget("1.20.1"));
+    assert(!strcmp(quartzUploadStatus(NULL,attribute,feature),"enabled"));
+    assert(!strcmp(quartzUploadStatus(NULL,NULL,feature),"unknown"));
     char frame[512];
     const char *saved="version:4903\r\nenableVsync:false\nrenderDistance:16\nmaxFps:260";
     const char *expected="version:4903\r\nenableVsync:true\nrenderDistance:16\nmaxFps:120";
@@ -68,6 +79,7 @@ int main(void) {
     assert(qTimedWait(bytes,1,UINT64_MAX)==0x911C);
     assert(qTimedResolve("glBufferSubData",uploadStub)==(void *)qTimedUpload);
     qTimedUpload(0x8892,12,32,frame);
+    assert(qTiming.unaligned==0 && qTiming.peakOffset==12 && qTiming.peakSize==32);
     assert(qTiming.bytes==32 && qTiming.ns[QWait]==1 && qTiming.calls[QUpload]==1);
     assert(!strcmp(qStageNames[atomic_load(&qCurrentStage)],"other"));
     qReportTiming(1);

@@ -32,3 +32,11 @@
 2. CLASSPATH 是计划加入统一加载器的顺序与 JAR 条目统计，DUPLICATE 标出客户端引用的同名类。RESOLVED_REF 是加载器资源可见性，PROVIDER 是来源汇总。扫描限原版客户端常量池 Class 条目，最多 65536 种，单类不超过 2 MiB，总计 128 MiB。未覆盖全部反射、动态下载、描述符和模组依赖。UNRESOLVED_REF 对照异常栈确认。GLFW_OK / GLFW_MISSING 对比静态方法签名。
 3. CAP 与 GL_AVAILABLE / GL_UNAVAILABLE 是本上下文能力与函数地址是否存在，不列地址。GL_SUMMARY 计入可选扩展。BUNDLED 为包内文件，LOADED_IMAGE 为第 1、120 帧的应用或 Java 运行时镜像快照，不能据此推断所有接口实际执行或后续库缺失。
 4. 避免输出令牌、完整参数与私人路径。诊断不自动下载或替换库，沿用原有完整性与启动判定。
+
+### Q12K · Metal 上传对照
+
+Q12J 记录 1427 次交换，保存退出，未记录应用切换。依赖报告的 131 项清单和 5059 个资源对象未见便携库或资源大小异常。客户端静态扫描中的三个桌面 Objective-C 类引用尚未解析，但本轮已进世界。退出后 JVM 输出的无当前上下文警告应与运行期间的性能分开分析。
+
+核对固定二进制的符号、特性名与 ANGLE [BufferMtl.mm](https://github.com/google/angle/blob/6024e9c05548/src/libANGLE/renderer/metal/BufferMtl.mm)、[DisplayMtl.mm](https://github.com/google/angle/blob/6024e9c05548/src/libANGLE/renderer/metal/DisplayMtl.mm)、[renderer_utils.cpp](https://github.com/google/angle/blob/6024e9c05548/src/libANGLE/renderer/renderer_utils.cpp)。默认路径可能为部分更新创建新的 Metal 缓冲并保留未覆盖数据，或等待 GPU。alwaysUseStagedBufferUpdates 请求通过内部暂存区复制对齐写入，不在启动器维护第二套缓存。CPU 优先和 shadow copy 分支仍可能优先；未对齐写入由驱动自行处理。日志里的调用耗时包含驱动等待，不能单凭时长确定驱动内部执行了哪个分支。
+
+检查 UPLOAD 的 policy 和 driver_feature。requested=1 仅代表配置成功，必须结合驱动状态和跑图实测。unknown/unreported 视为未验证。先匹配同一世界和路线，再比较 PACE、GPU_CALL 中上传毫秒/帧、KiB、慢帧分布及 UPLOAD 峰值。关注空洞、闪烁、内存压力和恢复后的状态，禁止用跳过写入制造帧率提升。
