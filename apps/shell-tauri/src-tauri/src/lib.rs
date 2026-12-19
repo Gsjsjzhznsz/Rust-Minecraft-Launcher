@@ -2137,11 +2137,13 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
         instance_dir: &paths::game_root().join("instances").join("demo"),
         account: &account,
         memory_mb,
-        java_major: version
-            .java_version
-            .as_ref()
-            .map(|j| j.major_version)
-            .unwrap_or(17),
+        java_major: runtime::normalize_java_major(
+            version
+                .java_version
+                .as_ref()
+                .map(|j| j.major_version)
+                .unwrap_or(17),
+        ),
         java_path: None,
         window: None,
         client_jar_path: None,
@@ -2505,6 +2507,7 @@ fn get_game_dir() -> String {
 /// JVM pack 状态：installed / version / path / 是否有下载源。
 #[tauri::command]
 fn get_runtime_status(java_major: u32) -> serde_json::Value {
+    let java_major = runtime::normalize_java_major(java_major);
     json!({
         "installed": runtime::is_installed(java_major),
         "version": runtime::installed_version(java_major),
@@ -2521,6 +2524,7 @@ async fn download_runtime(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    let java_major = runtime::normalize_java_major(java_major);
     if state
         .runtime_busy
         .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -2983,12 +2987,14 @@ async fn install_loader_cmd(
                                 format!("OptiFine {version}")
                             }
                         };
-                        let java_major = meta::resolve_version_chain(vid)
-                            .ok()
-                            .and_then(|r| r.version.java_version.map(|j| j.major_version))
-                            .unwrap_or_else(|| {
-                                quartz_core::modkit::loader_requires_jvm_major(&loader, &mc)
-                            });
+                        let java_major = runtime::normalize_java_major(
+                            meta::resolve_version_chain(vid)
+                                .ok()
+                                .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                                .unwrap_or_else(|| {
+                                    quartz_core::modkit::loader_requires_jvm_major(&loader, &mc)
+                                }),
+                        );
                         let _ = store.create(instance::CreateInstance {
                             id: vid.clone(),
                             name: format!("{mc} · {loader_label}"),
@@ -3072,15 +3078,15 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                 .ok()
                 .and_then(|t| serde_json::from_str::<model::VersionJson>(&t).ok())
                 .map(|v| {
-                    let major = v
-                        .java_version
-                        .as_ref()
-                        .map(|j| j.major_version)
-                        .or_else(|| {
-                            meta::resolve_version_chain(&name)
-                                .ok()
-                                .and_then(|r| r.version.java_version.map(|j| j.major_version))
-                        })
+                    let major = runtime::normalize_java_major(
+                        v.java_version
+                            .as_ref()
+                            .map(|j| j.major_version)
+                            .or_else(|| {
+                                meta::resolve_version_chain(&name)
+                                    .ok()
+                                    .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                            })
                         .unwrap_or_else(|| {
                             // 无 javaVersion 字段的旧版本：1.17+ = Java 17，其余 = 8。
                             // Mojang 26.x 年份版本号起要求 Java 25。
@@ -3105,7 +3111,8 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                                     8
                                 }
                             }
-                        });
+                        }),
+                    );
                     let loader = detect_loader_from_json(&v);
                     let base_mc = v.inherits_from.clone().unwrap_or_else(|| v.id.clone());
                     (base_mc, major, loader)
@@ -3223,27 +3230,28 @@ fn list_instances() -> Result<Vec<serde_json::Value>, String> {
                 .and_then(|l| find_installed_loader_version(&i.mc_version, l));
             // 自动修复旧版 instances.json 中残留的过低 javaMajor（如 26.x 之前被写入 8/21）：
             // 仅在记录值低于版本链/MC 最低要求时升级并回写，保留用户显式调高的版本。
-            let required_java = loader_version_id
-                .as_deref()
-                .and_then(|vid| meta::resolve_version_chain(vid).ok())
-                .and_then(|r| r.version.java_version.map(|j| j.major_version))
-                .or_else(|| {
-                    meta::resolve_version_chain(&i.id)
-                        .ok()
-                        .and_then(|r| r.version.java_version.map(|j| j.major_version))
-                })
-                .or_else(|| {
-                    meta::resolve_version_chain(&i.mc_version)
-                        .ok()
-                        .and_then(|r| r.version.java_version.map(|j| j.major_version))
-                })
-                .unwrap_or_else(|| modkit::loader_requires_jvm_major("", &i.mc_version));
-            let java_major = if i.java_major < required_java {
-                let _ = store.update(&i.id, |inst| inst.java_major = required_java);
-                required_java
-            } else {
-                i.java_major
-            };
+            let required_java = runtime::normalize_java_major(
+                loader_version_id
+                    .as_deref()
+                    .and_then(|vid| meta::resolve_version_chain(vid).ok())
+                    .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                    .or_else(|| {
+                        meta::resolve_version_chain(&i.id)
+                            .ok()
+                            .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                    })
+                    .or_else(|| {
+                        meta::resolve_version_chain(&i.mc_version)
+                            .ok()
+                            .and_then(|r| r.version.java_version.map(|j| j.major_version))
+                    })
+                    .unwrap_or_else(|| modkit::loader_requires_jvm_major("", &i.mc_version)),
+            );
+            let normalized_stored = runtime::normalize_java_major(i.java_major);
+            let java_major = normalized_stored.max(required_java);
+            if java_major != i.java_major {
+                let _ = store.update(&i.id, |inst| inst.java_major = java_major);
+            }
             json!({
                 "id": i.id,
                 "name": i.name,
@@ -6392,16 +6400,18 @@ pub struct LaunchExit {
 #[tauri::command]
 fn launch_preflight(version_id: String) -> serde_json::Value {
     let chain_ok = meta::resolve_version_chain(&version_id).ok();
-    let java_major = chain_ok
-        .as_ref()
-        .map(|r| {
-            r.version
-                .java_version
-                .as_ref()
-                .map(|j| j.major_version)
-                .unwrap_or(17)
-        })
-        .unwrap_or(17);
+    let java_major = runtime::normalize_java_major(
+        chain_ok
+            .as_ref()
+            .map(|r| {
+                r.version
+                    .java_version
+                    .as_ref()
+                    .map(|j| j.major_version)
+                    .unwrap_or(17)
+            })
+            .unwrap_or(17),
+    );
     let jar_installed = chain_ok
         .as_ref()
         .map(|r| {
@@ -6727,11 +6737,13 @@ fn build_plan_for(
             resolved.jar_version
         ));
     }
-    let major = version
-        .java_version
-        .as_ref()
-        .map(|j| j.major_version)
-        .unwrap_or(17);
+    let major = runtime::normalize_java_major(
+        version
+            .java_version
+            .as_ref()
+            .map(|j| j.major_version)
+            .unwrap_or(17),
+    );
 
     let ctx = instance::standard_rules_ctx();
     let allowed: Vec<&model::Library> = version
