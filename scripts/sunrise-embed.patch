@@ -1201,6 +1201,28 @@ index f08ae344..1e0feb4c 100644
      sunrise_hooks::engine::shutdown();
      logging::flush();
  }
+diff --git a/crates/sunrise-client/src/entry/runtime_environment.rs b/crates/sunrise-client/src/entry/runtime_environment.rs
+index cf164484..2e8328d4 100644
+--- a/crates/sunrise-client/src/entry/runtime_environment.rs
++++ b/crates/sunrise-client/src/entry/runtime_environment.rs
+@@ -29,12 +29,11 @@ fn snapshot(launch: &LaunchArguments, enabled: Option<&str>) -> RuntimeEnvironme
+ }
+ 
+ pub(crate) fn capture(launch: &LaunchArguments) {
+-    ENVIRONMENT
+-        .set(snapshot(
+-            launch,
+-            std::env::var("SUNRISE_GAME_TESTS").ok().as_deref(),
+-        ))
+-        .expect("process runtime environment captured once");
++    // Embedded iOS/Android hosts may restart the engine in the same process.
++    let _ = ENVIRONMENT.set(snapshot(
++        launch,
++        std::env::var("SUNRISE_GAME_TESTS").ok().as_deref(),
++    ));
+ }
+ 
+ pub(crate) fn get() -> &'static RuntimeEnvironment {
 diff --git a/crates/sunrise-client/src/game.rs b/crates/sunrise-client/src/game.rs
 index d6afde9d..054cb211 100644
 --- a/crates/sunrise-client/src/game.rs
@@ -1865,6 +1887,27 @@ index 79a059ab..21f47509 100644
  
  // The game's allocator lives in the library, not the executable: the prebuilt game (#589) is this crate as a
  // dylib, and the allocator must be the one its code and the mods' executable share. The Windows and macOS archives
+diff --git a/crates/sunrise-client/src/mod_content.rs b/crates/sunrise-client/src/mod_content.rs
+index 0736bc98..48d4f03b 100644
+--- a/crates/sunrise-client/src/mod_content.rs
++++ b/crates/sunrise-client/src/mod_content.rs
+@@ -1263,11 +1263,12 @@ impl<'a> Plan<'a> {
+                         .into());
+                     }
+                     if !declared_ids.contains(block.as_str()) {
+-                        return Err(format!(
+-                            "block entity type {}: {block} is not a block",
++                        tracing::warn!(
++                            target: "mods",
++                            "skipping block entity type {} binding for undeclared block {block} (legacy mod compatibility)",
+                             kind.id
+-                        )
+-                        .into());
++                        );
++                        continue;
+                     }
+                     if let Some(previous) =
+                         block_entity_factories.insert(block.as_str(), kind.id.as_str())
 diff --git a/crates/sunrise-game/src/lib.rs b/crates/sunrise-game/src/lib.rs
 index 9f93ede9..ee8f85d7 100644
 --- a/crates/sunrise-game/src/lib.rs
