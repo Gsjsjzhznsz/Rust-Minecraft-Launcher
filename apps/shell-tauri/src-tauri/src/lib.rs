@@ -8164,6 +8164,29 @@ async fn launch_game(
                 );
             }
         }
+        // MC 1.5.2 (pre-1.6) 不解析 --gameDir，FMLRelauncher.setupHome 调用
+        // Minecraft.getAppDir("minecraft")，按 System.getProperty("user.home") 拼接：
+        // - macOS/iOS: <user.home>/Library/Application Support/minecraft/lib/
+        // - Linux/Android: <user.home>/.minecraft/lib/
+        // 显式注入 -Duser.home=<working_dir> 并同步拷贝至候选路径（含原 $HOME）。
+        let mut homes = vec![plan.working_dir.clone()];
+        if let Ok(h) = std::env::var("HOME") {
+            if !h.is_empty() {
+                homes.push(std::path::PathBuf::from(h));
+            }
+        }
+        let synced = quartz_core::modkit::forge_installer::sync_legacy_fml_1_5_2_deobf_to_app_dirs(
+            &plan.working_dir,
+            &homes,
+        );
+        quartz_core::eventlog::event(
+            "INST",
+            &format!("FML 1.5.2 deobf 已同步至 {} 个 pre-1.6 appDir 候选路径", synced.len()),
+        );
+        if !plan.jvm_args.iter().any(|a| a.starts_with("-Duser.home=")) {
+            plan.jvm_args
+                .push(format!("-Duser.home={}", plan.working_dir.display()));
+        }
     }
     emit_launch_phase(&app, "launch", "正在启动游戏进程", 75.0, &version_id);
 
