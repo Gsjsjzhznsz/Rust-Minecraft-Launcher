@@ -552,6 +552,41 @@ pub async fn ensure_legacy_fml_1_5_2_deobf(
     )))
 }
 
+/// 将已校验的 `deobfuscation_data_1.5.2.zip` 同步到 pre-1.6 `Minecraft.getAppDir("minecraft")`
+/// 实际读取的候选目录（MC 1.5.2 不解析 `--gameDir`，只按 `user.home` 拼接）：
+/// - macOS/iOS (`os.name = Mac OS X`): `<home>/Library/Application Support/minecraft/lib/`
+/// - Linux/Android: `<home>/.minecraft/lib/`
+pub fn sync_legacy_fml_1_5_2_deobf_to_app_dirs(game_dir: &Path, homes: &[PathBuf]) -> Vec<PathBuf> {
+    let src = game_dir.join("lib").join(FML_1_5_2_DEOBF_FILE);
+    if !file_sha1_hex(&src)
+        .map(|h| h.eq_ignore_ascii_case(FML_1_5_2_DEOBF_SHA1))
+        .unwrap_or(false)
+    {
+        return Vec::new();
+    }
+    let mut synced = Vec::new();
+    for home in homes {
+        for sub in [
+            "Library/Application Support/minecraft/lib",
+            ".minecraft/lib",
+        ] {
+            let dst_dir = home.join(sub);
+            let dst = dst_dir.join(FML_1_5_2_DEOBF_FILE);
+            let already_ok = file_sha1_hex(&dst)
+                .map(|h| h.eq_ignore_ascii_case(FML_1_5_2_DEOBF_SHA1))
+                .unwrap_or(false);
+            if already_ok {
+                synced.push(dst);
+                continue;
+            }
+            if std::fs::create_dir_all(&dst_dir).is_ok() && std::fs::copy(&src, &dst).is_ok() {
+                synced.push(dst);
+            }
+        }
+    }
+    synced
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
