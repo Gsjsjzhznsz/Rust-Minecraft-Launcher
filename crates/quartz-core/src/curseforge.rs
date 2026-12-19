@@ -324,31 +324,42 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     let bases = crate::mirror::order_by_health(api_bases());
     let mut last_err: Option<Error> = None;
 
+    let single_candidate = bases.len() <= 1;
     for base in bases {
         if base.starts_with(OFFICIAL_API) && key.is_none() {
             last_err = Some(Error::Other("未配置 CurseForge API Key".into()));
             continue;
         }
-        // 细粒度冷却保护：仅当 `mod.mcimirror.top/curseforge` 桶自身冷却且无官方 key 时跳过，
-        // 避免 Modrinth 镜像故障误伤免 Key CF。
-        if base == MCIM_API && crate::mirror::is_host_cooling(&base) && key.is_none() {
-            return Err(Error::Other("CurseForge MCIM 镜像冷却中（快速降级）".into()));
+        // 多候选时跳过冷却源；免 Key 仅 MCIM 单候选时不自我熔断，允许用户重试立即生效。
+        if !single_candidate && crate::mirror::is_host_cooling(&base) {
+            continue;
         }
-        let timeout_secs = if base == MCIM_API { 8 } else { 6 };
+        // MCIM 冷启动在跨网/VPN 下偶发 5-10 秒（已开启 gzip 压缩）；单候选给足 15s 超时。
+        let timeout_secs = if base == MCIM_API { 15 } else { 8 };
         match fetch_once::<T>(client, &base, path, query, key.as_deref(), timeout_secs).await {
             Ok((parsed, rtt_ms)) => {
                 crate::mirror::record_host_rtt(&base, rtt_ms);
                 return Ok(parsed);
             }
             Err((err, is_gateway_transient)) => {
-                // Prisma2 Task169：MCIM 网关瞬态 500 载荷自动重试一次
-                if is_gateway_transient && base == MCIM_API {
-                    if let Ok((parsed, rtt_ms)) =
-                        fetch_once::<T>(client, &base, path, query, key.as_deref(), timeout_secs)
-                            .await
+                // Prisma2 Task169：MCIM 网关瞬态 500 或连接抖动自动重试一次
+                let should_retry = is_gateway_transient || (base == MCIM_API && single_candidate);
+                if should_retry {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    match fetch_once::<T>(client, &base, path, query, key.as_deref(), timeout_secs)
+                        .await
                     {
-                        crate::mirror::record_host_rtt(&base, rtt_ms);
-                        return Ok(parsed);
+                        Ok((parsed, rtt_ms)) => {
+                            crate::mirror::record_host_rtt(&base, rtt_ms);
+                            return Ok(parsed);
+                        }
+                        Err((retry_err, _)) => {
+                            if !single_candidate {
+                                crate::mirror::mark_host_failed(&base);
+                            }
+                            last_err = Some(retry_err);
+                            continue;
+                        }
                     }
                 }
                 crate::mirror::mark_host_failed(&base);

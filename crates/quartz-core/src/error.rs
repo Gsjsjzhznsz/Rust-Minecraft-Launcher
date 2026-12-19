@@ -10,7 +10,7 @@ pub enum Error {
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
 
-    #[error("http: {0}")]
+    #[error("http: {}", format_http_error(.0))]
     Http(#[from] reqwest::Error),
 
     #[error("zip: {0}")]
@@ -45,4 +45,26 @@ pub fn io_context(e: &std::io::Error, path: &std::path::Path) -> String {
         Some(13) => format!("写入失败（权限不足）：{}", path.display()),
         _ => format!("文件操作失败（{e}）：{}", path.display()),
     }
+}
+
+
+/// 展开 reqwest::Error 的底层原因链（如 timed out / dns error / TLS / connection reset），
+/// 避免仅显示笼统的 `error sending request for url (...)`。
+fn format_http_error(err: &reqwest::Error) -> String {
+    use std::error::Error as StdError;
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    let mut depth = 0;
+    while let Some(src) = cur {
+        if depth >= 3 {
+            break;
+        }
+        let s = src.to_string();
+        if !parts.last().map(|p| p.contains(&s)).unwrap_or(false) {
+            parts.push(s);
+        }
+        cur = src.source();
+        depth += 1;
+    }
+    parts.join(" -> ")
 }
