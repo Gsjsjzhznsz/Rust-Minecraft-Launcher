@@ -357,8 +357,30 @@ jobs:
           # Java 8 Caciocavallo（消除 Minecraft 1.5.2 等旧版 AWT Frame.<init> 的 HeadlessException）
           mkdir -p "$APPDIR/ios-lwjgl/caciocavallo"
           cp scripts/ios-tools/caciocavallo/*.jar "$APPDIR/ios-lwjgl/caciocavallo/"
-          # 构建 iOS SPIRV-Tools 桩库（适配 MC 26.4 RenderPearl PipelineValidator.validateSPIRV）
+          # 构建 iOS SPIRV-Tools 桩库（适配 MC 26.4 RenderPearl PipelineValidator.validateSPIRV）与
+          # Caciocavallo libawt_xawt.dylib（链接 @rpath/libawt_headless.dylib 供 Java 8 AWT 非 headless 加载）
           SDK_SPV=$(xcrun -sdk iphoneos -show-sdk-path)
+          TMP_XAWT=$(mktemp -d)
+          echo "" > "$TMP_XAWT/empty.c"
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib \
+            -isysroot "$SDK_SPV" -O2 \
+            -install_name @rpath/libawt_headless.dylib \
+            -o "$TMP_XAWT/libawt_headless.dylib" \
+            "$TMP_XAWT/empty.c" \
+            || { echo "::error::libawt_headless 链接桩构建失败"; exit 1; }
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib \
+            -isysroot "$SDK_SPV" -O2 \
+            -install_name @rpath/libawt_xawt.dylib \
+            -Wl,-rpath,@loader_path \
+            -Wl,-needed_library,"$TMP_XAWT/libawt_headless.dylib" \
+            -o "$APPDIR/ios-lwjgl/caciocavallo/libawt_xawt.dylib" \
+            scripts/ios-tools/caciocavallo/xawt_fake.c \
+            || { echo "::error::libawt_xawt.dylib 构建失败"; exit 1; }
+          rm -rf "$TMP_XAWT"
+          nm -gU "$APPDIR/ios-lwjgl/caciocavallo/libawt_xawt.dylib" | grep -q '_Java_java_awt_Toolkit_initIDs' \
+            || { echo "::error::libawt_xawt.dylib 缺少 _Java_java_awt_Toolkit_initIDs 导出"; exit 1; }
+          otool -L "$APPDIR/ios-lwjgl/caciocavallo/libawt_xawt.dylib" | grep -q 'libawt_headless.dylib' \
+            || { echo "::error::libawt_xawt.dylib 缺少 libawt_headless.dylib 依赖"; exit 1; }
           xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib             -isysroot "$SDK_SPV" -O2             -install_name @rpath/libquartz_spirv_tools_stub.dylib             -o "$APPDIR/ios-lwjgl/libquartz_spirv_tools_stub.dylib"             scripts/ios-tools/quartz_spirv_tools_stub.c             || { echo "::error::libquartz_spirv_tools_stub.dylib 构建失败"; exit 1; }
           nm -gU "$APPDIR/ios-lwjgl/libquartz_spirv_tools_stub.dylib" | grep -q '_spvSoftwareVersionString'             || { echo "::error::libquartz_spirv_tools_stub.dylib 缺少 _spvSoftwareVersionString 导出"; exit 1; }
 
