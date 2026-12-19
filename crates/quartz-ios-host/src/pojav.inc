@@ -1212,6 +1212,137 @@ mod ios_impl {
         }
     }
 
+
+    // 对齐 Prisma2 egl_bridge.m（Task204/208/211）：libgl4eszl2.dylib 以
+    // -DNO_INIT_CONSTRUCTOR 构建，不会在 dlopen 时自动跑 initialize_gl4es()；
+    // 必须在真实 EGL 上下文 current 后：① 用 set_getprocaddress 将 gl*/egl*
+    // 钉死在包内 ANGLE Frameworks（绝不回落到系统 /usr/lib/libGLESv2 导致
+    // 无上下文 NULL 崩溃）；② 显式调用 initialize_gl4es() 完成硬件能力探测。
+    static GL4ES_BOOT_DONE: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static GL4ES_GLES2_HANDLE: std::sync::atomic::AtomicPtr<c_void> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    static GL4ES_EGL_HANDLE: std::sync::atomic::AtomicPtr<c_void> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    static GL4ES_EGPA_PTR: std::sync::atomic::AtomicPtr<c_void> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+    extern "C" fn gl4es_angle_proc_resolver(name: *const std::ffi::c_char) -> *mut c_void {
+        if name.is_null() {
+            return std::ptr::null_mut();
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes();
+        if s.starts_with(b"gl") {
+            let gles = GL4ES_GLES2_HANDLE.load(Ordering::Acquire);
+            if !gles.is_null() {
+                let p = unsafe { libc::dlsym(gles, name) };
+                if !p.is_null() {
+                    return p;
+                }
+            }
+            let egpa = GL4ES_EGPA_PTR.load(Ordering::Acquire);
+            if !egpa.is_null() {
+                let f: extern "C" fn(*const std::ffi::c_char) -> *mut c_void =
+                    unsafe { std::mem::transmute(egpa) };
+                let p = f(name);
+                if !p.is_null() {
+                    return p;
+                }
+            }
+            // 绝不回落 RTLD_DEFAULT（会命中 iOS 系统 /usr/lib/libGLESv2 无上下文镜像）
+            return std::ptr::null_mut();
+        }
+        if s.starts_with(b"egl") {
+            let egl = GL4ES_EGL_HANDLE.load(Ordering::Acquire);
+            if !egl.is_null() {
+                let p = unsafe { libc::dlsym(egl, name) };
+                if !p.is_null() {
+                    return p;
+                }
+            }
+        }
+        unsafe { libc::dlsym(libc::RTLD_DEFAULT, name) }
+    }
+
+    fn boot_gl4eszl2_if_needed() {
+        if GL4ES_BOOT_DONE.load(Ordering::Acquire) {
+            return;
+        }
+        let renderer = std::env::var("POJAV_RENDERER").unwrap_or_default();
+        if renderer != "ios-nggl4es" {
+            return;
+        }
+        // 查找已加载的 libgl4eszl2.dylib（LWJGL 加载后或通过 rpath/绝对路径）
+        let mut g4_handle: *mut c_void = std::ptr::null_mut();
+        let mut candidates: Vec<String> = vec![
+            "@rpath/libgl4eszl2.dylib".into(),
+            "libgl4eszl2.dylib".into(),
+        ];
+        if let Ok(gl_path) = std::env::var("QUARTZ_IOS_GL_LIB") {
+            if !gl_path.is_empty() {
+                candidates.insert(0, gl_path);
+            }
+        }
+        for c in &candidates {
+            if let Ok(cs) = CString::new(c.as_str()) {
+                let h = unsafe { libc::dlopen(cs.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD | libc::RTLD_GLOBAL) };
+                if !h.is_null() {
+                    g4_handle = h;
+                    break;
+                }
+            }
+        }
+        if g4_handle.is_null() {
+            // LWJGL 尚未 dlopen libgl4eszl2.dylib 时延后到下一次 pojavMakeCurrent
+            return;
+        }
+        if GL4ES_GLES2_HANDLE.load(Ordering::Acquire).is_null() {
+            for p in [
+                "@executable_path/Frameworks/libGLESv2.framework/libGLESv2",
+                "@rpath/libGLESv2.framework/libGLESv2",
+            ] {
+                if let Ok(cs) = CString::new(p) {
+                    let h = unsafe { libc::dlopen(cs.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+                    if !h.is_null() {
+                        GL4ES_GLES2_HANDLE.store(h, Ordering::Release);
+                        break;
+                    }
+                }
+            }
+        }
+        if GL4ES_EGL_HANDLE.load(Ordering::Acquire).is_null() {
+            for p in [
+                "@executable_path/Frameworks/libEGL.framework/libEGL",
+                "@rpath/libEGL.framework/libEGL",
+            ] {
+                if let Ok(cs) = CString::new(p) {
+                    let h = unsafe { libc::dlopen(cs.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+                    if !h.is_null() {
+                        GL4ES_EGL_HANDLE.store(h, Ordering::Release);
+                        let egpa = unsafe { libc::dlsym(h, c"eglGetProcAddress".as_ptr()) };
+                        if !egpa.is_null() {
+                            GL4ES_EGPA_PTR.store(egpa, Ordering::Release);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let sgpa = unsafe { libc::dlsym(g4_handle, c"set_getprocaddress".as_ptr()) };
+        if !sgpa.is_null() {
+            let f: extern "C" fn(extern "C" fn(*const std::ffi::c_char) -> *mut c_void) =
+                unsafe { std::mem::transmute(sgpa) };
+            f(gl4es_angle_proc_resolver);
+        }
+        let init_fn = unsafe { libc::dlsym(g4_handle, c"initialize_gl4es".as_ptr()) };
+        if !init_fn.is_null() {
+            let f: extern "C" fn() = unsafe { std::mem::transmute(init_fn) };
+            f();
+            GL4ES_BOOT_DONE.store(true, Ordering::Release);
+            log("gl4eszl2：已在真实 EGL 上下文完成 set_getprocaddress + initialize_gl4es()");
+        }
+    }
+
     /// `void pojavMakeCurrent(void* window)`。
     #[export_name = "pojavMakeCurrent"]
     pub extern "C" fn pojav_make_current(window: *mut c_void) {
@@ -1269,6 +1400,7 @@ mod ios_impl {
             {
                 CURRENT_WINDOW.with(|c| c.set(handle));
                 log(&format!("pojavMakeCurrent：成功（首帧={first_main}）"));
+                boot_gl4eszl2_if_needed();
             } else {
                 let err = unsafe { (a.get_error)() };
                 log(&format!(

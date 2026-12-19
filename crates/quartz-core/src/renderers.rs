@@ -765,6 +765,138 @@ pub fn set_active(id: &str) -> Result<()> {
 }
 
 /// 启动期环境变量（与 Pojav/FCL 行业默认一致）。
+/// 解析 Minecraft 版本号为 `(major, minor, patch)`：
+/// 支持 `1.5.2`、`1.20.4`、`1.21.11`、`26.1`、`26.3`、以及
+/// `fabric-loader-0.16.0-1.21.1`、`1.20.1-forge-47.2.0`、`24w14a` 等复合 ID。
+pub fn parse_mc_version_tuple(version_id: &str) -> Option<(u32, u32, u32)> {
+    let mut best: Option<(u32, u32, u32)> = None;
+    for token in version_id.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
+        let t = token.trim_matches('.');
+        if t.is_empty() {
+            continue;
+        }
+        // Snapshot format e.g. 24w14a -> treat as 1.21.x; 26w01a -> 26.1.0
+        if let Some(w_pos) = t.find('w') {
+            if w_pos == 2 {
+                if let Ok(yy) = t[..2].parse::<u32>() {
+                    if yy >= 26 {
+                        return Some((yy, 1, 0));
+                    } else if yy >= 21 {
+                        best = Some((1, 20, 0));
+                    }
+                }
+            }
+        }
+        let parts: Vec<&str> = t.split('.').collect();
+        if parts.len() >= 2 && parts.len() <= 3 {
+            if let (Ok(maj), Ok(min)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+                let pat = parts.get(2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+                // Match Minecraft 1.x(.y) or 26.x(.y)+ (skip loader versions like 0.16.0 or 47.2.0)
+                if maj == 1 && min <= 25 {
+                    best = Some((maj, min, pat));
+                } else if (26..=40).contains(&maj) {
+                    best = Some((maj, min, pat));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// 按 Minecraft 版本与目标平台解析最终兼容渲染器（iOS 对齐 Prisma2，Android 对齐 FCL/ZL2）。
+/// 返回 `(resolved_id, Option<回退原因说明>)`。若用户已选渲染器与当前 MC 版本兼容，原样返回。
+pub fn resolve_effective_renderer(
+    requested_id: &str,
+    mc_version: &str,
+    is_ios: bool,
+) -> (String, Option<String>) {
+    let ver = parse_mc_version_tuple(mc_version);
+    if is_ios {
+        let Some((maj, min, _pat)) = ver else {
+            return (requested_id.to_string(), None);
+        };
+        // MC <= 1.16.5（固定管线 GL 1.x/2.x）：MobileGL / MoltenVK / Metallum / Mithril 仅支持 GL 3.2 Core / Vulkan
+        if maj == 1 && min <= 16 {
+            let legacy_ok = matches!(requested_id, "ios-nggl4es" | "ios-angle" | "ios-zink");
+            if !legacy_ok {
+                return (
+                    "ios-nggl4es".to_string(),
+                    Some(format!(
+                        "MC {mc_version} 使用旧版 OpenGL 1.x/2.x 固定管线，「{requested_id}」仅支持现代 Core/Vulkan，已自动切换为 ios-nggl4es（Prisma2 旧版适配）"
+                    )),
+                );
+            }
+            return (requested_id.to_string(), None);
+        }
+        // MC 1.17 - 1.21.x：原生 Vulkan（ios-moltenvk）仅 MC 26.x+ 支持
+        if maj == 1 && min >= 17 {
+            if requested_id == "ios-moltenvk" {
+                return (
+                    "ios-mobilegl-moltenvk".to_string(),
+                    Some(format!(
+                        "MC {mc_version} 无原生 Vulkan 后端，「ios-moltenvk」仅适用 MC 26.x+，已自动切换为 ios-mobilegl-moltenvk"
+                    )),
+                );
+            }
+            return (requested_id.to_string(), None);
+        }
+        // MC >= 26.1：支持 MoltenVK 原生 Vulkan 及全部现代渲染器
+        return (requested_id.to_string(), None);
+    }
+
+    // Android（对齐 FCL / ZL2 全版本适配策略）
+    let Some((maj, min, pat)) = ver else {
+        return (requested_id.to_string(), None);
+    };
+    let pick_installed = |candidates: &[&str], fallback: &str| -> String {
+        for &cid in candidates {
+            if is_installed(cid) {
+                return cid.to_string();
+            }
+        }
+        fallback.to_string()
+    };
+    // MC <= 1.16.5：MobileGL / MobileGlues 仅支持 GL 3.2 Core（1.17+）
+    if maj == 1 && min <= 16 {
+        if matches!(requested_id, "mobilegl" | "mobileglues") {
+            let chosen = pick_installed(&["gl4es", "nggl4es", "vgpu", "angle", "zink"], "gl4es");
+            return (
+                chosen.clone(),
+                Some(format!(
+                    "MC {mc_version} 需要固定管线 OpenGL 1.x/2.x，「{requested_id}」仅支持 1.17+ Core，已自动切换为 {chosen}（FCL/ZL2 旧版适配）"
+                )),
+            );
+        }
+        return (requested_id.to_string(), None);
+    }
+    // MC 1.17 - 1.21.4：VGPU 仅面向旧版（<= 1.16.5）
+    if maj == 1 && (min < 21 || (min == 21 && pat <= 4)) {
+        if requested_id == "vgpu" {
+            let chosen = pick_installed(&["nggl4es", "mobileglues", "mobilegl", "zink", "gl4es"], "nggl4es");
+            return (
+                chosen.clone(),
+                Some(format!(
+                    "MC {mc_version} 需要 OpenGL 3.2+，「vgpu」仅适用 <=1.16.5，已自动切换为 {chosen}"
+                )),
+            );
+        }
+        return (requested_id.to_string(), None);
+    }
+    // MC >= 1.21.5 / 26.x：经典 GL4ES (GLES2) 与 VGPU 不再兼容
+    if maj >= 26 || (maj == 1 && min >= 21 && pat >= 5) {
+        if matches!(requested_id, "gl4es" | "vgpu") {
+            let chosen = pick_installed(&["nggl4es", "mobilegl", "mobileglues", "zink"], "nggl4es");
+            return (
+                chosen.clone(),
+                Some(format!(
+                    "MC {mc_version} 需要 GLES3/GL3.2+，「{requested_id}」仅支持至 1.21.4，已自动切换为 {chosen}（FCL/ZL2 新版适配）"
+                )),
+            );
+        }
+    }
+    (requested_id.to_string(), None)
+}
+
 pub fn launch_env(id: &str) -> Vec<(String, String)> {
     match id {
         "gl4es" => vec![
@@ -899,7 +1031,10 @@ pub fn launch_env(id: &str) -> Vec<(String, String)> {
             ("POJAV_RENDERER".into(), "ios-nggl4es".into()),
             ("LIBGL_ES".into(), "3".into()),
             ("LIBGL_GL".into(), "31".into()),
+            ("LIBGL_MIPMAP".into(), "3".into()),
             ("LIBGL_NORMALIZE".into(), "1".into()),
+            ("LIBGL_NOERROR".into(), "1".into()),
+            ("LIBGL_USE_MC_COLOR".into(), "1".into()),
         ],
         _ => vec![],
     }
@@ -2057,5 +2192,53 @@ mod tests {
                 "quartz-bridge egl_lib_for_pack 缺映射 {needle}（pack_id→dylib 双源漂移）"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod version_compat_tests {
+    use super::*;
+
+    #[test]
+    fn parses_standard_and_loader_versions() {
+        assert_eq!(parse_mc_version_tuple("1.5.2"), Some((1, 5, 2)));
+        assert_eq!(parse_mc_version_tuple("1.16.5"), Some((1, 16, 5)));
+        assert_eq!(parse_mc_version_tuple("1.20.1-forge-47.2.0"), Some((1, 20, 1)));
+        assert_eq!(parse_mc_version_tuple("fabric-loader-0.16.5-1.21.5"), Some((1, 21, 5)));
+        assert_eq!(parse_mc_version_tuple("26.3"), Some((26, 3, 0)));
+    }
+
+    #[test]
+    fn ios_routes_legacy_modern_and_26() {
+        let (r, msg) = resolve_effective_renderer("ios-mobilegl-moltenvk", "1.5.2", true);
+        assert_eq!(r, "ios-nggl4es");
+        assert!(msg.is_some());
+
+        let (r, msg) = resolve_effective_renderer("ios-angle", "1.12.2", true);
+        assert_eq!(r, "ios-angle");
+        assert!(msg.is_none());
+
+        let (r, msg) = resolve_effective_renderer("ios-moltenvk", "1.20.4", true);
+        assert_eq!(r, "ios-mobilegl-moltenvk");
+        assert!(msg.is_some());
+
+        let (r, msg) = resolve_effective_renderer("ios-moltenvk", "26.3", true);
+        assert_eq!(r, "ios-moltenvk");
+        assert!(msg.is_none());
+    }
+
+    #[test]
+    fn android_routes_legacy_and_modern() {
+        let (r, msg) = resolve_effective_renderer("mobilegl", "1.7.10", false);
+        assert_ne!(r, "mobilegl");
+        assert!(msg.is_some());
+
+        let (r, msg) = resolve_effective_renderer("gl4es", "1.21.5", false);
+        assert_ne!(r, "gl4es");
+        assert!(msg.is_some());
+
+        let (r, msg) = resolve_effective_renderer("nggl4es", "26.2", false);
+        assert_eq!(r, "nggl4es");
+        assert!(msg.is_none());
     }
 }
