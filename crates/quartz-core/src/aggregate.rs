@@ -338,7 +338,9 @@ pub async fn search_java(
             .filter(|s| !s.is_empty())
             .map(|s| vec![s.to_string()])
             .unwrap_or_default(),
-        index: if q.sort.is_empty() {
+        index: if q.query.trim().is_empty() && (q.sort.is_empty() || q.sort == "relevance") {
+            "downloads".to_string()
+        } else if q.sort.is_empty() {
             "relevance".to_string()
         } else {
             q.sort.clone()
@@ -364,7 +366,9 @@ pub async fn search_java(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string()),
-        sort: if q.sort.is_empty() {
+        sort: if q.query.trim().is_empty() && (q.sort.is_empty() || q.sort == "relevance") {
+            "downloads".to_string()
+        } else if q.sort.is_empty() {
             "relevance".to_string()
         } else {
             q.sort.clone()

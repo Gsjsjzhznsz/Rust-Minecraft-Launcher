@@ -6877,6 +6877,44 @@ fn build_plan_for(
             plan.jvm_args
                 .push(format!("-javaagent:{}", compat_agent.display()));
         }
+        // Java 8 旧版 MC（如 1.5.2 LaunchWrapper/VanillaTweaker）会在 Minecraft.main 创建 AWT Frame，
+        // iOS 无 AppKit WindowServer 默认触发 java.awt.HeadlessException；注入 Caciocavallo 虚拟 AWT
+        // Toolkit（对齐 Prisma2 JavaLauncher.m），使旧版客户端正常初始化并由 LWJGL/GLFW 接管渲染。
+        if plan.java_major <= 8 {
+            let cacio_dir = ios_lwjgl_root().join("caciocavallo");
+            let cacio_jars: Vec<String> = [
+                "ResConfHack.jar",
+                "cacio-shared-1.10-SNAPSHOT.jar",
+                "cacio-androidnw-1.10-SNAPSHOT.jar",
+            ]
+            .iter()
+            .map(|name| cacio_dir.join(name))
+            .filter(|jar| jar.is_file())
+            .map(|jar| jar.display().to_string())
+            .collect();
+            if !cacio_jars.is_empty() {
+                if std::env::var_os("LD_LIBRARY_PATH").is_none() {
+                    std::env::set_var("LD_LIBRARY_PATH", "");
+                }
+                plan.jvm_args
+                    .push(format!("-Xbootclasspath/p:{}", cacio_jars.join(":")));
+                plan.jvm_args.push("-Djava.awt.headless=false".into());
+                plan.jvm_args
+                    .push("-Dcacio.font.fontmanager=sun.awt.X11FontManager".into());
+                plan.jvm_args
+                    .push("-Dcacio.font.fontscaler=sun.font.FreetypeFontScaler".into());
+                plan.jvm_args
+                    .push("-Dcacio.managed.screensize=1280x720".into());
+                plan.jvm_args
+                    .push("-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel".into());
+                plan.jvm_args
+                    .push("-Dawt.toolkit=net.java.openjdk.cacio.ctc.CTCToolkit".into());
+                plan.jvm_args.push(
+                    "-Djava.awt.graphicsenv=net.java.openjdk.cacio.ctc.CTCGraphicsEnvironment"
+                        .into(),
+                );
+            }
+        }
         let openal_lib = if plan.natives_dir.join("libopenal_impl.dylib").is_file() {
             "libopenal_impl.dylib"
         } else {
