@@ -358,34 +358,20 @@ jobs:
             test -f "$SRC_DYLIB" || { echo "::error::缺少 framework 源库：$SRC_DYLIB"; exit 1; }
             mkdir -p "$FW_DIR"
             cp "$SRC_DYLIB" "$FW_DIR/$FW_NAME"
-            cat > "$FW_DIR/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key>
-  <string>${FW_NAME}</string>
-  <key>CFBundleIdentifier</key>
-  <string>${FW_ID}</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>${FW_NAME}</string>
-  <key>CFBundlePackageType</key>
-  <string>FMWK</string>
-  <key>CFBundleShortVersionString</key>
-  <string>1.0</string>
-  <key>CFBundleVersion</key>
-  <string>1</string>
-  <key>MinimumOSVersion</key>
-  <string>14.0</string>
-  <key>CFBundleSupportedPlatforms</key>
-  <array>
-    <string>iPhoneOS</string>
-  </array>
-</dict>
-</plist>
-PLIST
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="UTF-8"?>' \
+              '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+              '<plist version="1.0"><dict>' \
+              "  <key>CFBundleExecutable</key><string>${FW_NAME}</string>" \
+              "  <key>CFBundleIdentifier</key><string>${FW_ID}</string>" \
+              '  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>' \
+              "  <key>CFBundleName</key><string>${FW_NAME}</string>" \
+              '  <key>CFBundlePackageType</key><string>FMWK</string>' \
+              '  <key>CFBundleShortVersionString</key><string>1.0</string>' \
+              '  <key>CFBundleVersion</key><string>1</string>' \
+              '  <key>MinimumOSVersion</key><string>14.0</string>' \
+              '  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>' \
+              '</dict></plist>' > "$FW_DIR/Info.plist"
             ldid -S "$FW_DIR/$FW_NAME"
           }
           bundle_ios_framework "libGLESv2" "apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libGLESv2.dylib" "com.quartz.framework.libGLESv2"
