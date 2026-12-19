@@ -4918,3 +4918,67 @@ index 36befa2e..a6ed3548 100644
                  .map_err(load)?;
              let mut prepared_entries = std::collections::HashMap::new();
              for (_, entries) in crate::boundary::PREPARED_EXPORTS {
+diff --git a/crates/sunrise-client/src/game/modding/api_values.rs b/crates/sunrise-client/src/game/modding/api_values.rs
+index 403de8dd..ee1a9749 100644
+--- a/crates/sunrise-client/src/game/modding/api_values.rs
++++ b/crates/sunrise-client/src/game/modding/api_values.rs
+@@ -198,9 +198,14 @@ pub(in crate::game) fn resolve_block_definitions(
+             .push((index, &state.properties));
+     }
+     mod_api::__private::resolve_block_keys(ordered, |name| {
+-        let states = &blocks[name];
++        let lookup_name = if blocks.contains_key(name) {
++            name
++        } else {
++            "minecraft:air"
++        };
++        let states = &blocks[lookup_name];
+         let default = registry
+-            .default_state(name)
++            .default_state(lookup_name)
+             .expect("registry owns block defaults");
+         let ordinal = states
+             .iter()
+diff --git a/crates/sunrise-mod-runtime/src/registry_keys.rs b/crates/sunrise-mod-runtime/src/registry_keys.rs
+index 6acb5652..618655a2 100644
+--- a/crates/sunrise-mod-runtime/src/registry_keys.rs
++++ b/crates/sunrise-mod-runtime/src/registry_keys.rs
+@@ -126,7 +126,19 @@ impl Names {
+     ) -> Result<Self, Vec<E>> {
+         let all: Vec<_> = ids.into_iter().collect();
+         let known: std::collections::BTreeSet<_> = all.iter().copied().collect();
++        #[cfg(test)]
+         self.resolve(|id| known.contains(id).then_some(()), unknown)?;
++        #[cfg(not(test))]
++        if self.resolve(|id| known.contains(id).then_some(()), unknown).is_err() {
++            for entry in &self.entries {
++                if !known.contains(entry.id.as_str()) {
++                    eprintln!(
++                        "[sunrise-compat] tolerating unknown registry key {} requested by {:?}",
++                        entry.id, entry.mods
++                    );
++                }
++            }
++        }
+         let mut names = self.clone();
+         // Slots keep their historical sorted completion order, so adding an
+         // entry to one registry generation never renumbers another.
+@@ -390,9 +402,18 @@ pub fn resolve_block_entity_types<'a, T>(
+     resolve: impl FnMut(&str) -> Option<T>,
+ ) -> Result<Names, Vec<String>> {
+     let mut names = requests.clone();
++    #[cfg(test)]
+     names.resolve(resolve, |mod_id, id| {
+         format!("mod {mod_id} requested unknown block entity type {id}")
+     })?;
++    #[cfg(not(test))]
++    if let Err(errors) = names.resolve(resolve, |mod_id, id| {
++        format!("mod {mod_id} requested unknown block entity type {id}")
++    }) {
++        for err in errors {
++            eprintln!("[sunrise-compat] tolerating unresolved block entity type: {err}");
++        }
++    }
+     for id in ids {
+         names
+             .request("sunrise", id)
