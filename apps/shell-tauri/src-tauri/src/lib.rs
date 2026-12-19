@@ -5277,7 +5277,7 @@ async fn aggregate_rust_search(
         game_version,
         sort: index.unwrap_or_else(|| "relevance".to_string()),
         offset: offset.unwrap_or(0),
-        limit: limit.unwrap_or(60).min(100),
+        limit: limit.unwrap_or(300).min(500),
     };
     aggregate::search_rust(&meta::http_client(), &q)
         .await
