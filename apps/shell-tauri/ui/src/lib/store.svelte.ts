@@ -1485,8 +1485,12 @@ export async function instanceAction(act: string, id: string) {
       toast("已回到全局 .minecraft", "ok");
     } else if (act === "delete") {
       await invoke("delete_instance_cmd", { id });
+      if (versionsState.selected === id) {
+        versionsState.selected = "";
+      }
       toast("实例已删除", "ok");
     }
+    await refreshInstalled();
     await refreshInstances();
     await loadSettings();
   } catch (e) {

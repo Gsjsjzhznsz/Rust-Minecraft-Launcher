@@ -260,7 +260,8 @@ const RULES: &[CrashRule] = &[
         severity: Severity::Fatal,
         needles: &[
             "Library not loaded:",
-            "dyld[",
+            "dyld: Library not loaded",
+            "dyld: Symbol not found",
             "Symbol not found:",
             "no suitable image found",
         ],
@@ -475,7 +476,12 @@ const RULES: &[CrashRule] = &[
         title: "MC 26.3+ 需要 SDL3 运行时（LWJGL 3.4.x / libSDL3）",
         category: Category::Launcher,
         severity: Severity::Fatal,
-        needles: &["org/lwjgl/sdl", "org.lwjgl.sdl"],
+        needles: &[
+            "noclassdeffounderror: org/lwjgl/sdl",
+            "classnotfoundexception: org.lwjgl.sdl",
+            "unsatisfiedlinkerror: failed to locate library: libsdl3",
+            "failed to load library: libsdl3",
+        ],
         detail: "MC 26.3 snapshot 4 起 GLFW→SDL3：游戏加载 org.lwjgl.sdl 绑定失败 —— 当前 LWJGL 包（3.3.x）无 SDL 模块。",
         suggestion: "v0.2.45 将迁移 LWJGL 3.4.1 运行时 + libSDL3（材料已就绪）；在此之前请使用 26.2 及以下版本。",
         confidence: 95,
@@ -644,9 +650,10 @@ const RULES: &[CrashRule] = &[
             "failed to compile shader",
             "gl_out_of_memory",
             "gl_invalid_operation",
-            "spirv_cross",
-            "spvc_",
-            "gllinkprogram",
+            "spvc_context_create failed",
+            "spirv-cross error",
+            "spirv_cross_error",
+            "gllinkprogram failed",
         ],
         detail: "当前光影或游戏着色器在移动端 GL/Vulkan 转译层（MobileGlues / Zink / GL4ES）下编译失败（FCL/ZL2 26.4+ 规则）。",
         suggestion: "先关闭光影或切换更轻量的光影；若原版 26.4 报错，请到 设置→渲染层 切换到支持 SPVC 的 MobileGlues / MoltenVK。",
@@ -830,10 +837,26 @@ pub fn analyze(
 
     // 规则命中：游戏全文（截 2MB）+ 启动器尾部 + 附加证据 各自独立扫描；
     // 同一规则多处命中只记第一条（detail 取最靠后的——越靠后越接近终态）。
+    fn is_launcher_echo_line(line: &str) -> bool {
+        let t = line.trim_start();
+        t.starts_with("[host] jvm_args=")
+            || t.starts_with("[host] JLI argc=")
+            || t.starts_with("[host] classpath:")
+            || t.starts_with("[host] env ")
+            || t.starts_with("[QuartzIosBridge] preload ")
+            || t.starts_with("[quartz] 内存解析完成：")
+            || t.starts_with("jre_root: ")
+            || t.starts_with("working_dir: ")
+            || t.starts_with("natives_dir: ")
+    }
+
     for rule in RULES {
         let mut hit_line: Option<String> = None;
         for (source, text) in [("game", game_log), ("launch", launch_tail)] {
             for line in text.lines() {
+                if is_launcher_echo_line(line) {
+                    continue;
+                }
                 let lower = line.to_lowercase();
                 if rule
                     .needles
@@ -990,8 +1013,15 @@ pub fn parse_stack(text: &str) -> Option<StackSummary> {
             }
             continue;
         }
-        // 异常行：类名/描述 + Exception/Error，排除日志前缀噪声。
+        // 异常行：类名/描述 + Exception/Error，排除日志前缀噪声与已知良性旧版资源异常。
+        let lower_t = t.to_ascii_lowercase();
+        let is_benign_noise = lower_t.contains("s3.amazonaws.com/minecraftresources")
+            || lower_t.contains("unknownhostexception: assets.minecraft.net")
+            || lower_t.contains("javax.imageio.iioexception: can't read input file")
+            || lower_t.starts_with("[host] jvm_args=")
+            || lower_t.starts_with("[host] jli argc=");
         let looks_exception = (t.contains("Exception") || t.contains("Error"))
+            && !is_benign_noise
             && !t.contains("INFO")
             && !t.contains("WARN")
             && !t.contains("[stdout]")

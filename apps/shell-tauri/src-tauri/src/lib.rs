@@ -3045,6 +3045,10 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
     let store = instances_store();
     let existing: Vec<instance::Instance> = store.load().map_err(|e| e.to_string())?;
     let have: std::collections::HashSet<String> = existing.iter().map(|i| i.id.clone()).collect();
+    let dismissed: std::collections::HashSet<String> = settings::load()
+        .dismissed_versions
+        .into_iter()
+        .collect();
     let vdir = paths::versions_dir();
     let mut imported: Vec<instance::Instance> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&vdir) {
@@ -3056,19 +3060,14 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
             let dir = entry.path();
             let json_path = dir.join(format!("{name}.json"));
             let jar_path = dir.join(format!("{name}.jar"));
-            if !json_path.is_file() || have.contains(&name) {
+            if !json_path.is_file() || have.contains(&name) || dismissed.contains(&name) {
                 continue;
             }
-            // 支持 Fabric/Quilt/Forge 等 inheritsFrom 继承型版本（无自身 .jar，复用基版本 jar）。
+            // 支持 Fabric/Quilt/Forge 等继承型与旧版 Forge 版本（含无自身 .jar 但可回退基版本 jar）。
             let inherits_ready = if jar_path.is_file() {
                 true
             } else {
-                std::fs::read_to_string(&json_path)
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                    .and_then(|v| v.get("inheritsFrom").and_then(|s| s.as_str()).map(String::from))
-                    .map(|base| vdir.join(&base).join(format!("{base}.jar")).is_file())
-                    .unwrap_or(false)
+                is_version_playable(&name)
             };
             if !inherits_ready {
                 continue;
@@ -3176,10 +3175,17 @@ fn detect_loader_from_json(v: &model::VersionJson) -> Option<instance::LoaderSpe
             version: "unknown".into(),
         });
     }
-    if hay.contains("net.minecraftforge:forge") {
-        return Some(instance::LoaderSpec::Forge {
-            version: "unknown".into(),
-        });
+    if hay.contains("net.minecraftforge:forge") || hay.contains("net.minecraftforge:minecraftforge") {
+        let ver = v
+            .libraries
+            .iter()
+            .find(|l| {
+                l.name.starts_with("net.minecraftforge:forge:")
+                    || l.name.starts_with("net.minecraftforge:minecraftforge:")
+            })
+            .and_then(|l| l.name.split(':').nth(2).map(String::from))
+            .unwrap_or_else(|| "unknown".into());
+        return Some(instance::LoaderSpec::Forge { version: ver });
     }
     None
 }
@@ -3621,13 +3627,17 @@ fn delete_instance_cmd(id: String) -> Result<bool, String> {
         }
     }
     let vdir = paths::versions_dir();
+    let mut kept_protected: Vec<String> = Vec::new();
     for cand in candidates {
         if cand.is_empty()
             || cand.contains('/')
             || cand.contains('\\')
             || cand.contains("..")
-            || protected.contains(&cand)
         {
+            continue;
+        }
+        if protected.contains(&cand) {
+            kept_protected.push(cand);
             continue;
         }
         let target_vdir = vdir.join(&cand);
@@ -3637,8 +3647,18 @@ fn delete_instance_cmd(id: String) -> Result<bool, String> {
     }
 
     let mut s = settings::load();
+    let mut dirty = false;
     if s.selected_instance.as_deref() == Some(id.as_str()) {
         s.selected_instance = None;
+        dirty = true;
+    }
+    for kept in kept_protected {
+        if !s.dismissed_versions.contains(&kept) {
+            s.dismissed_versions.push(kept);
+            dirty = true;
+        }
+    }
+    if dirty {
         settings::save(&s).map_err(|e| e.to_string())?;
     }
     Ok(ok)

@@ -431,8 +431,17 @@ pub fn resolve_version_chain(version_id: &str) -> Result<ResolvedVersion> {
     }
     let base_id = cur.clone();
 
-    // ② jar 覆盖字段：任意层声明 "jar" 则采用（取最靠近 child 的声明）
-    let jar_version = chain[0].jar.clone().unwrap_or_else(|| base_id.clone());
+    // ② jar 覆盖字段：任意层声明 "jar" 则采用（取最靠近 child 的声明）；
+    // 对已安装的旧版 Forge（如 1.5.2-Forge7.8.1.738，无 inheritsFrom / jar 且未复制自身 jar），
+    // 若 <prefix>（如 1.5.2）的基版本 jar 存在，则自动回退到基版本 jar，避免被判不可启动而回退原版。
+    let mut jar_version = chain[0].jar.clone().unwrap_or_else(|| base_id.clone());
+    if !crate::paths::version_jar(&jar_version).exists() {
+        if let Some((prefix, _)) = jar_version.split_once('-') {
+            if !prefix.is_empty() && crate::paths::version_jar(prefix).exists() {
+                jar_version = prefix.to_string();
+            }
+        }
+    }
 
     // ③ 从 base 向 child 逐层合并
     //    合并载体用 Value 以便无损处理参数数组（Str / Ruled 混合项）。
@@ -443,6 +452,23 @@ pub fn resolve_version_chain(version_id: &str) -> Result<ResolvedVersion> {
 
     // ④ child 的 id 必须保留（class 目录 / natives 目录都以它命名）
     merged["id"] = Value::String(version_id.to_string());
+    // 若旧版 Forge 无 inheritsFrom 且缺少 assetIndex/assets，但回退到了基版本 jar，则补齐基版本资产索引
+    if jar_version != base_id && (merged.get("assetIndex").is_none() || merged.get("assets").is_none()) {
+        if let Ok(base_v) = load_version(&jar_version) {
+            if let Ok(base_val) = serde_json::to_value(&base_v) {
+                if merged.get("assetIndex").is_none() {
+                    if let Some(ai) = base_val.get("assetIndex") {
+                        merged["assetIndex"] = ai.clone();
+                    }
+                }
+                if merged.get("assets").is_none() {
+                    if let Some(a) = base_val.get("assets") {
+                        merged["assets"] = a.clone();
+                    }
+                }
+            }
+        }
+    }
 
     let version: crate::model::VersionJson = serde_json::from_str(&merged.to_string())?;
     Ok(ResolvedVersion {
