@@ -1226,6 +1226,8 @@ mod ios_impl {
         std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
     static GL4ES_EGPA_PTR: std::sync::atomic::AtomicPtr<c_void> =
         std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    static GL4ES_FLUSH_PTR: std::sync::atomic::AtomicPtr<c_void> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
     extern "C" fn gl4es_angle_proc_resolver(name: *const std::ffi::c_char) -> *mut c_void {
         if name.is_null() {
@@ -1333,6 +1335,13 @@ mod ios_impl {
             let f: extern "C" fn(extern "C" fn(*const std::ffi::c_char) -> *mut c_void) =
                 unsafe { std::mem::transmute(sgpa) };
             f(gl4es_angle_proc_resolver);
+        }
+        let flush_fn = unsafe {
+            let p = libc::dlsym(g4_handle, c"gl4es_glFlush".as_ptr());
+            if !p.is_null() { p } else { libc::dlsym(g4_handle, c"glFlush".as_ptr()) }
+        };
+        if !flush_fn.is_null() {
+            GL4ES_FLUSH_PTR.store(flush_fn, Ordering::Release);
         }
         let init_fn = unsafe { libc::dlsym(g4_handle, c"initialize_gl4es".as_ptr()) };
         if !init_fn.is_null() {
@@ -1466,6 +1475,13 @@ mod ios_impl {
                     log("pojavSwapBuffers：surface 为空，跳过");
                 }
                 return;
+            }
+            // gl4eszl2 批处理绘制在调用 glFlush 后才提交给底层 ANGLE GLES，
+            // 直接调 ANGLE eglSwapBuffers 会导致未冲刷而黑屏。
+            let flush_ptr = GL4ES_FLUSH_PTR.load(Ordering::Acquire);
+            if !flush_ptr.is_null() {
+                let flush_fn: extern "C" fn() = unsafe { std::mem::transmute(flush_ptr) };
+                flush_fn();
             }
             let swap_rc = unsafe { (a.swap_buffers)(display, bundle.surface.get()) };
             if n < 3 {
