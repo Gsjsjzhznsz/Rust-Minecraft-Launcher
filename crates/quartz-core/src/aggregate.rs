@@ -285,12 +285,47 @@ fn map_modrinth_cat_to_cf(kind: &str, slug: &str) -> Option<String> {
     Some(id.to_string())
 }
 
+
+/// FCL `RemoteModCache` 风格内存搜索缓存（3 分钟 TTL，上限 128 条）：
+/// 切 tab / 返回再进入 / 重复筛选毫秒级命中，零重复请求。
+const SEARCH_CACHE_TTL_SECS: u64 = 180;
+const SEARCH_CACHE_MAX_ENTRIES: usize = 128;
+
+fn java_search_cache() -> &'static std::sync::Mutex<HashMap<String, (std::time::Instant, AggregatedSearchResp)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, (std::time::Instant, AggregatedSearchResp)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn java_search_cache_key(q: &JavaAggregateQuery, limit: u32) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}",
+        q.kind,
+        q.query.trim(),
+        q.categories.join(","),
+        q.loader.as_deref().unwrap_or(""),
+        q.game_version.as_deref().unwrap_or("").trim(),
+        q.sort,
+        q.offset,
+        limit
+    )
+}
+
 /// **Java MC 聚合搜索**：并行查询 CurseForge + Modrinth，交错合并 + 7 天窗口去重 + 单源失败降级。
 pub async fn search_java(
     client: &reqwest::Client,
     q: &JavaAggregateQuery,
 ) -> Result<AggregatedSearchResp> {
     let limit = q.limit.clamp(1, 50);
+    let cache_key = java_search_cache_key(q, limit);
+    if let Ok(guard) = java_search_cache().lock() {
+        if let Some((at, resp)) = guard.get(&cache_key) {
+            if at.elapsed() < std::time::Duration::from_secs(SEARCH_CACHE_TTL_SECS) {
+                return Ok(resp.clone());
+            }
+        }
+    }
     let mr_query = SearchQuery {
         query: q.query.clone(),
         project_type: q.kind.clone(),
@@ -348,7 +383,7 @@ pub async fn search_java(
     let (cf_res, mr_res) = tokio::select! {
         mr = &mut mr_fut => {
             let cf = if mr.is_ok() {
-                match tokio::time::timeout(std::time::Duration::from_millis(1200), &mut cf_fut).await {
+                match tokio::time::timeout(std::time::Duration::from_millis(2500), &mut cf_fut).await {
                     Ok(res) => res,
                     Err(_) => Err(Error::Other("CurseForge 响应超时，已快速降级".into())),
                 }
@@ -402,12 +437,27 @@ pub async fn search_java(
     let total_hits: u64 = per_source_totals.values().sum();
     // FCL / Prisma 策略：CurseForge 前置交错 + 7 天更新窗口去重
     let hits = interleave_merge(vec![cf_hits, mr_hits], true);
-    Ok(AggregatedSearchResp {
+    let result = AggregatedSearchResp {
         hits,
         total_hits,
         warnings,
         per_source_totals,
-    })
+    };
+    // 仅缓存无降级警告的完整结果，避免把瞬态单源失败长期缓存
+    if result.warnings.is_empty() {
+        if let Ok(mut guard) = java_search_cache().lock() {
+            if guard.len() >= SEARCH_CACHE_MAX_ENTRIES {
+                guard.retain(|_, (at, _)| {
+                    at.elapsed() < std::time::Duration::from_secs(SEARCH_CACHE_TTL_SECS)
+                });
+                if guard.len() >= SEARCH_CACHE_MAX_ENTRIES {
+                    guard.clear();
+                }
+            }
+            guard.insert(cache_key, (std::time::Instant::now(), result.clone()));
+        }
+    }
+    Ok(result)
 }
 
 /// **Rust MC 聚合搜索**：并行查询 NCLR (`.hmod` WASM) + Horizon (`.hmod`) + Sunrise (`.smod`)，

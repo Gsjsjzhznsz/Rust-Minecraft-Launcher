@@ -376,7 +376,8 @@ impl StreamHasher {
     }
 }
 
-/// 整流流式下载：候选 URL 直接落盘（不进内存），同步增量计算哈希（零二次读盘）。
+/// 单候选整流流式下载（FCL `FileDownloadTask` 语义）：直发该候选 URL 不二次展开候选链，
+/// 边写盘边计算哈希；若读流中途停滞/断流则立即标记该候选源冷却。
 async fn stream_url_to_file(
     client: &reqwest::Client,
     url: &str,
@@ -384,16 +385,25 @@ async fn stream_url_to_file(
     hash_algo: Option<HashAlgo>,
 ) -> Result<(u64, Option<String>)> {
     use tokio::io::AsyncWriteExt;
-    let mut resp = crate::mirror::get_stream(client, url).await?;
+    let mut resp = crate::mirror::get_stream_direct(client, url).await?;
     let mut out = tokio::fs::File::create(part).await?;
     let mut hasher = hash_algo.map(StreamHasher::new);
     let mut total: u64 = 0;
-    while let Some(bytes) = crate::mirror::next_chunk(&mut resp).await? {
-        out.write_all(&bytes).await?;
-        if let Some(h) = hasher.as_mut() {
-            h.update(&bytes);
+    loop {
+        match crate::mirror::next_chunk(&mut resp).await {
+            Ok(Some(bytes)) => {
+                out.write_all(&bytes).await?;
+                if let Some(h) = hasher.as_mut() {
+                    h.update(&bytes);
+                }
+                total += bytes.len() as u64;
+            }
+            Ok(None) => break,
+            Err(e) => {
+                crate::mirror::mark_host_failed(url);
+                return Err(e);
+            }
         }
-        total += bytes.len() as u64;
     }
     out.flush().await?;
     Ok((total, hasher.map(StreamHasher::finalize_hex)))
@@ -438,45 +448,62 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
             .map_err(|e| Error::Other(crate::error::io_context(&e, parent)))?;
     }
 
-    // ②③ 分片快路径：size 已知、> 阈值、候选首个源（镜像优先）支持 Range。
-    if let (Source::Url(url), Some(size)) = (&task.source, task.size) {
+    // 候选源按 FCL 风格健康 + 测速延迟排序（镜像优先、快源自动置顶、故障源排尾）。
+    let ordered_urls = match &task.source {
+        Source::Local(_) => Vec::new(),
+        Source::Url(u) => crate::mirror::order_by_health(crate::mirror::candidates(u)),
+    };
+
+    // ②③ 分片快路径：size 已知且 > 阈值时，用当前最优健康候选尝试 Range 分片并发下载；
+    // 校验失败则标记该候选源失败并回退到完整候选链。
+    if let (Source::Url(_), Some(size)) = (&task.source, task.size) {
         if size > BIG_FILE_BYTES {
-            match try_chunked_download(&client, url, size, &part).await {
-                Ok(()) => {
-                    crate::eventlog::event(
-                        "DL",
-                        &format!("分片下载完成：{}（{}，64 片内并发）", task.label, url),
-                    );
-                    return verify_and_commit(&task, &part)
-                        .await
-                        .map(|len| (len, false));
-                }
-                Err(e) => {
-                    crate::eventlog::warn(
-                        "DL",
-                        &format!("分片下载不可用，回退整流：{}（{e}）", task.label),
-                    );
-                    let _ = tokio::fs::remove_file(&part).await;
+            if let Some(best_url) = ordered_urls.first() {
+                match try_chunked_download(&client, best_url, size, &part).await {
+                    Ok(()) => {
+                        match verify_and_commit(&task, &part).await {
+                            Ok(len) => {
+                                crate::eventlog::event(
+                                    "DL",
+                                    &format!("分片下载完成：{}（{}，64 片内并发）", task.label, best_url),
+                                );
+                                return Ok((len, false));
+                            }
+                            Err(e) => {
+                                crate::mirror::mark_host_failed(best_url);
+                                crate::eventlog::warn(
+                                    "DL",
+                                    &format!("分片下载校验失败，切回候选链：{}（{e}）", task.label),
+                                );
+                                let _ = tokio::fs::remove_file(&part).await;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        crate::eventlog::warn(
+                            "DL",
+                            &format!("分片下载不可用，回退整流：{}（{e}）", task.label),
+                        );
+                        let _ = tokio::fs::remove_file(&part).await;
+                    }
                 }
             }
         }
     }
 
-    // 镜像回退重试策略：候选源（镜像优先 + 直连兑底）逐个尝试为第一轮，
-    // 全部失败后整体重试一轮（应对瞬时网络抖动）。任一候选成功即返回。
-    let urls = match &task.source {
-        Source::Local(_) => Vec::new(),
-        Source::Url(u) => crate::mirror::candidates(u),
-    };
-
+    // FCL FileDownloadTask 风格候选链重试：逐候选直发，任一候选在连接/流读取/SHA 校验
+    // 失败时立即标记该候选冷却并无缝切到下一候选，全部失败后再做一轮瞬态重试。
     let mut last_err: Option<Error> = None;
     for round in 0..2u8 {
         if round > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         }
         let sources: Vec<Source> = match &task.source {
             Source::Local(_) => vec![task.source.clone()],
-            Source::Url(_) => urls.iter().map(|u| Source::Url(u.clone())).collect(),
+            Source::Url(u) => crate::mirror::order_by_health(crate::mirror::candidates(u))
+                .into_iter()
+                .map(Source::Url)
+                .collect(),
         };
         let hash_algo = task.hash.as_ref().map(|h| h.algo);
         for src in sources {
@@ -494,6 +521,9 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
                     {
                         Ok(len) => return Ok((len, false)),
                         Err(e) => {
+                            if let Source::Url(u) = &src {
+                                crate::mirror::mark_host_failed(u);
+                            }
                             last_err = Some(e);
                         }
                     }

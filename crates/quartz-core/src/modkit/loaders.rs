@@ -11,6 +11,39 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::modkit::LoaderVersion;
 
+/// FCL `ComponentVersionList` 风格内存缓存（5 分钟 TTL）：按 URL 缓存元数据文本，
+/// 避免反复展开同一 MC 版本的 Fabric / Quilt / Forge / NeoForge / OptiFine 列表时重复拉网。
+const LOADER_META_CACHE_TTL_SECS: u64 = 300;
+
+fn loader_meta_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, String)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, String)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+async fn fetch_cached_text_fast(url: &str) -> Result<String> {
+    if let Ok(guard) = loader_meta_cache().lock() {
+        if let Some((at, text)) = guard.get(url) {
+            if at.elapsed() < std::time::Duration::from_secs(LOADER_META_CACHE_TTL_SECS) {
+                return Ok(text.clone());
+            }
+        }
+    }
+    let client = http_client();
+    let text = crate::mirror::get_text_fast(&client, url).await?;
+    if let Ok(mut guard) = loader_meta_cache().lock() {
+        if guard.len() >= 128 {
+            guard.retain(|_, (at, _)| {
+                at.elapsed() < std::time::Duration::from_secs(LOADER_META_CACHE_TTL_SECS)
+            });
+        }
+        guard.insert(url.to_string(), (std::time::Instant::now(), text.clone()));
+    }
+    Ok(text)
+}
+
+
 // ---------------------------------------------------------------------------
 // Fabric / Quilt（Fabric meta API v2、Quilt meta API v3）
 // ---------------------------------------------------------------------------
@@ -97,8 +130,7 @@ async fn list_meta_loaders(
     mc_version: &str,
     url: &str,
 ) -> Result<Vec<LoaderVersion>> {
-    let client = http_client();
-    let resp = match crate::mirror::get_text(&client, url).await {
+    let resp = match fetch_cached_text_fast(url).await {
         Ok(text) => text,
         Err(err) => {
             let msg = err.to_string();
@@ -120,8 +152,7 @@ async fn list_meta_loaders(
 }
 
 async fn profile_json(url: &str) -> Result<String> {
-    let client = http_client();
-    let text = crate::mirror::get_text(&client, url).await?;
+    let text = fetch_cached_text_fast(url).await?;
     // 基本校验：profile 必须声明 inheritsFrom 与 mainClass，否则安装后无法启动
     let v: serde_json::Value = serde_json::from_str(&text)?;
     if v.get("inheritsFrom").is_none() || v.get("mainClass").is_none() {
@@ -266,8 +297,7 @@ fn mc_major(mc_version: &str) -> String {
 }
 
 async fn fetch_text(url: &str) -> Result<String> {
-    let client = http_client();
-    crate::mirror::get_text(&client, url).await
+    fetch_cached_text_fast(url).await
 }
 
 // ---------------------------------------------------------------------------

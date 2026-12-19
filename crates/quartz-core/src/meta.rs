@@ -57,6 +57,40 @@ pub async fn fetch_version_manifest(client: &reqwest::Client) -> Result<VersionM
         }
     }
     let disk_cache = crate::paths::minecraft_dir().join("version_manifest_v2.json");
+    // FCL / ZL2 风格冷启动快路径（stale-while-revalidate）：
+    // 若本地磁盘清单在 1 小时内更新过，先立即毫秒级返回并异步触发后台竞速刷新。
+    if let Ok(meta) = std::fs::metadata(&disk_cache) {
+        if let Ok(modified) = meta.modified() {
+            if modified
+                .elapsed()
+                .map(|age| age < std::time::Duration::from_secs(3600))
+                .unwrap_or(false)
+            {
+                if let Ok(cached_text) = std::fs::read_to_string(&disk_cache) {
+                    if let Ok(parsed) = parse_version_manifest(&cached_text) {
+                        if let Ok(mut guard) = manifest_cache().lock() {
+                            *guard = Some((std::time::Instant::now(), parsed.clone()));
+                        }
+                        let bg_client = client.clone();
+                        let bg_path = disk_cache.clone();
+                        tokio::spawn(async move {
+                            if let Ok(fresh_text) =
+                                crate::mirror::get_text_fast(&bg_client, VERSION_MANIFEST_URL).await
+                            {
+                                if let Ok(fresh_parsed) = parse_version_manifest(&fresh_text) {
+                                    if let Ok(mut guard) = manifest_cache().lock() {
+                                        *guard = Some((std::time::Instant::now(), fresh_parsed));
+                                    }
+                                    let _ = std::fs::write(&bg_path, &fresh_text);
+                                }
+                            }
+                        });
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
+    }
     // 并发竞速拉取（BMCLAPI 与 Mojang 官方并行，先到先得）；失败时回退本地磁盘缓存。
     match crate::mirror::get_text_fast(client, VERSION_MANIFEST_URL).await {
         Ok(text) => {

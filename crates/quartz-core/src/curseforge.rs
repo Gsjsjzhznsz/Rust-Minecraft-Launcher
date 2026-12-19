@@ -1,52 +1,95 @@
-//! CurseForge 聚合内容生态：搜索 / 项目 / 版本文件 / 安装（参照实现 双平台下载页同款）。
+//! CurseForge 聚合内容生态：免 Key 镜像 + 官方直连双路引擎（参考 Prisma2 `CurseForgeAPI.m`
+//! Task162/169/171/211 + FCL `CurseForgeRemoteModRepository`）。
 //!
-//! 对标 参照实现 `game/download/addon/platform/curseforge`（CurseForgeAPI.kt +
-//! CurseForgeSearcher.kt）：官方源 `api.curseforge.com/v1` 需 x-api-key；
-//! MCIM 公共镜像 `mod.mcimirror.top/curseforge/v1` 免 key（参照实现 MCIMMirror.kt
-//! 同款镜像位）。本模块默认镜像优先 + 官方兜底（官方在无 key 时自然失败回退），
-//! 策略档位（自动/官方/镜像）由 [`crate::settings`] 的 addon_source 控制。
-//!
-//! - 搜索：`/mods/search`，classId + categoryId + searchFilter + gameVersion +
-//!   sortField + modLoaderType + index + pageSize（参照实现 toCurseForgeRequest 同构）；
-//! - 项目：`/mods/{id}`；版本文件：`/mods/{id}/files`；
-//! - 下载：downloadUrl 的 edge.forgecdn.net 宿主替换为 MCIM CDN（参照实现
-//!   REPLACE_MIRROR_HOLDERS 同款），再走 [`crate::mirror`] 候选策略；
-//! - 安装：模组/资源包/光影 = 文件落对应目录；存档（worlds）= zip 解压到
-//!   saves/（CF 存档为压缩包，参照实现 同语义）；文件名已存在则跳过。
+//! 关键设计：
+//! - **免 Key 开箱即用**：无有效 API Key（含占位垃圾 key 过滤）时，无论设置档位如何均强制
+//!   走免 Key 的 MCIM 公共镜像（`mod.mcimirror.top/curseforge/v1`，不带 `x-api-key` 头）；
+//!   配置了合法 Key 时，支持官方 API（`api.curseforge.com/v1`）与镜像按健康/测速并行竞速；
+//! - **网关错误自愈**：识别 MCIM 偶发 HTTP 200 + `{"error":...,"code":500}` 假成功载荷，
+//!   自动瞬态重试 1 次，不静默返回空列表；
+//! - **参数规范**：搜索必传 `gameId=432` 与 `sortOrder=desc`，自动剥离快照/构建哈希后缀
+//!   （如 `26.3-0a78cefc` → `26.3`）；
+//! - **全套 CDN 镜像**：覆盖 `edge.forgecdn.net` / `mediafilez.forgecdn.net` /
+//!   `media.forgecdn.net` → MCIM CDN，失败自动回退官方 CDN。
 
-// CF REST API v1 的 JSON 字段为 camelCase（downloadCount / gameVersions 等），
-// 与 参照实现 CurseForgeData.kt 的 @SerialName 同款处理：模型字段保留 API 原名。
 #![allow(non_snake_case)]
 
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-/// CurseForge 官方 API（需 x-api-key；参照实现 内置 key，本项目不内置第三方凭据）。
+/// Minecraft 在 CurseForge 的固定 gameId。
+pub const MINECRAFT_GAME_ID: &str = "432";
+/// CurseForge 官方 API（需 x-api-key）。
 pub const OFFICIAL_API: &str = "https://api.curseforge.com/v1";
 /// MCIM 公共镜像（免 key；mcim-rust-api 项目的 CurseForge 代理）。
 pub const MCIM_API: &str = "https://mod.mcimirror.top/curseforge/v1";
-/// MCIM CDN（替换 edge.forgecdn.net 的文件下载宿主；v0.2.39 起归一到
-/// mirror::MCIM_CDN —— 双源易漂移）。
+/// MCIM CDN（替换 forgecdn 宿主）。
 pub use crate::mirror::MCIM_CDN;
-/// CurseForge 文件 CDN 宿主。
+/// CurseForge 主 CDN 宿主。
 pub const FORGECDN_HOST: &str = "https://edge.forgecdn.net";
-/// CurseForge 分页单页最大返回数量（参照实现 CURSEFORGE_MAX_PAGE_SIZE 同款）。
+/// CurseForge 其他常见 CDN 宿主（Prisma2 `PLMirrorCenter.m` 同表）。
+const FORGECDN_HOSTS: &[&str] = &[
+    "https://edge.forgecdn.net",
+    "https://mediafilez.forgecdn.net",
+    "https://media.forgecdn.net",
+];
+/// CurseForge 分页单页最大返回数量。
 pub const MAX_PAGE_SIZE: u32 = 50;
 
-/// 资源大类 → CurseForge classId（参照实现 CurseForgeClassID 枚举同款）。
+/// 判定是否为占位/垃圾 API Key（Prisma2 Task211 同表：CI 未配置 secret 时可能展开为
+/// `NULL` / `nil` / `((void *)0)`，带着它请求官方必 403 且阻断免 key 镜像回退）。
+pub fn is_placeholder_api_key(raw: &str) -> bool {
+    let k = raw.trim();
+    k.is_empty()
+        || k.eq_ignore_ascii_case("null")
+        || k.eq_ignore_ascii_case("nil")
+        || k == "(nil)"
+        || k == "0"
+        || k == "((void *)0)"
+        || k.starts_with("((void")
+        || k == "CONFIG_CURSEFORGE_API_KEY"
+}
+
+/// 读取有效的 CurseForge API Key（剔除占位垃圾 key）。
+pub fn configured_api_key() -> Option<String> {
+    crate::settings::load()
+        .curseforge_api_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !is_placeholder_api_key(k))
+}
+
+/// 规范化 CurseForge `gameVersion`（Prisma2 Task169 同算法）：
+/// 实例版本 id 可能带 7~8 位十六进制构建哈希后缀（如 `26.3-0a78cefc`），
+/// 传给 CF 精确匹配必空，自动剥掉该后缀；正常版本号原样保留。
+pub fn normalize_game_version(v: &str) -> String {
+    let trimmed = v.trim();
+    if let Some((prefix, suffix)) = trimmed.rsplit_once('-') {
+        if !prefix.is_empty()
+            && (7..=8).contains(&suffix.len())
+            && suffix.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return prefix.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// 资源大类 → CurseForge classId。
 pub fn class_id_for(kind: &str) -> Option<i64> {
     match kind {
         "mod" => Some(6),
         "modpack" => Some(4471),
         "resourcepack" => Some(12),
         "saves" => Some(17),
-        "shaderpack" => Some(6552),
+        "shaderpack" | "shader" => Some(6552),
+        "datapack" => Some(6945),
         _ => None,
     }
 }
 
-/// 排序字段 → CurseForge sortField 码（参照实现 PlatformSortField.curseforge 同款映射）。
+/// 排序字段 → CurseForge sortField 码。
 pub fn sort_code_for(sort: &str) -> i64 {
     match sort {
         "relevance" => 1,
@@ -58,7 +101,7 @@ pub fn sort_code_for(sort: &str) -> i64 {
     }
 }
 
-/// 加载器名 → CurseForge modLoaderType 码（参照实现 CurseForgeModLoader 枚举同款）。
+/// 加载器名 → CurseForge modLoaderType 码。
 pub fn loader_code_for(loader: &str) -> Option<i64> {
     match loader {
         "forge" => Some(1),
@@ -69,18 +112,21 @@ pub fn loader_code_for(loader: &str) -> Option<i64> {
     }
 }
 
-/// 按设置档位返回 API 基址候选（镜像优先 / 仅官方）。
+/// 按设置档位与 Key 状态返回 API 基址候选：
+/// - 无有效 Key（Prisma2 Task162/171）：强制走免 Key MCIM 镜像（官方无 key 必 403）；
+/// - 有有效 Key：`official` 仅官方，`auto`/`mirror` 返回镜像 + 官方供健康择优/竞速。
 pub fn api_bases() -> Vec<String> {
+    let has_key = configured_api_key().is_some();
     let addon_source = crate::settings::load()
         .addon_source
         .unwrap_or_else(|| "auto".into());
-    let official = OFFICIAL_API.to_string();
-    let mirror = MCIM_API.to_string();
+    if !has_key {
+        return vec![MCIM_API.to_string()];
+    }
     if addon_source == "official" {
-        vec![official]
+        vec![OFFICIAL_API.to_string()]
     } else {
-        // auto / mirror：镜像优先（参照实现 MirrorPriority.MIRROR_FIRST 同款）
-        vec![mirror, official]
+        vec![MCIM_API.to_string(), OFFICIAL_API.to_string()]
     }
 }
 
@@ -183,7 +229,7 @@ pub struct CfFile {
     pub fileLength: i64,
     #[serde(default)]
     pub downloadUrl: String,
-    /// 1=release 2=beta 3=alpha（参照实现 PlatformReleaseType 同款语义）
+    /// 1=release 2=beta 3=alpha
     #[serde(default)]
     pub releaseType: i64,
     #[serde(default)]
@@ -194,7 +240,6 @@ pub struct CfFile {
     pub isAlternate: bool,
 }
 
-/// FileFingerprint 等可选接口暂未用到，按需扩展。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CfFileResp {
     #[serde(default)]
@@ -205,78 +250,121 @@ pub struct CfFileResp {
 // 网络操作
 // ---------------------------------------------------------------------------
 
-/// 在候选基址上依次尝试 GET，第一个成功者返回 JSON（镜像失效自动回退官方）。
+/// 检测 MCIM 网关假 200 错误 JSON（Prisma2 Task169）：
+/// 响应无 `data` 且含 `error` 或 `code` 时视为上游瞬态故障。
+fn gateway_error_detail(val: &serde_json::Value) -> Option<String> {
+    let obj = val.as_object()?;
+    if obj.contains_key("data") || obj.contains_key("pagination") {
+        return None;
+    }
+    if obj.contains_key("error") || obj.contains_key("code") {
+        let detail = obj
+            .get("detail")
+            .and_then(|v| v.as_str())
+            .or_else(|| obj.get("error").and_then(|v| v.as_str()))
+            .unwrap_or("MCIM 上游网关瞬态错误");
+        return Some(detail.to_string());
+    }
+    None
+}
+
+async fn fetch_once<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    base: &str,
+    path: &str,
+    query: &[(&str, String)],
+    api_key: Option<&str>,
+    timeout_secs: u64,
+) -> std::result::Result<(T, u64), (Error, bool)> {
+    let started = Instant::now();
+    let mut req = client
+        .get(format!("{base}{path}"))
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(timeout_secs));
+    if base.starts_with(OFFICIAL_API) {
+        if let Some(k) = api_key {
+            req = req.header("x-api-key", k);
+        }
+    }
+    if !query.is_empty() {
+        req = req.query(query);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| (Error::from(e), false))?
+        .error_for_status()
+        .map_err(|e| (Error::from(e), false))?;
+    let bytes = tokio::time::timeout(Duration::from_secs(timeout_secs), resp.bytes())
+        .await
+        .map_err(|_| (Error::Other("CurseForge 响应体读取超时".into()), false))?
+        .map_err(|e| (Error::from(e), false))?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| (Error::Other(format!("CurseForge JSON 解析失败: {e}")), false))?;
+    if let Some(detail) = gateway_error_detail(&val) {
+        return Err((
+            Error::Other(format!("CurseForge 镜像网关错误：{detail}")),
+            true,
+        ));
+    }
+    let parsed: T = serde_json::from_value(val)
+        .map_err(|e| (Error::Other(format!("CurseForge 模型反序列化失败: {e}")), false))?;
+    Ok((parsed, started.elapsed().as_millis() as u64))
+}
+
+/// 在候选基址上获取 JSON：
+/// - 免 Key 路径：直走 MCIM 镜像（8s 超时，遇网关假 200 自动重试 1 次）；
+/// - 有 Key 且多健康候选：按健康/测速顺序依次或快速回退。
 async fn get_json<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client,
     path: &str,
     query: &[(&str, String)],
 ) -> Result<T> {
-    let key = crate::settings::load()
-        .curseforge_api_key
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty());
+    let key = configured_api_key();
+    let bases = crate::mirror::order_by_health(api_bases());
     let mut last_err: Option<Error> = None;
-    for base in crate::mirror::order_by_health(api_bases()) {
-        // 官方 API 无 key 必然 403，跳过避免浪费一次往返。
+
+    for base in bases {
         if base.starts_with(OFFICIAL_API) && key.is_none() {
             last_err = Some(Error::Other("未配置 CurseForge API Key".into()));
             continue;
         }
-        // MCIM 镜像已在冷却期且无官方 key 时直接快速失败（0ms 降级，不阻塞聚合搜索）。
+        // 细粒度冷却保护：仅当 `mod.mcimirror.top/curseforge` 桶自身冷却且无官方 key 时跳过，
+        // 避免 Modrinth 镜像故障误伤免 Key CF。
         if base == MCIM_API && crate::mirror::is_host_cooling(&base) && key.is_none() {
             return Err(Error::Other("CurseForge MCIM 镜像冷却中（快速降级）".into()));
         }
-        let timeout_secs = if base == MCIM_API { 3 } else { 6 };
-        let mut req = client
-            .get(format!("{base}{path}"))
-            .timeout(std::time::Duration::from_secs(timeout_secs));
-        if base.starts_with(OFFICIAL_API) {
-            if let Some(k) = &key {
-                req = req.header("x-api-key", k);
+        let timeout_secs = if base == MCIM_API { 8 } else { 6 };
+        match fetch_once::<T>(client, &base, path, query, key.as_deref(), timeout_secs).await {
+            Ok((parsed, rtt_ms)) => {
+                crate::mirror::record_host_rtt(&base, rtt_ms);
+                return Ok(parsed);
             }
-        }
-        req = req.query(query);
-        match req.send().await {
-            Ok(resp) => match resp.error_for_status() {
-                Ok(resp) => match tokio::time::timeout(
-                    std::time::Duration::from_secs(timeout_secs),
-                    resp.json::<T>(),
-                )
-                .await
-                {
-                    Ok(Ok(parsed)) => {
-                        crate::mirror::mark_host_ok(&base);
+            Err((err, is_gateway_transient)) => {
+                // Prisma2 Task169：MCIM 网关瞬态 500 载荷自动重试一次
+                if is_gateway_transient && base == MCIM_API {
+                    if let Ok((parsed, rtt_ms)) =
+                        fetch_once::<T>(client, &base, path, query, key.as_deref(), timeout_secs)
+                            .await
+                    {
+                        crate::mirror::record_host_rtt(&base, rtt_ms);
                         return Ok(parsed);
                     }
-                    Ok(Err(e)) => {
-                        crate::mirror::mark_host_failed(&base);
-                        last_err = Some(e.into());
-                    }
-                    Err(_) => {
-                        crate::mirror::mark_host_failed(&base);
-                        last_err = Some(Error::Other("CurseForge 响应体读取超时".into()));
-                    }
-                },
-                Err(e) => {
-                    crate::mirror::mark_host_failed(&base);
-                    last_err = Some(e.into());
                 }
-            },
-            Err(e) => {
                 crate::mirror::mark_host_failed(&base);
-                last_err = Some(e.into());
+                last_err = Some(err);
             }
         }
     }
     Err(Error::Other(format!(
-        "CurseForge 请求失败（镜像与官方源均已尝试）：{}",
+        "CurseForge 请求失败：{}",
         last_err
             .map(|e| e.to_string())
             .unwrap_or_else(|| "未知错误".into())
     )))
 }
 
-/// 搜索请求（参照实现 CurseForgeSearchRequest 同构字段）。
+/// 搜索请求。
 #[derive(Debug, Clone, Default)]
 pub struct CfSearchQuery {
     pub query: String,
@@ -289,7 +377,7 @@ pub struct CfSearchQuery {
     pub limit: u32,
 }
 
-/// 搜索项目（classId 必选；分类/加载器/游戏版本/排序可选）。
+/// 搜索项目（必带 `gameId=432`、`classId`、`sortOrder=desc`）。
 pub async fn search(client: &reqwest::Client, q: &CfSearchQuery) -> Result<SearchResp> {
     let class_id = class_id_for(&q.kind)
         .ok_or_else(|| Error::Other(format!("不支持的内容类型：{}", q.kind)))?;
@@ -298,25 +386,26 @@ pub async fn search(client: &reqwest::Client, q: &CfSearchQuery) -> Result<Searc
     let index = q.offset.to_string();
     let limit = q.limit.min(MAX_PAGE_SIZE).to_string();
     let mut query: Vec<(&str, String)> = vec![
+        ("gameId", MINECRAFT_GAME_ID.into()),
         ("classId", class_id),
-        ("searchFilter", q.query.trim().to_string()),
         ("sortField", sort),
-        // v0.2.42：显式 sortOrder=1（降序）——镜像/官方在缺省时按升序返回，
-        // 「最新发布/最近更新/下载量」全部变成最旧优先（用户实测「排序模式异常」，
-        // sortField=3 无 sortOrder 返回 2019 年最旧条目，本会话 MCIM 实证）。
-        ("sortOrder", "1".into()),
+        ("sortOrder", "desc".into()),
         ("index", index),
         ("pageSize", limit),
     ];
+    let trimmed_q = q.query.trim();
+    if !trimmed_q.is_empty() {
+        query.push(("searchFilter", trimmed_q.to_string()));
+    }
     if q.categories.len() == 1 {
-        // CF 搜索一次只接受一个 categoryId（参照实现 同款：多选时取首个）
         if let Some(first) = q.categories.first() {
             query.push(("categoryId", first.clone()));
         }
     }
     if let Some(gv) = q.game_version.as_deref() {
-        if !gv.trim().is_empty() {
-            query.push(("gameVersion", gv.trim().to_string()));
+        let norm = normalize_game_version(gv);
+        if !norm.is_empty() {
+            query.push(("gameVersion", norm));
         }
     }
     if let Some(l) = &q.loader {
@@ -340,7 +429,7 @@ struct CfProjectResp {
     data: CfProject,
 }
 
-/// 项目版本文件列表（可按游戏版本 / 加载器过滤，参照实现 getVersions 同构）。
+/// 项目版本文件列表（可按游戏版本 / 加载器过滤）。
 pub async fn versions(
     client: &reqwest::Client,
     project_id: i64,
@@ -353,8 +442,9 @@ pub async fn versions(
         ("pageSize", MAX_PAGE_SIZE.to_string()),
     ];
     if let Some(gv) = game_version {
-        if !gv.trim().is_empty() {
-            query.push(("gameVersion", gv.trim().to_string()));
+        let norm = normalize_game_version(gv);
+        if !norm.is_empty() {
+            query.push(("gameVersion", norm));
         }
     }
     if let Some(l) = loader {
@@ -384,14 +474,14 @@ pub async fn file_detail(
 // 下载与安装
 // ---------------------------------------------------------------------------
 
-/// forgecdn 宿主 → MCIM CDN（参照实现 REPLACE_MIRROR_HOLDERS 同款：整段前缀替换，
-/// 保留 /files/... 路径）。其余 URL 原样返回。
+/// forgecdn 宿主（edge / mediafilez / media）→ MCIM CDN，失败回退原始官方 CDN。
 pub fn map_mcim_mirror(url: &str) -> Vec<String> {
-    if let Some(rest) = url.strip_prefix(FORGECDN_HOST) {
-        vec![format!("{MCIM_CDN}{rest}"), url.to_string()]
-    } else {
-        vec![url.to_string()]
+    for host in FORGECDN_HOSTS {
+        if let Some(rest) = url.strip_prefix(host) {
+            return vec![format!("{MCIM_CDN}{rest}"), url.to_string()];
+        }
     }
+    vec![url.to_string()]
 }
 
 /// 安装进度回调载荷。
@@ -411,7 +501,7 @@ pub struct CfInstallReport {
     pub skipped: Vec<String>,
 }
 
-/// 下载一个 CF 文件到 dest_dir（downloadUrl 走 MCIM 镜像候选；已存在跳过）。
+/// 下载一个 CF 文件到 dest_dir（downloadUrl 按健康/测速走 MCIM 镜像候选；已存在跳过）。
 /// 存档（kind == "saves"）为 zip 包：解压到 dest_dir/<zip去后缀>/。
 async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
     client: &reqwest::Client,
@@ -423,7 +513,7 @@ async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
     if file.downloadUrl.is_empty() {
         return Err(Error::Other(format!("文件 {} 无下载地址", file.id)));
     }
-    let urls = map_mcim_mirror(&file.downloadUrl);
+    let urls = crate::mirror::order_by_health(map_mcim_mirror(&file.downloadUrl));
     let filename = if file.fileName.is_empty() {
         format!("cf-{}.bin", file.id)
     } else {
@@ -435,33 +525,30 @@ async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
         total: 0,
         file: filename.clone(),
     });
-    // 手动候选下载（downloadUrl 非标准源列表，不用 mirror::get_stream）
     let mut last_err: Option<Error> = None;
     let mut bytes: Vec<u8> = Vec::new();
     for u in &urls {
-        match client.get(u).send().await {
-            Ok(resp) => match resp.error_for_status() {
-                Ok(mut resp) => {
-                    let mut buf = Vec::new();
-                    loop {
-                        match crate::mirror::next_chunk(&mut resp).await {
-                            Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
-                            Ok(None) => break,
-                            Err(e) => {
-                                last_err = Some(e);
-                                buf.clear();
-                                break;
-                            }
+        match crate::mirror::get_stream_direct(client, u).await {
+            Ok(mut resp) => {
+                let mut buf = Vec::new();
+                loop {
+                    match crate::mirror::next_chunk(&mut resp).await {
+                        Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
+                        Ok(None) => break,
+                        Err(e) => {
+                            crate::mirror::mark_host_failed(u);
+                            last_err = Some(e);
+                            buf.clear();
+                            break;
                         }
                     }
-                    if !buf.is_empty() {
-                        bytes = buf;
-                        break;
-                    }
                 }
-                Err(e) => last_err = Some(e.into()),
-            },
-            Err(e) => last_err = Some(e.into()),
+                if !buf.is_empty() {
+                    bytes = buf;
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(e),
         }
     }
     if bytes.is_empty() {
@@ -474,7 +561,6 @@ async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
     }
 
     if kind == "saves" {
-        // 存档 zip：解压到 <saves>/<名>/（zip 根即世界目录或含单层目录皆兼容）
         let world_name = filename.trim_end_matches(".zip");
         let world_dir: PathBuf = dest_dir.join(world_name);
         if world_dir.exists() {
@@ -484,7 +570,6 @@ async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
         let cursor = std::io::Cursor::new(&bytes);
         let mut archive = zip::ZipArchive::new(cursor)
             .map_err(|e| Error::Other(format!("存档压缩包打开失败：{e}")))?;
-        // zip 根若为单层目录则剥掉（CF 世界包两种形状都兼容）
         let strip_prefix: Option<String> = {
             let names: Vec<String> = (0..archive.len())
                 .filter_map(|i| archive.file_names().nth(i).map(|s| s.to_string()))
@@ -494,7 +579,7 @@ async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
             let all_share_root =
                 !root.is_empty() && names.iter().all(|n| n.starts_with(&format!("{root}/")));
             let has_root_level_dat = names.iter().any(|n| n == "level.dat");
-            if all_share_root && !names.iter().any(|n| n == "level.dat") {
+            if all_share_root && !has_root_level_dat {
                 Some(root)
             } else if has_root_level_dat {
                 None
@@ -535,7 +620,6 @@ async fn download_cf_file<F: FnMut(CfInstallProgress) + Send>(
 }
 
 /// 安装：本体文件 + 用户勾选的依赖文件，全部落到同一目录。
-/// （参照实现 DownloadDialog 语义：依赖勾选由 UI 层给出，勾选即安装。）
 pub async fn install_files<F: FnMut(CfInstallProgress) + Send>(
     client: &reqwest::Client,
     main: CfFile,
@@ -587,12 +671,12 @@ mod tests {
         assert_eq!(class_id_for("resourcepack"), Some(12));
         assert_eq!(class_id_for("saves"), Some(17));
         assert_eq!(class_id_for("shaderpack"), Some(6552));
+        assert_eq!(class_id_for("shader"), Some(6552));
         assert_eq!(class_id_for("nope"), None);
     }
 
     #[test]
     fn sort_codes_match_reference_platform_sort_field() {
-        // 参照实现 PlatformSortField：RELEVANCE="1" DOWNLOADS="6" POPULARITY="2" NEWEST="11" UPDATED="3"
         assert_eq!(sort_code_for("relevance"), 1);
         assert_eq!(sort_code_for("downloads"), 6);
         assert_eq!(sort_code_for("popularity"), 2);
@@ -602,7 +686,6 @@ mod tests {
 
     #[test]
     fn loader_codes_match_reference() {
-        // 参照实现 CurseForgeModLoader：FORGE(1) FABRIC(4) QUILT(5) NEOFORGE(6)
         assert_eq!(loader_code_for("forge"), Some(1));
         assert_eq!(loader_code_for("fabric"), Some(4));
         assert_eq!(loader_code_for("quilt"), Some(5));
@@ -611,16 +694,42 @@ mod tests {
     }
 
     #[test]
-    fn mcim_mirror_remaps_forgecdn() {
-        // 参照实现 mapMCIMMirrorUrls：https://edge.forgecdn.net -> https://mod.mcimirror.top（保留路径）
-        let urls = map_mcim_mirror("https://edge.forgecdn.net/files/4000/100/mod.jar");
-        assert_eq!(urls[0], "https://mod.mcimirror.top/files/4000/100/mod.jar");
-        assert!(urls[0].starts_with(MCIM_CDN));
-        assert_eq!(urls[1], "https://edge.forgecdn.net/files/4000/100/mod.jar");
-        let urls = map_mcim_mirror("https://mediafile.forgecdn.net/other.jar");
-        assert_eq!(
-            urls,
-            vec!["https://mediafile.forgecdn.net/other.jar".to_string()]
-        );
+    fn placeholder_api_keys_are_rejected() {
+        assert!(is_placeholder_api_key(""));
+        assert!(is_placeholder_api_key("NULL"));
+        assert!(is_placeholder_api_key("nil"));
+        assert!(is_placeholder_api_key("((void *)0)"));
+        assert!(!is_placeholder_api_key("$2a$10$realKeyExample123456"));
+    }
+
+    #[test]
+    fn normalize_game_version_strips_build_hash_only() {
+        assert_eq!(normalize_game_version("26.3-0a78cefc"), "26.3");
+        assert_eq!(normalize_game_version("1.21.4"), "1.21.4");
+        assert_eq!(normalize_game_version("1.20.1-1.2.3"), "1.20.1-1.2.3");
+    }
+
+    #[test]
+    fn gateway_error_json_is_detected() {
+        let err_json = serde_json::json!({
+            "error": "Internal Server Error",
+            "code": 500,
+            "detail": "upstream 403"
+        });
+        assert!(gateway_error_detail(&err_json).is_some());
+        let ok_json = serde_json::json!({ "data": [], "pagination": {} });
+        assert!(gateway_error_detail(&ok_json).is_none());
+    }
+
+    #[test]
+    fn mcim_mirror_remaps_all_forgecdn_hosts() {
+        for host in FORGECDN_HOSTS {
+            let u = format!("{host}/files/4000/100/mod.jar");
+            let urls = map_mcim_mirror(&u);
+            assert_eq!(urls[0], "https://mod.mcimirror.top/files/4000/100/mod.jar");
+            assert_eq!(urls[1], u);
+        }
+        let other = "https://other.example.com/file.jar";
+        assert_eq!(map_mcim_mirror(other), vec![other.to_string()]);
     }
 }
