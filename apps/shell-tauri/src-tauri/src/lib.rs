@@ -2142,7 +2142,7 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
                 .java_version
                 .as_ref()
                 .map(|j| j.major_version)
-                .unwrap_or(17),
+                .unwrap_or_else(|| modkit::loader_requires_jvm_major("", &version.id)),
         ),
         java_path: None,
         window: None,
@@ -6423,14 +6423,14 @@ fn launch_preflight(version_id: String) -> serde_json::Value {
     let java_major = runtime::normalize_java_major(
         chain_ok
             .as_ref()
-            .map(|r| {
-                r.version
-                    .java_version
+            .and_then(|r| r.version.java_version.as_ref().map(|j| j.major_version))
+            .unwrap_or_else(|| {
+                let mc = chain_ok
                     .as_ref()
-                    .map(|j| j.major_version)
-                    .unwrap_or(17)
-            })
-            .unwrap_or(17),
+                    .map(|r| r.jar_version.as_str())
+                    .unwrap_or(version_id.as_str());
+                modkit::loader_requires_jvm_major("", mc)
+            }),
     );
     let jar_installed = chain_ok
         .as_ref()
@@ -6774,7 +6774,7 @@ fn build_plan_for(
             .java_version
             .as_ref()
             .map(|j| j.major_version)
-            .unwrap_or(17),
+            .unwrap_or_else(|| modkit::loader_requires_jvm_major("", &resolved.jar_version)),
     );
 
     let ctx = instance::standard_rules_ctx();
