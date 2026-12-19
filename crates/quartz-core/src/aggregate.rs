@@ -338,10 +338,30 @@ pub async fn search_java(
         limit,
     };
 
-    let (cf_res, mr_res) = tokio::join!(
-        curseforge::search(client, &cf_query),
-        modrinth::search(client, &mr_query)
-    );
+    // 并行查询 CurseForge 与 Modrinth；一旦 Modrinth 先返回成功，最多再给 CurseForge
+    // 1.2 秒宽限，超时立即降级展示 Modrinth（避免慢/失效镜像拖死整页 8–15 秒）。
+    let cf_fut = curseforge::search(client, &cf_query);
+    let mr_fut = modrinth::search(client, &mr_query);
+    tokio::pin!(cf_fut);
+    tokio::pin!(mr_fut);
+
+    let (cf_res, mr_res) = tokio::select! {
+        mr = &mut mr_fut => {
+            let cf = if mr.is_ok() {
+                match tokio::time::timeout(std::time::Duration::from_millis(1200), &mut cf_fut).await {
+                    Ok(res) => res,
+                    Err(_) => Err(Error::Other("CurseForge 响应超时，已快速降级".into())),
+                }
+            } else {
+                (&mut cf_fut).await
+            };
+            (cf, mr)
+        }
+        cf = &mut cf_fut => {
+            let mr = (&mut mr_fut).await;
+            (cf, mr)
+        }
+    };
 
     let mut warnings = Vec::new();
     let mut per_source_totals = BTreeMap::new();

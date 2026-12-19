@@ -211,10 +211,22 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     path: &str,
     query: &[(&str, String)],
 ) -> Result<T> {
-    let key = crate::settings::load().curseforge_api_key;
+    let key = crate::settings::load()
+        .curseforge_api_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
     let mut last_err: Option<Error> = None;
-    for base in api_bases() {
-        let timeout_secs = if base == MCIM_API { 8 } else { 15 };
+    for base in crate::mirror::order_by_health(api_bases()) {
+        // 官方 API 无 key 必然 403，跳过避免浪费一次往返。
+        if base.starts_with(OFFICIAL_API) && key.is_none() {
+            last_err = Some(Error::Other("未配置 CurseForge API Key".into()));
+            continue;
+        }
+        // MCIM 镜像已在冷却期且无官方 key 时直接快速失败（0ms 降级，不阻塞聚合搜索）。
+        if base == MCIM_API && crate::mirror::is_host_cooling(&base) && key.is_none() {
+            return Err(Error::Other("CurseForge MCIM 镜像冷却中（快速降级）".into()));
+        }
+        let timeout_secs = if base == MCIM_API { 3 } else { 6 };
         let mut req = client
             .get(format!("{base}{path}"))
             .timeout(std::time::Duration::from_secs(timeout_secs));
@@ -226,10 +238,34 @@ async fn get_json<T: serde::de::DeserializeOwned>(
         req = req.query(query);
         match req.send().await {
             Ok(resp) => match resp.error_for_status() {
-                Ok(resp) => return Ok(resp.json::<T>().await?),
-                Err(e) => last_err = Some(e.into()),
+                Ok(resp) => match tokio::time::timeout(
+                    std::time::Duration::from_secs(timeout_secs),
+                    resp.json::<T>(),
+                )
+                .await
+                {
+                    Ok(Ok(parsed)) => {
+                        crate::mirror::mark_host_ok(&base);
+                        return Ok(parsed);
+                    }
+                    Ok(Err(e)) => {
+                        crate::mirror::mark_host_failed(&base);
+                        last_err = Some(e.into());
+                    }
+                    Err(_) => {
+                        crate::mirror::mark_host_failed(&base);
+                        last_err = Some(Error::Other("CurseForge 响应体读取超时".into()));
+                    }
+                },
+                Err(e) => {
+                    crate::mirror::mark_host_failed(&base);
+                    last_err = Some(e.into());
+                }
             },
-            Err(e) => last_err = Some(e.into()),
+            Err(e) => {
+                crate::mirror::mark_host_failed(&base);
+                last_err = Some(e.into());
+            }
         }
     }
     Err(Error::Other(format!(

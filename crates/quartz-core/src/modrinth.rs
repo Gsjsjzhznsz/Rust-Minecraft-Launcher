@@ -44,7 +44,7 @@ where
 }
 
 /// 在候选基址上依次尝试 GET，第一个成功者返回 JSON（镜像失效、超时或包体解码失败时自动重试/回退官方）。
-async fn get_json<T: serde::de::DeserializeOwned>(
+async fn get_json<T: serde::de::DeserializeOwned + Send + 'static>(
     client: &reqwest::Client,
     path: &str,
     query: &[(&str, String)],
@@ -53,39 +53,68 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     get_json_from_bases(&bases, client, path, query).await
 }
 
-async fn get_json_from_bases<T: serde::de::DeserializeOwned>(
+async fn get_json_from_bases<T: serde::de::DeserializeOwned + Send + 'static>(
     bases: &[String],
     client: &reqwest::Client,
     path: &str,
     query: &[(&str, String)],
 ) -> Result<T> {
+    let ordered = crate::mirror::order_by_health(bases.to_vec());
+    // 健康源并发竞速（如 MCIM 与官方 api.modrinth.com 并行），首个成功解码者立即返回并取消慢源；
+    // 若仅有 1 个健康源（其余在冷却期），直接单源直发，实现毫秒级响应。
+    let healthy: Vec<String> = ordered
+        .iter()
+        .filter(|b| !crate::mirror::is_host_cooling(b))
+        .cloned()
+        .collect();
+    let targets = if healthy.is_empty() { ordered } else { healthy };
+
+    let mut set: tokio::task::JoinSet<(String, Result<T>)> = tokio::task::JoinSet::new();
+    for base in targets {
+        let c = client.clone();
+        let url = format!("{base}{path}");
+        let q = query
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect::<Vec<_>>();
+        let timeout_secs = if base == MCIM_API { 5 } else { 8 };
+        set.spawn(async move {
+            let res = async {
+                let mut req = c
+                    .get(&url)
+                    .timeout(std::time::Duration::from_secs(timeout_secs));
+                if !q.is_empty() {
+                    req = req.query(&q);
+                }
+                let resp = req.send().await?.error_for_status()?;
+                let bytes = tokio::time::timeout(
+                    std::time::Duration::from_secs(timeout_secs),
+                    resp.bytes(),
+                )
+                .await
+                .map_err(|_| Error::Other("读取 Modrinth 响应超时".into()))??;
+                serde_json::from_slice::<T>(&bytes)
+                    .map_err(|e| Error::Other(format!("JSON 解析失败: {e}")))
+            }
+            .await;
+            (base, res)
+        });
+    }
+
     let mut last_err: Option<Error> = None;
-    for base in bases {
-        let timeout_secs = if base == MCIM_API { 15 } else { 30 };
-        for attempt in 0..2 {
-            let mut req = client
-                .get(format!("{base}{path}"))
-                .timeout(std::time::Duration::from_secs(timeout_secs));
-            if !query.is_empty() {
-                req = req.query(query);
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((base, Ok(parsed))) => {
+                crate::mirror::mark_host_ok(&base);
+                set.abort_all();
+                return Ok(parsed);
             }
-            match req.send().await {
-                Ok(resp) => match resp.error_for_status() {
-                    Ok(resp) => match resp.bytes().await {
-                        Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
-                            Ok(parsed) => return Ok(parsed),
-                            Err(e) => {
-                                last_err = Some(Error::Other(format!("JSON 解析失败: {e}")))
-                            }
-                        },
-                        Err(e) => last_err = Some(e.into()),
-                    },
-                    Err(e) => last_err = Some(e.into()),
-                },
-                Err(e) => last_err = Some(e.into()),
+            Ok((base, Err(e))) => {
+                crate::mirror::mark_host_failed(&base);
+                last_err = Some(e);
             }
-            if attempt == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Err(e) => {
+                last_err = Some(Error::Other(format!("Modrinth 竞速任务异常：{e}")));
             }
         }
     }
@@ -254,8 +283,13 @@ pub fn build_facets(
     game_versions: &[String],
     categories: &[String],
 ) -> serde_json::Value {
+    // Modrinth API 的光影类型名为 `shader`（而非 UI 内部统一名 `shaderpack`）。
+    let mr_type = match project_type {
+        "shaderpack" => "shader",
+        other => other,
+    };
     let mut facets: Vec<serde_json::Value> =
-        vec![serde_json::json!([format!("project_type:{project_type}")])];
+        vec![serde_json::json!([format!("project_type:{mr_type}")])];
     if !loaders.is_empty() {
         facets.push(serde_json::json!(loaders
             .iter()
@@ -514,6 +548,8 @@ mod tests {
     #[test]
     fn facets_categories_shape() {
         /* 参照实现 搜索筛选卡同款：分类 facet 为多选同组 OR 语义 */
+        let sh = build_facets("shaderpack", &[], &[], &[]);
+        assert_eq!(sh[0], serde_json::json!(["project_type:shader"]));
         let v = build_facets("modpack", &[], &[], &["technology".into(), "magic".into()]);
         let arr = v.as_array().unwrap();
         assert_eq!(arr.len(), 2);
