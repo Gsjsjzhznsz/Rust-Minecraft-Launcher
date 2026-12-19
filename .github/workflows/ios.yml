@@ -347,6 +347,51 @@ jobs:
           }
           rm -rf "$APPDIR/ios-lwjgl"
           cp -R apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl "$APPDIR/ios-lwjgl"
+          # ANGLE libEGL.dylib 运行期固定 dlopen("<app>/Frameworks/libGLESv2.framework/libGLESv2")，
+          # 且 libgl4eszl2 / libtinygl4angle / libMoltenVK 依赖 @rpath/*.framework/*；
+          # 随包写入标准 .framework（含 Info.plist）并 ldid -S 伪签，消除 eglGetDisplay 崩溃。
+          bundle_ios_framework() {
+            local FW_NAME="$1"
+            local SRC_DYLIB="$2"
+            local FW_ID="$3"
+            local FW_DIR="$APPDIR/Frameworks/${FW_NAME}.framework"
+            test -f "$SRC_DYLIB" || { echo "::error::缺少 framework 源库：$SRC_DYLIB"; exit 1; }
+            mkdir -p "$FW_DIR"
+            cp "$SRC_DYLIB" "$FW_DIR/$FW_NAME"
+            cat > "$FW_DIR/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>${FW_NAME}</string>
+  <key>CFBundleIdentifier</key>
+  <string>${FW_ID}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>${FW_NAME}</string>
+  <key>CFBundlePackageType</key>
+  <string>FMWK</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>MinimumOSVersion</key>
+  <string>14.0</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>iPhoneOS</string>
+  </array>
+</dict>
+</plist>
+PLIST
+            ldid -S "$FW_DIR/$FW_NAME"
+          }
+          bundle_ios_framework "libGLESv2" "apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libGLESv2.dylib" "com.quartz.framework.libGLESv2"
+          bundle_ios_framework "libEGL" "apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libEGL.dylib" "com.quartz.framework.libEGL"
+          bundle_ios_framework "MoltenVK" "apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libMoltenVK.dylib" "com.quartz.framework.MoltenVK"
+          test -f "$APPDIR/Frameworks/libGLESv2.framework/libGLESv2" || { echo "::error::libGLESv2.framework 未生成"; exit 1; }
           # 注入 iOS arm64 libjnidispatch.dylib（ABI 6 / ABI 7）与 MacosUtil 兼容 Agent，
           # 随后随下方循环一并完成 ldid -S 伪签（AltStore/SideStore 导入重签会自动覆盖）。
           test -f .ios-jna-stage/jna/6/libjnidispatch.dylib || { echo "::error::缺少 iOS JNA ABI 6 libjnidispatch.dylib"; exit 1; }
