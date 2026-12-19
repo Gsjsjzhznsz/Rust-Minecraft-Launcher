@@ -1,16 +1,15 @@
 #pragma once
-// The current allowlist has one vanilla client per Java major. Add an
-// explicit version key before admitting two clients on the same runtime.
+#include <string.h>
 typedef struct {
-    const char *version;
-    const char *assetIndex;
-    int lwjgl341;
+    const char *version, *assetIndex;
+    int lwjgl341, sdl, java;
 } QuartzTarget;
-static inline QuartzTarget quartzTarget(int major) {
-    switch(major) {
-        case 17: return (QuartzTarget){"1.20.1","5",0};
-        case 21: return (QuartzTarget){"1.21.11","29",0};
-        case 25: return (QuartzTarget){"26.2","32",1};
-        default: return (QuartzTarget){0};
-    }
+static inline QuartzTarget quartzTarget(const char *version,int major) {
+    static const QuartzTarget targets[]={
+        {"1.20.1","5",0,0,17},{"1.21.11","29",0,0,21},
+        {"26.2","32",1,0,25},{"26.3","34",1,1,25}
+    };
+    for(unsigned i=0;version && i<sizeof targets/sizeof *targets;i++)
+        if(major==targets[i].java && !strcmp(version,targets[i].version)) return targets[i];
+    return (QuartzTarget){0};
 }

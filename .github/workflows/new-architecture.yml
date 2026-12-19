@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q12L：Profile frame pacing and render workload across vanilla versions"
+run-name: "⚠️[PrivateTest]⚠️Q12M：Connect Minecraft 26.3 to SDL3 and the Quartz EGL surface"
 on:
   push:
     branches: ['新架构']
@@ -48,6 +48,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/quartz-lwjgl
           key: quartz-lwjgl-v1-${{ hashFiles('ios/q6b/lwjgl.sh') }}
+          restore-keys: quartz-lwjgl-v1-
 
       - name: Prepare pinned tools and verify native backend, Java 17 and JNI
         run: |
@@ -84,13 +85,15 @@ jobs:
           zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
           zip -qd "$RUNNER_TEMP/lwjgl-glfw-341.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class' 'org/lwjgl/glfw/GLFWVulkan*.class' 'org/lwjgl/glfw/Callbacks.class'
           python3 ios/q12/glfw341.py "$RUNNER_TEMP/GLFW.java"
-          clang -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" ios/tests/entry.c -o "$RUNNER_TEMP/host.dylib" &
+          zip -qd "$RUNNER_TEMP/lwjgl-sdl-341.jar" org/lwjgl/sdl/SDL.class
+          clang -dynamiclib -I"$RUNNER_TEMP" -I"$JDK/include" -I"$JDK/include/darwin" ios/tests/entry.c -o "$RUNNER_TEMP/host.dylib" &
           entry_pid=$!
           "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java ios/q6j/NativeWindow.java "$RUNNER_TEMP/PojavClassLoader.java"
           (
             mkdir -p "$RUNNER_TEMP/gl341"
-            "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl-341.jar:$RUNNER_TEMP/lwjgl-glfw-341.jar:$RUNNER_TEMP/lwjgl-opengl-341.jar" -d "$RUNNER_TEMP/gl341" "$RUNNER_TEMP/GLFW.java" ios/q12/GLFWVulkan.java ios/q12/Callbacks.java ios/q6b/GLCheck.java
-            "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck-341.jar" -C "$RUNNER_TEMP/gl341" .
+            "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl-341.jar:$RUNNER_TEMP/lwjgl-glfw-341.jar:$RUNNER_TEMP/lwjgl-opengl-341.jar" -d "$RUNNER_TEMP/gl341" "$RUNNER_TEMP/GLFW.java" ios/q12/GLFWVulkan.java ios/q12/Callbacks.java ios/q6b/GLCheck.java ios/q12/SDL.java
+            "$JDK/bin/jar" uf "$RUNNER_TEMP/lwjgl-sdl-341.jar" -C "$RUNNER_TEMP/gl341" org/lwjgl/sdl
+            "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck-341.jar" -C "$RUNNER_TEMP/gl341" org/lwjgl/glfw -C "$RUNNER_TEMP/gl341" quartz
           ) & modern_pid=$!
           "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar:$RUNNER_TEMP/lwjgl-opengl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6j/GLFW.java ios/q6b/GLCheck.java
           "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" . & gl_jar=$!
@@ -109,7 +112,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q12L CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q12M CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -429,10 +432,11 @@ jobs:
           ldid -S "$APPDIR/Frameworks/liblwjgl.dylib"
           JNI="$APPDIR/Frameworks/libQuartzProbe.dylib"
           xcrun clang -target arm64-apple-ios14.0 -dynamiclib -isysroot "$SDK" \
-            -I"$JDK/include" -I"$JDK/include/darwin" -install_name @rpath/libQuartzProbe.dylib \
+            -I"$RUNNER_TEMP" -I"$JDK/include" -I"$JDK/include/darwin" -install_name @rpath/libQuartzProbe.dylib \
             ios/q5/probe.c -o "$JNI"
           ldid -S "$JNI"
           xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
+          grep -w _Java_org_lwjgl_sdl_SDL_resolve "$RUNNER_TEMP/q5.exports"
           grep -w _Java_quartz_ios_runtime_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
           grep -w _Java_quartz_ios_runtime_QuartzProbe_render "$RUNNER_TEMP/q5.exports"
           grep -w _Java_quartz_ios_runtime_QuartzProbe_runEntry "$RUNNER_TEMP/q5.exports"
@@ -465,7 +469,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q12L-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q12M-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
@@ -475,6 +479,7 @@ jobs:
           for module in GLCheck lwjgl lwjgl-{glfw,opengl,openal,stb,tinyfd,freetype,shaderc,spvc,vma,vulkan,jemalloc}; do
             grep -Fq "/$module-341.jar" "$RUNNER_TEMP/ipa-files"
           done
+          grep -Fq "/lwjgl-sdl-341.jar" "$RUNNER_TEMP/ipa-files"
           grep -Fq '/Frameworks/lwjgl341/liblwjgl.dylib' "$RUNNER_TEMP/ipa-files"
           grep -Fq '/Frameworks/lwjgl341/liblwjgl_stb.dylib' "$RUNNER_TEMP/ipa-files"
           grep -E "/Frameworks/libSDL3[.]dylib$" "$RUNNER_TEMP/ipa-files"

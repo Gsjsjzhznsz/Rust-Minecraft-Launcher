@@ -22,6 +22,7 @@ schedule_fetch() {
     pids=()
   fi
 }
+schedule_fetch SDL3-devel-3.4.0-mingw.tar.gz sdl-headers.tar.gz 991cb59e28328a3e4598515e181011e5041f5111bae0ec83cca7eedfd25a1f86 https://www.libsdl.org/release
 schedule_fetch Natives/resources/Frameworks/libSDL3.dylib libSDL3.dylib 5f4558880be44b70f2c7e4402cc504374ac04a6b1a30044cbd1f5a48ab4c9bce https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/151f522214d29173514179d1ff1075bec935e6e3
 schedule_fetch JavaApp/src/launcher/net/kdt/pojavlaunch/PojavClassLoader.java PojavClassLoader.java 97d299b80c40c420d85f6e7f724e9a2b1100811a441daaaca6e06a13ad802128
 schedule_fetch JavaApp/libs/lwjgl/lwjgl.jar lwjgl.jar 9cce29844cb81adaee40a0e4b590d366f9014a88e6605c9cc503c881add636c9
@@ -42,6 +43,7 @@ schedule_fetch Natives/resources/Frameworks/liblwjgl_stb.dylib liblwjgl_stb.dyli
 schedule_fetch Natives/resources/Frameworks/liblwjgl_tinyfd.dylib liblwjgl_tinyfd.dylib c1efe5739e6ef17b85bf75f63dfb3c0ff44a1eebedd6ca8a4f523b500b0747ff
 # Vanilla 26.2: keep LWJGL 3.4.1 Java modules and matching iOS JNI binaries isolated.
 schedule_fetch org/lwjgl/lwjgl-freetype/3.4.1-mojang-2.15.0.3/lwjgl-freetype-3.4.1-mojang-2.15.0.3.jar lwjgl-freetype-341.jar a58281f0c3513615b0a5dbfc573a62aa2a29f9c66cdd8753e71c6d4f6281d773 https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-sdl/3.4.3/lwjgl-sdl-3.4.3.jar lwjgl-sdl-341.jar dcb33abcbd946553176bb668be80d7adc60cb9d919ab5c71fb01fc51cacc4c8f https://libraries.minecraft.net
 schedule_fetch org/lwjgl/lwjgl-glfw/3.4.1/lwjgl-glfw-3.4.1.jar lwjgl-glfw-341.jar c2d93964f0a8b2a846708c7fb1b0a095e7d79dce8ea4c543969ffef508027190 https://libraries.minecraft.net
 schedule_fetch org/lwjgl/lwjgl-jemalloc/3.4.1/lwjgl-jemalloc-3.4.1.jar lwjgl-jemalloc-341.jar 184866f4dcb444666e9062f690c389d69e4a62dd7fd9e2bb13ab7bdf3d03bd1e https://libraries.minecraft.net
 schedule_fetch org/lwjgl/lwjgl-openal/3.4.1/lwjgl-openal-3.4.1.jar lwjgl-openal-341.jar 824a68b6f22220feb45cdaf06ebd5496b96e38c50e2588fc3ea0e819f910cf28 https://libraries.minecraft.net
@@ -58,3 +60,5 @@ schedule_fetch Natives/resources/Frameworks/liblwjgl_stb.dylib liblwjgl_stb341.d
 if (( ${#pids[@]} )); then
   for pid in "${pids[@]}"; do wait "$pid"; done
 fi
+# Only the portable public C headers are used. No desktop binaries.
+tar -xzf sdl-headers.tar.gz --strip-components 3 SDL3-3.4.0/x86_64-w64-mingw32/include/SDL3

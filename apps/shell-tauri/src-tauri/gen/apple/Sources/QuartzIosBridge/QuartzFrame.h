@@ -15,6 +15,7 @@ typedef struct QuartzFrame {
     void (*integer)(unsigned,int *);
     void *ctx, *display, *surface;
     void *getString;
+    void *glLibrary;
     void (*deleteSync)(void *);
     void *(*current)(void);
     void *(*currentSurface)(int);

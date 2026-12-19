@@ -1,3 +1,11 @@
+## Quartz iOS · Q12M
+
+- 按实例 ID 和 Java 主版本共同校验目标。26.2 与 26.3 共用外置 Java 25，资源索引分别为 32 和 34，保持独立游戏目录。
+- 26.3 首轮接入 SDL3。SDL 管理逻辑窗口和事件，Quartz 继续管理 UIKit、EGL 和呈现。WINDOW_AUDIT 区分 SDL 与 GLFW，增加 SDL_INIT、SDL_WINDOW、SDL_CONTEXT、SDL_GL 和 SDL_SWAP 日志。
+- CI 增加双版本 Java 25 参数测试，复用已校验的依赖缓存。保留原 JIT 脚本。只构建 iOS IPA 与脚本 ZIP。
+
+原版 26.3 新实例，Java 25，开启 JIT。验证首帧、菜单、文字、触控、新世界移动和保存重进。完全退出后再选 26.2 验证目录和版本。每次导出 quartz-probe.log、quartz-q12m-jvm.log、quartz-dependencies.log、quartz-latest.log、quartz-perf-版本号.log，异常附崩溃报告（如有）。
+
 ## Quartz iOS · Q12L
 
 - 为 1.20.1、1.21.11 与 26.2 增加分版本性能报告，区分移动输入、视角锁定与自由指针。保留原渲染与 Java 设置。

@@ -79,3 +79,12 @@ Q12L 首次登记，以下均开放。执行[每轮排查规则](../PUBLIC_BETA.
 |L3|QuartzRender.c 动态生成版本报告，但仅接受数字与点，同版覆盖。QuartzIosBridge.m 带构建号，QuartzLog.c 共用轮转文件，QuartzGameInventory.m 与 QuartzProbe.java 共享依赖报告。|安全处理快照及自定义 ID，按会话关联并限量保留。连续启动两次可分别导出，不能串日志。|
 |L4|QuartzPerf.h 用光标与 WASD 估计移动，QuartzGLTiming.h 只覆盖 GL。手柄或其他后端可能漏计。|记录输入源与图形后端，未采到标为不可用，验证手柄与 SDL 路径。|
 |L5|ios_data.rs 仅两旧版共享，26.2 隔离。QuartzUploads.h 仅 26.2 开暂存，QuartzSettings.h 有历史配置判断。|分别核对数据安全、上传能力和设置迁移。兼容条件有证据才扩展，禁止自动混用不兼容存档。|
+
+## Q12M · 26.3 首轮（待真机，覆盖前文旧计划）
+
+参考 [Air 037a26e](https://github.com/Gsjsjzhznsz/Air-Minecraft-iOS-Launcher/blob/037a26e/Natives/sdl3_hook.m) 和 [Prisma2 151f522](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/blob/151f522/Natives/sdl3_hook.m) 的窗口、GL 及事件边界。两者 Makefile 均打包 333 和 341 两套主类路径，Amethyst f98c413 的 JavaApp/libs/lwjgl 为 3.3.3-snapshot。模块数与核心版本数分开计算。
+
+- L1 已改为显式传递版本，四套 JNI 参数测试通过。仍有前端、Rust、C 与 Java 白名单，后续按计划统一。
+- L2 试验性沿用 3.4.1 核心和 iOS JNI，仅 26.3 加官方 3.4.3 SDL 绑定，文件后缀 341 指宿主组合。SDL.java 替换库提供器，只委托当前绑定。SDLWindow.h 复用 Quartz 的 C 输入分发器、EGL 上下文和 GL 函数解析。SDL dummy 驱动管理逻辑窗口，真实出图由已有 EGL surface 完成。未接 Vulkan。构建仅提取 SDL 官方开发包的通用头文件。
+- L3、L4 仍开放。WINDOW_AUDIT 统计方法签名，SDL 的 84 个重载签名对应 83 个唯一名称。桌面 Java 25 检查 26.3 的 271 个 LWJGL 类引用，26.2 的 231 个，均无缺失。Linux SDL 模拟帧测试通过 W 键和 glGetError 地址比对。未证明 iOS 呈现及游戏可用。
+- L5 保留 26.2 上传策略。新增 L6，SDL 单窗口、单渲染线程和固定 EGL 路径仅供该组合验证。后续按窗口所有权与后端能力拆分，验收隐藏窗口切换、手柄、输入法、分辨率变化与生命周期。JS 本轮不变，工作流新增缓存前缀恢复，沿用逐文件哈希校验。

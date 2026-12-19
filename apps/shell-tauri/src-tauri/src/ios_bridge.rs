@@ -13,6 +13,7 @@ extern "C" {
         directory: *const c_char,
         memory: u32,
         required: u32,
+        version: *const c_char,
     ) -> c_int;
 }
 
@@ -24,7 +25,7 @@ pub fn required_java(version: &str) -> Option<u32> {
     match version {
         "1.20.1" => Some(17),
         "1.21.11" => Some(21),
-        "26.2" => Some(25),
+        "26.2" | "26.3" => Some(25),
         _ => None,
     }
 }
@@ -67,7 +68,7 @@ pub fn preflight_info(required: u32) -> serde_json::Value {
 }
 
 pub fn start_vanilla(instance_id: Option<String>, version: &str) -> Result<(), String> {
-    let required = required_java(version).ok_or("请选择原版 1.20.1、1.21.11 或 26.2")?;
+    let required = required_java(version).ok_or("请选择原版 1.20.1、1.21.11、26.2 或 26.3")?;
     let account = auth::active_account()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "请先选择账号".to_string())?;
@@ -117,8 +118,9 @@ pub fn start_vanilla(instance_id: Option<String>, version: &str) -> Result<(), S
     } else if let Some(i) = matched {
         store.instance_dir(&i.id)
     } else {
-        quartz_core::paths::game_root().join("quartz-vanilla-26.2")
+        quartz_core::paths::game_root().join(format!("quartz-vanilla-{version}"))
     };
+    let selected = field(version)?;
     let directory = field(&directory.to_string_lossy())?;
     let status = unsafe {
         quartz_ios_start_vanilla(
@@ -129,6 +131,7 @@ pub fn start_vanilla(instance_id: Option<String>, version: &str) -> Result<(), S
             directory.as_ptr(),
             memory,
             required,
+            selected.as_ptr(),
         )
     };
     let reason = match status {
