@@ -1159,8 +1159,11 @@ mod ios_impl {
             log(&format!("eglCreateWindowSurface 开始：layer={layer:p}"));
             // MobileGL does not infer the surface size from CAMetalLayer; Prisma
             // always passes EGL_WIDTH/EGL_HEIGHT for the MobileGL renderer.
+            // ANGLE (libEGL.dylib, used by ios-nggl4es) strictly enforces EGL 1.5
+            // and rejects EGL_WIDTH/EGL_HEIGHT on window surfaces with EGL_BAD_ATTRIBUTE (0x3004),
+            // so retry with [EGL_NONE] when that happens.
             let attrs = [EGL_WIDTH, width.max(1), EGL_HEIGHT, height.max(1), EGL_NONE];
-            let surface = unsafe {
+            let mut surface = unsafe {
                 (a.create_window_surface)(
                     display,
                     bundle.config.get(),
@@ -1168,13 +1171,35 @@ mod ios_impl {
                     attrs.as_ptr(),
                 )
             };
-            bundle.surface.set(surface);
             if surface.is_null() {
                 let err = unsafe { (a.get_error)() };
-                log(&format!("eglCreateWindowSurface 失败：{err:#06x}"));
+                if err == 0x3004 {
+                    let empty_attrs = [EGL_NONE];
+                    surface = unsafe {
+                        (a.create_window_surface)(
+                            display,
+                            bundle.config.get(),
+                            layer,
+                            empty_attrs.as_ptr(),
+                        )
+                    };
+                    if !surface.is_null() {
+                        log(&format!(
+                            "eglCreateWindowSurface 降级空属性成功（ANGLE）：surface={surface:p}"
+                        ));
+                    } else {
+                        let err2 = unsafe { (a.get_error)() };
+                        log(&format!(
+                            "eglCreateWindowSurface 失败（含空属性重试）：{err:#06x} -> {err2:#06x}"
+                        ));
+                    }
+                } else {
+                    log(&format!("eglCreateWindowSurface 失败：{err:#06x}"));
+                }
             } else {
                 log(&format!("eglCreateWindowSurface 成功：surface={surface:p}"));
             }
+            bundle.surface.set(surface);
         } else {
             // 无注册层：1x1 pbuffer 兜底（丢帧输出，层注册后自动恢复 ——
             // 与 Android 无新 Surface 时同语义）
