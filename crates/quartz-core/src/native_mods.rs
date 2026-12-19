@@ -1529,7 +1529,7 @@ pub fn filter_and_sort(
 
     let total_hits = matched.len() as u64;
     let offset = q.offset as usize;
-    let limit = (q.limit as usize).clamp(1, 100);
+    let limit = (q.limit as usize).clamp(1, 500);
     let hits = matched
         .into_iter()
         .skip(offset)

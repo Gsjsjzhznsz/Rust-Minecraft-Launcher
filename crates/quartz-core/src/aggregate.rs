@@ -470,7 +470,7 @@ pub async fn search_rust(
     client: &reqwest::Client,
     q: &RustAggregateQuery,
 ) -> Result<AggregatedSearchResp> {
-    let limit = q.limit.clamp(1, 60);
+    let limit = q.limit.clamp(1, 500);
     let mk_query = || NativeSearchQuery {
         query: q.query.clone(),
         kind: if q.kind.is_empty() {

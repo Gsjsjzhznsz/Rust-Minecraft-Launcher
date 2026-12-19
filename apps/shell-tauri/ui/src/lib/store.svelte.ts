@@ -2255,7 +2255,7 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
         gameVersion: f.gameVersions[0] ?? null,
         index: modrinthState.sort,
         offset: 0,
-        limit: 60,
+        limit: 300,
       });
       if (seq !== modrinthSearchSeq) return;
       modrinthState.hits = resp.hits;
@@ -2271,7 +2271,7 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
         gameVersion: f.gameVersions[0] ?? null,
         index: modrinthState.sort,
         offset: 0,
-        limit: 60,
+        limit: 300,
       });
       if (seq !== modrinthSearchSeq) return;
       modrinthState.hits = resp.hits;
