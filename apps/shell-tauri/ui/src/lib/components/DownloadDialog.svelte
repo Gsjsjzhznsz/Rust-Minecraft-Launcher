@@ -41,6 +41,7 @@
     modrinth: "Modrinth",
     curseforge: "CurseForge",
     sunrise: "Sunrise (.smod)",
+    sunrise_aot: "Sunrise AOT (.smod WASM)",
     horizon: "Horizon (.hmod)",
     nclr: "NCLR (.hmod WASM)",
   };

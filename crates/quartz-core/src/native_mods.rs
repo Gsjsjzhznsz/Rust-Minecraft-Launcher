@@ -40,6 +40,7 @@ const CACHE_TTL: Duration = Duration::from_secs(300);
 #[serde(rename_all = "snake_case")]
 pub enum NativeRegistry {
     Sunrise,
+    SunriseAot,
     Horizon,
     Nclr,
 }
@@ -48,6 +49,7 @@ impl NativeRegistry {
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "sunrise" | "smod" => Ok(Self::Sunrise),
+            "sunrise_aot" | "sunrise-aot" | "aot" => Ok(Self::SunriseAot),
             "horizon" | "hmod" => Ok(Self::Horizon),
             "nclr" => Ok(Self::Nclr),
             other => Err(Error::Other(format!("未知原生模组源：{other}"))),
@@ -57,6 +59,7 @@ impl NativeRegistry {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Sunrise => "sunrise",
+            Self::SunriseAot => "sunrise_aot",
             Self::Horizon => "horizon",
             Self::Nclr => "nclr",
         }
@@ -344,6 +347,13 @@ pub fn classify_kind(
             ".hmod",
             JitRequirement::None,
             "horizon",
+        ),
+
+        (NativeRegistry::SunriseAot, _) => (
+            "mod",
+            ".smod (AOT WASM)",
+            JitRequirement::None,
+            "sunrise-wasm-aot",
         ),
 
         (NativeRegistry::Nclr, _) => (
@@ -1046,6 +1056,10 @@ struct WasmAotEntry {
     #[serde(default)]
     mod_id: String,
     #[serde(default)]
+    name: String,
+    #[serde(default)]
+    site: String,
+    #[serde(default)]
     version: String,
     #[serde(default)]
     asset_name: String,
@@ -1162,6 +1176,150 @@ pub fn apply_wasm_aot_overlay(projects: &mut [NormalizedProject], raw_json: &str
     upgraded
 }
 
+
+/// 直接解析 `sunrise-aot-mods` 仓库的 `wasm-aot-index.json` 为独立模组源（`NativeRegistry::SunriseAot`），
+/// 可选借助已拉取的 Sunrise 官方索引补全图标、简介、作者与下载量。
+pub fn parse_wasm_aot_index(
+    raw_json: &str,
+    sunrise_meta: Option<&[NormalizedProject]>,
+) -> Result<Vec<NormalizedProject>> {
+    let idx: WasmAotIndex = serde_json::from_str(raw_json)
+        .map_err(|e| Error::Other(format!("Sunrise AOT 索引解析失败：{e}")))?;
+
+    let mut meta_by_key: HashMap<String, &NormalizedProject> = HashMap::new();
+    if let Some(meta) = sunrise_meta {
+        for p in meta {
+            meta_by_key.insert(p.hit.slug.to_ascii_lowercase(), p);
+            meta_by_key.insert(p.hit.project_id.to_ascii_lowercase(), p);
+        }
+    }
+
+    let mut out = Vec::new();
+    for (key, entry) in idx.mods {
+        if entry.download_url.is_empty() {
+            continue;
+        }
+        let slug = if entry.slug.is_empty() {
+            key.clone()
+        } else {
+            entry.slug.clone()
+        };
+        let meta = meta_by_key
+            .get(&slug.to_ascii_lowercase())
+            .or_else(|| meta_by_key.get(&entry.mod_id.to_ascii_lowercase()))
+            .copied();
+
+        let title = if let Some(m) = meta {
+            m.hit.title.clone()
+        } else if !entry.name.is_empty() {
+            entry.name.clone()
+        } else {
+            slug.clone()
+        };
+        let description = meta
+            .map(|m| m.hit.description.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Quartz CI 每日自动预编译的 Sunrise 26.3 WASM AOT 模组（免 JIT 直跑）".to_string());
+        let body = meta.map(|m| m.body.clone()).unwrap_or_else(|| description.clone());
+        let icon_url = meta.and_then(|m| m.hit.icon_url.clone());
+        let categories = meta.map(|m| m.hit.categories.clone()).unwrap_or_default();
+        let downloads = meta.map(|m| m.hit.downloads).unwrap_or(0);
+        let author = meta
+            .map(|m| m.hit.author.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Sunrise AOT CI".to_string());
+        let homepage = meta
+            .and_then(|m| m.hit.homepage.clone())
+            .or_else(|| Some("https://github.com/Gsjsjzhznsz/sunrise-aot-mods".to_string()));
+        let gallery = meta.map(|m| m.gallery.clone()).unwrap_or_default();
+        let tags = meta.map(|m| m.tags.clone()).unwrap_or_default();
+
+        let filename = if !entry.asset_name.is_empty() {
+            entry.asset_name.clone()
+        } else {
+            filename_from_url(
+                &entry.download_url,
+                &format!("{}-{}-wasm.smod", slug, entry.version),
+            )
+        };
+        let mut hashes = BTreeMap::new();
+        if !entry.sha256.is_empty() {
+            hashes.insert("sha256".to_string(), entry.sha256.clone());
+        }
+        let ver_num = if entry.version.is_empty() {
+            "wasm-aot".to_string()
+        } else {
+            format!("{}-wasm-aot", entry.version)
+        };
+        let jit_note = if idx.engine_commit.is_empty() {
+            "已由 Quartz CI 每日自动预编译为 Sunrise 26.3 WASM AOT（无需 JIT，iOS / Android 直接运行）"
+                .to_string()
+        } else {
+            format!(
+                "已由 Quartz CI 自动预编译为 Sunrise 26.3 WASM AOT（引擎 {}，无需 JIT，iOS / Android 直接运行）",
+                idx.engine_commit
+            )
+        };
+
+        let version = NormalizedVersion {
+            version: ProjectVersion {
+                id: format!("aot:{slug}:{ver_num}"),
+                name: format!("{title} {} (WASM AOT)", entry.version),
+                version_number: ver_num,
+                changelog: "Quartz CI 自动预编译 Sunrise 26.3 WASM AOT 移动端直跑包".to_string(),
+                game_versions: vec!["26.3".to_string()],
+                loaders: vec!["sunrise-wasm-aot".to_string()],
+                date_published: entry.built_at.clone(),
+                featured: true,
+                downloads,
+                files: vec![VersionFile {
+                    url: entry.download_url,
+                    filename,
+                    primary: true,
+                    size: entry.size,
+                    hashes,
+                }],
+                dependencies: Vec::new(),
+            },
+            mirrors: Vec::new(),
+        };
+
+        out.push(NormalizedProject {
+            hit: NativeSearchHit {
+                project_id: slug.clone(),
+                slug,
+                title,
+                description,
+                categories: categories.clone(),
+                display_categories: categories,
+                icon_url,
+                downloads,
+                author,
+                date_modified: entry.built_at,
+                source: NativeRegistry::SunriseAot,
+                raw_kind: "mod".to_string(),
+                launcher_kind: "mod".to_string(),
+                package_format: ".smod (AOT WASM)".to_string(),
+                jit_requirement: JitRequirement::None,
+                jit_label: "AOT WASM · 移动端直跑".to_string(),
+                jit_note,
+                homepage,
+            },
+            body,
+            gallery,
+            tags,
+            versions: vec![version],
+        });
+    }
+    out.sort_by(|a, b| {
+        b.hit
+            .downloads
+            .cmp(&a.hit.downloads)
+            .then_with(|| a.hit.title.cmp(&b.hit.title))
+    });
+    Ok(out)
+}
+
 pub async fn load_index(
     client: &reqwest::Client,
     source: NativeRegistry,
@@ -1170,6 +1328,18 @@ pub async fn load_index(
         return Ok(cached);
     }
     let projects = match source {
+        NativeRegistry::SunriseAot => {
+            let raw = fetch_text(client, SUNRISE_WASM_AOT_INDEX_URL).await?;
+            let sunrise_meta = if let Some(cached) = get_cached(NativeRegistry::Sunrise) {
+                Some(cached)
+            } else {
+                fetch_text(client, SUNRISE_INDEX_URL)
+                    .await
+                    .ok()
+                    .and_then(|s| parse_sunrise_signed_index(&s).ok())
+            };
+            parse_wasm_aot_index(&raw, sunrise_meta.as_deref())?
+        }
         NativeRegistry::Sunrise => {
             let raw = fetch_text(client, SUNRISE_INDEX_URL).await?;
             let mut projects = parse_sunrise_signed_index(&raw)?;
@@ -1851,5 +2021,33 @@ sig
             projects[0].versions[0].version.files[0].filename,
             "appleskin-0.3.6-wasm.smod"
         );
+    }
+
+    #[test]
+    fn parses_sunrise_aot_standalone_registry() {
+        let aot_json = r#"{
+          "schema": 1,
+          "engine_commit": "8be3979f6c5c",
+          "mods": {
+            "appleskin": {
+              "slug": "appleskin",
+              "mod_id": "appleskin",
+              "name": "AppleSkin",
+              "site": "sunrise",
+              "version": "0.3.6",
+              "asset_name": "appleskin-0.3.6-wasm.smod",
+              "download_url": "https://github.com/Gsjsjzhznsz/sunrise-aot-mods/releases/download/wasm-aot-latest/appleskin-0.3.6-wasm.smod",
+              "sha256": "deadbeef",
+              "size": 98765,
+              "built_at": "2026-12-19T00:00:00+00:00"
+            }
+          }
+        }"#;
+        let items = parse_wasm_aot_index(aot_json, None).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].hit.source, NativeRegistry::SunriseAot);
+        assert_eq!(items[0].hit.jit_requirement, JitRequirement::None);
+        assert_eq!(items[0].hit.package_format, ".smod (AOT WASM)");
+        assert_eq!(items[0].versions[0].version.files[0].filename, "appleskin-0.3.6-wasm.smod");
     }
 }

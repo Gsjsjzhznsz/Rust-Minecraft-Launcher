@@ -2127,8 +2127,8 @@ export function setAddonPlatform(kind: ModrinthKind, platform: AddonPlatform) {
 export function platformOf(kind: ModrinthKind): AddonPlatform {
   return modrinthState.platforms[kind] ?? "java_aggregate";
 }
-export function isNativePlatform(p: AddonPlatform): p is "sunrise" | "horizon" | "nclr" {
-  return p === "sunrise" || p === "horizon" || p === "nclr";
+export function isNativePlatform(p: AddonPlatform): p is "sunrise" | "sunrise_aot" | "horizon" | "nclr" {
+  return p === "sunrise" || p === "sunrise_aot" || p === "horizon" || p === "nclr";
 }
 export function isAggregatePlatform(p: AddonPlatform): p is "java_aggregate" | "rust_aggregate" {
   return p === "java_aggregate" || p === "rust_aggregate";
