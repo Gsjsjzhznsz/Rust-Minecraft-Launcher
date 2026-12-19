@@ -492,6 +492,76 @@ fn read_zip_bytes(archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, name: &
     Ok(buf)
 }
 
+/// MC 1.5.2 Legacy Forge 启动时 FML 依赖的反混淆数据包。
+/// 官方 `http://files.minecraftforge.net/fmllibs/deobfuscation_data_1.5.2.zip` 已失效（404），
+/// 在启动前从可用镜像预下载并按 SHA-1 校验落盘至 `<game_dir>/lib/`。
+pub const FML_1_5_2_DEOBF_FILE: &str = "deobfuscation_data_1.5.2.zip";
+pub const FML_1_5_2_DEOBF_SHA1: &str = "446e55cd986582c70fcf12cb27bc00114c5adfd9";
+pub const FML_1_5_2_DEOBF_MIRRORS: &[&str] = &[
+    "https://files.prismlauncher.org/fmllibs/deobfuscation_data_1.5.2.zip",
+    "https://files.multimc.org/fmllibs/deobfuscation_data_1.5.2.zip",
+];
+
+/// 判断版本 ID 是否为需要 `deobfuscation_data_1.5.2.zip` 的 Legacy Forge 1.5.2。
+pub fn is_legacy_forge_1_5_2(version_id: &str) -> bool {
+    let lower = version_id.to_ascii_lowercase();
+    lower.contains("1.5.2") && (lower.contains("forge") || lower.contains("fml"))
+}
+
+/// 确保 `<game_dir>/lib/deobfuscation_data_1.5.2.zip` 存在且 SHA-1 匹配。
+/// 返回 `Ok(true)` 表示本次已下载修复，`Ok(false)` 表示原本已就绪。
+pub async fn ensure_legacy_fml_1_5_2_deobf(
+    game_dir: &Path,
+    client: &reqwest::Client,
+) -> Result<bool> {
+    let lib_dir = game_dir.join("lib");
+    let dest = lib_dir.join(FML_1_5_2_DEOBF_FILE);
+    if file_sha1_hex(&dest)
+        .map(|h| h.eq_ignore_ascii_case(FML_1_5_2_DEOBF_SHA1))
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+
+    std::fs::create_dir_all(&lib_dir)?;
+    let mut last_err = String::new();
+    for url in FML_1_5_2_DEOBF_MIRRORS {
+        let resp = match client.get(*url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("{url}: {e}");
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            last_err = format!("{url}: HTTP {}", resp.status());
+            continue;
+        }
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                last_err = format!("{url}: 读取失败: {e}");
+                continue;
+            }
+        };
+        let actual = format!("{:x}", Sha1::digest(&bytes));
+        if !actual.eq_ignore_ascii_case(FML_1_5_2_DEOBF_SHA1) {
+            last_err = format!(
+                "{url}: SHA-1 不匹配（实得 {actual}，期望 {FML_1_5_2_DEOBF_SHA1}）"
+            );
+            continue;
+        }
+        let tmp = lib_dir.join(format!(".{FML_1_5_2_DEOBF_FILE}.tmp"));
+        std::fs::write(&tmp, &bytes)?;
+        std::fs::rename(&tmp, &dest)?;
+        return Ok(true);
+    }
+
+    Err(Error::Other(format!(
+        "无法下载 {FML_1_5_2_DEOBF_FILE}：{last_err}"
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -626,5 +696,15 @@ mod tests {
             .join("libraries/net/minecraftforge/forge/1.12.2-14.23.5.2847/forge-1.12.2-14.23.5.2847.jar")
             .is_file());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detects_legacy_forge_1_5_2_version_ids() {
+        assert!(is_legacy_forge_1_5_2("1.5.2-Forge7.8.1.738"));
+        assert!(is_legacy_forge_1_5_2("1.5.2-forge-7.8.1.737"));
+        assert!(is_legacy_forge_1_5_2("1.5.2-fml"));
+        assert!(!is_legacy_forge_1_5_2("1.5.2"));
+        assert!(!is_legacy_forge_1_5_2("1.12.2-forge-14.23.5.2847"));
+        assert!(!is_legacy_forge_1_5_2("26.3"));
     }
 }

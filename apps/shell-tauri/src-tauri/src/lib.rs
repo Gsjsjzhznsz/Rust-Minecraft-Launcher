@@ -8116,6 +8116,40 @@ async fn launch_game(
     }
     std::fs::create_dir_all(&plan.working_dir).ok();
     std::fs::create_dir_all(&plan.natives_dir).ok();
+    // Legacy Forge 1.5.2 的 FML 会尝试从已失效的 files.minecraftforge.net/fmllibs/ 下载
+    // deobfuscation_data_1.5.2.zip 并因校验失败黑屏退出；启动前从可用镜像预落盘。
+    if quartz_core::modkit::forge_installer::is_legacy_forge_1_5_2(&version_id) {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_default();
+        match quartz_core::modkit::forge_installer::ensure_legacy_fml_1_5_2_deobf(
+            &plan.working_dir,
+            &client,
+        )
+        .await
+        {
+            Ok(true) => {
+                let _ = app.emit(
+                    "launch://log",
+                    &LaunchLog {
+                        source: "quartz".into(),
+                        line: "[quartz] 已从镜像预下载并校验 FML 1.5.2 所需 deobfuscation_data_1.5.2.zip".into(),
+                    },
+                );
+            }
+            Ok(false) => {}
+            Err(e) => {
+                let _ = app.emit(
+                    "launch://log",
+                    &LaunchLog {
+                        source: "quartz".into(),
+                        line: format!("[quartz] WARN: 预下载 deobfuscation_data_1.5.2.zip 失败：{e}"),
+                    },
+                );
+            }
+        }
+    }
     emit_launch_phase(&app, "launch", "正在启动游戏进程", 75.0, &version_id);
 
     #[cfg(target_os = "android")]
