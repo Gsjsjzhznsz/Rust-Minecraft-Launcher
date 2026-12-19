@@ -129,3 +129,11 @@ Q12 先完成 1.21.11 的 GUI 与世界回归，再将目标推进到 26.2 和 J
 - 合并依赖清单与类路径的文件扫描。脚本内容不变，离线校验和归档与 Java 编译并行，保留失败检查。
 
 外置 Java 25，原版 26.2，视距 16、模拟距离 5，沿相同路线分别经过已生成区块和新区块。再单独验证后台恢复。导出 quartz-probe.log、quartz-q12k-jvm.log、quartz-dependencies.log、quartz-latest.log。
+
+## Quartz iOS · Q12L
+
+- 为 1.20.1、1.21.11 与 26.2 增加分版本性能报告，区分移动输入、视角锁定与自由指针。保留原渲染与 Java 设置。
+- 统计帧时分位、慢帧、绘制量、八类 GL 入口、输入轮询、CPU、进程内存和热状态。每约三秒刷新累计值，后台时间剔除。Java 堆随帧号写入 quartz-probe.log。
+- 新架构 Actions 摘要仅列近期五次运行。完整历史与测试要求保留在仓库，技术明细保留在各步骤日志。
+
+同机同画质、视距及模拟距离，按版本分别测试静止、已生成路线与新区域。收集 quartz-perf-版本号.log、quartz-probe.log、quartz-q12l-jvm.log、quartz-dependencies.log、quartz-latest.log，详见 ios/q12/README.md。

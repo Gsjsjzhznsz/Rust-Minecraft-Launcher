@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "QuartzGLTiming.h"
 #include "QuartzUploads.h"
+#include "QuartzPerf.h"
 static unsigned attribute(void *d,int key,intptr_t *n) {
     assert(key==0x3465); *n=2; return 1;
 }
@@ -37,6 +38,16 @@ int main(void) {
     assert(quartzStageTarget("26.2") && !quartzStageTarget("1.21.11") && !quartzStageTarget("1.20.1"));
     assert(!strcmp(quartzUploadStatus(NULL,attribute,feature),"enabled"));
     assert(!strcmp(quartzUploadStatus(NULL,NULL,feature),"unknown"));
+    QuartzDistribution dist={0};
+    for(int i=1;i<=100;i++) qCollect(&dist,(uint64_t)i*1000000,60);
+    assert(qPercentile(&dist,50)==50 && qPercentile(&dist,95)==95 && qPercentile(&dist,99)==99);
+    assert(dist.over50==50 && dist.overBudget==84 && dist.over100==0);
+    unsigned char hid[256]={0};
+    assert(qPhase(0x34001,hid)==0 && qPhase(0x34003,hid)==1);
+    hid[26]=1;
+    assert(qPhase(0x34001,hid)==0 && qPhase(0x34003,hid)==2);
+    qCountDraw(123,4);
+    assert(qTiming.draws==1 && qTiming.elements==492);
     char frame[512];
     const char *saved="version:4903\r\nenableVsync:false\nrenderDistance:16\nmaxFps:260";
     const char *expected="version:4903\r\nenableVsync:true\nrenderDistance:16\nmaxFps:120";

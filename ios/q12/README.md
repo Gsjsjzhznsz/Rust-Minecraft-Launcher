@@ -40,3 +40,13 @@ Q12J 记录 1427 次交换，保存退出，未记录应用切换。依赖报告
 核对固定二进制的符号、特性名与 ANGLE [BufferMtl.mm](https://github.com/google/angle/blob/6024e9c05548/src/libANGLE/renderer/metal/BufferMtl.mm)、[DisplayMtl.mm](https://github.com/google/angle/blob/6024e9c05548/src/libANGLE/renderer/metal/DisplayMtl.mm)、[renderer_utils.cpp](https://github.com/google/angle/blob/6024e9c05548/src/libANGLE/renderer/renderer_utils.cpp)。默认路径可能为部分更新创建新的 Metal 缓冲并保留未覆盖数据，或等待 GPU。alwaysUseStagedBufferUpdates 请求通过内部暂存区复制对齐写入，不在启动器维护第二套缓存。CPU 优先和 shadow copy 分支仍可能优先；未对齐写入由驱动自行处理。日志里的调用耗时包含驱动等待，不能单凭时长确定驱动内部执行了哪个分支。
 
 检查 UPLOAD 的 policy 和 driver_feature。requested=1 仅代表配置成功，必须结合驱动状态和跑图实测。unknown/unreported 视为未验证。先匹配同一世界和路线，再比较 PACE、GPU_CALL 中上传毫秒/帧、KiB、慢帧分布及 UPLOAD 峰值。关注空洞、闪烁、内存压力和恢复后的状态，禁止用跳过写入制造帧率提升。
+
+### Q12L · 统一性能基线
+
+在同一设备上使用相同视距、模拟距离、画质、电源模式和散热条件。每版用测试世界，不跨版本降级读档。进入世界后等待 20 秒，再依次静止 30 秒、沿熟悉路线移动 45 秒、探索新区域 45 秒。记下各阶段大致时间，最后保存退出。不要将菜单、出生加载和正常游戏混算。
+
+每版最近一轮写入文稿根目录 quartz-perf-版本号.log，重开同版会覆盖。WINDOW 约三秒一次，elapsed_ms 从渲染上下文初始化后计时，暂停前后不跨段计算帧间隔。FRAMES 为相邻成功交换的间隔，P50/P95/P99 向上取至 0.25 ms，1024 ms 桶含更长帧，worst_ms 单独保存。over_budget 以屏幕标称上限作参考，包含节拍抖动，不代表系统实际丢帧。
+
+TOTAL_free、TOTAL_captured、TOTAL_moving 为滚动累计，各看最后一行。free 表示未锁定指针，captured 为锁定且没有 WASD，moving 为锁定且收到 WASD 按住。不能判定玩家坐标、实际位移、新旧区块、自动行走或菜单内容。CPU 单核为 100%，进程可超过 100%。footprint_MiB 为进程物理占用，thermal 0/1/2/3 为正常、略高、严重、危急，-1 表示不可用。Java 堆用 quartz-probe.log 的 HEAP 按帧号对齐，暂停用 JVM 日志核实。
+
+GL_CPU_PER_FRAME 为八种实际入口的平均每帧调用墙钟和次数。draws 统计六类基础绘制入口，vertices_or_indices 按实例数加权，不等于可见三角形。poll_ms 仅计原生事件轮询段。previous_report_ms 仅为上次汇总及日志开销，未含逐调用计时，测极限性能时另做关闭探针的对照。不要把未覆盖时间直接归给某一层。

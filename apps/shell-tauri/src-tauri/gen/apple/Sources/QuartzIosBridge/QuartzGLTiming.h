@@ -3,12 +3,12 @@
 #pragma once
 #include <stdatomic.h>
 static uint64_t quartzNowNs(void);
-enum { QIdle, QUpload, QBlit, QWait, QMapRange, QClear, QStages };
-static const char *const qStageNames[]={"other","upload","blit","sync","map","clear"};
+enum { QIdle, QUpload, QBlit, QWait, QMapRange, QClear, QAllocate, QTexture, QCopy, QStages };
+static const char *const qStageNames[]={"other","upload","blit","sync","map","clear","allocate","texture","copy"};
 static atomic_int qCurrentStage;
 static _Thread_local struct {
     unsigned calls[QStages],bins[5];
-    uint64_t ns[QStages],bytes,unalignedNs,peakUploadNs;
+    uint64_t draws,elements,ns[QStages],bytes,unalignedNs,peakUploadNs;
     unsigned unaligned,slowUploads,peakTarget;
     ptrdiff_t peakSize,peakOffset;
 } qTiming;
@@ -18,6 +18,15 @@ static struct {
     unsigned (*wait)(void *,unsigned,uint64_t);
     void *(*map)(unsigned,ptrdiff_t,ptrdiff_t,unsigned);
     void (*clear)(unsigned);
+    void (*bufferData)(unsigned,ptrdiff_t,const void *,unsigned);
+    void (*texSubImage2D)(unsigned,int,int,int,int,int,unsigned,unsigned,const void *);
+    void (*copyBufferSubData)(unsigned,unsigned,ptrdiff_t,ptrdiff_t,ptrdiff_t);
+    void (*drawArrays)(unsigned,int,int);
+    void (*drawElements)(unsigned,int,unsigned,const void *);
+    void (*drawElementsBaseVertex)(unsigned,int,unsigned,const void *,int);
+    void (*drawArraysInstanced)(unsigned,int,int,int);
+    void (*drawElementsInstanced)(unsigned,int,unsigned,const void *,int);
+    void (*drawElementsInstancedBaseVertex)(unsigned,int,unsigned,const void *,int,int);
 } qTimingGL;
 
 static inline uint64_t qStart(int stage) {
@@ -71,6 +80,51 @@ static void qTimedClear(unsigned mask) {
     qTimingGL.clear(mask);
     qEnd(QClear,t);
 }
+// Draws can run thousands of times per frame. Count without timers or GL queries.
+static inline void qCountDraw(int n,int instances) {
+    qTiming.draws++;
+    if(n>0 && instances>0) qTiming.elements+=(uint64_t)n*instances;
+}
+static void qTimedBufferData(unsigned target,ptrdiff_t size,const void * data,unsigned usage) {
+    uint64_t t=qStart(QAllocate);
+    qTimingGL.bufferData(target,size,data,usage);
+    qEnd(QAllocate,t);
+}
+static void qTimedTexSubImage2D(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void * data) {
+    uint64_t t=qStart(QTexture);
+    qTimingGL.texSubImage2D(target,level,x,y,w,h,fmt,type,data);
+    qEnd(QTexture,t);
+}
+static void qTimedCopyBufferSubData(unsigned src,unsigned dst,ptrdiff_t a,ptrdiff_t b,ptrdiff_t size) {
+    uint64_t t=qStart(QCopy);
+    qTimingGL.copyBufferSubData(src,dst,a,b,size);
+    qEnd(QCopy,t);
+}
+static void qTimedDrawArrays(unsigned mode,int first,int n) {
+    qCountDraw(n,1);
+    qTimingGL.drawArrays(mode,first,n);
+}
+static void qTimedDrawElements(unsigned mode,int n,unsigned type,const void * indices) {
+    qCountDraw(n,1);
+    qTimingGL.drawElements(mode,n,type,indices);
+}
+static void qTimedDrawElementsBaseVertex(unsigned mode,int n,unsigned type,const void * indices,int base) {
+    qCountDraw(n,1);
+    if(indexed.available) qIndexedBase(mode,n,type,indices,base);
+    else qTimingGL.drawElementsBaseVertex(mode,n,type,indices,base);
+}
+static void qTimedDrawArraysInstanced(unsigned mode,int first,int n,int count) {
+    qCountDraw(n,count);
+    qTimingGL.drawArraysInstanced(mode,first,n,count);
+}
+static void qTimedDrawElementsInstanced(unsigned mode,int n,unsigned type,const void * indices,int count) {
+    qCountDraw(n,count);
+    qTimingGL.drawElementsInstanced(mode,n,type,indices,count);
+}
+static void qTimedDrawElementsInstancedBaseVertex(unsigned mode,int n,unsigned type,const void * indices,int count,int base) {
+    qCountDraw(n,count);
+    qTimingGL.drawElementsInstancedBaseVertex(mode,n,type,indices,count,base);
+}
 // Initialize before publishing the context, never rewrite dispatch slots
 // while LWJGL can use them. Leave foreign or missing entry points alone.
 static inline void qPrepareTiming(void *lib) {
@@ -78,6 +132,15 @@ static inline void qPrepareTiming(void *lib) {
     qTimingGL.blit=dlsym(lib,"glBlitFramebuffer");
     qTimingGL.wait=dlsym(lib,"glClientWaitSync");
     qTimingGL.map=dlsym(lib,"glMapBufferRange");
+    qTimingGL.bufferData=dlsym(lib,"glBufferData");
+    qTimingGL.texSubImage2D=dlsym(lib,"glTexSubImage2D");
+    qTimingGL.copyBufferSubData=dlsym(lib,"glCopyBufferSubData");
+    qTimingGL.drawArrays=dlsym(lib,"glDrawArrays");
+    qTimingGL.drawElements=dlsym(lib,"glDrawElements");
+    qTimingGL.drawElementsBaseVertex=dlsym(lib,"glDrawElementsBaseVertex");
+    qTimingGL.drawArraysInstanced=dlsym(lib,"glDrawArraysInstanced");
+    qTimingGL.drawElementsInstanced=dlsym(lib,"glDrawElementsInstanced");
+    qTimingGL.drawElementsInstancedBaseVertex=dlsym(lib,"glDrawElementsInstancedBaseVertex");
     qTimingGL.clear=dlsym(lib,"glClear");
 }
 static void *qTimedResolve(const char *name,void *original) {
@@ -88,6 +151,15 @@ static void *qTimedResolve(const char *name,void *original) {
         TIMED(glClientWaitSync,wait,qTimedWait)
         TIMED(glMapBufferRange,map,qTimedRange)
         TIMED(glClear,clear,qTimedClear)
+        TIMED(glBufferData,bufferData,qTimedBufferData)
+        TIMED(glTexSubImage2D,texSubImage2D,qTimedTexSubImage2D)
+        TIMED(glCopyBufferSubData,copyBufferSubData,qTimedCopyBufferSubData)
+        TIMED(glDrawArrays,drawArrays,qTimedDrawArrays)
+        TIMED(glDrawElements,drawElements,qTimedDrawElements)
+        TIMED(glDrawElementsBaseVertex,drawElementsBaseVertex,qTimedDrawElementsBaseVertex)
+        TIMED(glDrawArraysInstanced,drawArraysInstanced,qTimedDrawArraysInstanced)
+        TIMED(glDrawElementsInstanced,drawElementsInstanced,qTimedDrawElementsInstanced)
+        TIMED(glDrawElementsInstancedBaseVertex,drawElementsInstancedBaseVertex,qTimedDrawElementsInstancedBaseVertex)
 #undef TIMED
     }
     return quartzGLResolve(name,original);
@@ -95,12 +167,12 @@ static void *qTimedResolve(const char *name,void *original) {
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q12K GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q12L GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q12K UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q12L UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);

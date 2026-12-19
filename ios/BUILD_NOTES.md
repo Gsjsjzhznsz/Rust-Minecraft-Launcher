@@ -1,3 +1,11 @@
+## Quartz iOS · Q12L
+
+- 为 1.20.1、1.21.11 与 26.2 增加分版本性能报告，区分移动输入、视角锁定与自由指针。保留原渲染与 Java 设置。
+- 统计帧时分位、慢帧、绘制量、八类 GL 入口、输入轮询、CPU、进程内存和热状态。每约三秒刷新累计值，后台时间剔除。Java 堆随帧号写入 quartz-probe.log。
+- 新架构 Actions 摘要仅列近期五次运行。完整历史与测试要求保留在仓库，技术明细保留在各步骤日志。
+
+同机同画质、视距及模拟距离，按版本分别测试静止、已生成路线与新区域。收集 quartz-perf-版本号.log、quartz-probe.log、quartz-q12l-jvm.log、quartz-dependencies.log、quartz-latest.log，详见 ios/q12/README.md。
+
 ## Quartz iOS · Q12K
 
 - 26.2 跑图有一段 4.9 FPS，平均帧时约 203 ms，其中 glBufferSubData 占 164.51 ms，EGL 交换仅 0.04 ms。仅该版本请求 ANGLE 暂存上传，其他版本保留默认策略，尊重外部配置。保留视距、同步呈现与 Java 参数。

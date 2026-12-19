@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #import "QuartzIosBridge.h"
+int quartzThermalState(void) { return (int)NSProcessInfo.processInfo.thermalState; }
 extern CAMetalLayer *quartz_probe_game_begin(void);
 extern void quartz_probe_result(int result);
 extern void quartz_probe_game_end(CAMetalLayer *layer);

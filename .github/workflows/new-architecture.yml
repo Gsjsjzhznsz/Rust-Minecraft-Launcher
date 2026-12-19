@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q12K：Stage Metal buffer uploads and measure slow writes"
+run-name: "⚠️[PrivateTest]⚠️Q12L：Profile frame pacing and render workload across vanilla versions"
 on:
   push:
     branches: ['新架构']
@@ -24,8 +24,6 @@ jobs:
         uses: actions/checkout@v4
 
       # ---- 工具链 ----
-      - name: iOS build notes
-        run: cat ios/BUILD_NOTES.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore ANGLE archives
         id: assets
@@ -111,7 +109,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q12K CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q12L CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -131,7 +129,7 @@ jobs:
             echo 'aarch64-apple-ios release jvm-only-v2 custom-protocol node20'
           } | shasum -a 256 | awk '{print $1}')
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "Host input digest: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Host input digest: \`$digest\`"
 
       - name: Restore Quartz host static library
         id: host
@@ -216,7 +214,7 @@ jobs:
           started=$SECONDS
           cargo build --color never --locked --target aarch64-apple-ios --lib --release --no-default-features \
             --features custom-protocol 2>&1 | tee "$RUNNER_TEMP/cargo-build.log"
-          echo "Cargo elapsed $((SECONDS-started))s" >> "$GITHUB_STEP_SUMMARY"
+          echo "Cargo elapsed $((SECONDS-started))s"
           LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
           test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
           # v0.2.48：路径大小写与 Xcode CONFIGURATION 对齐（Release）——
@@ -232,7 +230,7 @@ jobs:
           test -s "$lib"
           xcrun lipo "$lib" -verify_arch arm64
           if [[ "${{ steps.reuse.outputs.source }}" != build ]]; then
-            echo "Host library reused (${{ steps.reuse.outputs.source }}) · Cargo and UI build skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Host library reused (${{ steps.reuse.outputs.source }}) · Cargo and UI build skipped"
           else
             count=$(awk '$1=="Compiling" {n++} END {print n+0}' "$RUNNER_TEMP/cargo-build.log")
             case "${{ steps.cargo-target.outputs.cache-hit }}" in
@@ -240,7 +238,7 @@ jobs:
               false) reuse=partial ;;
               *) reuse=miss ;;
             esac
-            echo "Host rebuilt · Cargo target cache $reuse · $count compilation steps · UI cache ${{ steps.ui-cache.outputs.cache-hit == 'true' }}" >> "$GITHUB_STEP_SUMMARY"
+            echo "Host rebuilt · Cargo target cache $reuse · $count compilation steps · UI cache ${{ steps.ui-cache.outputs.cache-hit == 'true' }}"
           fi
 
       - name: Save Quartz host static library
@@ -309,7 +307,7 @@ jobs:
             echo '```'
             awk '/^Build Timing Summary/{show=1;next} show && /seconds|[0-9]s$/ && rows++<15' /tmp/xcodebuild.log
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          }
           # v0.2.64：留全量链接诊断 —— Ld 行含 OTHER_LDFLAGS 实际传递值
           #（-exported_symbol 首轮 CI 实测被 ld-prime 接受未生效，导出问题
           # 只能靠链接命令行 + 导出断言双面夹击定位）
@@ -339,10 +337,10 @@ jobs:
           grep -w _quartz_q6_render "$RUNNER_TEMP/quartz-exports"
           xcrun nm "$APPDIR/$EXEC" > "$RUNNER_TEMP/ios-symbols"
           if grep -E '(_quartz_shell_ios_bridge_anchor|_quartz_bridge_ios_set_surface|_pojavInit)$' "$RUNNER_TEMP/ios-symbols"; then exit 1; fi
-          echo '### Quartz iOS · dyld exports' >> "$GITHUB_STEP_SUMMARY"
+          echo '### Quartz iOS · dyld exports'
           while read -r sym; do
             if grep -qw "$sym" "$RUNNER_TEMP/quartz-exports"; then state=visible; else state=missing; fi
-            echo "- $sym $state" >> "$GITHUB_STEP_SUMMARY"
+            echo "- $sym $state"
           done < apps/shell-tauri/src-tauri/gen/apple/exported_symbols.txt
           grep -w _pojavRewindEvents "$RUNNER_TEMP/quartz-exports"
           # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
@@ -467,7 +465,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q12K-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q12L-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
@@ -484,7 +482,7 @@ jobs:
             echo "::error::Unexpected extra runtime"
             exit 1
           fi
-          shasum -a 256 "$OUT" >> "$GITHUB_STEP_SUMMARY"
+          shasum -a 256 "$OUT"
           wait "$angle_check"
           wait "$ipa_check"
       - name: Upload IPA
@@ -499,3 +497,9 @@ jobs:
           path: Quartz-JRE17-Q11E.zip
           archive: false
           if-no-files-found: error
+      - name: Summarize the five most recent architecture runs
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_STATUS: ${{ job.status }}
+        run: python3 ios/q2/recent_runs.py >> "$GITHUB_STEP_SUMMARY"
