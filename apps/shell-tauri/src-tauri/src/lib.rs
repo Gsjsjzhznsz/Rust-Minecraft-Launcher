@@ -6893,6 +6893,22 @@ fn build_plan_for(
             .map(|jar| jar.display().to_string())
             .collect();
             if !cacio_jars.is_empty() {
+                // OpenJDK 8 在 -Djava.awt.headless=false 时会由 libawt.dylib 加载 <jre>/lib/libawt_xawt.dylib；
+                // 将随包编译的 Caciocavallo libawt_xawt.dylib 复制到 JRE lib 目录，使 @loader_path 命中同目录的 libawt_headless.dylib。
+                let cacio_xawt_src = cacio_dir.join("libawt_xawt.dylib");
+                if cacio_xawt_src.is_file() {
+                    let jre_lib_dir = runtime::install_dir(plan.java_major).join("lib");
+                    if jre_lib_dir.is_dir() {
+                        let jre_xawt_dst = jre_lib_dir.join("libawt_xawt.dylib");
+                        let _ = std::fs::remove_file(&jre_xawt_dst);
+                        if let Err(err) = std::fs::copy(&cacio_xawt_src, &jre_xawt_dst) {
+                            eprintln!(
+                                "[quartz-ios] copy libawt_xawt.dylib -> {} failed: {err}",
+                                jre_xawt_dst.display()
+                            );
+                        }
+                    }
+                }
                 if std::env::var_os("LD_LIBRARY_PATH").is_none() {
                     std::env::set_var("LD_LIBRARY_PATH", "");
                 }
