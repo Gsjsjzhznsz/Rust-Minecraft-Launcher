@@ -2129,7 +2129,15 @@ unsafe fn run_game_from_spec(
     libc::chdir(cwd.as_ptr());
     std::env::set_var("JAVA_HOME", &jre_home);
     std::env::set_var("HOME", &workdir);
-    let active_renderer = crate::renderers::active();
+    let requested_renderer = crate::renderers::active();
+    let (active_renderer, compat_note) = crate::renderers::resolve_effective_renderer(
+        &requested_renderer,
+        &spec.version_id,
+        false,
+    );
+    if let Some(note) = compat_note {
+        eprintln!("[quartz] Android 渲染器版本自动适配：{note}");
+    }
     // LD_LIBRARY_PATH = 参照实现 Launcher.kt getLibraryPath() 同款顺序（角色映射：
     // lwjglNativesDir→lwjgl natives；RendererPlugin.path→渲染层安装目录；
     // DIR_NATIVE_LIB→runtime_dir；mod 运行时目录无对应物，省略）。amethyst

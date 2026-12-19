@@ -6646,25 +6646,37 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
         let _ = std::fs::create_dir_all(&renderer_dir);
         let _ = std::fs::copy(src.join("libMobileGL.dylib"), renderer_dir.join("libMobileGL.dylib"));
     }
-    // 同步把 ios-nggl4es 也软链到同一可写 native 目录（包内已含 libgl4eszl2.dylib + libEGL.dylib）。
-    let nggl4es_dir = game_root.join("renderers").join("ios-nggl4es");
-    if src.join("libgl4eszl2.dylib").is_file() {
-        if let Ok(meta) = std::fs::symlink_metadata(&nggl4es_dir) {
+    // 同步把全部内置 iOS 渲染器（对齐 Prisma2：NGGL4ES / ANGLE / Zink / Mithril / Metallum / MoltenVK）
+    // 软链到同一可写 native 目录，确保用户切换任意渲染器均可直接命中 dylib。
+    let bundled_ios_anchors: &[(&str, &str)] = &[
+        ("ios-nggl4es", "libgl4eszl2.dylib"),
+        ("ios-angle", "libtinygl4angle.dylib"),
+        ("ios-zink", "libOSMesa.8.dylib"),
+        ("ios-mithril", "libmithril.dylib"),
+        ("ios-metallum", "libmetallum.dylib"),
+        ("ios-moltenvk", "libMoltenVK.dylib"),
+    ];
+    for &(pack_id, anchor_dylib) in bundled_ios_anchors {
+        if !src.join(anchor_dylib).is_file() {
+            continue;
+        }
+        let pack_dir = game_root.join("renderers").join(pack_id);
+        if let Ok(meta) = std::fs::symlink_metadata(&pack_dir) {
             let ok = meta.file_type().is_symlink()
-                && std::fs::read_link(&nggl4es_dir).ok().as_deref() == Some(rel_target.as_path())
-                && nggl4es_dir.join("libgl4eszl2.dylib").exists();
+                && std::fs::read_link(&pack_dir).ok().as_deref() == Some(rel_target.as_path())
+                && pack_dir.join(anchor_dylib).exists();
             if !ok {
                 if meta.is_dir() {
-                    let _ = std::fs::remove_dir_all(&nggl4es_dir);
+                    let _ = std::fs::remove_dir_all(&pack_dir);
                 } else {
-                    let _ = std::fs::remove_file(&nggl4es_dir);
+                    let _ = std::fs::remove_file(&pack_dir);
                 }
             }
         }
-        if std::fs::symlink_metadata(&nggl4es_dir).is_err() {
+        if std::fs::symlink_metadata(&pack_dir).is_err() {
             #[cfg(unix)]
             {
-                let _ = std::os::unix::fs::symlink(&rel_target, &nggl4es_dir);
+                let _ = std::os::unix::fs::symlink(&rel_target, &pack_dir);
             }
         }
     }
@@ -6937,7 +6949,12 @@ fn build_plan_for(
             "libopenal.dylib"
         };
         plan.jvm_args.push(format!("-Dorg.lwjgl.openal.libname={nd}/{openal_lib}"));
-        let ios_pack = renderers::active();
+        let requested_ios_pack = renderers::active();
+        let (ios_pack, compat_note) =
+            renderers::resolve_effective_renderer(&requested_ios_pack, &version.id, true);
+        if let Some(note) = compat_note {
+            eprintln!("[quartz-ios] 渲染器版本自动适配：{note}");
+        }
         std::env::set_var("POJAV_RENDERER", &ios_pack);
         for (k, v) in renderers::launch_env(&ios_pack) {
             std::env::set_var(k, v);
@@ -6945,6 +6962,7 @@ fn build_plan_for(
         let ios_spec = renderers::spec_for_ios_renderer(&ios_pack);
         let ios_egl = ios_spec.map(|s| s.egl_lib).unwrap_or("libMobileGL.dylib");
         let ios_gl = ios_spec.map(|s| s.gl_lib).unwrap_or("libMobileGL.dylib");
+        std::env::set_var("QUARTZ_IOS_GL_LIB", format!("{nd}/{ios_gl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/{ios_egl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/{ios_gl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
