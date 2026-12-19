@@ -3,6 +3,16 @@
 #define LOG(...) ((void)0)
 #include "QuartzGLCompat.h"
 #include "QuartzSettings.h"
+#include <stdint.h>
+#include "QuartzGLTiming.h"
+static uint64_t quartzNowNs(void) { static uint64_t t; return ++t; }
+static unsigned waitStub(void *s,unsigned flags,uint64_t timeout) {
+    assert(s && flags==1 && timeout==UINT64_MAX);
+    return 0x911C;
+}
+static void uploadStub(unsigned target,ptrdiff_t offset,ptrdiff_t size,const void *data) {
+    assert(target==0x8892 && offset==12 && size==32 && data);
+}
 
 static unsigned char bytes[16];
 static int size=16;
@@ -51,5 +61,16 @@ int main(void) {
         qLevel(0x8064,0,0x1000,&width);
         assert(width==(n==16384?n:0));
     }
+    qTimingGL.wait=waitStub;
+    qTimingGL.upload=uploadStub;
+    assert(qTimedResolve("glClientWaitSync",NULL)==NULL);
+    assert(qTimedResolve("glClientWaitSync",waitStub)==(void *)qTimedWait);
+    assert(qTimedWait(bytes,1,UINT64_MAX)==0x911C);
+    assert(qTimedResolve("glBufferSubData",uploadStub)==(void *)qTimedUpload);
+    qTimedUpload(0x8892,12,32,frame);
+    assert(qTiming.bytes==32 && qTiming.ns[QWait]==1 && qTiming.calls[QUpload]==1);
+    assert(!strcmp(qStageNames[atomic_load(&qCurrentStage)],"other"));
+    qReportTiming(1);
+    assert(!qTiming.bytes && !qTiming.calls[QWait]);
     puts("GL compatibility OK");
 }

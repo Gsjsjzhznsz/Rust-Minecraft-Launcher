@@ -18,6 +18,7 @@ extern int quartzPaste(const char *,char **);
 #define G(...) LOAD(g,__VA_ARGS__)
 #define CHECK(call) if (!(call)) { LOG("EGL fail %s error=%x",#call,eglGetError()); goto done; }
 #include "QuartzGLCompat.h"
+#include "QuartzGLTiming.h"
 
 extern int quartz_input_snapshot(const uint64_t **events);
 extern void pojavRewindEvents(void);
@@ -36,7 +37,7 @@ void quartzSetInactive(int inactive) {
     int previous=atomic_exchange(&parked,inactive);
     if(!inactive) pthread_cond_broadcast(&parkChanged);
     pthread_mutex_unlock(&parkLock);
-    if(previous!=inactive) LOG("Q12I LIFECYCLE parked=%d",inactive);
+    if(previous!=inactive) LOG("Q12J LIFECYCLE parked=%d",inactive);
 }
 
 static void awaitForeground(QuartzFrame *f) {
@@ -44,6 +45,7 @@ static void awaitForeground(QuartzFrame *f) {
     pthread_mutex_lock(&parkLock);
     while(atomic_load(&parked)) pthread_cond_wait(&parkChanged,&parkLock);
     pthread_mutex_unlock(&parkLock);
+    memset(&qTiming,0,sizeof qTiming);
     f->previousNs=f->sampleNs=f->swapNs=f->slowestNs=0;
     f->sampleFrames=f->slowFrames=0;
 }
@@ -56,9 +58,9 @@ void quartzWatchFrame(int mainResponsive) {
     streak=!asleep && frames>0 && previous==frames ? streak+1 : 0;
     uiStreak=!asleep && !mainResponsive ? uiStreak+1 : 0;
     previous=frames;
-    if(++ticks%5==0 || streak==2 || uiStreak==2 || (old>=2 && !streak) || (oldUI>=2 && !uiStreak))
-        LOG("Q12I WATCH frames=%d parked=%d in_swap=%d render_misses=%d main_misses=%d",
-            frames,asleep,atomic_load(&swapping),streak,uiStreak);
+    if(++ticks%2==0 || streak==1 || uiStreak==1 || (old>=2 && !streak) || (oldUI>=2 && !uiStreak))
+        LOG("Q12J WATCH frames=%d parked=%d in_swap=%d render_misses=%d main_misses=%d stage=%s",
+            frames,asleep,atomic_load(&swapping),streak,uiStreak,qStageNames[atomic_load(&qCurrentStage)]);
 }
 
 static int boundFrame(QuartzFrame *f) {
@@ -90,7 +92,7 @@ static uint64_t quartzNowNs(void) {
 static int presentFrame(QuartzFrame *f) {
     awaitForeground(f);
     if(!boundFrame(f)) {
-        LOG("Q12I GAME_SWAP unbound after=%d",f->frames);
+        LOG("Q12J GAME_SWAP unbound after=%d",f->frames);
         return 0;
     }
     uint64_t before=quartzNowNs();
@@ -98,26 +100,28 @@ static int presentFrame(QuartzFrame *f) {
     unsigned ok=f->swap(f->display,f->surface);
     atomic_store(&swapping,0);
     if(!ok) {
-        LOG("Q12I GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
+        LOG("Q12J GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
         return 0;
     }
     uint64_t now=quartzNowNs();
     if(f->previousNs) {
         uint64_t span=now-f->previousNs;
+        qTiming.bins[span<=10000000?0:span<=17000000?1:span<=34000000?2:span<=50000000?3:4]++;
         f->swapNs+=now-before;
         f->sampleFrames++;
         if(span>50000000) f->slowFrames++;
         if(span>f->slowestNs) f->slowestNs=span;
         double seconds=(now-f->sampleNs)/1e9;
         if(seconds>=3) {
-            LOG("Q12I PACE fps=%.1f swap_ms=%.2f other_ms=%.2f worst_ms=%.1f over50=%u",
+            LOG("Q12J PACE fps=%.1f swap_ms=%.2f other_ms=%.2f worst_ms=%.1f over50=%u",
                 f->sampleFrames/seconds,f->swapNs/1e6/f->sampleFrames,
                 (now-f->sampleNs-f->swapNs)/1e6/f->sampleFrames,f->slowestNs/1e6,f->slowFrames);
+            qReportTiming(f->sampleFrames);
             f->sampleFrames=f->slowFrames=0;
             f->swapNs=f->slowestNs=0;
             f->sampleNs=now;
         }
-    } else f->sampleNs=now;
+    } else { f->sampleNs=now; memset(&qTiming,0,sizeof qTiming); }
     f->previousNs=now;
     if(f->pending) pojavRewindEvents();
     f->pending=0;
@@ -125,7 +129,7 @@ static int presentFrame(QuartzFrame *f) {
     atomic_store(&submitted,f->frames);
     if(f->frames==1 || f->frames==120) quartzCheckGameLogs(f->frames);
     if(quartzFrameMilestone(f->frames))
-        LOG("Q12I GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
+        LOG("Q12J GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
             (unsigned long long)((quartzNowNs()-f->startedNs)/1000000),f->received);
     return 1;
 }
@@ -184,7 +188,7 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     CHECK(eglMakeCurrent(d,surface,surface,ctx))
     if(layer) {
         int ok=eglSwapInterval(d,1);
-        LOG("Q12I EGL interval=1 accepted=%d error=0x%x",ok,ok?0:eglGetError());
+        LOG("Q12J EGL interval=1 accepted=%d error=0x%x",ok,ok?0:eglGetError());
     }
     CHECK(eglQuerySurface(d,surface,0x3057,&w))
     CHECK(eglQuerySurface(d,surface,0x3056,&h))
@@ -197,10 +201,11 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     }
     glViewport(0,0,w,h);
     if(!quartzGLPrepare(g)) goto done;
-    LOG("Q12I GLSL reported=%s",glGetString(0x8B8C));
+    qPrepareTiming(g);
+    LOG("Q12J GLSL reported=%s",glGetString(0x8B8C));
     if(desktop && !quartzChooseDialect()) goto done;
     QuartzFrame state={
-        .resolve=quartzGLResolve,
+        .resolve=qTimedResolve,
 #ifdef __APPLE__
         .capture=quartzCapture,.title=quartzWindowTitle,.paste=quartzPaste,
 #endif
@@ -220,8 +225,8 @@ int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const 
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q12I input received=%d peak=%d",received,peak);
-    if(layer) LOG("Q12I GAME_END swaps=%d",frames);
+    if(layer) LOG("Q12J input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q12J GAME_END swaps=%d",frames);
 
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);

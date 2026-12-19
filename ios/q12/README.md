@@ -16,3 +16,10 @@
 - glfw341.py 在构建期合成独立 GLFW 适配器。GLFWVulkan 如实报告当前 ANGLE 窗口不提供 Vulkan。Callbacks 释放 Java 引用。UIKit 处理输入法候选，游戏仅接收提交文本。
 - 本地桌面使用 Linux JRE 25 和 Mesa 3.3，模拟窗口到 TitleScreen 后退出，未测试世界或真实声音。查日志按 TARGET、RUNTIME、LWJGL_LINK、GLFW_AUDIT、MC_MAIN_BEGIN、C_WINDOW、GAME_SWAP 的先后顺序。排查原生路径时区分 liblwjgl、STB 与 OpenGL。
 - 26.3 先核对 3.4.3 JNI 再接入 SDL3。26.4 暂不开放，Air 的 SPVC 修复需核实具体提交、调用栈和实际图形后端。
+
+## Q12J · 26.2 恢复与性能对照
+
+- Q12I 的两次恢复都已继续提交，第二次恢复到最后一条 PACE 相隔 15.655 秒。最后一次 WATCH 仍未检测到连续缺帧。后台前已有 4.6 FPS 窗口，须分别验证低吞吐和整机进程停顿。显示回调频率、Metal HUD、游戏提交次数属于不同测量点。
+- 上游审查：[Prisma2](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/tree/151f522/Natives) 和 [Air](https://github.com/Gsjsjzhznsz/Air-Minecraft-iOS-Launcher/tree/037a26e/Natives) 的 JavaLauncher.m、SceneDelegate.m、ctxbridges/gl_bridge.m。两者都有同源的暂停机制，不能视为两次独立验证。两组实测 JVM 均请求 240 MiB，未套用上游旧环境代码缓存总量。已记录的最长单次 GC 暂停约 35 ms，热路径需要排查安全点及原生等待。
+- 26.2 链接检查 231 类通过，但 GL32/33 能力布尔值均为 false。与 1.21.11 共有 LWJGL 版本警告，26.2 另有 Vulkan 加载失败，实际已进入 OpenGL。比较三份 libGLESv2 的 SHA256 完全相同。按 LWJGL 3.4.1 GLCapabilities.java 的 GL32 和 GL33 核心条件检查 Mach-O 原始导出，各缺 4、13 个，包括 glProvokingVertex 和 glQueryCounter。导出差异不能直接断定实际调用或性能后果，不伪造支持标志。
+- GPU_CALL 的 upload、blit、sync、map、clear 对应 glBufferSubData、glBlitFramebuffer、glClientWaitSync、glMapBufferRange、glClear。只拦截真实地址匹配的调用，不改变参数或返回值。每组直方图为 ≤10、(10,17]、(17,34]、(34,50]、>50 ms 的帧数。仅覆盖这些入口，不能将剩余时间都算作 Java。WATCH 全部停止时还需要系统终止、内存压力或调试器状态等证据。
