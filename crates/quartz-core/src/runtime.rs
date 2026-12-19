@@ -136,8 +136,23 @@ pub fn spec_for_ios_presigned(java_major: u32) -> Option<RuntimeSpec> {
     })
 }
 
+/// 将 Minecraft 版本清单声明的原始 Java 大版本号映射到本启动器收录的 LTS 运行时：
+/// - `<= 8`（如 Java 7/8）→ 8
+/// - `9..=17`（如 MC 1.17/1.17.1 声明的 Java 16，或 Java 11/15）→ 17
+/// - `18..=21`（如 Java 18/19/20/21）→ 21
+/// - `>= 22`（如 Java 22/23/24/25/26+）→ 25
+pub fn normalize_java_major(raw: u32) -> u32 {
+    match raw {
+        0..=8 => 8,
+        9..=17 => 17,
+        18..=21 => 21,
+        _ => 25,
+    }
+}
+
 /// 按当前平台路由 pack 收录（UI specAvailable / 下载入口统一走这里）。
 pub fn spec_available(java_major: u32) -> bool {
+    let java_major = normalize_java_major(java_major);
     if crate::platform::host_os() == crate::platform::HostOs::Ios {
         // v0.2.67：iOS 预伪签在线包（TrollStore 渠道）；随包内置仍是首选
         spec_for_ios_presigned(java_major).is_some()
@@ -152,6 +167,7 @@ pub fn spec_available(java_major: u32) -> bool {
 ///   runtime_dir()/jre<major>（运行期下载落点，TrollStore 渠道语义）；
 /// - 其他平台：runtime_dir()/jre<major>。
 pub fn install_dir(java_major: u32) -> PathBuf {
+    let java_major = normalize_java_major(java_major);
     #[cfg(target_os = "ios")]
     if let Some(bundle_root) = bundle_jres_root() {
         if let Some(dir) = bundle_install_dir(Some(&bundle_root), java_major, |p| p.exists()) {
@@ -242,6 +258,7 @@ fn ios_jvm_paths() -> [&'static str; 2] {
 /// - Android/桌面：bin/java + libjvm.so 双重判定，防半截解包；
 /// - iOS：libjli.dylib + libjvm.dylib（dlopen 装载目标，与 ObjC 桥同口径）。
 pub fn is_installed(java_major: u32) -> bool {
+    let java_major = normalize_java_major(java_major);
     if crate::platform::host_os() == crate::platform::HostOs::Ios {
         let dir = install_dir(java_major);
         ios_jli_paths(java_major)
@@ -258,6 +275,7 @@ pub fn is_installed(java_major: u32) -> bool {
 
 /// 从 release 元文件读 JAVA_VERSION（不 spawn 进程，纯文件读取）。
 pub fn installed_version(java_major: u32) -> Option<String> {
+    let java_major = normalize_java_major(java_major);
     let text = std::fs::read_to_string(install_dir(java_major).join("release")).ok()?;
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("JAVA_VERSION=\"") {
@@ -272,6 +290,7 @@ pub fn installed_version(java_major: u32) -> Option<String> {
 /// - iOS：libjli.dylib / libjvm.dylib / release 三要素（bin/java 不可 exec，
 ///   不作为校验目标）。
 pub fn verify_install(java_major: u32) -> Result<String> {
+    let java_major = normalize_java_major(java_major);
     let ios = crate::platform::host_os() == crate::platform::HostOs::Ios;
     let dir = install_dir(java_major);
     if ios {
@@ -320,6 +339,7 @@ pub async fn download_and_install(
     arch: &str,
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<PathBuf> {
+    let java_major = normalize_java_major(java_major);
     // v0.2.59 内置 JRE 直通（iOS）：随包内置 pack 已随 ipa/tipa 导入重签
     // （AMFI 拒绝运行期下载的无签名 dylib —— dlopen code signature invalid
     // 实机事故根因，见模块头注释）。内置命中且就位时直接复用，杜绝运行期
@@ -898,6 +918,23 @@ pub(crate) mod tests {
 
     /// 跨模块测试共享的全局路径状态锁（paths/lwjgl/renderers 同用）。
     pub(crate) static TEST_STATE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn normalize_java_major_maps_intermediate_versions_to_lts() {
+        assert_eq!(normalize_java_major(7), 8);
+        assert_eq!(normalize_java_major(8), 8);
+        assert_eq!(normalize_java_major(11), 17);
+        assert_eq!(normalize_java_major(16), 17);
+        assert_eq!(normalize_java_major(17), 17);
+        assert_eq!(normalize_java_major(18), 21);
+        assert_eq!(normalize_java_major(20), 21);
+        assert_eq!(normalize_java_major(21), 21);
+        assert_eq!(normalize_java_major(22), 25);
+        assert_eq!(normalize_java_major(24), 25);
+        assert_eq!(normalize_java_major(25), 25);
+        assert_eq!(normalize_java_major(26), 25);
+        assert_eq!(install_dir(16), install_dir(17));
+    }
 
     #[test]
     fn spec_coverage_and_urls() {

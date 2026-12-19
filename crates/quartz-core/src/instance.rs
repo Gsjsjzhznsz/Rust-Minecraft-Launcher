@@ -903,11 +903,12 @@ async fn install_forge_like(
 
     // ② 计算基版本所需的 Java 主版本号；仅官方 JVM 模式强制前置校验 JRE
     let base = crate::meta::load_version(mc_version)?;
-    let major = base
-        .java_version
-        .as_ref()
-        .map(|j| j.major_version)
-        .unwrap_or(8);
+    let major = crate::runtime::normalize_java_major(
+        base.java_version
+            .as_ref()
+            .map(|j| j.major_version)
+            .unwrap_or(8),
+    );
     let has_jre = crate::runtime::is_installed(major);
     if mode == ForgeInstallerMode::OfficialJvm && !has_jre {
         return Err(crate::error::Error::MissingConfig(format!(

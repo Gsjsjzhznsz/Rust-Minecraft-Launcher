@@ -289,12 +289,14 @@ pub fn preflight(opts: &LaunchOptions) -> PreflightReport {
             if !exists {
                 blockers.push(format!("版本 {} 的 client jar 缺失，请先下载", resolved.jar_version));
             }
-            let major = resolved
-                .version
-                .java_version
-                .as_ref()
-                .map(|j| j.major_version)
-                .unwrap_or(17);
+            let major = quartz_core::runtime::normalize_java_major(
+                resolved
+                    .version
+                    .java_version
+                    .as_ref()
+                    .map(|j| j.major_version)
+                    .unwrap_or(17),
+            );
             (Some(resolved.jar_version), major, exists)
         }
         Err(e) => {
@@ -468,11 +470,13 @@ pub async fn prepare(opts: &LaunchOptions, sink: &dyn EventSink) -> Result<Launc
             resolved.jar_version
         ));
     }
-    let java_major = version
-        .java_version
-        .as_ref()
-        .map(|j| j.major_version)
-        .unwrap_or(17);
+    let java_major = quartz_core::runtime::normalize_java_major(
+        version
+            .java_version
+            .as_ref()
+            .map(|j| j.major_version)
+            .unwrap_or(17),
+    );
     let ctx = instance::standard_rules_ctx();
     let allowed: Vec<&quartz_core::model::Library> = version
         .libraries
