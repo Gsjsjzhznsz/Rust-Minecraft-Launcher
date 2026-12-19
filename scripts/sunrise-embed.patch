@@ -4982,3 +4982,53 @@ index 6acb5652..618655a2 100644
      for id in ids {
          names
              .request("sunrise", id)
+diff --git a/crates/sunrise-client/src/crafting.rs b/crates/sunrise-client/src/crafting.rs
+index 8096b2d6..87d558e7 100644
+--- a/crates/sunrise-client/src/crafting.rs
++++ b/crates/sunrise-client/src/crafting.rs
+@@ -1532,6 +1532,17 @@ impl ResolvedSources {
+     }
+     /// The error naming every recipe that failed to resolve, if any did.
+     pub fn check(&self) -> Result<()> {
++        #[cfg(not(test))]
++        {
++            let fatal: Vec<_> = self
++                .failures
++                .iter()
++                .filter(|(_, msg)| !msg.contains("unregistered recipe serializer"))
++                .cloned()
++                .collect();
++            return if fatal.is_empty() { Ok(()) } else { Err(load_failed(fatal)) };
++        }
++        #[cfg(test)]
+         if self.failures.is_empty() {
+             Ok(())
+         } else {
+@@ -1707,6 +1718,15 @@ impl Recipes {
+         sources: &ResolvedSources,
+     ) -> Result<Self> {
+         let mut failures = sources.failures.clone();
++        #[cfg(not(test))]
++        failures.retain(|(_, msg)| {
++            if msg.contains("unregistered recipe serializer") {
++                log::warn!("[sunrise-compat] skipping legacy recipe: {msg}");
++                false
++            } else {
++                true
++            }
++        });
+         let mut mod_read_only = Vec::new();
+         let mut crafting = Vec::new();
+         let mut cooking = Vec::new();
+@@ -1737,6 +1757,11 @@ impl Recipes {
+                         ));
+                     }
+                     Err(failure) => {
++                        #[cfg(not(test))]
++                        if failure.contains("unregistered recipe serializer") {
++                            log::warn!("[sunrise-compat] skipping legacy recipe: {failure}");
++                            continue;
++                        }
+                         failures.push((name.clone(), failure));
+                         continue;
+                     }

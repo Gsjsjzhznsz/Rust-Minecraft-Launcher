@@ -1029,8 +1029,7 @@ pub fn launch_env(id: &str) -> Vec<(String, String)> {
         ],
         "ios-nggl4es" => vec![
             ("POJAV_RENDERER".into(), "ios-nggl4es".into()),
-            ("LIBGL_ES".into(), "3".into()),
-            ("LIBGL_GL".into(), "31".into()),
+            ("LIBGL_ES".into(), "2".into()),
             ("LIBGL_MIPMAP".into(), "3".into()),
             ("LIBGL_NORMALIZE".into(), "1".into()),
             ("LIBGL_NOERROR".into(), "1".into()),
