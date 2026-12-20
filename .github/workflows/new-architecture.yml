@@ -391,6 +391,7 @@ jobs:
           fi
 
           rm -rf "$APPDIR/jres"
+          mkdir -p "$APPDIR/Frameworks"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
           while read -r hash path; do
             dst="$APPDIR/Frameworks/$path"
@@ -404,7 +405,6 @@ jobs:
             grep -w "_$symbol" "$RUNNER_TEMP/osmesa.exports"
           done
           cp ios/q2/SDL3-LICENSE.txt "$APPDIR/"
-          mkdir -p "$APPDIR/Frameworks"
           cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q11E.js "$APPDIR/"
           JDK=$(/usr/libexec/java_home -v 17)
           cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"

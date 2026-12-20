@@ -1,5 +1,6 @@
 ## Quartz iOS · Q13A
 
+- 打包时先创建 Frameworks，再复制和检查所有原生库。
 - 设置 → 渲染器可选 Zink 或 ANGLE。默认 ANGLE，选择对所有实例生效。Zink 经 OSMesa、MoltenVK 和 Metal 呈现，独立解析 GL 函数，复用游戏输入和窗口生命周期。
 - 先选 Zink，用 1.20.1 和 Java 17 验证主菜单、地形和保存。通过后测试 1.21.11 与 Java 21，再测试 26.2、26.3、26.4 与 Java 25。每次完全退出并重新开启 JIT。用独立测试世界，避免存档降级。
 - 每次启动前备份上一轮的 quartz-probe.log、quartz-q13a-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log 和崩溃报告。关注 ZINK_GL、ZINK_BGRA 和 ZINK_PRESENT。
