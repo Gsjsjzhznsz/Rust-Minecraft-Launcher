@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdio.h>
 #define LOG(...) ((void)0)
@@ -50,7 +51,23 @@ static void testOutputArrays(void) {
 }
 int main(void) {
     testOutputArrays();
-    assert(quartzStageTarget("26.2") && !quartzStageTarget("1.21.11") && !quartzStageTarget("1.20.1"));
+    const char *modern[]={"26","26.1","26.1.2","26.2","26.3","26.4-pre-1","27.0","100.1"};
+    const char *legacy[]={NULL,"","1.20.1","1.21.11","25.99","26w01a","26.x","x26.1"};
+    for(size_t i=0;i<sizeof modern/sizeof *modern;i++) assert(quartzStageTarget(modern[i]));
+    for(size_t i=0;i<sizeof legacy/sizeof *legacy;i++) assert(!quartzStageTarget(legacy[i]));
+    const char *on="ANGLE_FEATURE_OVERRIDES_ENABLED", *off="ANGLE_FEATURE_OVERRIDES_DISABLED";
+    setenv(on,"first:second",1);
+    setenv(off,QUARTZ_STAGE_FEATURE ":other",1);
+    assert(!strcmp(quartzLegacyUploads(),"external-default") && !strcmp(getenv(on),"first:second"));
+    for(int i=0;i<2;i++) {
+        assert(!strcmp(quartzStagedUploads(),"staged-requested"));
+        assert(!strcmp(getenv(on),"first:second:" QUARTZ_STAGE_FEATURE));
+        assert(!strcmp(getenv(off),"other"));
+    }
+    unsetenv(on); unsetenv(off);
+    assert(!strcmp(quartzLegacyUploads(),"driver-default"));
+    assert(!strcmp(quartzStagedUploads(),"staged-requested"));
+    assert(!strcmp(getenv(on),QUARTZ_STAGE_FEATURE) && !getenv(off));
     assert(!strcmp(quartzUploadStatus(NULL,attribute,feature),"enabled"));
     assert(!strcmp(quartzUploadStatus(NULL,NULL,feature),"unknown"));
     QuartzDistribution dist={0};

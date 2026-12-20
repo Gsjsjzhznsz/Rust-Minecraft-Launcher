@@ -121,3 +121,13 @@ Q12O 上 39 个接口与 SDL 首帧通过。最长帧 12531 ms，27 次动态片
 桌面 Mesa 使用 GLSL 330、ES 300 示例验证链接、两路输出位置和旧云层上传回读。原生测试补入常量索引、注释、名称边界及超限用例。尚未验证 iOS Metal。真机关注 FRAGMENT_ARRAY、CLOUD shader、CLOUD upload、BUFFER_SHADER unmatched、GL_COMPILE_FAIL 和实际世界画面。
 
 构建前复核 6a092c7 与本轮差异，检查版本分支、设备规则、日志、JS 及工作流。L1–L9 继续登记，JS 与依赖缓存保持，未新增依赖。L10 开放，QuartzShader.h 与 QuartzCloud.h 的兼容范围为单个动态 vec4 输出数组（最多八项）与单个有符号缓冲采样器，原上传路径仅支持 R8I。合并 main 后按能力及实际格式选择，验证多数组、不同纹理格式与原生支持路径。未审阅所有第三方二进制内部逻辑。
+
+## Q12Q · 26.1 与通用上传策略
+
+Q12P 的 26.3 水与云正常，已保存退出。移动样本 610 帧 / 62.292 秒，9.79 FPS，P95 282.50 ms。驱动报告 disabled，部分窗口上传调用墙钟超过 100 ms/帧。该证据不能确认 Minecraft 改动上传算法的起始版本。
+
+[官方 26.1 元数据](https://piston-meta.mojang.com/v1/packages/4607379d733dc2fdf463c113091332f5549dde54/26.1.json) 对应 Java 25、索引 30、GLFW。已校验客户端 SHA-1，桌面检查 71 个 LWJGL 类与 57 个窗口签名。26.2、26.3 回归及五版 JNI 参数测试通过。真机待验证。
+
+QuartzUploads.h 按数字主版本路由，独立于启动白名单。QuartzUploadLegacy.h 保留旧版驱动决策，QuartzUploadStaged.h 在 EGL 初始化前合并 ANGLE 特性列表，只改变 alwaysUseStagedBufferUpdates。底层复制与同步仍由 ANGLE 实现。核对 policy=staged-requested 和 ANGLE stage_status=enabled，分别记录上传耗时、帧时间、内存与热状态。后续版本仍需校验自身启动依赖。
+
+构建前复核 dc6893e 与本轮改动。设备扫描、版本限制、采样与输出、JS 和 CI 缓存复查，L1–L10 保留登记。L5 的上传精确匹配已移除，待合并后复核。L1/L2 仍有受支持客户端清单。未新增个人测试入口、第三方库或 JS 改动。原有并行原生测试覆盖新版路由及环境变量合并，未逐行审计外部二进制。

@@ -404,7 +404,7 @@ export function openDiagnostics() {
 }
 
 /* ============ Java 运行时状态 ============ */
-const iosJava = new Map<string, number>([["1.20.1", 17], ["1.21.11", 21], ["26.2", 25], ["26.3", 25]]);
+const iosJava = new Map<string, number>([["1.20.1", 17], ["1.21.11", 21], ["26.1", 25], ["26.2", 25], ["26.3", 25]]);
 export async function refreshRuntimeBadge() {
   const javaMajor = envState.meta?.nativeControls ? (iosJava.get(versionsState.selected ?? "") ?? 17) : 17;
   try {
@@ -1174,7 +1174,7 @@ async function launchChecked(quickPlayServer?: string) {
   }
   try {
     if (envState.meta?.nativeControls && !iosJava.has(versionId)) {
-      toast("当前 iOS 支持原版 1.20.1、1.21.11、26.2 和 26.3", "err");
+      toast("当前 iOS 支持原版 1.20.1、1.21.11、26.1、26.2 和 26.3", "err");
       return;
     }
     if (envState.meta?.nativeControls) {

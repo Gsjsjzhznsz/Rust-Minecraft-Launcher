@@ -5861,7 +5861,7 @@ async fn launch_game(
     app: AppHandle,
 ) -> Result<(), String> {
     if ios_bridge::required_java(&version_id).is_none() {
-        return Err("当前 iOS 后端支持原版 1.20.1、1.21.11、26.2 和 26.3".into());
+        return Err("当前 iOS 后端支持原版 1.20.1、1.21.11、26.1、26.2 和 26.3".into());
     }
     if quick_play_server.as_deref().is_some_and(|v| !v.trim().is_empty()) {
         return Err("暂不支持快速直连，请从游戏主菜单进入服务器".into());

@@ -1,26 +1,16 @@
 #pragma once
-#include <stdint.h>
-#include <string.h>
+#include "QuartzUploadLegacy.h"
+#include "QuartzUploadStaged.h"
 
-// ANGLE 6024e9c05548 BufferMtl::setSubDataImpl. Let ANGLE's buffer manager
-// order copies and handle busy buffers, unaligned writes and resource lifetime.
-#define QUARTZ_STAGE_FEATURE "alwaysUseStagedBufferUpdates"
+// Upload policy is independent of the launch catalog and Java/SDL versions.
+// Parse the numeric release family, including builds like 26.1-pre-1.
 static inline int quartzStageTarget(const char *version) {
-    return version && !strcmp(version,"26.2");
-}
-typedef unsigned (*QuartzQueryAttrib)(void *,int,intptr_t *);
-typedef const char *(*QuartzQueryFeature)(void *,int,int);
-static inline const char *quartzUploadStatus(void *display,QuartzQueryAttrib query,
-                                           QuartzQueryFeature feature) {
-    intptr_t n=0;
-    if(!query || !feature || !query(display,0x3465,&n) || n<=0 || n>4096)
-        return "unknown";
-    for(int i=0;i<n;i++) {
-        const char *name=feature(display,0x3460,i);
-        if(name && !strcmp(name,QUARTZ_STAGE_FEATURE)) {
-            const char *status=feature(display,0x3464,i);
-            return status?status:"unknown";
-        }
+    if(!version || *version<'1' || *version>'9') return 0;
+    unsigned major=0;
+    const char *p=version;
+    while(*p>='0' && *p<='9') {
+        if(major<26) major=major*10+(unsigned)(*p-'0');
+        ++p;
     }
-    return "not-listed";
+    return major>=26 && (!*p || (*p=='.' && p[1]>='0' && p[1]<='9'));
 }
