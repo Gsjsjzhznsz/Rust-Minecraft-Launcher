@@ -1,3 +1,9 @@
+## Quartz iOS · Q12U
+
+- 修复区块批处理使用零容量暂存区的问题。C 层将缓冲纹理容量与可用数组纹理存储对应，分开处理云层和地形格式。复用 GPU 镜像，追踪写入范围并在删除缓冲时释放。
+- 检查 TEXEL_LIMIT、TEXEL_SHADER、TEXEL_UPLOAD 和 TEXEL_INVALID。Mesa 回归覆盖着色器、跨行读取、缓存及局部更新。
+- 沿用 26.4、Java 25 和原存档。检查地形和光照，跑图后保存重进，通过后再测 26.4.1。导出 quartz-probe.log、quartz-q12u-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log 与崩溃报告。
+
 ## Quartz iOS · Q12T
 
 - 26.4 已通过 JNA。地形顶点程序的四次缓冲纹理读取在 Metal 编译时缺少 ANGLE_texelFetch 定义，导致必需的管线链接失败。

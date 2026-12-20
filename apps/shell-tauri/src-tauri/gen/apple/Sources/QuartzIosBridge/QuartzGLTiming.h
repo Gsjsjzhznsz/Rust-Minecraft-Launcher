@@ -41,6 +41,7 @@ static inline void qEnd(int stage,uint64_t start) {
 static void qTimedUpload(unsigned target,ptrdiff_t offset,ptrdiff_t size,const void *p) {
     uint64_t t=qStart(QUpload);
     qTimingGL.upload(target,offset,size,p);
+    qMarkWrite(target,offset,size);
     uint64_t elapsed=quartzNowNs()-t;
     atomic_store_explicit(&qCurrentStage,QIdle,memory_order_relaxed);
     qTiming.ns[QUpload]+=elapsed;
@@ -72,6 +73,7 @@ static unsigned qTimedWait(void *sync,unsigned flags,uint64_t timeout) {
 static void *qTimedRange(unsigned target,ptrdiff_t offset,ptrdiff_t size,unsigned flags) {
     uint64_t t=qStart(QMapRange);
     void *p=qTimingGL.map(target,offset,size,flags);
+    if(p && (flags&2)) qMarkWrite(target,offset,size);
     qEnd(QMapRange,t);
     return p;
 }
@@ -88,6 +90,7 @@ static inline void qCountDraw(int n,int instances) {
 static void qTimedBufferData(unsigned target,ptrdiff_t size,const void * data,unsigned usage) {
     uint64_t t=qStart(QAllocate);
     qTimingGL.bufferData(target,size,data,usage);
+    qMarkWrite(target,0,size);
     qEnd(QAllocate,t);
 }
 static void qTimedTexSubImage2D(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void * data) {
@@ -98,6 +101,7 @@ static void qTimedTexSubImage2D(unsigned target,int level,int x,int y,int w,int 
 static void qTimedCopyBufferSubData(unsigned src,unsigned dst,ptrdiff_t a,ptrdiff_t b,ptrdiff_t size) {
     uint64_t t=qStart(QCopy);
     qTimingGL.copyBufferSubData(src,dst,a,b,size);
+    qMarkWrite(dst,b,size);
     qEnd(QCopy,t);
 }
 static void qTimedDrawArrays(unsigned mode,int first,int n) {
@@ -167,12 +171,12 @@ static void *qTimedResolve(const char *name,void *original) {
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q12T GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q12U GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q12T UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q12U UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);

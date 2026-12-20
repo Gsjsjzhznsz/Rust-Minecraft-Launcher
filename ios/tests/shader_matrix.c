@@ -133,6 +133,37 @@ static void testCloud(void *lib) {
         assert(!error() && !memcmp(input,output,sizes[i]));
     }
     LOG("Cloud upload and state restoration OK");
+    const char *terrainSrc="#version 330\nuniform usamplerBuffer terrainData;\n"
+        "uvec4 decode(usamplerBuffer vertexBuffer,int i){return texelFetch(vertexBuffer,i);}\n"
+        "void main(){gl_Position=vec4(decode(terrainData,gl_VertexID));}";
+    id=qgl.createShader(0x8B31);
+    qSource(id,1,&terrainSrc,NULL);
+    qgl.compile(id);
+    qgl.status(id,0x8B81,&ok);
+    assert(ok && terrain.enabled);
+    qgl.deleteShader(id);
+    int limit=0;
+    qLimits(QMaxTexels,&limit);
+    assert(limit==1024*1024);
+    unsigned raw[4100],pixels[8192];
+    for(int i=0;i<4100;i++) raw[i]=i*71;
+    cloud.buffer(0x8F37,b[0]);
+    data(0x8F37,sizeof raw,raw,0x88E4);
+    qCloudBuffer(QBufferTexture,QRgba32ui,b[0]);
+    qCloudBuffer(QBufferTexture,QRgba32ui,b[0]);
+    assert(terrain.uploads==1);
+    readback(QArrayTexture,0,0x8D99,0x1405,pixels);
+    assert(!error() && !memcmp(raw,pixels,sizeof raw));
+    raw[4099]=123;
+    void (*sub)(unsigned,ptrdiff_t,ptrdiff_t,const void *)=dlsym(lib,"glBufferSubData");
+    sub(0x8F37,4099*4,4,raw+4099);
+    qMarkWrite(0x8F37,4099*4,4);
+    qCloudBuffer(QBufferTexture,QRgba32ui,b[0]);
+    readback(QArrayTexture,0,0x8D99,0x1405,pixels);
+    assert(!error() && !memcmp(raw,pixels,sizeof raw) && terrain.uploads==2);
+    qReleaseBuffers(1,b);
+    assert(!terrain.head);
+    LOG("Terrain shader, upload, cache and partial update OK");
 }
 int main(int argc,char **argv) {
     assert(argc==2);

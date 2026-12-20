@@ -160,3 +160,10 @@ Q12R 的 26.4 在 NativeLibrariesBootstrap.loadJNA → Native.getLastError 抛�
 - 先测原版 26.4 与 Java 25，检查进入世界、移动加载新区块、地形贴图、光照、云水及保存。通过后再测 26.4.1。导出 quartz-probe.log、quartz-q12t-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log 和崩溃报告。
 
 诊断顺序为 JNA_READY、METAL_FETCH device、METAL_FETCH inserted、地形程序链接结果。设备类替换持续到进程退出，同类其他设备亦经过源码筛选。后续 ANGLE 提供对应重载时应移除兼容层。JNA 需要 iOS 原生库，暂随包提供。未增加设备或游戏版本白名单。
+## Quartz iOS · Q12U
+
+- 修复区块批处理使用零容量暂存区的问题。C 层将缓冲纹理容量与可用数组纹理存储对应，分开处理云层和地形格式。复用 GPU 镜像，追踪写入范围并在删除缓冲时释放。
+- 检查 TEXEL_LIMIT、TEXEL_SHADER、TEXEL_UPLOAD 和 TEXEL_INVALID。Mesa 回归覆盖着色器、跨行读取、缓存及局部更新。
+- 沿用 26.4、Java 25 和原存档。检查地形和光照，跑图后保存重进，通过后再测 26.4.1。导出 quartz-probe.log、quartz-q12u-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log 与崩溃报告。
+
+26.4 GlHeuristics 从 GL_MAX_TEXTURE_BUFFER_SIZE 读取元素数，SectionRenderDispatcher 将元素数乘 RGBA32_UINT 的 16 字节，再以 64 MiB 封顶，同时用于 staging 和 vertex heap。Q12T 实测 31520 字节分配失败，容量为零。Q12U 每个地形镜像最多 16 MiB，非全局显存上限。
