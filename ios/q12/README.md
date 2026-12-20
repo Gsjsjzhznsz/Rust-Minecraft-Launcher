@@ -99,3 +99,9 @@ Q12L 首次登记，以下均开放。执行[每轮排查规则](../PUBLIC_BETA.
 |L8 开放|ios/q5/probe.c 的 drainWindow 仅跟踪 WASD 前 64 次事件，不能代表其他按键或整局输入。|删除专项跟踪或改为按需聚合。验证重映射、手柄、长局和关闭诊断后不采集。|
 
 L2 补证：26.3 初始化出现 Callback$Descriptor 构造方法 NoSuchMethodError。窗口方法签名通过不能证明绑定与 LWJGL 核心内部兼容。下轮核对回调 ABI 并验证实际回调创建。
+
+## Q12N · 回调和类加载器
+
+Q12M 的 SDL_LogOutputFunctionI 使用三参数 Descriptor，3.4.1 核心仅有两参数构造器。Java 25 本地复现。对照 Prisma2 151f522 的 341 组合，使用 Maven Central 正式版 3.4.1 SDL 模块。84 个 SDL 方法签名、271 个类引用、真实回调创建及释放、Linux 模拟帧与键盘测试通过。未验证 iOS libffi。另修复 SDL.resolve 归属，JNI 声明随 NativeWindow 留在宿主，游戏加载器只调用它。JNA 和 Vulkan 告警保留观察。
+
+构建前复核 bfcbc00 及本轮差异。扫描设备判断及版本限定，复查 L1–L8，涉及版本映射、依赖、输出、采样、上传、窗口、线程和输入。L2 的回调问题待真机，其余保留，未发现新增个人测试系统。CI 专用桌面测试库独立于 IPA。保留现有 JS 与缓存，不改 Android。未覆盖真机和全部第三方二进制内部逻辑。

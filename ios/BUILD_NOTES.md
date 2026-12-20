@@ -1,3 +1,10 @@
+## Quartz iOS · Q12N
+
+- 26.3 的 SDL 绑定与核心统一为 LWJGL 3.4.1，修复 SdlDebug 初始化时的 Callback.Descriptor 构造器不匹配。SDL 原生库版本不变。
+- 将 SDL 符号解析入口移到加载原生桥的宿主类，避免游戏类加载器查找 JNI 失败。增加 SDL_LINK 预检与 CI 回调分配、释放测试，桌面测试库不进 IPA。
+
+原版 26.3、外置 Java 25、沿用原 JIT 脚本。检查菜单、声音、键鼠、进世界、保存重进。回传 quartz-probe.log、quartz-q12n-jvm.log、quartz-dependencies.log、quartz-latest.log、quartz-perf-26.3.log 和本次 crash-reports（如有）。
+
 ## Quartz iOS · Q12M
 
 - 按实例 ID 和 Java 主版本共同校验目标。26.2 与 26.3 共用外置 Java 25，资源索引分别为 32 和 34，保持独立游戏目录。

@@ -9,12 +9,11 @@ import org.lwjgl.system.MemoryUtil;
 // per LWJGL Functions table, without intercepting other libraries or loaders.
 public final class SDL {
     private SDL() {}
-    private static native long resolve(long symbol, long original, long handle);
     private static final SharedLibrary real = Library.loadNative(SDL.class,
         "org.lwjgl.sdl", System.getProperty("org.lwjgl.sdl.libname"), true);
     private static final SharedLibrary bridge = new SharedLibrary.Delegate(real) {
         @Override public long getFunctionAddress(ByteBuffer name) {
-            return resolve(MemoryUtil.memAddress(name), real.getFunctionAddress(name), real.address());
+            return quartz.ios.NativeWindow.resolveSDL(MemoryUtil.memAddress(name), real.getFunctionAddress(name), real.address());
         }
     };
     public static SharedLibrary getLibrary() { return bridge; }

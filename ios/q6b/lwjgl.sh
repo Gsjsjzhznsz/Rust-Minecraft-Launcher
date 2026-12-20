@@ -43,7 +43,8 @@ schedule_fetch Natives/resources/Frameworks/liblwjgl_stb.dylib liblwjgl_stb.dyli
 schedule_fetch Natives/resources/Frameworks/liblwjgl_tinyfd.dylib liblwjgl_tinyfd.dylib c1efe5739e6ef17b85bf75f63dfb3c0ff44a1eebedd6ca8a4f523b500b0747ff
 # Vanilla 26.2: keep LWJGL 3.4.1 Java modules and matching iOS JNI binaries isolated.
 schedule_fetch org/lwjgl/lwjgl-freetype/3.4.1-mojang-2.15.0.3/lwjgl-freetype-3.4.1-mojang-2.15.0.3.jar lwjgl-freetype-341.jar a58281f0c3513615b0a5dbfc573a62aa2a29f9c66cdd8753e71c6d4f6281d773 https://libraries.minecraft.net
-schedule_fetch org/lwjgl/lwjgl-sdl/3.4.3/lwjgl-sdl-3.4.3.jar lwjgl-sdl-341.jar dcb33abcbd946553176bb668be80d7adc60cb9d919ab5c71fb01fc51cacc4c8f https://libraries.minecraft.net
+schedule_fetch org/lwjgl/lwjgl-sdl/3.4.1/lwjgl-sdl-3.4.1.jar lwjgl-sdl-341.jar 36a9db8a3feb0a04591f7b780c15305bb17cefca1a7c2a851c210d28d92680f6 https://repo.maven.apache.org/maven2
+schedule_fetch org/lwjgl/lwjgl/3.4.1/lwjgl-3.4.1-natives-macos.jar host-callback.jar b658a7cebfc978552cf773a7016b0d97c66223febccff672091d1d7afe7b9ea2 https://libraries.minecraft.net
 schedule_fetch org/lwjgl/lwjgl-glfw/3.4.1/lwjgl-glfw-3.4.1.jar lwjgl-glfw-341.jar c2d93964f0a8b2a846708c7fb1b0a095e7d79dce8ea4c543969ffef508027190 https://libraries.minecraft.net
 schedule_fetch org/lwjgl/lwjgl-jemalloc/3.4.1/lwjgl-jemalloc-3.4.1.jar lwjgl-jemalloc-341.jar 184866f4dcb444666e9062f690c389d69e4a62dd7fd9e2bb13ab7bdf3d03bd1e https://libraries.minecraft.net
 schedule_fetch org/lwjgl/lwjgl-openal/3.4.1/lwjgl-openal-3.4.1.jar lwjgl-openal-341.jar 824a68b6f22220feb45cdaf06ebd5496b96e38c50e2588fc3ea0e819f910cf28 https://libraries.minecraft.net

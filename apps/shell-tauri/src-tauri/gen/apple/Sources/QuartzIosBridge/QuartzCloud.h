@@ -44,7 +44,7 @@ static void qCloudBuffer(unsigned target,unsigned format,unsigned buffer) {
         return;
     }
     if(!buffer) return;
-    if(format!=QR8I) { LOG("Q12M CLOUD unsupported format=%x",format); return; }
+    if(format!=QR8I) { LOG("Q12N CLOUD unsupported format=%x",format); return; }
     int previous=0,size=0;
     cloud.integer(0x88EF,&previous);
     cloud.buffer(QUnpack,buffer);
@@ -52,7 +52,7 @@ static void qCloudBuffer(unsigned target,unsigned format,unsigned buffer) {
     int rows=size/1024,tail=size%1024;
     if(size<=0 || rows+(tail!=0)>qgl.maximum) {
         cloud.buffer(QUnpack,previous);
-        LOG("Q12M CLOUD invalid bytes=%d",size);
+        LOG("Q12N CLOUD invalid bytes=%d",size);
         return;
     }
     const unsigned keys[]={0x0CF5,0x0CF2,0x0CF3,0x0CF4,0x806D,0x806E};
@@ -71,7 +71,7 @@ static void qCloudBuffer(unsigned target,unsigned format,unsigned buffer) {
     if(tail) cloud.upload(QArrayTexture,0,0,rows,0,tail,1,1,0x8D94,0x1400,(void *)(size_t)(rows*1024));
     for(int i=0;i<6;i++) cloud.store(keys[i],saved[i]);
     cloud.buffer(QUnpack,previous);
-    if(++cloud.uploads<=3) LOG("Q12M CLOUD upload=%u bytes=%d",cloud.uploads,size);
+    if(++cloud.uploads<=3) LOG("Q12N CLOUD upload=%u bytes=%d",cloud.uploads,size);
 }
 
 // Replace only the vanilla declaration and its fetches, including FLAT variants.
@@ -83,7 +83,7 @@ static int qCloudSource(unsigned id,char *src) {
     if(!p) return 0;
     if(!cloud.bind || !cloud.buffer || !cloud.sampler || !cloud.integer || !cloud.store ||
        !cloud.param || !cloud.image || !cloud.upload || qgl.maximum<1024) {
-        LOG("Q12M CLOUD missing array texture support");
+        LOG("Q12N CLOUD missing array texture support");
         return 0;
     }
     char *rest=p+sizeof decl-1;
@@ -97,6 +97,6 @@ static int qCloudSource(unsigned id,char *src) {
     int lengths[]={(int)(p-src),(int)sizeof replacement-1,(int)strlen(rest)};
     qgl.source(id,3,parts,lengths);
     cloud.enabled=1;
-    LOG("Q12M CLOUD shader=%u fetches=%u",id,count);
+    LOG("Q12N CLOUD shader=%u fetches=%u",id,count);
     return 1;
 }

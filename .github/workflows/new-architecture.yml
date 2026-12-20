@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q12M：Connect Minecraft 26.3 to SDL3 and the Quartz EGL surface"
+run-name: "⚠️[PrivateTest]⚠️Q12N：Align SDL callback ABI and bind JNI through the host loader"
 on:
   push:
     branches: ['新架构']
@@ -108,11 +108,13 @@ jobs:
           grep -Fx 'quartz/ios/graphics/GLCheck.class' "$RUNNER_TEMP/GLCheck.list"
           grep -Fx 'quartz/ios/runtime/QuartzProbe.class' "$RUNNER_TEMP/QuartzProbe.list"
           grep -Fx "quartz-log4j2.xml" "$RUNNER_TEMP/QuartzProbe.list"
+          "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/QuartzProbe.jar" -d "$RUNNER_TEMP/link-test" ios/tests/SDLLink.java
           wait "$entry_pid"
+          "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar:$RUNNER_TEMP/link-test" SDLLink "$RUNNER_TEMP/host.dylib" "$RUNNER_TEMP/lwjgl-341.jar" "$RUNNER_TEMP/lwjgl-sdl-341.jar" "$RUNNER_TEMP/host-callback.jar"
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q12M CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q12N CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -436,7 +438,7 @@ jobs:
             ios/q5/probe.c -o "$JNI"
           ldid -S "$JNI"
           xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
-          grep -w _Java_org_lwjgl_sdl_SDL_resolve "$RUNNER_TEMP/q5.exports"
+          grep -w _Java_quartz_ios_NativeWindow_resolveSDL "$RUNNER_TEMP/q5.exports"
           grep -w _Java_quartz_ios_runtime_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
           grep -w _Java_quartz_ios_runtime_QuartzProbe_render "$RUNNER_TEMP/q5.exports"
           grep -w _Java_quartz_ios_runtime_QuartzProbe_runEntry "$RUNNER_TEMP/q5.exports"
@@ -469,7 +471,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q12M-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q12N-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload

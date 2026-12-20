@@ -5,6 +5,7 @@ public final class NativeWindow {
     public static volatile long frames;
     private NativeWindow() {}
     public static native long resolve(long name,long original);
+    public static native long resolveSDL(long symbol,long original,long handle);
     public static native long error(int code);
     public static native int consumeError();
     public static native long monitor(long token,long monitor,int width,int height);
