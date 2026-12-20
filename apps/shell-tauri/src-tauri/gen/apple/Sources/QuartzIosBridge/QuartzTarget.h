@@ -1,15 +1,18 @@
 #pragma once
 #include <string.h>
-typedef struct {
-    const char *version, *assetIndex;
-    int lwjgl341, sdl, java;
-} QuartzTarget;
+
+// Accept canonical 26.x and 26.x.y releases. The asset index and digest
+// come from the matching version JSON, never from the Java major.
+typedef struct { int java,lwjgl341,sdl; } QuartzTarget;
 static inline QuartzTarget quartzTarget(const char *version,int major) {
-    static const QuartzTarget targets[]={
-        {"1.20.1","5",0,0,17},{"1.21.11","29",0,0,21},
-        {"26.1","30",1,0,25},{"26.2","32",1,0,25},{"26.3","34",1,1,25}
-    };
-    for(unsigned i=0;version && i<sizeof targets/sizeof *targets;i++)
-        if(major==targets[i].java && !strcmp(version,targets[i].version)) return targets[i];
-    return (QuartzTarget){0};
+    if(major==17 && !strcmp(version,"1.20.1")) return (QuartzTarget){17,0,0};
+    if(major==21 && !strcmp(version,"1.21.11")) return (QuartzTarget){21,0,0};
+    if(major!=25 || strncmp(version,"26.",3)) return (QuartzTarget){0};
+    const char *minor=version+3;
+    size_t n=strspn(minor,"0123456789");
+    if(!n || *minor=='0') return (QuartzTarget){0};
+    const char *tail=minor+n;
+    if(*tail && (*tail!='.' || !tail[1] || tail[1+strspn(tail+1,"0123456789")]))
+        return (QuartzTarget){0};
+    return (QuartzTarget){25,1,n>1 || *minor>='3'};
 }

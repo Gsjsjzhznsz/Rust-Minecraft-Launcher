@@ -1,3 +1,10 @@
+## Quartz iOS · Q12R
+
+- 放开原版 26.x 数字正式版入口，按版本元数据读取资源索引和客户端校验值。26.1–26.2 使用 GLFW，26.3 起使用 SDL3。未实测的版本仅开放尝试。
+- 26.4 与 26.4.1 使用外置 Java 25 和索引 36，保留当前 Shaderc、SPIRV-Tools、SPIRV-Cross、ANGLE 与上传策略作为对照。ROUTE 记录实际启动选择。
+
+先试 26.4 再试 26.4.1。分别新建原版实例，沿用 JIT 脚本与画质。观察加载、菜单、云水、移动与保存。每次切换前导出 quartz-probe.log、quartz-q12r-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log，异常另附 crash-reports、hs_err 和 .ips（若有）。
+
 ## Quartz iOS · Q12Q
 
 - 开放原版 26.1，外置 Java 25、资源索引 30、LWJGL 3.4.1 与 GLFW。与 26.2、26.3 使用独立实例。

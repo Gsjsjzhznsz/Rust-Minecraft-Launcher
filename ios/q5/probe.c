@@ -54,7 +54,7 @@ static QuartzFrame *lookup(jlong id) {
 
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_hint(JNIEnv *env,jclass type,jint key,jint value) {
     if(!active) return JNI_FALSE;
-    fprintf(stderr,"Q12Q WINDOW_HINT 0x%x=0x%x\n",key,value);
+    fprintf(stderr,"Q12R WINDOW_HINT 0x%x=0x%x\n",key,value);
     if(!key) { quartzDefaultHints(&active->window); return JNI_TRUE; }
     return quartzHint(&active->window,key,value);
 }
@@ -64,7 +64,7 @@ JNIEXPORT jlong JNICALL Java_quartz_ios_NativeWindow_open(JNIEnv *env,jclass typ
     if(!f || (monitor && monitor!=(jlong)(uintptr_t)f->display) || share || f->current()!=f->ctx) return 0;
     int major=0,minor=0,mask=0;
     f->integer(0x821B,&major); f->integer(0x821C,&minor); f->integer(0x9126,&mask);
-    fprintf(stderr,"Q12Q C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
+    fprintf(stderr,"Q12R C_WINDOW request=%d.%d actual=%d.%d mask=%d\n",
         f->window.major,f->window.minor,major,minor,mask);
     return quartzOpen(&f->window,w,h,major,minor,mask) ? (jlong)(uintptr_t)f->ctx : 0;
 }
@@ -90,7 +90,7 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_inputMode(JNIEnv *env,jc
     QuartzFrame *f=lookup(token);
     if(!f || !quartzMode(&f->window,mode,value)) return JNI_FALSE;
     if(f->capture) f->capture(value==0x34003);
-    fprintf(stderr,"Q12Q CURSOR captured=%d\n",value==0x34003);
+    fprintf(stderr,"Q12R CURSOR captured=%d\n",value==0x34003);
     return JNI_TRUE;
 }
 JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_position(JNIEnv *env,jclass type,jlong token,jdouble x,jdouble y) {
@@ -131,7 +131,7 @@ static int drainWindow(QuartzFrame *f,double timeout,QuartzEventSink send,void *
         }
         if(e.kind==QKey && (e.a==26 || e.a==4 || e.a==22 || e.a==7)) {
             static unsigned traces;
-            if(traces++<64) fprintf(stderr,"Q12Q INPUT glfw=%d action=%d\n",quartzHID((int)e.a),(int)e.b&255);
+            if(traces++<64) fprintf(stderr,"Q12R INPUT glfw=%d action=%d\n",quartzHID((int)e.a),(int)e.b&255);
         }
         if(e.kind==QKey) f->keys[(int)e.a]=((int)e.b&255)!=0;
         if(e.kind==QFocus && !e.a) {
@@ -203,14 +203,14 @@ JNIEXPORT jboolean JNICALL Java_quartz_ios_NativeWindow_interval(JNIEnv *env,jcl
 }
 
 #include "QuartzProfile.h"
-JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets,jint javaMajor,jstring version) {
+JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,jclass type,jclass main,jstring root,jstring assets,jint javaMajor,jstring version,jstring assetIndex) {
     QuartzFrame *f=active;
     QuartzProfile profile;
     const char *id=(*env)->GetStringUTFChars(env,version,NULL);
     if(!id) return;
     QuartzTarget target=quartzTarget(id,javaMajor);
     (*env)->ReleaseStringUTFChars(env,version,id);
-    if(!target.version || !f || !f->ctx || !quartzTakeProfile(&profile)) {
+    if(!target.java || !assetIndex || !f || !f->ctx || !quartzTakeProfile(&profile)) {
         jclass error=(*env)->FindClass(env,"java/lang/IllegalStateException");
         if(error) (*env)->ThrowNew(env,error,"Missing session or game context");
         return;
@@ -218,15 +218,15 @@ JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_runEntry(JNIEnv *env,
     char width[16],height[16];
     snprintf(width,sizeof width,"%d",f->w);
     snprintf(height,sizeof height,"%d",f->h);
-    const char *values[]={"--version",target.version,"--gameDir",NULL,"--assetsDir",NULL,
-                          "--assetIndex",target.assetIndex,"--width",width,"--height",height,
+    const char *values[]={"--version",NULL,"--gameDir",NULL,"--assetsDir",NULL,
+                          "--assetIndex",NULL,"--width",width,"--height",height,
                           "--username",profile.name,"--uuid",profile.uuid,
                           "--accessToken",profile.token,"--userType",profile.offline?"legacy":"msa"};
     jclass string=(*env)->FindClass(env,"java/lang/String");
     int count=(int)(sizeof values/sizeof *values);
     jobjectArray args=string?(*env)->NewObjectArray(env,count,string,NULL):NULL;
     if(args) for(int i=0;i<count;i++) {
-        jstring value=values[i]?(*env)->NewStringUTF(env,values[i]):(i==3?root:assets);
+        jstring value=values[i]?(*env)->NewStringUTF(env,values[i]):(i==1?version:i==3?root:i==5?assets:assetIndex);
         if(!value) { args=NULL; break; }
         (*env)->SetObjectArrayElement(env,args,i,value);
         if((*env)->ExceptionCheck(env)) { args=NULL; break; }
@@ -311,7 +311,7 @@ JNIEXPORT void JNICALL Java_quartz_ios_runtime_QuartzProbe_bindSync(JNIEnv *env,
     (void)type;
     JNINativeMethod method={"glDeleteSync","(J)V",(void *)quartzDeleteSync};
     if((*env)->RegisterNatives(env,gl32,&method,1)==JNI_OK)
-        fprintf(stderr,"Q12Q GL32C.glDeleteSync(J)V registered\n");
+        fprintf(stderr,"Q12R GL32C.glDeleteSync(J)V registered\n");
     else if(!(*env)->ExceptionCheck(env))
         (*env)->ThrowNew(env,(*env)->FindClass(env,"java/lang/UnsatisfiedLinkError"),"GL32C.glDeleteSync");
 }

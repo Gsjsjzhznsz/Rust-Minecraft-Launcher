@@ -25,7 +25,13 @@ pub fn required_java(version: &str) -> Option<u32> {
     match version {
         "1.20.1" => Some(17),
         "1.21.11" => Some(21),
-        "26.1" | "26.2" | "26.3" => Some(25),
+        _ if version.starts_with("26.") => {
+            let mut parts = version[3..].split('.');
+            let minor = parts.next()?;
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            (digits(minor) && !minor.starts_with('0') && parts.next().map_or(true, digits)
+                && parts.next().is_none()).then_some(25)
+        }
         _ => None,
     }
 }
@@ -68,7 +74,7 @@ pub fn preflight_info(required: u32) -> serde_json::Value {
 }
 
 pub fn start_vanilla(instance_id: Option<String>, version: &str) -> Result<(), String> {
-    let required = required_java(version).ok_or("请选择原版 1.20.1、1.21.11、26.1、26.2 或 26.3")?;
+    let required = required_java(version).ok_or("请选择原版 1.20.1、1.21.11 或 26.x 正式版")?;
     let account = auth::active_account()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "请先选择账号".to_string())?;

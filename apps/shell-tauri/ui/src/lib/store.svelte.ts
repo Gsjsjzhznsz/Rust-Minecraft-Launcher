@@ -404,9 +404,12 @@ export function openDiagnostics() {
 }
 
 /* ============ Java 运行时状态 ============ */
-const iosJava = new Map<string, number>([["1.20.1", 17], ["1.21.11", 21], ["26.1", 25], ["26.2", 25], ["26.3", 25]]);
+function iosJava(id: string): number | undefined {
+  if (/^26\.[1-9]\d*(?:\.\d+)?$/.test(id)) return 25;
+  return id === "1.21.11" ? 21 : id === "1.20.1" ? 17 : undefined;
+}
 export async function refreshRuntimeBadge() {
-  const javaMajor = envState.meta?.nativeControls ? (iosJava.get(versionsState.selected ?? "") ?? 17) : 17;
+  const javaMajor = envState.meta?.nativeControls ? (iosJava(versionsState.selected ?? "") ?? 17) : 17;
   try {
     const st = await invoke<{ installed: boolean; version: string | null; path: string; specAvailable: boolean; selectedMajor?: number | null }>(
       "get_runtime_status",
@@ -1173,8 +1176,8 @@ async function launchChecked(quickPlayServer?: string) {
     return;
   }
   try {
-    if (envState.meta?.nativeControls && !iosJava.has(versionId)) {
-      toast("当前 iOS 支持原版 1.20.1、1.21.11、26.1、26.2 和 26.3", "err");
+    if (envState.meta?.nativeControls && !iosJava(versionId)) {
+      toast("当前 iOS 支持原版 1.20.1、1.21.11 和 26.x 正式版", "err");
       return;
     }
     if (envState.meta?.nativeControls) {
@@ -1196,7 +1199,7 @@ async function launchChecked(quickPlayServer?: string) {
     if (!pf.runtimeInstalled) {
       if (envState.meta?.nativeControls) { void refreshRuntimeBadge(); void refreshJavaRuntimes(); }
       if (!pf.runtimeSpecAvailable) {
-        toast(envState.meta?.nativeControls && iosJava.has(versionId)
+        toast(envState.meta?.nativeControls && iosJava(versionId)
           ? "请在设置 → Java 管理中重新下载或选择可用的 Java"
           : `该版本需要 Java ${pf.javaMajor}，运行时下载源暂未收录`, "err");
         return;

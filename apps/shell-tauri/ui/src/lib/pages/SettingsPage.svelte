@@ -445,7 +445,7 @@
         <h3>Java 运行时管理</h3>
       </div>
       {#if envState.meta?.nativeControls}
-        <p class="page-sub">原版 1.20.1 使用 Java 17，1.21.11 使用 Java 21，26.1、26.2 和 26.3 使用 Java 25。下载到 java_runtimes 后按版本自动匹配，优先使用同一主版本的自选目录。</p>
+        <p class="page-sub">原版 1.20.1 使用 Java 17，1.21.11 使用 Java 21，26.x 正式版按 Java 25 尝试启动。下载到 java_runtimes 后按版本自动匹配，优先使用同一主版本的自选目录。</p>
         <p class="list-note">已安装仅表示文件齐全。iOS 会在启动时检查动态库签名。</p>
         <button class="btn btn-primary" onclick={() => invoke("open_ios_runtimes").catch(error => toast(String(error), "err"))}>扫描并选择 Java</button>
       {:else}

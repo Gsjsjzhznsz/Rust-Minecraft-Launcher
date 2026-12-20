@@ -131,3 +131,15 @@ Q12P 的 26.3 水与云正常，已保存退出。移动样本 610 帧 / 62.292 
 QuartzUploads.h 按数字主版本路由，独立于启动白名单。QuartzUploadLegacy.h 保留旧版驱动决策，QuartzUploadStaged.h 在 EGL 初始化前合并 ANGLE 特性列表，只改变 alwaysUseStagedBufferUpdates。底层复制与同步仍由 ANGLE 实现。核对 policy=staged-requested 和 ANGLE stage_status=enabled，分别记录上传耗时、帧时间、内存与热状态。后续版本仍需校验自身启动依赖。
 
 构建前复核 dc6893e 与本轮改动。设备扫描、版本限制、采样与输出、JS 和 CI 缓存复查，L1–L10 保留登记。L5 的上传精确匹配已移除，待合并后复核。L1/L2 仍有受支持客户端清单。未新增个人测试入口、第三方库或 JS 改动。原有并行原生测试覆盖新版路由及环境变量合并，未逐行审计外部二进制。
+
+## Q12R · 26.x 原版入口与 26.4 对照
+
+Q12Q 两组正常停止，ANGLE stage_status=enabled。移动样本为 26.2 的 53.23 FPS（12.229 秒）和 26.3 的 55.53 FPS（25.119 秒），场景不同，不能视为严格对照。26.1 初始化 NPE 位于 SOFTSystemEvents.alcEventIsSupportedSOFT → CallbackDeviceTracker，转 Q13 调查 OpenAL 能力查询。本轮未修复，不要求复测。
+
+**来源更正**。原 Air-Minecraft-iOS-Launcher 链接现指向 Prisma 一代，早期 037a26e 的观察不能作为 Air 最新修复依据。实际 Air 上游为 [herbrine8403/Amethyst-iOS-MyRemastered](https://github.com/herbrine8403/Amethyst-iOS-MyRemastered)。[b09c989](https://github.com/herbrine8403/Amethyst-iOS-MyRemastered/commit/b09c9890ba) 补 55 个 SPIRV-Tools 入口，[4694629](https://github.com/herbrine8403/Amethyst-iOS-MyRemastered/commit/46946297bb) 处理 spvContextCreate 把整数误作输出指针导致的崩溃。其兼容层多个校验入口直接返回成功，不能据此认定完成完整校验。这与 SPIRV-Cross 转译层不同。未独立确认 26.4.1 发布说明。
+
+Quartz 的 libshaderc_impl.dylib 静态导出覆盖当前 SPV$Functions 55 个名称，不能证明重导出、调用约定或真机运行正确。保持 Q12Q 原生依赖、校验行为与参数，不移植垫片。若崩溃，区分 requiredFunctionMissing、spvContextCreate、PipelineValidator、spvc_compiler_compile 与非图形故障，按首个异常和原生栈归因。
+
+基于 [Mojang manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) 核对 26.4 和 26.4.1 官方客户端，Java 25、资源索引 36。两者各 303 个 LWJGL 类、90 个 SDL 方法签名通过桌面检查，七版 JNI 参数回归通过。26.x 数字正式版仍检查原版入口、版本 ID、Java、资源和客户端摘要。后续若 Java 或窗口依赖变化需重新评估。未覆盖快照、预发布、模组及其他年份。
+
+构建前复核 3376172 及本轮变化，复查设备规则、入口、资源、Java、探针与 L1–L10。L1 移除逐版入口限制，L2 仍有旧版本校验与兼容组，L9 仅覆盖原 39 项。未新增个人专用判断，JS 与缓存策略沿用，未完整审计第三方二进制。真机待测。
