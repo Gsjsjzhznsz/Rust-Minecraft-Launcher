@@ -21,3 +21,12 @@ static inline int quartzHeap(uint32_t request,int physical,int available,int cei
     }
     return heap<256 ? 256 : heap;
 }
+
+// A process budget also covers Mesa, Metal, chunk buffers and the VM itself.
+// Leave room for non-heap allocations. Never raise a smaller user selection.
+static inline uint32_t quartzZinkHeap(uint32_t requested, uint64_t availableMiB) {
+    uint32_t cap=2304;
+    if(availableMiB && availableMiB<6656)
+        cap=availableMiB>5888 ? (uint32_t)(availableMiB-4352) : 1536;
+    return requested<cap ? requested : cap;
+}

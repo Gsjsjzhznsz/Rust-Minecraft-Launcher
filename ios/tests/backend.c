@@ -9,6 +9,10 @@ static int reserve(int mb) { return mb<=1200; }
 static int accept(int mb) { return mb!=2048; }
 static int reject(int mb) { return -1; }
 int main(void) {
+    assert(quartzZinkHeap(4096,0)==2304);
+    assert(quartzZinkHeap(4096,6400)==2048);
+    assert(quartzZinkHeap(4096,5100)==1536);
+    assert(quartzZinkHeap(1024,7000)==1024);
     assert(quartzHeap(0,4096,0,0,0,0,reserve,reject)==1024);
     assert(quartzHeap(1400,4096,0,0,0,0,reserve,reject)==1024);
     assert(quartzHeap(0,4096,896,800,1,0,reserve,reject)==512);

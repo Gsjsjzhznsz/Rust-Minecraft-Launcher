@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q13E：Pipeline Zink frame readback and measure presentation latency"
+run-name: "⚠️[PrivateTest]⚠️Q13F：Bound Zink heap growth and track memory pressure"
 on:
   push:
     branches: ['新架构']
@@ -71,6 +71,8 @@ jobs:
             chmod a-w ldid xcodegen/bin/xcodegen
           ) & tools_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
+          # Warm Xcode resource services alongside the existing independent checks.
+          (xcrun actool --version && xcrun ibtool --version) & resources_pid=$!
           rustup toolchain install stable --profile minimal & rust_pid=$!
           bash ios/tests/native.sh & native_pid=$!
           bash ios/q12/shaders.sh & shader_pid=$!
@@ -120,7 +122,7 @@ jobs:
           "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar:$RUNNER_TEMP/link-test" SDLLink "$RUNNER_TEMP/host.dylib" "$RUNNER_TEMP/lwjgl-341.jar" "$RUNNER_TEMP/lwjgl-sdl-341.jar" "$RUNNER_TEMP/host-callback.jar"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q13E CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q13F CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$entry_test"
@@ -130,6 +132,7 @@ jobs:
           wait "$jna_pid"
           wait "$shader_pid"
           wait "$tools_pid"
+          wait "$resources_pid" || echo "::warning::Resource tool warm-up unavailable"
           rustc --version && cargo --version
 
       - name: Fingerprint shared host inputs
@@ -346,6 +349,8 @@ jobs:
           APPDIR=$(ls -d Payload/*.app | head -1)
           plutil -replace CADisableMinimumFrameDurationOnPhone -bool YES "$APPDIR/Info.plist"
           EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
+          test -s "$APPDIR/Assets.car"
+          test -d "$APPDIR/LaunchScreen.storyboardc" || test -d "$APPDIR/Base.lproj/LaunchScreen.storyboardc"
           test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
           xcrun dyld_info -exports "$APPDIR/$EXEC" > "$RUNNER_TEMP/quartz-exports"
           grep -w _quartz_q6_render "$RUNNER_TEMP/quartz-exports"
@@ -515,7 +520,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q13E-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q13F-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload

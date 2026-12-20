@@ -1,3 +1,9 @@
+## Quartz iOS · Q13F
+
+- Zink 启动时根据进程剩余内存为图形和原生分配留出空间。Java 堆上限暂定 2304 MiB，不提高较小的用户设置，不修改实例配置。限制年轻代扩张，提前启动并发回收，限制并行工作量。保留双 PBO。
+- 新增 MEMORY、MEMORY_WARNING、ZINK_MEMORY 和 HEAP direct_MiB。系统进程占用、Metal 分配及堆外直接缓冲存在重叠，不要相加。预热 Xcode 资源工具。
+- 原版 1.20.1、Java 17、Zink，保持原设置和同一路线，用备份世界先测 30 秒。若内存持续快速增长或系统警告，提前保存退出。稳定后再延长。导出 quartz-probe.log、quartz-q13f-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-1.20.1.log 和同时间的系统终止报告（如有）。
+
 ## Quartz iOS · Q13E
 
 - Zink 使用两个像素回读缓冲区，提交当前帧后映射上一帧，增加一帧延迟。初始化像素检查或映射失败时回退同步路径。保留 ANGLE 对照。

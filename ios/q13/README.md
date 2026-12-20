@@ -41,3 +41,11 @@ Q13C 移动 3.12 FPS，第一次采样已占用 12564100 字节，最后累计 3
 
 
 Q13D 的纹理合并已大幅降低调用数量。多个跑图窗口里，等待画面完成占主要耗时。QuartzReadback.h 使用 GL_PIXEL_PACK_BUFFER，并在读取后恢复读帧缓冲、打包缓冲和像素布局。ZINK_PBO 的 enqueue_ms、map_ms、present_ms 记录提交、等待前一帧和交付 Metal 的调用时间，均为 CPU 观察值。比较相同场景下的 TOTAL_moving、p95 和 over50，不能仅凭均值宣布追平 ANGLE。主动测试突然转向、退后台和保存退出。
+## Quartz iOS · Q13F
+
+- Zink 启动时根据进程剩余内存为图形和原生分配留出空间。Java 堆上限暂定 2304 MiB，不提高较小的用户设置，不修改实例配置。限制年轻代扩张，提前启动并发回收，限制并行工作量。保留双 PBO。
+- 新增 MEMORY、MEMORY_WARNING、ZINK_MEMORY 和 HEAP direct_MiB。系统进程占用、Metal 分配及堆外直接缓冲存在重叠，不要相加。预热 Xcode 资源工具。
+- 原版 1.20.1、Java 17、Zink，保持原设置和同一路线，用备份世界先测 30 秒。若内存持续快速增长或系统警告，提前保存退出。稳定后再延长。导出 quartz-probe.log、quartz-q13f-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-1.20.1.log 和同时间的系统终止报告（如有）。
+
+
+Q13E 回读队列约 6–9 MiB，图集镜像约 3 MiB。观察到 G1 在存活量约 1.75 GiB 时一次扩堆近 1 GiB。缩紧空闲比例，设置初始 IHOP 为 25%，最大年轻代 384 MiB，Java 可见处理器数为 4。关注连续回收、Full GC、最大停顿与剩余额度。如果堆外持续上升，应单独核查 Metal 资源释放和驱动缓存。没有 JetsamEvent 不能确认系统杀进程。
