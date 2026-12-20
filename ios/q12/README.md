@@ -175,3 +175,7 @@ Q12R 的 26.4 在 NativeLibrariesBootstrap.loadJNA → Native.getLastError 抛�
 ### Q13B 限制复核
 
 Q12Q 的两个上传头文件已合并至 QuartzUploads.h，保留 ANGLE 分版本策略。TEXTURE_WINDOW 在共用 GL 计时器聚合，不按机型、游戏版本或个人测试名单启用。既有诊断清理仍按 Beta 清单执行。
+
+### Q13C 限制复核
+
+QuartzAtlas.h 只接管 Zink 路径由空数据分配的常规二维 RGBA8 纹理，最大 2048 边长、128 个层级记录、12 MiB 镜像。其他格式及 PBO 上传直接提交。面向原版绑定式更新，未覆盖模组全部 GPU 写入和间接绘制入口。合并前验证不同资源包与渲染路径，合并后复核内存预算及诊断选项。无新增设备或 MC 版本白名单。

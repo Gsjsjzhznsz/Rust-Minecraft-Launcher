@@ -37,6 +37,28 @@ static int run(void *user,QuartzFrame *f) {
     get(0x0DE1,0,0x1908,0x1401,result);
     assert(!error() && !memcmp(raw,result,sizeof raw));
     puts("2048 ordered texture uploads OK");
+    void (*store)(unsigned,int)=f->resolve("glPixelStorei",NULL);
+    void (*integer)(unsigned,int *)=f->resolve("glGetIntegerv",NULL);
+    void (*remove)(int,const unsigned *)=f->resolve("glDeleteTextures",NULL);
+    image(0x0DE1,1,0x8058,8,8,0,0x1908,0x1401,NULL);
+    unsigned src[16];
+    for(int k=0;k<16;k++) src[k]=0x12340000+k;
+    store(0x0CF2,4);store(0x0CF3,1);store(0x0CF4,1);store(0x0CF5,8);
+    sub(0x0DE1,0,0,0,2,2,0x1908,0x1401,src);
+    sub(0x0DE1,1,1,1,2,2,0x1908,0x1401,src);
+    sub(0x0DE1,0,14,14,2,2,0x1908,0x1401,src);
+    get(0x0DE1,0,0x1908,0x1401,result);
+    assert(!error() && result[0]==src[5] && result[17]==src[10]);
+    assert(result[128]==raw[128] && result[255]==src[10]);
+    get(0x0DE1,1,0x1908,0x1401,result);
+    assert(!error() && result[9]==src[5] && result[18]==src[10]);
+    int value=0;
+    integer(0x0CF2,&value);assert(value==4);
+    integer(0x0CF5,&value);assert(value==8);
+    integer(0x0CF4,&value);assert(value==1);
+    integer(0x0CF3,&value);assert(value==1);
+    remove(1,&tex);
+    puts("Disjoint atlas writes, mip levels and unpack state OK");
     for(int i=0;i<4;i++){
         const uint64_t *events=NULL;
         assert(f->poll(f,&events)==0);

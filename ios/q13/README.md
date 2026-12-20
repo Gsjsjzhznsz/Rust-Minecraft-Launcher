@@ -17,3 +17,11 @@
 - 首测 1.20.1、Java 17、Zink，同存档同视距静止 15 秒，再移动 30 秒。核对水、岩浆等动画和光照，保存退出。导出 quartz-probe.log、quartz-q13b-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-1.20.1.log。
 
 本节取代 Q13A 的依赖说明。来源为 [Prisma2 151f522](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/tree/151f522214d29173514179d1ff1075bec935e6e3/Natives/resources/Frameworks)，按 SHA256 固定。原有 Q13A 在 1.20.1 真机录得移动 6.68 FPS，最慢窗口每帧约 2043 次 glTexSubImage2D，CPU 侧约 482 ms。关注 TEXTURE_WINDOW 和 PACE，驱动队列可能将阻塞从上传移到 glFinish。另查 glGetQueryObjectiv 的错误是否仍出现。多项变化一起验证，不据此归因单一优化。
+## Quartz iOS · Q13C
+
+- Zink 合并连续的 RGBA8 纹理更新。按纹理层级记录变化范围，绘制前提交，限制镜像像素总量为 12 MiB。增加 ATLAS_TOTAL 统计。保留 ANGLE 路径。
+- 用 1.20.1、Java 17、Zink 复测。保持存档、视距和分辨率一致，静止 15 秒，移动至少 45 秒。检查水、岩浆、火焰、物品栏和文字，观察后半段帧率并保存退出。
+- 导出 quartz-probe.log、quartz-q13c-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-1.20.1.log。
+
+
+Q13B 移动阶段 8.78 FPS，p95 598.25 ms。部分窗口每帧约两千次纹理更新，调用耗时超过 500 ms。Q13C 在 Zink 函数解析路径合并可追踪的客户端写入，保留上传顺序与像素解包参数。ATLAS_TOTAL 是累计值，比较相邻窗口增量。queued 表示合并前的调用，submitted 表示合并后的实际调用，direct 为直接上传。submitted_bytes 用于识别矩形合并扩大传输的问题。TEXTURE_WINDOW 记录提交给驱动的调用。

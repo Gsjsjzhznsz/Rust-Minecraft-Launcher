@@ -1,3 +1,9 @@
+## Quartz iOS · Q13C
+
+- Zink 合并连续的 RGBA8 纹理更新。按纹理层级记录变化范围，绘制前提交，限制镜像像素总量为 12 MiB。增加 ATLAS_TOTAL 统计。保留 ANGLE 路径。
+- 用 1.20.1、Java 17、Zink 复测。保持存档、视距和分辨率一致，静止 15 秒，移动至少 45 秒。检查水、岩浆、火焰、物品栏和文字，观察后半段帧率并保存退出。
+- 导出 quartz-probe.log、quartz-q13c-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-1.20.1.log。
+
 ## Quartz iOS · Q13B
 
 - Zink 使用 Mesa 25.0.7 及其配套 MoltenVK，移除旧版独立 glapi，向 Mesa 请求多线程提交。增加纹理更新尺寸、层级及耗时统计。

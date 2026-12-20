@@ -86,7 +86,10 @@ static void qTimedClear(unsigned mask) {
     qEnd(QClear,t);
 }
 // Draws can run thousands of times per frame. Count without timers or GL queries.
+static inline void qTimedTexSubImage2D(unsigned,int,int,int,int,int,unsigned,unsigned,const void *);
+#include "QuartzAtlas.h"
 static inline void qCountDraw(int n,int instances) {
+    if(qa.dirty) qaFlush();
     qTiming.draws++;
     if(n>0 && instances>0) qTiming.elements+=(uint64_t)n*instances;
 }
@@ -96,7 +99,7 @@ static void qTimedBufferData(unsigned target,ptrdiff_t size,const void * data,un
     qMarkWrite(target,0,size);
     qEnd(QAllocate,t);
 }
-static void qTimedTexSubImage2D(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void * data) {
+static inline void qTimedTexSubImage2D(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void * data) {
     uint64_t t=qStart(QTexture);
     qTimingGL.texSubImage2D(target,level,x,y,w,h,fmt,type,data);
     uint64_t before=qTiming.ns[QTexture];
@@ -189,12 +192,12 @@ static void *qTimedResolve(const char *name,void *original) {return qTimedBacken
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q13B GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q13C GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q13B UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q13C UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);
