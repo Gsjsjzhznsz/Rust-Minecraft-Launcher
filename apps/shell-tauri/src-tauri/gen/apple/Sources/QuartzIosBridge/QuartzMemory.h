@@ -38,3 +38,13 @@ static inline int quartzShouldTrim(uint64_t now,uint64_t last,uint64_t available
     return (warning || (available && available<1024)) &&
            (!last || (now>=last && now-last>=15));
 }
+
+#include <sys/resource.h>
+
+// Aggregate CPU time across threads. A suspended process accrues no CPU time.
+static inline double quartzProcessSeconds(void) {
+    struct rusage r;
+    if (getrusage(RUSAGE_SELF,&r)) return -1;
+    return (double)r.ru_utime.tv_sec+r.ru_stime.tv_sec+
+           (r.ru_utime.tv_usec+r.ru_stime.tv_usec)/1000000.0;
+}

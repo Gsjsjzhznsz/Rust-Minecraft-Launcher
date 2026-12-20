@@ -59,3 +59,11 @@ Q13E 回读队列约 6–9 MiB，图集镜像约 3 MiB。观察到 G1 在存活�
 Q13F 一次运行出现 MEMORY_WARNING，约 22 秒后日志中断，最后一次采样仍有约 1 GiB 可用，尚无系统终止证据。Q13G 的 MEMORY_TRIM 只请求释放未使用的分配器缓存，不释放游戏正在使用的资源。malloc、Metal、物理占用与 JVM 指标可能相互重叠。WATCH_GAP 用于发现恢复后的采样缺口，单凭缺口无法证明为调试器暂停。
 
 依赖核验：Quartz 的 Mesa 25.0.7 与 Prisma2 151f522、Air 037a26e 的 libOSMesa.8.dylib 完整 SHA256 一致。MoltenVK 与 Prisma2 一致，与 Air 不同。Quartz 使用独立 C 图集缓存和双 PBO 回读。Amethyst f98c413 的 Mesa 21.0.0 与 glFinish 呈现为早期对照。上述范围仅指核验的源码快照。
+
+## Q13H · 区分图形库的使用者
+
+Q13G 两份 26.2 报告分别止于 loadVma 和 loadSpvc。对照 26.2 客户端 NativeLibrariesBootstrap，VK.create 成功后才加入 shaderc、spvc 和 vma，随后 Collections.shuffle 使最先报错的库不固定。LWJGL 3.4.1 的 VK.create 在 macOS 平台上会优先寻找 MoltenVK。Quartz 的 GLFW 窗口只提供 OpenGL，Mesa 内部加载的 MoltenVK 无法证明游戏有可用的原生 Vulkan 窗口。
+
+GLFW 3.4.1 只允许游戏探测 Frameworks/libvulkan.1.dylib。当前不随包分发该独立加载器，预期游戏捕获探测失败并继续 OpenGL。检查实际主菜单、存档和 GL_RENDERER，单看加载警告无法判定失败。SDL 的 shaderc/SPVC 及 Mesa 绝对路径不变。
+
+保存停顿样本在保存开始至区块落盘之间发生 56 秒监控空窗，前后有内存警告。WATCH_GAP 的 process_cpu_s 为所有线程累计 CPU 秒数之差，可超过时长，负值表示采样失败。接近零说明进程几乎没有执行，无法单凭该值区分调试器暂停、调度或全线程等待。另查 MEMORY_TRIM duration_ms 与 GC 日志，不把内存警告直接等同于进程被杀。

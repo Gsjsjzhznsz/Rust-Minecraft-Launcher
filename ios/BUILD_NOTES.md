@@ -1,3 +1,9 @@
+## Quartz iOS · Q13H
+
+- 隔离 GLFW 3.4.1 的 Vulkan 探测与 Mesa 内部 MoltenVK。保留 SDL、OpenGL 呈现、堆预算与 JIT 脚本。监控中断时记录进程 CPU 时间和剩余额度，记录内存回收耗时。
+- 优先测试原版 26.2、Java 25、Zink，进入世界后走动并保存退出。确认 GLFW_VULKAN dedicated_loader=0 和实际 GL 渲染器。可选回归 1.20.1、Java 17 的保存退出。
+- 导出 quartz-probe.log、quartz-q13h-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-对应版本.log。若停顿，记录起止时间及能否自行恢复。
+
 ## Quartz iOS · Q13G
 
 - Zink 根据启动时的可用额度保留更多原生内存空间。收到内存警告或额度偏低时，在后台请求系统分配器释放闲置页，限制请求频率。记录分配器使用量、释放量和监控间隔。保留 Q13F 呈现及脚本。

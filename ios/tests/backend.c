@@ -9,6 +9,8 @@ static int reserve(int mb) { return mb<=1200; }
 static int accept(int mb) { return mb!=2048; }
 static int reject(int mb) { return -1; }
 int main(void) {
+    double cpu=quartzProcessSeconds();
+    assert(cpu>=0 && quartzProcessSeconds()>=cpu);
     assert(quartzZinkHeap(4096,6656)==1792);
     assert(quartzZinkHeap(4096,7168)==2304);
     assert(quartzShouldTrim(30,0,1500,1));
