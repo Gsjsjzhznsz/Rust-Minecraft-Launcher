@@ -49,3 +49,13 @@ Q13D 的纹理合并已大幅降低调用数量。多个跑图窗口里，等待
 
 
 Q13E 回读队列约 6–9 MiB，图集镜像约 3 MiB。观察到 G1 在存活量约 1.75 GiB 时一次扩堆近 1 GiB。缩紧空闲比例，设置初始 IHOP 为 25%，最大年轻代 384 MiB，Java 可见处理器数为 4。关注连续回收、Full GC、最大停顿与剩余额度。如果堆外持续上升，应单独核查 Metal 资源释放和驱动缓存。没有 JetsamEvent 不能确认系统杀进程。
+## Quartz iOS · Q13G
+
+- Zink 根据启动时的可用额度保留更多原生内存空间。收到内存警告或额度偏低时，在后台请求系统分配器释放闲置页，限制请求频率。记录分配器使用量、释放量和监控间隔。保留 Q13F 呈现及脚本。
+- 原版 1.20.1、Java 17、Zink。原视距和同一测试世界，先静止 15 秒，再移动约一分钟。若定屏，记录时间与声音表现，若能恢复请保存退出。
+- 导出 quartz-probe.log、quartz-q13g-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-1.20.1.log。如有同时间系统终止报告或调试器日志可一并提供。
+
+
+Q13F 一次运行出现 MEMORY_WARNING，约 22 秒后日志中断，最后一次采样仍有约 1 GiB 可用，尚无系统终止证据。Q13G 的 MEMORY_TRIM 只请求释放未使用的分配器缓存，不释放游戏正在使用的资源。malloc、Metal、物理占用与 JVM 指标可能相互重叠。WATCH_GAP 用于发现恢复后的采样缺口，单凭缺口无法证明为调试器暂停。
+
+依赖核验：Quartz 的 Mesa 25.0.7 与 Prisma2 151f522、Air 037a26e 的 libOSMesa.8.dylib 完整 SHA256 一致。MoltenVK 与 Prisma2 一致，与 Air 不同。Quartz 使用独立 C 图集缓存和双 PBO 回读。Amethyst f98c413 的 Mesa 21.0.0 与 glFinish 呈现为早期对照。上述范围仅指核验的源码快照。

@@ -9,8 +9,14 @@ static int reserve(int mb) { return mb<=1200; }
 static int accept(int mb) { return mb!=2048; }
 static int reject(int mb) { return -1; }
 int main(void) {
+    assert(quartzZinkHeap(4096,6656)==1792);
+    assert(quartzZinkHeap(4096,7168)==2304);
+    assert(quartzShouldTrim(30,0,1500,1));
+    assert(!quartzShouldTrim(31,30,500,1));
+    assert(quartzShouldTrim(45,30,900,0));
+    assert(!quartzShouldTrim(45,30,0,0));
     assert(quartzZinkHeap(4096,0)==2304);
-    assert(quartzZinkHeap(4096,6400)==2048);
+    assert(quartzZinkHeap(4096,6400)==1536);
     assert(quartzZinkHeap(4096,5100)==1536);
     assert(quartzZinkHeap(1024,7000)==1024);
     assert(quartzHeap(0,4096,0,0,0,0,reserve,reject)==1024);

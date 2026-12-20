@@ -26,7 +26,15 @@ static inline int quartzHeap(uint32_t request,int physical,int available,int cei
 // Leave room for non-heap allocations. Never raise a smaller user selection.
 static inline uint32_t quartzZinkHeap(uint32_t requested, uint64_t availableMiB) {
     uint32_t cap=2304;
-    if(availableMiB && availableMiB<6656)
-        cap=availableMiB>5888 ? (uint32_t)(availableMiB-4352) : 1536;
+    // Allow 4 GiB outside the JVM plus 768 MiB for transient growth.
+    if(availableMiB && availableMiB<7168)
+        cap=availableMiB>6400 ? (uint32_t)(availableMiB-4864)&~127u : 1536;
     return requested<cap ? requested : cap;
+}
+
+// Run on the serial memory monitor only. Treat zero as unknown. A warning
+// always takes priority, but avoid repeated allocator walks in a pressure loop.
+static inline int quartzShouldTrim(uint64_t now,uint64_t last,uint64_t available,int warning) {
+    return (warning || (available && available<1024)) &&
+           (!last || (now>=last && now-last>=15));
 }
