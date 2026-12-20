@@ -1,3 +1,10 @@
+## Quartz iOS · Q12S
+
+- 修复 26.4 启动时缺少 JNA 原生分发库。按依赖坐标成对替换运行类路径，保留下载目录原件。隔离 iOS arm64 库，启动前检查 getLastError 并输出 JNA_BEGIN 与 JNA_READY。
+- CI 并行测试宿主 JNA，检查 iOS 库架构、JNI 导出与 IPA 文件。保持原有 Java 25、SDL3、ANGLE、Shaderc 和 SPIRV-Cross 配置。
+
+先重试原版 26.4，沿用现有实例、JIT 和 Java 25。检查加载、菜单、进世界、云水及保存退出，成功后再测 26.4.1。每次分别导出 quartz-probe.log、quartz-q12s-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log 和本次崩溃报告（如有）。
+
 ## Quartz iOS · Q12R
 
 - 放开原版 26.x 数字正式版入口，按版本元数据读取资源索引和客户端校验值。26.1–26.2 使用 GLFW，26.3 起使用 SDL3。未实测的版本仅开放尝试。

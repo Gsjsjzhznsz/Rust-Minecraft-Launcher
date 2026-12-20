@@ -21,6 +21,16 @@ static inline int quartzSafeLibrary(const char *name) {
     return 1;
 }
 
+// Match Maven coordinates, not a device or Minecraft version. The Java
+// modules and the native dispatch ABI must be replaced together.
+static inline unsigned quartzJnaModule(const char *path) {
+    if(!path || strncmp(path,"net/java/dev/jna/",17)) return 0;
+    path+=17;
+    if(!strcmp(path,"jna/5.19.1-mojang/jna-5.19.1-mojang.jar")) return 1;
+    if(!strcmp(path,"jna-platform/5.19.1-mojang/jna-platform-5.19.1-mojang.jar")) return 2;
+    return 0;
+}
+
 enum QuartzLibrary { QuartzInvalid, QuartzDesktop, QuartzConditional, QuartzPortable };
 static inline enum QuartzLibrary quartzLibraryKind(const char *path,int conditional) {
     if(!quartzSafeLibrary(path)) return QuartzInvalid;

@@ -23,6 +23,10 @@ int main(void) {
     assert(quartz_input_snapshot(&events)==2);
     assert(events[0]==UINT64_C(0x10000ffff) && events[1]==UINT64_C(0x280008000));
     pojavRewindEvents();
+    assert(quartzJnaModule("net/java/dev/jna/jna/5.19.1-mojang/jna-5.19.1-mojang.jar")==1);
+    assert(quartzJnaModule("net/java/dev/jna/jna-platform/5.19.1-mojang/jna-platform-5.19.1-mojang.jar")==2);
+    assert(!quartzJnaModule("net/java/dev/jna/jna/5.17.0/jna-5.17.0.jar"));
+    assert(!quartzJnaModule(NULL));
     assert(quartzLibraryKind("org/lwjgl/a.jar",0)==QuartzDesktop);
     assert(quartzLibraryKind("../a.jar",0)==QuartzInvalid);
     assert(quartzLibraryKind("net/a.jar",1)==QuartzConditional);

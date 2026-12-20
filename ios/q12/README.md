@@ -143,3 +143,13 @@ Quartz 的 libshaderc_impl.dylib 静态导出覆盖当前 SPV$Functions 55 个�
 基于 [Mojang manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) 核对 26.4 和 26.4.1 官方客户端，Java 25、资源索引 36。两者各 303 个 LWJGL 类、90 个 SDL 方法签名通过桌面检查，七版 JNI 参数回归通过。26.x 数字正式版仍检查原版入口、版本 ID、Java、资源和客户端摘要。后续若 Java 或窗口依赖变化需重新评估。未覆盖快照、预发布、模组及其他年份。
 
 构建前复核 3376172 及本轮变化，复查设备规则、入口、资源、Java、探针与 L1–L10。L1 移除逐版入口限制，L2 仍有旧版本校验与兼容组，L9 仅覆盖原 39 项。未新增个人专用判断，JS 与缓存策略沿用，未完整审计第三方二进制。真机待测。
+
+## Q12S · JNA 启动依赖
+
+Q12R 的 26.4 在 NativeLibrariesBootstrap.loadJNA → Native.getLastError 抛出 UnsatisfiedLinkError。先前 39 个着色器符号和 SDL 预检通过，尚未验证实际 SPIR-V 校验。不修改 SPVC。
+
+参考 [Air b977e62](https://github.com/herbrine8403/Amethyst-iOS-MyRemastered/commit/b977e62b5cbecbe324296bc7db842fa30be8d1a3) 的 iOS arm64 libjnidispatch 与构建脚本。使用 [JNA 5.13.0](https://github.com/java-native-access/jna/tree/5.13.0) 和 jna-platform 5.13.0，保留包内许可，移除桌面二进制。哈希见 ios/q6b/lwjgl.sh。原 5.19.1-mojang 要求 native 7.0.4，不能直接配 native 6.1.6。QuartzFiles.h 按 Maven 路径选择整套兼容包。仅在选中时搜索 Frameworks/jna613，保持其他依赖组合的原始行为。
+
+桌面 Java 25 以独立 Linux 分发库及精简 JAR 调用官方 26.4 和 26.4.1 的 loadJNA 成功。已检查 iOS 库平台、arm64 与导出，实际签名、装载、后续调用待真机。JNA_READY 应显示 jna-5.13.0.jar 与 pointer_bytes=8。
+
+复核 9eda4b8 与本轮改动，设备规则、启动依赖、探针、JS 和 CI 缓存复查。L1–L10 延续，L2 增记 JNA 版本组合限制，后续用兼容包清单验证其他 ABI 和新模块组合。未新增个人机型判断。未逐行审计第三方实现。

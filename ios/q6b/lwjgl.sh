@@ -22,6 +22,9 @@ schedule_fetch() {
     pids=()
   fi
 }
+schedule_fetch net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar jna-5.13.0.jar 66d4f819a062a51a1d5627bffc23fac55d1677f0e0a1feba144aabdd670a64bb https://repo.maven.apache.org/maven2
+schedule_fetch net/java/dev/jna/jna-platform/5.13.0/jna-platform-5.13.0.jar jna-platform-5.13.0.jar 474d7b88f6e97009b6ec1d98c3024dd95c23187c65dabfbc35331bcac3d173dd https://repo.maven.apache.org/maven2
+schedule_fetch Natives/resources/Frameworks/libjnidispatch.dylib libjnidispatch.dylib b8b877ddd332a737e5b30ea4a7c8ec09828dc4ba6ba720c04ec94c4684728d6c https://raw.githubusercontent.com/herbrine8403/Amethyst-iOS-MyRemastered/b977e62b5cbecbe324296bc7db842fa30be8d1a3
 schedule_fetch SDL3-devel-3.4.0-mingw.tar.gz sdl-headers.tar.gz 991cb59e28328a3e4598515e181011e5041f5111bae0ec83cca7eedfd25a1f86 https://www.libsdl.org/release
 schedule_fetch Natives/resources/Frameworks/libSDL3.dylib libSDL3.dylib 5f4558880be44b70f2c7e4402cc504374ac04a6b1a30044cbd1f5a48ab4c9bce https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/151f522214d29173514179d1ff1075bec935e6e3
 schedule_fetch JavaApp/src/launcher/net/kdt/pojavlaunch/PojavClassLoader.java PojavClassLoader.java 97d299b80c40c420d85f6e7f724e9a2b1100811a441daaaca6e06a13ad802128
