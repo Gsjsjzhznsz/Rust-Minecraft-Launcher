@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q13A：Add selectable Zink rendering through OSMesa and MoltenVK"
+run-name: "⚠️[PrivateTest]⚠️Q13B：Upgrade Zink and profile texture uploads"
 on:
   push:
     branches: ['新架构']
@@ -120,7 +120,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q13A CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q13B CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -514,7 +514,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q13A-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q13B-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload

@@ -10,3 +10,10 @@
 - QuartzZink.h 负责上下文、解析和像素自检。QuartzAngle.m 在 iOS 上选择路径并用两个共享 Metal 缓冲交替呈现。独立的 Zink 解析不经过 ANGLE 着色器、GUI 与缓冲纹理兼容代码。初版包含回读和拷贝，尚未验证稳定帧率。ZINK_PRESENT 的 copy_ms 包括等待缓冲和 drawable，不代表 GPU 执行时间。
 - Linux 测试用 cc -I桥目录 ios/tests/zink.c 桥目录/QuartzRender.c -ldl -lpthread -lm 编译，传入包含 llvmpipe 的 libOSMesa.so.8。仅检验 OSMesa 上下文、颜色和帧回调，不等同真机 Vulkan 或 Metal。
 - 后端不匹配时中止，保留日志。回退方式为设置中选择 ANGLE，再重新启动游戏。没有按机型限制的入口。启动器全局选择与实例级选择未来需统一。
+## Quartz iOS · Q13B
+
+- Zink 使用 Mesa 25.0.7 及其配套 MoltenVK，移除旧版独立 glapi，向 Mesa 请求多线程提交。增加纹理更新尺寸、层级及耗时统计。
+- ANGLE 上传配置归并到 QuartzUploads.h，旧版本保留默认行为，26.x 及以上请求暂存更新。Zink 独立配置。
+- 首测 1.20.1、Java 17、Zink，同存档同视距静止 15 秒，再移动 30 秒。核对水、岩浆等动画和光照，保存退出。导出 quartz-probe.log、quartz-q13b-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-1.20.1.log。
+
+本节取代 Q13A 的依赖说明。来源为 [Prisma2 151f522](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/tree/151f522214d29173514179d1ff1075bec935e6e3/Natives/resources/Frameworks)，按 SHA256 固定。原有 Q13A 在 1.20.1 真机录得移动 6.68 FPS，最慢窗口每帧约 2043 次 glTexSubImage2D，CPU 侧约 482 ms。关注 TEXTURE_WINDOW 和 PACE，驱动队列可能将阻塞从上传移到 glFinish。另查 glGetQueryObjectiv 的错误是否仍出现。多项变化一起验证，不据此归因单一优化。

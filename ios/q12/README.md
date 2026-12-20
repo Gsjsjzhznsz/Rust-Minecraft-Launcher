@@ -171,3 +171,7 @@ Q12R 的 26.4 在 NativeLibrariesBootstrap.loadJNA → Native.getLastError 抛�
 ### Q13A 限制复核
 
 原有版本探针沿用。新增 QuartzZink.h 的红色像素自检、首三帧和每 300 帧的耗时输出。当前仅 Zink 启用，不限机型与具体版本。合并后将诊断策略归入通用探针配置，检查关闭详细日志时仍能发现错误驱动与无效画面。测试入口不改变 ANGLE 默认值。
+
+### Q13B 限制复核
+
+Q12Q 的两个上传头文件已合并至 QuartzUploads.h，保留 ANGLE 分版本策略。TEXTURE_WINDOW 在共用 GL 计时器聚合，不按机型、游戏版本或个人测试名单启用。既有诊断清理仍按 Beta 清单执行。

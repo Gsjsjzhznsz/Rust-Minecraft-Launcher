@@ -1,3 +1,9 @@
+## Quartz iOS · Q13B
+
+- Zink 使用 Mesa 25.0.7 及其配套 MoltenVK，移除旧版独立 glapi，向 Mesa 请求多线程提交。增加纹理更新尺寸、层级及耗时统计。
+- ANGLE 上传配置归并到 QuartzUploads.h，旧版本保留默认行为，26.x 及以上请求暂存更新。Zink 独立配置。
+- 首测 1.20.1、Java 17、Zink，同存档同视距静止 15 秒，再移动 30 秒。核对水、岩浆等动画和光照，保存退出。导出 quartz-probe.log、quartz-q13b-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-1.20.1.log。
+
 ## Quartz iOS · Q13A
 
 - 打包时先创建 Frameworks，再复制和检查所有原生库。

@@ -58,15 +58,15 @@ int main(void) {
     const char *on="ANGLE_FEATURE_OVERRIDES_ENABLED", *off="ANGLE_FEATURE_OVERRIDES_DISABLED";
     setenv(on,"first:second",1);
     setenv(off,QUARTZ_STAGE_FEATURE ":other",1);
-    assert(!strcmp(quartzLegacyUploads(),"external-default") && !strcmp(getenv(on),"first:second"));
+    assert(!strcmp(quartzAngleUploads("1.20.1"),"external-default") && !strcmp(getenv(on),"first:second"));
     for(int i=0;i<2;i++) {
-        assert(!strcmp(quartzStagedUploads(),"staged-requested"));
+        assert(!strcmp(quartzAngleUploads("26.4"),"staged-requested"));
         assert(!strcmp(getenv(on),"first:second:" QUARTZ_STAGE_FEATURE));
         assert(!strcmp(getenv(off),"other"));
     }
     unsetenv(on); unsetenv(off);
-    assert(!strcmp(quartzLegacyUploads(),"driver-default"));
-    assert(!strcmp(quartzStagedUploads(),"staged-requested"));
+    assert(!strcmp(quartzAngleUploads("1.20.1"),"driver-default"));
+    assert(!strcmp(quartzAngleUploads("26.4"),"staged-requested"));
     assert(!strcmp(getenv(on),QUARTZ_STAGE_FEATURE) && !getenv(off));
     assert(!strcmp(quartzUploadStatus(NULL,attribute,feature),"enabled"));
     assert(!strcmp(quartzUploadStatus(NULL,NULL,feature),"unknown"));

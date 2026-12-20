@@ -28,6 +28,9 @@ fetch() {
 base=https://raw.githubusercontent.com/AngelAuraMC/Amethyst-iOS/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/resources/Frameworks
 jobs=()
 for manifest in "$repo/ios/q2/angle.sha256" "$repo/ios/q13/zink.sha256"; do
+  if [[ "$manifest" == */zink.sha256 ]]; then
+    base=https://raw.githubusercontent.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/151f522214d29173514179d1ff1075bec935e6e3/Natives/resources/Frameworks
+  fi
   while read -r digest path; do
     fetch "$base/$path" "$path" "$digest" &
     jobs+=("$!")
