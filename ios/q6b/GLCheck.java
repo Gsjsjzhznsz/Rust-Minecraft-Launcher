@@ -25,7 +25,7 @@ public final class GLCheck {
             });
             GLCapabilities caps=GL.createCapabilities();
             String actual=GL11.glGetString(GL11.GL_VERSION);
-            System.err.println("Q12O GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
+            System.err.println("Q12P GL_CAPS GL32="+caps.OpenGL32+" GL33="+caps.OpenGL33+" version="+actual);
             String docs=System.getProperty("quartz.documents");
             if(docs!=null) try(var out=new java.io.PrintWriter(new java.io.BufferedWriter(
                     new java.io.FileWriter(new java.io.File(docs,"quartz-dependencies.log"),true)))) {
@@ -42,11 +42,11 @@ public final class GLCheck {
                     }
                 }
                 out.println("GL_SUMMARY available="+ready+" unavailable="+missing);
-            } catch(Exception|LinkageError ignored) { System.err.println("Q12O GL inventory incomplete"); }
+            } catch(Exception|LinkageError ignored) { System.err.println("Q12P GL inventory incomplete"); }
             if(!expected.equals(actual)) throw new IllegalStateException("GL version mismatch");
 
         } catch (LinkageError | RuntimeException problem) {
-            System.err.println("Q12O GL_INIT_FAILED");
+            System.err.println("Q12P GL_INIT_FAILED");
             throw problem;
         }
         return expected;

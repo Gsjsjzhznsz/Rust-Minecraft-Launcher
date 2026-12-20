@@ -113,3 +113,11 @@ Q12N 真机通过 SDL_LINK、SDL_INIT、SDL_WINDOW 和 GL 3.3 上下文，初始
 来源为 [Prisma2 v1.0.0](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/releases/tag/v1.0.0) 发布 IPA，见 [上游源码](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/tree/v1.0.0/Natives)、Prisma2-LICENSE.txt、shaders.sh 与 shaders.sha256。对照 Air 037a26e 和 Prisma2 的 dep_shader_shims，保留配套 C 包装层及实现，跳过重复别名。Quartz 无上游子进程入口，使用库自带进程内编译路径。未开启 tinygl4angle 的 ES 源码改写。实际 iOS 重签、并发编译及着色器输出待验证。
 
 构建前复核 1f7e9dc 和本轮差异。设备规则扫描、版本路由与 L1–L8 复核，新增 L9（开放）：shaders-26.3.txt 从 26.3 客户端常量提取，限定 16 个 shaderc 和 23 个 spvc 名称，当前与 SDL 目标一起启用。合并 main 后按客户端依赖和渲染后端生成清单，验收新旧版本、缺库和不同后端。C 复用现有包装，Java 负责核查 LWJGL 实际句柄，JS 无变化。未逐行复查第三方库。桌面 Java 25 及 Linux 原生库通过 39 项查找，iOS 二进制静态导出齐全。
+
+## Q12P · ANGLE 片元输出与缓冲纹理
+
+Q12O 上 39 个接口与 SDL 首帧通过。最长帧 12531 ms，27 次动态片元输出索引编译失败，另有 6 条云层管线链接失败。Metal 日志显示 ANGLE_texelFetch 未定义，实际采样器名已被重写。对照 Prisma2 151f522 与 Air 037a26e 的 spvc_shim.c 中输出数组和缓冲纹理处理，保留 Quartz 的 1024 宽单层数组和既有 GLSL 方言。仅在提交着色器源码时处理，无逐帧扫描。未禁用 OIT 或云层。
+
+桌面 Mesa 使用 GLSL 330、ES 300 示例验证链接、两路输出位置和旧云层上传回读。原生测试补入常量索引、注释、名称边界及超限用例。尚未验证 iOS Metal。真机关注 FRAGMENT_ARRAY、CLOUD shader、CLOUD upload、BUFFER_SHADER unmatched、GL_COMPILE_FAIL 和实际世界画面。
+
+构建前复核 6a092c7 与本轮差异，检查版本分支、设备规则、日志、JS 及工作流。L1–L9 继续登记，JS 与依赖缓存保持，未新增依赖。L10 开放，QuartzShader.h 与 QuartzCloud.h 的兼容范围为单个动态 vec4 输出数组（最多八项）与单个有符号缓冲采样器，原上传路径仅支持 R8I。合并 main 后按能力及实际格式选择，验证多数组、不同纹理格式与原生支持路径。未审阅所有第三方二进制内部逻辑。

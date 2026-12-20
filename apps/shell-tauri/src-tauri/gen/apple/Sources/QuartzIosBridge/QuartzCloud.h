@@ -44,7 +44,7 @@ static void qCloudBuffer(unsigned target,unsigned format,unsigned buffer) {
         return;
     }
     if(!buffer) return;
-    if(format!=QR8I) { LOG("Q12O CLOUD unsupported format=%x",format); return; }
+    if(format!=QR8I) { LOG("Q12P CLOUD unsupported format=%x",format); return; }
     int previous=0,size=0;
     cloud.integer(0x88EF,&previous);
     cloud.buffer(QUnpack,buffer);
@@ -52,7 +52,7 @@ static void qCloudBuffer(unsigned target,unsigned format,unsigned buffer) {
     int rows=size/1024,tail=size%1024;
     if(size<=0 || rows+(tail!=0)>qgl.maximum) {
         cloud.buffer(QUnpack,previous);
-        LOG("Q12O CLOUD invalid bytes=%d",size);
+        LOG("Q12P CLOUD invalid bytes=%d",size);
         return;
     }
     const unsigned keys[]={0x0CF5,0x0CF2,0x0CF3,0x0CF4,0x806D,0x806E};
@@ -71,32 +71,39 @@ static void qCloudBuffer(unsigned target,unsigned format,unsigned buffer) {
     if(tail) cloud.upload(QArrayTexture,0,0,rows,0,tail,1,1,0x8D94,0x1400,(void *)(size_t)(rows*1024));
     for(int i=0;i<6;i++) cloud.store(keys[i],saved[i]);
     cloud.buffer(QUnpack,previous);
-    if(++cloud.uploads<=3) LOG("Q12O CLOUD upload=%u bytes=%d",cloud.uploads,size);
+    if(++cloud.uploads<=3) LOG("Q12P CLOUD upload=%u bytes=%d",cloud.uploads,size);
 }
 
-// Replace only the vanilla declaration and its fetches, including FLAT variants.
+// RenderPearl assigns generated uniform names. Match the signed buffer type
+// and its own fetches, leaving the uniform name and other samplers intact.
 static int qCloudSource(unsigned id,char *src) {
-    static const char decl[]="uniform isamplerBuffer CloudFaces;";
-    static const char replacement[]="uniform isampler2DArray CloudFaces;\n"
-        "ivec4 quartzFace(isampler2DArray t,int i){return texelFetch(t,ivec3(i%1024,i/1024,0),0);}\n";
-    char *p=strstr(src,decl);
-    if(!p) return 0;
+    const char *type=qFindWord(src,"isamplerBuffer");
+    if(!type || qFindWord(type+14,"isamplerBuffer") || strstr(src,"quartzFace")) return 0;
+    char name[128];
+    const char *var=qSpace(type+14);
+    const char *semi=qName(var,name);
+    if(!semi || *semi!=';') return 0;
     if(!cloud.bind || !cloud.buffer || !cloud.sampler || !cloud.integer || !cloud.store ||
        !cloud.param || !cloud.image || !cloud.upload || qgl.maximum<1024) {
-        LOG("Q12O CLOUD missing array texture support");
+        LOG("Q12P CLOUD missing array texture support");
         return 0;
     }
-    char *rest=p+sizeof decl-1;
     unsigned count=0;
-    for(char *f=rest;(f=strstr(f,"texelFetch(CloudFaces,"));f+=10) {
-        memcpy(f,"quartzFace",10);
+    const char *rest=semi+1;
+    for(const char *f=rest;(f=qFindWord(f,"texelFetch"));f+=10) {
+        const char *open=qSpace(f+10);
+        if(*open!='(') continue;
+        const char *comma=qWord(qSpace(open+1),name);
+        if(!comma || *comma!=',') continue;
+        memcpy(src+(f-src),"quartzFace",10);
         count++;
     }
     if(!count) return 0;
-    const char *parts[]={src,replacement,rest};
-    int lengths[]={(int)(p-src),(int)sizeof replacement-1,(int)strlen(rest)};
-    qgl.source(id,3,parts,lengths);
+    const char *parts[]={src,"isampler2DArray ",var,
+        "\nivec4 quartzFace(isampler2DArray t,int i){return texelFetch(t,ivec3(i%1024,i/1024,0),0);}\n",rest};
+    int lengths[]={(int)(type-src),-1,(int)(rest-var),-1,-1};
+    qgl.source(id,5,parts,lengths);
     cloud.enabled=1;
-    LOG("Q12O CLOUD shader=%u fetches=%u",id,count);
+    LOG("Q12P CLOUD shader=%u fetches=%u",id,count);
     return 1;
 }

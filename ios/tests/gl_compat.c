@@ -34,7 +34,22 @@ static void *range(unsigned target,ptrdiff_t offset,ptrdiff_t count,unsigned fla
     return bytes;
 }
 static unsigned char unmap(unsigned target) { return target==0x8893; }
+static void testOutputArrays(void) {
+    const char *src="layout(location=0) out highp vec4 target [ 2 ];\n"
+        "void main(){if(false)return;for(int i=0;i<2;++i) target[i][1]=1.;}";
+    char *s=qFragmentArray(src);
+    assert(s && strstr(s,"out highp vec4 target [ 2 ];"));
+    assert(strstr(s,"target[0]=quartzStageOut[0]") && strstr(s,"target[1]=quartzStageOut[1]"));
+    assert(strstr(s,"void main(){quartzShade();"));
+    free(s);
+    assert(!qFragmentArray("out vec4 a[2]; void main(){a[1]=vec4(0.);}"));
+    assert(!qFragmentArray("/*out vec4 a[2];*/ void main(){a[i]=vec4(0.);}"));
+    assert(!qFragmentArray("out vec4 a[2]; void main(){ba[i]=vec4(0.);}"));
+    assert(!qFragmentArray("out vec4 a[10000]; void main(){a[i]=vec4(0.);}"));
+    assert(!qFragmentArray("out vec4 a[2]; /*"));
+}
 int main(void) {
+    testOutputArrays();
     assert(quartzStageTarget("26.2") && !quartzStageTarget("1.21.11") && !quartzStageTarget("1.20.1"));
     assert(!strcmp(quartzUploadStatus(NULL,attribute,feature),"enabled"));
     assert(!strcmp(quartzUploadStatus(NULL,NULL,feature),"unknown"));

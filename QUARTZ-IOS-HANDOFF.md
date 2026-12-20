@@ -1,4 +1,4 @@
-# Quartz iOS 开发交接｜Q12O
+# Quartz iOS 开发交接｜Q12P
 
 ## 1. 从这里继续
 
@@ -21,7 +21,8 @@
 |Q12L 真机|两台设备各三版常规跑图均正常停止。另有一次 1.21.11 前台定屏，仅记录。见[样本与限制清单](ios/q12/README.md)。|
 |Q12M 真机|26.3 初始化时 SDL 回调 ABI 不兼容，另有 JNI 符号解析失败。|
 |Q12N 真机|SDL 窗口和 OpenGL 上下文已建立。RenderPearl 初始化缺少原生 Shaderc。|
-|Q12O 待真机|补齐 Shaderc、SPIRV-Cross，按 ios/BUILD_NOTES.md 复测 26.3。|
+|Q12O 真机|SDL 首帧与着色器库通过，资源重载因透明管线编译和云层链接失败退出。|
+|Q12P 待真机|处理片元输出索引和生成的缓冲纹理名称，按 ios/BUILD_NOTES.md 复测 26.3。|
 
 ### 家法与代码规范
 

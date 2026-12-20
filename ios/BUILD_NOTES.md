@@ -1,3 +1,10 @@
+## Quartz iOS · Q12P
+
+- 针对 26.3 资源加载时的两类 ANGLE 错误，用 C 将片元输出数组的动态写入转到临时数组，再按固定位置提交。保留原输出名、透明效果及提前返回行为。
+- 云层缓冲纹理按声明类型和采样调用识别，兼容 RenderPearl 生成的变量名。复用已有像素上传路径。新增 FRAGMENT_ARRAY、CLOUD 与 BUFFER_SHADER 诊断。
+
+原版 26.3、外置 Java 25、沿用原 JIT 脚本，无需重装游戏。观察 Mojang 加载、标题菜单、世界中的云、水和玻璃，验证移动与保存退出。导出 quartz-probe.log、quartz-q12p-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-26.3.log 和本次 crash-reports（如有）。
+
 ## Quartz iOS · Q12O
 
 - 补齐 26.3 RenderPearl 使用的 Shaderc 和 SPIRV-Cross 原生库，沿用 SDL3、ANGLE 与外置 Java 25。
