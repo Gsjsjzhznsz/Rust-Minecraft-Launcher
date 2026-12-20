@@ -105,3 +105,11 @@ L2 补证：26.3 初始化出现 Callback$Descriptor 构造方法 NoSuchMethodEr
 Q12M 的 SDL_LogOutputFunctionI 使用三参数 Descriptor，3.4.1 核心仅有两参数构造器。Java 25 本地复现。对照 Prisma2 151f522 的 341 组合，使用 Maven Central 正式版 3.4.1 SDL 模块。84 个 SDL 方法签名、271 个类引用、真实回调创建及释放、Linux 模拟帧与键盘测试通过。未验证 iOS libffi。另修复 SDL.resolve 归属，JNI 声明随 NativeWindow 留在宿主，游戏加载器只调用它。JNA 和 Vulkan 告警保留观察。
 
 构建前复核 bfcbc00 及本轮差异。扫描设备判断及版本限定，复查 L1–L8，涉及版本映射、依赖、输出、采样、上传、窗口、线程和输入。L2 的回调问题待真机，其余保留，未发现新增个人测试系统。CI 专用桌面测试库独立于 IPA。保留现有 JS 与缓存，不改 Android。未覆盖真机和全部第三方二进制内部逻辑。
+
+## Q12O · RenderPearl 原生依赖
+
+Q12N 真机通过 SDL_LINK、SDL_INIT、SDL_WINDOW 和 GL 3.3 上下文，初始化崩溃栈为 GlslCompiler → Shaderc → libshaderc.dylib 缺失。JNA 系统信息及 Vulkan 警告另记。OpenGL 后端仍需 GLSL → SPIR-V → GLSL 的两个编译阶段。
+
+来源为 [Prisma2 v1.0.0](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/releases/tag/v1.0.0) 发布 IPA，见 [上游源码](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/tree/v1.0.0/Natives)、Prisma2-LICENSE.txt、shaders.sh 与 shaders.sha256。对照 Air 037a26e 和 Prisma2 的 dep_shader_shims，保留配套 C 包装层及实现，跳过重复别名。Quartz 无上游子进程入口，使用库自带进程内编译路径。未开启 tinygl4angle 的 ES 源码改写。实际 iOS 重签、并发编译及着色器输出待验证。
+
+构建前复核 1f7e9dc 和本轮差异。设备规则扫描、版本路由与 L1–L8 复核，新增 L9（开放）：shaders-26.3.txt 从 26.3 客户端常量提取，限定 16 个 shaderc 和 23 个 spvc 名称，当前与 SDL 目标一起启用。合并 main 后按客户端依赖和渲染后端生成清单，验收新旧版本、缺库和不同后端。C 复用现有包装，Java 负责核查 LWJGL 实际句柄，JS 无变化。未逐行复查第三方库。桌面 Java 25 及 Linux 原生库通过 39 项查找，iOS 二进制静态导出齐全。

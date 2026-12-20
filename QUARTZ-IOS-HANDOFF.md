@@ -1,4 +1,4 @@
-# Quartz iOS 开发交接｜Q12N
+# Quartz iOS 开发交接｜Q12O
 
 ## 1. 从这里继续
 
@@ -20,7 +20,8 @@
 |Q12K 真机|26.2 暂存上传状态 enabled，高刷设备连续三秒窗口超过 100 FPS。后台定屏仍需复测。|
 |Q12L 真机|两台设备各三版常规跑图均正常停止。另有一次 1.21.11 前台定屏，仅记录。见[样本与限制清单](ios/q12/README.md)。|
 |Q12M 真机|26.3 初始化时 SDL 回调 ABI 不兼容，另有 JNI 符号解析失败。|
-|Q12N 待真机|统一绑定与核心，JNI 入口移回宿主。按 ios/BUILD_NOTES.md 复测 26.3。|
+|Q12N 真机|SDL 窗口和 OpenGL 上下文已建立。RenderPearl 初始化缺少原生 Shaderc。|
+|Q12O 待真机|补齐 Shaderc、SPIRV-Cross，按 ios/BUILD_NOTES.md 复测 26.3。|
 
 ### 家法与代码规范
 

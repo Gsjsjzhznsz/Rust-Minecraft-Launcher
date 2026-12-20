@@ -1,3 +1,10 @@
+## Quartz iOS · Q12O
+
+- 补齐 26.3 RenderPearl 使用的 Shaderc 和 SPIRV-Cross 原生库，沿用 SDL3、ANGLE 与外置 Java 25。
+- CI 校验发布包、四个库、arm64 架构、导出和 IPA 文件。启动时检查实际加载的 39 个接口，记录 SHADER_LOAD 与 SHADER_READY。首次提取和其他依赖并行，缓存仅保留所需库。
+
+原版 26.3，沿用原 JIT 脚本和默认画质。检查加载、菜单文字、触控、进世界与保存退出。回传 quartz-probe.log、quartz-q12o-jvm.log、quartz-dependencies.log、quartz-latest.log、quartz-perf-26.3.log 和本次 crash-reports（如有）。
+
 ## Quartz iOS · Q12N
 
 - 26.3 的 SDL 绑定与核心统一为 LWJGL 3.4.1，修复 SdlDebug 初始化时的 Callback.Descriptor 构造器不匹配。SDL 原生库版本不变。

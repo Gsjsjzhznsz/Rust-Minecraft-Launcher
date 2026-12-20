@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q12N：Align SDL callback ABI and bind JNI through the host loader"
+run-name: "⚠️[PrivateTest]⚠️Q12O：Load and verify the RenderPearl shader toolchain"
 on:
   push:
     branches: ['新架构']
@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/quartz-lwjgl
-          key: quartz-lwjgl-v1-${{ hashFiles('ios/q6b/lwjgl.sh') }}
+          key: quartz-lwjgl-v1-${{ hashFiles('ios/q6b/lwjgl.sh', 'ios/q12/shaders.sha256') }}
           restore-keys: quartz-lwjgl-v1-
 
       - name: Prepare pinned tools and verify native backend, Java 17 and JNI
@@ -73,6 +73,7 @@ jobs:
           JDK=$(/usr/libexec/java_home -v 17)
           rustup toolchain install stable --profile minimal & rust_pid=$!
           bash ios/tests/native.sh & native_pid=$!
+          bash ios/q12/shaders.sh & shader_pid=$!
           bash ios/q6b/lwjgl.sh
           (
             python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q11E.js
@@ -97,7 +98,7 @@ jobs:
           ) & modern_pid=$!
           "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar:$RUNNER_TEMP/lwjgl-opengl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6j/GLFW.java ios/q6b/GLCheck.java
           "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" . & gl_jar=$!
-          "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" . -C ios/q5 quartz-log4j2.xml
+          "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" . -C ios/q5 quartz-log4j2.xml -C ios/q12 shaders-26.3.txt
           wait "$gl_jar"
           wait "$modern_pid"
           # Keep unsigned helpers out of the signed client's unnamed package.
@@ -114,12 +115,13 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q12N CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q12O CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
           wait "$rust_pid"
           wait "$script_check"
+          wait "$shader_pid"
           wait "$tools_pid"
           rustc --version && cargo --version
 
@@ -397,6 +399,19 @@ jobs:
             xcrun lipo "$target" -verify_arch arm64
             ldid -S "$target"
           done
+          cp ios/q12/Prisma2-LICENSE.txt "$APPDIR/"
+          : > "$RUNNER_TEMP/shader.exports"
+          while read -r digest file; do
+            target="$APPDIR/Frameworks/$file"
+            cp "$RUNNER_TEMP/quartz-lwjgl/shaders/$file" "$target"
+            xcrun lipo "$target" -verify_arch arm64
+            xcrun otool -L "$target"
+            ldid -S "$target"
+            xcrun nm -gU "$target" | awk '{print $NF}' >> "$RUNNER_TEMP/shader.exports"
+          done < ios/q12/shaders.sha256
+          awk 'NR==FNR {exports[$1]=1; next}
+               !("_" $1 in exports) {print "Missing shader export", $1; failed=1}
+               END {exit failed}' "$RUNNER_TEMP/shader.exports" ios/q12/shaders-26.3.txt
           sdl="$APPDIR/Frameworks/libSDL3.dylib"
           cp "$RUNNER_TEMP/libSDL3.dylib" "$sdl"
           xcrun lipo "$sdl" -verify_arch arm64
@@ -471,7 +486,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q12N-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q12O-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
@@ -481,6 +496,9 @@ jobs:
           for module in GLCheck lwjgl lwjgl-{glfw,opengl,openal,stb,tinyfd,freetype,shaderc,spvc,vma,vulkan,jemalloc}; do
             grep -Fq "/$module-341.jar" "$RUNNER_TEMP/ipa-files"
           done
+          while read -r digest file; do
+            grep -Fq "/Frameworks/$file" "$RUNNER_TEMP/ipa-files"
+          done < ios/q12/shaders.sha256
           grep -Fq "/lwjgl-sdl-341.jar" "$RUNNER_TEMP/ipa-files"
           grep -Fq '/Frameworks/lwjgl341/liblwjgl.dylib' "$RUNNER_TEMP/ipa-files"
           grep -Fq '/Frameworks/lwjgl341/liblwjgl_stb.dylib' "$RUNNER_TEMP/ipa-files"
