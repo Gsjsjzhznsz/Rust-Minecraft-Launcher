@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q12U：Back terrain texel buffers with bounded array storage"
+run-name: "⚠️[PrivateTest]⚠️Q13A：Add selectable Zink rendering through OSMesa and MoltenVK"
 on:
   push:
     branches: ['新架构']
@@ -25,14 +25,14 @@ jobs:
 
       # ---- 工具链 ----
 
-      - name: Restore ANGLE archives
+      - name: Restore graphics libraries
         id: assets
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/quartz-assets
-          key: quartz-ios-assets-${{ hashFiles('ios/q6b/assets.sh', 'ios/q2/angle.sha256') }}
+          key: quartz-ios-assets-${{ hashFiles('ios/q6b/assets.sh', 'ios/q2/angle.sha256', 'ios/q13/zink.sha256') }}
 
-      - name: Fetch and verify ANGLE before compilation
+      - name: Fetch and verify graphics libraries before compilation
         run: bash ios/q6b/assets.sh
 
       - name: Cache verified runtime files
@@ -120,7 +120,7 @@ jobs:
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q12U CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q13A CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$native_pid"
@@ -392,6 +392,17 @@ jobs:
 
           rm -rf "$APPDIR/jres"
           cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
+          while read -r hash path; do
+            dst="$APPDIR/Frameworks/$path"
+            cp "$RUNNER_TEMP/quartz-assets/$path" "$dst"
+            xcrun lipo "$dst" -verify_arch arm64
+            xcrun otool -L "$dst"
+            ldid -S "$dst"
+          done < ios/q13/zink.sha256
+          xcrun nm -gU "$APPDIR/Frameworks/libOSMesa.8.dylib" > "$RUNNER_TEMP/osmesa.exports"
+          for symbol in OSMesaCreateContextAttribs OSMesaMakeCurrent OSMesaGetProcAddress OSMesaPixelStore glFinish glDeleteSync; do
+            grep -w "_$symbol" "$RUNNER_TEMP/osmesa.exports"
+          done
           cp ios/q2/SDL3-LICENSE.txt "$APPDIR/"
           mkdir -p "$APPDIR/Frameworks"
           cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q11E.js "$APPDIR/"
@@ -503,12 +514,15 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q12U-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q13A-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
           unzip -tq "$OUT" & ipa_check=$!
           unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
+          while read -r digest file; do
+            grep -Fq "/Frameworks/$file" "$RUNNER_TEMP/ipa-files"
+          done < ios/q13/zink.sha256
           grep -E '/Quartz-JRE17-Q11E[.]js$' "$RUNNER_TEMP/ipa-files"
           for module in GLCheck lwjgl lwjgl-{glfw,opengl,openal,stb,tinyfd,freetype,shaderc,spvc,vma,vulkan,jemalloc}; do
             grep -Fq "/$module-341.jar" "$RUNNER_TEMP/ipa-files"

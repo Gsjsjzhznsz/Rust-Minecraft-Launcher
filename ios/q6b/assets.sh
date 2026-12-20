@@ -26,7 +26,13 @@ fetch() {
   return "$rc"
 }
 base=https://raw.githubusercontent.com/AngelAuraMC/Amethyst-iOS/f98c4133c72d39e06ceac42b57cc4477c52105fc/Natives/resources/Frameworks
-while read -r digest path; do
-  fetch "$base/$path" "$path" "$digest"
-done < "$repo/ios/q2/angle.sha256"
-shasum -a 256 -c "$repo/ios/q2/angle.sha256"
+jobs=()
+for manifest in "$repo/ios/q2/angle.sha256" "$repo/ios/q13/zink.sha256"; do
+  while read -r digest path; do
+    fetch "$base/$path" "$path" "$digest" &
+    jobs+=("$!")
+  done < "$manifest"
+done
+rc=0
+for pid in "${jobs[@]}"; do wait "$pid" || rc=1; done
+exit "$rc"

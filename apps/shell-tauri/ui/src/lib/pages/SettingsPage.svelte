@@ -46,6 +46,23 @@
     | "controlmanage"
     | "about";
   let sec = $state<Sec>("renderer");
+  let iosRenderer = $state(-1);
+  let switching = $state(false);
+  async function setIosRenderer(value: number) {
+    if (switching) return;
+    switching = true;
+    try {
+      iosRenderer = await invoke<number>("ios_renderer", { value });
+    } catch (error) {
+      toast(String(error), "err");
+    } finally {
+      switching = false;
+    }
+  }
+  $effect(() => {
+    if (envState.meta?.nativeControls) void invoke<number>("ios_renderer", { value: -1 })
+      .then(value => { iosRenderer = value; }).catch(error => toast(String(error), "err"));
+  });
   let openingControls = $state(false);
   async function selectSection(id: Sec) {
     if (id !== "controlmanage" || !envState.meta?.nativeControls) {
@@ -185,7 +202,24 @@
     <div class="set-content">
 
   <!-- 渲染器分区 -->
-  {#if sec === "renderer"}
+  {#if sec === "renderer" && envState.meta?.nativeControls}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row"><Icon name="cube" /><h3>游戏渲染器</h3></div>
+      <p class="page-sub">所有实例共用，下次启动游戏时生效。</p>
+      {#each ["ANGLE", "Zink"] as name, id}
+        <div class="renderer-row">
+          <div class="renderer-row-main">
+            <span class="renderer-name">{name}</span>
+            {#if iosRenderer === id}<span class="badge badge-ok">已选择</span>{/if}
+          </div>
+          <div class="renderer-row-note">{id ? "实验性 · Mesa / Vulkan / MoltenVK" : "默认 · OpenGL / Metal"}</div>
+          {#if iosRenderer !== id}
+            <button class="btn btn-sm btn-primary renderer-act" disabled={switching || iosRenderer < 0} onclick={() => setIosRenderer(id)}>选择</button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {:else if sec === "renderer"}
     <div class="card panel rise" style="--i:1">
       <div class="card-title-row">
         <Icon name="cube" />

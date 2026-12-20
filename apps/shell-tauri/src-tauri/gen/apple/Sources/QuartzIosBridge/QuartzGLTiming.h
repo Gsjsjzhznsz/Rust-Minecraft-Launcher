@@ -147,7 +147,7 @@ static inline void qPrepareTiming(void *lib) {
     qTimingGL.drawElementsInstancedBaseVertex=dlsym(lib,"glDrawElementsInstancedBaseVertex");
     qTimingGL.clear=dlsym(lib,"glClear");
 }
-static void *qTimedResolve(const char *name,void *original) {
+static void *qTimedBackend(const char *name,void *original,int translate) {
     if(original) {
 #define TIMED(symbol,slot,wrapper) if(original==(void *)qTimingGL.slot && !strcmp(name,#symbol)) return (void *)wrapper;
         TIMED(glBufferSubData,upload,qTimedUpload)
@@ -166,17 +166,18 @@ static void *qTimedResolve(const char *name,void *original) {
         TIMED(glDrawElementsInstancedBaseVertex,drawElementsInstancedBaseVertex,qTimedDrawElementsInstancedBaseVertex)
 #undef TIMED
     }
-    return quartzGLResolve(name,original);
+    return translate ? quartzGLResolve(name,original) : original;
 }
+static void *qTimedResolve(const char *name,void *original) {return qTimedBackend(name,original,1);}
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q12U GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q13A GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q12U UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q13A UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);

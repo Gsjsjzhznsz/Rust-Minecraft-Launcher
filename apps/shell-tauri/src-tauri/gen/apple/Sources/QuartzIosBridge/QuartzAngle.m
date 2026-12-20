@@ -13,6 +13,81 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 #define LOG(...) quartz_probe_event([NSString stringWithFormat:__VA_ARGS__])
 #include "QuartzFrame.h"
 #include "QuartzInput.h"
+#import <Metal/Metal.h>
+int quartz_ios_renderer(int value) {
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    if(value==0 || value==1) [prefs setBool:value==1 forKey:@"QuartzUseZink"];
+    return [prefs boolForKey:@"QuartzUseZink"]?1:0;
+}
+static int zinkLaunch;
+int quartzZinkSelected(void) { return zinkLaunch; }
+int quartzSelectForLaunch(void) { return zinkLaunch=quartz_ios_renderer(-1); }
+
+// Keep a pair of shared staging buffers. Never overwrite a pending GPU copy.
+@interface QuartzBlit : NSObject {
+@public
+    CAMetalLayer *layer;
+    id<MTLCommandQueue> queue;
+    id<MTLBuffer> slots[2];
+    id<MTLCommandBuffer> pending[2];
+    unsigned next;
+}
+@end
+@implementation QuartzBlit
+@end
+static int quartzShowPixels(void *opaque,const void *src,int w,int h) {
+    @autoreleasepool {
+        QuartzBlit *blit=(__bridge QuartzBlit *)opaque;
+        unsigned slot=blit->next++%2;
+        id<MTLCommandBuffer> last=blit->pending[slot];
+        [last waitUntilCompleted];
+        if(last.status==MTLCommandBufferStatusError){
+            LOG(@"Q13A ZINK_BLIT %@",last.error);
+            return 0;
+        }
+        NSUInteger row=(NSUInteger)w*4, stride=(row+255)&~(NSUInteger)255;
+        if(!blit->slots[slot])
+            blit->slots[slot]=[blit->layer.device newBufferWithLength:stride*h options:MTLResourceStorageModeShared];
+        id<MTLBuffer> buffer=blit->slots[slot];
+        if(!buffer) return 0;
+        unsigned char *dst=buffer.contents;
+        if(row==stride) memcpy(dst,src,row*h);
+        else for(int y=0;y<h;y++) memcpy(dst+y*stride,(const unsigned char *)src+y*row,row);
+        id<CAMetalDrawable> drawable=[blit->layer nextDrawable];
+        if(!drawable) return 1; // transient background transition
+        if(drawable.texture.width!=(NSUInteger)w || drawable.texture.height!=(NSUInteger)h) {
+            LOG(@"Q13A ZINK_SIZE drawable mismatch");
+            return 0;
+        }
+        id<MTLCommandBuffer> command=[blit->queue commandBuffer];
+        id<MTLBlitCommandEncoder> encoder=[command blitCommandEncoder];
+        if(!encoder) return 0;
+        [encoder copyFromBuffer:buffer sourceOffset:0 sourceBytesPerRow:stride sourceBytesPerImage:stride*h
+             sourceSize:MTLSizeMake(w,h,1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
+             destinationOrigin:MTLOriginMake(0,0,0)];
+        [encoder endEncoding];
+        [command presentDrawable:drawable];
+        [command commit];
+        blit->pending[slot]=command;
+        return 1;
+    }
+}
+static int startZink(CAMetalLayer *layer,int refresh,NSString *dir,QuartzGLCheck check,void *user) {
+    for(NSString *name in @[@"libglapi.0.dylib",@"libMoltenVK.dylib"]){
+        NSString *file=[dir stringByAppendingPathComponent:name];
+        if(!dlopen(file.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL)){
+            LOG(@"Q13A ZINK_DEP %@ %s",name,dlerror());return -47;
+        }
+    }
+    __attribute__((objc_precise_lifetime)) QuartzBlit *blit=[QuartzBlit new];
+    blit->layer=layer;
+    blit->queue=[layer.device newCommandQueue];
+    if(!blit->queue) return -48;
+    CGSize size=layer.drawableSize;
+    NSString *path=[dir stringByAppendingPathComponent:@"libOSMesa.8.dylib"];
+    return quartzRunOSMesa("zink",(__bridge void *)blit,(int)size.width,(int)size.height,refresh,
+        path.fileSystemRepresentation,quartzShowPixels,check,user);
+}
 // JNI calls from a Java worker. Only UIKit operations go to the main queue.
 __attribute__((visibility("default"),used))
 int quartz_q6_render(QuartzGLCheck check, void *user) {
@@ -37,7 +112,7 @@ int quartz_q6_render(QuartzGLCheck check, void *user) {
         NSString *dir=NSBundle.mainBundle.privateFrameworksPath;
         NSString *gl=[dir stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
         NSString *egl=[dir stringByAppendingPathComponent:@"libEGL.framework/libEGL"];
-        int result=quartzRunAngle((__bridge void *)layer,1,refresh,gl.fileSystemRepresentation,
+        int result=quartzZinkSelected()?startZink(layer,refresh,dir,check,user):quartzRunAngle((__bridge void *)layer,1,refresh,gl.fileSystemRepresentation,
             egl.fileSystemRepresentation,check,user);
         __block int disposed=0;
         dispatch_semaphore_t finished=dispatch_semaphore_create(0);

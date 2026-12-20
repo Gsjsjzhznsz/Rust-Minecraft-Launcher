@@ -67,7 +67,7 @@ public final class GLFW {
     }
     public static void glfwSetWindowIcon(long id,GLFWImage.Buffer images) {
         require(id);
-        System.err.println("Q12U UIKit uses the installed application icon");
+        System.err.println("Q13A UIKit uses the installed application icon");
     }
     private static GLFWFramebufferSizeCallbackI bufferSize;
     private static java.nio.ByteBuffer mode;
@@ -193,12 +193,12 @@ public final class GLFW {
     }
     public static void glfwMakeContextCurrent(long id) {
         require(id==0 ? window : id);
-        if(!NativeWindow.bind(id)) throw new IllegalStateException("eglMakeCurrent failed");
+        if(!NativeWindow.bind(id)) throw new IllegalStateException("GL context binding failed");
     }
     public static long glfwGetCurrentContext() { return NativeWindow.current(); }
     public static void glfwSwapInterval(int value) {
         require(window);
-        if(!NativeWindow.interval(value)) throw new IllegalStateException("eglSwapInterval failed");
+        if(!NativeWindow.interval(value)) throw new IllegalStateException("GL swap interval failed");
     }
     public static void glfwGetFramebufferSize(long id,IntBuffer width,IntBuffer height) {
         require(id);

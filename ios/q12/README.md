@@ -167,3 +167,7 @@ Q12R 的 26.4 在 NativeLibrariesBootstrap.loadJNA → Native.getLastError 抛�
 - 沿用 26.4、Java 25 和原存档。检查地形和光照，跑图后保存重进，通过后再测 26.4.1。导出 quartz-probe.log、quartz-q12u-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log 与崩溃报告。
 
 26.4 GlHeuristics 从 GL_MAX_TEXTURE_BUFFER_SIZE 读取元素数，SectionRenderDispatcher 将元素数乘 RGBA32_UINT 的 16 字节，再以 64 MiB 封顶，同时用于 staging 和 vertex heap。Q12T 实测 31520 字节分配失败，容量为零。Q12U 每个地形镜像最多 16 MiB，非全局显存上限。
+
+### Q13A 限制复核
+
+原有版本探针沿用。新增 QuartzZink.h 的红色像素自检、首三帧和每 300 帧的耗时输出。当前仅 Zink 启用，不限机型与具体版本。合并后将诊断策略归入通用探针配置，检查关闭详细日志时仍能发现错误驱动与无效画面。测试入口不改变 ANGLE 默认值。

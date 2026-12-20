@@ -1393,6 +1393,22 @@ async fn open_ios_runtimes() -> Result<(), String> {
     Err("请在 iOS 游戏启动前选择 Java，并关闭其他弹窗".into())
 }
 
+#[tauri::command]
+fn ios_renderer(value: i32) -> i32 {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        extern "C" {
+            fn quartz_ios_renderer(value: i32) -> i32;
+        }
+        quartz_ios_renderer(value)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = value;
+        -1
+    }
+}
+
 // Native UIKit owns the editor and layout. No game session is needed.
 #[tauri::command]
 async fn open_ios_controls() -> Result<(), String> {
@@ -6225,6 +6241,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_meta,
             open_ios_controls,
+            ios_renderer,
             open_ios_runtimes,
             renderer_advice,
             plan_offline,
