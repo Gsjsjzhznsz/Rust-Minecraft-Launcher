@@ -4,7 +4,11 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-void quartzRenderLog(const char *line){puts(line);}
+static int admitted;
+void quartzRenderLog(const char *line){
+    if(strstr(line,"ATLAS_ACTIVE")) admitted++;
+    puts(line);
+}
 void quartzCheckGameLogs(int frame){}
 int quartzDrain(QuartzEvent *out,double timeout){return 0;}
 void pojavRewindEvents(void){}
@@ -27,9 +31,24 @@ static int run(void *user,QuartzFrame *f) {
     unsigned (*error)(void)=f->resolve("glGetError",NULL);
     assert(gen && bind && image && sub && get && error);
     unsigned tex,raw[256],result[256];
+    unsigned cold[4];
+    gen(4,cold);
+    for(int i=0;i<4;i++){
+        bind(0x0DE1,cold[i]);
+        image(0x0DE1,0,0x8058,1024,1024,0,0x1908,0x1401,NULL);
+    }
     gen(1,&tex);
     bind(0x0DE1,tex);
     image(0x0DE1,0,0x8058,16,16,0,0x1908,0x1401,NULL);
+    image(0x0DE1,1,0x8058,8,8,0,0x1908,0x1401,NULL);
+    memset(raw,23,sizeof raw);
+    for(int i=0;i<32;i++) sub(0x0DE1,0,0,0,16,16,0x1908,0x1401,raw);
+    assert(!admitted);
+    color(0,0,1,1);clear(0x4000);
+    assert(f->present(f));
+    sub(0x0DE1,0,0,0,1,1,0x1908,0x1401,raw);
+    get(0x0DE1,0,0x1908,0x1401,result);
+    assert(admitted==1 && !memcmp(raw,result,sizeof raw));
     for(int i=0;i<2048;i++){
         memset(raw,i&255,sizeof raw);
         sub(0x0DE1,0,0,0,16,16,0x1908,0x1401,raw);
@@ -40,7 +59,6 @@ static int run(void *user,QuartzFrame *f) {
     void (*store)(unsigned,int)=f->resolve("glPixelStorei",NULL);
     void (*integer)(unsigned,int *)=f->resolve("glGetIntegerv",NULL);
     void (*remove)(int,const unsigned *)=f->resolve("glDeleteTextures",NULL);
-    image(0x0DE1,1,0x8058,8,8,0,0x1908,0x1401,NULL);
     unsigned src[16];
     for(int k=0;k<16;k++) src[k]=0x12340000+k;
     store(0x0CF2,4);store(0x0CF3,1);store(0x0CF4,1);store(0x0CF5,8);
@@ -57,7 +75,9 @@ static int run(void *user,QuartzFrame *f) {
     integer(0x0CF5,&value);assert(value==8);
     integer(0x0CF4,&value);assert(value==1);
     integer(0x0CF3,&value);assert(value==1);
+    assert(admitted==2);
     remove(1,&tex);
+    remove(4,cold);
     puts("Disjoint atlas writes, mip levels and unpack state OK");
     for(int i=0;i<4;i++){
         const uint64_t *events=NULL;

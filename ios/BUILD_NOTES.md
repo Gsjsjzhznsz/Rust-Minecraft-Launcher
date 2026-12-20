@@ -1,3 +1,9 @@
+## Quartz iOS · Q13D
+
+- Zink 的纹理缓存改为按跨帧更新频率分配，首次接管时读取原始像素。仍限制 12 MiB，空间不足时回收近期未更新的纹理。新增 ATLAS_CACHE、ATLAS_ACTIVE 与窗口及上下文退出日志。
+- 使用 1.20.1、Java 17、Zink 和相同的视距、分辨率，静止 15 秒后跑图约一分钟，检查动画和贴图。先保存回主菜单，再退出游戏，观察哪一步停止响应。
+- 导出 quartz-probe.log、quartz-q13d-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-1.20.1.log 及同时间的系统报告（如有）。
+
 ## Quartz iOS · Q13C
 
 - Zink 合并连续的 RGBA8 纹理更新。按纹理层级记录变化范围，绘制前提交，限制镜像像素总量为 12 MiB。增加 ATLAS_TOTAL 统计。保留 ANGLE 路径。

@@ -1,9 +1,8 @@
 #pragma once
-// Zink desktop GL. Track only empty, client-filled RGBA8 texture allocations.
-// Never retain Java pointers. Keep holes intact by mirroring all writes from
-// allocation until deletion or a non-client operation invalidates the mirror.
+// Only retain frequently updated, client-filled textures on the GL thread.
+typedef struct {unsigned id,hits,first,skip;} QHistory;
 typedef struct {
-    unsigned id;
+    unsigned id,last;
     int level,w,h,left,top,right,bottom;
     unsigned char *pixels;
 } QAtlasLevel;
@@ -25,10 +24,14 @@ static _Thread_local struct {
     void (*read)(unsigned,int,unsigned,unsigned,void *);
     QAtlasLevel levels[QAtlasCap];
     int row,skipX,skipY,align,unpack,ready,dirty,known;
+    void (*level)(unsigned,int,unsigned,int *);
+    QHistory history[256];
+    unsigned frame,admitted,rejected,full,evictions,unsupported;
     unsigned bound,bytes,queued,sent,miss;
     uint64_t written;
 } qa;
 static void qaDrop(unsigned id) {
+    if(id && qa.history[id%256].id==id) qa.history[id%256]=(QHistory){0};
     for(int i=0;i<QAtlasCap;i++) {
         QAtlasLevel *m=&qa.levels[i];
         if(m->pixels && (!id || m->id==id)) {
@@ -86,31 +89,69 @@ static void qaImage(unsigned target,int level,int internal,int w,int h,int borde
     qa.image(target,level,internal,w,h,border,fmt,type,p);
     if(target!=0x0DE1) return;
     qaState();
-    if(!qa.bound) return;
-    if(!level) qaDrop(qa.bound);
-    for(int i=0;i<QAtlasCap;i++) {
-        QAtlasLevel *m=&qa.levels[i];
-        if(m->id==qa.bound && m->level==level) {qaDrop(qa.bound);return;}
+    if(qa.bound) qaDrop(qa.bound);
+}
+// Reserve mirrors for textures updated across multiple frames. Snapshot once
+// on admission so earlier uploads and gaps between dirty rectangles survive.
+static QAtlasLevel *qaAdmit(int level) {
+    if(!qa.bound || level<0 || level>12) return NULL;
+    QHistory *h=&qa.history[qa.bound%256];
+    if(h->id!=qa.bound) *h=(QHistory){.id=qa.bound,.first=qa.frame};
+    if(h->hits<32) h->hits++;
+    if(h->hits<32 || h->first==qa.frame || (h->skip&(1u<<level))) return NULL;
+    int w=0,height=0,internal=0,pack=0;
+    qa.integer(0x88ED,&pack);
+    if(pack) return NULL;
+    qa.level(0x0DE1,level,0x1000,&w);
+    qa.level(0x0DE1,level,0x1001,&height);
+    qa.level(0x0DE1,level,0x1003,&internal);
+    if(w<=0 || height<=0 || w>2048 || height>2048 ||
+       (internal!=0x8058 && internal!=0x1908) || 4u*w*height>QAtlasBytes) {
+        h->skip|=1u<<level;
+        if(++qa.rejected<=8) LOG("Q13D ATLAS_SKIP id=%u level=%d size=%dx%d format=%x",qa.bound,level,w,height,internal);
+        return NULL;
     }
-    if(p || qa.unpack || border || level<0 || level>12 || w<1 || h<1 || w>2048 || h>2048 ||
-       (internal!=0x8058 && internal!=0x1908) || 4u*w*h>QAtlasBytes-qa.bytes) return;
-    for(int i=0;i<QAtlasCap;i++) {
-        QAtlasLevel *m=&qa.levels[i];
-        if(m->pixels) continue;
-        m->pixels=calloc((size_t)w*h,4);
-        if(!m->pixels) return;
-        qa.bytes+=4*w*h;
-        m->id=qa.bound;m->level=level;m->w=w;m->h=h;
-        return;
+    unsigned bytes=4u*w*height;
+    QAtlasLevel *slot=NULL;
+    for(;;) {
+        QAtlasLevel *old=NULL;
+        for(int i=0;i<QAtlasCap;i++) {
+            QAtlasLevel *m=&qa.levels[i];
+            if(!m->pixels) slot=m;
+            else if(m->id!=qa.bound && qa.frame-m->last>2 && (!old || m->last<old->last)) old=m;
+        }
+        if(slot && bytes<=QAtlasBytes-qa.bytes) break;
+        if(!old) {qa.full++;return NULL;}
+        qaDrop(old->id);
+        qa.evictions++;
     }
+    unsigned char *pixels=calloc(1,bytes);
+    if(!pixels) return NULL;
+    const unsigned keys[]={0x0D02,0x0D03,0x0D04,0x0D05};
+    int saved[4];
+    for(int i=0;i<4;i++){
+        qa.integer(keys[i],saved+i);
+        qa.store(keys[i],i==3?1:0);
+    }
+    qa.read(0x0DE1,level,0x1908,0x1401,pixels);
+    for(int i=0;i<4;i++) qa.store(keys[i],saved[i]);
+    *slot=(QAtlasLevel){.id=qa.bound,.level=level,.w=w,.h=height,.pixels=pixels,.last=qa.frame};
+    qa.bytes+=bytes;
+    if(++qa.admitted<=16) LOG("Q13D ATLAS_ACTIVE id=%u level=%d size=%dx%d bytes=%u",qa.bound,level,w,height,qa.bytes);
+    return slot;
 }
 static void qaSub(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void *p) {
     if(target==0x0DE1) {
         qaState();
         if(!qa.unpack && p && fmt==0x1908 && type==0x1401 && w>0 && h>0 && x>=0 && y>=0) {
+            QAtlasLevel *m=NULL;
             for(int i=0;i<QAtlasCap;i++) {
-                QAtlasLevel *m=&qa.levels[i];
-                if(!m->pixels || m->id!=qa.bound || m->level!=level || x>m->w-w || y>m->h-h) continue;
+                QAtlasLevel *item=&qa.levels[i];
+                if(item->pixels && item->id==qa.bound && item->level==level){m=item;break;}
+            }
+            if(!m) m=qaAdmit(level);
+            if(m && x<=m->w-w && y<=m->h-h) {
+                m->last=qa.frame;
                 size_t stride=((size_t)(qa.row?qa.row:w)*4+qa.align-1)&~(size_t)(qa.align-1);
                 const unsigned char *src=(const unsigned char *)p+(size_t)qa.skipY*stride+(size_t)qa.skipX*4;
                 for(int r=0;r<h;r++) memcpy(m->pixels+4*((y+r)*m->w+x),src+r*stride,4*w);
@@ -121,8 +162,14 @@ static void qaSub(unsigned target,int level,int x,int y,int w,int h,unsigned fmt
                 qa.dirty=1;qa.queued++;
                 return;
             }
+            if(!m) {
+                qa.miss++;
+                qTimedTexSubImage2D(target,level,x,y,w,h,fmt,type,p);
+                return;
+            }
         }
         qaFlush();
+        if(++qa.unsupported<=6) LOG("Q13D ATLAS_DIRECT fmt=%x type=%x pbo=%d",fmt,type,qa.unpack);
         if(qa.bound) qaDrop(qa.bound);
     }
     qa.miss++;
@@ -165,6 +212,7 @@ static inline void qaPrepare(void *lib) {
     qa.integer=dlsym(lib,"glGetIntegerv");
     if(!qa.integer || !qTimingGL.texSubImage2D) return;
 #define QA_LOAD(field,name) qa.field=dlsym(lib,#name); if(!qa.field) return
+    QA_LOAD(level,glGetTexLevelParameteriv);
     QA_LOAD(store,glPixelStorei); QA_LOAD(bind,glBindTexture);
     QA_LOAD(active,glActiveTexture); QA_LOAD(buffer,glBindBuffer);
     QA_LOAD(image,glTexImage2D); QA_LOAD(remove,glDeleteTextures);

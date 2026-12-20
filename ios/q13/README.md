@@ -25,3 +25,11 @@
 
 
 Q13B 移动阶段 8.78 FPS，p95 598.25 ms。部分窗口每帧约两千次纹理更新，调用耗时超过 500 ms。Q13C 在 Zink 函数解析路径合并可追踪的客户端写入，保留上传顺序与像素解包参数。ATLAS_TOTAL 是累计值，比较相邻窗口增量。queued 表示合并前的调用，submitted 表示合并后的实际调用，direct 为直接上传。submitted_bytes 用于识别矩形合并扩大传输的问题。TEXTURE_WINDOW 记录提交给驱动的调用。
+## Quartz iOS · Q13D
+
+- Zink 的纹理缓存改为按跨帧更新频率分配，首次接管时读取原始像素。仍限制 12 MiB，空间不足时回收近期未更新的纹理。新增 ATLAS_CACHE、ATLAS_ACTIVE 与窗口及上下文退出日志。
+- 使用 1.20.1、Java 17、Zink 和相同的视距、分辨率，静止 15 秒后跑图约一分钟，检查动画和贴图。先保存回主菜单，再退出游戏，观察哪一步停止响应。
+- 导出 quartz-probe.log、quartz-q13d-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-1.20.1.log 及同时间的系统报告（如有）。
+
+
+Q13C 移动 3.12 FPS，第一次采样已占用 12564100 字节，最后累计 333230 次直传。Q13D 将缓存准入推迟到同一纹理在不同帧累计至少 32 次更新；接管时仅对普通 RGBA8 且未绑定 pack/unpack PBO 的路径读取一次当前层，避免清空空隙。关注首次读取的延迟、命中率、传输字节与逐窗帧时间。Q13C 最后确认世界全部维度保存，停止日志之后未见本轮 Java 关闭记录。区分 GLFW 窗口销毁、Java 关闭钩子和游戏正常返回后的 OSMesa 清理，System.exit 不一定走完原生返回路径。
