@@ -35,14 +35,14 @@ int quartzSelectForLaunch(void) { return zinkLaunch=quartz_ios_renderer(-1); }
 @end
 @implementation QuartzBlit
 @end
-static int quartzShowPixels(void *opaque,const void *src,int w,int h) {
+static int quartzShowPixels(void *opaque,const void *src,int w,int h,int bottomUp) {
     @autoreleasepool {
         QuartzBlit *blit=(__bridge QuartzBlit *)opaque;
         unsigned slot=blit->next++%2;
         id<MTLCommandBuffer> last=blit->pending[slot];
         [last waitUntilCompleted];
         if(last.status==MTLCommandBufferStatusError){
-            LOG(@"Q13D ZINK_BLIT %@",last.error);
+            LOG(@"Q13E ZINK_BLIT %@",last.error);
             return 0;
         }
         NSUInteger row=(NSUInteger)w*4, stride=(row+255)&~(NSUInteger)255;
@@ -51,12 +51,12 @@ static int quartzShowPixels(void *opaque,const void *src,int w,int h) {
         id<MTLBuffer> buffer=blit->slots[slot];
         if(!buffer) return 0;
         unsigned char *dst=buffer.contents;
-        if(row==stride) memcpy(dst,src,row*h);
-        else for(int y=0;y<h;y++) memcpy(dst+y*stride,(const unsigned char *)src+y*row,row);
+        if(!bottomUp && row==stride) memcpy(dst,src,row*h);
+        else for(int y=0;y<h;y++) memcpy(dst+y*stride,(const unsigned char *)src+(bottomUp?h-1-y:y)*row,row);
         id<CAMetalDrawable> drawable=[blit->layer nextDrawable];
         if(!drawable) return 1; // transient background transition
         if(drawable.texture.width!=(NSUInteger)w || drawable.texture.height!=(NSUInteger)h) {
-            LOG(@"Q13D ZINK_SIZE drawable mismatch");
+            LOG(@"Q13E ZINK_SIZE drawable mismatch");
             return 0;
         }
         id<MTLCommandBuffer> command=[blit->queue commandBuffer];
@@ -76,7 +76,7 @@ static int startZink(CAMetalLayer *layer,int refresh,NSString *dir,QuartzGLCheck
     NSString *file=[dir stringByAppendingPathComponent:@"libMoltenVK.dylib"];
     void *vk=dlopen(file.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
     if(!vk || !dlsym(vk,"vkGetInstanceProcAddr")){
-        LOG(@"Q13D ZINK_DEP MoltenVK %s",dlerror());return -47;
+        LOG(@"Q13E ZINK_DEP MoltenVK %s",dlerror());return -47;
     }
     __attribute__((objc_precise_lifetime)) QuartzBlit *blit=[QuartzBlit new];
     blit->layer=layer;

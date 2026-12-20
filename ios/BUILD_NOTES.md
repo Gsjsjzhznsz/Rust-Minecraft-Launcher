@@ -1,3 +1,9 @@
+## Quartz iOS · Q13E
+
+- Zink 使用两个像素回读缓冲区，提交当前帧后映射上一帧，增加一帧延迟。初始化像素检查或映射失败时回退同步路径。保留 ANGLE 对照。
+- 用原版 1.20.1、Java 17、Zink 和同一存档测试。保持视距、分辨率及画面设置一致。静止 15 秒，跑图一分钟，转向并观察画面方向、颜色、延迟、动画和退出行为。
+- 导出 quartz-probe.log、quartz-q13e-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-1.20.1.log。对照 ANGLE 前先保存上一组文件。
+
 ## Quartz iOS · Q13D
 
 - Zink 的纹理缓存改为按跨帧更新频率分配，首次接管时读取原始像素。仍限制 12 MiB，空间不足时回收近期未更新的纹理。新增 ATLAS_CACHE、ATLAS_ACTIVE 与窗口及上下文退出日志。

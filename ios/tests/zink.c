@@ -13,8 +13,11 @@ void quartzCheckGameLogs(int frame){}
 int quartzDrain(QuartzEvent *out,double timeout){return 0;}
 void pojavRewindEvents(void){}
 int quartz_input_snapshot(const uint64_t **events){return 0;}
-static int show(void *v,const void *pixels,int w,int h) {
+static int shown;
+static int show(void *v,const void *pixels,int w,int h,int bottomUp) {
     const unsigned char *p=pixels;
+    assert(bottomUp);shown++;
+    assert(p[1]==(shown%2?0:255));
     assert(w==127 && h==63 && p[0]==255 && p[2]==0 && p[3]==255);
     return 1;
 }
@@ -82,9 +85,16 @@ static int run(void *user,QuartzFrame *f) {
     for(int i=0;i<4;i++){
         const uint64_t *events=NULL;
         assert(f->poll(f,&events)==0);
-        color(0,0,1,1); clear(0x4000);
+        color(0,i%2?0:1,1,1); clear(0x4000);
+        store(0x0D02,139);store(0x0D03,1);store(0x0D04,2);store(0x0D05,8);
         assert(f->present(f));
+        integer(0x0D02,&value);assert(value==139);
+        integer(0x0D03,&value);assert(value==1);
+        integer(0x0D04,&value);assert(value==2);
+        integer(0x0D05,&value);assert(value==8);
+        assert(!error());
     }
+    assert(shown==4);
     return 1;
 }
 int main(int argc,char **argv) {

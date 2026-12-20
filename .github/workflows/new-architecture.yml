@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q13D：Prioritize frequently updated Zink textures and trace shutdown"
+run-name: "⚠️[PrivateTest]⚠️Q13E：Pipeline Zink frame readback and measure presentation latency"
 on:
   push:
     branches: ['新架构']
@@ -84,7 +84,7 @@ jobs:
             python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q11E.js
             node ios/tests/session.cjs Quartz-JRE17-Q11E.js
             zip -j Quartz-JRE17-Q11E.zip Quartz-JRE17-Q11E.js
-            unzip -tq Quartz-JRE17-Q11E.zip
+            unzip -p Quartz-JRE17-Q11E.zip Quartz-JRE17-Q11E.js | cmp - Quartz-JRE17-Q11E.js
           ) & script_check=$!
           mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
           # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
@@ -116,13 +116,14 @@ jobs:
           grep -Fx "quartz-log4j2.xml" "$RUNNER_TEMP/QuartzProbe.list"
           "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/QuartzProbe.jar" -d "$RUNNER_TEMP/link-test" ios/tests/SDLLink.java
           wait "$entry_pid"
+          "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib" & entry_test=$!
           "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar:$RUNNER_TEMP/link-test" SDLLink "$RUNNER_TEMP/host.dylib" "$RUNNER_TEMP/lwjgl-341.jar" "$RUNNER_TEMP/lwjgl-sdl-341.jar" "$RUNNER_TEMP/host-callback.jar"
-          "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q13D CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q13E CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
+          wait "$entry_test"
           wait "$native_pid"
           wait "$rust_pid"
           wait "$script_check"
@@ -299,13 +300,13 @@ jobs:
           cd apps/shell-tauri/src-tauri/gen/apple
           set -o pipefail
           start=$SECONDS
-          xcodebuild -showBuildTimingSummary -project quartz-shell-tauri.xcodeproj \
+          xcodebuild -parallelizeTargets -showBuildTimingSummary -project quartz-shell-tauri.xcodeproj \
             -scheme quartz-shell-tauri_iOS \
             -configuration Release \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath build \
-            COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            SWIFT_EMIT_LOC_STRINGS=NO COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
             build 2>&1 | tee /tmp/xcodebuild.log | tail -40 || {
               awk '/error:|Undefined symbols for architecture/ {
@@ -514,7 +515,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q13D-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q13E-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload

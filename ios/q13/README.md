@@ -33,3 +33,11 @@ Q13B 移动阶段 8.78 FPS，p95 598.25 ms。部分窗口每帧约两千次纹�
 
 
 Q13C 移动 3.12 FPS，第一次采样已占用 12564100 字节，最后累计 333230 次直传。Q13D 将缓存准入推迟到同一纹理在不同帧累计至少 32 次更新；接管时仅对普通 RGBA8 且未绑定 pack/unpack PBO 的路径读取一次当前层，避免清空空隙。关注首次读取的延迟、命中率、传输字节与逐窗帧时间。Q13C 最后确认世界全部维度保存，停止日志之后未见本轮 Java 关闭记录。区分 GLFW 窗口销毁、Java 关闭钩子和游戏正常返回后的 OSMesa 清理，System.exit 不一定走完原生返回路径。
+## Quartz iOS · Q13E
+
+- Zink 使用两个像素回读缓冲区，提交当前帧后映射上一帧，增加一帧延迟。初始化像素检查或映射失败时回退同步路径。保留 ANGLE 对照。
+- 用原版 1.20.1、Java 17、Zink 和同一存档测试。保持视距、分辨率及画面设置一致。静止 15 秒，跑图一分钟，转向并观察画面方向、颜色、延迟、动画和退出行为。
+- 导出 quartz-probe.log、quartz-q13e-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-1.20.1.log。对照 ANGLE 前先保存上一组文件。
+
+
+Q13D 的纹理合并已大幅降低调用数量。多个跑图窗口里，等待画面完成占主要耗时。QuartzReadback.h 使用 GL_PIXEL_PACK_BUFFER，并在读取后恢复读帧缓冲、打包缓冲和像素布局。ZINK_PBO 的 enqueue_ms、map_ms、present_ms 记录提交、等待前一帧和交付 Metal 的调用时间，均为 CPU 观察值。比较相同场景下的 TOTAL_moving、p95 和 over50，不能仅凭均值宣布追平 ANGLE。主动测试突然转向、退后台和保存退出。
