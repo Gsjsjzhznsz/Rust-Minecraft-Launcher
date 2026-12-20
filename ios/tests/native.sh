@@ -19,8 +19,9 @@ native_test input ios/tests/input_batch.c & input=$!
 native_test window ios/tests/window.c & window=$!
 native_test gl ios/tests/gl_compat.c & gl=$!
 native_test profile ios/tests/profile.c & profile=$!
+native_test fetch ios/tests/metal_fetch.c & fetch=$!
 status=0
-for pid in "$inventory" "$policy" "$log" "$backend" "$jvm" "$gate" "$input" "$window" "$gl" "$profile"; do
+for pid in "$fetch" "$inventory" "$policy" "$log" "$backend" "$jvm" "$gate" "$input" "$window" "$gl" "$profile"; do
   wait "$pid" || status=1
 done
 exit "$status"

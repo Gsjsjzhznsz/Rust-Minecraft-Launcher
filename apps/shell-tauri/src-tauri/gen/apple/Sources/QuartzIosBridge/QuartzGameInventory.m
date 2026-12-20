@@ -29,7 +29,7 @@ static NSArray<NSString *> *reportInventory(NSString *mc, NSString *game, unsign
     NSString *docs=[mc.stringByDeletingLastPathComponent stringByDeletingLastPathComponent];
     NSString *destination=[docs stringByAppendingPathComponent:@"quartz-dependencies.log"];
     NSMutableString *r=[NSMutableString stringWithFormat:
-        @"Quartz Q12S | target=%@ java_required=%u metadata_java=%@ index=%@\n"
+        @"Quartz Q12T | target=%@ java_required=%u metadata_java=%@ index=%@\n"
          "CLIENT bytes=%lld expected=%@\n",game,required,dict(version[@"javaVersion"])[@"majorVersion"],
          index,bytes,dict(dict(version[@"downloads"])[@"client"])[@"size"]];
     NSString *libs=[mc stringByAppendingPathComponent:@"libraries"];
@@ -66,7 +66,7 @@ static NSArray<NSString *> *reportInventory(NSString *mc, NSString *game, unsign
             failures++;
             if(firstMissing && !*firstMissing) *firstMissing=rel.lastPathComponent;
             if(failures<=8) quartz_probe_event([NSString stringWithFormat:
-                @"Q12S LIB_MISMATCH file=%@ expected=%@ actual=%lld",rel.lastPathComponent,a[@"size"],size]);
+                @"Q12T LIB_MISMATCH file=%@ expected=%@ actual=%lld",rel.lastPathComponent,a[@"size"],size]);
         }
         [r appendFormat:@"%@ %@ bytes=%lld expected=%@ declared_sha1=%@\n",
             ok?@"SIZE_OK":@"REQUIRED_MISMATCH",rel.lastPathComponent,size,a[@"size"],a[@"sha1"]];
@@ -114,10 +114,10 @@ static NSArray<NSString *> *reportInventory(NSString *mc, NSString *game, unsign
         }
     }
     quartz_probe_event([NSString stringWithFormat:
-        @"Q12S LIBRARIES present=%u missing_or_wrong_size=%u lwjgl=%u conditional=%u unknown=%u",
+        @"Q12T LIBRARIES present=%u missing_or_wrong_size=%u lwjgl=%u conditional=%u unknown=%u",
         present,failures,lwjgl,conditional,unknown]);
     BOOL saved=[r writeToFile:destination atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    quartz_probe_event([NSString stringWithFormat:@"Q12S DEPENDENCIES report=%d library_errors=%u asset_errors=%u",saved,failures,invalid]);
+    quartz_probe_event([NSString stringWithFormat:@"Q12T DEPENDENCIES report=%d library_errors=%u asset_errors=%u",saved,failures,invalid]);
     return portable.array;
 }
 
@@ -142,7 +142,7 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString *gameVersion,unsign
         !version[@"inheritsFrom"] &&
         [version[@"mainClass"] isEqual:@"net.minecraft.client.main.Main"];
     quartz_probe_event([NSString stringWithFormat:
-        @"Q12S GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
+        @"Q12T GAME version_json=%@ vanilla=%d client_bytes=%lld size_match=%d",
         version ? @"parsed" : (fileSize(metadata)<0 ? @"missing" : @"invalid"),
         vanilla,bytes,validSize(bytes,client[@"size"])]);
     if(firstMissing && (!vanilla || !validSize(bytes,client[@"size"]))) *firstMissing=gameVersion;
@@ -150,7 +150,7 @@ NSArray<NSString *> *quartzInspectGame(NSString *mc,NSString *gameVersion,unsign
     if(!vanilla) return @[];
     NSString *assetPath=[mc stringByAppendingPathComponent:[NSString stringWithFormat:@"assets/indexes/%@.json",index]];
     BOOL assets=fileSize(assetPath)>0;
-    quartz_probe_event([NSString stringWithFormat:@"Q12S TARGET version=%@ java=%u assets=%@ index_present=%d",gameVersion,required,index,assets]);
+    quartz_probe_event([NSString stringWithFormat:@"Q12T TARGET version=%@ java=%u assets=%@ index_present=%d",gameVersion,required,index,assets]);
     if(!assets && firstMissing) *firstMissing=assetPath.lastPathComponent;
     return selected;
 }

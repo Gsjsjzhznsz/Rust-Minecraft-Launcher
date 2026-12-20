@@ -1,3 +1,9 @@
+## Quartz iOS · Q12T
+
+- 26.4 已通过 JNA。地形顶点程序的四次缓冲纹理读取在 Metal 编译时缺少 ANGLE_texelFetch 定义，导致必需的管线链接失败。
+- 在游戏设备类上处理同步与异步源码编译，仅对匹配的 ANGLE 环境补充 texture_buffer 读取重载。沿用原始索引和 GPU 缓冲区，不复制区块数据。增加 C 回归检查和 METAL_FETCH 日志。
+- 先测原版 26.4 与 Java 25，检查进入世界、移动加载新区块、地形贴图、光照、云水及保存。通过后再测 26.4.1。导出 quartz-probe.log、quartz-q12t-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log 和崩溃报告。
+
 ## Quartz iOS · Q12S
 
 - 修复 26.4 启动时缺少 JNA 原生分发库。按依赖坐标成对替换运行类路径，保留下载目录原件。隔离 iOS arm64 库，启动前检查 getLastError 并输出 JNA_BEGIN 与 JNA_READY。

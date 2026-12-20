@@ -153,3 +153,10 @@ Q12R 的 26.4 在 NativeLibrariesBootstrap.loadJNA → Native.getLastError 抛�
 桌面 Java 25 以独立 Linux 分发库及精简 JAR 调用官方 26.4 和 26.4.1 的 loadJNA 成功。已检查 iOS 库平台、arm64 与导出，实际签名、装载、后续调用待真机。JNA_READY 应显示 jna-5.13.0.jar 与 pointer_bytes=8。
 
 复核 9eda4b8 与本轮改动，设备规则、启动依赖、探针、JS 和 CI 缓存复查。L1–L10 延续，L2 增记 JNA 版本组合限制，后续用兼容包清单验证其他 ABI 和新模块组合。未新增个人机型判断。未逐行审计第三方实现。
+## Quartz iOS · Q12T
+
+- 26.4 已通过 JNA。地形顶点程序的四次缓冲纹理读取在 Metal 编译时缺少 ANGLE_texelFetch 定义，导致必需的管线链接失败。
+- 在游戏设备类上处理同步与异步源码编译，仅对匹配的 ANGLE 环境补充 texture_buffer 读取重载。沿用原始索引和 GPU 缓冲区，不复制区块数据。增加 C 回归检查和 METAL_FETCH 日志。
+- 先测原版 26.4 与 Java 25，检查进入世界、移动加载新区块、地形贴图、光照、云水及保存。通过后再测 26.4.1。导出 quartz-probe.log、quartz-q12t-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-版本号.log 和崩溃报告。
+
+诊断顺序为 JNA_READY、METAL_FETCH device、METAL_FETCH inserted、地形程序链接结果。设备类替换持续到进程退出，同类其他设备亦经过源码筛选。后续 ANGLE 提供对应重载时应移除兼容层。JNA 需要 iOS 原生库，暂随包提供。未增加设备或游戏版本白名单。
