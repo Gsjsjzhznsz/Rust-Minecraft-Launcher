@@ -58,6 +58,7 @@ typedef quartz_jint (*JLI_Launch_t)(int argc, const char **argv,
 
 static volatile BOOL gQuartzJvmUsed = NO;
 static void quartz_install_sdl3_dlsym_hooks(void);          // 进程内 JVM 只能创建一次
+static void quartz_install_sdl_metalfx_layer_hook(void);
 static char gQuartzLastError[2048] = {0};          // 诊断原文（dlerror 族）
 static void *gQuartzJliHandle = NULL;              // libjli.dylib dlopen 句柄
 // v0.2.63：JLI_Launch 函数指针提升为文件级 —— libjli（macOS/iOS 移植版
@@ -1195,6 +1196,7 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
                     QLOG(@"[QuartzIosBridge] preload %@ -> %s", libName, h ? "OK" : (dlerror() ?: "FAIL"));
                 }
             }
+            quartz_install_sdl_metalfx_layer_hook();
         }
         // DyldLVBypass 就绪后按屏幕像素建 CAMetalLayer 并注册给 Rust 桥，再进入 JLI。
         @autoreleasepool {
@@ -1698,6 +1700,7 @@ static void quartz_sdl3_push_focus_events(void) {
 }
 
 static void *qz_hook_SDL_CreateWindow(const char *title, int w, int h, uint64_t flags) {
+    quartz_install_sdl_metalfx_layer_hook();
     void *win = gQzRealSdlCreateWindow ? gQzRealSdlCreateWindow(title, w, h, flags) : NULL;
     if (win) {
         gQzSdlCapturedWindow = win;
@@ -1708,6 +1711,7 @@ static void *qz_hook_SDL_CreateWindow(const char *title, int w, int h, uint64_t 
 }
 
 static void *qz_hook_SDL_CreateWindowWithProperties(uint32_t props) {
+    quartz_install_sdl_metalfx_layer_hook();
     void *win = gQzRealSdlCreateWindowWithProps ? gQzRealSdlCreateWindowWithProps(props) : NULL;
     if (win) {
         gQzSdlCapturedWindow = win;
@@ -2283,6 +2287,33 @@ static void quartz_install_sdl_textfield_guard(void) {
     IMP orig = method_setImplementation(m, (IMP)quartz_swizzled_textField_becomeFirstResponder);
     gQzOrigTextFieldBecomeFirstResponder = (BOOL (*)(id, SEL))orig;
     QLOG(@"[QuartzSdlHook] UITextField.becomeFirstResponder guard installed for SDL_uikit* hierarchy");
+}
+
+// 让 SDL3 (MC 26.3 / 26.4+ MoltenVK) 的 SDL_uikitmetalview 使用 QuartzMetalFXLayer，
+// 使 MetalFX 超分与帧生成覆盖所有渲染器（GL4ES/ANGLE + Sunrise wgpu + SDL3/MoltenVK）。
+// 当超分关闭时 QuartzMetalFXLayer 自动直通原生 CAMetalLayer，零开销。
+static Class quartz_swizzled_sdl_metal_layerClass(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return [QuartzMetalFXLayer class];
+}
+
+static void quartz_install_sdl_metalfx_layer_hook(void) {
+    static BOOL sInstalled = NO;
+    if (sInstalled) return;
+    Class sdlMetalCls = NSClassFromString(@"SDL_uikitmetalview");
+    if (!sdlMetalCls) return;
+    Class metaCls = object_getClass(sdlMetalCls);
+    Method m = class_getClassMethod(sdlMetalCls, @selector(layerClass));
+    if (m) {
+        method_setImplementation(m, (IMP)quartz_swizzled_sdl_metal_layerClass);
+        sInstalled = YES;
+        QLOG(@"[QuartzMetalFX] swizzled +[SDL_uikitmetalview layerClass] -> QuartzMetalFXLayer");
+    } else if (metaCls) {
+        class_addMethod(metaCls, @selector(layerClass), (IMP)quartz_swizzled_sdl_metal_layerClass, "#@:");
+        sInstalled = YES;
+        QLOG(@"[QuartzMetalFX] added +[SDL_uikitmetalview layerClass] -> QuartzMetalFXLayer");
+    }
 }
 
 static void quartz_install_sdl3_dlsym_hooks(void) {
