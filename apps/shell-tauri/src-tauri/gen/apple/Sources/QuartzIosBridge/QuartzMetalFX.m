@@ -39,15 +39,14 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    float alpha;\n"
     "    float disoccThreshold;\n"
     "    int searchRadius;\n"
+    "    int hasPrior;\n"
+    "    float priorScale;\n"
+    "    float flowScale;\n"
+    "    float _pad;\n"
     "};\n"
     "\n"
     "static inline float qz_luma(float3 c) {\n"
     "    return dot(c, float3(0.299f, 0.587f, 0.114f));\n"
-    "}\n"
-    "\n"
-    "static inline float qz_color_cost(float3 a, float3 b) {\n"
-    "    float3 d = fabs(a - b);\n"
-    "    return d.r * 0.35f + d.g * 0.50f + d.b * 0.15f;\n"
     "}\n"
     "\n"
     "// 1. 备用高质量双线性 + RCAS 锐化放大（低于 iOS 16 或 MetalFX 不可用时兜底）\n"
@@ -79,133 +78,282 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    dstTex.write(float4(outRgb, 1.0f), gid);\n"
     "}\n"
     "\n"
-    "// 2A. 第一阶段粗搜索光流（1/4 分辨率，±24px 有效搜索范围 + 静态 HUD 早停）\n"
-    "kernel void quartz_of_coarse_flow(\n"
-    "    texture2d<float, access::read>  prevTex [[texture(0)]],\n"
-    "    texture2d<float, access::read>  currTex [[texture(1)]],\n"
-    "    texture2d<float, access::write> flowTex [[texture(2)]],\n"
+    "// 2A. 特征金字塔底座（全分辨率 -> L1 1/4 分辨率：抗锯齿高斯亮度 + Sobel 结构梯度）\n"
+    "// 消除像素风方块纹理混叠，且梯度对光影自动曝光/阴影亮度闪烁不敏感\n"
+    "kernel void quartz_of_pyr_base(\n"
+    "    texture2d<float, access::sample> srcTex [[texture(0)]],\n"
+    "    texture2d<float, access::write>  dstPyr [[texture(1)]],\n"
+    "    uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint w = dstPyr.get_width();\n"
+    "    uint h = dstPyr.get_height();\n"
+    "    if (gid.x >= w || gid.y >= h) return;\n"
+    "\n"
+    "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    float2 invSrc = 1.0f / float2(float(srcTex.get_width()), float(srcTex.get_height()));\n"
+    "    float2 uv = (float2(gid) + 0.5f) / float2(float(w), float(h));\n"
+    "    float2 st = invSrc * 2.0f;\n"
+    "\n"
+    "    float tl = qz_luma(srcTex.sample(s, uv + float2(-st.x, -st.y)).rgb);\n"
+    "    float tm = qz_luma(srcTex.sample(s, uv + float2( 0.0f, -st.y)).rgb);\n"
+    "    float tr = qz_luma(srcTex.sample(s, uv + float2( st.x, -st.y)).rgb);\n"
+    "    float ml = qz_luma(srcTex.sample(s, uv + float2(-st.x,  0.0f)).rgb);\n"
+    "    float mc = qz_luma(srcTex.sample(s, uv).rgb);\n"
+    "    float mr = qz_luma(srcTex.sample(s, uv + float2( st.x,  0.0f)).rgb);\n"
+    "    float bl = qz_luma(srcTex.sample(s, uv + float2(-st.x,  st.y)).rgb);\n"
+    "    float bm = qz_luma(srcTex.sample(s, uv + float2( 0.0f,  st.y)).rgb);\n"
+    "    float br = qz_luma(srcTex.sample(s, uv + float2( st.x,  st.y)).rgb);\n"
+    "\n"
+    "    float luma = (tl + tr + bl + br + 2.0f * (tm + ml + mr + bm) + 4.0f * mc) * (1.0f / 16.0f);\n"
+    "    float gx = ((tr + 2.0f * mr + br) - (tl + 2.0f * ml + bl)) * 0.25f;\n"
+    "    float gy = ((bl + 2.0f * bm + br) - (tl + 2.0f * tm + tr)) * 0.25f;\n"
+    "    dstPyr.write(float4(luma, gx, gy, 0.0f), gid);\n"
+    "}\n"
+    "\n"
+    "// 2B. 特征金字塔降采样（L1 -> L2 1/8, L2 -> L3 1/16）\n"
+    "kernel void quartz_of_pyr_down(\n"
+    "    texture2d<float, access::sample> srcPyr [[texture(0)]],\n"
+    "    texture2d<float, access::write>  dstPyr [[texture(1)]],\n"
+    "    uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint w = dstPyr.get_width();\n"
+    "    uint h = dstPyr.get_height();\n"
+    "    if (gid.x >= w || gid.y >= h) return;\n"
+    "\n"
+    "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    float2 invSrc = 1.0f / float2(float(srcPyr.get_width()), float(srcPyr.get_height()));\n"
+    "    float2 uv = (float2(gid) + 0.5f) / float2(float(w), float(h));\n"
+    "\n"
+    "    float tl = srcPyr.sample(s, uv + float2(-invSrc.x, -invSrc.y)).r;\n"
+    "    float tm = srcPyr.sample(s, uv + float2(     0.0f, -invSrc.y)).r;\n"
+    "    float tr = srcPyr.sample(s, uv + float2( invSrc.x, -invSrc.y)).r;\n"
+    "    float ml = srcPyr.sample(s, uv + float2(-invSrc.x,      0.0f)).r;\n"
+    "    float mc = srcPyr.sample(s, uv).r;\n"
+    "    float mr = srcPyr.sample(s, uv + float2( invSrc.x,      0.0f)).r;\n"
+    "    float bl = srcPyr.sample(s, uv + float2(-invSrc.x,  invSrc.y)).r;\n"
+    "    float bm = srcPyr.sample(s, uv + float2(     0.0f,  invSrc.y)).r;\n"
+    "    float br = srcPyr.sample(s, uv + float2( invSrc.x,  invSrc.y)).r;\n"
+    "\n"
+    "    float luma = (tl + tr + bl + br + 2.0f * (tm + ml + mr + bm) + 4.0f * mc) * (1.0f / 16.0f);\n"
+    "    float gx = ((tr + 2.0f * mr + br) - (tl + 2.0f * ml + bl)) * 0.25f;\n"
+    "    float gy = ((bl + 2.0f * bm + br) - (tl + 2.0f * tm + tr)) * 0.25f;\n"
+    "    dstPyr.write(float4(luma, gx, gy, 0.0f), gid);\n"
+    "}\n"
+    "\n"
+    "static inline float qz_patch_cost(\n"
+    "    texture2d<float, access::sample> tgtPyr,\n"
+    "    sampler sPoint,\n"
+    "    float2 basePos,\n"
+    "    float2 offset,\n"
+    "    thread const float3 refPatch[9],\n"
+    "    float refMeanLuma)\n"
+    "{\n"
+    "    float3 tgtPatch[9];\n"
+    "    float tgtMean = 0.0f;\n"
+    "    int idx = 0;\n"
+    "    for (int by = -1; by <= 1; ++by) {\n"
+    "        for (int bx = -1; bx <= 1; ++bx) {\n"
+    "            float3 v = tgtPyr.sample(sPoint, basePos + offset + float2(float(bx), float(by))).rgb;\n"
+    "            tgtPatch[idx++] = v;\n"
+    "            tgtMean += v.x;\n"
+    "        }\n"
+    "    }\n"
+    "    tgtMean *= (1.0f / 9.0f);\n"
+    "\n"
+    "    // 零均值亮度 ZSAD + 梯度 SAD：对光影曝光波动免疫，精准锁住方块几何边缘\n"
+    "    float zsad = 0.0f;\n"
+    "    float gsad = 0.0f;\n"
+    "    for (int i = 0; i < 9; ++i) {\n"
+    "        zsad += fabs((refPatch[i].x - refMeanLuma) - (tgtPatch[i].x - tgtMean));\n"
+    "        gsad += fabs(refPatch[i].y - tgtPatch[i].y) + fabs(refPatch[i].z - tgtPatch[i].z);\n"
+    "    }\n"
+    "    float meanDiff = fabs(refMeanLuma - tgtMean);\n"
+    "    return (0.45f * zsad + 1.45f * gsad + 0.80f * meanDiff) * (1.0f / 9.0f);\n"
+    "}\n"
+    "\n"
+    "// 2C. 多尺度金字塔粗到精光流匹配（L3 ±64px -> L2 -> L1 + 抛物线亚像素细化）\n"
+    "// 交换 refPyr/tgtPyr 即可双向复用，产出后向流 (curr->prev) 与前向流 (prev->curr)\n"
+    "kernel void quartz_of_match_level(\n"
+    "    texture2d<float, access::sample> refPyr    [[texture(0)]],\n"
+    "    texture2d<float, access::sample> tgtPyr    [[texture(1)]],\n"
+    "    texture2d<float, access::sample> priorFlow [[texture(2)]],\n"
+    "    texture2d<float, access::write>  outFlow   [[texture(3)]],\n"
     "    constant QuartzScaleParams &p [[buffer(0)]],\n"
     "    uint2 gid [[thread_position_in_grid]])\n"
     "{\n"
-    "    uint w = flowTex.get_width();\n"
-    "    uint h = flowTex.get_height();\n"
+    "    uint w = outFlow.get_width();\n"
+    "    uint h = outFlow.get_height();\n"
     "    if (gid.x >= w || gid.y >= h) return;\n"
     "\n"
-    "    int2 maxC = int2(int(currTex.get_width()) - 1, int(currTex.get_height()) - 1);\n"
-    "    int2 center = int2(int(gid.x * 4) + 2, int(gid.y * 4) + 2);\n"
+    "    constexpr sampler sPoint(coord::pixel, address::clamp_to_edge, filter::nearest);\n"
+    "    float2 basePos = float2(gid) + 0.5f;\n"
     "\n"
-    "    // 静态区域 / HUD 保护：若 3x3 采样点几乎无变化，直接输出零位移避免准星/快捷栏抖动\n"
-    "    float zeroSad = 0.0f;\n"
-    "    float maxDelta = 0.0f;\n"
+    "    float3 refPatch[9];\n"
+    "    float refMean = 0.0f;\n"
+    "    int idx = 0;\n"
     "    for (int by = -1; by <= 1; ++by) {\n"
     "        for (int bx = -1; bx <= 1; ++bx) {\n"
-    "            int2 pc = clamp(center + int2(bx * 3, by * 3), int2(0), maxC);\n"
-    "            float3 cc = currTex.read(uint2(pc)).rgb;\n"
-    "            float3 cp = prevTex.read(uint2(pc)).rgb;\n"
-    "            float cost = qz_color_cost(cc, cp);\n"
-    "            zeroSad += cost;\n"
-    "            maxDelta = max(maxDelta, cost);\n"
+    "            float3 v = refPyr.sample(sPoint, basePos + float2(float(bx), float(by))).rgb;\n"
+    "            refPatch[idx++] = v;\n"
+    "            refMean += v.x;\n"
     "        }\n"
     "    }\n"
-    "    if (maxDelta < 0.015f) {\n"
-    "        flowTex.write(float4(0.0f, 0.0f, 0.0f, 0.0f), gid);\n"
+    "    refMean *= (1.0f / 9.0f);\n"
+    "\n"
+    "    // 先验流：用粗层级 5 邻域向量中值上采样，避免单个噪点向下传播\n"
+    "    float2 priorMv = float2(0.0f);\n"
+    "    if (p.hasPrior != 0) {\n"
+    "        float2 pCoord = (float2(gid) + 0.5f) * 0.5f;\n"
+    "        float2 candP[5];\n"
+    "        candP[0] = priorFlow.sample(sPoint, pCoord).xy;\n"
+    "        candP[1] = priorFlow.sample(sPoint, pCoord + float2(-1.0f,  0.0f)).xy;\n"
+    "        candP[2] = priorFlow.sample(sPoint, pCoord + float2( 1.0f,  0.0f)).xy;\n"
+    "        candP[3] = priorFlow.sample(sPoint, pCoord + float2( 0.0f, -1.0f)).xy;\n"
+    "        candP[4] = priorFlow.sample(sPoint, pCoord + float2( 0.0f,  1.0f)).xy;\n"
+    "        float bestDist = 1e9f;\n"
+    "        int bestI = 0;\n"
+    "        for (int i = 0; i < 5; ++i) {\n"
+    "            float d = 0.0f;\n"
+    "            for (int j = 0; j < 5; ++j) {\n"
+    "                float2 diff = fabs(candP[i] - candP[j]);\n"
+    "                d += diff.x + diff.y;\n"
+    "            }\n"
+    "            if (d < bestDist) { bestDist = d; bestI = i; }\n"
+    "        }\n"
+    "        priorMv = candP[bestI] * p.priorScale;\n"
+    "    }\n"
+    "\n"
+    "    // 始终把零位移作为候选基准，确保静态 HUD/静态背景能立刻归零\n"
+    "    float zeroCost = qz_patch_cost(tgtPyr, sPoint, basePos, float2(0.0f), refPatch, refMean);\n"
+    "    if (zeroCost < 0.008f) {\n"
+    "        outFlow.write(float4(0.0f, 0.0f, 0.0f, 0.0f), gid);\n"
     "        return;\n"
     "    }\n"
     "\n"
     "    float2 bestMv = float2(0.0f);\n"
-    "    float bestSad = zeroSad;\n"
-    "    int radius = clamp(p.searchRadius, 4, 6);\n"
+    "    float bestCost = zeroCost;\n"
+    "    int2 centerOff = int2(round(priorMv));\n"
+    "    int rad = clamp(p.searchRadius, 1, 4);\n"
     "\n"
-    "    // 步长 4px，覆盖 ±24px（适应快速视角旋转）\n"
-    "    for (int dy = -radius; dy <= radius; dy += 2) {\n"
-    "        for (int dx = -radius; dx <= radius; dx += 2) {\n"
-    "            if (dx == 0 && dy == 0) continue;\n"
-    "            int2 off = int2(dx * 4, dy * 4);\n"
-    "            float sad = 0.0f;\n"
-    "            for (int by = -1; by <= 1; ++by) {\n"
-    "                for (int bx = -1; bx <= 1; ++bx) {\n"
-    "                    int2 pc = clamp(center + int2(bx * 3, by * 3), int2(0), maxC);\n"
-    "                    int2 pp = clamp(pc + off, int2(0), maxC);\n"
-    "                    float3 cc = currTex.read(uint2(pc)).rgb;\n"
-    "                    float3 cp = prevTex.read(uint2(pp)).rgb;\n"
-    "                    sad += qz_color_cost(cc, cp);\n"
-    "                }\n"
-    "            }\n"
-    "            // 轻微偏向小位移，减少平坦天空/草地误匹配\n"
-    "            sad += 0.0022f * float(dx * dx + dy * dy);\n"
-    "            if (sad < bestSad) {\n"
-    "                bestSad = sad;\n"
-    "                bestMv = float2(float(off.x), float(off.y));\n"
+    "    for (int dy = -rad; dy <= rad; ++dy) {\n"
+    "        for (int dx = -rad; dx <= rad; ++dx) {\n"
+    "            float2 cand = float2(float(centerOff.x + dx), float(centerOff.y + dy));\n"
+    "            float c = qz_patch_cost(tgtPyr, sPoint, basePos, cand, refPatch, refMean);\n"
+    "            float reg = (p.hasPrior != 0)\n"
+    "                ? (0.0045f * length(cand - priorMv) + 0.0012f * length(cand))\n"
+    "                : (0.0038f * length(cand));\n"
+    "            if (c + reg < bestCost) {\n"
+    "                bestCost = c + reg;\n"
+    "                bestMv = cand;\n"
     "            }\n"
     "        }\n"
     "    }\n"
-    "    flowTex.write(float4(bestMv, 0.0f, 0.0f), gid);\n"
+    "\n"
+    "    // L1 层级启用抛物线亚像素细化，消除低速平移时的像素阶梯抖动\n"
+    "    if (p.flowScale > 1.5f) {\n"
+    "        float cC = qz_patch_cost(tgtPyr, sPoint, basePos, bestMv, refPatch, refMean);\n"
+    "        float cL = qz_patch_cost(tgtPyr, sPoint, basePos, bestMv + float2(-1.0f,  0.0f), refPatch, refMean);\n"
+    "        float cR = qz_patch_cost(tgtPyr, sPoint, basePos, bestMv + float2( 1.0f,  0.0f), refPatch, refMean);\n"
+    "        float cU = qz_patch_cost(tgtPyr, sPoint, basePos, bestMv + float2( 0.0f, -1.0f), refPatch, refMean);\n"
+    "        float cD = qz_patch_cost(tgtPyr, sPoint, basePos, bestMv + float2( 0.0f,  1.0f), refPatch, refMean);\n"
+    "        float denomX = cL + cR - 2.0f * cC;\n"
+    "        float denomY = cU + cD - 2.0f * cC;\n"
+    "        float subX = (denomX > 1e-4f) ? clamp(0.5f * (cL - cR) / denomX, -0.5f, 0.5f) : 0.0f;\n"
+    "        float subY = (denomY > 1e-4f) ? clamp(0.5f * (cU - cD) / denomY, -0.5f, 0.5f) : 0.0f;\n"
+    "        bestMv += float2(subX, subY);\n"
+    "    }\n"
+    "\n"
+    "    outFlow.write(float4(bestMv * p.flowScale, 0.0f, 0.0f), gid);\n"
     "}\n"
     "\n"
-    "// 2B. 第二阶段精细搜索 + 3x3 空间平滑（消除块状噪声并提升边缘运动精度）\n"
-    "kernel void quartz_of_refine_flow(\n"
-    "    texture2d<float, access::read>  prevTex   [[texture(0)]],\n"
-    "    texture2d<float, access::read>  currTex   [[texture(1)]],\n"
-    "    texture2d<float, access::read>  coarseTex [[texture(2)]],\n"
-    "    texture2d<float, access::write> smoothTex [[texture(3)]],\n"
+    "// 2D. 3x3 向量中值滤波 + 联合双边保边平滑 + 前后向一致性(FB)遮挡检测\n"
+    "// 彻底消除内部果冻噪点，同时在前景(手持物/树干/UI)边缘保持锐利，不产生拖拽光环\n"
+    "kernel void quartz_of_filter_consistency(\n"
+    "    texture2d<float, access::sample> prevL1    [[texture(0)]],\n"
+    "    texture2d<float, access::sample> currL1    [[texture(1)]],\n"
+    "    texture2d<float, access::sample> flowBwdL1 [[texture(2)]],\n"
+    "    texture2d<float, access::sample> flowFwdL1 [[texture(3)]],\n"
+    "    texture2d<float, access::write>  smoothOut [[texture(4)]],\n"
     "    constant QuartzScaleParams &p [[buffer(0)]],\n"
     "    uint2 gid [[thread_position_in_grid]])\n"
     "{\n"
-    "    uint w = smoothTex.get_width();\n"
-    "    uint h = smoothTex.get_height();\n"
+    "    uint w = smoothOut.get_width();\n"
+    "    uint h = smoothOut.get_height();\n"
     "    if (gid.x >= w || gid.y >= h) return;\n"
     "\n"
-    "    int2 maxF = int2(int(w) - 1, int(h) - 1);\n"
-    "    int2 maxC = int2(int(currTex.get_width()) - 1, int(currTex.get_height()) - 1);\n"
-    "    int2 center = int2(int(gid.x * 4) + 2, int(gid.y * 4) + 2);\n"
+    "    constexpr sampler sPoint(coord::pixel, address::clamp_to_edge, filter::nearest);\n"
+    "    constexpr sampler sLinear(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    float2 pos = float2(gid) + 0.5f;\n"
     "\n"
-    "    // 计算 3x3 邻域粗光流均值作为空间正则基准\n"
-    "    float2 sumMv = float2(0.0f);\n"
-    "    float2 selfMv = coarseTex.read(gid).xy;\n"
+    "    // 静态区域 / HUD 锁定\n"
+    "    float3 cFeat = currL1.sample(sPoint, pos).rgb;\n"
+    "    float3 pFeat = prevL1.sample(sPoint, pos).rgb;\n"
+    "    float featDiff = fabs(cFeat.x - pFeat.x) + fabs(cFeat.y - pFeat.y) + fabs(cFeat.z - pFeat.z);\n"
+    "    if (featDiff < 0.016f) {\n"
+    "        smoothOut.write(float4(0.0f, 0.0f, 1.0f, 0.0f), gid);\n"
+    "        return;\n"
+    "    }\n"
+    "\n"
+    "    // Step 1: 3x3 空间向量中值滤波（剔除离群错配块，不模糊边界）\n"
+    "    float2 mvs[9];\n"
+    "    float lumas[9];\n"
+    "    int idx = 0;\n"
     "    for (int ny = -1; ny <= 1; ++ny) {\n"
     "        for (int nx = -1; nx <= 1; ++nx) {\n"
-    "            int2 np = clamp(int2(gid) + int2(nx, ny), int2(0), maxF);\n"
-    "            sumMv += coarseTex.read(uint2(np)).xy;\n"
+    "            float2 np = pos + float2(float(nx), float(ny));\n"
+    "            mvs[idx] = flowBwdL1.sample(sPoint, np).xy;\n"
+    "            lumas[idx] = currL1.sample(sPoint, np).r;\n"
+    "            idx++;\n"
     "        }\n"
     "    }\n"
-    "    float2 avgMv = sumMv / 9.0f;\n"
-    "    // 若当前块是孤立噪点（与邻域差过大），回拉到邻域均值作为精细搜索起点\n"
-    "    float2 baseMv = (length(selfMv - avgMv) > 10.0f) ? avgMv : selfMv;\n"
-    "    int2 baseInt = int2(round(baseMv));\n"
+    "    float bestSum = 1e9f;\n"
+    "    int medIdx = 4;\n"
+    "    for (int i = 0; i < 9; ++i) {\n"
+    "        float s = 0.0f;\n"
+    "        for (int j = 0; j < 9; ++j) {\n"
+    "            float2 d = fabs(mvs[i] - mvs[j]);\n"
+    "            s += d.x + d.y;\n"
+    "        }\n"
+    "        if (s < bestSum) { bestSum = s; medIdx = i; }\n"
+    "    }\n"
+    "    float2 mvMed = mvs[medIdx];\n"
+    "    float cLuma = lumas[4];\n"
     "\n"
-    "    float2 bestMv = baseMv;\n"
-    "    float bestSad = 1e9f;\n"
-    "    for (int dy = -2; dy <= 2; ++dy) {\n"
-    "        for (int dx = -2; dx <= 2; ++dx) {\n"
-    "            int2 off = baseInt + int2(dx, dy);\n"
-    "            float sad = 0.0f;\n"
-    "            for (int by = -1; by <= 1; ++by) {\n"
-    "                for (int bx = -1; bx <= 1; ++bx) {\n"
-    "                    int2 pc = clamp(center + int2(bx * 2, by * 2), int2(0), maxC);\n"
-    "                    int2 pp = clamp(pc + off, int2(0), maxC);\n"
-    "                    float lc = qz_luma(currTex.read(uint2(pc)).rgb);\n"
-    "                    float lp = qz_luma(prevTex.read(uint2(pp)).rgb);\n"
-    "                    sad += fabs(lc - lp);\n"
-    "                }\n"
-    "            }\n"
-    "            float reg = 0.0015f * length(float2(off) - avgMv);\n"
-    "            if (sad + reg < bestSad) {\n"
-    "                bestSad = sad + reg;\n"
-    "                bestMv = float2(float(off.x), float(off.y));\n"
-    "            }\n"
-    "        }\n"
+    "    // Step 2: 联合双边保边滤波（同材质表面内高度一致，跨边缘权重归零）\n"
+    "    float2 mvSum = float2(0.0f);\n"
+    "    float wSum = 0.0f;\n"
+    "    for (int i = 0; i < 9; ++i) {\n"
+    "        float dl = fabs(lumas[i] - cLuma);\n"
+    "        float dm = length(mvs[i] - mvMed);\n"
+    "        float wt = exp(-dl * 16.0f) * exp(-dm * 0.22f);\n"
+    "        mvSum += mvs[i] * wt;\n"
+    "        wSum += wt;\n"
     "    }\n"
-    "    // 与邻域轻度融合以抑制块边界撕裂\n"
-    "    float2 finalMv = mix(bestMv, avgMv, 0.25f);\n"
-    "    smoothTex.write(float4(finalMv, 0.0f, 0.0f), gid);\n"
+    "    float2 mvSmooth = (wSum > 1e-4f) ? (mvSum / wSum) : mvMed;\n"
+    "\n"
+    "    // Step 3: 前后向光流一致性检测 (||mvBwd(x) + mvFwd(x + mvBwd(x))||)\n"
+    "    float2 invOut = 1.0f / p.outputSize;\n"
+    "    float2 uv = pos / float2(float(w), float(h));\n"
+    "    float2 uvPrev = uv + mvSmooth * invOut;\n"
+    "    float conf = 0.0f;\n"
+    "    float fbErr = 16.0f;\n"
+    "    if (uvPrev.x >= 0.0f && uvPrev.x <= 1.0f && uvPrev.y >= 0.0f && uvPrev.y <= 1.0f) {\n"
+    "        float2 mvFwd = flowFwdL1.sample(sLinear, uvPrev).xy;\n"
+    "        fbErr = length(mvSmooth + mvFwd);\n"
+    "        float div = (length(mvs[5] - mvs[3]) + length(mvs[7] - mvs[1])) * 0.25f;\n"
+    "        float errMetric = fbErr + div * 0.45f;\n"
+    "        conf = 1.0f - clamp(smoothstep(1.6f, 6.8f, errMetric), 0.0f, 1.0f);\n"
+    "    }\n"
+    "    smoothOut.write(float4(mvSmooth.x, mvSmooth.y, conf, fbErr), gid);\n"
     "}\n"
     "\n"
-    "// 3. 双向光流 Warp + 散度/颜色遮挡检测 + 静态 UI 保护插帧\n"
+    "// 3. 保边双边上采样光流 + 双向 Warp + 边界/遮挡保护 + 邻域防重影钳制\n"
     "kernel void quartz_fg_warp_blend(\n"
-    "    texture2d<float, access::sample> prevTex [[texture(0)]],\n"
-    "    texture2d<float, access::sample> currTex [[texture(1)]],\n"
-    "    texture2d<float, access::sample> flowTex [[texture(2)]],\n"
-    "    texture2d<float, access::write>  dstTex  [[texture(3)]],\n"
+    "    texture2d<float, access::sample> prevTex  [[texture(0)]],\n"
+    "    texture2d<float, access::sample> currTex  [[texture(1)]],\n"
+    "    texture2d<float, access::sample> currL1   [[texture(2)]],\n"
+    "    texture2d<float, access::sample> flowTex  [[texture(3)]],\n"
+    "    texture2d<float, access::write>  dstTex   [[texture(4)]],\n"
     "    constant QuartzScaleParams &p [[buffer(0)]],\n"
     "    uint2 gid [[thread_position_in_grid]])\n"
     "{\n"
@@ -213,41 +361,91 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    uint h = dstTex.get_height();\n"
     "    if (gid.x >= w || gid.y >= h) return;\n"
     "\n"
-    "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    constexpr sampler sLinear(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    constexpr sampler sPoint(coord::pixel, address::clamp_to_edge, filter::nearest);\n"
     "    float2 invDim = 1.0f / float2(float(w), float(h));\n"
     "    float2 uv = (float2(gid) + 0.5f) * invDim;\n"
     "\n"
-    "    float3 cOrigCurr = currTex.sample(s, uv).rgb;\n"
-    "    float3 cOrigPrev = prevTex.sample(s, uv).rgb;\n"
-    "    // 全分辨率静态像素/HUD 保护：准星、快捷栏、聊天文字直接输出零重影\n"
-    "    if (length(cOrigCurr - cOrigPrev) < 0.014f) {\n"
+    "    float3 cOrigCurr = currTex.sample(sLinear, uv).rgb;\n"
+    "    float3 cOrigPrev = prevTex.sample(sLinear, uv).rgb;\n"
+    "\n"
+    "    // 5 点十字全分辨率静态 HUD 保护（准星/快捷栏/文字零果冻零重影）\n"
+    "    float3 cL = currTex.sample(sLinear, uv + float2(-invDim.x, 0.0f)).rgb;\n"
+    "    float3 cR = currTex.sample(sLinear, uv + float2( invDim.x, 0.0f)).rgb;\n"
+    "    float3 cU = currTex.sample(sLinear, uv + float2(0.0f, -invDim.y)).rgb;\n"
+    "    float3 cD = currTex.sample(sLinear, uv + float2(0.0f,  invDim.y)).rgb;\n"
+    "    float3 pL = prevTex.sample(sLinear, uv + float2(-invDim.x, 0.0f)).rgb;\n"
+    "    float3 pR = prevTex.sample(sLinear, uv + float2( invDim.x, 0.0f)).rgb;\n"
+    "    float3 pU = prevTex.sample(sLinear, uv + float2(0.0f, -invDim.y)).rgb;\n"
+    "    float3 pD = prevTex.sample(sLinear, uv + float2(0.0f,  invDim.y)).rgb;\n"
+    "    float maxStaticDiff = max(length(cOrigCurr - cOrigPrev),\n"
+    "                              max(max(length(cL - pL), length(cR - pR)),\n"
+    "                                  max(length(cU - pU), length(cD - pD))));\n"
+    "    if (maxStaticDiff < 0.018f) {\n"
     "        dstTex.write(float4(cOrigCurr, 1.0f), gid);\n"
     "        return;\n"
     "    }\n"
     "\n"
-    "    float2 mvPx = flowTex.sample(s, uv).xy;\n"
-    "    // 估算局部光流散度，识别运动物体边缘遮挡区\n"
-    "    float2 fStep = float2(4.0f) * invDim;\n"
-    "    float2 mvL = flowTex.sample(s, uv - float2(fStep.x, 0.0f)).xy;\n"
-    "    float2 mvR = flowTex.sample(s, uv + float2(fStep.x, 0.0f)).xy;\n"
-    "    float2 mvU = flowTex.sample(s, uv - float2(0.0f, fStep.y)).xy;\n"
-    "    float2 mvD = flowTex.sample(s, uv + float2(0.0f, fStep.y)).xy;\n"
-    "    float flowDiv = (length(mvR - mvL) + length(mvD - mvU)) * 0.03f;\n"
+    "    // 4-tap 联合双边光流上采样（贴合全分辨率物体轮廓，杜绝 4x4 边缘果冻）\n"
+    "    float2 fCoord = uv * float2(float(flowTex.get_width()), float(flowTex.get_height())) - 0.5f;\n"
+    "    float2 fBase = floor(fCoord);\n"
+    "    float2 fFrac = fCoord - fBase;\n"
+    "    float lumaFull = qz_luma(cOrigCurr);\n"
     "\n"
-    "    float2 mvUv = mvPx * invDim;\n"
+    "    float2 mvPx = float2(0.0f);\n"
+    "    float conf = 0.0f;\n"
+    "    float wTot = 0.0f;\n"
+    "    for (int oy = 0; oy <= 1; ++oy) {\n"
+    "        for (int ox = 0; ox <= 1; ++ox) {\n"
+    "            float2 tap = fBase + float2(float(ox) + 0.5f, float(oy) + 0.5f);\n"
+    "            float4 fl = flowTex.sample(sPoint, tap);\n"
+    "            float l1 = currL1.sample(sPoint, tap).r;\n"
+    "            float bil = ((ox == 0) ? (1.0f - fFrac.x) : fFrac.x) *\n"
+    "                        ((oy == 0) ? (1.0f - fFrac.y) : fFrac.y);\n"
+    "            float edgeW = exp(-fabs(lumaFull - l1) * 18.0f);\n"
+    "            float wt = bil * edgeW * (0.15f + fl.z) + 1e-5f;\n"
+    "            mvPx += fl.xy * wt;\n"
+    "            conf += fl.z * wt;\n"
+    "            wTot += wt;\n"
+    "        }\n"
+    "    }\n"
+    "    mvPx /= wTot;\n"
+    "    conf /= wTot;\n"
+    "\n"
+    "    // 低置信度遮挡区自动衰减位移，防止背景/前景互相拉扯成“果冻”\n"
+    "    float mvDamp = mix(0.20f, 1.0f, smoothstep(0.05f, 0.55f, conf));\n"
+    "    float2 mvUv = (mvPx * mvDamp) * invDim;\n"
     "    float a = clamp(p.alpha, 0.0f, 1.0f);\n"
     "\n"
-    "    float2 uvPrev = clamp(uv + mvUv * (1.0f - a), float2(0.0f), float2(1.0f));\n"
-    "    float2 uvCurr = clamp(uv - mvUv * a, float2(0.0f), float2(1.0f));\n"
+    "    float2 rawPrev = uv + mvUv * a;\n"
+    "    float2 rawCurr = uv - mvUv * (1.0f - a);\n"
+    "    bool oobPrev = (rawPrev.x < 0.0f || rawPrev.x > 1.0f || rawPrev.y < 0.0f || rawPrev.y > 1.0f);\n"
+    "    bool oobCurr = (rawCurr.x < 0.0f || rawCurr.x > 1.0f || rawCurr.y < 0.0f || rawCurr.y > 1.0f);\n"
     "\n"
-    "    float3 cPrev = prevTex.sample(s, uvPrev).rgb;\n"
-    "    float3 cCurr = currTex.sample(s, uvCurr).rgb;\n"
+    "    float3 cPrev = prevTex.sample(sLinear, clamp(rawPrev, float2(0.0f), float2(1.0f))).rgb;\n"
+    "    float3 cCurr = currTex.sample(sLinear, clamp(rawCurr, float2(0.0f), float2(1.0f))).rgb;\n"
     "\n"
+    "    float3 blended;\n"
+    "    if (oobPrev && !oobCurr) {\n"
+    "        blended = cCurr;\n"
+    "    } else if (oobCurr && !oobPrev) {\n"
+    "        blended = cPrev;\n"
+    "    } else {\n"
+    "        blended = mix(cPrev, cCurr, a);\n"
+    "    }\n"
+    "\n"
+    "    // 综合前后向一致性 + 颜色一致性判定遮挡，结合邻域钳制消除重影与拉丝\n"
     "    float colorDiff = length(cPrev - cCurr);\n"
     "    float thresh = max(p.disoccThreshold, 0.14f);\n"
-    "    float disocc = clamp(smoothstep(thresh * 0.40f, thresh, colorDiff + flowDiv * 0.12f), 0.0f, 1.0f);\n"
-    "    float3 blended = mix(cPrev, cCurr, a);\n"
-    "    float3 outRgb = mix(blended, cOrigCurr, disocc * 0.90f);\n"
+    "    float photoDisocc = clamp(smoothstep(thresh * 0.35f, thresh, colorDiff), 0.0f, 1.0f);\n"
+    "    float fbDisocc = 1.0f - conf;\n"
+    "    float disocc = clamp(max(photoDisocc, fbDisocc * 0.85f), 0.0f, 1.0f);\n"
+    "\n"
+    "    float3 minNbr = min(min(min(cOrigCurr, cOrigPrev), min(cL, cR)), min(cU, cD));\n"
+    "    float3 maxNbr = max(max(max(cOrigCurr, cOrigPrev), max(cL, cR)), max(cU, cD));\n"
+    "    float3 clampedBlend = clamp(blended, minNbr, maxNbr);\n"
+    "    float3 safeBlend = mix(blended, clampedBlend, smoothstep(0.15f, 0.60f, disocc));\n"
+    "    float3 outRgb = mix(safeBlend, cOrigCurr, disocc * 0.85f);\n"
     "    dstTex.write(float4(clamp(outRgb, 0.0f, 1.0f), 1.0f), gid);\n"
     "}\n";
 
@@ -258,6 +456,10 @@ typedef struct {
     float alpha;
     float disoccThreshold;
     int32_t searchRadius;
+    int32_t hasPrior;
+    float priorScale;
+    float flowScale;
+    float _pad;
 } QuartzScaleParams;
 
 typedef NS_ENUM(int32_t, QuartzFgReason) {
@@ -338,8 +540,10 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     MTLPixelFormat _offscreenFormat;
 
     id<MTLComputePipelineState> _rcasPipe;
-    id<MTLComputePipelineState> _coarseFlowPipe;
-    id<MTLComputePipelineState> _refineFlowPipe;
+    id<MTLComputePipelineState> _pyrBasePipe;
+    id<MTLComputePipelineState> _pyrDownPipe;
+    id<MTLComputePipelineState> _matchFlowPipe;
+    id<MTLComputePipelineState> _filterFlowPipe;
     id<MTLComputePipelineState> _warpPipe;
     BOOL _pipelinesBuilt;
 
@@ -355,7 +559,16 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     NSMutableArray<id<MTLTexture>> *_nativeRing;
     NSUInteger _nativeRingCursor;
     NSInteger _prevRingIdx;
-    id<MTLTexture> _flowCoarseTex;
+    NSMutableArray<id<MTLTexture>> *_pyrL1Ring;
+    NSMutableArray<id<MTLTexture>> *_pyrL2Ring;
+    NSMutableArray<id<MTLTexture>> *_pyrL3Ring;
+    BOOL _pyrValid[3];
+    id<MTLTexture> _flowL3Bwd;
+    id<MTLTexture> _flowL3Fwd;
+    id<MTLTexture> _flowL2Bwd;
+    id<MTLTexture> _flowL2Fwd;
+    id<MTLTexture> _flowL1Bwd;
+    id<MTLTexture> _flowL1Fwd;
     id<MTLTexture> _flowSmoothTex;
     id<MTLCommandQueue> _fgCmdQueue;
     id<MTLEvent> _fgEvent;
@@ -389,6 +602,60 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     uint64_t _lastOverlayInterp;
     CFTimeInterval _lastOverlayTs;
 }
+- (void)quartzEncodeBuildPyramidForSlot:(NSUInteger)slot
+                                fromTex:(id<MTLTexture>)srcTex
+                        onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf {
+    if (slot >= 3 || _pyrL1Ring.count < 3 || _pyrL2Ring.count < 3 || _pyrL3Ring.count < 3) return;
+    if (!_pyrBasePipe || !_pyrDownPipe || !srcTex) return;
+    id<MTLTexture> l1 = _pyrL1Ring[slot];
+    id<MTLTexture> l2 = _pyrL2Ring[slot];
+    id<MTLTexture> l3 = _pyrL3Ring[slot];
+
+    id<MTLComputeCommandEncoder> e1 = [cmdBuf computeCommandEncoder];
+    [e1 setComputePipelineState:_pyrBasePipe];
+    [e1 setTexture:srcTex atIndex:0];
+    [e1 setTexture:l1 atIndex:1];
+    [e1 dispatchThreadgroups:MTLSizeMake((l1.width + 7) / 8, (l1.height + 7) / 8, 1)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [e1 endEncoding];
+
+    id<MTLComputeCommandEncoder> e2 = [cmdBuf computeCommandEncoder];
+    [e2 setComputePipelineState:_pyrDownPipe];
+    [e2 setTexture:l1 atIndex:0];
+    [e2 setTexture:l2 atIndex:1];
+    [e2 dispatchThreadgroups:MTLSizeMake((l2.width + 7) / 8, (l2.height + 7) / 8, 1)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [e2 endEncoding];
+
+    id<MTLComputeCommandEncoder> e3 = [cmdBuf computeCommandEncoder];
+    [e3 setComputePipelineState:_pyrDownPipe];
+    [e3 setTexture:l2 atIndex:0];
+    [e3 setTexture:l3 atIndex:1];
+    [e3 dispatchThreadgroups:MTLSizeMake((l3.width + 7) / 8, (l3.height + 7) / 8, 1)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [e3 endEncoding];
+
+    _pyrValid[slot] = YES;
+}
+
+- (void)quartzEncodeFlowMatchFrom:(id<MTLTexture>)refPyr
+                               to:(id<MTLTexture>)tgtPyr
+                            prior:(id<MTLTexture>)priorFlow
+                              out:(id<MTLTexture>)outFlow
+                           params:(QuartzScaleParams)params
+                  onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf {
+    id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
+    [enc setComputePipelineState:_matchFlowPipe];
+    [enc setTexture:refPyr atIndex:0];
+    [enc setTexture:tgtPyr atIndex:1];
+    [enc setTexture:priorFlow atIndex:2];
+    [enc setTexture:outFlow atIndex:3];
+    [enc setBytes:&params length:sizeof(params) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake((outFlow.width + 7) / 8, (outFlow.height + 7) / 8, 1)
+        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [enc endEncoding];
+}
+
 - (void)quartzEncodePresentForProxy:(QuartzMetalFXProxyDrawable *)proxy
                     onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
                        origSelector:(SEL)origSel
@@ -570,7 +837,13 @@ static UIWindow *quartz_find_key_window(void) {
         _emaDtSecs = 1.0 / 60.0;
         _offscreenPool = [NSMutableArray arrayWithCapacity:3];
         _nativeRing = [NSMutableArray arrayWithCapacity:3];
+        _pyrL1Ring = [NSMutableArray arrayWithCapacity:3];
+        _pyrL2Ring = [NSMutableArray arrayWithCapacity:3];
+        _pyrL3Ring = [NSMutableArray arrayWithCapacity:3];
         _prevRingIdx = -1;
+    _pyrValid[0] = NO;
+    _pyrValid[1] = NO;
+    _pyrValid[2] = NO;
         _displayMaxHz = [NSThread isMainThread] ? [UIScreen mainScreen].maximumFramesPerSecond : 60;
         if (_displayMaxHz < 60) _displayMaxHz = 60;
         _fgPresentQueue = dispatch_queue_create("com.quartz.metalfx.fgpresent", DISPATCH_QUEUE_SERIAL);
@@ -884,11 +1157,17 @@ static UIWindow *quartz_find_key_window(void) {
     id<MTLFunction> fRcas = [lib newFunctionWithName:@"quartz_spatial_rcas"];
     if (fRcas) _rcasPipe = [device newComputePipelineStateWithFunction:fRcas error:&err];
 
-    id<MTLFunction> fCoarse = [lib newFunctionWithName:@"quartz_of_coarse_flow"];
-    if (fCoarse) _coarseFlowPipe = [device newComputePipelineStateWithFunction:fCoarse error:&err];
+    id<MTLFunction> fPyrBase = [lib newFunctionWithName:@"quartz_of_pyr_base"];
+    if (fPyrBase) _pyrBasePipe = [device newComputePipelineStateWithFunction:fPyrBase error:&err];
 
-    id<MTLFunction> fRefine = [lib newFunctionWithName:@"quartz_of_refine_flow"];
-    if (fRefine) _refineFlowPipe = [device newComputePipelineStateWithFunction:fRefine error:&err];
+    id<MTLFunction> fPyrDown = [lib newFunctionWithName:@"quartz_of_pyr_down"];
+    if (fPyrDown) _pyrDownPipe = [device newComputePipelineStateWithFunction:fPyrDown error:&err];
+
+    id<MTLFunction> fMatch = [lib newFunctionWithName:@"quartz_of_match_level"];
+    if (fMatch) _matchFlowPipe = [device newComputePipelineStateWithFunction:fMatch error:&err];
+
+    id<MTLFunction> fFilter = [lib newFunctionWithName:@"quartz_of_filter_consistency"];
+    if (fFilter) _filterFlowPipe = [device newComputePipelineStateWithFunction:fFilter error:&err];
 
     id<MTLFunction> fWarp = [lib newFunctionWithName:@"quartz_fg_warp_blend"];
     if (fWarp) _warpPipe = [device newComputePipelineStateWithFunction:fWarp error:&err];
@@ -984,14 +1263,53 @@ static UIWindow *quartz_find_key_window(void) {
         if (t) [_nativeRing addObject:t];
     }
 
-    MTLTextureDescriptor *fDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float
-                                                                                     width:MAX(w / 4, (NSUInteger)1)
-                                                                                    height:MAX(h / 4, (NSUInteger)1)
-                                                                                 mipmapped:NO];
-    fDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    fDesc.storageMode = MTLStorageModePrivate;
-    _flowCoarseTex = [device newTextureWithDescriptor:fDesc];
-    _flowSmoothTex = [device newTextureWithDescriptor:fDesc];
+    [_pyrL1Ring removeAllObjects];
+    [_pyrL2Ring removeAllObjects];
+    [_pyrL3Ring removeAllObjects];
+
+    NSUInteger w1 = MAX(w / 4, (NSUInteger)1), h1 = MAX(h / 4, (NSUInteger)1);
+    NSUInteger w2 = MAX(w1 / 2, (NSUInteger)1), h2 = MAX(h1 / 2, (NSUInteger)1);
+    NSUInteger w3 = MAX(w2 / 2, (NSUInteger)1), h3 = MAX(h2 / 2, (NSUInteger)1);
+
+    MTLTextureDescriptor *p1Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w1 height:h1 mipmapped:NO];
+    p1Desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    p1Desc.storageMode = MTLStorageModePrivate;
+    MTLTextureDescriptor *p2Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w2 height:h2 mipmapped:NO];
+    p2Desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    p2Desc.storageMode = MTLStorageModePrivate;
+    MTLTextureDescriptor *p3Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w3 height:h3 mipmapped:NO];
+    p3Desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    p3Desc.storageMode = MTLStorageModePrivate;
+    for (int i = 0; i < 3; ++i) {
+        id<MTLTexture> t1 = [device newTextureWithDescriptor:p1Desc];
+        id<MTLTexture> t2 = [device newTextureWithDescriptor:p2Desc];
+        id<MTLTexture> t3 = [device newTextureWithDescriptor:p3Desc];
+        if (t1) [_pyrL1Ring addObject:t1];
+        if (t2) [_pyrL2Ring addObject:t2];
+        if (t3) [_pyrL3Ring addObject:t3];
+    }
+
+    MTLTextureDescriptor *f1Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float width:w1 height:h1 mipmapped:NO];
+    f1Desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    f1Desc.storageMode = MTLStorageModePrivate;
+    MTLTextureDescriptor *f2Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float width:w2 height:h2 mipmapped:NO];
+    f2Desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    f2Desc.storageMode = MTLStorageModePrivate;
+    MTLTextureDescriptor *f3Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float width:w3 height:h3 mipmapped:NO];
+    f3Desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    f3Desc.storageMode = MTLStorageModePrivate;
+
+    _flowL3Bwd = [device newTextureWithDescriptor:f3Desc];
+    _flowL3Fwd = [device newTextureWithDescriptor:f3Desc];
+    _flowL2Bwd = [device newTextureWithDescriptor:f2Desc];
+    _flowL2Fwd = [device newTextureWithDescriptor:f2Desc];
+    _flowL1Bwd = [device newTextureWithDescriptor:f1Desc];
+    _flowL1Fwd = [device newTextureWithDescriptor:f1Desc];
+
+    MTLTextureDescriptor *fsDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w1 height:h1 mipmapped:NO];
+    fsDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    fsDesc.storageMode = MTLStorageModePrivate;
+    _flowSmoothTex = [device newTextureWithDescriptor:fsDesc];
 
     if (!_fgCmdQueue) {
         _fgCmdQueue = [device newCommandQueue];
@@ -1249,54 +1567,90 @@ static UIWindow *quartz_find_key_window(void) {
     }
     atomic_store(&_statFgReason, fgReason);
     _lastPresentTs = now;
+    NSInteger prevSlotSaved = _prevRingIdx;
     _prevRingIdx = (NSInteger)currIdx;
     _hasHistory = YES;
+    _pyrValid[currIdx] = NO;
 
     uint64_t myGen = atomic_fetch_add(&_fgGeneration, 1) + 1;
 
-    if (shouldInterp && prevTex && _coarseFlowPipe && _refineFlowPipe && _warpPipe &&
-        _flowCoarseTex && _flowSmoothTex && _fgCmdQueue) {
+    // 记住上一帧槽位用于取历史金字塔（_prevRingIdx 已在上方更新为 currIdx）
+    NSInteger prevSlotForFg = (prevSlotSaved >= 0 && prevSlotSaved < 3) ? prevSlotSaved : (NSInteger)((currIdx + 2) % 3);
+    if (shouldInterp && prevTex && _pyrBasePipe && _pyrDownPipe && _matchFlowPipe &&
+        _filterFlowPipe && _warpPipe && _pyrL1Ring.count == 3 && _pyrL2Ring.count == 3 &&
+        _pyrL3Ring.count == 3 && _flowL3Bwd && _flowL3Fwd && _flowL2Bwd && _flowL2Fwd &&
+        _flowL1Bwd && _flowL1Fwd && _flowSmoothTex && _fgCmdQueue) {
         atomic_fetch_add(&_statInterpFrames, 1);
 
-        QuartzScaleParams params = {
+        // 按需构建特征金字塔（上一帧命中缓存则零开销）
+        if (!_pyrValid[prevSlotForFg]) {
+            [self quartzEncodeBuildPyramidForSlot:(NSUInteger)prevSlotForFg fromTex:prevTex onCommandBuffer:cmdBuf];
+        }
+        [self quartzEncodeBuildPyramidForSlot:currIdx fromTex:currTex onCommandBuffer:cmdBuf];
+
+        id<MTLTexture> prevL1 = _pyrL1Ring[(NSUInteger)prevSlotForFg];
+        id<MTLTexture> prevL2 = _pyrL2Ring[(NSUInteger)prevSlotForFg];
+        id<MTLTexture> prevL3 = _pyrL3Ring[(NSUInteger)prevSlotForFg];
+        id<MTLTexture> currL1 = _pyrL1Ring[currIdx];
+        id<MTLTexture> currL2 = _pyrL2Ring[currIdx];
+        id<MTLTexture> currL3 = _pyrL3Ring[currIdx];
+
+        QuartzScaleParams pL3 = {
             .inputSize = { (float)currTex.width, (float)currTex.height },
             .outputSize = { (float)dst.width, (float)dst.height },
             .sharpness = self.quartzSharpness,
             .alpha = 0.5f,
-            .disoccThreshold = 0.22f,
-            .searchRadius = 6,
+            .disoccThreshold = 0.20f,
+            .searchRadius = 4,
+            .hasPrior = 0,
+            .priorScale = 1.0f,
+            .flowScale = 1.0f,
+            ._pad = 0.0f,
         };
-        // Pass A1: 粗搜索光流（±24px + 静态 HUD 早停）
-        id<MTLComputeCommandEncoder> encCoarse = [cmdBuf computeCommandEncoder];
-        [encCoarse setComputePipelineState:_coarseFlowPipe];
-        [encCoarse setTexture:prevTex atIndex:0];
-        [encCoarse setTexture:currTex atIndex:1];
-        [encCoarse setTexture:_flowCoarseTex atIndex:2];
-        [encCoarse setBytes:&params length:sizeof(params) atIndex:0];
-        [encCoarse dispatchThreadgroups:MTLSizeMake((_flowCoarseTex.width + 7) / 8, (_flowCoarseTex.height + 7) / 8, 1)
-                  threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-        [encCoarse endEncoding];
+        QuartzScaleParams pL2 = pL3;
+        pL2.searchRadius = 2;
+        pL2.hasPrior = 1;
+        pL2.priorScale = 2.0f;
+        pL2.flowScale = 1.0f;
 
-        // Pass A2: 精细光流 + 3x3 邻域平滑
-        id<MTLComputeCommandEncoder> encRefine = [cmdBuf computeCommandEncoder];
-        [encRefine setComputePipelineState:_refineFlowPipe];
-        [encRefine setTexture:prevTex atIndex:0];
-        [encRefine setTexture:currTex atIndex:1];
-        [encRefine setTexture:_flowCoarseTex atIndex:2];
-        [encRefine setTexture:_flowSmoothTex atIndex:3];
-        [encRefine setBytes:&params length:sizeof(params) atIndex:0];
-        [encRefine dispatchThreadgroups:MTLSizeMake((_flowSmoothTex.width + 7) / 8, (_flowSmoothTex.height + 7) / 8, 1)
-                  threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-        [encRefine endEncoding];
+        QuartzScaleParams pL1 = pL2;
+        pL1.searchRadius = 2;
+        pL1.hasPrior = 1;
+        pL1.priorScale = 2.0f;
+        pL1.flowScale = 4.0f; // 输出全分辨率像素位移 + 抛物线亚像素细化
 
-        // Pass B: 双向光流 Warp + 散度/颜色遮挡检测 + 静态 UI 保护
+        // Pass A: 3 级金字塔双向光流 (L3 ±64px -> L2 -> L1)
+        [self quartzEncodeFlowMatchFrom:currL3 to:prevL3 prior:_flowL3Fwd out:_flowL3Bwd params:pL3 onCommandBuffer:cmdBuf];
+        [self quartzEncodeFlowMatchFrom:prevL3 to:currL3 prior:_flowL3Bwd out:_flowL3Fwd params:pL3 onCommandBuffer:cmdBuf];
+
+        [self quartzEncodeFlowMatchFrom:currL2 to:prevL2 prior:_flowL3Bwd out:_flowL2Bwd params:pL2 onCommandBuffer:cmdBuf];
+        [self quartzEncodeFlowMatchFrom:prevL2 to:currL2 prior:_flowL3Fwd out:_flowL2Fwd params:pL2 onCommandBuffer:cmdBuf];
+
+        [self quartzEncodeFlowMatchFrom:currL1 to:prevL1 prior:_flowL2Bwd out:_flowL1Bwd params:pL1 onCommandBuffer:cmdBuf];
+        [self quartzEncodeFlowMatchFrom:prevL1 to:currL1 prior:_flowL2Fwd out:_flowL1Fwd params:pL1 onCommandBuffer:cmdBuf];
+
+        // Pass B: 3x3 向量中值 + 联合双边保边滤波 + 前后向一致性遮挡掩码
+        id<MTLComputeCommandEncoder> encFilter = [cmdBuf computeCommandEncoder];
+        [encFilter setComputePipelineState:_filterFlowPipe];
+        [encFilter setTexture:prevL1 atIndex:0];
+        [encFilter setTexture:currL1 atIndex:1];
+        [encFilter setTexture:_flowL1Bwd atIndex:2];
+        [encFilter setTexture:_flowL1Fwd atIndex:3];
+        [encFilter setTexture:_flowSmoothTex atIndex:4];
+        [encFilter setBytes:&pL1 length:sizeof(pL1) atIndex:0];
+        [encFilter dispatchThreadgroups:MTLSizeMake((_flowSmoothTex.width + 7) / 8, (_flowSmoothTex.height + 7) / 8, 1)
+                  threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [encFilter endEncoding];
+
+        // Pass C: 联合双边光流上采样 + 双向 Warp + 边界/遮挡保护 + 邻域防重影钳制
         id<MTLComputeCommandEncoder> encWarp = [cmdBuf computeCommandEncoder];
         [encWarp setComputePipelineState:_warpPipe];
         [encWarp setTexture:prevTex atIndex:0];
         [encWarp setTexture:currTex atIndex:1];
-        [encWarp setTexture:_flowSmoothTex atIndex:2];
-        [encWarp setTexture:dst atIndex:3];
-        [encWarp setBytes:&params length:sizeof(params) atIndex:0];
+        [encWarp setTexture:currL1 atIndex:2];
+        [encWarp setTexture:_flowSmoothTex atIndex:3];
+        [encWarp setTexture:dst atIndex:4];
+        [encWarp setBytes:&pL1 length:sizeof(pL1) atIndex:0];
         [encWarp dispatchThreadgroups:MTLSizeMake((dst.width + 7) / 8, (dst.height + 7) / 8, 1)
                 threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         [encWarp endEncoding];
