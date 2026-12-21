@@ -1617,6 +1617,8 @@ typedef bool (*qz_fn_SDL_SetHint)(const char *, const char *);
 typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
 typedef bool (*qz_fn_SDL_GetWindowSizeInPixels)(void *, int *, int *);
 typedef float (*qz_fn_SDL_GetWindowPixelDensity)(void *);
+typedef bool (*qz_fn_SDL_PollEvent)(QzSdlEvent *);
+typedef bool (*qz_fn_SDL_WaitEvent)(QzSdlEvent *);
 
 static void *gQzSdlCapturedWindow = NULL;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
@@ -1641,6 +1643,10 @@ static qz_fn_SDL_LoadFunction gQzRealSdlLoadFunction = NULL;
 static qz_fn_SDL_GetWindowSizeInPixels gQzRealSdlGetWindowSizeInPixels = NULL;
 static qz_fn_SDL_GetWindowSize gQzRealSdlGetWindowSize = NULL;
 static qz_fn_SDL_GetWindowPixelDensity gQzRealSdlGetWindowPixelDensity = NULL;
+static qz_fn_SDL_GetWindowPixelDensity gQzRealSdlGetWindowDisplayScale = NULL;
+static qz_fn_SDL_PollEvent gQzRealSdlPollEvent = NULL;
+static qz_fn_SDL_WaitEvent gQzRealSdlWaitEvent = NULL;
+static BOOL gQzSdlLoggedPixelSize = NO;
 
 static void *quartz_sdl3_primary_window(void) {
     if (gQzSdlCapturedWindow != NULL) return gQzSdlCapturedWindow;
@@ -1698,6 +1704,14 @@ static void quartz_sdl3_sync_window_size(BOOL force) {
     if (!force && win == gQzSdlSyncedWindow && ww == gQzSdlSyncedWinW && wh == gQzSdlSyncedWinH) {
         return;
     }
+    int rawW = 0, rawH = 0;
+    gQzSdlGetWindowSize(win, &rawW, &rawH);
+    CGFloat screenScale = [UIScreen mainScreen].scale;
+    if (screenScale < 1.0) screenScale = 2.0;
+    int pxW = (int)llround((double)rawW * (double)screenScale);
+    int pxH = (int)llround((double)rawH * (double)screenScale);
+    quartz_sdl3_scale_dim(&pxW, &pxH, YES);
+
     QzSdlEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.type = 0x206u; // SDL_EVENT_WINDOW_RESIZED
@@ -1709,8 +1723,18 @@ static void quartz_sdl3_sync_window_size(BOOL force) {
         gQzSdlSyncedWindow = win;
         gQzSdlSyncedWinW = ww;
         gQzSdlSyncedWinH = wh;
-        QLOG(@"[QuartzSdlHook] pushed SDL_EVENT_WINDOW_RESIZED(%dx%d, wid=%u, force=%d)",
-             ww, wh, wid, force ? 1 : 0);
+        QLOG(@"[QuartzSdlHook] pushed SDL_EVENT_WINDOW_RESIZED(%dx%d, px=%dx%d, wid=%u, force=%d)",
+             ww, wh, pxW, pxH, wid, force ? 1 : 0);
+    }
+    if (pxW >= 64 && pxH >= 64) {
+        QzSdlEvent pev;
+        memset(&pev, 0, sizeof(pev));
+        pev.type = 0x207u; // SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
+        pev.window.timestamp = gQzSdlGetTicksNS ? gQzSdlGetTicksNS() : 0;
+        pev.window.windowID = wid;
+        pev.window.data1 = (int32_t)pxW;
+        pev.window.data2 = (int32_t)pxH;
+        gQzSdlPushEvent(&pev);
     }
 }
 
@@ -1841,10 +1865,68 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real);
 // 与 QuartzMetalFXLayer.quartzScaledSizeForNative: 保持 1:1 一致，
 // 防止 MC 26.x (SDL3+MoltenVK) 用原生像素尺寸建 swapchain 而 QuartzMetalFXLayer
 // 返回缩放后代理纹理触发每帧 VK_ERROR_OUT_OF_DATE_KHR 无限重建黑屏。
+static void quartz_sdl3_canonical_sizes(void *window, int *outWinW, int *outWinH, int *outPxW, int *outPxH) {
+    int rawW = 0, rawH = 0;
+    if (window && gQzSdlGetWindowSize) {
+        gQzSdlGetWindowSize(window, &rawW, &rawH);
+    }
+    if (rawW < 64 || rawH < 64) {
+        CGSize b = [UIScreen mainScreen].bounds.size;
+        rawW = (int)llround(b.width);
+        rawH = (int)llround(b.height);
+    }
+    CGFloat screenScale = [UIScreen mainScreen].scale;
+    if (screenScale < 1.0) screenScale = 2.0;
+    int winW = rawW, winH = rawH;
+    int pxW = (int)llround((double)rawW * (double)screenScale);
+    int pxH = (int)llround((double)rawH * (double)screenScale);
+    quartz_sdl3_scale_dim(&winW, &winH, NO);
+    quartz_sdl3_scale_dim(&pxW, &pxH, YES);
+    if (outWinW) *outWinW = winW;
+    if (outWinH) *outWinH = winH;
+    if (outPxW) *outPxW = pxW;
+    if (outPxH) *outPxH = pxH;
+}
+
+static void quartz_sdl3_rewrite_window_event(QzSdlEvent *ev) {
+    if (!ev) return;
+    double scale = quartz_sdl3_upscale_scale();
+    if (scale >= 0.999) return;
+    if (ev->type == 0x206u || ev->type == 0x207u) {
+        void *win = quartz_sdl3_primary_window();
+        int winW = 0, winH = 0, pxW = 0, pxH = 0;
+        quartz_sdl3_canonical_sizes(win, &winW, &winH, &pxW, &pxH);
+        if (ev->type == 0x206u && winW >= 64 && winH >= 64) {
+            ev->window.data1 = (int32_t)winW;
+            ev->window.data2 = (int32_t)winH;
+        } else if (ev->type == 0x207u && pxW >= 64 && pxH >= 64) {
+            ev->window.data1 = (int32_t)pxW;
+            ev->window.data2 = (int32_t)pxH;
+        }
+    }
+}
+
 static bool qz_hook_SDL_GetWindowSizeInPixels(void *window, int *w, int *h) {
     bool ok = gQzRealSdlGetWindowSizeInPixels ? gQzRealSdlGetWindowSizeInPixels(window, w, h) : false;
     if (!ok) return false;
-    quartz_sdl3_scale_dim(w, h, YES);
+    int rawW = w ? *w : 0;
+    int rawH = h ? *h : 0;
+    double scale = quartz_sdl3_upscale_scale();
+    if (scale < 0.999) {
+        int pxW = 0, pxH = 0;
+        quartz_sdl3_canonical_sizes(window, NULL, NULL, &pxW, &pxH);
+        if (pxW >= 64 && pxH >= 64) {
+            if (w) *w = pxW;
+            if (h) *h = pxH;
+        } else {
+            quartz_sdl3_scale_dim(w, h, YES);
+        }
+    }
+    if (!gQzSdlLoggedPixelSize) {
+        gQzSdlLoggedPixelSize = YES;
+        QLOG(@"[QuartzSdlHook] SDL_GetWindowSizeInPixels raw=%dx%d -> %dx%d",
+             rawW, rawH, w ? *w : 0, h ? *h : 0);
+    }
     return true;
 }
 
@@ -1858,13 +1940,37 @@ static bool qz_hook_SDL_GetWindowSize(void *window, int *w, int *h) {
 }
 
 static float qz_hook_SDL_GetWindowPixelDensity(void *window) {
-    float density = gQzRealSdlGetWindowPixelDensity ? gQzRealSdlGetWindowPixelDensity(window) : 1.0f;
-    double scale = quartz_sdl3_upscale_scale();
-    if (scale < 0.999 && density > 0.0f) {
-        // QuartzMetalFXLayer.drawableSize 已按 scale 缩放，还原真实密度使 windowSize * density == pixels
-        density = (float)((double)density / scale);
+    CGFloat screenScale = [UIScreen mainScreen].scale;
+    if (quartz_sdl3_upscale_scale() < 0.999 && screenScale >= 1.0) {
+        return (float)screenScale;
     }
+    float density = gQzRealSdlGetWindowPixelDensity ? gQzRealSdlGetWindowPixelDensity(window) : 1.0f;
     return density > 0.0f ? density : 1.0f;
+}
+
+static float qz_hook_SDL_GetWindowDisplayScale(void *window) {
+    CGFloat screenScale = [UIScreen mainScreen].scale;
+    if (quartz_sdl3_upscale_scale() < 0.999 && screenScale >= 1.0) {
+        return (float)screenScale;
+    }
+    float ds = gQzRealSdlGetWindowDisplayScale ? gQzRealSdlGetWindowDisplayScale(window) : 1.0f;
+    return ds > 0.0f ? ds : 1.0f;
+}
+
+static bool qz_hook_SDL_PollEvent(QzSdlEvent *event) {
+    bool ok = gQzRealSdlPollEvent ? gQzRealSdlPollEvent(event) : false;
+    if (ok && event) {
+        quartz_sdl3_rewrite_window_event(event);
+    }
+    return ok;
+}
+
+static bool qz_hook_SDL_WaitEvent(QzSdlEvent *event) {
+    bool ok = gQzRealSdlWaitEvent ? gQzRealSdlWaitEvent(event) : false;
+    if (ok && event) {
+        quartz_sdl3_rewrite_window_event(event);
+    }
+    return ok;
 }
 
 static void *qz_hook_SDL_LoadFunction(void *handle, const char *name) {
@@ -1935,6 +2041,18 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     if (strcmp(name, "SDL_GetWindowPixelDensity") == 0) {
         if (!gQzRealSdlGetWindowPixelDensity) gQzRealSdlGetWindowPixelDensity = (qz_fn_SDL_GetWindowPixelDensity)real;
         return (void *)qz_hook_SDL_GetWindowPixelDensity;
+    }
+    if (strcmp(name, "SDL_GetWindowDisplayScale") == 0) {
+        if (!gQzRealSdlGetWindowDisplayScale) gQzRealSdlGetWindowDisplayScale = (qz_fn_SDL_GetWindowPixelDensity)real;
+        return (void *)qz_hook_SDL_GetWindowDisplayScale;
+    }
+    if (strcmp(name, "SDL_PollEvent") == 0) {
+        if (!gQzRealSdlPollEvent) gQzRealSdlPollEvent = (qz_fn_SDL_PollEvent)real;
+        return (void *)qz_hook_SDL_PollEvent;
+    }
+    if (strcmp(name, "SDL_WaitEvent") == 0) {
+        if (!gQzRealSdlWaitEvent) gQzRealSdlWaitEvent = (qz_fn_SDL_WaitEvent)real;
+        return (void *)qz_hook_SDL_WaitEvent;
     }
     if (strcmp(name, "SDL_LoadFunction") == 0) {
         if (!gQzRealSdlLoadFunction) gQzRealSdlLoadFunction = (qz_fn_SDL_LoadFunction)real;
