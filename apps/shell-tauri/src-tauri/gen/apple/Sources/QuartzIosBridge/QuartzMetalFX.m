@@ -232,6 +232,7 @@ typedef struct {
     double _emaDtSecs;
     NSUInteger _goodFrames;
     BOOL _firstFrameLogged;
+    CGFloat _quartzNativeContentsScale;
 }
 - (void)quartzEncodePresentForProxy:(QuartzMetalFXProxyDrawable *)proxy
                     onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
@@ -349,6 +350,7 @@ void quartz_ios_configure_upscale(
     self = [super init];
     if (self) {
         _quartzRenderScale = 1.0;
+        _quartzNativeContentsScale = 1.0;
         _quartzSharpness = 0.5f;
         _quartzFrameGenMinFps = 35;
         _emaDtSecs = 1.0 / 60.0;
@@ -465,6 +467,40 @@ void quartz_ios_configure_upscale(
 - (CGSize)drawableSize {
     CGSize native = (_quartzNativeDrawableSize.width >= 64) ? _quartzNativeDrawableSize : [super drawableSize];
     return [self quartzScaledSizeForNative:native];
+}
+
+- (void)setContentsScale:(CGFloat)contentsScale {
+    if (contentsScale > 0.0) {
+        if (![self quartzNeedsProxy] || _quartzNativeContentsScale <= 0.0) {
+            _quartzNativeContentsScale = contentsScale;
+        } else {
+            CGFloat curScaled = [self contentsScale];
+            BOOL isScaledEcho = (fabs(contentsScale - curScaled) <= 0.02);
+            if (!isScaledEcho) {
+                _quartzNativeContentsScale = contentsScale;
+            }
+        }
+        [super setContentsScale:_quartzNativeContentsScale];
+    } else {
+        [super setContentsScale:contentsScale];
+    }
+}
+
+- (CGFloat)contentsScale {
+    CGFloat nativeScale = (_quartzNativeContentsScale > 0.0) ? _quartzNativeContentsScale : [super contentsScale];
+    if (![self quartzNeedsProxy]) {
+        return nativeScale;
+    }
+    CGSize b = self.bounds.size;
+    CGSize scaled = [self drawableSize];
+    // ANGLE (Metal 后端) 通过 layer.bounds.size * layer.contentsScale 计算 EGL surface 高度以做 OpenGL Y 轴翻转。
+    // 若仅缩小 drawableSize 而 contentsScale 仍返回 2.0，ANGLE 会按原生高度(1640)计算 originY = 1640 - 1098 = 542，
+    // 导致代理离屏纹理(1580x1098)顶部出现 49.3% 纯黑条。此处返回与 drawableSize 精确对齐的缩放 contentsScale，
+    // 同时底层 [super drawableSize] 仍维持物理原生分辨率供 MetalFX 输出。
+    if (b.width >= 32.0 && scaled.width >= 64.0) {
+        return scaled.width / b.width;
+    }
+    return nativeScale * self.quartzRenderScale;
 }
 
 - (void)quartzEnsurePipelines:(id<MTLDevice>)device {
