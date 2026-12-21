@@ -1616,6 +1616,7 @@ typedef bool (*qz_fn_SDL_InitSubSystem)(uint32_t);
 typedef bool (*qz_fn_SDL_SetHint)(const char *, const char *);
 typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
 typedef bool (*qz_fn_SDL_GetWindowSizeInPixels)(void *, int *, int *);
+typedef float (*qz_fn_SDL_GetWindowPixelDensity)(void *);
 
 static void *gQzSdlCapturedWindow = NULL;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
@@ -1638,6 +1639,8 @@ static qz_fn_SDL_StopTextInput gQzRealSdlStopTextInput = NULL;
 static qz_fn_SDL_InitSubSystem gQzRealSdlInitSubSystem = NULL;
 static qz_fn_SDL_LoadFunction gQzRealSdlLoadFunction = NULL;
 static qz_fn_SDL_GetWindowSizeInPixels gQzRealSdlGetWindowSizeInPixels = NULL;
+static qz_fn_SDL_GetWindowSize gQzRealSdlGetWindowSize = NULL;
+static qz_fn_SDL_GetWindowPixelDensity gQzRealSdlGetWindowPixelDensity = NULL;
 
 static void *quartz_sdl3_primary_window(void) {
     if (gQzSdlCapturedWindow != NULL) return gQzSdlCapturedWindow;
@@ -1653,6 +1656,32 @@ static void *quartz_sdl3_primary_window(void) {
     return win;
 }
 
+static double quartz_sdl3_upscale_scale(void) {
+    const char *backend = getenv("QUARTZ_UPSCALE_BACKEND");
+    BOOL active = (backend != NULL && (strcmp(backend, "metalfx") == 0 || strcmp(backend, "auto") == 0));
+    if (!active) return 1.0;
+    const char *scaleStr = getenv("QUARTZ_UPSCALE_SCALE");
+    double scale = (scaleStr && scaleStr[0]) ? strtod(scaleStr, NULL) : 0.67;
+    if (scale < 0.50) scale = 0.50;
+    if (scale > 1.00) scale = 1.00;
+    return scale;
+}
+
+static void quartz_sdl3_scale_dim(int *w, int *h, BOOL evenAlign) {
+    double scale = quartz_sdl3_upscale_scale();
+    if (scale >= 0.999) return;
+    if (w && *w >= 64) {
+        int sw = (int)llround((double)(*w) * scale);
+        if (evenAlign) sw &= ~1;
+        *w = sw >= 64 ? sw : 64;
+    }
+    if (h && *h >= 64) {
+        int sh = (int)llround((double)(*h) * scale);
+        if (evenAlign) sh &= ~1;
+        *h = sh >= 64 ? sh : 64;
+    }
+}
+
 // 同步 SDL3 逻辑窗口尺寸到 MC 的 Window.width / Window.height。
 // MC 26.x Window.<init> 把 width/height 初始化为默认 854x480 后仅调用 SDL_GetWindowSizeInPixels
 // 更新 framebufferWidth/Height，从不主动调用 SDL_GetWindowSize；除非收到 SDL_EVENT_WINDOW_RESIZED(0x206)，
@@ -1665,6 +1694,7 @@ static void quartz_sdl3_sync_window_size(BOOL force) {
     if (wid == 0) return;
     int ww = 0, wh = 0;
     if (!gQzSdlGetWindowSize(win, &ww, &wh) || ww <= 0 || wh <= 0) return;
+    quartz_sdl3_scale_dim(&ww, &wh, NO);
     if (!force && win == gQzSdlSyncedWindow && ww == gQzSdlSyncedWinW && wh == gQzSdlSyncedWinH) {
         return;
     }
@@ -1814,24 +1844,27 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real);
 static bool qz_hook_SDL_GetWindowSizeInPixels(void *window, int *w, int *h) {
     bool ok = gQzRealSdlGetWindowSizeInPixels ? gQzRealSdlGetWindowSizeInPixels(window, w, h) : false;
     if (!ok) return false;
-    const char *backend = getenv("QUARTZ_UPSCALE_BACKEND");
-    BOOL active = (backend != NULL && (strcmp(backend, "metalfx") == 0 || strcmp(backend, "auto") == 0));
-    if (!active) return true;
-    const char *scaleStr = getenv("QUARTZ_UPSCALE_SCALE");
-    double scale = (scaleStr && scaleStr[0]) ? strtod(scaleStr, NULL) : 0.67;
-    if (scale < 0.50) scale = 0.50;
-    if (scale > 1.00) scale = 1.00;
-    if (scale < 0.999) {
-        if (w && *w >= 64) {
-            int sw = (int)llround((double)(*w) * scale) & ~1;
-            *w = sw >= 64 ? sw : 64;
-        }
-        if (h && *h >= 64) {
-            int sh = (int)llround((double)(*h) * scale) & ~1;
-            *h = sh >= 64 ? sh : 64;
-        }
-    }
+    quartz_sdl3_scale_dim(w, h, YES);
     return true;
+}
+
+// 同步缩放逻辑窗口尺寸与像素密度，避免 MC 26.x 用未缩放的 SDL_GetWindowSize(1180x820)
+// 布局 UI 却绘制到 MetalFX 代理交换链(1580x1098)，导致画面放大 ~1.5x 并被裁切。
+static bool qz_hook_SDL_GetWindowSize(void *window, int *w, int *h) {
+    bool ok = gQzRealSdlGetWindowSize ? gQzRealSdlGetWindowSize(window, w, h) : false;
+    if (!ok) return false;
+    quartz_sdl3_scale_dim(w, h, NO);
+    return true;
+}
+
+static float qz_hook_SDL_GetWindowPixelDensity(void *window) {
+    float density = gQzRealSdlGetWindowPixelDensity ? gQzRealSdlGetWindowPixelDensity(window) : 1.0f;
+    double scale = quartz_sdl3_upscale_scale();
+    if (scale < 0.999 && density > 0.0f) {
+        // QuartzMetalFXLayer.drawableSize 已按 scale 缩放，还原真实密度使 windowSize * density == pixels
+        density = (float)((double)density / scale);
+    }
+    return density > 0.0f ? density : 1.0f;
 }
 
 static void *qz_hook_SDL_LoadFunction(void *handle, const char *name) {
@@ -1894,6 +1927,14 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     if (strcmp(name, "SDL_GetWindowSizeInPixels") == 0) {
         if (!gQzRealSdlGetWindowSizeInPixels) gQzRealSdlGetWindowSizeInPixels = (qz_fn_SDL_GetWindowSizeInPixels)real;
         return (void *)qz_hook_SDL_GetWindowSizeInPixels;
+    }
+    if (strcmp(name, "SDL_GetWindowSize") == 0) {
+        if (!gQzRealSdlGetWindowSize) gQzRealSdlGetWindowSize = (qz_fn_SDL_GetWindowSize)real;
+        return (void *)qz_hook_SDL_GetWindowSize;
+    }
+    if (strcmp(name, "SDL_GetWindowPixelDensity") == 0) {
+        if (!gQzRealSdlGetWindowPixelDensity) gQzRealSdlGetWindowPixelDensity = (qz_fn_SDL_GetWindowPixelDensity)real;
+        return (void *)qz_hook_SDL_GetWindowPixelDensity;
     }
     if (strcmp(name, "SDL_LoadFunction") == 0) {
         if (!gQzRealSdlLoadFunction) gQzRealSdlLoadFunction = (qz_fn_SDL_LoadFunction)real;
@@ -2377,6 +2418,7 @@ static void quartz_sdl3_point_to_sdl_coords(CGPoint pt, CGSize viewBounds, float
         }
         int ww = 0, wh = 0;
         if (gQzSdlGetWindowSize(win, &ww, &wh) && ww > 0 && wh > 0) {
+            quartz_sdl3_scale_dim(&ww, &wh, NO);
             sx = (float)((double)ww / (double)bw);
             sy = (float)((double)wh / (double)bh);
         }
