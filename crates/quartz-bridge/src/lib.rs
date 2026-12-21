@@ -21,6 +21,7 @@
 //!
 //! 仅 Android 目标有效；其他平台编译为空库（保持 workspace 可测试性）。
 
+pub mod fsr31;
 #[cfg(not(target_os = "android"))]
 pub fn placeholder() {}
 

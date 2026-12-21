@@ -423,6 +423,7 @@ pub mod egl {
     type EglQuerySurfaceFn =
         unsafe extern "system" fn(EGLDisplay, EGLSurface, i32, *mut i32) -> u32;
     type EglGetErrorFn = unsafe extern "system" fn() -> i32;
+    pub type EglGetProcAddressFn = unsafe extern "system" fn(*const c_char) -> *const c_void;
 
     #[derive(Clone, Copy)]
     pub struct EglApi {
@@ -443,6 +444,7 @@ pub mod egl {
         pub swap_interval: Option<EglSwapIntervalFn>,
         pub query_surface: Option<EglQuerySurfaceFn>,
         pub get_error: Option<EglGetErrorFn>,
+        pub get_proc_address: Option<EglGetProcAddressFn>,
     }
 
     /// dlopen 渲染层 EGL 实现并解析符号（Pojav egl_loader.c 的 dlsym_EGL 语义）。
@@ -505,6 +507,7 @@ pub mod egl {
             swap_interval: None,
             query_surface: None,
             get_error: None,
+            get_proc_address: None,
         };
         macro_rules! get {
             ($field:ident, $name:literal, $ty:ty) => {{
@@ -542,6 +545,14 @@ pub mod egl {
         get!(swap_interval, "eglSwapInterval", EglSwapIntervalFn);
         get!(query_surface, "eglQuerySurface", EglQuerySurfaceFn);
         get!(get_error, "eglGetError", EglGetErrorFn);
+        {
+            let cname = CString::new("eglGetProcAddress").unwrap();
+            let p = unsafe { dlsym(handle, cname.as_ptr()) };
+            if !p.is_null() {
+                api.get_proc_address =
+                    Some(unsafe { std::mem::transmute::<*mut c_void, EglGetProcAddressFn>(p) });
+            }
+        }
         Some(api)
     }
 
@@ -1508,6 +1519,7 @@ pub extern "C" fn pojav_swap_buffers(_window: *mut c_void) {
                 bundle.surface.get(),
                 bundle.context.get(),
             );
+            crate::fsr31::reset_fsr31_history();
             bundle.state.set(egl::STATE_ALIVE);
         }
         // pbuffer 兜底：丢帧输出，不调 eglSwapBuffers。
@@ -1515,9 +1527,12 @@ pub extern "C" fn pojav_swap_buffers(_window: *mut c_void) {
             return;
         }
         if !bundle.surface.get().is_null()
-            && (api.swap_buffers.unwrap())(display, bundle.surface.get()) == 0
+            && crate::fsr31::present_with_fsr31(api.get_proc_address, || {
+                (api.swap_buffers.unwrap())(display, bundle.surface.get())
+            }) == 0
             && (api.get_error.unwrap())() == egl::EGL_BAD_SURFACE
         {
+            crate::fsr31::reset_fsr31_history();
             log("EGL surface 失效（surfaceChanged），等待新窗口");
             (api.make_current.unwrap())(
                 display,

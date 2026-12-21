@@ -1,15 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export interface GraphicsSettings {
-  fsrPreset: "off" | "ultra_quality" | "quality" | "balanced" | "performance";
-  fsrRcas: number;
   resolutionScale: number;
   mobileglBackend: "vulkan" | "gles" | "opengl40";
   vsync: boolean;
   maxFps: number;
   nativeRetina: boolean;
-  fsrScale: number;
-  rcasSharpness: number;
 }
 
 export interface ControlTheme {

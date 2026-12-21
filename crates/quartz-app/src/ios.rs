@@ -31,10 +31,6 @@ pub struct IosSettings {
     pub jit_timeout_secs: u32,
     /// MobileGL 渲染后端：vulkan（默认 DirectVulkan）| gles | opengl40
     pub mobilegl_backend: String,
-    /// FSR 1.0 超分预设：off | ultra_quality | quality | balanced | performance
-    pub fsr_preset: String,
-    /// FSR RCAS 锐化强度（0..=6，0 = 关闭，默认 2）。
-    pub fsr_rcas: u8,
     /// 渲染分辨率缩放（0.25..=1.0，默认 1.0）。
     pub resolution_scale: f32,
     /// 启用原生 2x Retina 像素渲染（修复 1x 钉扎模糊）。
@@ -56,8 +52,6 @@ impl Default for IosSettings {
             strip_universal_jit26_script: false,
             jit_timeout_secs: 120,
             mobilegl_backend: "vulkan".into(),
-            fsr_preset: "off".into(),
-            fsr_rcas: 2,
             resolution_scale: 1.0,
             native_retina: true,
             unlock_afk_fps: true,
@@ -92,7 +86,6 @@ pub fn get() -> Value {
     let cfg = load();
     let mut v = serde_json::to_value(&cfg).unwrap_or_else(|_| json!({}));
     if let Some(obj) = v.as_object_mut() {
-        obj.insert("fsrScale".into(), json!(fsr_scale_for(&cfg.fsr_preset)));
         obj.insert(
             "supportedJitEnablers".into(),
             json!([
@@ -109,10 +102,6 @@ pub fn get() -> Value {
         obj.insert(
             "supportedMobileglBackends".into(),
             json!(["vulkan", "gles", "opengl40"]),
-        );
-        obj.insert(
-            "supportedFsrPresets".into(),
-            json!(["off", "ultra_quality", "quality", "balanced", "performance"]),
         );
     }
     v
@@ -134,12 +123,6 @@ pub fn update(args: &Value) -> Result<Value, String> {
     }
     if let Some(s) = args.get("mobileglBackend").and_then(Value::as_str) {
         cfg.mobilegl_backend = normalize_mobilegl_backend(s).into();
-    }
-    if let Some(s) = args.get("fsrPreset").and_then(Value::as_str) {
-        cfg.fsr_preset = normalize_fsr_preset(s).into();
-    }
-    if let Some(n) = args.get("fsrRcas").and_then(Value::as_u64) {
-        cfg.fsr_rcas = (n as u8).min(6);
     }
     if let Some(f) = args.get("resolutionScale").and_then(Value::as_f64) {
         cfg.resolution_scale = (f as f32).clamp(0.25, 1.0);
@@ -187,27 +170,6 @@ fn normalize_mobilegl_backend(s: &str) -> &'static str {
     }
 }
 
-fn normalize_fsr_preset(s: &str) -> &'static str {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "ultra_quality" | "ultra" => "ultra_quality",
-        "quality" => "quality",
-        "balanced" => "balanced",
-        "performance" => "performance",
-        _ => "off",
-    }
-}
-
-/// AMD FSR 1.0 标准缩放比例表（与 Prisma 设置 > 视频 5 档一致）。
-pub fn fsr_scale_for(preset: &str) -> f32 {
-    match normalize_fsr_preset(preset) {
-        "ultra_quality" => 0.77,
-        "quality" => 0.67,
-        "balanced" => 0.59,
-        "performance" => 0.50,
-        _ => 1.0,
-    }
-}
-
 /// 解析 Minecraft 版本主/次版本号（支持 `1.21.4`、`26.3`、`1.20.4-fabric`）。
 fn parse_mc_major_minor(mc_version: &str) -> Option<(u32, u32)> {
     let cleaned = mc_version
@@ -245,18 +207,8 @@ pub fn build_ios_launch_env(cfg: &IosSettings, resolved_renderer: &str) -> Vec<(
     };
     env.push(("MOBILEGL_BACKEND_TYPE".into(), mg_backend.into()));
 
-    // FSR 1.0 超分与 RCAS 锐化
-    let fsr_on = cfg.fsr_preset != "off";
-    env.push((
-        "QUARTZ_FSR_ENABLED".into(),
-        if fsr_on { "1" } else { "0" }.into(),
-    ));
-    env.push(("QUARTZ_FSR_PRESET".into(), cfg.fsr_preset.clone()));
-    env.push((
-        "QUARTZ_FSR_SCALE".into(),
-        format!("{:.2}", fsr_scale_for(&cfg.fsr_preset)),
-    ));
-    env.push(("QUARTZ_FSR_RCAS".into(), cfg.fsr_rcas.min(6).to_string()));
+    // 统一注入跨平台 MetalFX / FSR 3.1 超分与帧生成环境变量
+    env.extend(quartz_core::settings::effective_upscale().to_env_vars("ios").into_iter().map(|(k, v)| (k.to_string(), v)));
 
     // 原生 2x Retina 分辨率与分辨率缩放
     env.push((

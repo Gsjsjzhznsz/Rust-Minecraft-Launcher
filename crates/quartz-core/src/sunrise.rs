@@ -2734,7 +2734,7 @@ pub fn load_options(game_dir: &Path) -> SunriseOptions {
         }
     }
     if let Some(v) = gfx.get("frameGeneration") {
-        if matches!(v.as_str(), "off" | "fsr3.1") {
+        if matches!(v.as_str(), "off" | "fsr3.1" | "metalfx") {
             o.frame_generation = v.clone();
         }
     }
