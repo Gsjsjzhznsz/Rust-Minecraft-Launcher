@@ -456,8 +456,22 @@ void quartz_ios_configure_upscale(
     // 宿主应优先调用 quartzSetNativeDrawableSize:；若外部渲染器试图把缩放后的尺寸写回 drawableSize，
     // 保留已知的物理原生尺寸，避免真实显示层被缩小。
     if (drawableSize.width >= 64 && drawableSize.height >= 64) {
-        if (![self quartzNeedsProxy] || _quartzNativeDrawableSize.width < 64) {
+        if (![self quartzNeedsProxy]) {
             _quartzNativeDrawableSize = drawableSize;
+        } else if (_quartzNativeDrawableSize.width < 64) {
+            CGSize b = self.bounds.size;
+            CGFloat ns = _quartzNativeContentsScale > 0.0 ? _quartzNativeContentsScale : 0.0;
+            if (b.width >= 32.0 && b.height >= 32.0 && ns > 0.0) {
+                CGSize expectedNative = CGSizeMake(round(b.width * ns), round(b.height * ns));
+                if (drawableSize.width < expectedNative.width * 0.95 &&
+                    drawableSize.height < expectedNative.height * 0.95) {
+                    _quartzNativeDrawableSize = expectedNative;
+                } else {
+                    _quartzNativeDrawableSize = drawableSize;
+                }
+            } else {
+                _quartzNativeDrawableSize = drawableSize;
+            }
         } else {
             CGSize curScaled = [self quartzScaledSizeForNative:_quartzNativeDrawableSize];
             BOOL isScaledEcho = (fabs(drawableSize.width - curScaled.width) <= 4.0 &&

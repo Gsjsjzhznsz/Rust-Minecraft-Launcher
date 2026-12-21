@@ -1615,6 +1615,7 @@ typedef bool (*qz_fn_SDL_TextInputActive)(void *);
 typedef bool (*qz_fn_SDL_InitSubSystem)(uint32_t);
 typedef bool (*qz_fn_SDL_SetHint)(const char *, const char *);
 typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
+typedef bool (*qz_fn_SDL_GetWindowSizeInPixels)(void *, int *, int *);
 
 static void *gQzSdlCapturedWindow = NULL;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
@@ -1636,6 +1637,7 @@ static qz_fn_SDL_StartTextInputWithProperties gQzRealSdlStartTextInputWithProps 
 static qz_fn_SDL_StopTextInput gQzRealSdlStopTextInput = NULL;
 static qz_fn_SDL_InitSubSystem gQzRealSdlInitSubSystem = NULL;
 static qz_fn_SDL_LoadFunction gQzRealSdlLoadFunction = NULL;
+static qz_fn_SDL_GetWindowSizeInPixels gQzRealSdlGetWindowSizeInPixels = NULL;
 
 static void *quartz_sdl3_primary_window(void) {
     if (gQzSdlCapturedWindow != NULL) return gQzSdlCapturedWindow;
@@ -1806,6 +1808,32 @@ static bool qz_hook_SDL_InitSubSystem(uint32_t flags) {
 
 static void *quartz_sdl3_wrap_symbol(const char *name, void *real);
 
+// 与 QuartzMetalFXLayer.quartzScaledSizeForNative: 保持 1:1 一致，
+// 防止 MC 26.x (SDL3+MoltenVK) 用原生像素尺寸建 swapchain 而 QuartzMetalFXLayer
+// 返回缩放后代理纹理触发每帧 VK_ERROR_OUT_OF_DATE_KHR 无限重建黑屏。
+static bool qz_hook_SDL_GetWindowSizeInPixels(void *window, int *w, int *h) {
+    bool ok = gQzRealSdlGetWindowSizeInPixels ? gQzRealSdlGetWindowSizeInPixels(window, w, h) : false;
+    if (!ok) return false;
+    const char *backend = getenv("QUARTZ_UPSCALE_BACKEND");
+    BOOL active = (backend != NULL && (strcmp(backend, "metalfx") == 0 || strcmp(backend, "auto") == 0));
+    if (!active) return true;
+    const char *scaleStr = getenv("QUARTZ_UPSCALE_SCALE");
+    double scale = (scaleStr && scaleStr[0]) ? strtod(scaleStr, NULL) : 0.67;
+    if (scale < 0.50) scale = 0.50;
+    if (scale > 1.00) scale = 1.00;
+    if (scale < 0.999) {
+        if (w && *w >= 64) {
+            int sw = (int)llround((double)(*w) * scale) & ~1;
+            *w = sw >= 64 ? sw : 64;
+        }
+        if (h && *h >= 64) {
+            int sh = (int)llround((double)(*h) * scale) & ~1;
+            *h = sh >= 64 ? sh : 64;
+        }
+    }
+    return true;
+}
+
 static void *qz_hook_SDL_LoadFunction(void *handle, const char *name) {
     void *real = gQzRealSdlLoadFunction ? gQzRealSdlLoadFunction(handle, name) : NULL;
     if (!real || !name) return real;
@@ -1862,6 +1890,10 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     if (strcmp(name, "SDL_InitSubSystem") == 0) {
         if (!gQzRealSdlInitSubSystem) gQzRealSdlInitSubSystem = (qz_fn_SDL_InitSubSystem)real;
         return (void *)qz_hook_SDL_InitSubSystem;
+    }
+    if (strcmp(name, "SDL_GetWindowSizeInPixels") == 0) {
+        if (!gQzRealSdlGetWindowSizeInPixels) gQzRealSdlGetWindowSizeInPixels = (qz_fn_SDL_GetWindowSizeInPixels)real;
+        return (void *)qz_hook_SDL_GetWindowSizeInPixels;
     }
     if (strcmp(name, "SDL_LoadFunction") == 0) {
         if (!gQzRealSdlLoadFunction) gQzRealSdlLoadFunction = (qz_fn_SDL_LoadFunction)real;
