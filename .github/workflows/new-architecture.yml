@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q13J：Compare Zink submission and trace buffer traffic"
+run-name: "⚠️[PrivateTest]⚠️Q13K：Test mutable Zink buffers and trace GL object churn"
 on:
   push:
     branches: ['新架构']
@@ -70,6 +70,12 @@ jobs:
             file ./ldid
             chmod a-w ldid xcodegen/bin/xcodegen
           ) & tools_pid=$!
+          # Independent fingerprint inputs can be collected during Java checks.
+          (
+            set -e
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+          ) > "$RUNNER_TEMP/quartz-xcode-id" & xcode_id_pid=$!
           JDK=$(/usr/libexec/java_home -v 17)
           # Warm Xcode resource services alongside the existing independent checks.
           (xcrun actool --version && xcrun ibtool --version) & resources_pid=$!
@@ -122,12 +128,13 @@ jobs:
           "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar:$RUNNER_TEMP/link-test" SDLLink "$RUNNER_TEMP/host.dylib" "$RUNNER_TEMP/lwjgl-341.jar" "$RUNNER_TEMP/lwjgl-sdl-341.jar" "$RUNNER_TEMP/host-callback.jar"
           "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q13J CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q13K CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$entry_test"
           wait "$native_pid"
           wait "$rust_pid"
+          wait "$xcode_id_pid"
           wait "$script_check"
           wait "$jna_pid"
           wait "$shader_pid"
@@ -141,8 +148,7 @@ jobs:
           digest=$({
             git ls-files -s -- . ':!ios' ':!.github' ':!QUARTZ-IOS-HANDOFF.md' ':!apps/shell-tauri/src-tauri/gen/apple/Sources' ':!apps/shell-tauri/src-tauri/gen/apple/Assets.xcassets/MousePointer.imageset'
             rustc -vV
-            xcodebuild -version
-            xcrun --sdk iphoneos --show-sdk-version
+            cat "$RUNNER_TEMP/quartz-xcode-id"
             echo 'aarch64-apple-ios release jvm-only-v2 custom-protocol node20'
           } | shasum -a 256 | awk '{print $1}')
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -520,7 +526,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q13J-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q13K-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload

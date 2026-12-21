@@ -41,7 +41,7 @@ static int quartzGLPrepare(void *lib) {
     void (*integer)(unsigned,int *)=dlsym(lib,"glGetIntegerv");
     if(!integer) return 0;
 #define QGL(field,symbol) do { qgl.field=dlsym(lib,#symbol); \
-    if(!qgl.field){LOG("Q13J GL missing " #symbol);return 0;} } while(0)
+    if(!qgl.field){LOG("Q13K GL missing " #symbol);return 0;} } while(0)
     QGL(parameter,glGetBufferParameteriv);
     QGL(range,glMapBufferRange);
     QGL(unmap,glUnmapBuffer);
@@ -64,7 +64,7 @@ static int quartzGLPrepare(void *lib) {
     QGL(programInfo,glGetProgramInfoLog);
 #undef QGL
     integer(0x0D33,&qgl.maximum); // GL_MAX_TEXTURE_SIZE
-    LOG("Q13J GL_COMPAT maxTexture=%d",qgl.maximum);
+    LOG("Q13K GL_COMPAT maxTexture=%d",qgl.maximum);
     return 1;
 }
 
@@ -75,13 +75,13 @@ static void *qMap(unsigned target,unsigned access) {
     qgl.parameter(target,0x8764,&size); // GL_BUFFER_SIZE
     void *ptr=size>0 && flags?qgl.range(target,0,size,flags):NULL;
     if(++qgl.maps<=6 || !ptr)
-        LOG("Q13J GL_MAP target=%x bytes=%d flags=%u ok=%d",target,size,flags,ptr!=NULL);
+        LOG("Q13K GL_MAP target=%x bytes=%d flags=%u ok=%d",target,size,flags,ptr!=NULL);
     return ptr;
 }
 
 static unsigned char qUnmap(unsigned target) {
     unsigned char ok=qgl.unmap(target);
-    if(++qgl.unmaps<=6 || !ok) LOG("Q13J GL_UNMAP target=%x ok=%d",target,ok);
+    if(++qgl.unmaps<=6 || !ok) LOG("Q13K GL_UNMAP target=%x ok=%d",target,ok);
     return ok;
 }
 
@@ -130,7 +130,7 @@ static int qDialect(int version) {
         qgl.status(id,0x8B81,&status);
         if(!status){
             qgl.info(id,sizeof reason-1,NULL,reason);
-            LOG("Q13J DIALECT %d stage=%d failed=%s",version,i,reason);
+            LOG("Q13K DIALECT %d stage=%d failed=%s",version,i,reason);
             goto cleanup;
         }
         qgl.attach(program,id);
@@ -140,7 +140,7 @@ static int qDialect(int version) {
     if(!ok){
         char reason[512]={0};
         qgl.programInfo(program,sizeof reason-1,NULL,reason);
-        LOG("Q13J DIALECT %d link failed=%s",version,reason);
+        LOG("Q13K DIALECT %d link failed=%s",version,reason);
     }
 cleanup:
     qgl.deleteProgram(program);
@@ -152,10 +152,10 @@ cleanup:
 static int quartzChooseDialect(void) {
     const int candidates[]={330,150};
     for(int i=0;i<2;i++) if(qDialect(candidates[i])){
-        LOG("Q13J DIALECT selected=%d",candidates[i]);
+        LOG("Q13K DIALECT selected=%d",candidates[i]);
         return 1;
     }
-    LOG("Q13J no compatible shader dialect");
+    LOG("Q13K no compatible shader dialect");
     return 0;
 }
 
@@ -190,7 +190,7 @@ static void qSource(unsigned id,int count,const char *const *strings,const int *
     if(strstr(copy,"usamplerBuffer") && qTerrainSource(id,copy)){free(copy);return;}
     if(strstr(copy,"isamplerBuffer")) {
         if(qCloudSource(id,copy)){free(copy);return;}
-        LOG("Q13J BUFFER_SHADER unmatched shader=%u bytes=%zu",id,total);
+        LOG("Q13K BUFFER_SHADER unmatched shader=%u bytes=%zu",id,total);
     }
     if(strchr(copy,'[') && strstr(copy,"out") && strstr(copy,"vec4")) {
         int stage=0;
@@ -202,7 +202,7 @@ static void qSource(unsigned id,int count,const char *const *strings,const int *
                 copy=fixed;
                 total=strlen(copy);
                 static _Thread_local unsigned patched;
-                if(++patched<=3 || patched%10==0) LOG("Q13J FRAGMENT_ARRAY id=%u count=%u",id,patched);
+                if(++patched<=3 || patched%10==0) LOG("Q13K FRAGMENT_ARRAY id=%u count=%u",id,patched);
                 if(!qBody(copy) || !qgl.prefix) {
                     const char *src=copy;
                     qgl.source(id,1,&src,NULL);
@@ -222,7 +222,7 @@ static void qSource(unsigned id,int count,const char *const *strings,const int *
         copy[length]=0;
         const char *src=copy;
         qgl.source(id,1,&src,&length);
-        if(++qgl.converted==1) LOG("Q13J GLSL 150 translation active");
+        if(++qgl.converted==1) LOG("Q13K GLSL 150 translation active");
         free(copy);
         return;
     }
@@ -238,8 +238,8 @@ static void qCompile(unsigned id) {
     if(!ok){
         char reason[768]={0};
         qgl.info(id,sizeof reason-1,NULL,reason);
-        LOG("Q13J GL_COMPILE_FAIL shader=%u reason=%s",id,reason);
-    } else if(++qgl.compiled%16==0) LOG("Q13J GL_COMPILED count=%u translated=%u",qgl.compiled,qgl.converted);
+        LOG("Q13K GL_COMPILE_FAIL shader=%u reason=%s",id,reason);
+    } else if(++qgl.compiled%16==0) LOG("Q13K GL_COMPILED count=%u translated=%u",qgl.compiled,qgl.converted);
 }
 
 static void qParameterf(unsigned target,unsigned pname,float value) {

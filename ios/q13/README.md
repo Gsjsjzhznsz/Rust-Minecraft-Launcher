@@ -82,3 +82,11 @@ Q13I 四份 26.3 / 26.4.1 记录中，进程峰值 3010–3389 MiB，未收到�
 - Q13G 的 1.20.1 对比 1.21.11，两组进程峰值均相差数 GiB，堆 used 峰值仅相差 256 / 348 MiB。默认 malloc zone 统计范围有限，不能代替整个进程，Metal、堆和 footprint 不可相加。保留堆上限、G1、内存警告处理和脚本，避免引入更多变量。
 - 对照 Prisma2 ZinkConfig.m 的 GL 线程开关。Q13J 将 mesa_glthread 默认值改为 false，保留外部覆盖，日志只代表请求值。与 Q13I 同场景比较。若细线仍在，优先核对区块缓冲复用、同步结果和录屏中的几何形状。若仅帧率回退且两项目标均无改善，恢复 Q13I 的提交设置。
 - ZINK_BUFFERS 仅统计经过解析器的命名缓冲调用及客户端等待结果。每窗口累计请求字节数不能用作常驻内存估算。零超时轮询返回 TIMEOUT 可以正常，WAIT_FAILED 和空映射单独检查。探针不改写数据和同步参数。Linux OSMesa 测试覆盖命名缓冲写入、跨偏移复制、映射读取与像素回读，不验证 iOS 驱动。
+
+## Q13K · 缓冲区生命周期
+
+Q13J 的两个 probe 文件有重叠，按启动边界分开后 26.4.1 峰值 2904.1 MiB，1.20.1 峰值 5406.4 MiB 并收到一次警告。两种现象可能彼此独立。关闭 Mesa GL 提交线程后两者仍在。保留上轮线程设置以免同时改变多个变量。
+
+检查实际 iOS OSMesa 符号，部分直接状态访问函数不在动态导出表内。Q13J 只对 dlsym 命中的地址计数，零值不能证明没有映射。Q13K 使用与实际 GL 路径相同的 OSMesaGetProcAddress 回退，检查 ZINK_DISPATCH、GL_CAPS 和 ZINK_BUFFERS。LWJGL 3.4.1 的 extensionFilter 仅过滤 GL_ARB_buffer_storage。26.4.1 RenderPearl BufferStorage.create 有 Mutable 分支，此时 GlBuffer.Direct 不启用持久映射。若闪线无改善或性能明显回退需撤销此选项。超时轮询和 GL_WAIT_FAILED 分开分析。
+
+1.20.1 的区块渲染对象按渲染层预建顶点缓冲，每个对象生成两个缓冲名称与一个 VAO。ZINK_OBJECTS 统计每窗口 Gen/Delete 请求数和可变缓冲请求字节，不等于存活对象或常驻内存。结合 WINDOW 与 MEMORY 比较进入世界、移动和退出阶段。旧版存档如出现 trial_chambers 引用被丢弃，改用隔离的新世界，原存档从升级前备份恢复。

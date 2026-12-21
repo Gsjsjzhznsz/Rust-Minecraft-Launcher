@@ -1,3 +1,9 @@
+## Quartz iOS · Q13K
+
+- Zink 与 LWJGL 3.4.1 组合下暂时过滤 ARB_buffer_storage，让支持回退的客户端采用可变缓冲。保留直接状态访问、间接绘制、堆预算和 Q13J 提交策略。补齐 OSMesa 动态函数探测。
+- 原版 26.4.1、Java 25、Zink，静止 15 秒后沿相同路线跑图一分钟，观察闪线。1.20.1 用 Java 17 和独立新世界测内存，保持 16 区块。请勿降级打开新版存档。
+- 每轮导出 quartz-probe.log、quartz-q13k-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-对应版本.log。记录是否闪线、移动或静止时出现、有无明显帧率下降。
+
 ## Quartz iOS · Q13J
 
 - Zink 对照测试，默认关闭 Mesa GL 提交线程。保留双 PBO、图集合并、Java 堆预算和呈现方式。ZINK_BUFFERS 新增命名缓冲区流量与同步结果，分配请求总量不代表实时占用。
