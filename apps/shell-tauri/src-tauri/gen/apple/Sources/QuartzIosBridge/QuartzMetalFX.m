@@ -577,6 +577,7 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     dispatch_queue_t _fgPresentQueue;
     _Atomic uint64_t _fgGeneration;
     _Atomic uint64_t _fgRealDoneEvVal;
+    _Atomic uint64_t _fgCb2InFlightSinceNs;
 
     BOOL _nativeFrameInterpolatorChecked;
     BOOL _hasHistory;
@@ -796,6 +797,7 @@ static UIWindow *quartz_find_key_window(void) {
         _fgPresentQueue = dispatch_queue_create("com.quartz.metalfx.fgpresent", DISPATCH_QUEUE_SERIAL);
         atomic_init(&_fgGeneration, 0);
         atomic_init(&_fgRealDoneEvVal, 0);
+        atomic_init(&_fgCb2InFlightSinceNs, 0);
         atomic_init(&_statNativeFrames, 0);
         atomic_init(&_statInterpFrames, 0);
         atomic_init(&_statFgReason, QuartzFgReasonOff);
@@ -990,6 +992,7 @@ static UIWindow *quartz_find_key_window(void) {
 - (void)quartzResetUpscaleHistory {
     atomic_fetch_add(&_fgGeneration, 1);
     atomic_store(&_fgRealDoneEvVal, 0);
+    atomic_store(&_fgCb2InFlightSinceNs, 0);
     _hasHistory = NO;
     _fgWasActive = NO;
     _prevRingIdx = -1;
@@ -1539,9 +1542,14 @@ static UIWindow *quartz_find_key_window(void) {
         double effectiveMinFps = (double)MAX(MIN(self.quartzFrameGenMinFps, (NSUInteger)25), (NSUInteger)15);
         double maxAllowedDt = 1.0 / effectiveMinFps;
         double displayHz = (double)MAX(_displayMaxHz, (NSInteger)60);
-        // 迟滞上限：未激活时低于 88% 刷新率（60Hz≈53fps, 120Hz≈106fps）即激活；已激活后放宽到 93% 防抖动
-        double upperRatio = _fgWasActive ? 0.93 : 0.88;
+        // 2x 补帧物理上限：仅当原生帧率低于刷新率 60%（迟滞 65%，即 60Hz 下 ≤36~39fps、120Hz 下 ≤72~78fps）
+        // 时才存在真实 vsync 空位；高于此阈值强行 2x 补帧会向 60Hz 屏幕塞入 80~110fps 导致跨队列乱序抽搐。
+        double upperRatio = _fgWasActive ? 0.65 : 0.60;
         double minInterpDt = 1.0 / (displayHz * upperRatio);
+        uint64_t nowNs = (uint64_t)(now * 1e9);
+        uint64_t cb2Since = atomic_load(&_fgCb2InFlightSinceNs);
+        uint64_t maxInFlightNs = (uint64_t)((2.2 / displayHz) * 1e9);
+        BOOL cb2StillPresenting = (cb2Since > 0 && nowNs > cb2Since && (nowNs - cb2Since) < maxInFlightNs);
 
         if (isHitch) {
             _goodFrames = 0;
@@ -1555,15 +1563,19 @@ static UIWindow *quartz_find_key_window(void) {
             _goodFrames = 0;
             _fgWasActive = NO;
             fgReason = QuartzFgReasonHiFps;
+        } else if (cb2StillPresenting) {
+            // 上一帧的真实帧 cb2 尚未完成上屏，本帧直出真实帧，杜绝 interp(N,N+1) 抢在 real(N) 前上屏导致抽搐
+            fgReason = QuartzFgReasonActive;
+            shouldInterp = NO;
         } else {
             _goodFrames++;
             if (_goodFrames >= 2) {
                 shouldInterp = YES;
                 _fgWasActive = YES;
                 fgReason = QuartzFgReasonActive;
-                halfFrameDelay = _emaDtSecs * 0.42;
-                double minDelay = 0.45 / displayHz;
-                double maxDelay = 0.72 / displayHz;
+                halfFrameDelay = _emaDtSecs * 0.35;
+                double minDelay = 0.25 / displayHz;
+                double maxDelay = 0.48 / displayHz;
                 if (halfFrameDelay < minDelay) halfFrameDelay = minDelay;
                 if (halfFrameDelay > maxDelay) halfFrameDelay = maxDelay;
             } else {
@@ -1687,7 +1699,7 @@ static UIWindow *quartz_find_key_window(void) {
             (void)scheduledBuf;
             dispatch_async(presentQ, ^{
                 QuartzMetalFXLayer *strongSelf = weakSelf;
-                if (!strongSelf || !strongSelf.quartzFrameGenEnabled) return;
+                if (!strongSelf || !strongSelf.quartzFrameGenEnabled || !strongSelf.superlayer) return;
                 if (atomic_load(&strongSelf->_fgGeneration) != myGen) return;
 
                 id<CAMetalDrawable> d2 = [strongSelf quartzNextRealDrawable];
@@ -1721,6 +1733,15 @@ static UIWindow *quartz_find_key_window(void) {
                 if (fgEv) {
                     atomic_store(&strongSelf->_fgRealDoneEvVal, realDoneEv);
                 }
+                uint64_t flightStamp = (uint64_t)(CACurrentMediaTime() * 1e9);
+                atomic_store(&strongSelf->_fgCb2InFlightSinceNs, flightStamp);
+                [d2 addPresentedHandler:^(id<MTLDrawable> _Nonnull presented) {
+                    (void)presented;
+                    QuartzMetalFXLayer *s = weakSelf;
+                    if (!s) return;
+                    uint64_t expected = flightStamp;
+                    atomic_compare_exchange_strong(&s->_fgCb2InFlightSinceNs, &expected, 0);
+                }];
                 [cb2 commit];
             });
         }];

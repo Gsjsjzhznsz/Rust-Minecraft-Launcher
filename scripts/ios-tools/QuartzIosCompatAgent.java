@@ -14,6 +14,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.Permission;
 import java.security.ProtectionDomain;
 import java.util.Map;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 /**
  * Lightweight zero-dependency iOS compatibility Java agent.
@@ -161,6 +165,36 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
                 });
             } catch (Throwable t) {
                 logDiag("[quartz-ios-agent] exit tracer skipped: " + t);
+            }
+            // Tee JUL STDERR/ForgeModLoader severe records & throwables directly to ORIG_ERR
+            // before FML 1.5.2's daemon ConsoleLogThread gets killed on early JVM exit.
+            try {
+                Handler diagHandler = new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record == null) return;
+                        String msg = record.getMessage();
+                        Throwable thrown = record.getThrown();
+                        String ln = record.getLoggerName();
+                        boolean interesting = thrown != null
+                                || (record.getLevel() != null && record.getLevel().intValue() >= Level.WARNING.intValue())
+                                || "STDERR".equals(ln)
+                                || (msg != null && (msg.contains("Exception") || msg.contains("Error") || msg.contains("	at ")));
+                        if (!interesting) return;
+                        if (msg != null) {
+                            logDiag("[quartz-jul:" + (ln != null ? ln : "") + "] " + msg);
+                        }
+                        if (thrown != null) {
+                            logDiagThrowable("[quartz-jul-ex:" + (ln != null ? ln : "") + "]", thrown);
+                        }
+                    }
+                    @Override public void flush() {}
+                    @Override public void close() {}
+                };
+                Logger.getLogger("").addHandler(diagHandler);
+                Logger.getLogger("STDERR").addHandler(diagHandler);
+                Logger.getLogger("ForgeModLoader").addHandler(diagHandler);
+            } catch (Throwable ignored) {
             }
         }
     }
