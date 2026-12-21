@@ -602,60 +602,6 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     uint64_t _lastOverlayInterp;
     CFTimeInterval _lastOverlayTs;
 }
-- (void)quartzEncodeBuildPyramidForSlot:(NSUInteger)slot
-                                fromTex:(id<MTLTexture>)srcTex
-                        onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf {
-    if (slot >= 3 || _pyrL1Ring.count < 3 || _pyrL2Ring.count < 3 || _pyrL3Ring.count < 3) return;
-    if (!_pyrBasePipe || !_pyrDownPipe || !srcTex) return;
-    id<MTLTexture> l1 = _pyrL1Ring[slot];
-    id<MTLTexture> l2 = _pyrL2Ring[slot];
-    id<MTLTexture> l3 = _pyrL3Ring[slot];
-
-    id<MTLComputeCommandEncoder> e1 = [cmdBuf computeCommandEncoder];
-    [e1 setComputePipelineState:_pyrBasePipe];
-    [e1 setTexture:srcTex atIndex:0];
-    [e1 setTexture:l1 atIndex:1];
-    [e1 dispatchThreadgroups:MTLSizeMake((l1.width + 7) / 8, (l1.height + 7) / 8, 1)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [e1 endEncoding];
-
-    id<MTLComputeCommandEncoder> e2 = [cmdBuf computeCommandEncoder];
-    [e2 setComputePipelineState:_pyrDownPipe];
-    [e2 setTexture:l1 atIndex:0];
-    [e2 setTexture:l2 atIndex:1];
-    [e2 dispatchThreadgroups:MTLSizeMake((l2.width + 7) / 8, (l2.height + 7) / 8, 1)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [e2 endEncoding];
-
-    id<MTLComputeCommandEncoder> e3 = [cmdBuf computeCommandEncoder];
-    [e3 setComputePipelineState:_pyrDownPipe];
-    [e3 setTexture:l2 atIndex:0];
-    [e3 setTexture:l3 atIndex:1];
-    [e3 dispatchThreadgroups:MTLSizeMake((l3.width + 7) / 8, (l3.height + 7) / 8, 1)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [e3 endEncoding];
-
-    _pyrValid[slot] = YES;
-}
-
-- (void)quartzEncodeFlowMatchFrom:(id<MTLTexture>)refPyr
-                               to:(id<MTLTexture>)tgtPyr
-                            prior:(id<MTLTexture>)priorFlow
-                              out:(id<MTLTexture>)outFlow
-                           params:(QuartzScaleParams)params
-                  onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf {
-    id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
-    [enc setComputePipelineState:_matchFlowPipe];
-    [enc setTexture:refPyr atIndex:0];
-    [enc setTexture:tgtPyr atIndex:1];
-    [enc setTexture:priorFlow atIndex:2];
-    [enc setTexture:outFlow atIndex:3];
-    [enc setBytes:&params length:sizeof(params) atIndex:0];
-    [enc dispatchThreadgroups:MTLSizeMake((outFlow.width + 7) / 8, (outFlow.height + 7) / 8, 1)
-        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [enc endEncoding];
-}
-
 - (void)quartzEncodePresentForProxy:(QuartzMetalFXProxyDrawable *)proxy
                     onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
                        origSelector:(SEL)origSel
@@ -1446,6 +1392,60 @@ static UIWindow *quartz_find_key_window(void) {
         [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
     }
+}
+
+- (void)quartzEncodeBuildPyramidForSlot:(NSUInteger)slot
+                                fromTex:(id<MTLTexture>)srcTex
+                        onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf {
+    if (slot >= 3 || _pyrL1Ring.count < 3 || _pyrL2Ring.count < 3 || _pyrL3Ring.count < 3) return;
+    if (!_pyrBasePipe || !_pyrDownPipe || !srcTex) return;
+    id<MTLTexture> l1 = _pyrL1Ring[slot];
+    id<MTLTexture> l2 = _pyrL2Ring[slot];
+    id<MTLTexture> l3 = _pyrL3Ring[slot];
+
+    id<MTLComputeCommandEncoder> e1 = [cmdBuf computeCommandEncoder];
+    [e1 setComputePipelineState:_pyrBasePipe];
+    [e1 setTexture:srcTex atIndex:0];
+    [e1 setTexture:l1 atIndex:1];
+    [e1 dispatchThreadgroups:MTLSizeMake((l1.width + 7) / 8, (l1.height + 7) / 8, 1)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [e1 endEncoding];
+
+    id<MTLComputeCommandEncoder> e2 = [cmdBuf computeCommandEncoder];
+    [e2 setComputePipelineState:_pyrDownPipe];
+    [e2 setTexture:l1 atIndex:0];
+    [e2 setTexture:l2 atIndex:1];
+    [e2 dispatchThreadgroups:MTLSizeMake((l2.width + 7) / 8, (l2.height + 7) / 8, 1)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [e2 endEncoding];
+
+    id<MTLComputeCommandEncoder> e3 = [cmdBuf computeCommandEncoder];
+    [e3 setComputePipelineState:_pyrDownPipe];
+    [e3 setTexture:l2 atIndex:0];
+    [e3 setTexture:l3 atIndex:1];
+    [e3 dispatchThreadgroups:MTLSizeMake((l3.width + 7) / 8, (l3.height + 7) / 8, 1)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [e3 endEncoding];
+
+    _pyrValid[slot] = YES;
+}
+
+- (void)quartzEncodeFlowMatchFrom:(id<MTLTexture>)refPyr
+                               to:(id<MTLTexture>)tgtPyr
+                            prior:(id<MTLTexture>)priorFlow
+                              out:(id<MTLTexture>)outFlow
+                           params:(QuartzScaleParams)params
+                  onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf {
+    id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
+    [enc setComputePipelineState:_matchFlowPipe];
+    [enc setTexture:refPyr atIndex:0];
+    [enc setTexture:tgtPyr atIndex:1];
+    [enc setTexture:priorFlow atIndex:2];
+    [enc setTexture:outFlow atIndex:3];
+    [enc setBytes:&params length:sizeof(params) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake((outFlow.width + 7) / 8, (outFlow.height + 7) / 8, 1)
+        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [enc endEncoding];
 }
 
 - (void)quartzEncodePresentForProxy:(QuartzMetalFXProxyDrawable *)proxy
