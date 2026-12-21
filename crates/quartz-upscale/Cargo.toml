@@ -1,0 +1,9 @@
+[package]
+name = "quartz-upscale"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform MetalFX / AMD FSR 3.1 upscaling, optical-flow frame generation, and frame-pacing runtime for Quartz Launcher"
+
+[dependencies]
+serde = { workspace = true }

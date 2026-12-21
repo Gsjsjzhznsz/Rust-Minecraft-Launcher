@@ -3487,6 +3487,54 @@ fn save_skip_integrity_check(on: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// 将当前超分与帧生成配置同步到进程环境变量（及 iOS MetalFX 代理层）。
+pub(crate) fn apply_upscale_env_current_process() {
+    let cfg = settings::effective_upscale();
+    let envs = cfg.to_env_vars(std::env::consts::OS);
+    for (k, v) in &envs {
+        std::env::set_var(k, v);
+    }
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn quartz_ios_configure_upscale(
+                backend: *const std::os::raw::c_char,
+                render_scale: f32,
+                sharpness: f32,
+                frame_gen: std::os::raw::c_int,
+                frame_gen_min_fps: std::os::raw::c_int,
+            );
+        }
+        let resolved = cfg.resolve_backend("ios");
+        let backend_str = match resolved {
+            quartz_core::upscale::UpscaleBackend::MetalFx => "metalfx",
+            quartz_core::upscale::UpscaleBackend::Fsr31 => "fsr31",
+            quartz_core::upscale::UpscaleBackend::Auto => "auto",
+            quartz_core::upscale::UpscaleBackend::Off => "off",
+        };
+        if let Ok(c_backend) = std::ffi::CString::new(backend_str) {
+            unsafe {
+                quartz_ios_configure_upscale(
+                    c_backend.as_ptr(),
+                    cfg.quality.render_scale(),
+                    cfg.sharpness.clamp(0.0, 1.0),
+                    if cfg.frame_gen { 1 } else { 0 },
+                    cfg.frame_gen_min_fps.clamp(20, 120) as std::os::raw::c_int,
+                );
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn save_upscale_settings(
+    upscale: quartz_core::upscale::UpscaleConfig,
+) -> Result<quartz_core::upscale::UpscaleConfig, String> {
+    settings::set_upscale(upscale).map_err(|e| e.to_string())?;
+    apply_upscale_env_current_process();
+    Ok(settings::effective_upscale())
+}
+
 /// v0.2.42 模组图标代理：后端拉取图片字节（跟随重定向 + 8s 超时 + UA），
 /// 返回 data URL —— WebView 直连 forgecdn/Cloudflare 不稳（用户实测「图片异常」），
 /// 后端 reqwest 走与下载一致的候选/重试策略更可靠。
@@ -4663,7 +4711,9 @@ fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String
             height: height.unwrap_or(720),
             ..Default::default()
         };
+        apply_upscale_env_current_process();
         let mut cmd = quartz_core::sunrise::launch_command(&opts).map_err(|e| e.to_string())?;
+        cmd.envs(settings::effective_upscale().to_env_vars(std::env::consts::OS));
         let child = cmd
             .spawn()
             .map_err(|e| format!("sunrise-game 启动失败：{e}"))?;
@@ -5853,6 +5903,7 @@ fn get_settings() -> serde_json::Value {
         "versionIsolation": s.version_isolation.unwrap_or(false),
         "verboseLog": s.verbose_log.unwrap_or(false),
         "skipIntegrityCheck": s.skip_integrity_check.unwrap_or(false),
+        "upscale": s.effective_upscale(),
     })
 }
 
@@ -8188,6 +8239,7 @@ async fn launch_game(
                 .push(format!("-Duser.home={}", plan.working_dir.display()));
         }
     }
+    apply_upscale_env_current_process();
     emit_launch_phase(&app, "launch", "正在启动游戏进程", 75.0, &version_id);
 
     #[cfg(target_os = "android")]
@@ -8493,6 +8545,7 @@ pub fn run() {
             proxy_icon,
             save_version_isolation,
             save_skip_integrity_check,
+            save_upscale_settings,
             save_download_threads,
             get_default_skins,
             get_account_skin,

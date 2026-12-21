@@ -12,6 +12,7 @@
 // argv[0] 约定为 java 可执行名，后续依次是 jvm 参数、-cp、主类、游戏参数。
 
 #import "QuartzIosBridge.h"
+#import "QuartzMetalFX.h"
 #import "QuartzDyldLVBypass.h"
 #define QLOG(fmt, ...) quartz_ios_log_line([NSString stringWithFormat:(fmt), ##__VA_ARGS__])
 #import "QuartzControlsOverlay.h"
@@ -2236,7 +2237,7 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 // 层类指定 CAMetalLayer（UIView layerClass 约定，替代手动换层）
 + (Class)layerClass {
-    return [CAMetalLayer class];
+    return [QuartzMetalFXLayer class];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -2268,6 +2269,9 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
         ml.drawsAsynchronously = YES;
         ml.allowsNextDrawableTimeout = YES;
         ml.drawableSize = CGSizeMake(frame.size.width * scale, frame.size.height * scale);
+        if ([ml isKindOfClass:[QuartzMetalFXLayer class]]) {
+            [(QuartzMetalFXLayer *)ml quartzReloadUpscaleConfigFromEnv];
+        }
 
         // 前后台 pause/resume（呈现循环随 app 生命周期，§2.7 后台稳定口径）
         [[NSNotificationCenter defaultCenter] addObserver:self
