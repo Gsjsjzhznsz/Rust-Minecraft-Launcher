@@ -25,6 +25,7 @@
 #include <mach-o/nlist.h>
 #include <math.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -777,12 +778,21 @@ static void quartz_crash_hooks_install(void) {
         strlcpy(g_quartz_crash_dir, dir.fileSystemRepresentation, sizeof(g_quartz_crash_dir));
         g_quartz_prev_ueh = NSGetUncaughtExceptionHandler();
         NSSetUncaughtExceptionHandler(quartz_crash_uncaught_handler);
-        signal(SIGSEGV, quartz_crash_signal_handler);
-        signal(SIGABRT, quartz_crash_signal_handler);
-        signal(SIGBUS, quartz_crash_signal_handler);
-        signal(SIGILL, quartz_crash_signal_handler);
-        signal(SIGFPE, quartz_crash_signal_handler);
-        signal(SIGTRAP, quartz_crash_signal_handler);
+        static unsigned char s_altstack_buf[65536];
+        stack_t ss;
+        ss.ss_sp = s_altstack_buf;
+        ss.ss_size = sizeof(s_altstack_buf);
+        ss.ss_flags = 0;
+        (void)sigaltstack(&ss, NULL);
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = quartz_crash_signal_handler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_ONSTACK | SA_RESETHAND;
+        const int sigs[] = { SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGTRAP };
+        for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+            sigaction(sigs[i], &sa, NULL);
+        }
         QLOG(@"[QuartzIosBridge] crash hooks installed (dir: %@)", dir);
     });
 }
@@ -1162,6 +1172,11 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
         if (quartz_ios_ensure_dyldlv(NULL, 0) != 0) {
             return -1;
         }
+        // 在预加载 libSDL3/libshaderc/libspirv-cross 及启动 JVM 之前安装 dlsym 钩子：
+        // 1) 拦截 SDL3 输入/焦点/文本输入符号，防止渲染线程直接调 UIKit 死锁或崩溃；
+        // 2) 拦截 UITextField.becomeFirstResponder，阻止 SDL 内部隐藏文本框抢占 iPadOS 27 异步键盘会话；
+        // 3) 拦截 shaderc / spvc 编译与解析入口，切到 32MB 栈线程防止 JVM 1MB 栈溢出。
+        quartz_install_sdl3_dlsym_hooks();
         // 预加载 *_impl.dylib（libopenal / spvc / shaderc 包装库通过 @rpath 重导出它们）
         NSString *nativesDirStr = [planDict[@"natives_dir"] isKindOfClass:[NSString class]] ? planDict[@"natives_dir"] : nil;
         if (nativesDirStr.length > 0) {
@@ -1851,23 +1866,299 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     return real;
 }
 
+// ---------------------------------------------------------------------------
+// 32MB 栈专用线程（glslang / spirv-cross 深度递归防 JVM 1MB 栈溢出）
+// ---------------------------------------------------------------------------
+
+typedef void *(*qz_fn_shaderc_compile)(
+    const void *compiler,
+    const char *source_text,
+    size_t source_text_size,
+    int shader_kind,
+    const char *input_file_name,
+    const char *entry_point_name,
+    const void *additional_options);
+typedef int (*qz_fn_spvc_context_parse_spirv)(
+    void *context,
+    const uint32_t *spirv,
+    size_t word_count,
+    void **parsed_ir);
+typedef int (*qz_fn_spvc_compiler_compile)(
+    void *compiler,
+    const char **source);
+
+static qz_fn_shaderc_compile gQzRealShadercSpv = NULL;
+static qz_fn_shaderc_compile gQzRealShadercAsm = NULL;
+static qz_fn_shaderc_compile gQzRealShadercPre = NULL;
+static qz_fn_spvc_context_parse_spirv gQzRealSpvcParse = NULL;
+static qz_fn_spvc_compiler_compile gQzRealSpvcCompile = NULL;
+
+typedef struct {
+    void (*fn)(void *ctx);
+    void *ctx;
+} QzBigStackJob;
+
+static pthread_mutex_t gQzBigStackCallMu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t gQzBigStackStateMu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gQzBigStackReqCond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t gQzBigStackDoneCond = PTHREAD_COND_INITIALIZER;
+static pthread_t gQzBigStackThread;
+static BOOL gQzBigStackReady = NO;
+static BOOL gQzBigStackHasJob = NO;
+static BOOL gQzBigStackDone = NO;
+static QzBigStackJob gQzBigStackJob = { NULL, NULL };
+
+static void *quartz_big_stack_worker(void *arg) {
+    (void)arg;
+    pthread_setname_np("quartz-shader-32m");
+    pthread_mutex_lock(&gQzBigStackStateMu);
+    for (;;) {
+        while (!gQzBigStackHasJob) {
+            pthread_cond_wait(&gQzBigStackReqCond, &gQzBigStackStateMu);
+        }
+        QzBigStackJob job = gQzBigStackJob;
+        gQzBigStackHasJob = NO;
+        pthread_mutex_unlock(&gQzBigStackStateMu);
+
+        if (job.fn) {
+            job.fn(job.ctx);
+        }
+
+        pthread_mutex_lock(&gQzBigStackStateMu);
+        gQzBigStackDone = YES;
+        pthread_cond_signal(&gQzBigStackDoneCond);
+    }
+    return NULL;
+}
+
+static BOOL quartz_big_stack_ensure_worker(void) {
+    if (gQzBigStackReady) return YES;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return NO;
+    (void)pthread_attr_setstacksize(&attr, 32u * 1024u * 1024u);
+    int rc = pthread_create(&gQzBigStackThread, &attr, quartz_big_stack_worker, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc == 0) {
+        gQzBigStackReady = YES;
+        QLOG(@"[QuartzStackHook] spawned 32MB-stack worker thread for shaderc/spvc");
+        return YES;
+    }
+    QLOG(@"[QuartzStackHook] failed to spawn 32MB-stack worker thread (rc=%d)", rc);
+    return NO;
+}
+
+static void quartz_run_on_32mb_stack(void (*fn)(void *), void *ctx) {
+    if (!fn) return;
+    if (gQzBigStackReady && pthread_equal(pthread_self(), gQzBigStackThread)) {
+        fn(ctx);
+        return;
+    }
+    pthread_mutex_lock(&gQzBigStackCallMu);
+    if (!quartz_big_stack_ensure_worker()) {
+        pthread_mutex_unlock(&gQzBigStackCallMu);
+        fn(ctx);
+        return;
+    }
+    pthread_mutex_lock(&gQzBigStackStateMu);
+    gQzBigStackJob.fn = fn;
+    gQzBigStackJob.ctx = ctx;
+    gQzBigStackDone = NO;
+    gQzBigStackHasJob = YES;
+    pthread_cond_signal(&gQzBigStackReqCond);
+    while (!gQzBigStackDone) {
+        pthread_cond_wait(&gQzBigStackDoneCond, &gQzBigStackStateMu);
+    }
+    pthread_mutex_unlock(&gQzBigStackStateMu);
+    pthread_mutex_unlock(&gQzBigStackCallMu);
+}
+
+typedef struct {
+    qz_fn_shaderc_compile real;
+    const void *compiler;
+    const char *source_text;
+    size_t source_text_size;
+    int shader_kind;
+    const char *input_file_name;
+    const char *entry_point_name;
+    const void *additional_options;
+    void *result;
+} QzShadercCallCtx;
+
+static void quartz_shaderc_call_trampoline(void *p) {
+    QzShadercCallCtx *c = (QzShadercCallCtx *)p;
+    c->result = c->real ? c->real(
+        c->compiler, c->source_text, c->source_text_size, c->shader_kind,
+        c->input_file_name, c->entry_point_name, c->additional_options) : NULL;
+}
+
+static void *qz_hook_shaderc_compile_into_spv(
+    const void *compiler, const char *source_text, size_t source_text_size,
+    int shader_kind, const char *input_file_name, const char *entry_point_name,
+    const void *additional_options) {
+    QzShadercCallCtx ctx = {
+        gQzRealShadercSpv, compiler, source_text, source_text_size,
+        shader_kind, input_file_name, entry_point_name, additional_options, NULL
+    };
+    quartz_run_on_32mb_stack(quartz_shaderc_call_trampoline, &ctx);
+    return ctx.result;
+}
+
+static void *qz_hook_shaderc_compile_into_spv_assembly(
+    const void *compiler, const char *source_text, size_t source_text_size,
+    int shader_kind, const char *input_file_name, const char *entry_point_name,
+    const void *additional_options) {
+    QzShadercCallCtx ctx = {
+        gQzRealShadercAsm, compiler, source_text, source_text_size,
+        shader_kind, input_file_name, entry_point_name, additional_options, NULL
+    };
+    quartz_run_on_32mb_stack(quartz_shaderc_call_trampoline, &ctx);
+    return ctx.result;
+}
+
+static void *qz_hook_shaderc_compile_into_preprocessed_text(
+    const void *compiler, const char *source_text, size_t source_text_size,
+    int shader_kind, const char *input_file_name, const char *entry_point_name,
+    const void *additional_options) {
+    QzShadercCallCtx ctx = {
+        gQzRealShadercPre, compiler, source_text, source_text_size,
+        shader_kind, input_file_name, entry_point_name, additional_options, NULL
+    };
+    quartz_run_on_32mb_stack(quartz_shaderc_call_trampoline, &ctx);
+    return ctx.result;
+}
+
+typedef struct {
+    qz_fn_spvc_context_parse_spirv real;
+    void *context;
+    const uint32_t *spirv;
+    size_t word_count;
+    void **parsed_ir;
+    int result;
+} QzSpvcParseCtx;
+
+static void quartz_spvc_parse_trampoline(void *p) {
+    QzSpvcParseCtx *c = (QzSpvcParseCtx *)p;
+    c->result = c->real ? c->real(c->context, c->spirv, c->word_count, c->parsed_ir) : -1;
+}
+
+static int qz_hook_spvc_context_parse_spirv(
+    void *context, const uint32_t *spirv, size_t word_count, void **parsed_ir) {
+    QzSpvcParseCtx ctx = { gQzRealSpvcParse, context, spirv, word_count, parsed_ir, -1 };
+    quartz_run_on_32mb_stack(quartz_spvc_parse_trampoline, &ctx);
+    return ctx.result;
+}
+
+typedef struct {
+    qz_fn_spvc_compiler_compile real;
+    void *compiler;
+    const char **source;
+    int result;
+} QzSpvcCompileCtx;
+
+static void quartz_spvc_compile_trampoline(void *p) {
+    QzSpvcCompileCtx *c = (QzSpvcCompileCtx *)p;
+    c->result = c->real ? c->real(c->compiler, c->source) : -1;
+}
+
+static int qz_hook_spvc_compiler_compile(void *compiler, const char **source) {
+    QzSpvcCompileCtx ctx = { gQzRealSpvcCompile, compiler, source, -1 };
+    quartz_run_on_32mb_stack(quartz_spvc_compile_trampoline, &ctx);
+    return ctx.result;
+}
+
+static void *quartz_shader_wrap_symbol(const char *name, void *real) {
+    if (!name || !real) return real;
+    if (strcmp(name, "shaderc_compile_into_spv") == 0) {
+        if (!gQzRealShadercSpv) {
+            gQzRealShadercSpv = (qz_fn_shaderc_compile)real;
+            QLOG(@"[QuartzStackHook] dlsym intercepted: shaderc_compile_into_spv -> 32MB-stack wrapper");
+        }
+        return (void *)qz_hook_shaderc_compile_into_spv;
+    }
+    if (strcmp(name, "shaderc_compile_into_spv_assembly") == 0) {
+        if (!gQzRealShadercAsm) {
+            gQzRealShadercAsm = (qz_fn_shaderc_compile)real;
+            QLOG(@"[QuartzStackHook] dlsym intercepted: shaderc_compile_into_spv_assembly -> 32MB-stack wrapper");
+        }
+        return (void *)qz_hook_shaderc_compile_into_spv_assembly;
+    }
+    if (strcmp(name, "shaderc_compile_into_preprocessed_text") == 0) {
+        if (!gQzRealShadercPre) {
+            gQzRealShadercPre = (qz_fn_shaderc_compile)real;
+            QLOG(@"[QuartzStackHook] dlsym intercepted: shaderc_compile_into_preprocessed_text -> 32MB-stack wrapper");
+        }
+        return (void *)qz_hook_shaderc_compile_into_preprocessed_text;
+    }
+    if (strcmp(name, "spvc_context_parse_spirv") == 0) {
+        if (!gQzRealSpvcParse) {
+            gQzRealSpvcParse = (qz_fn_spvc_context_parse_spirv)real;
+            QLOG(@"[QuartzStackHook] dlsym intercepted: spvc_context_parse_spirv -> 32MB-stack wrapper");
+        }
+        return (void *)qz_hook_spvc_context_parse_spirv;
+    }
+    if (strcmp(name, "spvc_compiler_compile") == 0) {
+        if (!gQzRealSpvcCompile) {
+            gQzRealSpvcCompile = (qz_fn_spvc_compiler_compile)real;
+            QLOG(@"[QuartzStackHook] dlsym intercepted: spvc_compiler_compile -> 32MB-stack wrapper");
+        }
+        return (void *)qz_hook_spvc_compiler_compile;
+    }
+    return real;
+}
+
 static void *quartz_hooked_dlsym(void *handle, const char *name) {
     void *real = gQzOrigDlsym(handle, name);
     if (!real || !name) return real;
     if (strncmp(name, "SDL_", 4) == 0) {
         return quartz_sdl3_wrap_symbol(name, real);
     }
+    if (strncmp(name, "shaderc_", 8) == 0 || strncmp(name, "spvc_", 5) == 0) {
+        return quartz_shader_wrap_symbol(name, real);
+    }
     return real;
 }
 
-static void quartz_rebind_dlsym_section(const struct section_64 *section,
-                                        intptr_t slide,
-                                        const struct nlist_64 *symtab,
-                                        const char *strtab,
-                                        const uint32_t *indirect_symtab) {
+static BOOL quartz_patch_pointer_slot(void **slot, void *replacement) {
+    if (!slot || *slot == replacement) return NO;
+    vm_address_t page = (vm_address_t)((uintptr_t)slot & ~(vm_page_size - 1));
+    kern_return_t kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+                                  VM_PROT_READ | VM_PROT_WRITE);
+    if (kr != KERN_SUCCESS) {
+        kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+                        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    }
+    if (kr == KERN_SUCCESS) {
+        *slot = replacement;
+        return YES;
+    }
+    return NO;
+}
+
+static uint32_t quartz_rebind_dlsym_direct_section(const struct section_64 *section,
+                                                   intptr_t slide) {
+    void **bindings = (void **)((uintptr_t)slide + section->addr);
+    uint64_t count = section->size / sizeof(void *);
+    void *target = (void *)gQzOrigDlsym;
+    uint32_t patched = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        if (bindings[i] == target) {
+            if (quartz_patch_pointer_slot(&bindings[i], (void *)quartz_hooked_dlsym)) {
+                patched++;
+            }
+        }
+    }
+    return patched;
+}
+
+static uint32_t quartz_rebind_dlsym_section(const struct section_64 *section,
+                                            intptr_t slide,
+                                            const struct nlist_64 *symtab,
+                                            const char *strtab,
+                                            const uint32_t *indirect_symtab) {
     uint32_t *indirect_symbol_indices = (uint32_t *)(indirect_symtab + section->reserved1);
     void **indirect_symbol_bindings = (void **)((uintptr_t)slide + section->addr);
     uint64_t count = section->size / sizeof(void *);
+    uint32_t patched = 0;
     for (uint64_t i = 0; i < count; i++) {
         uint32_t symtab_index = indirect_symbol_indices[i];
         if (symtab_index == INDIRECT_SYMBOL_ABS ||
@@ -1878,27 +2169,23 @@ static void quartz_rebind_dlsym_section(const struct section_64 *section,
         uint32_t strtab_offset = symtab[symtab_index].n_un.n_strx;
         const char *symbol_name = strtab + strtab_offset;
         if (symbol_name[0] == '_' && strcmp(symbol_name + 1, "dlsym") == 0) {
-            void **slot = &indirect_symbol_bindings[i];
-            if (*slot == (void *)quartz_hooked_dlsym) continue;
-            vm_address_t page = (vm_address_t)((uintptr_t)slot & ~(vm_page_size - 1));
-            kern_return_t kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
-                                          VM_PROT_READ | VM_PROT_WRITE);
-            if (kr != KERN_SUCCESS) {
-                kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
-                                VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-            }
-            if (kr == KERN_SUCCESS) {
-                *slot = (void *)quartz_hooked_dlsym;
+            if (quartz_patch_pointer_slot(&indirect_symbol_bindings[i], (void *)quartz_hooked_dlsym)) {
+                patched++;
             }
         }
     }
+    return patched;
 }
 
 static void quartz_dyld_image_added_cb(const struct mach_header *header, intptr_t slide) {
     if (!header || header->magic != MH_MAGIC_64) return;
+    Dl_info selfInfo;
+    if (dladdr((const void *)&quartz_hooked_dlsym, &selfInfo) != 0 && selfInfo.dli_fbase == (const void *)header) {
+        return;
+    }
     Dl_info info;
     if (dladdr(header, &info) == 0 || !info.dli_fname) return;
-    // 跳过系统库与 dyld shared cache，仅重绑定 App / JRE / LWJGL / SDL 动态库
+    // 跳过系统库与 dyld shared cache，仅重绑定 JRE / LWJGL / SDL / shaderc / spvc 动态库
     if (strncmp(info.dli_fname, "/System/", 8) == 0 ||
         strncmp(info.dli_fname, "/usr/lib/", 9) == 0) {
         return;
@@ -1922,14 +2209,19 @@ static void quartz_dyld_image_added_cb(const struct mach_header *header, intptr_
         }
         cur += cmd->cmdsize;
     }
-    if (!linkedit_seg || !symtab_cmd || !dysymtab_cmd || dysymtab_cmd->nindirectsyms == 0) {
-        return;
-    }
-    uintptr_t linkedit_base = (uintptr_t)slide + linkedit_seg->vmaddr - linkedit_seg->fileoff;
-    const struct nlist_64 *symtab = (const struct nlist_64 *)(linkedit_base + symtab_cmd->symoff);
-    const char *strtab = (const char *)(linkedit_base + symtab_cmd->stroff);
-    const uint32_t *indirect_symtab = (const uint32_t *)(linkedit_base + dysymtab_cmd->indirectsymoff);
 
+    BOOL hasIndirect = (linkedit_seg && symtab_cmd && dysymtab_cmd && dysymtab_cmd->nindirectsyms > 0);
+    const struct nlist_64 *symtab = NULL;
+    const char *strtab = NULL;
+    const uint32_t *indirect_symtab = NULL;
+    if (hasIndirect) {
+        uintptr_t linkedit_base = (uintptr_t)slide + linkedit_seg->vmaddr - linkedit_seg->fileoff;
+        symtab = (const struct nlist_64 *)(linkedit_base + symtab_cmd->symoff);
+        strtab = (const char *)(linkedit_base + symtab_cmd->stroff);
+        indirect_symtab = (const uint32_t *)(linkedit_base + dysymtab_cmd->indirectsymoff);
+    }
+
+    uint32_t totalPatched = 0;
     cur = (uintptr_t)header + sizeof(struct mach_header_64);
     for (uint32_t i = 0; i < header->ncmds; i++) {
         const struct load_command *cmd = (const struct load_command *)cur;
@@ -1942,20 +2234,63 @@ static void quartz_dyld_image_added_cb(const struct mach_header *header, intptr_
                 for (uint32_t j = 0; j < seg->nsects; j++) {
                     uint32_t stype = sections[j].flags & SECTION_TYPE;
                     if (stype == S_LAZY_SYMBOL_POINTERS || stype == S_NON_LAZY_SYMBOL_POINTERS) {
-                        quartz_rebind_dlsym_section(&sections[j], slide, symtab, strtab, indirect_symtab);
+                        // 1) 直接匹配已由 LC_DYLD_CHAINED_FIXUPS 解析的 __got 指针（现代 arm64 dylib nindirectsyms==0）
+                        totalPatched += quartz_rebind_dlsym_direct_section(&sections[j], slide);
+                        // 2) 兼容传统 indirect symbol table（未解析的 lazy stub）
+                        if (hasIndirect) {
+                            totalPatched += quartz_rebind_dlsym_section(
+                                &sections[j], slide, symtab, strtab, indirect_symtab);
+                        }
                     }
                 }
             }
         }
         cur += cmd->cmdsize;
     }
+    if (totalPatched > 0) {
+        const char *slash = strrchr(info.dli_fname, '/');
+        const char *base = slash ? (slash + 1) : info.dli_fname;
+        QLOG(@"[QuartzSdlHook] rebound _dlsym in %s (%u slot(s))", base, totalPatched);
+    }
+}
+
+// 阻止 SDL_uikitview* / SDL_uikitwindow 层级内的隐藏 UITextField 抢占 iPadOS 27 异步键盘会话（Prisma Task254）
+static BOOL (*gQzOrigTextFieldBecomeFirstResponder)(id, SEL) = NULL;
+static uint32_t gQzBlockedSdlTextFieldCount = 0;
+
+static BOOL quartz_swizzled_textField_becomeFirstResponder(id self, SEL _cmd) {
+    if ([self isKindOfClass:[UIView class]]) {
+        UIView *v = ((UIView *)self).superview;
+        while (v) {
+            const char *clsName = object_getClassName(v);
+            if (clsName && strncmp(clsName, "SDL_uikit", 9) == 0) {
+                gQzBlockedSdlTextFieldCount++;
+                if (gQzBlockedSdlTextFieldCount <= 5) {
+                    QLOG(@"[QuartzSdlHook] blocked SDL-internal UITextField.becomeFirstResponder #%u (parent=%s)",
+                         gQzBlockedSdlTextFieldCount, clsName);
+                }
+                return NO;
+            }
+            v = v.superview;
+        }
+    }
+    return gQzOrigTextFieldBecomeFirstResponder ? gQzOrigTextFieldBecomeFirstResponder(self, _cmd) : NO;
+}
+
+static void quartz_install_sdl_textfield_guard(void) {
+    Method m = class_getInstanceMethod([UITextField class], @selector(becomeFirstResponder));
+    if (!m) return;
+    IMP orig = method_setImplementation(m, (IMP)quartz_swizzled_textField_becomeFirstResponder);
+    gQzOrigTextFieldBecomeFirstResponder = (BOOL (*)(id, SEL))orig;
+    QLOG(@"[QuartzSdlHook] UITextField.becomeFirstResponder guard installed for SDL_uikit* hierarchy");
 }
 
 static void quartz_install_sdl3_dlsym_hooks(void) {
     static dispatch_once_t sHookOnce;
     dispatch_once(&sHookOnce, ^{
+        quartz_install_sdl_textfield_guard();
         _dyld_register_func_for_add_image(quartz_dyld_image_added_cb);
-        QLOG(@"[QuartzSdlHook] installed Mach-O dlsym hooks for SDL3 input/focus");
+        QLOG(@"[QuartzSdlHook] installed Mach-O dlsym hooks for SDL3 + shaderc/spvc 32MB-stack");
     });
 }
 
