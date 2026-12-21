@@ -1090,7 +1090,8 @@ export const settingsState = $state({
     quality: "quality",
     sharpness: 0.5,
     frameGen: false,
-    frameGenMinFps: 35,
+    frameGenMinFps: 30,
+    showOverlay: false,
   } as UpscaleConfig,
 });
 
