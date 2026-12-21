@@ -225,8 +225,6 @@ export const enPack: LocalePack = {
     "已停止": "Stopped",
     "错误": "Error",
     "Sunrise 画质档位": "Sunrise quality preset",
-    "FSR 1.0 超分与画质增强": "FSR 1.0 upscaling & sharpening",
-    "FSR 1.0 超分档位": "FSR 1.0 quality tier",
     "RCAS 锐化强度": "RCAS sharpening",
     "垂直同步（VSync）": "VSync",
     "TAA 时域抗锯齿": "Temporal AA (TAA)",

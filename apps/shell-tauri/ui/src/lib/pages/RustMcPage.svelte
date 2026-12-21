@@ -1007,7 +1007,8 @@
                 <span>帧生成</span>
                 <select bind:value={opts.frameGeneration} onchange={() => (optDirty = true)}>
                   <option value="off">关闭</option>
-                  <option value="fsr3.1">FSR 3.1</option>
+                  <option value="fsr3.1">FSR 3.1（非 Apple）</option>
+                  <option value="metalfx">MetalFX（Apple）</option>
                 </select>
               </label>
 

@@ -155,13 +155,6 @@
   ] as const;
   const FRAME_GEN_MIN_FPS = [25, 30, 35, 45, 60] as const;
 
-  const FSR_PRESETS = [
-    { id: "off", label: "关闭 (100%)" },
-    { id: "ultra_quality", label: "超高质量 (77%)" },
-    { id: "quality", label: "质量 (67%)" },
-    { id: "balanced", label: "平衡 (59%)" },
-    { id: "performance", label: "性能 (50%)" },
-  ] as const;
   const MG_BACKENDS = [
     { id: "vulkan", label: "DirectVulkan（推荐）" },
     { id: "gles", label: "DirectGLES" },
@@ -170,15 +163,11 @@
   const FPS_CAPS = [0, 60, 90, 120, 144] as const;
 
   let gfx = $state<GraphicsSettings>({
-    fsrPreset: "off",
-    fsrRcas: 2,
     resolutionScale: 1.0,
     mobileglBackend: "vulkan",
     vsync: true,
     maxFps: 0,
     nativeRetina: true,
-    fsrScale: 1.0,
-    rcasSharpness: 0.33,
   });
   let inp = $state<InputSettings>({
     keyboardMouseEnabled: true,
@@ -197,7 +186,7 @@
     if (unifiedLoaded) return;
     unifiedLoaded = true;
     void quartzDispatch<GraphicsSettings>("graphics.settings_get")
-      .then((g) => { if (g && g.fsrPreset) gfx = { ...gfx, ...g }; })
+      .then((g) => { if (g && typeof g.resolutionScale === "number") gfx = { ...gfx, ...g }; })
       .catch(() => {});
     void quartzDispatch<InputSettings>("input.settings_get")
       .then((x) => { if (x && typeof x.keyboardMouseEnabled === "boolean") inp = { ...inp, ...x }; })
@@ -308,86 +297,6 @@
         </div>
 
         <div class="card panel rise" style="--i:2">
-          <div class="card-title-row">
-            <Icon name="spark" />
-            <h3>实验性超分与帧生成（MetalFX / FSR 3.1）</h3>
-            <span class="badge badge-{settingsState.upscale.backend === 'off' ? 'dim' : 'ok'}">
-              {settingsState.upscale.backend === "off"
-                ? "未开启"
-                : `${settingsState.upscale.backend === "metalFx" ? "MetalFX" : settingsState.upscale.backend === "fsr31" ? "FSR 3.1" : "自动"}${settingsState.upscale.frameGen ? " · 2x 帧生成" : ""}`}
-            </span>
-          </div>
-          <p class="page-sub">
-            Apple（iOS / macOS）通过通用 MetalFX 呈现代理层支持所有渲染器（GL4ES / ANGLE / Zink / MoltenVK / Sunrise）；非 Apple 平台使用开源 AMD FSR 3.1 管线。
-          </p>
-          <div class="kv kv-row">
-            <span class="kv-key">超分引擎</span>
-            <span class="kv-val">自动模式：Apple 走 MetalFX，其余走 FSR 3.1</span>
-          </div>
-          <div class="chip-row">
-            {#each UPSCALE_BACKENDS as b (b.id)}
-              <button
-                class="chip"
-                class:active={settingsState.upscale.backend === b.id}
-                onclick={() => void saveUpscaleSettings({ backend: b.id })}
-              >{b.label}</button>
-            {/each}
-          </div>
-          {#if settingsState.upscale.backend !== "off"}
-            <div class="kv kv-row" style="margin-top:10px">
-              <span class="kv-key">渲染分辨率档位</span>
-              <span class="kv-val">推荐「质量 67%」兼顾画质与帧率</span>
-            </div>
-            <div class="chip-row">
-              {#each UPSCALE_QUALITIES as q (q.id)}
-                <button
-                  class="chip"
-                  class:active={settingsState.upscale.quality === q.id}
-                  onclick={() => void saveUpscaleSettings({ quality: q.id })}
-                >{q.label}</button>
-              {/each}
-            </div>
-            <div class="kv kv-row" style="margin-top:10px">
-              <span class="kv-key">RCAS 锐化强度</span>
-              <span class="kv-val">{Math.round(settingsState.upscale.sharpness * 100)}%</span>
-              <input
-                type="range"
-                min="0"
-                max="1"
-                step="0.05"
-                value={settingsState.upscale.sharpness}
-                onchange={(e) => void saveUpscaleSettings({ sharpness: Number((e.target as HTMLInputElement).value) })}
-                style="width:140px"
-              />
-            </div>
-            <div class="kv kv-row" style="margin-top:10px">
-              <span class="kv-key">实验性 2x 帧生成</span>
-              <span class="kv-val">{settingsState.upscale.frameGen ? "已开启（光流插帧 + 卡顿熔断）" : "已关闭"}</span>
-              <button
-                class="btn btn-sm {settingsState.upscale.frameGen ? 'btn-primary' : 'btn-ghost'}"
-                onclick={() => void saveUpscaleSettings({ frameGen: !settingsState.upscale.frameGen })}
-              >{settingsState.upscale.frameGen ? "关闭" : "开启"}</button>
-            </div>
-            {#if settingsState.upscale.frameGen}
-              <div class="kv kv-row" style="margin-top:8px">
-                <span class="kv-key">最低原生 FPS 熔断阈值</span>
-                <span class="kv-val">低于 {settingsState.upscale.frameGenMinFps} FPS 自动停插保延迟</span>
-              </div>
-              <div class="chip-row">
-                {#each FRAME_GEN_MIN_FPS as fps (fps)}
-                  <button
-                    class="chip"
-                    class:active={settingsState.upscale.frameGenMinFps === fps}
-                    onclick={() => void saveUpscaleSettings({ frameGenMinFps: fps })}
-                  >{fps} FPS</button>
-                {/each}
-              </div>
-            {/if}
-          {/if}
-          <p class="hint">修改后将在下次启动游戏或 Sunrise 引擎时生效；关闭状态下完全零开销透传。</p>
-        </div>
-
-        <div class="card panel rise" style="--i:3">
           <div class="card-title-row">
             <Icon name="download" />
             <h3>下载与版本隔离</h3>
@@ -551,38 +460,89 @@
         <div class="card panel rise" style="--i:2">
           <div class="card-title-row">
             <Icon name="spark" />
-            <h3>FSR 1.0 超分与画质增强</h3>
-            <span class="badge badge-{gfx.fsrPreset === 'off' ? 'dim' : 'ok'}">
-              {gfx.fsrPreset === "off" ? "未开启" : `FSR ${Math.round(gfx.fsrScale * 100)}%`}
+            <h3>实验性超分与帧生成（MetalFX / FSR 3.1）</h3>
+            <span class="badge badge-{settingsState.upscale.backend === 'off' ? 'dim' : 'ok'}">
+              {settingsState.upscale.backend === "off"
+                ? "未开启"
+                : `${settingsState.upscale.backend === "metalFx" ? "MetalFX" : settingsState.upscale.backend === "fsr31" ? "FSR 3.1" : "自动"}${settingsState.upscale.frameGen ? " · 2x 帧生成" : ""}`}
             </span>
           </div>
-          <p class="page-sub">Android（MobileGL / MobileGlues / Zink）与 iOS 统一生效，降低渲染负载同时保持画面清晰</p>
+          <p class="page-sub">
+            Apple（iOS / macOS）通过通用 MetalFX 呈现代理层支持所有渲染器（GL4ES / ANGLE / Zink / MoltenVK / Sunrise）；非 Apple 平台使用开源 AMD FSR 3.1 管线。
+          </p>
           <div class="kv kv-row">
-            <span class="kv-key">FSR 1.0 超分档位</span>
-            <span class="kv-val">推荐「质量」或「平衡」，帧率提升明显</span>
+            <span class="kv-key">超分引擎</span>
+            <span class="kv-val">自动模式：Apple 走 MetalFX，其余走 FSR 3.1</span>
           </div>
           <div class="chip-row">
-            {#each FSR_PRESETS as p (p.id)}
+            {#each UPSCALE_BACKENDS as b (b.id)}
               <button
                 class="chip"
-                class:active={gfx.fsrPreset === p.id}
-                onclick={() => void patchGfx({ fsrPreset: p.id })}
-              >{p.label}</button>
+                class:active={settingsState.upscale.backend === b.id}
+                onclick={() => void saveUpscaleSettings({ backend: b.id })}
+              >{b.label}</button>
             {/each}
           </div>
-          <div class="kv kv-row" style="margin-top:10px">
-            <span class="kv-key">RCAS 锐化强度</span>
-            <span class="kv-val">{gfx.fsrRcas} / 6</span>
-            <input
-              type="range"
-              min="0"
-              max="6"
-              step="1"
-              value={gfx.fsrRcas}
-              onchange={(e) => void patchGfx({ fsrRcas: Number((e.target as HTMLInputElement).value) })}
-              style="width:140px"
-            />
+          {#if settingsState.upscale.backend !== "off"}
+            <div class="kv kv-row" style="margin-top:10px">
+              <span class="kv-key">渲染分辨率档位</span>
+              <span class="kv-val">推荐「质量 67%」兼顾画质与帧率</span>
+            </div>
+            <div class="chip-row">
+              {#each UPSCALE_QUALITIES as q (q.id)}
+                <button
+                  class="chip"
+                  class:active={settingsState.upscale.quality === q.id}
+                  onclick={() => void saveUpscaleSettings({ quality: q.id })}
+                >{q.label}</button>
+              {/each}
+            </div>
+            <div class="kv kv-row" style="margin-top:10px">
+              <span class="kv-key">RCAS 锐化强度</span>
+              <span class="kv-val">{Math.round(settingsState.upscale.sharpness * 100)}%</span>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={settingsState.upscale.sharpness}
+                onchange={(e) => void saveUpscaleSettings({ sharpness: Number((e.target as HTMLInputElement).value) })}
+                style="width:140px"
+              />
+            </div>
+            <div class="kv kv-row" style="margin-top:10px">
+              <span class="kv-key">实验性 2x 帧生成</span>
+              <span class="kv-val">{settingsState.upscale.frameGen ? "已开启（光流插帧 + 卡顿熔断）" : "已关闭"}</span>
+              <button
+                class="btn btn-sm {settingsState.upscale.frameGen ? 'btn-primary' : 'btn-ghost'}"
+                onclick={() => void saveUpscaleSettings({ frameGen: !settingsState.upscale.frameGen })}
+              >{settingsState.upscale.frameGen ? "关闭" : "开启"}</button>
+            </div>
+            {#if settingsState.upscale.frameGen}
+              <div class="kv kv-row" style="margin-top:8px">
+                <span class="kv-key">最低原生 FPS 熔断阈值</span>
+                <span class="kv-val">低于 {settingsState.upscale.frameGenMinFps} FPS 自动停插保延迟</span>
+              </div>
+              <div class="chip-row">
+                {#each FRAME_GEN_MIN_FPS as fps (fps)}
+                  <button
+                    class="chip"
+                    class:active={settingsState.upscale.frameGenMinFps === fps}
+                    onclick={() => void saveUpscaleSettings({ frameGenMinFps: fps })}
+                  >{fps} FPS</button>
+                {/each}
+              </div>
+            {/if}
+          {/if}
+          <p class="hint">修改后将在下次启动游戏或 Sunrise 引擎时生效；关闭状态下完全零开销透传。</p>
+        </div>
+
+        <div class="card panel rise" style="--i:3">
+          <div class="card-title-row">
+            <Icon name="sliders" />
+            <h3>基础画面与后端设置</h3>
           </div>
+          <p class="page-sub">控制基础分辨率缩放、MobileGL 后端与垂直同步（旧版 FSR 1.0 已由上方统一 MetalFX / FSR 3.1 替代）</p>
           <div class="kv kv-row">
             <span class="kv-key">基础分辨率缩放</span>
             <span class="kv-val">{Math.round(gfx.resolutionScale * 100)}%</span>

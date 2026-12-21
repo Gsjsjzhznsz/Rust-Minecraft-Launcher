@@ -523,8 +523,6 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
                 "mcVersion": mc,
                 "renderer": resolved,
                 "mobileglBackend": cfg.mobilegl_backend,
-                "fsrPreset": cfg.fsr_preset,
-                "fsrScale": ios::fsr_scale_for(&cfg.fsr_preset),
                 "env": env,
             }))
         }
@@ -888,8 +886,6 @@ mod tests {
                 "jitEnabler": "stikdebug",
                 "stripUniversalJit26Script": false,
                 "mobileglBackend": "vulkan",
-                "fsrPreset": "quality",
-                "fsrRcas": 4,
                 "nativeRetina": true,
                 "unlockAfkFps": true
             }),
@@ -898,8 +894,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(updated["jitEnabler"], "stikdebug");
-        assert_eq!(updated["fsrPreset"], "quality");
-        assert_eq!(updated["fsrRcas"], 4);
 
         // iOS 26+ 携带 UniversalJIT26.js；开启剥离后不带脚本参数
         let plan26 = dispatch(
@@ -957,12 +951,10 @@ inactivityFpsLimit:30
     async fn android_fsr_controls_multiplayer_and_input() {
         let _g = test_lock();
 
-        // 1. 跨平台 FSR 1.0 + RCAS（Android mobilegl 与 iOS ios-mobilegl-moltenvk 共用）
+        // 1. 跨平台画面与统一超分环境变量（不再生成旧版 MG_FSR_* / QUARTZ_FSR_*）
         let gfx = dispatch(
             "graphics.settings_update",
             json!({
-                "fsrPreset": "balanced",
-                "fsrRcas": 4,
                 "resolutionScale": 0.9,
                 "mobileglBackend": "vulkan",
                 "vsync": false,
@@ -972,12 +964,10 @@ inactivityFpsLimit:30
         )
         .await
         .unwrap();
-        assert_eq!(gfx["fsrPreset"], "balanced");
-        assert_eq!(gfx["fsrRcas"], 4);
         assert_eq!(gfx["maxFps"], 120);
         let env_android = graphics::build_graphics_launch_env(&graphics::load(), "mobilegl");
-        assert!(env_android.iter().any(|(k, v)| k == "QUARTZ_FSR_ENABLED" && v == "1"));
-        assert!(env_android.iter().any(|(k, v)| k == "MG_FSR_ENABLE" && v == "1"));
+        assert!(!env_android.iter().any(|(k, _)| k == "QUARTZ_FSR_ENABLED" || k == "MG_FSR_ENABLE"));
+        assert!(env_android.iter().any(|(k, _)| k == "QUARTZ_UPSCALE_BACKEND"));
         assert!(env_android.iter().any(|(k, v)| k == "MOBILEGL_BACKEND_TYPE" && v == "DirectVulkan"));
 
         // 2. 现代控件主题、预设与导入导出

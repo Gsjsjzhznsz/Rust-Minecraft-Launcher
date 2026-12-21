@@ -1208,15 +1208,11 @@ const commands: Record<string, Cmd> = {
     if (!store.__qzMock) {
       store.__qzMock = {
         gfx: {
-          fsrPreset: "off",
-          fsrRcas: 2,
           resolutionScale: 1.0,
           mobileglBackend: "vulkan",
           vsync: true,
           maxFps: 0,
           nativeRetina: true,
-          fsrScale: 1.0,
-          rcasSharpness: 0.33,
         },
         theme: {
           presetStyle: "frosted_glass",
@@ -1257,8 +1253,6 @@ const commands: Record<string, Cmd> = {
         balanced: 0.59,
         performance: 0.5,
       };
-      next.fsrScale = scaleMap[String(next.fsrPreset ?? "off")] ?? 1.0;
-      next.rcasSharpness = Math.round((Number(next.fsrRcas ?? 2) / 6) * 100) / 100;
       m.gfx = next;
       return { ...next };
     }

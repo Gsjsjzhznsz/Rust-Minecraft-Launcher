@@ -475,6 +475,7 @@ pub fn api() -> super::egl::EglApi {
             swap_interval: Some(std::mem::transmute(sim_swap_interval as *const c_void)),
             query_surface: Some(std::mem::transmute(sim_query_surface as *const c_void)),
             get_error: Some(std::mem::transmute(sim_get_error as *const c_void)),
+            get_proc_address: None,
         }
     }
 }
