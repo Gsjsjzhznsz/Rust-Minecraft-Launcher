@@ -38,7 +38,7 @@ static void qIndexedPrepare(void *lib) {
     indexed.indexed=dlsym(lib,"glGetIntegeri_v");
     indexed.integer(0x8869,&indexed.maximum);
     indexed.available=indexed.maximum>0 && indexed.maximum<=32;
-    LOG("Q13I INDEX max_attributes=%d enabled=%d",indexed.maximum,indexed.available);
+    LOG("Q13J INDEX max_attributes=%d enabled=%d",indexed.maximum,indexed.available);
 }
 static int qIndexAttr(unsigned i,unsigned key) {
     int value=0;
@@ -113,7 +113,7 @@ static void qIndexedBase(unsigned mode,int count,unsigned type,const void *indic
     if(indexed.logged<24 && (indexed.logged<6 || (mask&~indexed.seen))) {
         indexed.seen|=mask;
         indexed.logged++;
-        LOG("Q13I INDEX vao=%d attrs=%x integer=%x base=%d count=%d",vao,mask,integers,base,count);
+        LOG("Q13J INDEX vao=%d attrs=%x integer=%x base=%d count=%d",vao,mask,integers,base,count);
     }
     return;
 native:

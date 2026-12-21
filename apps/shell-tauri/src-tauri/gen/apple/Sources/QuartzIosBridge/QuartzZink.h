@@ -41,7 +41,7 @@ static unsigned qzSwap(void *d,void *s) {
             ++qa.frame; ++qz.frames;
             if(qr.count && (qr.count==1 || qr.count%120==0)) {
                 double divisor=qr.count*1e6;
-                LOG("Q13I ZINK_PBO n=%u enqueue_ms=%.3f map_ms=%.3f present_ms=%.3f",
+                LOG("Q13J ZINK_PBO n=%u enqueue_ms=%.3f map_ms=%.3f present_ms=%.3f",
                     qr.count,qr.enqueue/divisor,qr.wait/divisor,qr.present/divisor);
                 if(perf.out) fprintf(perf.out,"ZINK_PBO n=%u enqueue_ms=%.3f map_ms=%.3f present_ms=%.3f\n",
                     qr.count,qr.enqueue/divisor,qr.wait/divisor,qr.present/divisor);
@@ -50,14 +50,14 @@ static unsigned qzSwap(void *d,void *s) {
             return shown!=0;
         }
         qr.enabled=0;
-        LOG("Q13I ZINK_PBO failed, reverting to glFinish");
+        LOG("Q13J ZINK_PBO failed, reverting to glFinish");
     }
     qz.finish();
     uint64_t ready=quartzNowNs();
     qa.frame++;
     int ok=qz.show(s,qz.pixels,qz.width,qz.height,0);
     if(++qz.frames<=3 || !(qz.frames%300) || !ok)
-        LOG("Q13I ZINK_PRESENT frame=%d finish_ms=%.2f copy_ms=%.2f ok=%d",qz.frames,
+        LOG("Q13J ZINK_PRESENT frame=%d finish_ms=%.2f copy_ms=%.2f ok=%d",qz.frames,
             (ready-start)/1e6,(quartzNowNs()-ready)/1e6,ok);
     return ok;
 }
@@ -65,10 +65,10 @@ int quartzRunOSMesa(const char *driver,void *view,int width,int height,int refre
                   QShowPixels show,QuartzGLCheck check,void *user) {
     if(!view || !show || !check || width<2 || height<2 || width>16384 || height>16384) return -40;
     memset(&qz,0,sizeof qz);
-    LOG("Q13I ZINK_BEGIN %dx%d",width,height);
+    LOG("Q13J ZINK_BEGIN %dx%d",width,height);
     setenv("GALLIUM_DRIVER",driver,1);
     void *lib=dlopen(path,RTLD_NOW|RTLD_LOCAL);
-    if(!lib){LOG("Q13I ZINK_LOAD %s",dlerror());return -41;}
+    if(!lib){LOG("Q13J ZINK_LOAD %s",dlerror());return -41;}
 #define ZSYM(fn) dlsym(lib,#fn)
     void *(*create)(const int *,void *)=ZSYM(OSMesaCreateContextAttribs);
     void (*destroy)(void *)=ZSYM(OSMesaDestroyContext);
@@ -85,12 +85,12 @@ int quartzRunOSMesa(const char *driver,void *view,int width,int height,int refre
 #undef ZSYM
     if(!create || !destroy || !store || !string || !integer || !clearColor || !clear ||
        !del || !qz.current || !qz.make || !qz.proc || !qz.finish) {
-        LOG("Q13I ZINK_SYMBOL missing required OSMesa or GL export");return -42;
+        LOG("Q13J ZINK_SYMBOL missing required OSMesa or GL export");return -42;
     }
     // BGRA, depth 24, stencil 8, core profile 3.3 minimum.
     const int attrs[]={0x22,0x1,0x30,24,0x31,8,0x33,0x34,0x36,3,0x37,3,0};
     qz.ctx=create(attrs,NULL);
-    if(!qz.ctx){LOG("Q13I ZINK_CONTEXT creation failed");return -43;}
+    if(!qz.ctx){LOG("Q13J ZINK_CONTEXT creation failed");return -43;}
     qz.width=width; qz.height=height; qz.view=view; qz.show=show;
     qz.pixels=calloc((size_t)width*height,4);
     int result=-44;
@@ -98,18 +98,18 @@ int quartzRunOSMesa(const char *driver,void *view,int width,int height,int refre
     store(0x10,width);store(0x11,0);
     const char *renderer=string(0x1F01);
     int limit=0;integer(0x8C2B,&limit);
-    LOG("Q13I ZINK_GL renderer=%s version=%s glsl=%s max_texels=%d",renderer?renderer:"?",string(0x1F02),string(0x8B8C),limit);
+    LOG("Q13J ZINK_GL renderer=%s version=%s glsl=%s max_texels=%d",renderer?renderer:"?",string(0x1F02),string(0x8B8C),limit);
     if(!renderer || !strstr(renderer,driver)) {
         result=-45;goto done;
     }
     clearColor(1,0,0,1);clear(0x4000);qz.finish();
-    LOG("Q13I ZINK_BGRA pixel=%02x%02x%02x%02x",qz.pixels[0],qz.pixels[1],qz.pixels[2],qz.pixels[3]);
+    LOG("Q13J ZINK_BGRA pixel=%02x%02x%02x%02x",qz.pixels[0],qz.pixels[1],qz.pixels[2],qz.pixels[3]);
     if(qz.pixels[2]!=255 || qz.pixels[0]!=0){result=-46;goto done;}
     qrPrepare(lib);
-    LOG("Q13I ZINK_PBO enabled=%u bytes=%lld",qr.enabled,(long long)qr.size*2);
+    LOG("Q13J ZINK_PBO enabled=%u bytes=%lld",qr.enabled,(long long)qr.size*2);
     clearColor(0,0,0,0);clear(0x4000);
-    qPrepareTiming(lib);
-    qaPrepare(lib); LOG("Q13I ATLAS enabled=%d",qa.ready);
+    qPrepareTiming(lib,1);
+    qaPrepare(lib); LOG("Q13J ATLAS enabled=%d",qa.ready);
     QuartzFrame f={
 #ifdef __APPLE__
         .capture=quartzCapture,.title=quartzWindowTitle,.paste=quartzPaste,
@@ -121,20 +121,20 @@ int quartzRunOSMesa(const char *driver,void *view,int width,int height,int refre
         .drain=quartzDrain,.poll=pollFrame,.present=presentFrame
     };
     result=check(user,&f);
-    LOG("Q13I EXIT game returned status=%d",result);
+    LOG("Q13J EXIT game returned status=%d",result);
     if(result==1 && !f.frames) result=-26;
     if(f.pending) pojavRewindEvents();
     if(perf.out && perf.window.count && f.frames) perfReport(&f,f.previousNs,f.frames);
 done:
-    LOG("Q13I ATLAS queued=%u submitted=%u direct=%u",qa.queued,qa.sent,qa.miss);
+    LOG("Q13J ATLAS queued=%u submitted=%u direct=%u",qa.queued,qa.sent,qa.miss);
     qaDrop(0);
     perfEnd();
-    LOG("Q13I ZINK_END result=%d frames=%d",result,qz.frames);
-    LOG("Q13I EXIT context destroy begin");
+    LOG("Q13J ZINK_END result=%d frames=%d",result,qz.frames);
+    LOG("Q13J EXIT context destroy begin");
     if(qr.del && qr.ids[0] && qz.current()==qz.ctx) qr.del(2,qr.ids);
     memset(&qr,0,sizeof qr);
     destroy(qz.ctx); free(qz.pixels);
-    LOG("Q13I EXIT context destroy end");
+    LOG("Q13J EXIT context destroy end");
     memset(&qz,0,sizeof qz);
     return result;
 }

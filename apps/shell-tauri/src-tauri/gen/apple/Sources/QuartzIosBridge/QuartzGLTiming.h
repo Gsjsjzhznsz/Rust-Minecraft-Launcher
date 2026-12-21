@@ -7,6 +7,8 @@ enum { QIdle, QUpload, QBlit, QWait, QMapRange, QClear, QAllocate, QTexture, QCo
 static const char *const qStageNames[]={"other","upload","blit","sync","map","clear","allocate","texture","copy"};
 static atomic_int qCurrentStage;
 static _Thread_local struct {
+    uint64_t storageBytes,mapBytes,copyBytes,subBytes;
+    unsigned storageCalls,persistent,unsync,nullMaps,timeouts,failedWaits;
     unsigned calls[QStages],bins[5];
     uint64_t draws,elements,ns[QStages],bytes,unalignedNs,peakUploadNs;
     unsigned unaligned,slowUploads,peakTarget;
@@ -20,6 +22,11 @@ static struct {
     void (*blit)(int,int,int,int,int,int,int,int,unsigned,unsigned);
     unsigned (*wait)(void *,unsigned,uint64_t);
     void *(*map)(unsigned,ptrdiff_t,ptrdiff_t,unsigned);
+    int zink;
+    void (*namedStorage)(unsigned,ptrdiff_t,const void *,unsigned);
+    void *(*namedMap)(unsigned,ptrdiff_t,ptrdiff_t,unsigned);
+    void (*namedSub)(unsigned,ptrdiff_t,ptrdiff_t,const void *);
+    void (*namedCopy)(unsigned,unsigned,ptrdiff_t,ptrdiff_t,ptrdiff_t);
     void (*clear)(unsigned);
     void (*bufferData)(unsigned,ptrdiff_t,const void *,unsigned);
     void (*texSubImage2D)(unsigned,int,int,int,int,int,unsigned,unsigned,const void *);
@@ -70,8 +77,43 @@ static void qTimedBlit(int x,int y,int r,int b,int dx,int dy,int dr,int db,unsig
 static unsigned qTimedWait(void *sync,unsigned flags,uint64_t timeout) {
     uint64_t t=qStart(QWait);
     unsigned result=qTimingGL.wait(sync,flags,timeout);
+    qTiming.timeouts+=result==0x911B; // GL_TIMEOUT_EXPIRED
+    qTiming.failedWaits+=result==0x911D; // GL_WAIT_FAILED
     qEnd(QWait,t);
     return result;
+}
+// DSA arguments are object names, never binding targets. Count traffic only.
+// Storage requests are cumulative per window, not resident memory.
+static void qNamedStorage(unsigned id,ptrdiff_t n,const void *data,unsigned flags) {
+    uint64_t t=qStart(QAllocate);
+    qTimingGL.namedStorage(id,n,data,flags);
+    qEnd(QAllocate,t);
+    qTiming.storageCalls++;
+    if(n>0) qTiming.storageBytes+=n;
+}
+static void *qNamedMap(unsigned id,ptrdiff_t off,ptrdiff_t n,unsigned flags) {
+    uint64_t t=qStart(QMapRange);
+    void *p=qTimingGL.namedMap(id,off,n,flags);
+    qEnd(QMapRange,t);
+    if(!p) qTiming.nullMaps++;
+    else {
+        if(n>0) qTiming.mapBytes+=n;
+        qTiming.persistent+=!!(flags&0x40);
+        qTiming.unsync+=!!(flags&0x20);
+    }
+    return p;
+}
+static void qNamedSub(unsigned id,ptrdiff_t off,ptrdiff_t n,const void *data) {
+    uint64_t t=qStart(QUpload);
+    qTimingGL.namedSub(id,off,n,data);
+    qEnd(QUpload,t);
+    if(n>0) {qTiming.subBytes+=n;qTiming.bytes+=n;}
+}
+static void qNamedCopy(unsigned src,unsigned dst,ptrdiff_t a,ptrdiff_t b,ptrdiff_t n) {
+    uint64_t t=qStart(QCopy);
+    qTimingGL.namedCopy(src,dst,a,b,n);
+    qEnd(QCopy,t);
+    if(n>0) qTiming.copyBytes+=n;
 }
 static void *qTimedRange(unsigned target,ptrdiff_t offset,ptrdiff_t size,unsigned flags) {
     uint64_t t=qStart(QMapRange);
@@ -151,7 +193,12 @@ static void qTimedDrawElementsInstancedBaseVertex(unsigned mode,int n,unsigned t
 }
 // Initialize before publishing the context, never rewrite dispatch slots
 // while LWJGL can use them. Leave foreign or missing entry points alone.
-static inline void qPrepareTiming(void *lib) {
+static inline void qPrepareTiming(void *lib,int zink) {
+    qTimingGL.zink=zink;
+    qTimingGL.namedStorage=dlsym(lib,"glNamedBufferStorage");
+    qTimingGL.namedMap=dlsym(lib,"glMapNamedBufferRange");
+    qTimingGL.namedSub=dlsym(lib,"glNamedBufferSubData");
+    qTimingGL.namedCopy=dlsym(lib,"glCopyNamedBufferSubData");
     qTimingGL.upload=dlsym(lib,"glBufferSubData");
     qTimingGL.blit=dlsym(lib,"glBlitFramebuffer");
     qTimingGL.wait=dlsym(lib,"glClientWaitSync");
@@ -170,6 +217,10 @@ static inline void qPrepareTiming(void *lib) {
 static void *qTimedBackend(const char *name,void *original,int translate) {
     if(original) {
 #define TIMED(symbol,slot,wrapper) if(original==(void *)qTimingGL.slot && !strcmp(name,#symbol)) return (void *)wrapper;
+        if(!translate) { TIMED(glNamedBufferStorage,namedStorage,qNamedStorage) }
+        if(!translate) { TIMED(glMapNamedBufferRange,namedMap,qNamedMap) }
+        if(!translate) { TIMED(glNamedBufferSubData,namedSub,qNamedSub) }
+        if(!translate) { TIMED(glCopyNamedBufferSubData,namedCopy,qNamedCopy) }
         TIMED(glBufferSubData,upload,qTimedUpload)
         TIMED(glBlitFramebuffer,blit,qTimedBlit)
         TIMED(glClientWaitSync,wait,qTimedWait)
@@ -192,12 +243,12 @@ static void *qTimedResolve(const char *name,void *original) {return qTimedBacken
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q13I GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q13J GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q13I UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q13J UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);

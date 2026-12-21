@@ -2,6 +2,7 @@
 #include "QuartzFrame.h"
 #include "QuartzInput.h"
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 static int admitted;
@@ -33,6 +34,25 @@ static int run(void *user,QuartzFrame *f) {
     void (*get)(unsigned,int,unsigned,unsigned,void *)=f->resolve("glGetTexImage",NULL);
     unsigned (*error)(void)=f->resolve("glGetError",NULL);
     assert(gen && bind && image && sub && get && error);
+    void (*create)(int,unsigned *)=f->resolve("glCreateBuffers",NULL);
+    void (*storage)(unsigned,ptrdiff_t,const void *,unsigned)=f->resolve("glNamedBufferStorage",NULL);
+    void (*update)(unsigned,ptrdiff_t,ptrdiff_t,const void *)=f->resolve("glNamedBufferSubData",NULL);
+    void (*copy)(unsigned,unsigned,ptrdiff_t,ptrdiff_t,ptrdiff_t)=f->resolve("glCopyNamedBufferSubData",NULL);
+    void *(*map)(unsigned,ptrdiff_t,ptrdiff_t,unsigned)=f->resolve("glMapNamedBufferRange",NULL);
+    unsigned char (*unmap)(unsigned)=f->resolve("glUnmapNamedBuffer",NULL);
+    void (*drop)(int,const unsigned *)=f->resolve("glDeleteBuffers",NULL);
+    assert(create && storage && update && copy && map && unmap && drop);
+    unsigned ids[2],pattern=0x13245768;
+    create(2,ids);
+    storage(ids[0],32,NULL,0x0100);
+    storage(ids[1],32,NULL,1);
+    update(ids[0],4,4,&pattern);
+    copy(ids[0],ids[1],4,8,4);
+    void *mapped=map(ids[1],8,4,1);
+    assert(mapped && !memcmp(mapped,&pattern,4));
+    assert(unmap(ids[1]));
+    drop(2,ids);
+    assert(!error());
     unsigned tex,raw[256],result[256];
     unsigned cold[4];
     gen(4,cold);

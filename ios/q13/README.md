@@ -73,3 +73,12 @@ GLFW 3.4.1 只允许游戏探测 Frameworks/libvulkan.1.dylib。当前不随包�
 Q13H 的两轮 26.2 均确认 Zink 并保存退出。两轮 26.3 都在加载 VMA 时终止。原先只在 GLFW 下配置独立加载器，遗漏了 SDL3。现在加载器选项与 lwjgl-vulkan 模块使用同一条件，窗口选择独立。核对 NativeLibrariesBootstrap，26.3 在 Vulkan 可用时才额外检查三库，26.4 和 26.4.1 无条件加载 shaderc 与 SPVC，仅 VMA 随 Vulkan 可用性变化。保留原有 SDL 着色器路径。
 
 核验依赖报告 GAME_GRAPHICS 的 vulkan_loader=libvulkan.1.dylib、dedicated_present=false 和 SDL3 下的两项 override=true，再对照 ZINK_GL、SHADER_READY、存档完成及退出记录。加载器配置不代表最终渲染成功。
+
+## Q13J · 提交队列对照与内存审查
+
+Q13I 四份 26.3 / 26.4.1 记录中，进程峰值 3010–3389 MiB，未收到内存警告。一次 17 秒采样间隔与后台时间重叠。细线没有帧级标记，不能与内存、GC 或特定区块建立时间关联。
+
+- QuartzUploads 的 staged buffer 设置面向 ANGLE。Zink 使用独立 GL 分派。四轮 ATLAS_TOTAL queued 和 mirror_bytes 均为零。双 PBO 总计约 5.75–8.68 MiB，不包含 Mesa、Metal 内部副本和在途资源。
+- Q13G 的 1.20.1 对比 1.21.11，两组进程峰值均相差数 GiB，堆 used 峰值仅相差 256 / 348 MiB。默认 malloc zone 统计范围有限，不能代替整个进程，Metal、堆和 footprint 不可相加。保留堆上限、G1、内存警告处理和脚本，避免引入更多变量。
+- 对照 Prisma2 ZinkConfig.m 的 GL 线程开关。Q13J 将 mesa_glthread 默认值改为 false，保留外部覆盖，日志只代表请求值。与 Q13I 同场景比较。若细线仍在，优先核对区块缓冲复用、同步结果和录屏中的几何形状。若仅帧率回退且两项目标均无改善，恢复 Q13I 的提交设置。
+- ZINK_BUFFERS 仅统计经过解析器的命名缓冲调用及客户端等待结果。每窗口累计请求字节数不能用作常驻内存估算。零超时轮询返回 TIMEOUT 可以正常，WAIT_FAILED 和空映射单独检查。探针不改写数据和同步参数。Linux OSMesa 测试覆盖命名缓冲写入、跨偏移复制、映射读取与像素回读，不验证 iOS 驱动。

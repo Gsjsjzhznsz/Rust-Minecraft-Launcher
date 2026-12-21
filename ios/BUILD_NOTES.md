@@ -1,3 +1,9 @@
+## Quartz iOS · Q13J
+
+- Zink 对照测试，默认关闭 Mesa GL 提交线程。保留双 PBO、图集合并、Java 堆预算和呈现方式。ZINK_BUFFERS 新增命名缓冲区流量与同步结果，分配请求总量不代表实时占用。
+- 原版 26.4.1、Java 25、Zink，保持原画质和视距。静止 15 秒，沿相同路线移动一分钟，观察是否闪现细线。再用 1.20.1、Java 17、独立测试世界对照内存，出现警告或持续快速增长时提前保存退出。
+- 分版本导出 quartz-probe.log、quartz-q13j-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-对应版本.log。记录闪线大致时间和是否随转向移动。
+
 ## Quartz iOS · Q13I
 
 - 将游戏 Vulkan 探测与 Mesa 内部 MoltenVK 的隔离扩展到 SDL3。保留 SDL3 的 shaderc 和 SPVC 绑定，依赖报告新增 GAME_GRAPHICS，记录 JVM 实际收到的加载器设置。

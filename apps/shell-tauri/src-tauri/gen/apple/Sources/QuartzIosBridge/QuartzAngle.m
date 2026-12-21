@@ -42,7 +42,7 @@ static int quartzShowPixels(void *opaque,const void *src,int w,int h,int bottomU
         id<MTLCommandBuffer> last=blit->pending[slot];
         [last waitUntilCompleted];
         if(last.status==MTLCommandBufferStatusError){
-            LOG(@"Q13I ZINK_BLIT %@",last.error);
+            LOG(@"Q13J ZINK_BLIT %@",last.error);
             return 0;
         }
         NSUInteger row=(NSUInteger)w*4, stride=(row+255)&~(NSUInteger)255;
@@ -56,7 +56,7 @@ static int quartzShowPixels(void *opaque,const void *src,int w,int h,int bottomU
         id<CAMetalDrawable> drawable=[blit->layer nextDrawable];
         if(!drawable) return 1; // transient background transition
         if(drawable.texture.width!=(NSUInteger)w || drawable.texture.height!=(NSUInteger)h) {
-            LOG(@"Q13I ZINK_SIZE drawable mismatch");
+            LOG(@"Q13J ZINK_SIZE drawable mismatch");
             return 0;
         }
         id<MTLCommandBuffer> command=[blit->queue commandBuffer];
@@ -76,7 +76,7 @@ static int startZink(CAMetalLayer *layer,int refresh,NSString *dir,QuartzGLCheck
     NSString *file=[dir stringByAppendingPathComponent:@"libMoltenVK.dylib"];
     void *vk=dlopen(file.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
     if(!vk || !dlsym(vk,"vkGetInstanceProcAddr")){
-        LOG(@"Q13I ZINK_DEP MoltenVK %s",dlerror());return -47;
+        LOG(@"Q13J ZINK_DEP MoltenVK %s",dlerror());return -47;
     }
     __attribute__((objc_precise_lifetime)) QuartzBlit *blit=[QuartzBlit new];
     blit->layer=layer;
