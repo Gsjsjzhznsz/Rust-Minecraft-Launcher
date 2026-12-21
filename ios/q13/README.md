@@ -67,3 +67,9 @@ Q13G 两份 26.2 报告分别止于 loadVma 和 loadSpvc。对照 26.2 客户端
 GLFW 3.4.1 只允许游戏探测 Frameworks/libvulkan.1.dylib。当前不随包分发该独立加载器，预期游戏捕获探测失败并继续 OpenGL。检查实际主菜单、存档和 GL_RENDERER，单看加载警告无法判定失败。SDL 的 shaderc/SPVC 及 Mesa 绝对路径不变。
 
 保存停顿样本在保存开始至区块落盘之间发生 56 秒监控空窗，前后有内存警告。WATCH_GAP 的 process_cpu_s 为所有线程累计 CPU 秒数之差，可超过时长，负值表示采样失败。接近零说明进程几乎没有执行，无法单凭该值区分调试器暂停、调度或全线程等待。另查 MEMORY_TRIM duration_ms 与 GC 日志，不把内存警告直接等同于进程被杀。
+
+## Q13I · SDL3 与 GLFW 共用加载器策略
+
+Q13H 的两轮 26.2 均确认 Zink 并保存退出。两轮 26.3 都在加载 VMA 时终止。原先只在 GLFW 下配置独立加载器，遗漏了 SDL3。现在加载器选项与 lwjgl-vulkan 模块使用同一条件，窗口选择独立。核对 NativeLibrariesBootstrap，26.3 在 Vulkan 可用时才额外检查三库，26.4 和 26.4.1 无条件加载 shaderc 与 SPVC，仅 VMA 随 Vulkan 可用性变化。保留原有 SDL 着色器路径。
+
+核验依赖报告 GAME_GRAPHICS 的 vulkan_loader=libvulkan.1.dylib、dedicated_present=false 和 SDL3 下的两项 override=true，再对照 ZINK_GL、SHADER_READY、存档完成及退出记录。加载器配置不代表最终渲染成功。

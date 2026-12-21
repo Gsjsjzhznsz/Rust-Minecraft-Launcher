@@ -1,3 +1,9 @@
+## Quartz iOS · Q13I
+
+- 将游戏 Vulkan 探测与 Mesa 内部 MoltenVK 的隔离扩展到 SDL3。保留 SDL3 的 shaderc 和 SPVC 绑定，依赖报告新增 GAME_GRAPHICS，记录 JVM 实际收到的加载器设置。
+- 原版 Java 25、Zink，先 26.3 再 26.4.1。观察菜单、文字、水面和云，移动约一分钟，保存并退出。若加载失败保留本次日志后再换版本。
+- 按版本导出 quartz-probe.log、quartz-q13i-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-对应版本.log。
+
 ## Quartz iOS · Q13H
 
 - 隔离 GLFW 3.4.1 的 Vulkan 探测与 Mesa 内部 MoltenVK。保留 SDL、OpenGL 呈现、堆预算与 JIT 脚本。监控中断时记录进程 CPU 时间和剩余额度，记录内存回收耗时。
