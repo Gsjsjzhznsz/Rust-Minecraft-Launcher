@@ -1622,6 +1622,9 @@ typedef bool (*qz_fn_SDL_WaitEvent)(QzSdlEvent *);
 
 static void *gQzSdlCapturedWindow = NULL;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
+static volatile BOOL gQzSdlMouseGrab = NO;
+static volatile BOOL gQzSdlKeyboardGrab = NO;
+static volatile BOOL gQzSdlCursorVisible = YES;
 static volatile BOOL gQzAppBackgrounded = NO;
 static volatile BOOL gQzSdlTextInputActive = NO;
 static void *gQzSdlSyncedWindow = NULL;
@@ -1806,9 +1809,82 @@ static uint64_t qz_hook_SDL_GetWindowFlags(void *window) {
     return (f | 0x200ull) & ~0x40ull & ~0x4ull;
 }
 
+// iOS UIKit 的原生 SDL_SetWindowRelativeMouseMode 会返回 false ("That operation is not supported")，
+// 导致 MC 26.4 MouseHandler 反复报错且视角抓取异常；由 Quartz 触摸层接管相对鼠标模式并直接返回 true。
 static bool qz_hook_SDL_SetWindowRelativeMouseMode(void *window, bool enabled) {
+    (void)window;
     gQzSdlRelativeMouseMode = enabled ? YES : NO;
-    return gQzRealSdlSetRelMode ? gQzRealSdlSetRelMode(window, enabled) : true;
+    return true;
+}
+
+static bool qz_hook_SDL_GetWindowRelativeMouseMode(void *window) {
+    (void)window;
+    return gQzSdlRelativeMouseMode ? true : false;
+}
+
+static bool qz_hook_SDL_SetWindowMouseGrab(void *window, bool grabbed) {
+    (void)window;
+    gQzSdlMouseGrab = grabbed ? YES : NO;
+    return true;
+}
+
+static bool qz_hook_SDL_GetWindowMouseGrab(void *window) {
+    (void)window;
+    return gQzSdlMouseGrab ? true : false;
+}
+
+static bool qz_hook_SDL_SetWindowKeyboardGrab(void *window, bool grabbed) {
+    (void)window;
+    gQzSdlKeyboardGrab = grabbed ? YES : NO;
+    return true;
+}
+
+static bool qz_hook_SDL_GetWindowKeyboardGrab(void *window) {
+    (void)window;
+    return gQzSdlKeyboardGrab ? true : false;
+}
+
+static bool qz_hook_SDL_HideCursor(void) {
+    gQzSdlCursorVisible = NO;
+    return true;
+}
+
+static bool qz_hook_SDL_ShowCursor(void) {
+    gQzSdlCursorVisible = YES;
+    return true;
+}
+
+static bool qz_hook_SDL_CursorVisible(void) {
+    return gQzSdlCursorVisible ? true : false;
+}
+
+static void quartz_sdl3_point_to_sdl_coords(CGPoint pt, CGSize viewBounds, float *outX, float *outY, float *outScaleX, float *outScaleY);
+static CGSize quartz_active_overlay_bounds_size(void);
+static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat relPtY);
+
+static uint32_t qz_hook_SDL_GetMouseState(float *x, float *y) {
+    float sx = 0.0f, sy = 0.0f;
+    quartz_sdl3_point_to_sdl_coords(gQuartzCursorPt, quartz_active_overlay_bounds_size(), &sx, &sy, NULL, NULL);
+    if (x) *x = sx;
+    if (y) *y = sy;
+    return gQzSdlMouseButtonMask;
+}
+
+static void qz_hook_SDL_WarpMouseInWindow(void *window, float x, float y) {
+    CGSize bsz = quartz_active_overlay_bounds_size();
+    int ww = 0, wh = 0;
+    void *win = window ? window : quartz_sdl3_primary_window();
+    if (win && gQzSdlGetWindowSize && gQzSdlGetWindowSize(win, &ww, &wh) && ww > 0 && wh > 0) {
+        quartz_sdl3_scale_dim(&ww, &wh, NO);
+        CGFloat ptX = (CGFloat)x * (bsz.width / (CGFloat)ww);
+        CGFloat ptY = (CGFloat)y * (bsz.height / (CGFloat)wh);
+        gQuartzCursorPt = CGPointMake(MIN(MAX(0.0, ptX), MAX(1.0, bsz.width)),
+                                      MIN(MAX(0.0, ptY), MAX(1.0, bsz.height)));
+        gQuartzCursorInit = YES;
+        if (!gQzSdlRelativeMouseMode) {
+            quartz_sdl3_push_mouse_motion_pt(gQuartzCursorPt, 0.0, 0.0);
+        }
+    }
 }
 
 // iOS 文本输入由 QuartzControlsOverlay 的隐藏 UITextField + quartz_ios_sdl3_send_text 接管。
@@ -2004,6 +2080,36 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     if (strcmp(name, "SDL_SetWindowRelativeMouseMode") == 0) {
         if (!gQzRealSdlSetRelMode) gQzRealSdlSetRelMode = (qz_fn_SDL_SetWindowRelativeMouseMode)real;
         return (void *)qz_hook_SDL_SetWindowRelativeMouseMode;
+    }
+    if (strcmp(name, "SDL_GetWindowRelativeMouseMode") == 0) {
+        return (void *)qz_hook_SDL_GetWindowRelativeMouseMode;
+    }
+    if (strcmp(name, "SDL_SetWindowMouseGrab") == 0) {
+        return (void *)qz_hook_SDL_SetWindowMouseGrab;
+    }
+    if (strcmp(name, "SDL_GetWindowMouseGrab") == 0) {
+        return (void *)qz_hook_SDL_GetWindowMouseGrab;
+    }
+    if (strcmp(name, "SDL_SetWindowKeyboardGrab") == 0) {
+        return (void *)qz_hook_SDL_SetWindowKeyboardGrab;
+    }
+    if (strcmp(name, "SDL_GetWindowKeyboardGrab") == 0) {
+        return (void *)qz_hook_SDL_GetWindowKeyboardGrab;
+    }
+    if (strcmp(name, "SDL_HideCursor") == 0) {
+        return (void *)qz_hook_SDL_HideCursor;
+    }
+    if (strcmp(name, "SDL_ShowCursor") == 0) {
+        return (void *)qz_hook_SDL_ShowCursor;
+    }
+    if (strcmp(name, "SDL_CursorVisible") == 0) {
+        return (void *)qz_hook_SDL_CursorVisible;
+    }
+    if (strcmp(name, "SDL_GetMouseState") == 0) {
+        return (void *)qz_hook_SDL_GetMouseState;
+    }
+    if (strcmp(name, "SDL_WarpMouseInWindow") == 0) {
+        return (void *)qz_hook_SDL_WarpMouseInWindow;
     }
     if (strcmp(name, "SDL_StartTextInput") == 0) {
         if (!gQzRealSdlStartTextInput) gQzRealSdlStartTextInput = (qz_fn_SDL_StartTextInput)real;
@@ -2594,11 +2700,34 @@ static uint32_t quartz_glfw_to_sdl_scancode(int glfw) {
         case 44:  return 54;  // Comma
         case 46:  return 55;  // Period
         case 47:  return 56;  // Slash
+        case 260: return 73;  // Insert
         case 268: return 74;  // Home
-        case 280: return 75;  // PageUp
+        case 266: return 75;  // PageUp
         case 261: return 76;  // Delete
         case 269: return 77;  // End
-        case 281: return 78;  // PageDown
+        case 267: return 78;  // PageDown
+        case 280: return 57;  // CapsLock
+        case 281: return 71;  // ScrollLock
+        case 282: return 83;  // NumLock
+        case 283: return 70;  // PrintScreen
+        case 284: return 72;  // Pause
+        case 320: return 98;  // KP 0
+        case 321: return 89;  // KP 1
+        case 322: return 90;  // KP 2
+        case 323: return 91;  // KP 3
+        case 324: return 92;  // KP 4
+        case 325: return 93;  // KP 5
+        case 326: return 94;  // KP 6
+        case 327: return 95;  // KP 7
+        case 328: return 96;  // KP 8
+        case 329: return 97;  // KP 9
+        case 330: return 99;  // KP Decimal
+        case 331: return 84;  // KP Divide
+        case 332: return 85;  // KP Multiply
+        case 333: return 86;  // KP Subtract
+        case 334: return 87;  // KP Add
+        case 335: return 88;  // KP Enter
+        case 336: return 103; // KP Equal
         case 262: return 79;  // Right
         case 263: return 80;  // Left
         case 264: return 81;  // Down
@@ -2696,7 +2825,7 @@ void quartz_ios_sdl3_send_key(int glfwKey, int action) {
     ev.key.key = quartz_sdl3_keycode_from_scancode(sc);
     ev.key.mod = gQzSdlGetModState ? gQzSdlGetModState() : gQzSdlVirtualMods;
     ev.key.down = down;
-    ev.key.repeat = false;
+    ev.key.repeat = (action == 2);
     quartz_sdl3_push_event(&ev);
 }
 
@@ -2708,7 +2837,7 @@ static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat
     memset(&ev, 0, sizeof(ev));
     ev.motion.type = 0x400u; // SDL_EVENT_MOUSE_MOTION
     ev.motion.windowID = quartz_sdl3_primary_window_id();
-    ev.motion.which = 0;
+    ev.motion.which = 1;
     ev.motion.state = gQzSdlMouseButtonMask;
     ev.motion.x = x;
     ev.motion.y = y;
@@ -2725,7 +2854,7 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
     memset(&ev, 0, sizeof(ev));
     ev.motion.type = 0x400u; // SDL_EVENT_MOUSE_MOTION
     ev.motion.windowID = quartz_sdl3_primary_window_id();
-    ev.motion.which = 0;
+    ev.motion.which = 1;
     ev.motion.state = gQzSdlMouseButtonMask;
     ev.motion.x = x;
     ev.motion.y = y;
@@ -2750,7 +2879,7 @@ void quartz_ios_sdl3_send_mouse_button(int glfwButton, int action) {
     memset(&ev, 0, sizeof(ev));
     ev.button.type = down ? 0x401u : 0x402u; // SDL_EVENT_MOUSE_BUTTON_DOWN / UP
     ev.button.windowID = quartz_sdl3_primary_window_id();
-    ev.button.which = 0;
+    ev.button.which = 1;
     ev.button.button = sdlBtn;
     ev.button.down = down;
     ev.button.clicks = 1;
@@ -2767,7 +2896,7 @@ void quartz_ios_sdl3_send_scroll(double dx, double dy) {
     memset(&ev, 0, sizeof(ev));
     ev.wheel.type = 0x403u; // SDL_EVENT_MOUSE_WHEEL
     ev.wheel.windowID = quartz_sdl3_primary_window_id();
-    ev.wheel.which = 0;
+    ev.wheel.which = 1;
     ev.wheel.x = (float)dx;
     ev.wheel.y = (float)dy;
     ev.wheel.direction = 0;
@@ -2939,7 +3068,7 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
     if (gQuartzGrabbed) {
         float scaledDx = (float)(dx * 1.45 * gQuartzLookSensitivity);
         float scaledDy = (float)(dy * 1.45 * gQuartzLookSensitivity);
-        if (quartz_find_sdl_window() != nil) {
+        if (quartz_ios_sdl3_is_active()) {
             quartz_sdl3_push_mouse_motion(scaledDx, scaledDy);
         } else {
             gQuartzVirtualXY.x += scaledDx;
