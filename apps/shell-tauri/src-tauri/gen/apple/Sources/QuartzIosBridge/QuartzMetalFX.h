@@ -13,7 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// - 拦截 MTLCommandBuffer.presentDrawable: 系列方法，自动执行：
 ///   - Tier 1: MTLFXSpatialScaler（iOS 16+）空间超分（或 Metal 双线性/RCAS 回退）；
 ///   - Tier 2: iOS 26+ MTLFXFrameInterpolator（运行时探测）或内嵌 Metal 光流双向 Warp 插帧，
-///     附带原生 FPS 门控与单帧卡顿（>80ms）熔断保护。
+///     单 CommandBuffer 仅持有一个 CAMetalDrawable，真实帧在独立队列异步补呈，彻底杜绝死锁。
 @interface QuartzMetalFXLayer : CAMetalLayer
 
 /// 真实屏幕物理像素尺寸（始终由宿主窗口更新，渲染器读取的 drawableSize 为缩放后尺寸）。
@@ -33,6 +33,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 帧生成最低原生 FPS 熔断阈值（默认 35）。
 @property (nonatomic, assign) NSUInteger quartzFrameGenMinFps;
+
+/// 宿主窗口显式更新真实屏幕物理像素尺寸（支持横竖屏旋转，不受缩放回写启发式拦截）。
+- (void)quartzSetNativeDrawableSize:(CGSize)nativeSize;
 
 /// 从当前进程环境变量（QUARTZ_UPSCALE_* / QUARTZ_FRAME_GEN*）同步配置。
 - (void)quartzReloadUpscaleConfigFromEnv;
