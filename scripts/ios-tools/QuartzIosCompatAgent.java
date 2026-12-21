@@ -4,36 +4,39 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.IOException;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.nio.charset.StandardCharsets;
-import java.security.Permission;
 import java.security.ProtectionDomain;
 import java.util.Map;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 /**
  * Lightweight zero-dependency iOS compatibility Java agent.
  *
- * On iOS, OpenJDK reports os.name="Mac OS X", causing Minecraft 26.3+'s
- * com.mojang.blaze3d.platform.MacosUtil to invoke macOS AppKit APIs via
- * ca.weblite.objc (which attempts to unpack macOS libjcocoa.dylib and query
- * NSApplication.sharedApplication, crashing on iOS/UIKit).
+ * 1) On iOS, OpenJDK reports os.name="Mac OS X", causing Minecraft 26.3+'s
+ *    com.mojang.blaze3d.platform.MacosUtil to invoke macOS AppKit APIs via
+ *    ca.weblite.objc (which attempts to unpack macOS libjcocoa.dylib and query
+ *    NSApplication.sharedApplication, crashing on iOS/UIKit).
+ *    This transformer rewrites every static void/primitive method (other than
+ *    &lt;clinit&gt;) in com/mojang/blaze3d/platform/MacosUtil into a safe no-op
+ *    return without touching class/package ownership.
  *
- * This transformer rewrites every static void/primitive method (other than
- * &lt;clinit&gt;) in com/mojang/blaze3d/platform/MacosUtil into a safe no-op
- * return without touching class/package ownership (fully compatible with
- * Vanilla, Fabric, Forge, and NeoForge).
+ * 2) Legacy Forge (e.g. Minecraft 1.5.2 / 1.6.4) ships asm-all-4.1 whose
+ *    org.objectweb.asm.ClassReader rejects class files with major version > 51
+ *    (Java 7). On iOS, lwjgl-ios.jar is compiled for Java 8 (major version 52),
+ *    causing FMLDeobfuscatingRemapper.findAndMergeSuperMaps() to throw
+ *    IllegalArgumentException when reading org.lwjgl.* during Minecraft.class
+ *    loading (and FML's LogManager.reset() silently drops LaunchWrapper's error).
+ *    This transformer relaxes ASM 4.x's ClassReader version guard from 51 (V1_7)
+ *    to 52 (V1_8) so legacy Forge can load cleanly alongside lwjgl-ios.jar.
  */
 public final class QuartzIosCompatAgent implements ClassFileTransformer {
-    private static final String TARGET = "com/mojang/blaze3d/platform/MacosUtil";
+    private static final String TARGET_MACOS_UTIL = "com/mojang/blaze3d/platform/MacosUtil";
+    private static final String TARGET_ASM_CLASS_READER = "org/objectweb/asm/ClassReader";
     private static final int ACC_STATIC = 0x0008;
 
     private static volatile PrintStream ORIG_ERR;
@@ -138,65 +141,6 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
                 }
             }
         }, "quartz-exit-diag"));
-
-        // Java 8 only (e.g. MC 1.5.2 Forge): log exact System.exit(status) caller stack
-        // before FML's buffered LoggingOutputStream swallows stderr.
-        String javaSpec = System.getProperty("java.specification.version", "");
-        if ("1.8".equals(javaSpec) && System.getSecurityManager() == null) {
-            try {
-                System.setSecurityManager(new SecurityManager() {
-                    @Override
-                    public void checkExit(int status) {
-                        logDiagThrowable(
-                                "[quartz-ios-agent] System.exit(" + status + ") called on thread '"
-                                        + Thread.currentThread().getName() + "'",
-                                new Exception("exit caller trace"));
-                    }
-
-                    @Override
-                    public void checkPermission(Permission perm) {
-                        // Allow all permissions; diagnostic logging only.
-                    }
-
-                    @Override
-                    public void checkPermission(Permission perm, Object context) {
-                        // Allow all permissions; diagnostic logging only.
-                    }
-                });
-            } catch (Throwable t) {
-                logDiag("[quartz-ios-agent] exit tracer skipped: " + t);
-            }
-            // Tee JUL STDERR/ForgeModLoader severe records & throwables directly to ORIG_ERR
-            // before FML 1.5.2's daemon ConsoleLogThread gets killed on early JVM exit.
-            try {
-                Handler diagHandler = new Handler() {
-                    @Override
-                    public void publish(LogRecord record) {
-                        if (record == null) return;
-                        String msg = record.getMessage();
-                        Throwable thrown = record.getThrown();
-                        String ln = record.getLoggerName();
-                        boolean interesting = thrown != null
-                                || (record.getLevel() != null && record.getLevel().intValue() >= Level.WARNING.intValue())
-                                || "STDERR".equals(ln)
-                                || (msg != null && (msg.contains("Exception") || msg.contains("Error") || msg.contains("	at ")));
-                        if (!interesting) return;
-                        if (msg != null) {
-                            logDiag("[quartz-jul:" + (ln != null ? ln : "") + "] " + msg);
-                        }
-                        if (thrown != null) {
-                            logDiagThrowable("[quartz-jul-ex:" + (ln != null ? ln : "") + "]", thrown);
-                        }
-                    }
-                    @Override public void flush() {}
-                    @Override public void close() {}
-                };
-                Logger.getLogger("").addHandler(diagHandler);
-                Logger.getLogger("STDERR").addHandler(diagHandler);
-                Logger.getLogger("ForgeModLoader").addHandler(diagHandler);
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     @Override
@@ -206,17 +150,63 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
             Class<?> classBeingRedefined,
             ProtectionDomain protectionDomain,
             byte[] classfileBuffer) {
-        if (!TARGET.equals(className) || classfileBuffer == null) {
+        if (classfileBuffer == null || className == null) {
             return null;
         }
-        try {
-            byte[] patched = stubStaticMethods(classfileBuffer);
-            logDiag("[quartz-ios-agent] neutralized " + className + " for iOS");
-            return patched;
-        } catch (Throwable t) {
-            logDiag("[quartz-ios-agent] failed to transform " + className + ": " + t);
+        if (TARGET_MACOS_UTIL.equals(className)) {
+            try {
+                byte[] patched = stubStaticMethods(classfileBuffer);
+                logDiag("[quartz-ios-agent] neutralized " + className + " for iOS");
+                return patched;
+            } catch (Throwable t) {
+                logDiag("[quartz-ios-agent] failed to transform " + className + ": " + t);
+                return null;
+            }
+        }
+        if (TARGET_ASM_CLASS_READER.equals(className)) {
+            try {
+                byte[] patched = patchAsm4ClassReader(classfileBuffer);
+                if (patched != null) {
+                    logDiag("[quartz-ios-agent] patched " + className + " max class version 51 -> 52 for Java 8 LWJGL");
+                }
+                return patched;
+            } catch (Throwable t) {
+                logDiag("[quartz-ios-agent] failed to patch " + className + ": " + t);
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Relaxes ASM 4.x ClassReader.<init>([BII)V major-version check from 51 (V1_7) to 52 (V1_8).
+     * Exact bytecode sequence in ASM 4.0/4.1:
+     *   10 06        bipush 6
+     *   60           iadd
+     *   B6 xx yy     invokevirtual readShort(I)S
+     *   10 33        bipush 51 (Opcodes.V1_7)
+     *   A4 00 0B     if_icmple +11
+     * Returns null if not ASM 4.x (leaving ASM 5+/7+/9+ completely untouched).
+     */
+    static byte[] patchAsm4ClassReader(byte[] raw) {
+        if (raw == null || raw.length < 16) {
             return null;
         }
+        for (int i = 0; i <= raw.length - 9; i++) {
+            if (raw[i] == (byte) 0x10
+                    && raw[i + 1] == (byte) 0x06
+                    && raw[i + 2] == (byte) 0x60
+                    && raw[i + 3] == (byte) 0xB6
+                    && raw[i + 6] == (byte) 0x10
+                    && raw[i + 7] == (byte) 0x33
+                    && raw[i + 8] == (byte) 0xA4) {
+                byte[] copy = new byte[raw.length];
+                System.arraycopy(raw, 0, copy, 0, raw.length);
+                copy[i + 7] = (byte) 0x34; // 52 = Opcodes.V1_8
+                return copy;
+            }
+        }
+        return null;
     }
 
     static byte[] stubStaticMethods(byte[] raw) throws IOException {
