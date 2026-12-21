@@ -5,10 +5,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.nio.charset.StandardCharsets;
+import java.security.Permission;
 import java.security.ProtectionDomain;
+import java.util.Map;
 
 /**
  * Lightweight zero-dependency iOS compatibility Java agent.
@@ -27,8 +30,103 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
     private static final String TARGET = "com/mojang/blaze3d/platform/MacosUtil";
     private static final int ACC_STATIC = 0x0008;
 
+    private static volatile PrintStream ORIG_ERR;
+    private static volatile long START_MS;
+
     public static void premain(String agentArgs, Instrumentation inst) {
+        ORIG_ERR = System.err;
+        START_MS = System.currentTimeMillis();
+        installExitDiagnostics();
         inst.addTransformer(new QuartzIosCompatAgent());
+    }
+
+    private static void logDiag(String msg) {
+        PrintStream out = ORIG_ERR;
+        if (out != null) {
+            try {
+                out.println(msg);
+                out.flush();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void logDiagThrowable(String header, Throwable t) {
+        PrintStream out = ORIG_ERR;
+        if (out != null) {
+            try {
+                out.println(header);
+                t.printStackTrace(out);
+                out.flush();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void installExitDiagnostics() {
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread t, Throwable e) {
+                logDiagThrowable("[quartz-ios-agent] UNCAUGHT on thread '" + t.getName() + "':", e);
+                if (prev != null) {
+                    prev.uncaughtException(t, e);
+                }
+            }
+        });
+
+        Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+            @Override
+            public void run() {
+                long elapsed = System.currentTimeMillis() - START_MS;
+                if (elapsed < 20000L) {
+                    logDiag("[quartz-ios-agent] JVM shutdown hook triggered after " + elapsed + "ms");
+                    try {
+                        for (Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
+                            Thread th = entry.getKey();
+                            if (th == Thread.currentThread()) continue;
+                            String name = th.getName();
+                            if ("main".equals(name) || name.contains("Render") || name.contains("Minecraft") || name.contains("Client")) {
+                                logDiag("[quartz-ios-agent] thread '" + name + "' state=" + th.getState());
+                                for (StackTraceElement ste : entry.getValue()) {
+                                    logDiag("    at " + ste);
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "quartz-exit-diag"));
+
+        // Java 8 only (e.g. MC 1.5.2 Forge): log exact System.exit(status) caller stack
+        // before FML's buffered LoggingOutputStream swallows stderr.
+        String javaSpec = System.getProperty("java.specification.version", "");
+        if ("1.8".equals(javaSpec) && System.getSecurityManager() == null) {
+            try {
+                System.setSecurityManager(new SecurityManager() {
+                    @Override
+                    public void checkExit(int status) {
+                        logDiagThrowable(
+                                "[quartz-ios-agent] System.exit(" + status + ") called on thread '"
+                                        + Thread.currentThread().getName() + "'",
+                                new Exception("exit caller trace"));
+                    }
+
+                    @Override
+                    public void checkPermission(Permission perm) {
+                        // Allow all permissions; diagnostic logging only.
+                    }
+
+                    @Override
+                    public void checkPermission(Permission perm, Object context) {
+                        // Allow all permissions; diagnostic logging only.
+                    }
+                });
+            } catch (Throwable t) {
+                logDiag("[quartz-ios-agent] exit tracer skipped: " + t);
+            }
+        }
     }
 
     @Override
@@ -43,10 +141,10 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
         }
         try {
             byte[] patched = stubStaticMethods(classfileBuffer);
-            System.err.println("[quartz-ios-agent] neutralized " + className + " for iOS");
+            logDiag("[quartz-ios-agent] neutralized " + className + " for iOS");
             return patched;
         } catch (Throwable t) {
-            System.err.println("[quartz-ios-agent] failed to transform " + className + ": " + t);
+            logDiag("[quartz-ios-agent] failed to transform " + className + ": " + t);
             return null;
         }
     }
