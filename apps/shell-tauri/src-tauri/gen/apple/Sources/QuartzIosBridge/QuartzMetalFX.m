@@ -231,6 +231,7 @@ typedef struct {
     CFTimeInterval _lastPresentTs;
     double _emaDtSecs;
     NSUInteger _goodFrames;
+    BOOL _firstFrameLogged;
 }
 - (void)quartzEncodePresentForProxy:(QuartzMetalFXProxyDrawable *)proxy
                     onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
@@ -406,6 +407,7 @@ void quartz_ios_configure_upscale(
     _prevRingIdx = -1;
     _goodFrames = 0;
     _lastPresentTs = 0.0;
+    _firstFrameLogged = NO;
 }
 
 - (BOOL)quartzNeedsProxy {
@@ -663,6 +665,8 @@ void quartz_ios_configure_upscale(
             if (_spatialScaler) {
                 id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)_spatialScaler;
                 scaler.colorTexture = src;
+                scaler.inputContentWidth = src.width;
+                scaler.inputContentHeight = src.height;
                 scaler.outputTexture = dst;
                 [scaler encodeToCommandBuffer:cmdBuf];
                 return;
@@ -713,6 +717,23 @@ void quartz_ios_configure_upscale(
     id<MTLTexture> dst = realDrawable.texture;
     if (!src || !dst) {
         return;
+    }
+    if (!_firstFrameLogged) {
+        _firstFrameLogged = YES;
+        CGRect b = self.bounds;
+        quartz_mfx_log([NSString stringWithFormat:
+            @"[QuartzMetalFX] frame1 src=%lux%lu(fmt=%lu) dst=%lux%lu(fmt=%lu) bounds=%.0fx%.0f scale=%.2f native=%.0fx%.0f fbOnly=%d fg=%d scaler=%d",
+            (unsigned long)src.width, (unsigned long)src.height, (unsigned long)src.pixelFormat,
+            (unsigned long)dst.width, (unsigned long)dst.height, (unsigned long)dst.pixelFormat,
+            b.size.width, b.size.height, (double)self.contentsScale,
+            (double)_quartzNativeDrawableSize.width, (double)_quartzNativeDrawableSize.height,
+            (int)self.framebufferOnly, (int)self.quartzFrameGenEnabled,
+#if QUARTZ_HAS_METALFX_HEADER
+            (int)(_spatialScaler != nil)
+#else
+            0
+#endif
+        ]);
     }
 
     if (!self.quartzFrameGenEnabled) {

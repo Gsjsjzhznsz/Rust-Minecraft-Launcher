@@ -472,6 +472,43 @@ pub const IOS_ENGINE_VERSION: &str = "2026.12.21-pr157-refresh-patched-dylib";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
+/// Sunrise `mod-content` 缓存契约版本戳：当 `gameplay-facts.json` schema 变更（例如
+/// 新增 `sound type identity` 字段）时递增，自动清理旧缓存以避免启动报契约错误，
+/// 无需重新下载 `libsunrise_embed.dylib`。
+const IOS_MOD_CONTENT_CACHE_VERSION: &str = "2026.12.21-pr158-sound-type";
+const IOS_MOD_CONTENT_CACHE_VERSION_FILE: &str = ".quartz-mod-content-version";
+
+/// 若 `<home>/.sunrise-cache/mod-content` 存在且版本戳过期（或缺失），删除之以便
+/// Sunrise 启动时重新生成与当前引擎 ABI 匹配的 `gameplay-facts.json`。
+fn clear_stale_mod_content_cache(home: &Path, force: bool) -> bool {
+    let cache_root = home.join(".sunrise-cache");
+    let mod_content = cache_root.join("mod-content");
+    let stamp = cache_root.join(IOS_MOD_CONTENT_CACHE_VERSION_FILE);
+    let up_to_date = std::fs::read_to_string(&stamp)
+        .map(|v| v.trim() == IOS_MOD_CONTENT_CACHE_VERSION)
+        .unwrap_or(false);
+    if !force && up_to_date {
+        return false;
+    }
+    let mut cleared = false;
+    if mod_content.exists() {
+        let _ = std::fs::remove_dir_all(&mod_content);
+        cleared = true;
+    }
+    let _ = std::fs::create_dir_all(&cache_root);
+    let _ = std::fs::write(&stamp, IOS_MOD_CONTENT_CACHE_VERSION);
+    if cleared {
+        crate::eventlog::event(
+            "INST",
+            &format!(
+                "已清理过期 Sunrise mod-content 缓存（{}），下次启动将按新契约重建 gameplay-facts.json",
+                mod_content.display()
+            ),
+        );
+    }
+    cleared
+}
+
 /// iOS 下载态 Sunrise 引擎目录（`<game_root>/sunrise/engine`）。
 pub fn ios_engine_dir() -> PathBuf {
     dir().join("engine")
@@ -499,13 +536,16 @@ pub fn ios_engine_installed() -> bool {
 /// 若设备上残留无版本戳或旧版本戳的 dylib，会自动重新下载最新引擎包覆盖。
 pub async fn ensure_ios_engine(client: &reqwest::Client) -> Result<PathBuf> {
     let dst = ios_engine_dir();
+    let home = dir().join("home");
     if ios_engine_up_to_date(&dst) {
+        let _ = clear_stale_mod_content_cache(&home, false);
         return Ok(dst);
     }
     std::fs::create_dir_all(&dst)?;
     let bytes = crate::mirror::get_bytes(client, IOS_ENGINE_URL).await?;
     extract_ios_engine_zip(&bytes, &dst)?;
     std::fs::write(dst.join(IOS_ENGINE_VERSION_FILE), IOS_ENGINE_VERSION)?;
+    let _ = clear_stale_mod_content_cache(&home, true);
     crate::eventlog::event(
         "INST",
         &format!(
@@ -3694,6 +3734,39 @@ mod tests {
         std::fs::write(dir.join("horizon-wasm-std.wasm"), b"hstd").unwrap();
         assert!(ios_engine_up_to_date(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clears_stale_mod_content_cache_on_schema_bump() {
+        let base = std::env::temp_dir().join(format!(
+            "qz-sunrise-mod-content-cache-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let facts_dir = home
+            .join(".sunrise-cache")
+            .join("mod-content")
+            .join("516a8b69a01bfa12");
+        std::fs::create_dir_all(&facts_dir).unwrap();
+        let facts = facts_dir.join("gameplay-facts.json");
+        std::fs::write(&facts, "{}").unwrap();
+
+        // 首次无版本戳：应清理旧 mod-content 缓存并写入新版本戳
+        assert!(clear_stale_mod_content_cache(&home, false));
+        assert!(!facts.exists());
+
+        // 若已写入当前版本戳，非强制调用不应再删新建的缓存
+        std::fs::create_dir_all(&facts_dir).unwrap();
+        std::fs::write(&facts, "{}").unwrap();
+        assert!(!clear_stale_mod_content_cache(&home, false));
+        assert!(facts.exists());
+
+        // 强制清理（例如新引擎解压后）必须删除
+        assert!(clear_stale_mod_content_cache(&home, true));
+        assert!(!facts.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
