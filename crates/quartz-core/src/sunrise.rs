@@ -1087,12 +1087,149 @@ fn ensure_worldgen_biome_parameters(resources_root: &Path) -> Result<bool> {
     Ok(copied > 0)
 }
 
+fn infer_sound_type_identity(sound_tail: &[u8]) -> &'static str {
+    let s = std::str::from_utf8(sound_tail).unwrap_or("");
+    let break_pat = "\"break\":{\"id\":\"";
+    let id = if let Some(pos) = s.find(break_pat) {
+        let rest = &s[pos + break_pat.len()..];
+        rest.split("\"").next().unwrap_or("")
+    } else {
+        ""
+    };
+    if id.contains("bamboo_wood") {
+        "bamboo_wood"
+    } else if id.contains("cherry_wood") {
+        "cherry_wood"
+    } else if id.contains("nether_wood") {
+        "nether_wood"
+    } else if id.contains(".stem.") || id.contains("_stem.") {
+        "stem"
+    } else if id.contains(".wood.") {
+        "wood"
+    } else {
+        "other"
+    }
+}
+
+/// 兼容补丁：为旧版 `<resources>/gameplay-facts.json` 中缺少 `sound.identity` 的方块状态
+/// 原地流式补齐 `"identity":"<type>"`（低内存占用，适配 iOS 57MB 文件），
+/// 避免新版 Sunrise 26.3 启动报 `block state 0 is missing its sound type identity`。
+pub fn ensure_gameplay_facts_sound_identity(resources_root: &Path) -> Result<bool> {
+    use std::io::{BufReader, BufWriter, Read as _, Write as _};
+
+    let path = resources_root.join("gameplay-facts.json");
+    if !path.is_file() {
+        return Ok(false);
+    }
+
+    // 快速探测前 4 KiB：若首个 `"sound":{` 后已含 `"identity"`，直接跳过（<1ms）。
+    {
+        let mut f = std::fs::File::open(&path)?;
+        let mut probe = vec![0u8; 4096];
+        let n = f.read(&mut probe)?;
+        let head = &probe[..n];
+        const NEEDLE: &[u8] = b"\"sound\":{";
+        if let Some(pos) = head.windows(NEEDLE.len()).position(|w| w == NEEDLE) {
+            let after = &head[pos + NEEDLE.len()..head.len().min(pos + NEEDLE.len() + 120)];
+            if after.windows(10).any(|w| w == b"\"identity\"") {
+                return Ok(false);
+            }
+        } else {
+            return Ok(false);
+        }
+    }
+
+    let tmp = resources_root.join("gameplay-facts.json.tmp");
+    const NEEDLE: &[u8] = b"\"sound\":{";
+    const LOOKAHEAD: usize = 384;
+    let mut reader = BufReader::with_capacity(64 * 1024, std::fs::File::open(&path)?);
+    let mut writer = BufWriter::with_capacity(64 * 1024, std::fs::File::create(&tmp)?);
+    let mut buf: Vec<u8> = Vec::with_capacity(128 * 1024);
+    let mut chunk = [0u8; 64 * 1024];
+    let mut patched_count: usize = 0;
+
+    loop {
+        let n = reader.read(&mut chunk)?;
+        let eof = n == 0;
+        if n > 0 {
+            buf.extend_from_slice(&chunk[..n]);
+        }
+
+        let mut cursor = 0usize;
+        let limit = if eof {
+            buf.len()
+        } else {
+            buf.len().saturating_sub(LOOKAHEAD)
+        };
+
+        while cursor < limit {
+            let slice = &buf[cursor..];
+            if let Some(rel) = slice.windows(NEEDLE.len()).position(|w| w == NEEDLE) {
+                let match_start = cursor + rel;
+                if !eof && match_start >= limit {
+                    break;
+                }
+                let match_end = match_start + NEEDLE.len();
+                writer.write_all(&buf[cursor..match_end])?;
+                let tail_end = buf.len().min(match_end + 320);
+                let tail = &buf[match_end..tail_end];
+                let check_end = tail.len().min(48);
+                if !tail[..check_end].windows(10).any(|w| w == b"\"identity\"") {
+                    let ident = infer_sound_type_identity(tail);
+                    writer.write_all(b"\"identity\":\"")?;
+                    writer.write_all(ident.as_bytes())?;
+                    writer.write_all(b"\",")?;
+                    patched_count += 1;
+                }
+                cursor = match_end;
+            } else {
+                writer.write_all(&buf[cursor..limit])?;
+                cursor = limit;
+            }
+        }
+
+        if cursor > 0 {
+            buf.drain(..cursor);
+        }
+        if eof {
+            if !buf.is_empty() {
+                writer.write_all(&buf)?;
+                buf.clear();
+            }
+            break;
+        }
+    }
+    writer.flush()?;
+    drop(writer);
+
+    if patched_count == 0 {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(false);
+    }
+
+    std::fs::rename(&tmp, &path)?;
+    // 同步清理 home/.sunrise-cache/mod-content，迫使引擎基于补齐后的 vanilla gameplay-facts.json 重建合并缓存。
+    let mod_content_cache = dir().join("home").join(".sunrise-cache").join("mod-content");
+    if mod_content_cache.exists() {
+        let _ = std::fs::remove_dir_all(&mod_content_cache);
+    }
+    crate::eventlog::event(
+        "INST",
+        &format!(
+            "已为旧版 gameplay-facts.json 补齐 {} 条 sound.identity 字段并刷新 mod-content 缓存",
+            patched_count
+        ),
+    );
+    Ok(true)
+}
+
 pub fn ensure_prepared_compat(resources_root: &Path) -> Result<bool> {
     let a = ensure_fluid_state_definitions(resources_root)?;
     let b = ensure_creative_inventory_schema4(resources_root)?;
     let c = ensure_indexed_assets_restored(resources_root)?;
     let d = ensure_worldgen_biome_parameters(resources_root)?;
-    Ok(a || b || c || d)
+    let e = ensure_gameplay_facts_sound_identity(resources_root)?;
+    Ok(a || b || c || d || e)
 }
 
 fn resolve_asset_index_path(assets_root: &Path) -> Result<PathBuf> {
@@ -3767,6 +3904,34 @@ mod tests {
         assert!(!facts.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ensure_gameplay_facts_sound_identity_patches_legacy_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!(
+            "qz-sunrise-sound-ident-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gameplay-facts.json");
+        let legacy = r#"{"states":[{"id":0,"sound":{"volume":1.0,"pitch":1.0,"break":{"id":"minecraft:block.stone.break"}}},{"id":1,"sound":{"volume":1.0,"pitch":1.0,"break":{"id":"minecraft:block.wood.break"}}},{"id":2,"sound":{"volume":1.0,"pitch":1.0,"break":{"id":"minecraft:block.bamboo_wood.break"}}},{"id":3,"sound":{"volume":1.0,"pitch":1.0,"break":{"id":"minecraft:block.cherry_wood.break"}}},{"id":4,"sound":{"volume":1.0,"pitch":1.0,"break":{"id":"minecraft:block.nether_wood.break"}}},{"id":5,"sound":{"volume":1.0,"pitch":1.0,"break":{"id":"minecraft:block.stem.break"}}}]}"#;
+        std::fs::write(&path, legacy).unwrap();
+
+        assert!(ensure_gameplay_facts_sound_identity(&dir).unwrap());
+        let patched = std::fs::read_to_string(&path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&patched).unwrap();
+        let states = parsed["states"].as_array().unwrap();
+        assert_eq!(states[0]["sound"]["identity"], "other");
+        assert_eq!(states[1]["sound"]["identity"], "wood");
+        assert_eq!(states[2]["sound"]["identity"], "bamboo_wood");
+        assert_eq!(states[3]["sound"]["identity"], "cherry_wood");
+        assert_eq!(states[4]["sound"]["identity"], "nether_wood");
+        assert_eq!(states[5]["sound"]["identity"], "stem");
+
+        // 二次调用幂等返回 false
+        assert!(!ensure_gameplay_facts_sound_identity(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
