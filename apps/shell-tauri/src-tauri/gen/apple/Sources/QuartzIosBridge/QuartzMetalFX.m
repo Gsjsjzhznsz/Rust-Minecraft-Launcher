@@ -2,6 +2,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIKit.h>
 #import <stdatomic.h>
 #import <stdio.h>
 #import <stdlib.h>
@@ -85,8 +86,8 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    if (gid.x >= w || gid.y >= h) return;\n"
     "\n"
     "    int2 maxC = int2(int(currTex.get_width()) - 1, int(currTex.get_height()) - 1);\n"
-    "    int2 center = int2(int(gid.x * 2), int(gid.y * 2));\n"
-    "    int radius = clamp(p.searchRadius, 2, 6);\n"
+    "    int2 center = int2(int(gid.x * 4), int(gid.y * 4));\n"
+    "    int radius = clamp(p.searchRadius, 2, 4);\n"
     "\n"
     "    float2 bestMv = float2(0.0f);\n"
     "    float bestSad = 1e9f;\n"
@@ -96,14 +97,14 @@ static NSString * const kQuartzMetalFXShaderSource =
     "            float sad = 0.0f;\n"
     "            for (int by = -1; by <= 1; ++by) {\n"
     "                for (int bx = -1; bx <= 1; ++bx) {\n"
-    "                    int2 pc = clamp(center + int2(bx * 2, by * 2), int2(0), maxC);\n"
+    "                    int2 pc = clamp(center + int2(bx * 3, by * 3), int2(0), maxC);\n"
     "                    int2 pp = clamp(pc + int2(dx * 2, dy * 2), int2(0), maxC);\n"
     "                    float lc = qz_luma(currTex.read(uint2(pc)).rgb);\n"
     "                    float lp = qz_luma(prevTex.read(uint2(pp)).rgb);\n"
     "                    sad += fabs(lc - lp);\n"
     "                }\n"
     "            }\n"
-    "            sad += 0.002f * float(dx * dx + dy * dy);\n"
+    "            sad += 0.004f * float(dx * dx + dy * dy);\n"
     "            if (sad < bestSad) {\n"
     "                bestSad = sad;\n"
     "                bestMv = float2(float(dx * 2), float(dy * 2));\n"
@@ -142,10 +143,10 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    float3 cOrig = currTex.sample(s, uv).rgb;\n"
     "\n"
     "    float diff = length(cPrev - cCurr);\n"
-    "    float thresh = max(p.disoccThreshold, 0.18f);\n"
-    "    float disocc = smoothstep(thresh * 0.5f, thresh, diff);\n"
+    "    float thresh = max(p.disoccThreshold, 0.14f);\n"
+    "    float disocc = smoothstep(thresh * 0.45f, thresh, diff);\n"
     "    float3 blended = mix(cPrev, cCurr, a);\n"
-    "    float3 outRgb = mix(blended, cOrig, disocc * 0.75f);\n"
+    "    float3 outRgb = mix(blended, cOrig, disocc * 0.92f);\n"
     "    dstTex.write(float4(clamp(outRgb, 0.0f, 1.0f), 1.0f), gid);\n"
     "}\n";
 
@@ -223,6 +224,9 @@ typedef struct {
     NSInteger _prevRingIdx;
     id<MTLTexture> _flowTexture;
     id<MTLCommandQueue> _fgCmdQueue;
+    id<MTLEvent> _fgEvent;
+    uint64_t _fgEventVal;
+    NSInteger _displayMaxHz;
     dispatch_queue_t _fgPresentQueue;
     _Atomic uint64_t _fgGeneration;
 
@@ -357,6 +361,8 @@ void quartz_ios_configure_upscale(
         _offscreenPool = [NSMutableArray arrayWithCapacity:3];
         _nativeRing = [NSMutableArray arrayWithCapacity:3];
         _prevRingIdx = -1;
+        _displayMaxHz = [NSThread isMainThread] ? [UIScreen mainScreen].maximumFramesPerSecond : 60;
+        if (_displayMaxHz < 60) _displayMaxHz = 60;
         _fgPresentQueue = dispatch_queue_create("com.quartz.metalfx.fgpresent", DISPATCH_QUEUE_SERIAL);
         atomic_init(&_fgGeneration, 0);
         [self quartzReloadUpscaleConfigFromEnv];
@@ -613,8 +619,8 @@ void quartz_ios_configure_upscale(
     }
 
     MTLTextureDescriptor *fDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float
-                                                                                     width:MAX(w / 2, (NSUInteger)1)
-                                                                                    height:MAX(h / 2, (NSUInteger)1)
+                                                                                     width:MAX(w / 4, (NSUInteger)1)
+                                                                                    height:MAX(h / 4, (NSUInteger)1)
                                                                                  mipmapped:NO];
     fDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     fDesc.storageMode = MTLStorageModePrivate;
@@ -622,6 +628,9 @@ void quartz_ios_configure_upscale(
 
     if (!_fgCmdQueue) {
         _fgCmdQueue = [device newCommandQueue];
+    }
+    if (!_fgEvent) {
+        _fgEvent = [device newEvent];
     }
 
     if (!_nativeFrameInterpolatorChecked) {
@@ -810,14 +819,20 @@ void quartz_ios_configure_upscale(
 
         BOOL isHitch = (dt >= 0.080) || (dt > prevEma * 2.0 && dt > 0.025);
         double maxAllowedDt = 1.0 / (double)MAX(self.quartzFrameGenMinFps, (NSUInteger)20);
+        // 关键：当实际帧率已接近屏幕刷新率（如 60Hz 屏上已跑 >43fps，或 120Hz 屏上已跑 >86fps）时，
+        // 强行每帧双提交会打爆 3-drawable VSync 队列导致反降帧卡顿，且用合成帧覆盖原生清晰帧。
+        // 仅在帧率介于 [minFps, displayMaxHz * 0.72] 区间时启用插帧。
+        double displayHz = (double)MAX(_displayMaxHz, (NSInteger)60);
+        double minInterpDt = 1.0 / (displayHz * 0.72);
         if (isHitch) {
             _goodFrames = 0;
-        } else if (_emaDtSecs <= maxAllowedDt) {
+        } else if (_emaDtSecs <= maxAllowedDt && _emaDtSecs >= minInterpDt) {
             _goodFrames++;
-            if (_goodFrames >= 2) {
+            if (_goodFrames >= 3) {
                 shouldInterp = YES;
                 halfFrameDelay = _emaDtSecs * 0.5;
-                if (halfFrameDelay < 0.003) halfFrameDelay = 0.003;
+                double minDelay = 0.5 / displayHz;
+                if (halfFrameDelay < minDelay) halfFrameDelay = minDelay;
                 if (halfFrameDelay > 0.01667) halfFrameDelay = 0.01667;
             }
         } else {
@@ -862,6 +877,13 @@ void quartz_ios_configure_upscale(
                 threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         [encWarp endEncoding];
 
+        // 跨队列 GPU 同步：确保 cb2 读取 currTex 前 cmdBuf 已完成 MTLFXSpatialScaler 写入
+        uint64_t evVal = ++_fgEventVal;
+        id<MTLEvent> fgEv = _fgEvent;
+        if (fgEv) {
+            [cmdBuf encodeSignalEvent:fgEv value:evVal];
+        }
+
         // 先呈插值帧
         [self quartzCallOrigPresent:realDrawable onCommandBuffer:cmdBuf origSelector:origSel timeArg:timeArg];
 
@@ -887,6 +909,9 @@ void quartz_ios_configure_upscale(
 
                 id<MTLCommandBuffer> cb2 = [fgQueue commandBuffer];
                 if (!cb2) return;
+                if (fgEv) {
+                    [cb2 encodeWaitForEvent:fgEv value:evVal];
+                }
                 id<MTLBlitCommandEncoder> blit2 = [cb2 blitCommandEncoder];
                 [blit2 copyFromTexture:currTex
                            sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
