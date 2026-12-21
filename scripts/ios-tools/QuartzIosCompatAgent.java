@@ -5,6 +5,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.PrintStream;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
@@ -63,6 +65,42 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
         }
     }
 
+    private static void dumpRecentCrashReports() {
+        String userHome = System.getProperty("user.home", "");
+        String userDir = System.getProperty("user.dir", "");
+        String[] dirs = new String[] {
+            userDir + "/crash-reports",
+            userHome + "/crash-reports",
+            userHome + "/Library/Application Support/minecraft/crash-reports"
+        };
+        for (int i = 0; i < dirs.length; i++) {
+            File d = new File(dirs[i]);
+            if (!d.isDirectory()) continue;
+            File[] files = d.listFiles();
+            if (files == null) continue;
+            File newest = null;
+            for (int j = 0; j < files.length; j++) {
+                File f = files[j];
+                if (f.isFile() && f.lastModified() >= START_MS - 3000L) {
+                    if (newest == null || f.lastModified() > newest.lastModified()) {
+                        newest = f;
+                    }
+                }
+            }
+            if (newest != null) {
+                logDiag("[quartz-ios-agent] === crash report: " + newest.getAbsolutePath() + " ===");
+                try (FileInputStream fis = new FileInputStream(newest)) {
+                    byte[] buf = new byte[4096];
+                    int n = fis.read(buf);
+                    if (n > 0) {
+                        logDiag(new String(buf, 0, n, StandardCharsets.UTF_8));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     private static void installExitDiagnostics() {
         final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
@@ -85,14 +123,12 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
                         for (Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
                             Thread th = entry.getKey();
                             if (th == Thread.currentThread()) continue;
-                            String name = th.getName();
-                            if ("main".equals(name) || name.contains("Render") || name.contains("Minecraft") || name.contains("Client")) {
-                                logDiag("[quartz-ios-agent] thread '" + name + "' state=" + th.getState());
-                                for (StackTraceElement ste : entry.getValue()) {
-                                    logDiag("    at " + ste);
-                                }
+                            logDiag("[quartz-ios-agent] thread '" + th.getName() + "' daemon=" + th.isDaemon() + " state=" + th.getState());
+                            for (StackTraceElement ste : entry.getValue()) {
+                                logDiag("    at " + ste);
                             }
                         }
+                        dumpRecentCrashReports();
                     } catch (Throwable ignored) {
                     }
                 }
