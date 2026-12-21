@@ -1211,11 +1211,13 @@ static UIWindow *quartz_find_key_window(void) {
         double prevEma = _emaDtSecs;
         _emaDtSecs = prevEma * 0.82 + dt * 0.18;
 
-        BOOL isHitch = (dt >= 0.085) || (dt > prevEma * 2.1 && dt > 0.028);
-        double maxAllowedDt = 1.0 / (double)MAX(self.quartzFrameGenMinFps, (NSUInteger)20);
+        BOOL isHitch = (dt >= 0.120) || (dt > prevEma * 2.6 && dt > 0.048);
+        // 允许低至 15fps 仍触发补帧（Sunrise + 光影常见 20~35fps），避免 60Hz 下 [35,48] 窗口过窄
+        double effectiveMinFps = (double)MAX(MIN(self.quartzFrameGenMinFps, (NSUInteger)25), (NSUInteger)15);
+        double maxAllowedDt = 1.0 / effectiveMinFps;
         double displayHz = (double)MAX(_displayMaxHz, (NSInteger)60);
-        // 迟滞上限：未激活时要求低于 80% 刷新率（60Hz=48fps, 120Hz=96fps）；已激活后放宽到 86% 防止频繁抖动开关
-        double upperRatio = _fgWasActive ? 0.86 : 0.80;
+        // 迟滞上限：未激活时低于 88% 刷新率（60Hz≈53fps, 120Hz≈106fps）即激活；已激活后放宽到 93% 防抖动
+        double upperRatio = _fgWasActive ? 0.93 : 0.88;
         double minInterpDt = 1.0 / (displayHz * upperRatio);
 
         if (isHitch) {
@@ -1232,7 +1234,7 @@ static UIWindow *quartz_find_key_window(void) {
             fgReason = QuartzFgReasonHiFps;
         } else {
             _goodFrames++;
-            if (_goodFrames >= 3) {
+            if (_goodFrames >= 2) {
                 shouldInterp = YES;
                 _fgWasActive = YES;
                 fgReason = QuartzFgReasonActive;
