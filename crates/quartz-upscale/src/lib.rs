@@ -98,7 +98,7 @@ impl UpscaleConfig {
     /// 规范化边界值。
     pub fn normalized(mut self) -> Self {
         self.sharpness = self.sharpness.clamp(0.0, 1.0);
-        self.frame_gen_min_fps = self.frame_gen_min_fps.clamp(20, 120);
+        self.frame_gen_min_fps = self.frame_gen_min_fps.clamp(15, 120);
         self
     }
 
