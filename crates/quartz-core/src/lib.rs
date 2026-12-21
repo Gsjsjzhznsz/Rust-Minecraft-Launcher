@@ -71,3 +71,5 @@ pub use auth::Account;
 pub use error::{Error, Result};
 pub use platform::{host_arch, host_os};
 pub use rules::RuntimeCtx;
+
+pub use quartz_upscale as upscale;

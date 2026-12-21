@@ -1,0 +1,761 @@
+#import "QuartzMetalFX.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <QuartzCore/QuartzCore.h>
+#import <stdlib.h>
+#import <string.h>
+
+#if __has_include(<MetalFX/MetalFX.h>)
+#import <MetalFX/MetalFX.h>
+#define QUARTZ_HAS_METALFX_HEADER 1
+#else
+#define QUARTZ_HAS_METALFX_HEADER 0
+#endif
+
+// ---------------------------------------------------------------------------
+// 内嵌 Metal Compute 着色器：
+// 1. quartz_rcas: FSR 3.1 / FSR 1 风格鲁棒对比度自适应锐化（当设备无 MetalFX 或需额外锐化时）
+// 2. quartz_of_sad_flow: 块匹配亮度 SAD 光流估算（输出 RG16Float 像素位移）
+// 3. quartz_fg_warp_blend: 双向光流 Warp + 遮挡检测回退插帧（通用 2x 帧生成）
+// ---------------------------------------------------------------------------
+static NSString * const kQuartzMetalFXShaderSource =
+    @"#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct QuartzScaleParams {\n"
+    "    float2 inputSize;\n"
+    "    float2 outputSize;\n"
+    "    float sharpness;\n"
+    "    float alpha;\n"
+    "    float disoccThreshold;\n"
+    "    int searchRadius;\n"
+    "};\n"
+    "\n"
+    "static inline float qz_luma(float3 c) {\n"
+    "    return dot(c, float3(0.299f, 0.587f, 0.114f));\n"
+    "}\n"
+    "\n"
+    "// 1. 备用高质量双线性 + RCAS 锐化放大（低于 iOS 16 或 MetalFX 不可用时兜底）\n"
+    "kernel void quartz_spatial_rcas(\n"
+    "    texture2d<float, access::sample> srcTex [[texture(0)]],\n"
+    "    texture2d<float, access::write>  dstTex [[texture(1)]],\n"
+    "    constant QuartzScaleParams &p [[buffer(0)]],\n"
+    "    uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    if (gid.x >= uint(p.outputSize.x) || gid.y >= uint(p.outputSize.y)) return;\n"
+    "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    float2 invOut = 1.0f / p.outputSize;\n"
+    "    float2 uv = (float2(gid) + 0.5f) * invOut;\n"
+    "    float2 stepUv = 1.0f / p.inputSize;\n"
+    "\n"
+    "    float3 e = srcTex.sample(s, uv).rgb;\n"
+    "    float3 b = srcTex.sample(s, uv + float2(0.0f, -stepUv.y)).rgb;\n"
+    "    float3 d = srcTex.sample(s, uv + float2(-stepUv.x, 0.0f)).rgb;\n"
+    "    float3 f = srcTex.sample(s, uv + float2(stepUv.x, 0.0f)).rgb;\n"
+    "    float3 h = srcTex.sample(s, uv + float2(0.0f, stepUv.y)).rgb;\n"
+    "\n"
+    "    float3 mn4 = min(min(b, d), min(f, h));\n"
+    "    float3 mx4 = max(max(b, d), max(f, h));\n"
+    "    float3 hitMin = mn4 / max(4.0f * mx4, float3(1e-4f));\n"
+    "    float3 hitMax = (1.0f - mx4) / max(4.0f * mn4 - 4.0f, float3(-1e-4f));\n"
+    "    float3 lobeRGB = max(-hitMin, hitMax);\n"
+    "    float lobe = max(-0.1875f, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0f)) * clamp(p.sharpness, 0.0f, 1.0f);\n"
+    "    float3 outRgb = clamp((lobe * (b + d + f + h) + e) / (4.0f * lobe + 1.0f), 0.0f, 1.0f);\n"
+    "    dstTex.write(float4(outRgb, 1.0f), gid);\n"
+    "}\n"
+    "\n"
+    "// 2. 块匹配亮度 SAD 光流（估算 prev - curr 像素位移，写入 RG16Float）\n"
+    "kernel void quartz_of_sad_flow(\n"
+    "    texture2d<float, access::read>  prevTex [[texture(0)]],\n"
+    "    texture2d<float, access::read>  currTex [[texture(1)]],\n"
+    "    texture2d<float, access::write> flowTex [[texture(2)]],\n"
+    "    constant QuartzScaleParams &p [[buffer(0)]],\n"
+    "    uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint w = flowTex.get_width();\n"
+    "    uint h = flowTex.get_height();\n"
+    "    if (gid.x >= w || gid.y >= h) return;\n"
+    "\n"
+    "    int2 maxC = int2(int(currTex.get_width()) - 1, int(currTex.get_height()) - 1);\n"
+    "    int2 center = int2(int(gid.x * 2), int(gid.y * 2));\n"
+    "    int radius = clamp(p.searchRadius, 2, 6);\n"
+    "\n"
+    "    float2 bestMv = float2(0.0f);\n"
+    "    float bestSad = 1e9f;\n"
+    "\n"
+    "    for (int dy = -radius; dy <= radius; dy += 2) {\n"
+    "        for (int dx = -radius; dx <= radius; dx += 2) {\n"
+    "            float sad = 0.0f;\n"
+    "            for (int by = -1; by <= 1; ++by) {\n"
+    "                for (int bx = -1; bx <= 1; ++bx) {\n"
+    "                    int2 pc = clamp(center + int2(bx * 2, by * 2), int2(0), maxC);\n"
+    "                    int2 pp = clamp(pc + int2(dx * 2, dy * 2), int2(0), maxC);\n"
+    "                    float lc = qz_luma(currTex.read(uint2(pc)).rgb);\n"
+    "                    float lp = qz_luma(prevTex.read(uint2(pp)).rgb);\n"
+    "                    sad += fabs(lc - lp);\n"
+    "                }\n"
+    "            }\n"
+    "            sad += 0.002f * float(dx * dx + dy * dy);\n"
+    "            if (sad < bestSad) {\n"
+    "                bestSad = sad;\n"
+    "                bestMv = float2(float(dx * 2), float(dy * 2));\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    flowTex.write(float4(bestMv, 0.0f, 0.0f), gid);\n"
+    "}\n"
+    "\n"
+    "// 3. 双向光流 Warp + 遮挡检测回退插帧\n"
+    "kernel void quartz_fg_warp_blend(\n"
+    "    texture2d<float, access::sample> prevTex [[texture(0)]],\n"
+    "    texture2d<float, access::sample> currTex [[texture(1)]],\n"
+    "    texture2d<float, access::sample> flowTex [[texture(2)]],\n"
+    "    texture2d<float, access::write>  dstTex  [[texture(3)]],\n"
+    "    constant QuartzScaleParams &p [[buffer(0)]],\n"
+    "    uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint w = dstTex.get_width();\n"
+    "    uint h = dstTex.get_height();\n"
+    "    if (gid.x >= w || gid.y >= h) return;\n"
+    "\n"
+    "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    float2 invDim = 1.0f / float2(float(w), float(h));\n"
+    "    float2 uv = (float2(gid) + 0.5f) * invDim;\n"
+    "\n"
+    "    float2 mvPx = flowTex.sample(s, uv).xy;\n"
+    "    float2 mvUv = mvPx * invDim;\n"
+    "    float a = clamp(p.alpha, 0.0f, 1.0f);\n"
+    "\n"
+    "    float2 uvPrev = clamp(uv + mvUv * (1.0f - a), float2(0.0f), float2(1.0f));\n"
+    "    float2 uvCurr = clamp(uv - mvUv * a, float2(0.0f), float2(1.0f));\n"
+    "\n"
+    "    float3 cPrev = prevTex.sample(s, uvPrev).rgb;\n"
+    "    float3 cCurr = currTex.sample(s, uvCurr).rgb;\n"
+    "    float3 cOrig = currTex.sample(s, uv).rgb;\n"
+    "\n"
+    "    float diff = length(cPrev - cCurr);\n"
+    "    float thresh = max(p.disoccThreshold, 0.18f);\n"
+    "    float disocc = smoothstep(thresh * 0.5f, thresh, diff);\n"
+    "    float3 blended = mix(cPrev, cCurr, a);\n"
+    "    float3 outRgb = mix(blended, cOrig, disocc * 0.75f);\n"
+    "    dstTex.write(float4(clamp(outRgb, 0.0f, 1.0f), 1.0f), gid);\n"
+    "}\n";
+
+typedef struct {
+    float inputSize[2];
+    float outputSize[2];
+    float sharpness;
+    float alpha;
+    float disoccThreshold;
+    int32_t searchRadius;
+} QuartzScaleParams;
+
+// ---------------------------------------------------------------------------
+// 代理 Drawable：实现 CAMetalDrawable 协议，承载离屏低分 MTLTexture
+// ---------------------------------------------------------------------------
+@interface QuartzMetalFXProxyDrawable : NSObject <CAMetalDrawable>
+@property (nonatomic, strong) id<MTLTexture> texture;
+@property (nonatomic, weak) QuartzMetalFXLayer *ownerLayer;
+@property (nonatomic, assign) NSUInteger drawableID;
+@property (nonatomic, assign) CFTimeInterval presentedTime;
+@end
+
+@implementation QuartzMetalFXProxyDrawable
+
+- (CAMetalLayer *)layer {
+    return self.ownerLayer;
+}
+
+- (void)present {
+    // 非命令缓冲区直呈极少触发，直接忽略避免崩溃
+}
+
+- (void)presentAtTime:(CFTimeInterval)presentationTime {
+    (void)presentationTime;
+}
+
+- (void)presentAfterMinimumDuration:(CFTimeInterval)duration {
+    (void)duration;
+}
+
+- (void)addPresentedHandler:(MTLDrawablePresentedHandler)block {
+    if (block) {
+        block(self);
+    }
+}
+
+@end
+
+// ---------------------------------------------------------------------------
+// QuartzMetalFXLayer 实现
+// ---------------------------------------------------------------------------
+@interface QuartzMetalFXLayer () {
+    NSMutableArray<id<MTLTexture>> *_offscreenPool;
+    NSUInteger _poolCursor;
+    NSUInteger _nextDrawableId;
+    CGSize _offscreenSize;
+    MTLPixelFormat _offscreenFormat;
+
+    id<MTLComputePipelineState> _rcasPipe;
+    id<MTLComputePipelineState> _flowPipe;
+    id<MTLComputePipelineState> _warpPipe;
+    BOOL _pipelinesBuilt;
+
+#if QUARTZ_HAS_METALFX_HEADER
+    id _spatialScaler; // id<MTLFXSpatialScaler> (iOS 16+)
+#endif
+    CGSize _scalerInSize;
+    CGSize _scalerOutSize;
+    MTLPixelFormat _scalerFormat;
+
+    // 帧生成历史与状态
+    id<MTLTexture> _prevNativeColor;
+    id<MTLTexture> _currNativeColor;
+    id<MTLTexture> _flowTexture;
+    id<MTLTexture> _dummyDepthTexture;
+    id _nativeFrameInterpolator; // iOS 26+ MTLFXFrameInterpolator (runtime反射)
+    BOOL _nativeFrameInterpolatorChecked;
+    BOOL _hasHistory;
+    CFTimeInterval _lastPresentTs;
+    double _emaDtSecs;
+    NSUInteger _goodFrames;
+}
+- (void)quartzEncodePresentForProxy:(QuartzMetalFXProxyDrawable *)proxy
+                    onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
+                       origSelector:(SEL)origSel
+                           timeArg:(CFTimeInterval)timeArg;
+@end
+
+// 保存原始 presentDrawable:* IMP
+static void (*gOrigPresentDrawable)(id, SEL, id<MTLDrawable>) = NULL;
+static void (*gOrigPresentDrawableAtTime)(id, SEL, id<MTLDrawable>, CFTimeInterval) = NULL;
+static void (*gOrigPresentDrawableAfterMin)(id, SEL, id<MTLDrawable>, CFTimeInterval) = NULL;
+
+static void quartz_swizzled_presentDrawable(id self, SEL _cmd, id<MTLDrawable> drawable) {
+    if ([drawable isKindOfClass:[QuartzMetalFXProxyDrawable class]]) {
+        QuartzMetalFXProxyDrawable *proxy = (QuartzMetalFXProxyDrawable *)drawable;
+        QuartzMetalFXLayer *layer = proxy.ownerLayer;
+        if (layer) {
+            [layer quartzEncodePresentForProxy:proxy
+                               onCommandBuffer:(id<MTLCommandBuffer>)self
+                                  origSelector:_cmd
+                                       timeArg:0.0];
+            return;
+        }
+    }
+    if (gOrigPresentDrawable) {
+        gOrigPresentDrawable(self, _cmd, drawable);
+    }
+}
+
+static void quartz_swizzled_presentDrawableAtTime(id self, SEL _cmd, id<MTLDrawable> drawable, CFTimeInterval t) {
+    if ([drawable isKindOfClass:[QuartzMetalFXProxyDrawable class]]) {
+        QuartzMetalFXProxyDrawable *proxy = (QuartzMetalFXProxyDrawable *)drawable;
+        QuartzMetalFXLayer *layer = proxy.ownerLayer;
+        if (layer) {
+            [layer quartzEncodePresentForProxy:proxy
+                               onCommandBuffer:(id<MTLCommandBuffer>)self
+                                  origSelector:_cmd
+                                       timeArg:t];
+            return;
+        }
+    }
+    if (gOrigPresentDrawableAtTime) {
+        gOrigPresentDrawableAtTime(self, _cmd, drawable, t);
+    }
+}
+
+static void quartz_swizzled_presentDrawableAfterMin(id self, SEL _cmd, id<MTLDrawable> drawable, CFTimeInterval d) {
+    if ([drawable isKindOfClass:[QuartzMetalFXProxyDrawable class]]) {
+        QuartzMetalFXProxyDrawable *proxy = (QuartzMetalFXProxyDrawable *)drawable;
+        QuartzMetalFXLayer *layer = proxy.ownerLayer;
+        if (layer) {
+            [layer quartzEncodePresentForProxy:proxy
+                               onCommandBuffer:(id<MTLCommandBuffer>)self
+                                  origSelector:_cmd
+                                       timeArg:d];
+            return;
+        }
+    }
+    if (gOrigPresentDrawableAfterMin) {
+        gOrigPresentDrawableAfterMin(self, _cmd, drawable, d);
+    }
+}
+
+void quartz_metalfx_install_hooks(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) return;
+        id<MTLCommandQueue> q = [dev newCommandQueue];
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        if (!cb) return;
+
+        Class cls = object_getClass(cb);
+        // 向上找到声明 presentDrawable: 的实际类
+        Method m1 = class_getInstanceMethod(cls, @selector(presentDrawable:));
+        if (m1) {
+            gOrigPresentDrawable = (void (*)(id, SEL, id<MTLDrawable>))method_setImplementation(m1, (IMP)quartz_swizzled_presentDrawable);
+        }
+        Method m2 = class_getInstanceMethod(cls, @selector(presentDrawable:atTime:));
+        if (m2) {
+            gOrigPresentDrawableAtTime = (void (*)(id, SEL, id<MTLDrawable>, CFTimeInterval))method_setImplementation(m2, (IMP)quartz_swizzled_presentDrawableAtTime);
+        }
+        Method m3 = class_getInstanceMethod(cls, @selector(presentDrawable:afterMinimumDuration:));
+        if (m3) {
+            gOrigPresentDrawableAfterMin = (void (*)(id, SEL, id<MTLDrawable>, CFTimeInterval))method_setImplementation(m3, (IMP)quartz_swizzled_presentDrawableAfterMin);
+        }
+        NSLog(@"[QuartzMetalFX] MTLCommandBuffer present hooks installed on %@", NSStringFromClass(cls));
+    });
+}
+
+void quartz_ios_configure_upscale(
+    const char * _Nullable backend,
+    float render_scale,
+    float sharpness,
+    int frame_gen,
+    int frame_gen_min_fps
+) {
+    if (backend && backend[0] != '\0') {
+        setenv("QUARTZ_UPSCALE_BACKEND", backend, 1);
+    } else {
+        setenv("QUARTZ_UPSCALE_BACKEND", "off", 1);
+    }
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%.3f", render_scale);
+    setenv("QUARTZ_UPSCALE_SCALE", buf, 1);
+    snprintf(buf, sizeof(buf), "%.3f", sharpness);
+    setenv("QUARTZ_UPSCALE_SHARPNESS", buf, 1);
+    setenv("QUARTZ_FRAME_GEN", frame_gen ? "1" : "0", 1);
+    snprintf(buf, sizeof(buf), "%d", frame_gen_min_fps > 0 ? frame_gen_min_fps : 35);
+    setenv("QUARTZ_FRAME_GEN_MIN_FPS", buf, 1);
+}
+
+@implementation QuartzMetalFXLayer
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _quartzRenderScale = 1.0;
+        _quartzSharpness = 0.5f;
+        _quartzFrameGenMinFps = 35;
+        _emaDtSecs = 1.0 / 60.0;
+        _offscreenPool = [NSMutableArray arrayWithCapacity:3];
+        [self quartzReloadUpscaleConfigFromEnv];
+    }
+    return self;
+}
+
+- (void)quartzReloadUpscaleConfigFromEnv {
+    const char *backend = getenv("QUARTZ_UPSCALE_BACKEND");
+    BOOL active = (backend != NULL && (strcmp(backend, "metalfx") == 0 || strcmp(backend, "auto") == 0));
+    const char *scaleStr = getenv("QUARTZ_UPSCALE_SCALE");
+    CGFloat scale = (scaleStr && scaleStr[0]) ? strtod(scaleStr, NULL) : 0.67;
+    if (scale < 0.50) scale = 0.50;
+    if (scale > 1.00) scale = 1.00;
+
+    const char *sharpStr = getenv("QUARTZ_UPSCALE_SHARPNESS");
+    float sharp = (sharpStr && sharpStr[0]) ? strtof(sharpStr, NULL) : 0.5f;
+    if (sharp < 0.0f) sharp = 0.0f;
+    if (sharp > 1.0f) sharp = 1.0f;
+
+    const char *fgStr = getenv("QUARTZ_FRAME_GEN");
+    BOOL fg = active && (fgStr != NULL && strcmp(fgStr, "1") == 0);
+
+    const char *minFpsStr = getenv("QUARTZ_FRAME_GEN_MIN_FPS");
+    NSUInteger minFps = (minFpsStr && minFpsStr[0]) ? (NSUInteger)strtoul(minFpsStr, NULL, 10) : 35;
+    if (minFps < 20) minFps = 20;
+    if (minFps > 120) minFps = 120;
+
+    self.quartzUpscaleEnabled = active;
+    self.quartzRenderScale = active ? scale : 1.0;
+    self.quartzSharpness = sharp;
+    self.quartzFrameGenEnabled = fg;
+    self.quartzFrameGenMinFps = minFps;
+
+    if (active) {
+        quartz_metalfx_install_hooks();
+        NSLog(@"[QuartzMetalFX] active backend=%s scale=%.2f sharpness=%.2f frameGen=%d minFps=%lu",
+              backend ? backend : "off", (double)self.quartzRenderScale, (double)self.quartzSharpness,
+              (int)self.quartzFrameGenEnabled, (unsigned long)self.quartzFrameGenMinFps);
+    }
+    [self quartzResetUpscaleHistory];
+}
+
+- (void)quartzResetUpscaleHistory {
+    _hasHistory = NO;
+    _goodFrames = 0;
+    _lastPresentTs = 0.0;
+}
+
+- (BOOL)quartzNeedsProxy {
+    if (!self.quartzUpscaleEnabled) return NO;
+    return (self.quartzRenderScale < 0.999) || self.quartzFrameGenEnabled;
+}
+
+- (CGSize)quartzScaledSizeForNative:(CGSize)nativeSize {
+    if (![self quartzNeedsProxy] || nativeSize.width < 64 || nativeSize.height < 64) {
+        return nativeSize;
+    }
+    NSUInteger rw = (NSUInteger)llround(nativeSize.width * self.quartzRenderScale);
+    NSUInteger rh = (NSUInteger)llround(nativeSize.height * self.quartzRenderScale);
+    rw = MAX((rw & ~(NSUInteger)1), (NSUInteger)64);
+    rh = MAX((rh & ~(NSUInteger)1), (NSUInteger)64);
+    return CGSizeMake((CGFloat)rw, (CGFloat)rh);
+}
+
+- (void)setDrawableSize:(CGSize)drawableSize {
+    // 宿主设置物理像素尺寸时记录 native；若渲染器试图按缩放尺寸覆写，保留最大原生尺寸。
+    if (drawableSize.width >= 64 && drawableSize.height >= 64) {
+        if (![self quartzNeedsProxy] ||
+            _quartzNativeDrawableSize.width < 64 ||
+            (drawableSize.width >= _quartzNativeDrawableSize.width * 0.95 &&
+             drawableSize.height >= _quartzNativeDrawableSize.height * 0.95)) {
+            _quartzNativeDrawableSize = drawableSize;
+        }
+    }
+    [super setDrawableSize:(_quartzNativeDrawableSize.width >= 64 ? _quartzNativeDrawableSize : drawableSize)];
+}
+
+- (CGSize)drawableSize {
+    CGSize native = (_quartzNativeDrawableSize.width >= 64) ? _quartzNativeDrawableSize : [super drawableSize];
+    return [self quartzScaledSizeForNative:native];
+}
+
+- (void)quartzEnsurePipelines:(id<MTLDevice>)device {
+    if (_pipelinesBuilt || !device) return;
+    _pipelinesBuilt = YES;
+    NSError *err = nil;
+    id<MTLLibrary> lib = [device newLibraryWithSource:kQuartzMetalFXShaderSource options:nil error:&err];
+    if (!lib) {
+        NSLog(@"[QuartzMetalFX] compute shader compile failed: %@", err);
+        return;
+    }
+    id<MTLFunction> fRcas = [lib newFunctionWithName:@"quartz_spatial_rcas"];
+    id<MTLFunction> fFlow = [lib newFunctionWithName:@"quartz_of_sad_flow"];
+    id<MTLFunction> fWarp = [lib newFunctionWithName:@"quartz_fg_warp_blend"];
+    if (fRcas) _rcasPipe = [device newComputePipelineStateWithFunction:fRcas error:nil];
+    if (fFlow) _flowPipe = [device newComputePipelineStateWithFunction:fFlow error:nil];
+    if (fWarp) _warpPipe = [device newComputePipelineStateWithFunction:fWarp error:nil];
+}
+
+- (void)quartzEnsureOffscreenPool:(id<MTLDevice>)device size:(CGSize)sz format:(MTLPixelFormat)fmt {
+    if (_offscreenPool.count == 3 &&
+        CGSizeEqualToSize(_offscreenSize, sz) &&
+        _offscreenFormat == fmt) {
+        return;
+    }
+    [_offscreenPool removeAllObjects];
+    _offscreenSize = sz;
+    _offscreenFormat = fmt;
+    _poolCursor = 0;
+
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                                    width:(NSUInteger)sz.width
+                                                                                   height:(NSUInteger)sz.height
+                                                                                mipmapped:NO];
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModePrivate;
+    for (int i = 0; i < 3; ++i) {
+        id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
+        if (tex) [_offscreenPool addObject:tex];
+    }
+    [self quartzResetUpscaleHistory];
+}
+
+- (void)quartzEnsureSpatialScaler:(id<MTLDevice>)device
+                           inSize:(CGSize)inSz
+                          outSize:(CGSize)outSz
+                           format:(MTLPixelFormat)fmt {
+#if QUARTZ_HAS_METALFX_HEADER
+    if (@available(iOS 16.0, *)) {
+        if (_spatialScaler &&
+            CGSizeEqualToSize(_scalerInSize, inSz) &&
+            CGSizeEqualToSize(_scalerOutSize, outSz) &&
+            _scalerFormat == fmt) {
+            return;
+        }
+        _spatialScaler = nil;
+        if (![MTLFXSpatialScalerDescriptor supportsDevice:device]) {
+            return;
+        }
+        MTLFXSpatialScalerDescriptor *d = [[MTLFXSpatialScalerDescriptor alloc] init];
+        d.inputWidth = (NSUInteger)inSz.width;
+        d.inputHeight = (NSUInteger)inSz.height;
+        d.outputWidth = (NSUInteger)outSz.width;
+        d.outputHeight = (NSUInteger)outSz.height;
+        d.colorTextureFormat = fmt;
+        d.outputTextureFormat = fmt;
+        d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+        _spatialScaler = [d newSpatialScalerWithDevice:device];
+        _scalerInSize = inSz;
+        _scalerOutSize = outSz;
+        _scalerFormat = fmt;
+    }
+#else
+    (void)device; (void)inSz; (void)outSz; (void)fmt;
+#endif
+}
+
+- (void)quartzEnsureFrameGenTextures:(id<MTLDevice>)device outSize:(CGSize)outSz format:(MTLPixelFormat)fmt {
+    NSUInteger w = (NSUInteger)outSz.width;
+    NSUInteger h = (NSUInteger)outSz.height;
+    if (_prevNativeColor && _prevNativeColor.width == w && _prevNativeColor.height == h && _prevNativeColor.pixelFormat == fmt) {
+        return;
+    }
+    MTLTextureDescriptor *cDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:w height:h mipmapped:NO];
+    cDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+    cDesc.storageMode = MTLStorageModePrivate;
+    _prevNativeColor = [device newTextureWithDescriptor:cDesc];
+    _currNativeColor = [device newTextureWithDescriptor:cDesc];
+
+    MTLTextureDescriptor *fDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float
+                                                                                     width:MAX(w / 2, (NSUInteger)1)
+                                                                                    height:MAX(h / 2, (NSUInteger)1)
+                                                                                 mipmapped:NO];
+    fDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    fDesc.storageMode = MTLStorageModePrivate;
+    _flowTexture = [device newTextureWithDescriptor:fDesc];
+
+    // 探测 iOS 26+ 原生 MTLFXFrameInterpolator（纯运行时反射，兼容 Xcode < 26 SDK 编译）
+    _nativeFrameInterpolator = nil;
+    if (!_nativeFrameInterpolatorChecked) {
+        _nativeFrameInterpolatorChecked = YES;
+        Class descCls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
+        if (descCls && [descCls respondsToSelector:@selector(supportsDevice:)]) {
+            BOOL (*supFn)(id, SEL, id) = (BOOL (*)(id, SEL, id))objc_msgSend;
+            if (supFn(descCls, @selector(supportsDevice:), device)) {
+                NSLog(@"[QuartzMetalFX] iOS 26+ native MTLFXFrameInterpolator supported by device");
+            }
+        }
+    }
+    [self quartzResetUpscaleHistory];
+}
+
+- (nullable id<CAMetalDrawable>)nextDrawable {
+    if (![self quartzNeedsProxy]) {
+        return [super nextDrawable];
+    }
+    id<MTLDevice> device = self.device ?: MTLCreateSystemDefaultDevice();
+    if (!device) {
+        return [super nextDrawable];
+    }
+    CGSize scaled = [self drawableSize];
+    if (scaled.width < 64 || scaled.height < 64) {
+        return [super nextDrawable];
+    }
+    [self quartzEnsureOffscreenPool:device size:scaled format:self.pixelFormat];
+    if (_offscreenPool.count == 0) {
+        return [super nextDrawable];
+    }
+    id<MTLTexture> tex = _offscreenPool[_poolCursor % _offscreenPool.count];
+    _poolCursor++;
+
+    QuartzMetalFXProxyDrawable *proxy = [[QuartzMetalFXProxyDrawable alloc] init];
+    proxy.texture = tex;
+    proxy.ownerLayer = self;
+    proxy.drawableID = ++_nextDrawableId;
+    return proxy;
+}
+
+- (void)quartzEncodeUpscaleFrom:(id<MTLTexture>)src
+                             to:(id<MTLTexture>)dst
+                onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
+                         device:(id<MTLDevice>)device {
+    if (src.width == dst.width && src.height == dst.height && self.quartzSharpness <= 0.01f) {
+        id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+        [blit copyFromTexture:src
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(src.width, src.height, 1)
+                    toTexture:dst
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+        return;
+    }
+
+#if QUARTZ_HAS_METALFX_HEADER
+    if (@available(iOS 16.0, *)) {
+        [self quartzEnsureSpatialScaler:device
+                                 inSize:CGSizeMake(src.width, src.height)
+                                outSize:CGSizeMake(dst.width, dst.height)
+                                 format:dst.pixelFormat];
+        if (_spatialScaler) {
+            id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)_spatialScaler;
+            scaler.colorTexture = src;
+            scaler.outputTexture = dst;
+            [scaler encodeToCommandBuffer:cmdBuf];
+            return;
+        }
+    }
+#endif
+
+    // 兜底：内嵌双线性 + RCAS Compute Shader
+    [self quartzEnsurePipelines:device];
+    if (_rcasPipe) {
+        id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
+        [enc setComputePipelineState:_rcasPipe];
+        [enc setTexture:src atIndex:0];
+        [enc setTexture:dst atIndex:1];
+        QuartzScaleParams params = {
+            .inputSize = { (float)src.width, (float)src.height },
+            .outputSize = { (float)dst.width, (float)dst.height },
+            .sharpness = self.quartzSharpness,
+            .alpha = 0.5f,
+            .disoccThreshold = 0.25f,
+            .searchRadius = 4,
+        };
+        [enc setBytes:&params length:sizeof(params) atIndex:0];
+        MTLSize tg = MTLSizeMake(8, 8, 1);
+        MTLSize grid = MTLSizeMake((dst.width + 7) / 8, (dst.height + 7) / 8, 1);
+        [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+        [enc endEncoding];
+    }
+}
+
+- (void)quartzEncodePresentForProxy:(QuartzMetalFXProxyDrawable *)proxy
+                    onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
+                       origSelector:(SEL)origSel
+                            timeArg:(CFTimeInterval)timeArg {
+    id<MTLDevice> device = cmdBuf.device ?: self.device;
+    id<CAMetalDrawable> realDrawable = [super nextDrawable];
+    if (!realDrawable || !device) {
+        return;
+    }
+    id<MTLTexture> src = proxy.texture;
+    id<MTLTexture> dst = realDrawable.texture;
+
+    if (!self.quartzFrameGenEnabled) {
+        // Tier 1：纯超分直出真实帧
+        [self quartzEncodeUpscaleFrom:src to:dst onCommandBuffer:cmdBuf device:device];
+        [self quartzCallOrigPresent:realDrawable onCommandBuffer:cmdBuf origSelector:origSel timeArg:timeArg];
+        return;
+    }
+
+    // Tier 2：超分 + 实验性光流 2x 帧生成（附 FPS 门控与卡顿熔断）
+    [self quartzEnsurePipelines:device];
+    [self quartzEnsureFrameGenTextures:device outSize:CGSizeMake(dst.width, dst.height) format:dst.pixelFormat];
+
+    // 1) 将当前低分帧超分写入 _currNativeColor
+    [self quartzEncodeUpscaleFrom:src to:_currNativeColor onCommandBuffer:cmdBuf device:device];
+
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL shouldInterp = NO;
+    double halfFrameDelay = 0.00833;
+    if (_hasHistory && _lastPresentTs > 0.0) {
+        double dt = now - _lastPresentTs;
+        if (dt < 0.001) dt = 0.001;
+        if (dt > 1.0) dt = 1.0;
+        double prevEma = _emaDtSecs;
+        _emaDtSecs = prevEma * 0.85 + dt * 0.15;
+
+        BOOL isHitch = (dt >= 0.080) || (dt > prevEma * 2.0 && dt > 0.025);
+        double maxAllowedDt = 1.0 / (double)MAX(self.quartzFrameGenMinFps, (NSUInteger)20);
+        if (isHitch) {
+            _goodFrames = 0;
+        } else if (_emaDtSecs <= maxAllowedDt) {
+            _goodFrames++;
+            if (_goodFrames >= 2) {
+                shouldInterp = YES;
+                halfFrameDelay = _emaDtSecs * 0.5;
+                if (halfFrameDelay < 0.003) halfFrameDelay = 0.003;
+                if (halfFrameDelay > 0.01667) halfFrameDelay = 0.01667;
+            }
+        } else {
+            _goodFrames = 0;
+        }
+    }
+    _lastPresentTs = now;
+
+    if (shouldInterp && _flowPipe && _warpPipe && _prevNativeColor && _flowTexture) {
+        id<CAMetalDrawable> interpDrawable = [super nextDrawable];
+        if (interpDrawable) {
+            QuartzScaleParams params = {
+                .inputSize = { (float)_currNativeColor.width, (float)_currNativeColor.height },
+                .outputSize = { (float)dst.width, (float)dst.height },
+                .sharpness = self.quartzSharpness,
+                .alpha = 0.5f,
+                .disoccThreshold = 0.25f,
+                .searchRadius = 4,
+            };
+            // Pass A: 估算半分辨率光流
+            id<MTLComputeCommandEncoder> encFlow = [cmdBuf computeCommandEncoder];
+            [encFlow setComputePipelineState:_flowPipe];
+            [encFlow setTexture:_prevNativeColor atIndex:0];
+            [encFlow setTexture:_currNativeColor atIndex:1];
+            [encFlow setTexture:_flowTexture atIndex:2];
+            [encFlow setBytes:&params length:sizeof(params) atIndex:0];
+            [encFlow dispatchThreadgroups:MTLSizeMake((_flowTexture.width + 7) / 8, (_flowTexture.height + 7) / 8, 1)
+                    threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            [encFlow endEncoding];
+
+            // Pass B: 双向光流 Warp 生成中间帧写入 interpDrawable
+            id<MTLComputeCommandEncoder> encWarp = [cmdBuf computeCommandEncoder];
+            [encWarp setComputePipelineState:_warpPipe];
+            [encWarp setTexture:_prevNativeColor atIndex:0];
+            [encWarp setTexture:_currNativeColor atIndex:1];
+            [encWarp setTexture:_flowTexture atIndex:2];
+            [encWarp setTexture:interpDrawable.texture atIndex:3];
+            [encWarp setBytes:&params length:sizeof(params) atIndex:0];
+            [encWarp dispatchThreadgroups:MTLSizeMake((interpDrawable.texture.width + 7) / 8, (interpDrawable.texture.height + 7) / 8, 1)
+                    threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            [encWarp endEncoding];
+
+            // 先呈插值帧
+            if (gOrigPresentDrawable) {
+                gOrigPresentDrawable(cmdBuf, @selector(presentDrawable:), interpDrawable);
+            }
+            // 再将真实帧拷入 realDrawable，按半帧节奏延迟呈现
+            id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+            [blit copyFromTexture:_currNativeColor
+                      sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(dst.width, dst.height, 1)
+                        toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit copyFromTexture:_currNativeColor
+                      sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(dst.width, dst.height, 1)
+                        toTexture:_prevNativeColor destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit endEncoding];
+            _hasHistory = YES;
+
+            if (gOrigPresentDrawableAfterMin) {
+                gOrigPresentDrawableAfterMin(cmdBuf, @selector(presentDrawable:afterMinimumDuration:), realDrawable, halfFrameDelay);
+            } else {
+                [self quartzCallOrigPresent:realDrawable onCommandBuffer:cmdBuf origSelector:origSel timeArg:timeArg];
+            }
+            return;
+        }
+    }
+
+    // 直出真实帧并刷新 _prevNativeColor 历史
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    [blit copyFromTexture:_currNativeColor
+              sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(dst.width, dst.height, 1)
+                toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit copyFromTexture:_currNativeColor
+              sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(dst.width, dst.height, 1)
+                toTexture:_prevNativeColor destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    _hasHistory = YES;
+    [self quartzCallOrigPresent:realDrawable onCommandBuffer:cmdBuf origSelector:origSel timeArg:timeArg];
+}
+
+- (void)quartzCallOrigPresent:(id<CAMetalDrawable>)drawable
+              onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
+                 origSelector:(SEL)origSel
+                      timeArg:(CFTimeInterval)timeArg {
+    if (origSel == @selector(presentDrawable:atTime:) && gOrigPresentDrawableAtTime) {
+        gOrigPresentDrawableAtTime(cmdBuf, origSel, drawable, timeArg);
+    } else if (origSel == @selector(presentDrawable:afterMinimumDuration:) && gOrigPresentDrawableAfterMin) {
+        gOrigPresentDrawableAfterMin(cmdBuf, origSel, drawable, timeArg);
+    } else if (gOrigPresentDrawable) {
+        gOrigPresentDrawable(cmdBuf, @selector(presentDrawable:), drawable);
+    }
+}
+
+@end

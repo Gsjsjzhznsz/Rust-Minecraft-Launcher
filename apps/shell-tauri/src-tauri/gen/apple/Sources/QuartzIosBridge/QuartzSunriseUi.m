@@ -24,6 +24,7 @@
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import "QuartzMetalFX.h"
 #import "QuartzControlsOverlay.h"
 #include <dlfcn.h>
 #include <math.h>
@@ -103,7 +104,7 @@ static int quartz_sunrise_query_grabbed(void) {
 }
 
 + (Class)layerClass {
-    return [CAMetalLayer class];
+    return [QuartzMetalFXLayer class];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -193,11 +194,15 @@ static int quartz_sunrise_query_grabbed(void) {
     uint32_t pw = (uint32_t)lround(sz.width * scale);
     uint32_t ph = (uint32_t)lround(sz.height * scale);
     if (pw > 0 && ph > 0) {
-        CAMetalLayer *ml = (CAMetalLayer *)self.layer;
+        QuartzMetalFXLayer *ml = (QuartzMetalFXLayer *)self.layer;
         ml.contentsScale = scale;
-        if ((uint32_t)lround(ml.drawableSize.width) != pw || (uint32_t)lround(ml.drawableSize.height) != ph) {
+        CGSize prevNative = ml.quartzNativeDrawableSize;
+        if ((uint32_t)lround(prevNative.width) != pw || (uint32_t)lround(prevNative.height) != ph) {
             ml.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
-            quartz_sunrise_send_resize(pw, ph);
+            CGSize renderSz = ml.drawableSize;
+            uint32_t rw = (uint32_t)lround(renderSz.width);
+            uint32_t rh = (uint32_t)lround(renderSz.height);
+            quartz_sunrise_send_resize(rw > 0 ? rw : pw, rh > 0 ? rh : ph);
         }
     }
 }

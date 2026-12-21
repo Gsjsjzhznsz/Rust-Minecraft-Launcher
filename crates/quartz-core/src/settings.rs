@@ -65,6 +65,9 @@ pub struct Settings {
     /// 防止 import_existing_versions 刷新时立即复活被删实例。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dismissed_versions: Vec<String>,
+    /// 实验性超分与帧生成配置（Apple MetalFX / 非 Apple FSR 3.1，默认关闭）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upscale: Option<quartz_upscale::UpscaleConfig>,
 }
 
 /// 生效的下载并发数：设置 > 自动（数百并发量级，v0.2.66 对齐主流启动器）。
@@ -160,6 +163,9 @@ fn summarize(s: &Settings) -> String {
     if s.azure_client_id.is_some() {
         parts.push("AzureID=已设置".into());
     }
+    if let Some(u) = &s.upscale {
+        parts.push(format!("超分={:?}/{:?}/FG={}", u.backend, u.quality, u.frame_gen));
+    }
     if parts.is_empty() {
         "（全部默认值）".into()
     } else {
@@ -216,6 +222,24 @@ pub fn skip_integrity_check() -> bool {
 pub fn set_skip_integrity_check(skip: bool) -> Result<Settings> {
     let mut s = load();
     s.skip_integrity_check = Some(skip);
+    save(&s)?;
+    Ok(s)
+}
+
+/// 读取生效的超分与帧生成配置（默认关闭）。
+pub fn effective_upscale() -> quartz_upscale::UpscaleConfig {
+    load().upscale.unwrap_or_default().normalized()
+}
+
+/// 保存超分与帧生成配置。
+pub fn set_upscale(cfg: quartz_upscale::UpscaleConfig) -> Result<Settings> {
+    let mut s = load();
+    let norm = cfg.normalized();
+    s.upscale = if norm == quartz_upscale::UpscaleConfig::default() {
+        None
+    } else {
+        Some(norm)
+    };
     save(&s)?;
     Ok(s)
 }

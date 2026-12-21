@@ -168,6 +168,8 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
+      - sdk: MetalFX.framework
+        weak: true
       - sdk: QuartzCore.framework
       - sdk: Security.framework
       - sdk: UIKit.framework

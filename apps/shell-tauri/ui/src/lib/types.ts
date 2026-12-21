@@ -79,6 +79,16 @@ export type InstanceEntry = {
   selected: boolean;
 };
 export type ContentEntry = { name: string; kind: string; sizeBytes: number; isDir: boolean; modifiedAt: number; disabled: boolean };
+export type UpscaleBackend = "off" | "auto" | "metalFx" | "fsr31";
+export type UpscaleQuality = "native" | "ultraQuality" | "quality" | "balanced" | "performance";
+export type UpscaleConfig = {
+  backend: UpscaleBackend;
+  quality: UpscaleQuality;
+  sharpness: number;
+  frameGen: boolean;
+  frameGenMinFps: number;
+};
+
 export type SettingsInfo = {
   extraJvmArgs: string[];
   azureClientIdSet: boolean;
@@ -89,6 +99,7 @@ export type SettingsInfo = {
   versionIsolation?: boolean;
   verboseLog?: boolean;
   skipIntegrityCheck?: boolean;
+  upscale?: UpscaleConfig;
 };
 export type AssetsStatus = {
   indexPresent: boolean;

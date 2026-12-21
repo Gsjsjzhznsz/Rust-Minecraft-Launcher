@@ -242,6 +242,8 @@ pub async fn sunrise_embed_launch(
         .map_err(|e| format!("Sunrise 加载线程异常：{e}"))??;
     crate::launcher_log("[SUNRISE-iOS] dlopen + dlsym ok; creating Metal overlay");
 
+    // 同步超分与帧生成配置到环境变量与 QuartzMetalFXLayer
+    crate::apply_upscale_env_current_process();
     // 画布先行：无 keyWindow / 无 Metal 设备直接报错，不进引擎。
     let view = unsafe { quartz_sunrise_ui_start() };
     if view.is_null() {

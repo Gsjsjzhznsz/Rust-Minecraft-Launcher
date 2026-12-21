@@ -1085,6 +1085,13 @@ export const settingsState = $state({
   versionIsolation: false as boolean,
   verboseLog: false as boolean,
   skipIntegrityCheck: false as boolean,
+  upscale: {
+    backend: "off",
+    quality: "quality",
+    sharpness: 0.5,
+    frameGen: false,
+    frameGenMinFps: 35,
+  } as UpscaleConfig,
 });
 
 async function loadSettings() {
@@ -1098,6 +1105,9 @@ async function loadSettings() {
     settingsState.versionIsolation = s.versionIsolation ?? false;
     settingsState.verboseLog = s.verboseLog ?? false;
     settingsState.skipIntegrityCheck = s.skipIntegrityCheck ?? false;
+    if (s.upscale) {
+      settingsState.upscale = { ...settingsState.upscale, ...s.upscale };
+    }
   } catch (e) {
     toast(String(e), "err");
   }
@@ -1159,6 +1169,22 @@ export async function saveSkipIntegrityCheck(on: boolean) {
         : "已开启启动前完整性校验：启动前将自动检查并修复缺失或损坏的游戏文件",
       "ok",
     );
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function saveUpscaleSettings(patch: Partial<UpscaleConfig>) {
+  const next: UpscaleConfig = { ...settingsState.upscale, ...patch };
+  try {
+    const saved = await invoke<UpscaleConfig>("save_upscale_settings", { upscale: next });
+    settingsState.upscale = saved ?? next;
+    const label =
+      settingsState.upscale.backend === "off"
+        ? "已关闭超分与帧生成（原生直出）"
+        : `超分已设为 ${settingsState.upscale.backend === "metalFx" ? "MetalFX" : settingsState.upscale.backend === "fsr31" ? "FSR 3.1" : "自动"}` +
+          (settingsState.upscale.frameGen ? " + 2x 实验性帧生成" : "");
+    toast(label, "ok");
   } catch (e) {
     toast(String(e), "err");
   }
