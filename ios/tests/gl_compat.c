@@ -16,6 +16,12 @@ static const char *feature(void *d,int key,int index) {
     return key==0x3460?QUARTZ_STAGE_FEATURE:"enabled";
 }
 static uint64_t quartzNowNs(void) { static uint64_t t; return ++t; }
+static unsigned mapFlags;
+static void *mapStub(unsigned id,ptrdiff_t off,ptrdiff_t n,unsigned flags) {
+    assert(id==17 && off==16 && n==8);
+    mapFlags=flags;
+    return &mapFlags;
+}
 static unsigned waitStub(void *s,unsigned flags,uint64_t timeout) {
     assert(s && flags==1 && timeout==UINT64_MAX);
     return 0x911C;
@@ -115,6 +121,13 @@ int main(void) {
         qLevel(0x8064,0,0x1000,&width);
         assert(width==(n==16384?n:0));
     }
+    qTimingGL.namedMap=mapStub;
+    qNamedMap(17,16,8,0x22); assert(mapFlags==0x22);
+    qTimingGL.zink=1;
+    qNamedMap(17,16,8,0x22); assert(mapFlags==2);
+    qNamedMap(17,16,8,0xE2); assert(mapFlags==0xE2);
+    qNamedMap(17,16,8,1); assert(mapFlags==1 && qTiming.ordered==1);
+    qTimingGL.zink=0;
     qTimingGL.wait=waitStub;
     qTimingGL.upload=uploadStub;
     assert(qTimedResolve("glClientWaitSync",NULL)==NULL);

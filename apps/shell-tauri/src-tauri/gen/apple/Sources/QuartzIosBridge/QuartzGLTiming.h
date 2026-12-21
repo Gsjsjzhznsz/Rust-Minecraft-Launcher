@@ -10,7 +10,7 @@ static _Thread_local struct {
     unsigned genVao,delVao,genBuffers,delBuffers;
     uint64_t dataBytes;
     uint64_t storageBytes,mapBytes,copyBytes,subBytes;
-    unsigned storageCalls,persistent,unsync,nullMaps,timeouts,failedWaits;
+    unsigned storageCalls,persistent,unsync,ordered,nullMaps,timeouts,failedWaits;
     unsigned calls[QStages],bins[5];
     uint64_t draws,elements,ns[QStages],bytes,unalignedNs,peakUploadNs;
     unsigned unaligned,slowUploads,peakTarget;
@@ -120,6 +120,12 @@ static void qNamedStorage(unsigned id,ptrdiff_t n,const void *data,unsigned flag
 }
 static void *qNamedMap(unsigned id,ptrdiff_t off,ptrdiff_t n,unsigned flags) {
     uint64_t t=qStart(QMapRange);
+    // A mutable, write-only mapping can alias an in-flight terrain draw.
+    // Let the driver order it; leave persistent/coherent and read mappings alone.
+    if(qTimingGL.zink && (flags & 0xE3u)==0x22u) {
+        flags &= ~0x20u; // GL_MAP_UNSYNCHRONIZED_BIT
+        qTiming.ordered++;
+    }
     void *p=qTimingGL.namedMap(id,off,n,flags);
     qEnd(QMapRange,t);
     if(!p) qTiming.nullMaps++;
@@ -281,12 +287,12 @@ static void *qTimedResolve(const char *name,void *original) {return qTimedBacken
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q13K GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q13L GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q13K UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q13L UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);

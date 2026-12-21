@@ -1,3 +1,10 @@
+## Quartz iOS · Q13L
+
+- Zink 旧版路径试验按需分配顶点缓冲。Java 17 运行时包含 libinstrument 时才加载随包代理，仅匹配已审查的原版类内容，不改磁盘上的客户端。关闭该路径的异常 GPU 计时查询，游戏内 GPU 时间统计可能不可用。
+- Zink 可变缓冲的非持久只写映射交由驱动同步。保留只读、持久映射和 ANGLE 的行为。关注 ZINK_BUFFERS ordered_maps 和帧时间。
+- 1.20.1 使用 Java 17 和上轮独立世界，26.4.1 使用 Java 25 和对应世界。保持 16 区块、相同路线，移动一分钟后保存，返回主菜单等待 15 秒。记录闪线与明显卡顿。
+- 每轮导出 quartz-probe.log、quartz-q13l-jvm.log、quartz-latest.log、quartz-dependencies.log 和 quartz-perf-对应版本.log。若启动中断，提供本次生成的文件即可。
+
 ## Quartz iOS · Q13K
 
 - Zink 与 LWJGL 3.4.1 组合下暂时过滤 ARB_buffer_storage，让支持回退的客户端采用可变缓冲。保留直接状态访问、间接绘制、堆预算和 Q13J 提交策略。补齐 OSMesa 动态函数探测。

@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q13K：Test mutable Zink buffers and trace GL object churn"
+run-name: "⚠️[PrivateTest]⚠️Q13L：Defer legacy GL allocations and synchronize mapped writes"
 on:
   push:
     branches: ['新架构']
@@ -102,7 +102,8 @@ jobs:
           zip -qd "$RUNNER_TEMP/lwjgl-sdl-341.jar" org/lwjgl/sdl/SDL.class
           clang -dynamiclib -I"$RUNNER_TEMP" -I"$JDK/include" -I"$JDK/include/darwin" ios/tests/entry.c -o "$RUNNER_TEMP/host.dylib" &
           entry_pid=$!
-          "$JDK/bin/javac" --release 17 -d "$RUNNER_TEMP/q5" ios/q5/QuartzProbe.java ios/q6j/NativeWindow.java "$RUNNER_TEMP/PojavClassLoader.java"
+          agent_exports=(--add-exports=java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED --add-exports=java.base/jdk.internal.org.objectweb.asm.tree=ALL-UNNAMED)
+          "$JDK/bin/javac" "${agent_exports[@]}" -d "$RUNNER_TEMP/q5" ios/q13/LazyVertex.java ios/q5/QuartzProbe.java ios/q6j/NativeWindow.java "$RUNNER_TEMP/PojavClassLoader.java"
           (
             mkdir -p "$RUNNER_TEMP/gl341"
             "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl-341.jar:$RUNNER_TEMP/lwjgl-glfw-341.jar:$RUNNER_TEMP/lwjgl-opengl-341.jar" -d "$RUNNER_TEMP/gl341" "$RUNNER_TEMP/GLFW.java" ios/q12/GLFWVulkan.java ios/q12/Callbacks.java ios/q6b/GLCheck.java ios/q12/SDL.java
@@ -111,7 +112,8 @@ jobs:
           ) & modern_pid=$!
           "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar:$RUNNER_TEMP/lwjgl-opengl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6j/GLFW.java ios/q6b/GLCheck.java
           "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" . & gl_jar=$!
-          "$JDK/bin/jar" cf "$RUNNER_TEMP/QuartzProbe.jar" -C "$RUNNER_TEMP/q5" . -C ios/q5 quartz-log4j2.xml -C ios/q12 shaders-26.3.txt
+          echo 'Premain-Class: quartz.ios.runtime.LazyVertex' > "$RUNNER_TEMP/lazy.mf"
+          "$JDK/bin/jar" cfm "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/lazy.mf" -C "$RUNNER_TEMP/q5" . -C ios/q5 quartz-log4j2.xml -C ios/q12 shaders-26.3.txt
           wait "$gl_jar"
           wait "$modern_pid"
           # Keep unsigned helpers out of the signed client's unnamed package.
@@ -126,9 +128,9 @@ jobs:
           wait "$entry_pid"
           "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib" & entry_test=$!
           "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar:$RUNNER_TEMP/link-test" SDLLink "$RUNNER_TEMP/host.dylib" "$RUNNER_TEMP/lwjgl-341.jar" "$RUNNER_TEMP/lwjgl-sdl-341.jar" "$RUNNER_TEMP/host-callback.jar"
-          "$JDK/bin/java" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
+          "$JDK/bin/java" "${agent_exports[@]}" "-javaagent:$RUNNER_TEMP/QuartzProbe.jar" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q13K CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q13L CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$entry_test"
@@ -526,7 +528,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q13K-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q13L-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
