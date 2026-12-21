@@ -5903,7 +5903,7 @@ fn get_settings() -> serde_json::Value {
         "versionIsolation": s.version_isolation.unwrap_or(false),
         "verboseLog": s.verbose_log.unwrap_or(false),
         "skipIntegrityCheck": s.skip_integrity_check.unwrap_or(false),
-        "upscale": s.effective_upscale(),
+        "upscale": s.upscale.clone().unwrap_or_default().normalized(),
     })
 }
 
