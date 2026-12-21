@@ -74,8 +74,11 @@ pub struct UpscaleConfig {
     pub sharpness: f32,
     /// 实验性 2x 帧生成开关（默认关闭）。
     pub frame_gen: bool,
-    /// 帧生成最低原生帧率熔断阈值（默认 35 FPS）。
+    /// 帧生成最低原生帧率熔断阈值（默认 30 FPS）。
     pub frame_gen_min_fps: u32,
+    /// 是否显示 FX 实时监测叠加层（分辨率 / 原始 FPS / 插帧 FPS / 门控状态）。
+    #[serde(default)]
+    pub show_overlay: bool,
 }
 
 impl Default for UpscaleConfig {
@@ -85,7 +88,8 @@ impl Default for UpscaleConfig {
             quality: UpscaleQuality::Quality,
             sharpness: 0.5,
             frame_gen: false,
-            frame_gen_min_fps: 35,
+            frame_gen_min_fps: 30,
+            show_overlay: false,
         }
     }
 }
@@ -159,6 +163,14 @@ impl UpscaleConfig {
             (
                 "QUARTZ_FRAME_GEN_MIN_FPS",
                 norm.frame_gen_min_fps.to_string(),
+            ),
+            (
+                "QUARTZ_UPSCALE_OVERLAY",
+                if norm.show_overlay {
+                    "1".to_string()
+                } else {
+                    "0".to_string()
+                },
             ),
         ]
     }

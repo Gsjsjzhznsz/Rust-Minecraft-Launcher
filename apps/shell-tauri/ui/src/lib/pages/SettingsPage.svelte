@@ -533,6 +533,14 @@
                 {/each}
               </div>
             {/if}
+            <div class="kv kv-row" style="margin-top:10px">
+              <span class="kv-key">FX 实时监测叠加层</span>
+              <span class="kv-val">{settingsState.upscale.showOverlay ? "已开启（显示超分倍率、原生/插帧 FPS 与门控状态）" : "已关闭"}</span>
+              <button
+                class="btn btn-sm {settingsState.upscale.showOverlay ? 'btn-primary' : 'btn-ghost'}"
+                onclick={() => void saveUpscaleSettings({ showOverlay: !settingsState.upscale.showOverlay })}
+              >{settingsState.upscale.showOverlay ? "关闭" : "开启"}</button>
+            </div>
           {/if}
           <p class="hint">修改后将在下次启动游戏或 Sunrise 引擎时生效；关闭状态下完全零开销透传。</p>
         </div>

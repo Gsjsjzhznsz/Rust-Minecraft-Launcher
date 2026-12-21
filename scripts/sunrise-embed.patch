@@ -1703,10 +1703,10 @@ index e6fd4674..a6013c04 100644
              }
 diff --git a/crates/sunrise-mod-host/src/native_wasm.rs b/crates/sunrise-mod-host/src/native_wasm.rs
 new file mode 100644
-index 00000000..a0c0eb16
+index 00000000..a687c3e6
 --- /dev/null
 +++ b/crates/sunrise-mod-host/src/native_wasm.rs
-@@ -0,0 +1,960 @@
+@@ -0,0 +1,957 @@
 +//! Native zero-JIT `wasmi` runtime for `.hmod` / `.smod` LLVM `dylink.0` WASM mods.
 +//!
 +//! Used on iOS, Android, and desktop native builds (`#[cfg(not(target_arch = "wasm32"))]`)
@@ -2306,39 +2306,36 @@ index 00000000..a0c0eb16
 +                        },
 +                    );
 +                    mod_linker.define(m, n, f).ok();
-+                } else if n.starts_with("export:") || n.starts_with("point:") {
++                } else if let Some(fty) = imp.ty().func().cloned() {
 +                    abi_kind = AbiKind::SunriseV2;
-+                    let f = Func::wrap(&mut store, || {});
-+                    mod_linker.define(m, n, f).ok();
-+                } else if n.contains(":log#") || n == "log" {
-+                    abi_kind = AbiKind::SunriseV2;
-+                    let f = Func::wrap(
++                    let is_log = n.contains(":log#") || n == "log";
++                    let res_types: Vec<_> = fty.results().iter().copied().collect();
++                    let f = Func::new(
 +                        &mut store,
-+                        |caller: Caller<'_, ModStoreData>, ptr: i32, len: i32| -> i32 {
-+                            if len > 0 {
-+                                if let Some(mem) = caller.data().memory {
-+                                    let mut buf = vec![0u8; (len as usize).min(4096)];
-+                                    if mem.read(&caller, ptr as u32 as usize, &mut buf).is_ok() {
-+                                        let msg = String::from_utf8_lossy(&buf);
-+                                        log::info!("[mod:{}] {msg}", caller.data().id);
++                        fty,
++                        move |caller: Caller<'_, ModStoreData>, params: &[Val], results: &mut [Val]| {
++                            if is_log && params.len() >= 2 {
++                                if let (Some(ptr), Some(len)) = (params[0].i32(), params[1].i32()) {
++                                    if len > 0 {
++                                        if let Some(mem) = caller.data().memory {
++                                            let mut buf = vec![0u8; (len as usize).min(4096)];
++                                            if mem.read(&caller, ptr as u32 as usize, &mut buf).is_ok() {
++                                                let msg = String::from_utf8_lossy(&buf);
++                                                log::info!("[mod:{}] {msg}", caller.data().id);
++                                            }
++                                        }
 +                                    }
 +                                }
 +                            }
-+                            0
++                            for (slot, ty) in results.iter_mut().zip(res_types.iter()) {
++                                *slot = Val::default(*ty);
++                            }
++                            Ok(())
 +                        },
 +                    );
 +                    mod_linker.define(m, n, f).ok();
-+                } else if n.contains(":release#") || n == "release" {
-+                    abi_kind = AbiKind::SunriseV2;
-+                    let f = Func::wrap(&mut store, |_a: i32| -> i32 { 0 });
-+                    mod_linker.define(m, n, f).ok();
 +                } else {
-+                    abi_kind = AbiKind::SunriseV2;
-+                    let f = Func::wrap(
-+                        &mut store,
-+                        |_ptr: i32, _len: i32, _out: i32, _cap: i32| -> i32 { 0 },
-+                    );
-+                    mod_linker.define(m, n, f).ok();
++                    missing.push(format!("{m}.{n}"));
 +                }
 +            }
 +            _ => {
@@ -2668,7 +2665,7 @@ index 00000000..a0c0eb16
 +    n as i32
 +}
 diff --git a/crates/sunrise-mod-host/src/wasm_bridge.rs b/crates/sunrise-mod-host/src/wasm_bridge.rs
-index b6d38a26..9d2e0005 100644
+index b6d38a26..65639582 100644
 --- a/crates/sunrise-mod-host/src/wasm_bridge.rs
 +++ b/crates/sunrise-mod-host/src/wasm_bridge.rs
 @@ -76,7 +76,7 @@ unsafe extern "C" {
@@ -2737,6 +2734,101 @@ index b6d38a26..9d2e0005 100644
      // Special Horizon ABI v1 panic / diagnostic channel.
      if op == -253 {
          let mut r = Reader::new(req);
+@@ -526,7 +541,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     });
+                 }
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1171 => {
+             // BlocksRegistrar::attach_block_part_tag(tag: String, kind: String, ...)
+@@ -543,11 +558,11 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     }
+                 });
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1181 => {
+             // RecipeSerializersRegistrar::add_recipe_serializer(name, recipe_type, ...)
+-            ok_unit()
++            Vec::new()
+         }
+         1182 => {
+             // RecipeSerializersRegistrar::register_recipe_type(id: String)
+@@ -558,7 +573,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     }
+                 });
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1185 => {
+             // CustomStatsRegistrar::register_custom_stat(id: String)
+@@ -582,7 +597,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     });
+                 }
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1188 => {
+             // DefaultCapabilitiesRegistrar::block_fluids(block: BlockKey, fluids: ModFluidTanks)
+@@ -595,7 +610,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     });
+                 }
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1189 => {
+             // DefaultCapabilitiesRegistrar::block_energy(block: BlockKey, energy: ModEnergyBuffer)
+@@ -608,7 +623,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     });
+                 }
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1205 => {
+             // ItemsRegistrar::item_key(id: String) -> ItemKey
+@@ -640,7 +655,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     });
+                 }
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1207 => {
+             // ItemsRegistrar::attach_item_part_tag(tag: String, kind: String, ...)
+@@ -657,7 +672,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     }
+                 });
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1213 => {
+             // MenusRegistrar::attach_menu_part(menu: String, kind: String, ...)
+@@ -674,7 +689,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     }
+                 });
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1222 => {
+             // SettingsRegistrar::register_setting(spec: SettingSpec) -> Result<SettingKey, SettingError>
+@@ -697,7 +712,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     None => {}
+                 }
+             }
+-            ok_unit()
++            { w.put(&0u8); w.put(&1u32); w.into_bytes() }
+         }
+ 
+         // ── DrawContext (1032..1054) ─────────────────────────────────────────
 diff --git a/crates/sunrise-mod-package/Cargo.toml b/crates/sunrise-mod-package/Cargo.toml
 index da9b4294..4869c13a 100644
 --- a/crates/sunrise-mod-package/Cargo.toml

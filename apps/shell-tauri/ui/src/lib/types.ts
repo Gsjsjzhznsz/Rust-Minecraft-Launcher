@@ -87,6 +87,7 @@ export type UpscaleConfig = {
   sharpness: number;
   frameGen: boolean;
   frameGenMinFps: number;
+  showOverlay: boolean;
 };
 
 export type SettingsInfo = {
