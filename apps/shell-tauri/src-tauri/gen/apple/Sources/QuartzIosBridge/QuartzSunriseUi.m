@@ -198,7 +198,7 @@ static int quartz_sunrise_query_grabbed(void) {
         ml.contentsScale = scale;
         CGSize prevNative = ml.quartzNativeDrawableSize;
         if ((uint32_t)lround(prevNative.width) != pw || (uint32_t)lround(prevNative.height) != ph) {
-            ml.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
+            [ml quartzSetNativeDrawableSize:CGSizeMake((CGFloat)pw, (CGFloat)ph)];
             CGSize renderSz = ml.drawableSize;
             uint32_t rw = (uint32_t)lround(renderSz.width);
             uint32_t rh = (uint32_t)lround(renderSz.height);
@@ -281,7 +281,15 @@ static int quartz_sunrise_query_grabbed(void) {
 }
 
 - (CGFloat)displayScale {
-    return self.layer.contentsScale ?: [UIScreen mainScreen].scale ?: 1.0;
+    CGFloat base = self.layer.contentsScale ?: [UIScreen mainScreen].scale ?: 1.0;
+    CGSize bsz = self.bounds.size;
+    if (bsz.width > 0.0 && [self.layer isKindOfClass:[CAMetalLayer class]]) {
+        CGSize rsz = ((CAMetalLayer *)self.layer).drawableSize;
+        if (rsz.width >= 64.0) {
+            return rsz.width / bsz.width;
+        }
+    }
+    return base;
 }
 
 - (CAShapeLayer *)ensureCursorLayer {
@@ -623,11 +631,18 @@ void *quartz_sunrise_ui_start(void) {
         view.backgroundColor = UIColor.blackColor;
         view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         view.clipsToBounds = YES;
-        CAMetalLayer *layer = (CAMetalLayer *)view.layer;
+        QuartzMetalFXLayer *layer = (QuartzMetalFXLayer *)view.layer;
+        CGFloat scale = window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
         layer.device = device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        layer.framebufferOnly = YES;
+        layer.contentsScale = scale;
         layer.frame = view.bounds;
+        [layer quartzReloadUpscaleConfigFromEnv];
+        layer.framebufferOnly = !layer.quartzUpscaleEnabled;
+        CGSize nativeSz = CGSizeMake(round(view.bounds.size.width * scale), round(view.bounds.size.height * scale));
+        if (nativeSz.width >= 64.0 && nativeSz.height >= 64.0) {
+            [layer quartzSetNativeDrawableSize:nativeSz];
+        }
         [window addSubview:view];
         [window bringSubviewToFront:view];
         g_sunrise_view = view;
@@ -663,8 +678,15 @@ int quartz_sunrise_ui_size(double *out_w, double *out_h) {
             return;
         }
         CGFloat scale = view.layer.contentsScale ?: [UIScreen mainScreen].scale ?: 1.0;
-        if (out_w) *out_w = view.bounds.size.width * scale;
-        if (out_h) *out_h = view.bounds.size.height * scale;
+        CGSize rsz = CGSizeMake(view.bounds.size.width * scale, view.bounds.size.height * scale);
+        if ([view.layer isKindOfClass:[CAMetalLayer class]]) {
+            CGSize dsz = ((CAMetalLayer *)view.layer).drawableSize;
+            if (dsz.width >= 64.0 && dsz.height >= 64.0) {
+                rsz = dsz;
+            }
+        }
+        if (out_w) *out_w = rsz.width;
+        if (out_h) *out_h = rsz.height;
         rc = 1;
     });
     return rc;

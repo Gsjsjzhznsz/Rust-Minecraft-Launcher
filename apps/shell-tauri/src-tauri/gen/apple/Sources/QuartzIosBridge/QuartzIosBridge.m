@@ -1064,6 +1064,7 @@ extern void quartz_bridge_ios_jni_keepalive(void);
 extern void quartz_ios_host_appkit_install(void);
 
 int quartz_ios_surface_create(int width, int height);
+static void quartz_ios_surface_render_size(int *out_w, int *out_h);
 
 static UIWindow *quartz_active_key_window(void);
 
@@ -1200,13 +1201,15 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
             int ph = (int)lround(points.height * scale);
             if (pw < 1 || ph < 1) { pw = 1280; ph = 720; }
             int src = quartz_ios_surface_create(pw, ph);
-            QLOG(@"[QuartzIosBridge] pre-JLI surface create %dx%d px (scale=%.2f) -> %d", pw, ph, scale, src);
-            // 把 plan_json 中的 -Dglfw.windowSize=1280x720 覆写为真实 CAMetalLayer 物理像素尺寸，
-            // 避免 MC 26.2+（Vulkan / MoltenVK）按硬编码 1280x720 创建 swapchain 导致画面只占屏幕四分之一。
+            int rw = pw, rh = ph;
+            quartz_ios_surface_render_size(&rw, &rh);
+            QLOG(@"[QuartzIosBridge] pre-JLI surface create native=%dx%d render=%dx%d px (scale=%.2f) -> %d", pw, ph, rw, rh, scale, src);
+            // 把 plan_json 中的 -Dglfw.windowSize=1280x720 覆写为实际渲染目标像素尺寸（启用 MetalFX 时为缩放后尺寸，
+            // 与 CAMetalLayer.drawableSize 1:1 对齐），彻底避免 GL4ES/ANGLE 画面放大裁切与 MoltenVK swapchain 尺寸错配。
             NSMutableDictionary *mutPlan = [planDict mutableCopy];
             if ([mutPlan[@"jvm_args"] isKindOfClass:[NSArray class]]) {
                 NSMutableArray *args = [mutPlan[@"jvm_args"] mutableCopy];
-                NSString *wsArg = [NSString stringWithFormat:@"-Dglfw.windowSize=%dx%d", pw, ph];
+                NSString *wsArg = [NSString stringWithFormat:@"-Dglfw.windowSize=%dx%d", rw, rh];
                 BOOL replaced = NO;
                 for (NSUInteger i = 0; i < args.count; i++) {
                     if ([args[i] isKindOfClass:[NSString class]] &&
@@ -2321,12 +2324,24 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
     }
 }
 
+- (CGSize)quartzRenderScaleXY {
+    CGFloat fallback = [self quartzDisplayScale];
+    CGSize bsz = self.bounds.size;
+    if (bsz.width > 0.0 && bsz.height > 0.0 && [self.layer isKindOfClass:[CAMetalLayer class]]) {
+        CGSize rsz = ((CAMetalLayer *)self.layer).drawableSize;
+        if (rsz.width >= 64.0 && rsz.height >= 64.0) {
+            return CGSizeMake(rsz.width / bsz.width, rsz.height / bsz.height);
+        }
+    }
+    return CGSizeMake(fallback, fallback);
+}
+
 - (void)quartzSendCursorPoint:(CGPoint)pt relPtX:(CGFloat)rx relPtY:(CGFloat)ry {
     if (quartz_ios_sdl3_is_active()) {
         quartz_sdl3_push_mouse_motion_pt(pt, rx, ry);
     } else {
-        CGFloat scale = [self quartzDisplayScale];
-        quartz_bridge_send_cursor_pos((float)(pt.x * scale), (float)(pt.y * scale));
+        CGSize rscale = [self quartzRenderScaleXY];
+        quartz_bridge_send_cursor_pos((float)(pt.x * rscale.width), (float)(pt.y * rscale.height));
     }
 }
 
@@ -2520,8 +2535,8 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 - (CGPoint)quartzPixelPointForTouch:(UITouch *)touch {
     CGPoint loc = [touch locationInView:self];
-    CGFloat scale = [self quartzDisplayScale];
-    return CGPointMake(loc.x * scale, loc.y * scale);
+    CGSize rscale = [self quartzRenderScaleXY];
+    return CGPointMake(loc.x * rscale.width, loc.y * rscale.height);
 }
 
 - (CAShapeLayer *)quartzEnsureCursorLayer {
@@ -2729,11 +2744,15 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
     int pw = (int)lround(sz.width * scale);
     int ph = (int)lround(sz.height * scale);
     if (pw > 0 && ph > 0) {
-        CAMetalLayer *ml = (CAMetalLayer *)self.layer;
+        QuartzMetalFXLayer *ml = (QuartzMetalFXLayer *)self.layer;
         ml.contentsScale = scale;
-        if ((int)lround(ml.drawableSize.width) != pw || (int)lround(ml.drawableSize.height) != ph) {
-            ml.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
-            quartz_bridge_send_screen_size(pw, ph);
+        CGSize prevNative = ml.quartzNativeDrawableSize;
+        if ((int)lround(prevNative.width) != pw || (int)lround(prevNative.height) != ph) {
+            [ml quartzSetNativeDrawableSize:CGSizeMake((CGFloat)pw, (CGFloat)ph)];
+            CGSize renderSz = ml.drawableSize;
+            int rw = (int)lround(renderSz.width);
+            int rh = (int)lround(renderSz.height);
+            quartz_bridge_send_screen_size(rw >= 64 ? rw : pw, rh >= 64 ? rh : ph);
         }
     }
 }
@@ -2945,14 +2964,18 @@ int quartz_ios_surface_create(int width, int height) {
         [host addSubview:v];
         [host bringSubviewToFront:v]; // 盖过 WebView（游戏运行期 UI 切游戏页）
 
-        CAMetalLayer *ml = (CAMetalLayer *)v.layer;
+        QuartzMetalFXLayer *ml = (QuartzMetalFXLayer *)v.layer;
         ml.contentsScale = scale;
-        ml.drawableSize = CGSizeMake(width, height); // 像素 1:1（原生 retina 渲染）
+        [ml quartzReloadUpscaleConfigFromEnv];
+        [ml quartzSetNativeDrawableSize:CGSizeMake(width, height)];
+        CGSize renderSz = ml.drawableSize;
+        int rw = (int)lround(renderSz.width);
+        int rh = (int)lround(renderSz.height);
+        if (rw < 64 || rh < 64) { rw = width; rh = height; }
         gQuartzSurfaceView = v;
 
-        // 层注册给 Rust 显示桥（IOSurface 常规 EGL-on-CAMetalLayer 路径为
-        // NULL —— MobileGL 系 IOSurface 直连模式预留，见 ios_bridge.rs 注释）
-        int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
+        // 层注册给 Rust 显示桥（传入实际渲染尺寸 rw x rh，确保 GL4ES/ANGLE/MoltenVK 与 MetalFX 代理层 1:1 对齐）
+        int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, rw, rh);
         if (rc != 1) {
             quartz_set_last_error(@"quartz_ios_surface_create：层注册失败（Rust 桥拒绝）");
             [v removeFromSuperview];
@@ -2960,9 +2983,9 @@ int quartz_ios_surface_create(int width, int height) {
             gQuartzSurfaceView = nil;
             return 0;
         }
-        quartz_bridge_send_screen_size(width, height);
-        QLOG(@"[QuartzIosBridge] surface created %@x%@ px (scale %.1f)",
-              @(width), @(height), scale);
+        quartz_bridge_send_screen_size(rw, rh);
+        QLOG(@"[QuartzIosBridge] surface created native=%@x%@ render=%@x%@ px (scale %.1f)",
+              @(width), @(height), @(rw), @(rh), scale);
         return 1;
     }
 }
@@ -2989,6 +3012,20 @@ void quartz_ios_surface_dispose(void) {
     }
 }
 
+static void quartz_ios_surface_render_size(int *out_w, int *out_h) {
+    void (^readSz)(void) = ^{
+        if (gQuartzSurfaceView && [gQuartzSurfaceView.layer isKindOfClass:[CAMetalLayer class]]) {
+            CGSize rsz = ((CAMetalLayer *)gQuartzSurfaceView.layer).drawableSize;
+            if (rsz.width >= 64.0 && rsz.height >= 64.0) {
+                if (out_w) *out_w = (int)lround(rsz.width);
+                if (out_h) *out_h = (int)lround(rsz.height);
+            }
+        }
+    };
+    if ([NSThread isMainThread]) readSz();
+    else dispatch_sync(dispatch_get_main_queue(), readSz);
+}
+
 int quartz_ios_surface_resize(int width, int height) {
     @autoreleasepool {
         if (![NSThread isMainThread]) {
@@ -3004,14 +3041,18 @@ int quartz_ios_surface_resize(int width, int height) {
         }
         CGFloat scale = gQuartzSurfaceView.window.screen.scale ?: [UIScreen mainScreen].scale ?: 1.0;
         gQuartzSurfaceView.frame = CGRectMake(0, 0, width / scale, height / scale);
-        CAMetalLayer *ml = (CAMetalLayer *)gQuartzSurfaceView.layer;
+        QuartzMetalFXLayer *ml = (QuartzMetalFXLayer *)gQuartzSurfaceView.layer;
         ml.contentsScale = scale;
-        ml.drawableSize = CGSizeMake(width, height);
+        [ml quartzSetNativeDrawableSize:CGSizeMake(width, height)];
+        CGSize renderSz = ml.drawableSize;
+        int rw = (int)lround(renderSz.width);
+        int rh = (int)lround(renderSz.height);
+        if (rw < 64 || rh < 64) { rw = width; rh = height; }
         // 同层尺寸更新（指针不变）重新注册：Rust 标 NEW_WINDOW，渲染线程下帧
         // 换绑 EGLSurface（安全换绑在渲染线程 EGL 锁内，同 Android surfaceChanged）
-        int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, width, height);
-        quartz_bridge_send_screen_size(width, height);
-        QLOG(@"[QuartzIosBridge] surface resized %@x%@ px (rc=%d)", @(width), @(height), rc);
+        int rc = quartz_bridge_ios_set_surface((__bridge void *)ml, NULL, rw, rh);
+        quartz_bridge_send_screen_size(rw, rh);
+        QLOG(@"[QuartzIosBridge] surface resized native=%@x%@ render=%@x%@ px (rc=%d)", @(width), @(height), @(rw), @(rh), rc);
         return rc;
     }
 }
