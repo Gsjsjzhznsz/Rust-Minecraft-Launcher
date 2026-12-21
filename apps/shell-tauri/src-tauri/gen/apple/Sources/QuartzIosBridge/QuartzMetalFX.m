@@ -576,6 +576,7 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     NSInteger _displayMaxHz;
     dispatch_queue_t _fgPresentQueue;
     _Atomic uint64_t _fgGeneration;
+    _Atomic uint64_t _fgRealDoneEvVal;
 
     BOOL _nativeFrameInterpolatorChecked;
     BOOL _hasHistory;
@@ -794,6 +795,7 @@ static UIWindow *quartz_find_key_window(void) {
         if (_displayMaxHz < 60) _displayMaxHz = 60;
         _fgPresentQueue = dispatch_queue_create("com.quartz.metalfx.fgpresent", DISPATCH_QUEUE_SERIAL);
         atomic_init(&_fgGeneration, 0);
+        atomic_init(&_fgRealDoneEvVal, 0);
         atomic_init(&_statNativeFrames, 0);
         atomic_init(&_statInterpFrames, 0);
         atomic_init(&_statFgReason, QuartzFgReasonOff);
@@ -863,7 +865,7 @@ static UIWindow *quartz_find_key_window(void) {
     if (!_overlayLabel) {
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
         lbl.numberOfLines = 2;
-        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.textAlignment = NSTextAlignmentLeft;
         lbl.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightSemibold];
         lbl.textColor = [UIColor colorWithRed:0.86 green:0.98 blue:0.90 alpha:0.96];
         lbl.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.72];
@@ -927,8 +929,10 @@ static UIWindow *quartz_find_key_window(void) {
     CGFloat w = ceil(fit.width) + 20.0;
     CGFloat h = ceil(fit.height) + 10.0;
     CGFloat topInset = win.safeAreaInsets.top;
-    CGFloat y = MAX(topInset + 6.0, 10.0);
-    _overlayLabel.frame = CGRectMake(floor((win.bounds.size.width - w) * 0.5), y, w, h);
+    CGFloat leftInset = win.safeAreaInsets.left;
+    CGFloat x = MAX(leftInset + 12.0, 14.0);
+    CGFloat y = MAX(topInset + 56.0, 60.0);
+    _overlayLabel.frame = CGRectMake(x, y, w, h);
     [win bringSubviewToFront:_overlayLabel];
 }
 
@@ -985,6 +989,7 @@ static UIWindow *quartz_find_key_window(void) {
 
 - (void)quartzResetUpscaleHistory {
     atomic_fetch_add(&_fgGeneration, 1);
+    atomic_store(&_fgRealDoneEvVal, 0);
     _hasHistory = NO;
     _fgWasActive = NO;
     _prevRingIdx = -1;
@@ -1556,10 +1561,11 @@ static UIWindow *quartz_find_key_window(void) {
                 shouldInterp = YES;
                 _fgWasActive = YES;
                 fgReason = QuartzFgReasonActive;
-                halfFrameDelay = _emaDtSecs * 0.5;
-                double minDelay = 0.5 / displayHz;
+                halfFrameDelay = _emaDtSecs * 0.42;
+                double minDelay = 0.45 / displayHz;
+                double maxDelay = 0.72 / displayHz;
                 if (halfFrameDelay < minDelay) halfFrameDelay = minDelay;
-                if (halfFrameDelay > 0.01667) halfFrameDelay = 0.01667;
+                if (halfFrameDelay > maxDelay) halfFrameDelay = maxDelay;
             } else {
                 fgReason = QuartzFgReasonWarmup;
             }
@@ -1573,6 +1579,12 @@ static UIWindow *quartz_find_key_window(void) {
     _pyrValid[currIdx] = NO;
 
     uint64_t myGen = atomic_fetch_add(&_fgGeneration, 1) + 1;
+    // 若上一帧的异步真实帧 cb2 已提交到 _fgCmdQueue，则让当前 cmdBuf 等待其完成，
+    // 彻底杜绝跨队列乱序呈现（real(N) 落在 interp(N,N+1) 之后导致画面来回抽搐）。
+    uint64_t pendingRealEv = atomic_exchange(&_fgRealDoneEvVal, 0);
+    if (pendingRealEv > 0 && _fgEvent) {
+        [cmdBuf encodeWaitForEvent:_fgEvent value:pendingRealEv];
+    }
 
     // 记住上一帧槽位用于取历史金字塔（_prevRingIdx 已在上方更新为 currIdx）
     NSInteger prevSlotForFg = (prevSlotSaved >= 0 && prevSlotSaved < 3) ? prevSlotSaved : (NSInteger)((currIdx + 2) % 3);
@@ -1655,8 +1667,9 @@ static UIWindow *quartz_find_key_window(void) {
                 threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         [encWarp endEncoding];
 
-        // 跨队列 GPU 同步：确保 cb2 读取 currTex 前 cmdBuf 已完成 MTLFXSpatialScaler 写入
+        // 跨队列 GPU 同步：evVal 供 cb2 等待 currTex 写入完成；realDoneEv 供下一帧 cmdBuf 等待 cb2 完成
         uint64_t evVal = ++_fgEventVal;
+        uint64_t realDoneEv = ++_fgEventVal;
         id<MTLEvent> fgEv = _fgEvent;
         if (fgEv) {
             [cmdBuf encodeSignalEvent:fgEv value:evVal];
@@ -1695,11 +1708,18 @@ static UIWindow *quartz_find_key_window(void) {
                             sourceSize:MTLSizeMake(currTex.width, currTex.height, 1)
                              toTexture:d2Tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
                 [blit2 endEncoding];
+                if (fgEv) {
+                    [cb2 encodeSignalEvent:fgEv value:realDoneEv];
+                }
                 const QuartzCmdBufHookEntry *e2 = quartz_find_hook_entry(cb2);
                 if (e2 && e2->origPresentAfterMin) {
                     e2->origPresentAfterMin(cb2, @selector(presentDrawable:afterMinimumDuration:), d2, delaySecs);
                 } else if (e2 && e2->origPresent) {
                     e2->origPresent(cb2, @selector(presentDrawable:), d2);
+                }
+                if (atomic_load(&strongSelf->_fgGeneration) != myGen) return;
+                if (fgEv) {
+                    atomic_store(&strongSelf->_fgRealDoneEvVal, realDoneEv);
                 }
                 [cb2 commit];
             });

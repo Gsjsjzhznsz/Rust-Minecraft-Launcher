@@ -1703,10 +1703,10 @@ index e6fd4674..a6013c04 100644
              }
 diff --git a/crates/sunrise-mod-host/src/native_wasm.rs b/crates/sunrise-mod-host/src/native_wasm.rs
 new file mode 100644
-index 00000000..a687c3e6
+index 00000000..772a35dc
 --- /dev/null
 +++ b/crates/sunrise-mod-host/src/native_wasm.rs
-@@ -0,0 +1,957 @@
+@@ -0,0 +1,996 @@
 +//! Native zero-JIT `wasmi` runtime for `.hmod` / `.smod` LLVM `dylink.0` WASM mods.
 +//!
 +//! Used on iOS, Android, and desktop native builds (`#[cfg(not(target_arch = "wasm32"))]`)
@@ -1873,7 +1873,7 @@ index 00000000..a687c3e6
 +        "compute_fov" => Some(77),
 +        "mouse_button_pre" => Some(80),
 +        "mouse_button_post" => Some(81),
-+        "mouse_scrolling" => Some(91),
++        "mouse_scrolling" | "screen_mouse_scrolled_pre" => Some(91),
 +        "living_entity_use_item_stop" => Some(97),
 +        "hears_projectile_impacts" => Some(98),
 +        "projectile_impact" => Some(105),
@@ -2386,16 +2386,55 @@ index 00000000..a687c3e6
 +    };
 +
 +    if abi_kind == AbiKind::HorizonV1 {
++        let mut names = Vec::new();
++        let mut ids = HashSet::from([1]);
 +        if let Some(sub_bytes) = inst.call_hook(0, &[]) {
-+            let (names, ids) = decode_horizon_subscriptions(&sub_bytes);
-+            log::info!(
-+                "[native-wasm] linked {} (Horizon ABI v1, {} hooks: {})",
-+                inst.id,
-+                names.len(),
-+                names.join(", ")
-+            );
-+            inst.horizon_hooks = ids;
++            let (sub_names, sub_ids) = decode_horizon_subscriptions(&sub_bytes);
++            for n in sub_names {
++                if !n.is_empty() && !names.contains(&n) {
++                    names.push(n);
++                }
++            }
++            ids.extend(sub_ids);
 +        }
++        // 同时从 mod.wasm 导出符号扫描 `5Hooks<len><name>`（与浏览器 sr-wasm-mods.js 一致），
++        // 避免 horizon_hook(0) 附带优先级字节导致仅解析首个 hook 而丢失 screen_render_post 等回调。
++        for exp in inst.mod_instance.exports(&inst.store) {
++            let sym = exp.name();
++            if let Some(pos) = sym.find("5Hooks") {
++                let rest = &sym[pos + 6..];
++                let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
++                if digits_len > 0 {
++                    if let Ok(nlen) = rest[..digits_len].parse::<usize>() {
++                        let tail = &rest[digits_len..];
++                        if tail.len() >= nlen {
++                            let hname = &tail[..nlen];
++                            if !hname.is_empty()
++                                && hname
++                                    .bytes()
++                                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
++                            {
++                                if let Some(id) = horizon_hook_name_to_id(hname) {
++                                    ids.insert(id);
++                                }
++                                let owned = hname.to_owned();
++                                if !names.contains(&owned) {
++                                    names.push(owned);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        names.sort();
++        log::info!(
++            "[native-wasm] linked {} (Horizon ABI v1, {} hooks: {})",
++            inst.id,
++            names.len(),
++            names.join(", ")
++        );
++        inst.horizon_hooks = ids;
 +    } else {
 +        log::info!("[native-wasm] linked {} (Sunrise ABI v2)", inst.id);
 +    }
@@ -2665,7 +2704,7 @@ index 00000000..a687c3e6
 +    n as i32
 +}
 diff --git a/crates/sunrise-mod-host/src/wasm_bridge.rs b/crates/sunrise-mod-host/src/wasm_bridge.rs
-index b6d38a26..65639582 100644
+index b6d38a26..499101de 100644
 --- a/crates/sunrise-mod-host/src/wasm_bridge.rs
 +++ b/crates/sunrise-mod-host/src/wasm_bridge.rs
 @@ -76,7 +76,7 @@ unsafe extern "C" {
@@ -2766,6 +2805,15 @@ index b6d38a26..65639582 100644
          }
          1185 => {
              // CustomStatsRegistrar::register_custom_stat(id: String)
+@@ -569,7 +584,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                     }
+                 });
+             }
+-            ok_unit()
++            Vec::new()
+         }
+         1187 => {
+             // DefaultCapabilitiesRegistrar::block_container(block: BlockKey, container: ModContainer)
 @@ -582,7 +597,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      });
                  }
@@ -2820,15 +2868,19 @@ index b6d38a26..65639582 100644
          }
          1222 => {
              // SettingsRegistrar::register_setting(spec: SettingSpec) -> Result<SettingKey, SettingError>
-@@ -697,7 +712,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
-                     None => {}
-                 }
-             }
--            ok_unit()
-+            { w.put(&0u8); w.put(&1u32); w.into_bytes() }
-         }
- 
-         // ── DrawContext (1032..1054) ─────────────────────────────────────────
+@@ -685,9 +700,9 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+                 });
+                 match res {
+                     Some(Ok(_key)) => {
+-                        w.put(&0u8);
+-                        w.put(&1u32);
+-                        return w.into_bytes();
++                        // Horizon ABI v1 (jei 等 hmod) 的 register_setting 返回 Result<(), SettingError>（1 字节 Ok(())），
++                        // 附带 4 字节 SettingKey 会触发 wire_guest_generated WireError::Trailing panic。
++                        return ok_unit();
+                     }
+                     Some(Err(err)) => {
+                         w.put(&1u8);
 diff --git a/crates/sunrise-mod-package/Cargo.toml b/crates/sunrise-mod-package/Cargo.toml
 index da9b4294..4869c13a 100644
 --- a/crates/sunrise-mod-package/Cargo.toml
