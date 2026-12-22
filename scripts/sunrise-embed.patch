@@ -1703,10 +1703,10 @@ index e6fd4674..a6013c04 100644
              }
 diff --git a/crates/sunrise-mod-host/src/native_wasm.rs b/crates/sunrise-mod-host/src/native_wasm.rs
 new file mode 100644
-index 00000000..772a35dc
+index 00000000..cc70b3fd
 --- /dev/null
 +++ b/crates/sunrise-mod-host/src/native_wasm.rs
-@@ -0,0 +1,996 @@
+@@ -0,0 +1,1063 @@
 +//! Native zero-JIT `wasmi` runtime for `.hmod` / `.smod` LLVM `dylink.0` WASM mods.
 +//!
 +//! Used on iOS, Android, and desktop native builds (`#[cfg(not(target_arch = "wasm32"))]`)
@@ -1873,7 +1873,8 @@ index 00000000..772a35dc
 +        "compute_fov" => Some(77),
 +        "mouse_button_pre" => Some(80),
 +        "mouse_button_post" => Some(81),
-+        "mouse_scrolling" | "screen_mouse_scrolled_pre" => Some(91),
++        "mouse_scrolling" => Some(91),
++        "screen_mouse_scrolled_pre" => Some(92),
 +        "living_entity_use_item_stop" => Some(97),
 +        "hears_projectile_impacts" => Some(98),
 +        "projectile_impact" => Some(105),
@@ -1885,6 +1886,13 @@ index 00000000..772a35dc
 +        "player_destroyed_block" => Some(557),
 +        "right_click_item" => Some(588),
 +        "screen_render_pre" => Some(595),
++        "panel_event" => Some(901),
++        "screen_init_post" => Some(902),
++        "screen_closing" => Some(903),
++        "recipes_received" => Some(904),
++        "recipe_book_categories" => Some(905),
++        "item_tooltip" => Some(906),
++        "touch_input" => Some(907),
 +        _ => None,
 +    }
 +}
@@ -1939,7 +1947,7 @@ index 00000000..772a35dc
 +    store: Store<ModStoreData>,
 +    memory: Memory,
 +    mod_instance: Instance,
-+    horizon_hooks: HashSet<i32>,
++    horizon_hooks: HashMap<i32, i32>,
 +    poisoned: bool,
 +}
 +
@@ -2381,26 +2389,28 @@ index 00000000..772a35dc
 +        store,
 +        memory,
 +        mod_instance,
-+        horizon_hooks: HashSet::from([1]),
++        horizon_hooks: HashMap::from([(1, 1)]),
 +        poisoned: false,
 +    };
 +
 +    if abi_kind == AbiKind::HorizonV1 {
 +        let mut names = Vec::new();
-+        let mut ids = HashSet::from([1]);
 +        if let Some(sub_bytes) = inst.call_hook(0, &[]) {
-+            let (sub_names, sub_ids) = decode_horizon_subscriptions(&sub_bytes);
++            let (sub_names, _sub_ids) = decode_horizon_subscriptions(&sub_bytes);
 +            for n in sub_names {
 +                if !n.is_empty() && !names.contains(&n) {
 +                    names.push(n);
 +                }
 +            }
-+            ids.extend(sub_ids);
 +        }
 +        // 同时从 mod.wasm 导出符号扫描 `5Hooks<len><name>`（与浏览器 sr-wasm-mods.js 一致），
 +        // 避免 horizon_hook(0) 附带优先级字节导致仅解析首个 hook 而丢失 screen_render_post 等回调。
++        let mut hook_name_export: Option<String> = None;
 +        for exp in inst.mod_instance.exports(&inst.store) {
 +            let sym = exp.name();
++            if hook_name_export.is_none() && sym.contains("wire_guest9generated9hook_name") {
++                hook_name_export = Some(sym.to_owned());
++            }
 +            if let Some(pos) = sym.find("5Hooks") {
 +                let rest = &sym[pos + 6..];
 +                let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
@@ -2414,9 +2424,6 @@ index 00000000..772a35dc
 +                                    .bytes()
 +                                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 +                            {
-+                                if let Some(id) = horizon_hook_name_to_id(hname) {
-+                                    ids.insert(id);
-+                                }
 +                                let owned = hname.to_owned();
 +                                if !names.contains(&owned) {
 +                                    names.push(owned);
@@ -2427,14 +2434,71 @@ index 00000000..772a35dc
 +                }
 +            }
 +        }
++
++        // 动态探测 mod 内置的 wire_guest::generated::hook_name 表，消除不同 Horizon SDK 版本的 hook_id 漂移！
++        // generated::hook(op) 中 op=0 为 subscriptions、op=1 为 register、op>=2 对应 hook_name(op - 2)。
++        let mut guest_name_to_id: HashMap<String, i32> = HashMap::new();
++        if let Some(ref hn_sym) = hook_name_export {
++            if let (Ok(in_fn), Ok(hn_fn)) = (
++                inst.mod_instance.get_typed_func::<i32, i32>(&inst.store, "horizon_in"),
++                inst.mod_instance.get_typed_func::<(i32, i32), ()>(&inst.store, hn_sym),
++            ) {
++                if let Ok(sret_ptr) = in_fn.call(&mut inst.store, 16) {
++                    let sret = sret_ptr as usize;
++                    let mut pair = [0u8; 8];
++                    let mut str_buf = [0u8; 64];
++                    for idx in 0..1024i32 {
++                        if hn_fn.call(&mut inst.store, (sret_ptr, idx)).is_err() {
++                            break;
++                        }
++                        if inst.memory.read(&inst.store, sret, &mut pair).is_err() {
++                            break;
++                        }
++                        let ptr = u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]) as usize;
++                        let len = u32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]) as usize;
++                        if len == 0 || len > 64 {
++                            break;
++                        }
++                        if inst.memory.read(&inst.store, ptr, &mut str_buf[..len]).is_err() {
++                            break;
++                        }
++                        if str_buf[..len]
++                            .iter()
++                            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
++                        {
++                            if let Ok(s) = std::str::from_utf8(&str_buf[..len]) {
++                                guest_name_to_id.insert(s.to_owned(), idx + 2);
++                            }
++                        } else {
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++
++        let mut hook_map: HashMap<i32, i32> = HashMap::from([(1, 1)]);
++        for hname in &names {
++            if let Some(bridge_id) = horizon_hook_name_to_id(hname) {
++                let guest_id = if hname == "register" {
++                    1
++                } else if let Some(&gid) = guest_name_to_id.get(hname) {
++                    gid
++                } else {
++                    bridge_id
++                };
++                hook_map.insert(bridge_id, guest_id);
++            }
++        }
 +        names.sort();
 +        log::info!(
-+            "[native-wasm] linked {} (Horizon ABI v1, {} hooks: {})",
++            "[native-wasm] linked {} (Horizon ABI v1, {} hooks, {} dynamic IDs: {})",
 +            inst.id,
 +            names.len(),
++            guest_name_to_id.len(),
 +            names.join(", ")
 +        );
-+        inst.horizon_hooks = ids;
++        inst.horizon_hooks = hook_map;
 +    } else {
 +        log::info!("[native-wasm] linked {} (Sunrise ABI v2)", inst.id);
 +    }
@@ -2667,7 +2731,7 @@ index 00000000..772a35dc
 +    let found = host
 +        .mods
 +        .iter()
-+        .any(|m| !m.poisoned && m.abi_kind == AbiKind::HorizonV1 && m.horizon_hooks.contains(&hook_id));
++        .any(|m| !m.poisoned && m.abi_kind == AbiKind::HorizonV1 && m.horizon_hooks.contains_key(&hook_id));
 +    i32::from(found)
 +}
 +
@@ -2675,10 +2739,13 @@ index 00000000..772a35dc
 +    let mut host = host_lock().lock().unwrap_or_else(|e| e.into_inner());
 +    let mut last_reply: Option<Vec<u8>> = None;
 +    for m in &mut host.mods {
-+        if m.poisoned || m.abi_kind != AbiKind::HorizonV1 || !m.horizon_hooks.contains(&hook_id) {
++        if m.poisoned || m.abi_kind != AbiKind::HorizonV1 {
 +            continue;
 +        }
-+        if let Some(reply) = m.call_hook(hook_id, req) {
++        let Some(&guest_op) = m.horizon_hooks.get(&hook_id) else {
++            continue;
++        };
++        if let Some(reply) = m.call_hook(guest_op, req) {
 +            last_reply = Some(reply);
 +        }
 +    }
@@ -2704,10 +2771,45 @@ index 00000000..772a35dc
 +    n as i32
 +}
 diff --git a/crates/sunrise-mod-host/src/wasm_bridge.rs b/crates/sunrise-mod-host/src/wasm_bridge.rs
-index b6d38a26..499101de 100644
+index b6d38a26..88b1e61b 100644
 --- a/crates/sunrise-mod-host/src/wasm_bridge.rs
 +++ b/crates/sunrise-mod-host/src/wasm_bridge.rs
-@@ -76,7 +76,7 @@ unsafe extern "C" {
+@@ -20,9 +20,11 @@ use mod_api::{
+     PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
+     PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
+     RenderGuiPostEvent, RenderGuiPreEvent, RightClickBlockEvent, RightClickItemEvent,
+-    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+-    ScreenMouseButtonReleasedPreEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, ScreenView,
+-    ServerHost, ServerTickEvent, SettingSpec, Text, TriState,
++    Ingredient, IngredientKeysError, PanelEventEvent, PanelStyle, Recipe, RecipesReceivedEvent,
++    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenInitPostEvent, ScreenKeyPressedPreEvent,
++    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
++    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, ScreenView,
++    ServerHost, ServerTickEvent, SettingSpec, Stack, Text, TriState,
+ };
+ 
+ // ─── Horizon ABI v1 Hook IDs (verified against horizon-mod-api v1 dispatch) ──
+@@ -46,6 +48,7 @@ mod hook_id {
+     pub const SCREEN_CHAR_TYPED_PRE: i32 = 73;
+     pub const COMPUTE_FOV: i32 = 77;
+     pub const MOUSE_SCROLLING: i32 = 91;
++    pub const SCREEN_MOUSE_SCROLLED_PRE: i32 = 92;
+     pub const CLIENT_TICK_POST: i32 = 333;
+     pub const CLIENT_TICK_PRE: i32 = 334;
+     pub const ITEM_ATTRIBUTE_MODIFIER: i32 = 462;
+@@ -53,6 +56,11 @@ mod hook_id {
+     pub const PLAYER_DESTROYED_BLOCK: i32 = 557;
+     pub const RIGHT_CLICK_ITEM: i32 = 588;
+     pub const SCREEN_RENDER_PRE: i32 = 595;
++    pub const PANEL_EVENT: i32 = 901;
++    pub const SCREEN_INIT_POST: i32 = 902;
++    pub const SCREEN_CLOSING: i32 = 903;
++    pub const RECIPES_RECEIVED: i32 = 904;
++    pub const RECIPE_BOOK_CATEGORIES: i32 = 905;
+ }
+ 
+ // ─── JS Host Bridge Imports (`sr` module) ────────────────────────────────────
+@@ -76,7 +84,7 @@ unsafe extern "C" {
  
  #[cfg(not(target_arch = "wasm32"))]
  unsafe fn sr_wasm_mods_count() -> u32 {
@@ -2716,7 +2818,7 @@ index b6d38a26..499101de 100644
  }
  #[cfg(not(target_arch = "wasm32"))]
  unsafe fn sr_wasm_mods_notify_hook(_p: *const u8, _l: u32, _a0: i32, _a1: i32) -> i32 {
-@@ -87,22 +87,37 @@ unsafe fn sr_wasm_mods_compute_fov(_p: f32, deg: f32) -> f32 {
+@@ -87,22 +95,37 @@ unsafe fn sr_wasm_mods_compute_fov(_p: f32, deg: f32) -> f32 {
      deg
  }
  #[cfg(not(target_arch = "wasm32"))]
@@ -2764,7 +2866,162 @@ index b6d38a26..499101de 100644
  }
  
  #[inline]
-@@ -447,7 +462,7 @@ fn ok_unit() -> Vec<u8> {
+@@ -145,11 +168,11 @@ fn call_hook_wire(hook_id: i32, req: &[u8]) -> Option<Vec<u8>> {
+ 
+ // ─── Opaque Key & Handle Tables (1-based u32 handles) ────────────────────────
+ 
+-struct HandleTable<T: Copy> {
++struct HandleTable<T: Clone> {
+     items: Mutex<Vec<T>>,
+ }
+ 
+-impl<T: Copy> HandleTable<T> {
++impl<T: Clone> HandleTable<T> {
+     const fn new() -> Self {
+         Self {
+             items: Mutex::new(Vec::new()),
+@@ -167,7 +190,7 @@ impl<T: Copy> HandleTable<T> {
+             return None;
+         }
+         let guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
+-        guard.get((handle - 1) as usize).copied()
++        guard.get((handle - 1) as usize).cloned()
+     }
+ }
+ 
+@@ -176,6 +199,7 @@ static BLOCK_KEYS: HandleTable<BlockKey> = HandleTable::new();
+ static ITEM_KEYS: HandleTable<ItemKey> = HandleTable::new();
+ static MENU_REFS: HandleTable<MenuRef> = HandleTable::new();
+ static PLAYER_REFS: HandleTable<PlayerRef> = HandleTable::new();
++static INGREDIENTS: HandleTable<Ingredient> = HandleTable::new();
+ 
+ // ─── Manual Wire Encoders for Non-Wire Context/View Structs ──────────────────
+ 
+@@ -209,7 +233,7 @@ fn put_screen_view(w: &mut Writer, screen: &ScreenView<'_>) {
+     w.put_opt(screen.menu);
+     w.put_opt(screen.title);
+     w.put(&screen.rect);
+-    w.put(&(screen.slots as u32));
++    w.put(&screen.slots);
+     w.put(&screen.mouse);
+     w.put(&screen.partial_tick);
+     w.put(screen.regions);
+@@ -226,6 +250,114 @@ fn put_block_click(w: &mut Writer, click: &BlockClick<'_>) {
+     w.put(&click.player_entity_id);
+ }
+ 
++fn take_stack(r: &mut Reader<'_>) -> Option<Stack> {
++    let h = r.take::<u32>().ok()?;
++    let item = ITEM_KEYS.get(h)?;
++    let count = r.take::<u32>().ok()?;
++    let components = r.take::<String>().ok()?;
++    Some(Stack {
++        item,
++        count,
++        components,
++    })
++}
++
++fn put_stack(w: &mut Writer, s: &Stack) {
++    w.put(&ITEM_KEYS.insert(s.item));
++    w.put(&s.count);
++    w.put_str(&s.components);
++}
++
++fn take_panel_style(r: &mut Reader<'_>) -> Option<PanelStyle> {
++    match r.take::<u8>().ok()? {
++        0 => Some(PanelStyle::RecipeBook),
++        1 => Some(PanelStyle::Viewer),
++        2 => {
++            let centred_search = r.take::<bool>().ok()?;
++            let window_width = r.take::<u16>().ok()?;
++            Some(PanelStyle::Classic {
++                centred_search,
++                window_width,
++            })
++        }
++        _ => None,
++    }
++}
++
++fn put_panel_event(w: &mut Writer, ev: &mod_api::PanelEvent) {
++    use mod_api::PanelEvent;
++    match ev {
++        PanelEvent::Clicked { index, right } => {
++            w.put(&0u8);
++            w.put(index);
++            w.put(right);
++        }
++        PanelEvent::Search(text) => {
++            w.put(&1u8);
++            w.put_str(text);
++        }
++        PanelEvent::Key { key, stack } => {
++            w.put(&2u8);
++            w.put_str(key);
++            put_stack(w, stack);
++        }
++        PanelEvent::SlotClicked {
++            recipe,
++            slot,
++            stack,
++            right,
++        } => {
++            w.put(&3u8);
++            w.put(recipe);
++            w.put(slot);
++            put_stack(w, stack);
++            w.put(right);
++        }
++        PanelEvent::Action(i) => {
++            w.put(&4u8);
++            w.put(i);
++        }
++        PanelEvent::Page(i) => {
++            w.put(&5u8);
++            w.put(i);
++        }
++        PanelEvent::Back => {
++            w.put(&6u8);
++        }
++        PanelEvent::Tab(i) => {
++            w.put(&7u8);
++            w.put(i);
++        }
++        PanelEvent::Dropped { stack, x, y } => {
++            w.put(&8u8);
++            put_stack(w, stack);
++            w.put(x);
++            w.put(y);
++        }
++        _ => {
++            w.put(&6u8);
++        }
++    }
++}
++
++fn put_recipe(w: &mut Writer, recipe: &Recipe) {
++    w.put_str(&recipe.id);
++    w.put_str(&recipe.kind);
++    w.put_str(&recipe.group);
++    let ing_handles: Vec<u32> = recipe
++        .ingredients
++        .iter()
++        .cloned()
++        .map(|ing| INGREDIENTS.insert(ing))
++        .collect();
++    w.put(&ing_handles);
++    w.put(&recipe.results);
++    w.put(&recipe.cooking_time);
++    w.put(&recipe.experience);
++    w.put(&0u8); // rule: Option<RecipeRule> -> None
++    w.put_str(&recipe.json.to_string());
++}
++
+ fn put_item_click(w: &mut Writer, click: &ItemClick<'_>) {
+     w.put(&click.side);
+     w.put(&click.dimension);
+@@ -447,7 +579,7 @@ fn ok_unit() -> Vec<u8> {
      vec![0u8]
  }
  
@@ -2773,7 +3030,7 @@ index b6d38a26..499101de 100644
      // Special Horizon ABI v1 panic / diagnostic channel.
      if op == -253 {
          let mut r = Reader::new(req);
-@@ -526,7 +541,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -526,7 +658,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      });
                  }
              }
@@ -2782,7 +3039,7 @@ index b6d38a26..499101de 100644
          }
          1171 => {
              // BlocksRegistrar::attach_block_part_tag(tag: String, kind: String, ...)
-@@ -543,11 +558,11 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -543,11 +675,11 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      }
                  });
              }
@@ -2796,7 +3053,7 @@ index b6d38a26..499101de 100644
          }
          1182 => {
              // RecipeSerializersRegistrar::register_recipe_type(id: String)
-@@ -558,7 +573,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -558,7 +690,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      }
                  });
              }
@@ -2805,7 +3062,7 @@ index b6d38a26..499101de 100644
          }
          1185 => {
              // CustomStatsRegistrar::register_custom_stat(id: String)
-@@ -569,7 +584,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -569,7 +701,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      }
                  });
              }
@@ -2814,7 +3071,7 @@ index b6d38a26..499101de 100644
          }
          1187 => {
              // DefaultCapabilitiesRegistrar::block_container(block: BlockKey, container: ModContainer)
-@@ -582,7 +597,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -582,7 +714,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      });
                  }
              }
@@ -2823,7 +3080,7 @@ index b6d38a26..499101de 100644
          }
          1188 => {
              // DefaultCapabilitiesRegistrar::block_fluids(block: BlockKey, fluids: ModFluidTanks)
-@@ -595,7 +610,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -595,7 +727,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      });
                  }
              }
@@ -2832,7 +3089,7 @@ index b6d38a26..499101de 100644
          }
          1189 => {
              // DefaultCapabilitiesRegistrar::block_energy(block: BlockKey, energy: ModEnergyBuffer)
-@@ -608,7 +623,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -608,7 +740,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      });
                  }
              }
@@ -2841,7 +3098,7 @@ index b6d38a26..499101de 100644
          }
          1205 => {
              // ItemsRegistrar::item_key(id: String) -> ItemKey
-@@ -640,7 +655,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -640,7 +772,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      });
                  }
              }
@@ -2850,7 +3107,7 @@ index b6d38a26..499101de 100644
          }
          1207 => {
              // ItemsRegistrar::attach_item_part_tag(tag: String, kind: String, ...)
-@@ -657,7 +672,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -657,7 +789,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      }
                  });
              }
@@ -2859,7 +3116,7 @@ index b6d38a26..499101de 100644
          }
          1213 => {
              // MenusRegistrar::attach_menu_part(menu: String, kind: String, ...)
-@@ -674,7 +689,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -674,7 +806,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                      }
                  });
              }
@@ -2868,7 +3125,7 @@ index b6d38a26..499101de 100644
          }
          1222 => {
              // SettingsRegistrar::register_setting(spec: SettingSpec) -> Result<SettingKey, SettingError>
-@@ -685,9 +700,9 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+@@ -685,9 +817,9 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                  });
                  match res {
                      Some(Ok(_key)) => {
@@ -2881,6 +3138,406 @@ index b6d38a26..499101de 100644
                      }
                      Some(Err(err)) => {
                          w.put(&1u8);
+@@ -1529,10 +1661,326 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
+             w.into_bytes()
+         }
+ 
++        // ── JEI / Recipes / Items / Config / Panel Host Ops ──────────────────
++        33 => {
++            // ItemsHost::item_burn_time(item: ItemKey) -> Option<i32>
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| ITEM_KEYS.get(h))
++                .and_then(|item| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { (&*p).item_burn_time(item) })
++                            .or_else(|| s.server.map(|p| unsafe { (&*p).item_burn_time(item) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).item_burn_time(item) }))
++                            .or_else(|| s.client.map(|p| unsafe { (&*p).item_burn_time(item) }))
++                            .flatten()
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        34 => {
++            // ItemsHost::item_compost_chance(item: ItemKey) -> Option<f32>
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| ITEM_KEYS.get(h))
++                .and_then(|item| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { (&*p).item_compost_chance(item) })
++                            .or_else(|| s.server.map(|p| unsafe { (&*p).item_compost_chance(item) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).item_compost_chance(item) }))
++                            .or_else(|| s.client.map(|p| unsafe { (&*p).item_compost_chance(item) }))
++                            .flatten()
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        46 => {
++            // KeysHost::item_keys() -> Vec<ItemKey> (encoded as Vec<u32> handles)
++            let keys: Vec<u32> = with_scope(|s| {
++                s.server_mut
++                    .map(|p| unsafe { (&*p).item_keys() })
++                    .or_else(|| s.server.map(|p| unsafe { (&*p).item_keys() }))
++                    .or_else(|| s.client_mut.map(|p| unsafe { (&*p).item_keys() }))
++                    .or_else(|| s.client.map(|p| unsafe { (&*p).item_keys() }))
++            })
++            .unwrap_or_default()
++            .into_iter()
++            .map(|k| ITEM_KEYS.insert(k))
++            .collect();
++            w.put(&keys);
++            w.into_bytes()
++        }
++        62 => {
++            // RecipesHost::recipes_of_type(kind: &str) -> Arc<[Recipe]>
++            let list: Vec<Recipe> = r
++                .take::<String>()
++                .ok()
++                .and_then(|kind| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { (&*p).recipes_of_type(&kind) })
++                            .or_else(|| s.server.map(|p| unsafe { (&*p).recipes_of_type(&kind) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).recipes_of_type(&kind) }))
++                            .or_else(|| s.client.map(|p| unsafe { (&*p).recipes_of_type(&kind) }))
++                    })
++                })
++                .map(|arc| arc.to_vec())
++                .unwrap_or_default();
++            w.put_len(list.len());
++            for recipe in &list {
++                put_recipe(&mut w, recipe);
++            }
++            w.into_bytes()
++        }
++        63 => {
++            // RecipesHost::recipe_ingredient(json: &str) -> Result<Option<u32>, RecipeJsonError>
++            let res = r
++                .take::<String>()
++                .ok()
++                .and_then(|json| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { (&*p).recipe_ingredient(&json) })
++                            .or_else(|| s.server.map(|p| unsafe { (&*p).recipe_ingredient(&json) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).recipe_ingredient(&json) }))
++                            .or_else(|| s.client.map(|p| unsafe { (&*p).recipe_ingredient(&json) }))
++                    })
++                })
++                .unwrap_or(Ok(None))
++                .map(|opt| opt.map(|ing| INGREDIENTS.insert(ing)));
++            w.put(&res);
++            w.into_bytes()
++        }
++        64 => {
++            // RecipesHost::recipe_result(json: &str) -> Result<Option<ItemStack>, RecipeJsonError>
++            let res = r
++                .take::<String>()
++                .ok()
++                .and_then(|json| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { (&*p).recipe_result(&json) })
++                            .or_else(|| s.server.map(|p| unsafe { (&*p).recipe_result(&json) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).recipe_result(&json) }))
++                            .or_else(|| s.client.map(|p| unsafe { (&*p).recipe_result(&json) }))
++                    })
++                })
++                .unwrap_or(Ok(None));
++            w.put(&res);
++            w.into_bytes()
++        }
++        65 => {
++            // RecipesHost::known_recipes() -> Arc<[i32]>
++            let list: Vec<i32> = with_scope(|s| {
++                s.server_mut
++                    .map(|p| unsafe { (&mut *p).known_recipes() })
++                    .or_else(|| s.client_mut.map(|p| unsafe { (&mut *p).known_recipes() }))
++            })
++            .map(|arc| arc.to_vec())
++            .unwrap_or_default();
++            w.put(&list);
++            w.into_bytes()
++        }
++        66 => {
++            // RecipesHost::recipe_book_category(kind: &str) -> Option<RecipeBookCategory>
++            // RecipeBookCategory is non-Wire in Sunrise vocab; return None safely.
++            w.put(&0u8);
++            w.into_bytes()
++        }
++        142 => {
++            // Horizon ClientInputClientHost::mod_key(owner, id) -> Option<KeyBinding>
++            w.put(&0u8);
++            w.into_bytes()
++        }
++        194 => {
++            // ConfigClientHost::translate(key: &str) -> Option<String>
++            let v = r.take::<String>().ok().and_then(|key| {
++                with_scope(|s| {
++                    s.client_mut
++                        .map(|p| unsafe { (&*p).translate(&key) })
++                        .or_else(|| s.client.map(|p| unsafe { (&*p).translate(&key) }))
++                        .flatten()
++                })
++            });
++            w.put(&v);
++            w.into_bytes()
++        }
++        195 => {
++            // Horizon ConfigClientHost::setting_bool(key: &str) -> Option<bool>
++            w.put(&None::<bool>);
++            w.into_bytes()
++        }
++        196 => {
++            // Horizon ConfigClientHost::setting_choice(key: &str) -> Option<String>
++            w.put(&None::<String>);
++            w.into_bytes()
++        }
++        197 => {
++            // Horizon ConfigClientHost::setting_f64(key: &str) -> Option<f64>
++            w.put(&None::<f64>);
++            w.into_bytes()
++        }
++        198 => {
++            // Horizon ConfigClientHost::setting_color(key: &str) -> Option<u32>
++            w.put(&None::<u32>);
++            w.into_bytes()
++        }
++        212 => {
++            // Horizon ItemsClientHost::give(item: ItemKey, count: i32) -> ()
++            Vec::new()
++        }
++        229 => {
++            // RecipesClientHost::panel_items(mod_id: &str, items: Vec<Stack>) -> ()
++            if let (Ok(mod_id), Ok(len)) = (r.take::<String>(), r.take_len(8192)) {
++                let mut items = Vec::with_capacity(len.min(8192));
++                for _ in 0..len {
++                    if let Some(st) = take_stack(&mut r) {
++                        items.push(st);
++                    } else {
++                        break;
++                    }
++                }
++                with_scope(|s| {
++                    if let Some(p) = s.client_mut {
++                        unsafe { (&mut *p).panel_items(&mod_id, items) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        230 => {
++            // RecipesClientHost::panel_style(mod_id: &str, style: PanelStyle) -> ()
++            if let (Ok(mod_id), Some(style)) = (r.take::<String>(), take_panel_style(&mut r)) {
++                with_scope(|s| {
++                    if let Some(p) = s.client_mut {
++                        unsafe { (&mut *p).panel_style(&mod_id, style) };
++                    }
++                });
++            }
++            Vec::new()
++        }
++        231 => {
++            // RecipesClientHost::place_recipe(book_id: i32, all: bool) -> Result<(), String>
++            let res: Result<(), String> = match (r.take::<i32>(), r.take::<bool>()) {
++                (Ok(book_id), Ok(all)) => with_scope(|s| {
++                    s.client_mut.map(|p| unsafe { (&mut *p).place_recipe(book_id, all) })
++                })
++                .unwrap_or_else(|| Err("no client host".to_owned())),
++                _ => Err("invalid args".to_owned()),
++            };
++            w.put(&res);
++            w.into_bytes()
++        }
++        235 => {
++            // RecipesClientHost::recipe_book_ids(id: &str) -> Vec<i32>
++            let ids: Vec<i32> = r
++                .take::<String>()
++                .ok()
++                .and_then(|id| {
++                    with_scope(|s| {
++                        s.client_mut
++                            .map(|p| unsafe { (&mut *p).recipe_book_ids(&id) })
++                    })
++                })
++                .map(|arc| arc.to_vec())
++                .unwrap_or_default();
++            w.put(&ids);
++            w.into_bytes()
++        }
++        428 => {
++            // KeysBackend::item_key_id(key: ItemKey) -> Option<String>
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| ITEM_KEYS.get(h))
++                .and_then(|item| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .and_then(|p| unsafe { item.id(&*p).map(str::to_owned) })
++                            .or_else(|| {
++                                s.server
++                                    .and_then(|p| unsafe { item.id(&*p).map(str::to_owned) })
++                            })
++                            .or_else(|| {
++                                s.client_mut
++                                    .and_then(|p| unsafe { item.id(&*p).map(str::to_owned) })
++                            })
++                            .or_else(|| {
++                                s.client
++                                    .and_then(|p| unsafe { item.id(&*p).map(str::to_owned) })
++                            })
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        573 => {
++            // MenusClientBackend::menu_slot_kinds(menu: MenuRef) -> Option<Vec<MenuSlotKind>>
++            let v = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| MENU_REFS.get(h))
++                .and_then(|menu| {
++                    with_scope(|s| {
++                        s.client_mut
++                            .and_then(|p| unsafe { menu.slot_kinds(&*p) })
++                            .or_else(|| s.client.and_then(|p| unsafe { menu.slot_kinds(&*p) }))
++                    })
++                });
++            w.put(&v);
++            w.into_bytes()
++        }
++        711 => {
++            // RecipesBackend::recipe_ingredient_item_keys(ingredient: u32) -> Result<Vec<u32>, IngredientKeysError>
++            let res: Result<Vec<u32>, IngredientKeysError> = r
++                .take::<u32>()
++                .ok()
++                .and_then(|h| INGREDIENTS.get(h))
++                .and_then(|ing| {
++                    with_scope(|s| {
++                        s.server_mut
++                            .map(|p| unsafe { ing.item_keys(&*p) })
++                            .or_else(|| s.server.map(|p| unsafe { ing.item_keys(&*p) }))
++                            .or_else(|| s.client_mut.map(|p| unsafe { ing.item_keys(&*p) }))
++                            .or_else(|| s.client.map(|p| unsafe { ing.item_keys(&*p) }))
++                    })
++                })
++                .unwrap_or_else(|| Ok(Arc::from([])))
++                .map(|arc| arc.iter().copied().map(|k| ITEM_KEYS.insert(k)).collect());
++            w.put(&res);
++            w.into_bytes()
++        }
++        712 => {
++            // RecipesBackend::recipe_ingredient_test(ingredient: u32, stack: &ItemStack) -> bool
++            let ok = match (r.take::<u32>(), r.take::<ItemStack>()) {
++                (Ok(h), Ok(stack)) => INGREDIENTS
++                    .get(h)
++                    .and_then(|ing| {
++                        with_scope(|s| {
++                            s.server_mut
++                                .map(|p| unsafe { ing.test(&*p, &stack) })
++                                .or_else(|| s.server.map(|p| unsafe { ing.test(&*p, &stack) }))
++                                .or_else(|| s.client_mut.map(|p| unsafe { ing.test(&*p, &stack) }))
++                                .or_else(|| s.client.map(|p| unsafe { ing.test(&*p, &stack) }))
++                        })
++                    })
++                    .unwrap_or(false),
++                _ => false,
++            };
++            w.put(&ok);
++            w.into_bytes()
++        }
++
+         _ => {
+             WARNED_OPS.with(|set| {
+                 if set.borrow_mut().insert(op) {
+-                    log::debug!(
++                    log::warn!(
+                         "wasm-bridge: unhandled horizon host op={op} (req_len={})",
+                         req.len()
+                     );
+@@ -1704,6 +2152,71 @@ impl mod_api::Hooks for WasmBridgeMod {
+         Flow::Continue
+     }
+ 
++    fn screen_init_post(&self, host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
++        if !has_hook(hook_id::SCREEN_INIT_POST) {
++            return;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        let _guard = ScopeGuard::push(ActiveScope::from_client(host));
++        let _ = call_hook_wire(hook_id::SCREEN_INIT_POST, &w.into_bytes());
++    }
++
++    fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
++        if !has_hook(hook_id::SCREEN_CLOSING) {
++            return;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        let _guard = ScopeGuard::push(ActiveScope::from_client(host));
++        let _ = call_hook_wire(hook_id::SCREEN_CLOSING, &w.into_bytes());
++    }
++
++    fn screen_mouse_scrolled_pre(
++        &self,
++        host: &mut dyn ClientHost,
++        event: &mut ScreenMouseScrolledPreEvent<'_>,
++    ) -> Flow {
++        if !has_hook(hook_id::SCREEN_MOUSE_SCROLLED_PRE) {
++            return Flow::Continue;
++        }
++        let mut w = Writer::new();
++        put_screen_view(&mut w, event.screen);
++        w.put(&event.scroll);
++        w.put(&event.modifiers);
++        w.put(&event.cancelled);
++        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
++        if let Some(reply) = call_hook_wire(hook_id::SCREEN_MOUSE_SCROLLED_PRE, &w.into_bytes()) {
++            let mut r = Reader::new(&reply);
++            if matches!(r.take::<bool>(), Ok(true)) {
++                event.cancelled = true;
++                return Flow::Cancel;
++            }
++        }
++        Flow::Continue
++    }
++
++    fn panel_event(&self, host: &mut dyn ClientHost, event: &mut PanelEventEvent<'_>) {
++        if !has_hook(hook_id::PANEL_EVENT) {
++            return;
++        }
++        let mut w = Writer::new();
++        w.put_str(event.mod_id);
++        put_panel_event(&mut w, event.event);
++        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
++        let _ = call_hook_wire(hook_id::PANEL_EVENT, &w.into_bytes());
++    }
++
++    fn recipes_received(&self, host: &mut dyn ClientHost, event: &mut RecipesReceivedEvent<'_>) {
++        if !has_hook(hook_id::RECIPES_RECEIVED) {
++            return;
++        }
++        let mut w = Writer::new();
++        w.put(event.recipe_types);
++        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
++        let _ = call_hook_wire(hook_id::RECIPES_RECEIVED, &w.into_bytes());
++    }
++
+     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+         if !has_hook(hook_id::SCREEN_RENDER_POST) {
+             return;
 diff --git a/crates/sunrise-mod-package/Cargo.toml b/crates/sunrise-mod-package/Cargo.toml
 index da9b4294..4869c13a 100644
 --- a/crates/sunrise-mod-package/Cargo.toml
