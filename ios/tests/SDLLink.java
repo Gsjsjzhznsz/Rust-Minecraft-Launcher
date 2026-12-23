@@ -7,6 +7,7 @@ import quartz.ios.NativeWindow;
 public class SDLLink {
     public static void main(String[] args) throws Exception {
         System.load(args[0]);
+        if (NativeWindow.presentedFrames()!=0) throw new AssertionError("initial frame");
         if (NativeWindow.resolveSDL(0, 42, 0) != 42) throw new AssertionError("SDL JNI");
         URL[] urls = new URL[args.length-1];
         for(int i=1;i<args.length;i++) urls[i-1]=Path.of(args[i]).toUri().toURL();

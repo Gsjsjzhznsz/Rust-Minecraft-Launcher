@@ -100,3 +100,13 @@ Q13K 旧版进入世界的采样窗口生成 130682 个 VAO 和 261364 个缓冲
 eic 和 eic$a 经 GL_ARB_timer_query 检测后轮询计时结果，旧版日志出现 6385 次无效查询，首次发生时内存已经上涨。Java 17 Zink 隐藏该可选扩展，关注 timer_query=false 和实际错误计数。
 
 26.4.1 使用 RenderPearl GlBuffer.Direct。Q13K 已确认 persistent_maps=0，但仍有 61036 次非同步映射。C 侧只对 Zink 的非持久、非 coherent、只写命名映射去除 GL_MAP_UNSYNCHRONIZED_BIT，其他标志原样传递。比较 ordered_maps、map_ms、p95、闪线和 GPU 等待。若仍然闪线，回退无效实验，优先区分间接绘制与最终呈现。Amethyst 与 Prisma2 的 OSMesa 使用 glFinish，Quartz 双 PBO 读取前一帧，本轮不混入呈现改动。旧基线 2fc6d01 的 JLI 和 Rust EGL 桥不负责当前 Zink 的 GL 对象分配。
+
+## Q13M · 视距、命令池和间接绘制
+
+Q13L 四次测试。按最后一次 SESSION 分段。1.20.1 两轮均出现 LAZY_VERTEX deferred，VAO 总生成量 10219 / 4554，计时查询错误消失。视距分别为 16 / 12，模拟距离均为 12。水平网格为 1089 / 625，地形和路线也不同，不能把两台设备的差值归给系统。16 区块进入世界时，约三秒内进程从 1948 MiB 升到 3973 MiB，同时可变缓冲请求约 44 MiB，检查分配器和驱动的留存。独立探针 54.978 秒空窗先于进世界，进程 CPU 增量 4.684 秒，恢复时剩余额度 5091 MiB。安全点、进程暂停和应用生命周期需分别核对，恢复后的栈不代表停顿中的栈。
+
+旧版试验在加载 MoltenVK 前请求 MVK_CONFIG_USE_COMMAND_POOLING=0。参考 [MoltenVK 配置](https://github.com/KhronosGroup/MoltenVK/blob/main/Docs/MoltenVK_Configuration_Parameters.md) 的命令复用策略，日志是环境请求，不证明库接受。对照前一版同视距同路线，若峰值无改善且 CPU 或帧时间恶化则撤回。ZINK_LIVE 跟踪 GL 可变和命名存储的最后请求大小，重分配替换、删除扣减。上限 65536 个编号，未知绑定、超限和漏记请求单列。不代表物理占用。Darwin malloc_zone_statistics(NULL) 为所有区合计，与默认区和进程占用重叠，不可相加。
+
+26.4.1 的 RenderSystem.isMultidrawIndirectAvailable 判断最大间接绘制数量是否大于零，GlHeuristics 在仅保留单条间接绘制时仍返回 1。参考 Prisma2 Natives/ZinkConfig.m 的成对过滤策略，在 LWJGL 层过滤两项，LevelRenderer 选择 prepareChunkRenders / DrawSeparate。确认 GL_CAPS indirect=false multi_indirect=false。GEOMETRY 仅统计已拦截调用，记录前帧至少一万个元素且中间帧比相邻两帧均低超过四分之一的情况。转向、界面切换也可能触发，局部消失可能低于阈值。无事件不能排除 GPU 端错误。不要把普通等待超时当成同步失败。
+
+统一 SDL3 和 GLFW 的原生成功呈现计数，修复 SDL3 的 Java HEAP 长期 frame=0。HEAP 时间和窗口输出可与 WATCH_GAP 对照。后台恢复时清空跨帧基线。无额外 GPU 读回。

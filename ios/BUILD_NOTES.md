@@ -1,3 +1,10 @@
+## Quartz iOS · Q13M
+
+- Zink 旧版对照关闭 MoltenVK 命令池复用。新路径让游戏选择逐组绘制地形。保留延迟分配与有序写映射。实验设置可能提高 CPU 开销。
+- 原版 1.20.1、Java 17，用相同存档对比 16 与 12 区块，每次冷启动只改视距，模拟距离固定 12。观察出生区准备是否停顿，移动约一分钟，保存后在菜单停留 15 秒。
+- 原版 26.4.1、Java 25、16 区块，移动三分钟。记下首次闪线或方块消失的大致时间、是否在转向或加载新区块。按版本和视距分别保留 quartz-probe.log、quartz-q13m-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-对应版本.log。
+- SDL3 与 GLFW 共用呈现帧号。新增 ZINK_LIVE 和 GEOMETRY，区分缓冲请求存量和累计流量，追踪单帧几何提交量下降。GEOMETRY 不判定屏幕内容。
+
 ## Quartz iOS · Q13L
 
 - Zink 旧版路径试验按需分配顶点缓冲。Java 17 运行时包含 libinstrument 时才加载随包代理，仅匹配已审查的原版类内容，不改磁盘上的客户端。关闭该路径的异常 GPU 计时查询，游戏内 GPU 时间统计可能不可用。

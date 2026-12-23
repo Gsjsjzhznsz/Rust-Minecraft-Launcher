@@ -83,6 +83,8 @@ static void qaActive(unsigned unit) {qaFlush();qa.known=0;qa.active(unit);}
 static void qaBuffer(unsigned target,unsigned id) {
     if(target==0x88EC) {qaFlush();qa.known=0;}
     qa.buffer(target,id);
+    if(target==0x8892) qLedger.array=id;
+    if(target==0x8893) qLedger.element=id;
 }
 static void qaImage(unsigned target,int level,int internal,int w,int h,int border,unsigned fmt,unsigned type,const void *p) {
     qaFlush();
@@ -108,7 +110,7 @@ static QAtlasLevel *qaAdmit(int level) {
     if(w<=0 || height<=0 || w>2048 || height>2048 ||
        (internal!=0x8058 && internal!=0x1908) || 4u*w*height>QAtlasBytes) {
         h->skip|=1u<<level;
-        if(++qa.rejected<=8) LOG("Q13L ATLAS_SKIP id=%u level=%d size=%dx%d format=%x",qa.bound,level,w,height,internal);
+        if(++qa.rejected<=8) LOG("Q13M ATLAS_SKIP id=%u level=%d size=%dx%d format=%x",qa.bound,level,w,height,internal);
         return NULL;
     }
     unsigned bytes=4u*w*height;
@@ -137,7 +139,7 @@ static QAtlasLevel *qaAdmit(int level) {
     for(int i=0;i<4;i++) qa.store(keys[i],saved[i]);
     *slot=(QAtlasLevel){.id=qa.bound,.level=level,.w=w,.h=height,.pixels=pixels,.last=qa.frame};
     qa.bytes+=bytes;
-    if(++qa.admitted<=16) LOG("Q13L ATLAS_ACTIVE id=%u level=%d size=%dx%d bytes=%u",qa.bound,level,w,height,qa.bytes);
+    if(++qa.admitted<=16) LOG("Q13M ATLAS_ACTIVE id=%u level=%d size=%dx%d bytes=%u",qa.bound,level,w,height,qa.bytes);
     return slot;
 }
 static void qaSub(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void *p) {
@@ -169,7 +171,7 @@ static void qaSub(unsigned target,int level,int x,int y,int w,int h,unsigned fmt
             }
         }
         qaFlush();
-        if(++qa.unsupported<=6) LOG("Q13L ATLAS_DIRECT fmt=%x type=%x pbo=%d",fmt,type,qa.unpack);
+        if(++qa.unsupported<=6) LOG("Q13M ATLAS_DIRECT fmt=%x type=%x pbo=%d",fmt,type,qa.unpack);
         if(qa.bound) qaDrop(qa.bound);
     }
     qa.miss++;

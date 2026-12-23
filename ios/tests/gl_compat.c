@@ -121,6 +121,20 @@ int main(void) {
         qLevel(0x8064,0,0x1000,&width);
         assert(width==(n==16384?n:0));
     }
+    QDrawTrace trace={0};
+    qbObserve(&trace,100000,1); qbObserve(&trace,50000,2); qbObserve(&trace,96000,3);
+    assert(trace.dips==1 && trace.frame==2 && trace.totalBefore==100000 && trace.mid==50000 && trace.next==96000);
+    qbObserve(&trace,20000,4); qbObserve(&trace,19000,5);
+    assert(trace.dips==1);
+    qbReset(1);
+    qbResize(3,512); qbResize(5,256); qbResize(3,128);
+    assert(qLedger.live==384 && qLedger.peak==768 && qLedger.objects==2);
+    qbResize(QBufferLimit,4096); qbResize(0,128);
+    assert(qLedger.misses==2 && qLedger.unknownBytes==4224);
+    qLedger.array=3;
+    qbDelete(3,(unsigned[]){3,3,0});
+    assert(!qLedger.array && qLedger.objects==1 && qLedger.live==256);
+    qbReset(0);
     qTimingGL.namedMap=mapStub;
     qNamedMap(17,16,8,0x22); assert(mapFlags==0x22);
     qTimingGL.zink=1;
