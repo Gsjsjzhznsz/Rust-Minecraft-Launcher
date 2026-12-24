@@ -14,6 +14,25 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 #include "QuartzFrame.h"
 #include "QuartzInput.h"
 #import <Metal/Metal.h>
+#include "QuartzDisplay.h"
+#include <pthread.h>
+#include <time.h>
+
+// One surface per process. No file I/O, object captures or GPU waits in callbacks.
+static pthread_mutex_t displayLock=PTHREAD_MUTEX_INITIALIZER;
+static QuartzDisplayTrace displayTrace;
+QuartzDisplayTrace quartzDisplaySnapshot(void) {
+    pthread_mutex_lock(&displayLock);
+    QuartzDisplayTrace result=quartzTakeDisplay(&displayTrace);
+    pthread_mutex_unlock(&displayLock);
+    // Convert Core Animation time to the same uptime basis as SUBMIT_PEAK.
+    if(result.at>0) {
+        struct timespec ts;
+        if(!clock_gettime(CLOCK_MONOTONIC,&ts))
+            result.at+=ts.tv_sec+ts.tv_nsec/1e9-CACurrentMediaTime();
+    }
+    return result;
+}
 int quartz_ios_renderer(int value) {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
     if(value==0 || value==1) [prefs setBool:value==1 forKey:@"QuartzUseZink"];
@@ -42,7 +61,7 @@ static int quartzShowPixels(void *opaque,const void *src,int w,int h,int bottomU
         id<MTLCommandBuffer> last=blit->pending[slot];
         [last waitUntilCompleted];
         if(last.status==MTLCommandBufferStatusError){
-            LOG(@"Q13M ZINK_BLIT %@",last.error);
+            LOG(@"Q13N ZINK_BLIT %@",last.error);
             return 0;
         }
         NSUInteger row=(NSUInteger)w*4, stride=(row+255)&~(NSUInteger)255;
@@ -54,9 +73,14 @@ static int quartzShowPixels(void *opaque,const void *src,int w,int h,int bottomU
         if(!bottomUp && row==stride) memcpy(dst,src,row*h);
         else for(int y=0;y<h;y++) memcpy(dst+y*stride,(const unsigned char *)src+(bottomUp?h-1-y:y)*row,row);
         id<CAMetalDrawable> drawable=[blit->layer nextDrawable];
-        if(!drawable) return 1; // transient background transition
+        if(!drawable) {
+            pthread_mutex_lock(&displayLock);
+            displayTrace.missing++;
+            pthread_mutex_unlock(&displayLock);
+            return 1;
+        }
         if(drawable.texture.width!=(NSUInteger)w || drawable.texture.height!=(NSUInteger)h) {
-            LOG(@"Q13M ZINK_SIZE drawable mismatch");
+            LOG(@"Q13N ZINK_SIZE drawable mismatch");
             return 0;
         }
         id<MTLCommandBuffer> command=[blit->queue commandBuffer];
@@ -66,6 +90,12 @@ static int quartzShowPixels(void *opaque,const void *src,int w,int h,int bottomU
              sourceSize:MTLSizeMake(w,h,1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
              destinationOrigin:MTLOriginMake(0,0,0)];
         [encoder endEncoding];
+        [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+            double at=shown.presentedTime;
+            pthread_mutex_lock(&displayLock);
+            quartzRecordDisplay(&displayTrace,at);
+            pthread_mutex_unlock(&displayLock);
+        }];
         [command presentDrawable:drawable];
         [command commit];
         blit->pending[slot]=command;
@@ -76,7 +106,7 @@ static int startZink(CAMetalLayer *layer,int refresh,NSString *dir,QuartzGLCheck
     NSString *file=[dir stringByAppendingPathComponent:@"libMoltenVK.dylib"];
     void *vk=dlopen(file.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
     if(!vk || !dlsym(vk,"vkGetInstanceProcAddr")){
-        LOG(@"Q13M ZINK_DEP MoltenVK %s",dlerror());return -47;
+        LOG(@"Q13N ZINK_DEP MoltenVK %s",dlerror());return -47;
     }
     __attribute__((objc_precise_lifetime)) QuartzBlit *blit=[QuartzBlit new];
     blit->layer=layer;

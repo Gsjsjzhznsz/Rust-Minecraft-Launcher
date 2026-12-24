@@ -1,3 +1,9 @@
+## Quartz iOS · Q13N
+
+- 保留 Q13M 的 Zink、内存及 JIT 策略。新增 SUBMIT_PEAK 和 METAL_DISPLAY，对照提交前耗时、交换耗时与实际上屏间隔。首次修复与回归统计见 ios/PATCH_AUDIT.md。
+- 重点测试 26.4.1、Java 25、Zink。设备冷却后使用原来的世界和 16 区块，静止 15 秒，沿相同路线连续移动 3 分钟。记录首次闪线与停顿的大致时间，注明是否同时发生。无需更改配置或重复创建世界。
+- 导出 quartz-probe.log、quartz-q13n-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-26.4.1.log。若只测试一轮，先保留未录屏的数据。
+
 ## Quartz iOS · Q13M
 
 - Zink 旧版对照关闭 MoltenVK 命令池复用。新路径让游戏选择逐组绘制地形。保留延迟分配与有序写映射。实验设置可能提高 CPU 开销。

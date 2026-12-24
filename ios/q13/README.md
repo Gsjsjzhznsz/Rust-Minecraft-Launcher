@@ -110,3 +110,7 @@ Q13L 四次测试。按最后一次 SESSION 分段。1.20.1 两轮均出现 LAZY
 26.4.1 的 RenderSystem.isMultidrawIndirectAvailable 判断最大间接绘制数量是否大于零，GlHeuristics 在仅保留单条间接绘制时仍返回 1。参考 Prisma2 Natives/ZinkConfig.m 的成对过滤策略，在 LWJGL 层过滤两项，LevelRenderer 选择 prepareChunkRenders / DrawSeparate。确认 GL_CAPS indirect=false multi_indirect=false。GEOMETRY 仅统计已拦截调用，记录前帧至少一万个元素且中间帧比相邻两帧均低超过四分之一的情况。转向、界面切换也可能触发，局部消失可能低于阈值。无事件不能排除 GPU 端错误。不要把普通等待超时当成同步失败。
 
 统一 SDL3 和 GLFW 的原生成功呈现计数，修复 SDL3 的 Java HEAP 长期 frame=0。HEAP 时间和窗口输出可与 WATCH_GAP 对照。后台恢复时清空跨帧基线。无额外 GPU 读回。
+
+## Q13N · 实际呈现与提交时间
+
+[补丁审查及 Q13M 数据](../PATCH_AUDIT.md)。Q13N 没有改变渲染路径或内存策略。SUBMIT_PEAK 为每个窗口最慢一次提交，before_swap_ms 含游戏执行、调度、上轮报告等，swap_ms 含回读和呈现提交。METAL_DISPLAY 通过 Metal drawable 的 presentedTime 统计交给屏幕的时间间隔，不用回调到达时间估算。两种时间对齐至 CLOCK_MONOTONIC。异步回调、双 PBO 和在途画面可跨统计窗口，用时间而非行号关联。回调只更新定长计数，日志合并到原有报告。无回调、零或乱序时间、取不到 drawable 分别核对 shown、invalid_or_late、no_drawable。前后台转换可能产生长间隔，需排除。显示时间不能证明连续帧内容不同。

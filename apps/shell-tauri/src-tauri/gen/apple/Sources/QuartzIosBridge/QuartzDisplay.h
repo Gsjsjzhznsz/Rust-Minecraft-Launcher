@@ -16,3 +16,28 @@ static inline int quartzDrawableSize(double width,double height,double scale,int
 static inline int quartzFrameMilestone(int frame) {
     return frame>0 && (frame<=3 || frame==30 || frame==120 || frame%300==0);
 }
+
+// Display callbacks can arrive after a reporting boundary. Carry the last
+// valid timestamp forward and never turn a zero or late sample into a stall.
+typedef struct {
+    double last, worst, at;
+    unsigned shown, invalid, over50, over100, over180, missing;
+} QuartzDisplayTrace;
+
+static inline void quartzRecordDisplay(QuartzDisplayTrace *t,double seconds) {
+    if(!isfinite(seconds) || seconds<=t->last) { t->invalid++; return; }
+    if(t->last>0) {
+        double ms=(seconds-t->last)*1000;
+        if(ms>t->worst) { t->worst=ms; t->at=seconds; }
+        t->over50+=ms>50;
+        t->over100+=ms>100;
+        t->over180+=ms>180;
+    }
+    t->last=seconds;
+    t->shown++;
+}
+static inline QuartzDisplayTrace quartzTakeDisplay(QuartzDisplayTrace *t) {
+    QuartzDisplayTrace sample=*t;
+    *t=(QuartzDisplayTrace){.last=t->last};
+    return sample;
+}

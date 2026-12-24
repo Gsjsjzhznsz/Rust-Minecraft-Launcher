@@ -11,6 +11,18 @@ static int sink(void *user,int kind,double a,double b) {
     return 1;
 }
 int main(void) {
+    QuartzDisplayTrace d={0};
+    quartzRecordDisplay(&d,10);
+    quartzRecordDisplay(&d,10.016);
+    quartzRecordDisplay(&d,0);
+    quartzRecordDisplay(&d,9);
+    quartzRecordDisplay(&d,NAN);
+    QuartzDisplayTrace first=quartzTakeDisplay(&d);
+    assert(first.shown==2 && first.invalid==3 && first.over50==0);
+    quartzRecordDisplay(&d,10.216);
+    assert(d.shown==1 && d.over180==1 && d.over100==1 && d.over50==1);
+    assert(fabs(d.worst-200)<0.001 && d.at==10.216);
+
     assert(qcPointerAxis(20,5,100)==25 && qcPointerAxis(5,-12,100)==0);
     assert(qcPointerAxis(95,10,100)==99 && qcPointerAxis(600,0,400)==399);
     assert(!qcPointerAxis(NAN,0,100) && !qcPointerAxis(7,0,0));
