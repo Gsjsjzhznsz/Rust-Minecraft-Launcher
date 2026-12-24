@@ -51,6 +51,9 @@ int main(void) {
     assert(quartzHint(&w,0x22006,1) && !quartzHint(&w,0x22006,2));
     assert(quartzHint(&w,0x22002,3) && quartzHint(&w,0x22003,2));
     assert(quartzHint(&w,0x22008,0x32001));
+    QuartzWindow mg=w;
+    assert(!quartzOpen(&mg,640,480,3,0,1));
+    assert(quartzOpen(&mg,640,480,4,0,1));
     assert(!quartzOpen(&w,640,480,3,1,1));
     assert(!quartzOpen(&w,640,480,3,3,0));
     assert(quartzOpen(&w,640,480,3,3,1));

@@ -10,3 +10,11 @@
 - MG 内部打开 @rpath/libtinygl4angle.dylib 取得 EGL 后端，另从 libGLESv2.framework 取 GLES 表。复用 Quartz 的 EGL 和 GLES，核对两个动态库直接导入的 EGL/GL 名称。跳过 Quartz ANGLE 专用着色器和 Metal fetch 改写、Zink 的扩展过滤和堆干预。使用 Documents/MG 隔离 MG 配置、缓存和日志。
 - 初始化失败时记录阶段并停止。用 MG_CONTEXT、GL_CAPS 和 LWJGL_GL_VERSION 交叉确认。底层驱动名包含 ANGLE 属正常情况。SUBMIT_PEAK 现在覆盖三个路径，METAL_DISPLAY 仍只针对 Quartz 自己提交 drawable 的 Zink。
 - 本地使用 Linux EGL、模拟 MG 前端和离屏表面核对初始化顺序、绑定、交换与清理，不能证明 iOS 二进制和游戏兼容。真机优先检查菜单、字体、地形、水面、云、保存。
+
+## Q14B · 区分 ES 引导与桌面上下文
+
+Q14A 加载了 MobileGlues 2.0.22，GL_VERSION 报告 4.0，LWJGL 报告 GL32 和 GL33 均可用。创建窗口时 C_WINDOW request=3.2 actual=3.0 mask=1，GLFW 65544。游戏入口返回后交换帧数为零，宿主返回 -26。没有据此判定为系统终止。
+
+[MG egl.cpp](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/blob/v1.0.0/Natives/external/MobileGlues/MobileGlues-cpp/egl/egl.cpp) 根据前端绑定的 API 区分桌面上下文和 ES 上下文。[getter.cpp](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/blob/v1.0.0/Natives/external/MobileGlues/MobileGlues-cpp/gl/getter.cpp) 在前者报告获授的桌面版本，在后者查询驱动的 ES 整数版本。Q14A 沿用了上游 ES 绑定，但 Quartz 要检查桌面版本，二者不匹配。
+
+Q14B 只在引导时用原始 ES3。接管 EGL 后经 MG 绑定桌面 API，提交 Core Profile 属性，由 MG 按配置决定版本并在内部建立 ES 后端。0x3098 既表示 ES 客户端版本也表示桌面主版本，不能复用引导属性。保留 GLFW 的真实能力检查，SDL 读取同一上下文。比较 MG_CONTEXT 的 granted、C_WINDOW 的 actual 与 accepted、首个 GAME_SWAP。即使通过窗口检查，仍需真机验证游戏着色器和世界。

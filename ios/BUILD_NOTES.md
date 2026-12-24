@@ -1,3 +1,9 @@
+## Quartz iOS · Q14B
+
+- 修正 MobileGlues 上下文交接。只在引导阶段请求 ES3，游戏阶段通过 MG 请求桌面 OpenGL Core。记录实际授予版本、上下文绑定及窗口校验结果。
+- 选择 MobileGlues，冷启动原版 1.20.1、外置 Java 17、16 区块。先确认 Mojang 和主菜单正常，再进入测试存档跑图一分钟，观察水面、地形、字体与背包，保存返回菜单。
+- 保留 quartz-probe.log、quartz-q14b-jvm.log、quartz-perf-1.20.1.log、quartz-latest.log、quartz-dependencies.log 和 MG/latest.log（若生成）。关键记录为 MG_CONTEXT、C_WINDOW、GAME_SWAP。
+
 ## Quartz iOS · Q14A
 
 - 接入 MobileGlues GLES，复用现有 ANGLE 框架，隔离三条渲染路径。增加 MG 初始化、GL 身份与帧提交记录。构建摘要按当前 Q 阶段汇总。
