@@ -81,14 +81,27 @@ pub struct Settings {
 /// 高并发下的内存安全由 download.rs 流式落盘 + 大文件 Range 分片保证。
 pub fn effective_download_concurrency() -> usize {
     let cfg = load().download_threads.unwrap_or(0);
-    if cfg > 0 {
-        return (cfg as usize).clamp(1, 1024);
+    #[cfg(target_os = "ios")]
+    {
+        // iOS（尤其开启 VPN 时）ephemeral port 与 utun socket 表远小于桌面端，
+        // 超过 64 并发极易触发 Darwin EADDRNOTAVAIL (os error 49)；配合 HTTP/2
+        // 多路复用，自动 24 并发即可跑满带宽且不耗尽端口。
+        if cfg > 0 {
+            return (cfg as usize).clamp(1, 64);
+        }
+        return 24;
     }
-    // 自动：核数 × 16，数百并发起步（对齐主流启动器 assets 下载量级）。
-    std::thread::available_parallelism()
-        .map(|n| n.get() * 16)
-        .unwrap_or(128)
-        .clamp(64, 256)
+    #[cfg(not(target_os = "ios"))]
+    {
+        if cfg > 0 {
+            return (cfg as usize).clamp(1, 1024);
+        }
+        // 自动：核数 × 16，数百并发起步（对齐主流启动器 assets 下载量级）。
+        std::thread::available_parallelism()
+            .map(|n| n.get() * 16)
+            .unwrap_or(128)
+            .clamp(64, 256)
+    }
 }
 
 fn settings_path() -> PathBuf {
