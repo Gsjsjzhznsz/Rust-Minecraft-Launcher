@@ -12,6 +12,7 @@
     newLayoutFromDefaultAsync,
     saveControlLayout,
     removeControlLayout,
+    confirmAction,
     activateControlLayout,
     importControlLayout,
     listRemoteControlRepos,
@@ -434,7 +435,14 @@
           >
             {controlsState.activeId === l.id ? "使用中" : "启用"}
           </button>
-          <button class="btn btn-sm btn-danger" aria-label="删除布局" onclick={() => void removeControlLayout(l.id)}>删</button>
+          <button class="btn btn-sm btn-danger" aria-label="删除布局" onclick={async () => {
+            const ok = await confirmAction({
+              title: "删除按键布局",
+              message: "确定要删除此自定义按键布局吗？此操作无法撤销。",
+              detail: l.name,
+            });
+            if (ok) void removeControlLayout(l.id);
+          }}>删</button>
         </div>
       </div>
     {/each}
