@@ -19,6 +19,7 @@
     switchAccount,
     settingsState,
     toast,
+    confirmAction,
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
   import type { AccountEntry } from "../types";
@@ -402,19 +403,14 @@
     adding = false;
   }
 
-  function armDelete(uuid: string, username: string, btn: HTMLButtonElement) {
-    if (confirmArmed.uuid === uuid) {
-      void removeAccount(uuid, username);
-      confirmArmed.uuid = null;
-      return;
-    }
-    confirmArmed.uuid = uuid;
-    btn.textContent = "确认删除？";
-    window.clearTimeout(armTimer);
-    armTimer = window.setTimeout(() => {
-      confirmArmed.uuid = null;
-      btn.textContent = "删除";
-    }, 3000);
+  async function armDelete(uuid: string, username: string) {
+    const ok = await confirmAction({
+      title: "删除账号",
+      message: "确定要移除此账号吗？移除后需重新添加或登录。",
+      detail: username,
+    });
+    if (!ok) return;
+    await removeAccount(uuid, username);
   }
 
   async function submitAuthlib() {
@@ -577,7 +573,7 @@
                 title="删除"
                 onclick={(e) => {
                   e.stopPropagation();
-                  armDelete(a.uuid, a.username, e.currentTarget);
+                  void armDelete(a.uuid, a.username);
                 }}
               >删除</button>
             </div>

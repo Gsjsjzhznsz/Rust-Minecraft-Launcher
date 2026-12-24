@@ -22,6 +22,7 @@
     toggleContent,
     showPage,
     envState,
+    confirmAction,
   } from "../store.svelte";
   import { bytes } from "../format";
 
@@ -184,6 +185,12 @@
     }
   }
   async function deleteSunriseItem(name: string) {
+    const ok = await confirmAction({
+      title: "删除 Sunrise 内容",
+      message: "确定要从 Sunrise 引擎中永久删除此项吗？此操作无法撤销。",
+      detail: name,
+    });
+    if (!ok) return;
     try {
       await invoke("delete_content_cmd", { kind: sunriseTab, name, instanceId: "__sunrise__" });
       toast(`已删除 ${name}`, "ok");
@@ -328,33 +335,25 @@
     void launch();
   }
 
-  async function handleDeleteClick(inst: { id: string }) {
-    if (deleteArmedId !== inst.id) {
-      deleteArmedId = inst.id;
-      window.clearTimeout(deleteArmTimer);
-      deleteArmTimer = window.setTimeout(() => {
-        if (deleteArmedId === inst.id) deleteArmedId = null;
-      }, 4000);
-      return;
-    }
-    deleteArmedId = null;
+  async function handleDeleteClick(inst: { id: string; name?: string }) {
     openMenuId = null;
+    const ok = await confirmAction({
+      title: "删除版本",
+      message: "删除后将永久移除该版本实例及其存档、模组与配置文件，无法恢复。",
+      detail: inst.name ? `${inst.name} (${inst.id})` : inst.id,
+    });
+    if (!ok) return;
     await instanceAction("delete", inst.id);
     void refreshInstances();
   }
 
-  let deleteContentArmed = $state<string | null>(null);
-  let deleteContentArmTimer: number | undefined;
   async function handleDeleteContentClick(name: string) {
-    if (deleteContentArmed !== name) {
-      deleteContentArmed = name;
-      window.clearTimeout(deleteContentArmTimer);
-      deleteContentArmTimer = window.setTimeout(() => {
-        if (deleteContentArmed === name) deleteContentArmed = null;
-      }, 4000);
-      return;
-    }
-    deleteContentArmed = null;
+    const ok = await confirmAction({
+      title: "删除文件",
+      message: "确定要永久删除此文件吗？此操作无法撤销。",
+      detail: name,
+    });
+    if (!ok) return;
     await deleteContent(name);
   }
 
@@ -416,7 +415,13 @@
     persistServers();
     serverEdit = null;
   }
-  function deleteServer(instanceId: string, entryId: string) {
+  async function deleteServer(instanceId: string, entryId: string, entryName?: string) {
+    const ok = await confirmAction({
+      title: "删除服务器",
+      message: "确定要从列表中移除该服务器条目吗？",
+      detail: entryName || entryId,
+    });
+    if (!ok) return;
     const list = (serversByInstance[instanceId] ?? []).filter((e) => e.id !== entryId);
     serversByInstance[instanceId] = list;
     persistServers();
@@ -735,7 +740,7 @@
                         onclick={() => void handleDeleteClick(inst)}
                       >
                         <Icon name="trash" />
-                        <span>{deleteArmedId === inst.id ? "再次点击确认删除" : "删除版本"}</span>
+                        <span>删除版本</span>
                       </button>
                     </div>
                   {/if}
@@ -835,7 +840,7 @@
                               </button>
                               <button
                                 class="btn btn-sm btn-danger"
-                                onclick={() => deleteServer(inst.id, entry.id)}
+                                onclick={() => void deleteServer(inst.id, entry.id, entry.name)}
                               >
                                 删除
                               </button>
@@ -908,7 +913,7 @@
                                 class="btn btn-sm btn-danger"
                                 onclick={() => handleDeleteContentClick(item.name)}
                               >
-                                {deleteContentArmed === item.name ? "确认删除" : "删除"}
+                                删除
                               </button>
                             </span>
                           </div>

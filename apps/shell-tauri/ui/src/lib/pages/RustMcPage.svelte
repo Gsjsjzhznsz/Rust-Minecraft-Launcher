@@ -14,6 +14,7 @@
     analyzeLatestCrash,
     navigateToDownload,
     setAddonPlatform,
+    confirmAction,
   } from "../store.svelte";
 
   type EngineStateT = { state: string; secs: number; error: string | null };
@@ -305,6 +306,12 @@
   }
 
   async function deleteResItem(name: string) {
+    const ok = await confirmAction({
+      title: "删除资源文件",
+      message: "确定要永久删除此文件吗？此操作无法撤销。",
+      detail: name,
+    });
+    if (!ok) return;
     try {
       await invoke("delete_content_cmd", {
         kind: resTab,

@@ -53,47 +53,53 @@ async fn get_json<T: serde::de::DeserializeOwned + Send + 'static>(
     get_json_from_bases(&bases, client, path, query).await
 }
 
-async fn get_json_from_bases<T: serde::de::DeserializeOwned + Send + 'static>(
-    bases: &[String],
+async fn race_json_targets<T: serde::de::DeserializeOwned + Send + 'static>(
+    targets: &[String],
     client: &reqwest::Client,
     path: &str,
     query: &[(&str, String)],
-) -> Result<T> {
-    let ordered = crate::mirror::order_by_health(bases.to_vec());
-    // 健康源并发竞速（如 MCIM 与官方 api.modrinth.com 并行），首个成功解码者立即返回并取消慢源；
-    // 若仅有 1 个健康源（其余在冷却期），直接单源直发，实现毫秒级响应。
-    let healthy: Vec<String> = ordered
-        .iter()
-        .filter(|b| !crate::mirror::is_host_cooling(b))
-        .cloned()
-        .collect();
-    let targets = if healthy.is_empty() { ordered } else { healthy };
-
+    retry_round: bool,
+) -> std::result::Result<T, Option<Error>> {
     let mut set: tokio::task::JoinSet<(String, u64, Result<T>)> = tokio::task::JoinSet::new();
     for base in targets {
+        let base = base.clone();
         let c = client.clone();
         let url = format!("{base}{path}");
         let q = query
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.clone()))
             .collect::<Vec<_>>();
-        let timeout_secs = if base == MCIM_API { 5 } else { 8 };
+        // 分离响应头超时与整包读取超时：Modrinth /v2/project/{id}/version 等大 JSON
+        // 在移动网络/VPN 下流式传输常超过 5-8s，此前单请求总超时 5s/8s 会在读 body 时被中途掐断。
+        let (header_secs, body_secs) = match (base == MCIM_API, retry_round) {
+            (true, false) => (10u64, 20u64),
+            (false, false) => (15u64, 30u64),
+            (true, true) => (15u64, 30u64),
+            (false, true) => (20u64, 45u64),
+        };
+        let total_secs = header_secs + body_secs;
         set.spawn(async move {
             let started = std::time::Instant::now();
             let res = async {
                 let mut req = c
                     .get(&url)
-                    .timeout(std::time::Duration::from_secs(timeout_secs));
+                    .timeout(std::time::Duration::from_secs(total_secs));
                 if !q.is_empty() {
                     req = req.query(&q);
                 }
-                let resp = req.send().await?.error_for_status()?;
+                let resp = tokio::time::timeout(
+                    std::time::Duration::from_secs(header_secs),
+                    req.send(),
+                )
+                .await
+                .map_err(|_| Error::Other("等待 Modrinth 响应头超时".into()))??
+                .error_for_status()?;
                 let bytes = tokio::time::timeout(
-                    std::time::Duration::from_secs(timeout_secs),
+                    std::time::Duration::from_secs(body_secs),
                     resp.bytes(),
                 )
                 .await
-                .map_err(|_| Error::Other("读取 Modrinth 响应超时".into()))??;
+                .map_err(|_| Error::Other("读取 Modrinth 响应体超时".into()))??;
                 serde_json::from_slice::<T>(&bytes)
                     .map_err(|e| Error::Other(format!("JSON 解析失败: {e}")))
             }
@@ -119,12 +125,47 @@ async fn get_json_from_bases<T: serde::de::DeserializeOwned + Send + 'static>(
             }
         }
     }
-    Err(Error::Other(format!(
-        "Modrinth 请求失败（镜像与官方源均已尝试）：{}",
-        last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "未知错误".into())
-    )))
+    Err(last_err)
+}
+
+async fn get_json_from_bases<T: serde::de::DeserializeOwned + Send + 'static>(
+    bases: &[String],
+    client: &reqwest::Client,
+    path: &str,
+    query: &[(&str, String)],
+) -> Result<T> {
+    let ordered = crate::mirror::order_by_health(bases.to_vec());
+    // 健康源并发竞速（如 MCIM 与官方 api.modrinth.com 并行），首个成功解码者立即返回并取消慢源；
+    // 若仅有 1 个健康源（其余在冷却期），先用健康源直发，失败后自动回退全源宽松超时重试 1 轮。
+    let healthy: Vec<String> = ordered
+        .iter()
+        .filter(|b| !crate::mirror::is_host_cooling(b))
+        .cloned()
+        .collect();
+    let first_targets = if healthy.is_empty() {
+        ordered.clone()
+    } else {
+        healthy
+    };
+
+    let first_err = match race_json_targets(&first_targets, client, path, query, false).await {
+        Ok(parsed) => return Ok(parsed),
+        Err(e) => e,
+    };
+
+    // 兜底重试 1 轮：无视冷却状态，对所有候选源（镜像 + 官方）以更宽松超时重新竞速一次，
+    // 防止瞬时网络抖动或单一健康源超时导致整包/版本解析直接失败。
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    match race_json_targets(&ordered, client, path, query, true).await {
+        Ok(parsed) => Ok(parsed),
+        Err(retry_err) => Err(Error::Other(format!(
+            "Modrinth 请求失败（镜像与官方源均已尝试）：{}",
+            retry_err
+                .or(first_err)
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "未知错误".into())
+        ))),
+    }
 }
 
 /// 依赖解析安全上限：防循环 / 病态依赖图（FCL 上限 50，此处 32 收敛）。

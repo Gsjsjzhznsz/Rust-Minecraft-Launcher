@@ -9,6 +9,7 @@
     loadCrashHistory,
     openCrashReport,
     deleteCrashReport,
+    confirmAction,
     renderCrashText,
     analyzeLatestCrash,
   } from "../store.svelte";
@@ -160,7 +161,14 @@
             <span class="hist-head">{h.headline}</span>
             <span class="hist-meta">退出 {h.exitCode} · {new Date(h.createdAt * 1000).toLocaleString()}</span>
           </button>
-          <button class="hist-del" aria-label="删除报告" onclick={() => void deleteCrashReport(h.id)}>×</button>
+          <button class="hist-del" aria-label="删除报告" onclick={async () => {
+            const ok = await confirmAction({
+              title: "删除崩溃报告",
+              message: "确定要删除这条崩溃诊断记录吗？",
+              detail: h.headline,
+            });
+            if (ok) void deleteCrashReport(h.id);
+          }}>×</button>
         </div>
       {/each}
     </div>

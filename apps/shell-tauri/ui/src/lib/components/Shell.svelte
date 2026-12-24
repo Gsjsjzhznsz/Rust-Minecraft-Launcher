@@ -7,6 +7,7 @@
   import LaunchOverlay from "./LaunchOverlay.svelte";
   import FolderPanel from "./FolderPanel.svelte";
   import CrashModal from "./CrashModal.svelte";
+  import ConfirmModal from "./ConfirmModal.svelte";
   import PluginPageHost from "./PluginPageHost.svelte";
   import { pluginState } from "../plugins/plugin-manager.svelte";
   import {
@@ -27,6 +28,8 @@
     checkUnhandledCrash,
     crashState,
     closeCrashModal,
+    confirmState,
+    resolveConfirm,
   } from "../store.svelte";
   import { avatarLetter, avatarStyle } from "../format";
   import { IS_DEMO } from "../demo";
@@ -109,6 +112,10 @@
 
   function onGlobalKeydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
+    if (confirmState.open) {
+      resolveConfirm(false);
+      return;
+    }
     if (crashState.modalOpen) {
       closeCrashModal();
       return;
@@ -249,6 +256,7 @@
     <TaskMenu />
     <LaunchOverlay />
     <CrashModal />
+    <ConfirmModal />
   </main>
 
   <nav class="bottom-nav" aria-label="导航栏">
