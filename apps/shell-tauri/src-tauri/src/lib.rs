@@ -5154,8 +5154,8 @@ async fn modrinth_install(
     tauri::async_runtime::spawn(async move {
         let emit_app = app.clone();
         let emit = move |stage: &str,
-                         current: usize,
-                         total: usize,
+                         current: u64,
+                         total: u64,
                          file: &str,
                          done: bool,
                          error: Option<String>| {
@@ -5163,8 +5163,8 @@ async fn modrinth_install(
                 "modrinth://progress",
                 &DownloadProgress {
                     stage: stage.to_string(),
-                    current: current as u64,
-                    total: total as u64,
+                    current,
+                    total,
                     percent: if total > 0 {
                         (current as f64 / total as f64) * 100.0
                     } else if done {
@@ -5180,7 +5180,7 @@ async fn modrinth_install(
         };
         let result: Result<(), String> = async {
             let client = meta::http_client();
-            emit("resolve", 0, 0, &version_id, false, None);
+            emit("resolve", 0, 0, "正在解析版本信息…", false, None);
             let v = modrinth::version(&client, &version_id)
                 .await
                 .map_err(|e| format!("版本解析失败：{e}"))?;
@@ -5189,13 +5189,23 @@ async fn modrinth_install(
                     .path()
                     .app_cache_dir()
                     .map_err(|e| format!("缓存目录不可用：{e}"))?;
-                emit("modpack-download", 0, 1, &version_id, false, None);
-                let src = modrinth::download_mrpack(&client, &v, &tmp_dir)
-                    .await
-                    .map_err(|e| format!("整合包下载失败：{e}"))?;
+                let src = modrinth::download_mrpack_with_progress(
+                    &client,
+                    &v,
+                    &tmp_dir,
+                    |cur, tot, fname| {
+                        emit("modpack-download", cur, tot, fname, false, None);
+                    },
+                )
+                .await
+                .map_err(|e| format!("整合包下载失败：{e}"))?;
                 let custom_name = instance_name
                     .map(|n| n.trim().to_string())
                     .filter(|n| !n.is_empty());
+                let handoff_name = custom_name
+                    .clone()
+                    .unwrap_or_else(|| v.name.clone());
+                emit("modpack-unpack", 0, 0, &handoff_name, false, None);
                 return spawn_modpack_install_from_file(app.clone(), busy.clone(), src, custom_name).await;
             }
             if let Some(dep_ids) = dep_version_ids {
@@ -5215,7 +5225,7 @@ async fn modrinth_install(
                         Err(_) => continue, // 依赖 404 / 下线：跳过不阻塞本体
                     };
                     if let Some(f) = modrinth::pick_primary(&dv) {
-                        emit("download", i + 1, total, &f.filename, false, None);
+                        emit("download", (i + 1) as u64, total as u64, &f.filename, false, None);
                         let r = modrinth::download_file(&client, f, &dest)
                             .await
                             .map_err(|e| format!("依赖下载失败：{e}"))?;
@@ -5223,7 +5233,7 @@ async fn modrinth_install(
                     }
                 }
                 if let Some(f) = modrinth::pick_primary(&v) {
-                    emit("download", total, total, &f.filename, false, None);
+                    emit("download", total as u64, total as u64, &f.filename, false, None);
                     let r = modrinth::download_file(&client, f, &dest)
                         .await
                         .map_err(|e| format!("下载失败：{e}"))?;
@@ -5251,8 +5261,8 @@ async fn modrinth_install(
                             } else {
                                 "download"
                             },
-                            p.current,
-                            p.total,
+                            p.current as u64,
+                            p.total as u64,
                             &p.file,
                             false,
                             None,
@@ -5606,7 +5616,7 @@ async fn curseforge_install(
                 "resolve",
                 0,
                 0,
-                &format!("{project_id}/{file_id}"),
+                "正在解析 CurseForge 文件信息…",
                 false,
                 None,
             );

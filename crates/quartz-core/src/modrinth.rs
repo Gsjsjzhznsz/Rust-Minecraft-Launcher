@@ -443,25 +443,46 @@ pub struct InstallProgress {
 }
 
 /// 下载单个文件到目录（SHA-1 校验 + 已存在跳过），返回 (filename, skipped)。
-pub async fn download_file(
+/// 下载单个 Modrinth 文件并实时回报字节进度（`on_progress(received, total)`）。
+pub async fn download_file_with_progress<F: FnMut(u64, u64)>(
     client: &reqwest::Client,
     file: &VersionFile,
     dest_dir: &Path,
+    mut on_progress: F,
 ) -> Result<(String, bool)> {
+    std::fs::create_dir_all(dest_dir)?;
     let dest = dest_dir.join(&file.filename);
     if dest.exists() {
-        return Ok((file.filename.clone(), true));
+        if let Some(sha1) = file.hashes.get("sha1") {
+            if let Ok(bytes) = std::fs::read(&dest) {
+                if HashSpec::sha1(sha1.as_str()).matches(&bytes) {
+                    let sz = bytes.len() as u64;
+                    on_progress(sz, sz);
+                    return Ok((file.filename.clone(), true));
+                }
+            }
+        }
     }
     let mut resp = crate::mirror::get_stream(client, &file.url).await?;
+    let total = resp.content_length().unwrap_or(file.size);
+    let mut received: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+    on_progress(0, total);
     let tmp = dest.with_extension("part");
     {
         use std::io::Write;
         let mut out = std::fs::File::create(&tmp)?;
         while let Some(chunk) = crate::mirror::next_chunk(&mut resp).await? {
             out.write_all(&chunk)?;
+            received += chunk.len() as u64;
+            if last_emit.elapsed() >= std::time::Duration::from_millis(80) {
+                on_progress(received, total.max(received));
+                last_emit = std::time::Instant::now();
+            }
         }
         out.flush()?;
     }
+    on_progress(received, total.max(received));
     if let Some(sha1) = file.hashes.get("sha1") {
         let bytes = std::fs::read(&tmp)?;
         if !HashSpec::sha1(sha1.as_str()).matches(&bytes) {
@@ -471,6 +492,14 @@ pub async fn download_file(
     }
     std::fs::rename(&tmp, &dest)?;
     Ok((file.filename.clone(), false))
+}
+
+pub async fn download_file(
+    client: &reqwest::Client,
+    file: &VersionFile,
+    dest_dir: &Path,
+) -> Result<(String, bool)> {
+    download_file_with_progress(client, file, dest_dir, |_, _| {}).await
 }
 
 /// 一键安装：本体 + REQUIRED 依赖闭包，全部落到同一目录。
@@ -526,17 +555,31 @@ pub async fn install_version<F: FnMut(InstallProgress)>(
     Ok(report)
 }
 
+/// 下载 modpack 主文件到临时目录并回报字节进度（`on_progress(received, total, filename)`）。
+pub async fn download_mrpack_with_progress<F: FnMut(u64, u64, &str)>(
+    client: &reqwest::Client,
+    version: &ProjectVersion,
+    temp_dir: &Path,
+    mut on_progress: F,
+) -> Result<PathBuf> {
+    let f = pick_primary(version).ok_or_else(|| Error::Other("该版本没有可用文件".into()))?;
+    let dest_dir = temp_dir.join("modrinth-modpack");
+    std::fs::create_dir_all(&dest_dir)?;
+    let fname = f.filename.clone();
+    let (name, _) = download_file_with_progress(client, f, &dest_dir, |cur, tot| {
+        on_progress(cur, tot, &fname);
+    })
+    .await?;
+    Ok(dest_dir.join(name))
+}
+
 /// 下载 modpack 主文件到临时目录，返回 .mrpack 路径（交由 mrpack 导入管线）。
 pub async fn download_mrpack(
     client: &reqwest::Client,
     version: &ProjectVersion,
     temp_dir: &Path,
 ) -> Result<PathBuf> {
-    let f = pick_primary(version).ok_or_else(|| Error::Other("该版本没有可用文件".into()))?;
-    let dest_dir = temp_dir.join("modrinth-modpack");
-    std::fs::create_dir_all(&dest_dir)?;
-    let (name, _) = download_file(client, f, &dest_dir).await?;
-    Ok(dest_dir.join(name))
+    download_mrpack_with_progress(client, version, temp_dir, |_, _, _| {}).await
 }
 
 #[cfg(test)]

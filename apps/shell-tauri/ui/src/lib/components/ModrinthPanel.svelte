@@ -1,7 +1,6 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
-  import ProgressCard from "../components/ProgressCard.svelte";
   import FilterCard from "../components/FilterCard.svelte";
   import DownloadDialog from "../components/DownloadDialog.svelte";
   import {
@@ -409,9 +408,9 @@
     if (ok) {
       if (plan.kind === "modpack") {
         const label = plan.instanceName?.trim() || modrinthState.detail?.hit.title || "整合包";
-        toast(`整合包安装已开始：将新建版本「${label}」`, "ok");
+        toast(`整合包「${label}」已加入右上角任务列表`, "ok");
       } else {
-        toast(`安装已开始（${plan.targets.length} 个目标版本）`, "ok");
+        toast(`已加入右上角任务列表（${plan.targets.length} 个目标版本）`, "ok");
       }
     }
   }
@@ -783,16 +782,6 @@
   />
 {/if}
 
-<ProgressCard
-  title={`${PLATFORM_LABELS[platform] ?? platform} ${kindMeta[kind].label}`}
-  stage={modrinthState.progress.stage}
-  percent={modrinthState.progress.percent}
-  current={0}
-  total={0}
-  file={modrinthState.progress.file}
-  visible={modrinthState.progress.visible}
-  status={modrinthState.progress.status}
-/>
 
 <style>
   /* 参照实现 搜索屏 Row[结果 7 | 筛选 3] 布局 */

@@ -262,6 +262,7 @@ export const STAGE_LABELS: Record<string, string> = {
   download: "下载",
   deps: "依赖",
   "modpack-download": "整合包下载",
+  "modpack-unpack": "解包整合包",
   "runtime-download": "运行时下载",
   "unpack-runtime": "解包",
   done: "完成",
@@ -280,6 +281,13 @@ export type TaskFlow = {
   error: string | null;
   createdMs: number;
   updatedMs: number;
+  /** 以下为前端扩展详细进度字段（后端 task://update 缺省时自动兼容） */
+  file?: string;
+  current?: number;
+  total?: number;
+  unit?: "bytes" | "items";
+  speedBps?: number;
+  detail?: string;
 };
 export type FlowStep = {
   step: "verify_account" | "scan_mods" | "verify_and_repair" | "launch";
@@ -417,6 +425,9 @@ export type AddonInstallPlan = {
   targets: string[];
   /** 整合包新建独立版本的自定义名称（仅 kind === "modpack" 时使用） */
   instanceName?: string;
+  /** 可读项目标题与版本号（用于右上角任务列表显示） */
+  title?: string;
+  versionName?: string;
 };
 export type MirrorSources = {
   gameSource: "auto" | "official" | "mirror";

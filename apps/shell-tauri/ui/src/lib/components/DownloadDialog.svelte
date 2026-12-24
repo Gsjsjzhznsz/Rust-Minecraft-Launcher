@@ -151,6 +151,8 @@
         depFiles: [],
         targets: [],
         instanceName: modpackName.trim() || hit.title,
+        title: hit.title,
+        versionName: version.version_number,
       });
       return;
     }
@@ -181,6 +183,8 @@
       depVersionIds,
       depFiles,
       targets: [...targets],
+      title: hit.title,
+      versionName: version.version_number,
     });
   }
 
