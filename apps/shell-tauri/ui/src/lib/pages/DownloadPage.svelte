@@ -1,5 +1,4 @@
 <script lang="ts">
-  import ProgressCard from "../components/ProgressCard.svelte";
   import ModrinthPanel from "../components/ModrinthPanel.svelte";
   import ControlManage from "../components/ControlManage.svelte";
   import PluginStudio from "../components/PluginStudio.svelte";
@@ -8,7 +7,6 @@
   import {
     setSubTitle,
     downloadNav,
-    downloadState,
     installLoader,
     type ForgeInstallerMode,
     loadLoaderVersions,
@@ -16,7 +14,6 @@
     retryLoadVersions,
     startDownload,
     versionsState,
-    importState,
     favoriteState,
     openById,
     modrinthOpen,
@@ -209,17 +206,6 @@
     </div>
 
     <div class="dl-content">
-      <ProgressCard
-        title="下载任务"
-        stage={downloadState.stage}
-        percent={downloadState.percent}
-        current={downloadState.current}
-        total={downloadState.total}
-        file={downloadState.file}
-        visible={downloadState.visible}
-        status={downloadState.status}
-      />
-
       {#if tab === "game"}
         {#if pickedVersion === null}
           <!-- 最新版本快捷推荐卡（PCL2 / HMCL 同款一键直达） -->
@@ -380,28 +366,9 @@
           </div>
         {/if}
 
-        <ProgressCard
-          title="Modloader"
-          stage={loaderState.stage}
-          percent={loaderState.percent}
-          current={0}
-          total={0}
-          file={loaderState.file}
-          visible={loaderState.visible}
-          status={loaderState.status}
-        />
       {:else if tab === "modpack"}
         <ModrinthPanel kind="modpack" />
-        <ProgressCard
-          title="整合包导入"
-          stage={importState.progress.stage}
-          percent={importState.progress.percent}
-          current={0}
-          total={0}
-          file={importState.progress.file}
-          visible={importState.progress.visible || importState.progress.status !== null}
-          status={importState.progress.status}
-        />
+
       {:else if tab === "saves"}
         <ModrinthPanel kind="saves" />
       {:else if tab === "controls"}

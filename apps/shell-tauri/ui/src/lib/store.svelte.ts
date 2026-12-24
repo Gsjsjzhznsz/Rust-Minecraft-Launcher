@@ -441,10 +441,17 @@ function showRtProgress() {
   rtState.percent = 0;
   rtState.stage = "准备中";
   rtState.file = "";
+  beginRichTask("runtime-download", "runtime", "Java 运行时下载", "准备中");
 }
 
 function onRuntimeProgress(p: DownloadProgress) {
   if (!runtimeDownloading) return;
+  updateRichTaskFromProgress("runtime-download", p, {
+    kind: "runtime",
+    fallbackLabel: "Java 运行时下载",
+    forceUnit: p.stage === "runtime-download" ? "bytes" : undefined,
+    doneText: "已就绪",
+  });
   if (p.stage === "error") {
     runtimeDownloading = false;
     rtState.visible = false;
@@ -505,6 +512,7 @@ export async function downloadRenderer(id: string) {
   rendererState.visible = true;
   rendererState.percent = 0;
   rendererState.stage = "下载";
+  beginRichTask(`renderer-${id}`, "renderer", `下载渲染层 ${id}`, "下载");
   try {
     await invoke("download_renderer", { id });
   } catch (e) {
@@ -526,6 +534,13 @@ export async function switchRenderer(id: string, name: string) {
 
 function onRendererProgress(p: DownloadProgress) {
   if (!rendererDownloading) return;
+  const rendTask = taskState.list.find((f) => f.kind === "renderer" && !f.done && !f.error);
+  updateRichTaskFromProgress(rendTask?.id ?? "renderer-download", p, {
+    kind: "renderer",
+    fallbackLabel: "下载渲染层",
+    forceUnit: "bytes",
+    doneText: "已就绪",
+  });
   if (p.stage === "error") {
     rendererDownloading = false;
     rendererState.visible = false;
@@ -575,6 +590,7 @@ export async function downloadLwjgl() {
   rendererState.visible = true;
   rendererState.percent = 0;
   rendererState.stage = "LWJGL";
+  beginRichTask("lwjgl-download", "runtime", "下载 LWJGL 运行库", "准备中");
   try {
     await invoke("download_lwjgl");
   } catch (e) {
@@ -585,6 +601,12 @@ export async function downloadLwjgl() {
 }
 
 function onLwjglProgress(p: DownloadProgress) {
+  updateRichTaskFromProgress("lwjgl-download", p, {
+    kind: "runtime",
+    fallbackLabel: "下载 LWJGL 运行库",
+    forceUnit: "bytes",
+    doneText: "已就绪",
+  });
   if (p.stage === "error") {
     lwjglDownloading = false;
     rendererState.visible = false;
@@ -644,39 +666,134 @@ function onProgress(p: DownloadProgress) {
   }
 }
 
+const BYTE_STAGES = new Set(["modpack-download", "runtime-download", "client"]);
+let activeAddonTaskId: string | null = null;
+let activeAddonIsModpack = false;
+let activeLoaderTaskId: string | null = null;
+let activeMrpackTaskId: string | null = null;
+
 function upsertTask(flow: TaskFlow) {
   const i = taskState.list.findIndex((f) => f.id === flow.id);
   if (i >= 0) taskState.list[i] = flow;
   else taskState.list.unshift(flow);
 }
 
-function beginDownloadTask(versionId: string) {
+function beginRichTask(
+  id: string,
+  kind: string,
+  label: string,
+  stage = "准备中",
+  detail?: string,
+) {
   const now = Date.now();
   upsertTask({
-    id: `download-${versionId}`,
-    kind: "download",
-    label: `下载 Minecraft ${versionId}`,
-    stage: "准备中",
+    id,
+    kind,
+    label,
+    stage,
     percent: 0,
     done: false,
     error: null,
     createdMs: now,
     updatedMs: now,
+    file: "",
+    current: 0,
+    total: 0,
+    detail,
   });
 }
 
-function updateDownloadTask(p: DownloadProgress, versionId: string) {
-  const id = `download-${versionId}`;
-  const prev = taskState.list.find((f) => f.id === id);
-  if (!prev) return;
+function updateRichTaskFromProgress(
+  id: string,
+  p: DownloadProgress,
+  opts?: {
+    kind?: string;
+    fallbackLabel?: string;
+    forceUnit?: "bytes" | "items";
+    doneText?: string;
+    keepRunningOnStage?: string;
+  },
+) {
   const now = Date.now();
+  let prev = taskState.list.find((f) => f.id === id);
+  if (!prev) {
+    if (!opts?.fallbackLabel) return;
+    prev = {
+      id,
+      kind: opts.kind ?? "download",
+      label: opts.fallbackLabel,
+      stage: "准备中",
+      percent: 0,
+      done: false,
+      error: null,
+      createdMs: now,
+      updatedMs: now,
+    };
+  }
+  const isErr = p.stage === "error" || !!p.error;
+  const isDone = !isErr && (p.stage === "done" || p.done) && p.stage !== opts?.keepRunningOnStage;
+  const stageLabel = isErr
+    ? "失败"
+    : isDone
+      ? (opts?.doneText ?? "完成")
+      : (STAGE_LABELS[p.stage] ?? p.stage);
+
+  const rawCur = Number(p.current || 0);
+  const rawTot = Number(p.total || 0);
+  const unit: "bytes" | "items" | undefined =
+    opts?.forceUnit ??
+    (rawTot >= 16384 || BYTE_STAGES.has(p.stage)
+      ? "bytes"
+      : rawTot > 0 || rawCur > 0
+        ? "items"
+        : prev.unit);
+
+  let speedBps = prev.speedBps;
+  if (unit === "bytes" && !isDone && !isErr) {
+    const dt = (now - prev.updatedMs) / 1000;
+    const prevCur = prev.unit === "bytes" ? (prev.current ?? 0) : 0;
+    if (dt >= 0.08 && rawCur > prevCur) {
+      const inst = (rawCur - prevCur) / dt;
+      speedBps = speedBps && speedBps > 0 ? speedBps * 0.65 + inst * 0.35 : inst;
+    } else if (rawCur < prevCur) {
+      speedBps = undefined;
+    }
+  } else if (isDone || isErr || unit !== "bytes") {
+    speedBps = undefined;
+  }
+
+  const pct = isDone
+    ? 100
+    : isErr
+      ? prev.percent
+      : rawTot > 0 && p.percent <= 0
+        ? Math.min(100, (rawCur / rawTot) * 100)
+        : Math.max(0, Math.min(100, p.percent || 0));
+
   upsertTask({
     ...prev,
-    stage: p.stage === "done" ? "安装完成" : p.stage === "error" ? "失败" : (STAGE_LABELS[p.stage] ?? p.stage),
-    percent: p.stage === "done" ? 100 : Math.max(0, Math.min(100, p.percent || 0)),
-    done: p.stage === "done" || p.stage === "error",
-    error: p.stage === "error" ? (p.error ?? "下载失败") : null,
+    stage: stageLabel,
+    percent: pct,
+    done: isDone || isErr,
+    error: isErr ? (p.error ?? "任务失败") : null,
     updatedMs: now,
+    file: p.file ? p.file : isDone ? "" : prev.file,
+    current: rawCur > 0 || rawTot > 0 ? rawCur : prev.current,
+    total: rawTot > 0 ? rawTot : rawCur > 0 ? 0 : prev.total,
+    unit,
+    speedBps,
+  });
+}
+
+function beginDownloadTask(versionId: string) {
+  beginRichTask(`download-${versionId}`, "download", `下载 Minecraft ${versionId}`, "准备中");
+}
+
+function updateDownloadTask(p: DownloadProgress, versionId: string) {
+  updateRichTaskFromProgress(`download-${versionId}`, p, {
+    kind: "download",
+    fallbackLabel: `下载 Minecraft ${versionId}`,
+    doneText: "安装完成",
   });
 }
 
@@ -1594,6 +1711,13 @@ export async function installLoader(version: string, installerMode?: ForgeInstal
   loaderState.stage = loaderState.kind;
   loaderState.percent = 0;
   loaderState.status = null;
+  activeLoaderTaskId = `loader-${loaderState.kind}-${mc}-${version}`;
+  beginRichTask(
+    activeLoaderTaskId,
+    "download",
+    `安装 ${loaderState.kind.toUpperCase()} ${version}（MC ${mc}）`,
+    "准备中",
+  );
   try {
     await invoke("install_loader_cmd", {
       mc,
@@ -1610,6 +1734,18 @@ export async function installLoader(version: string, installerMode?: ForgeInstal
     toast(`安装任务已开始${modeHint}，进度实时更新`, "ok");
   } catch (e) {
     loaderState.visible = false;
+    if (activeLoaderTaskId) {
+      updateRichTaskFromProgress(activeLoaderTaskId, {
+        stage: "error",
+        current: 0,
+        total: 0,
+        percent: 0,
+        file: "",
+        done: false,
+        error: String(e),
+      });
+      activeLoaderTaskId = null;
+    }
     toast(String(e), "err");
   }
 }
@@ -1619,12 +1755,20 @@ function onLoaderProgress(p: DownloadProgress) {
   loaderState.stage = p.stage;
   loaderState.percent = p.percent;
   loaderState.file = p.file || "";
+  const tid = activeLoaderTaskId ?? `loader-${loaderState.kind}`;
+  updateRichTaskFromProgress(tid, p, {
+    kind: "download",
+    fallbackLabel: `安装 ${loaderState.kind.toUpperCase()}`,
+    doneText: "安装完成",
+  });
   if (p.error) {
     loaderState.status = { kind: "err", text: p.error };
+    activeLoaderTaskId = null;
   } else if (p.done) {
     loaderState.status = { kind: "ok", text: "安装完成，可在主页版本选择中找到新版本" };
     versionsState.installed.push(String(p.file || ""));
     void refreshInstalled();
+    activeLoaderTaskId = null;
   }
 }
 
@@ -1847,7 +1991,10 @@ export async function refreshTasks() {
     const remote = await invoke<TaskFlow[]>("task_list");
     const merged = new Map<string, TaskFlow>();
     for (const f of taskState.list) merged.set(f.id, f);
-    for (const f of remote) merged.set(f.id, f);
+    for (const f of remote) {
+      const local = merged.get(f.id);
+      merged.set(f.id, local ? { ...local, ...f } : f);
+    }
     taskState.list = [...merged.values()].sort((a, b) => b.updatedMs - a.updatedMs);
   } catch {
     /* 保留前端本地任务，避免后端不可用时任务菜单被清空 */
@@ -1988,6 +2135,12 @@ export async function initEvents() {
      （完成 toast 由 mpDownloadCore 统一发，避免双份） */
   await listen<DownloadProgress>("mp://progress", (ev) => {
     const p = ev.payload;
+    updateRichTaskFromProgress("mp-core-download", p, {
+      kind: "download",
+      fallbackLabel: "下载联机内核",
+      forceUnit: "bytes",
+      doneText: "下载完成",
+    });
     if (p.stage === "error") {
       toast(p.error ?? "联机内核下载失败", "err");
       mpState.downloadPercent = 0;
@@ -2014,17 +2167,35 @@ export async function initEvents() {
   await listen<DownloadProgress>("mrpack://progress", (ev) => {
     const p = ev.payload;
     const pr = importState.progress;
+    const tid = activeMrpackTaskId ?? (activeAddonIsModpack ? activeAddonTaskId : null) ?? "mrpack-import";
+    updateRichTaskFromProgress(tid, p, {
+      kind: "import",
+      fallbackLabel: importState.fileName ? `整合包 · ${importState.fileName}` : "整合包安装",
+      doneText: "安装完成",
+    });
     if (p.error) {
-      toast(`整合包导入失败：${p.error}`, "err");
+      toast(`整合包安装失败：${p.error}`, "err");
       appendLog("quartz", `[quartz] 整合包导入失败：${p.error}`);
       pr.status = { kind: "err", text: p.error ?? "未知错误" };
+      activeMrpackTaskId = null;
+      if (activeAddonIsModpack) {
+        activeAddonTaskId = null;
+        activeAddonIsModpack = false;
+      }
+      modrinthState.progress.visible = false;
     } else if (p.done) {
-      toast("整合包导入完成", "ok");
+      toast("整合包安装完成", "ok");
       appendLog("quartz", "[quartz] 整合包导入完成");
       pr.percent = 100;
       pr.stage = "完成";
-      pr.status = { kind: "ok", text: "导入完成！新实例已就绪，可在「实例」页查看。" };
+      pr.status = { kind: "ok", text: "导入完成！新实例已就绪，可在「版本」页查看。" };
       pr.file = p.file || "";
+      activeMrpackTaskId = null;
+      if (activeAddonIsModpack) {
+        activeAddonTaskId = null;
+        activeAddonIsModpack = false;
+      }
+      modrinthState.progress.visible = false;
       void refreshInstances();
     } else {
       pr.visible = true;
@@ -2549,13 +2720,32 @@ export async function openById(idOrSlug: string, kind: ModrinthKind) {
 
 function onModrinthProgress(p: DownloadProgress) {
   const pr = modrinthState.progress;
+  const tid = activeAddonTaskId ?? "addon-install";
+  updateRichTaskFromProgress(tid, p, {
+    kind: activeAddonIsModpack ? "import" : "download",
+    fallbackLabel: activeAddonIsModpack ? "整合包下载" : "内容下载",
+    forceUnit: p.stage === "modpack-download" ? "bytes" : undefined,
+    doneText: "安装完成",
+    keepRunningOnStage: "modpack-unpack",
+  });
   if (p.error) {
     pr.status = { kind: "err", text: p.error };
+    pr.visible = false;
+    toast(`下载失败：${p.error}`, "err");
+    activeAddonTaskId = null;
+    activeAddonIsModpack = false;
+  } else if (p.stage === "modpack-unpack") {
+    /* .mrpack 下载完毕，已交接给 mrpack://progress 管线，沿用同一张任务卡 */
+    activeMrpackTaskId = tid;
+    pr.visible = false;
   } else if (p.done) {
     pr.percent = 100;
     pr.stage = "完成";
     pr.file = p.file ?? "";
     pr.status = { kind: "ok", text: "安装完成！内容已写入当前作用域目录。" };
+    pr.visible = false;
+    activeAddonTaskId = null;
+    activeAddonIsModpack = false;
   } else {
     pr.status = null;
     pr.percent = Math.max(0, Math.min(100, p.percent || 0));
@@ -2578,9 +2768,32 @@ export async function addonInstall(plan: AddonInstallPlan): Promise<boolean> {
     return false;
   }
   if (modrinthState.progress.visible) {
-    toast("已有内容安装任务", "");
+    toast("已有内容安装任务，可在右上角任务列表查看", "");
     return false;
   }
+  const kindText: Record<string, string> = {
+    mod: "模组",
+    modpack: "整合包",
+    resourcepack: "资源包",
+    shaderpack: "光影",
+    saves: "存档",
+  };
+  const displayName =
+    (isModpack ? plan.instanceName?.trim() : "") ||
+    plan.title?.trim() ||
+    modrinthState.detail?.hit.title ||
+    plan.projectId;
+  const verSuffix = plan.versionName ? ` (${plan.versionName})` : "";
+  const taskId = `addon-${plan.kind}-${plan.projectId}-${Date.now()}`;
+  activeAddonTaskId = taskId;
+  activeAddonIsModpack = isModpack;
+  if (isModpack) activeMrpackTaskId = taskId;
+  beginRichTask(
+    taskId,
+    isModpack ? "import" : "download",
+    `${kindText[plan.kind] ?? "内容"} · ${displayName}${isModpack ? "" : verSuffix}`,
+    "准备中",
+  );
   modrinthState.progress = {
     visible: true,
     stage: "准备中",
@@ -2709,13 +2922,27 @@ export async function importModpackFile(file: File): Promise<boolean> {
   }
   importState.busy = true;
   importState.fileName = file.name;
+  activeMrpackTaskId = `mrpack-${Date.now()}`;
+  beginRichTask(activeMrpackTaskId, "import", `整合包导入 · ${file.name}`, "读取文件");
   try {
     const buf = await file.arrayBuffer();
     // Tauri v2 raw IPC：字节流直传后端（WebView 原生文件选择器 + 系统文件关联双通道）
     await invoke("import_modpack_bytes", new Uint8Array(buf));
-    toast(`整合包「${file.name}」导入已开始`, "ok");
+    toast(`整合包「${file.name}」已加入右上角任务列表`, "ok");
     return true;
   } catch (e) {
+    if (activeMrpackTaskId) {
+      updateRichTaskFromProgress(activeMrpackTaskId, {
+        stage: "error",
+        current: 0,
+        total: 0,
+        percent: 0,
+        file: "",
+        done: false,
+        error: String(e),
+      });
+      activeMrpackTaskId = null;
+    }
     toast(`整合包导入失败：${String(e)}`, "err");
     return false;
   } finally {

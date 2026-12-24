@@ -79,7 +79,9 @@
     return session.subTitle ? `${parent} - ${session.subTitle}` : parent;
   });
 
-  const runningCount = $derived(taskState.list.filter((t) => !t.done && !t.error).length);
+  const runningTasks = $derived(taskState.list.filter((t) => !t.done && !t.error));
+  const runningCount = $derived(runningTasks.length);
+  const topTaskPercent = $derived(runningTasks[0] ? Math.round(runningTasks[0].percent) : 0);
 
   const navOrder = ["home", "versions", "download", "multiplayer", "rustmc", "logs", "settings", "accounts"];
   let navDir = $state(1);
@@ -195,7 +197,9 @@
         >
           {#if runningCount > 0}
             <span class="topbar-task-line"></span>
-            <span class="topbar-task-count">{runningCount}</span>
+            <span class="topbar-task-count">
+              {topTaskPercent > 0 ? `${runningCount} · ${topTaskPercent}%` : runningCount}
+            </span>
           {/if}
           <Icon name="assignment" />
         </button>
@@ -576,7 +580,7 @@
   .version-tag-shell {
     position: fixed;
     right: 10px;
-    top: 44px;
+    top: calc(48px + var(--qz-safe-top, env(safe-area-inset-top, 0px)));
     font-size: 10px;
     font-family: var(--font-body);
     color: var(--text-faint);
