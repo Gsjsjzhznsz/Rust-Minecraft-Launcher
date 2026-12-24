@@ -10,7 +10,6 @@ enum { QAtlasCap=128, QAtlasBytes=12*1024*1024 };
 static _Thread_local struct {
     void (*bind)(unsigned,unsigned);
     void (*active)(unsigned);
-    void (*buffer)(unsigned,unsigned);
     void (*store)(unsigned,int);
     void (*integer)(unsigned,int *);
     void (*image)(unsigned,int,int,int,int,int,unsigned,unsigned,const void *);
@@ -80,12 +79,6 @@ static void qaBind(unsigned target,unsigned id) {
     qa.bind(target,id);
 }
 static void qaActive(unsigned unit) {qaFlush();qa.known=0;qa.active(unit);}
-static void qaBuffer(unsigned target,unsigned id) {
-    if(target==0x88EC) {qaFlush();qa.known=0;}
-    qa.buffer(target,id);
-    if(target==0x8892) qLedger.array=id;
-    if(target==0x8893) qLedger.element=id;
-}
 static void qaImage(unsigned target,int level,int internal,int w,int h,int border,unsigned fmt,unsigned type,const void *p) {
     qaFlush();
     qa.image(target,level,internal,w,h,border,fmt,type,p);
@@ -110,7 +103,7 @@ static QAtlasLevel *qaAdmit(int level) {
     if(w<=0 || height<=0 || w>2048 || height>2048 ||
        (internal!=0x8058 && internal!=0x1908) || 4u*w*height>QAtlasBytes) {
         h->skip|=1u<<level;
-        if(++qa.rejected<=8) LOG("Q13N ATLAS_SKIP id=%u level=%d size=%dx%d format=%x",qa.bound,level,w,height,internal);
+        if(++qa.rejected<=8) LOG("Q13O ATLAS_SKIP id=%u level=%d size=%dx%d format=%x",qa.bound,level,w,height,internal);
         return NULL;
     }
     unsigned bytes=4u*w*height;
@@ -139,7 +132,7 @@ static QAtlasLevel *qaAdmit(int level) {
     for(int i=0;i<4;i++) qa.store(keys[i],saved[i]);
     *slot=(QAtlasLevel){.id=qa.bound,.level=level,.w=w,.h=height,.pixels=pixels,.last=qa.frame};
     qa.bytes+=bytes;
-    if(++qa.admitted<=16) LOG("Q13N ATLAS_ACTIVE id=%u level=%d size=%dx%d bytes=%u",qa.bound,level,w,height,qa.bytes);
+    if(++qa.admitted<=16) LOG("Q13O ATLAS_ACTIVE id=%u level=%d size=%dx%d bytes=%u",qa.bound,level,w,height,qa.bytes);
     return slot;
 }
 static void qaSub(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void *p) {
@@ -171,7 +164,7 @@ static void qaSub(unsigned target,int level,int x,int y,int w,int h,unsigned fmt
             }
         }
         qaFlush();
-        if(++qa.unsupported<=6) LOG("Q13N ATLAS_DIRECT fmt=%x type=%x pbo=%d",fmt,type,qa.unpack);
+        if(++qa.unsupported<=6) LOG("Q13O ATLAS_DIRECT fmt=%x type=%x pbo=%d",fmt,type,qa.unpack);
         if(qa.bound) qaDrop(qa.bound);
     }
     qa.miss++;
@@ -212,11 +205,11 @@ static void qaUnits(unsigned u,int n,const unsigned *ids) {
 static inline void qaPrepare(void *lib) {
     memset(&qa,0,sizeof qa);
     qa.integer=dlsym(lib,"glGetIntegerv");
-    if(!qa.integer || !qTimingGL.texSubImage2D) return;
+    if(!qTimingGL.bindBuffer || !qa.integer || !qTimingGL.texSubImage2D) return;
 #define QA_LOAD(field,name) qa.field=dlsym(lib,#name); if(!qa.field) return
     QA_LOAD(level,glGetTexLevelParameteriv);
     QA_LOAD(store,glPixelStorei); QA_LOAD(bind,glBindTexture);
-    QA_LOAD(active,glActiveTexture); QA_LOAD(buffer,glBindBuffer);
+    QA_LOAD(active,glActiveTexture);
     QA_LOAD(image,glTexImage2D); QA_LOAD(remove,glDeleteTextures);
     QA_LOAD(attach,glFramebufferTexture2D); QA_LOAD(mips,glGenerateMipmap);
     QA_LOAD(copy,glCopyTexSubImage2D); QA_LOAD(read,glGetTexImage);
@@ -230,7 +223,7 @@ static inline void *qaResolve(const char *name,void *ptr) {
     if(!qa.ready || !ptr) return ptr;
 #define QA_BIND(fn,wrapper) if(!strcmp(name,#fn)) return (void *)wrapper
     QA_BIND(glBindTexture,qaBind); QA_BIND(glActiveTexture,qaActive);
-    QA_BIND(glBindBuffer,qaBuffer); QA_BIND(glPixelStorei,qaStore);
+    QA_BIND(glPixelStorei,qaStore);
     QA_BIND(glTexImage2D,qaImage); QA_BIND(glTexSubImage2D,qaSub);
     QA_BIND(glDeleteTextures,qaDelete); QA_BIND(glGenerateMipmap,qaGenerate);
     QA_BIND(glFramebufferTexture2D,qaAttach); QA_BIND(glCopyTexSubImage2D,qaCopy);

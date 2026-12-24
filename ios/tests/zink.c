@@ -1,13 +1,16 @@
 // Linux headless integration test. Pass a llvmpipe-capable libOSMesa.so.8.
 #include "QuartzFrame.h"
+#include "QuartzPacing.h"
 #include "QuartzInput.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
-static int admitted;
+static int admitted,direct,firstSamples,windows;
 void quartzRenderLog(const char *line){
     if(strstr(line,"ATLAS_ACTIVE")) admitted++;
+    if(strstr(line,"ZINK_PBO n=1 ")) firstSamples++;
+    if(strstr(line,"ZINK_PBO n=120 ")) windows++;
     puts(line);
 }
 void quartzCheckGameLogs(int frame){}
@@ -87,7 +90,7 @@ static int run(void *user,QuartzFrame *f) {
     assert(f->present(f));
     sub(0x0DE1,0,0,0,1,1,0x1908,0x1401,raw);
     get(0x0DE1,0,0x1908,0x1401,result);
-    assert(admitted==1 && !memcmp(raw,result,sizeof raw));
+    assert(admitted==(direct?0:1) && !memcmp(raw,result,sizeof raw));
     for(int i=0;i<2048;i++){
         memset(raw,i&255,sizeof raw);
         sub(0x0DE1,0,0,0,16,16,0x1908,0x1401,raw);
@@ -114,11 +117,11 @@ static int run(void *user,QuartzFrame *f) {
     integer(0x0CF5,&value);assert(value==8);
     integer(0x0CF4,&value);assert(value==1);
     integer(0x0CF3,&value);assert(value==1);
-    assert(admitted==2);
+    assert(admitted==(direct?0:2));
     remove(1,&tex);
     remove(4,cold);
     puts("Disjoint atlas writes, mip levels and unpack state OK");
-    for(int i=0;i<4;i++){
+    for(int i=0;i<244;i++){
         const uint64_t *events=NULL;
         assert(f->poll(f,&events)==0);
         color(0,i%2?0:1,1,1); clear(0x4000);
@@ -130,10 +133,12 @@ static int run(void *user,QuartzFrame *f) {
         integer(0x0D05,&value);assert(value==8);
         assert(!error());
     }
-    assert(shown==4);
+    assert(shown==244 && firstSamples==1 && windows==2);
     return 1;
 }
 int main(int argc,char **argv) {
-    assert(argc==2);
+    assert(argc==2 || argc==3);
+    direct=argc==3;
+    if(direct) quartzConfigureZink("26.4.1");
     return quartzRunOSMesa("llvmpipe",argv,127,63,60,argv[1],show,run,NULL)!=1;
 }

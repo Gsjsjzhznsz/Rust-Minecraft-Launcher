@@ -1,3 +1,9 @@
+## Quartz iOS · Q13O
+
+- 收尾审查见 ios/PATCH_AUDIT.md。Zink 现代纹理直接提交，旧版保留热点合并。清除未证实生效的 Mesa 线程设置，合并帧计数和 IPA 内容检查。保留现有堆预算、地形策略与 Metal 呈现探针。
+- 使用 Zink、16 区块、原有存档。1.20.1 配 Java 17，跑图一分钟并检查水、岩浆、内存与保存。26.4.1 配 Java 25，跑图三分钟，检查贴图、闪线、方块缺失和短暂停顿。两次之间完全退出，分别导出日志。
+- 保留 quartz-probe.log、quartz-q13o-jvm.log、quartz-latest.log、quartz-dependencies.log、quartz-perf-对应版本.log。核对 texture_path=atlas 或 direct 及 ZINK_PBO 的 end_frame。
+
 ## Quartz iOS · Q13N
 
 - 保留 Q13M 的 Zink、内存及 JIT 策略。新增 SUBMIT_PEAK 和 METAL_DISPLAY，对照提交前耗时、交换耗时与实际上屏间隔。首次修复与回归统计见 ios/PATCH_AUDIT.md。

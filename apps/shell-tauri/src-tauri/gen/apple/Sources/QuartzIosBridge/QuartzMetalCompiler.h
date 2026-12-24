@@ -10,7 +10,7 @@ static NSString *qMetalSource(NSString *source) {
     if (!prefix) return source;
     NSMutableString *result=[source mutableCopy];
     [result insertString:@Q_FETCH_MSL atIndex:prefix.length];
-    quartzRenderLog("Q13N METAL_FETCH inserted texture_buffer read");
+    quartzRenderLog("Q13O METAL_FETCH inserted texture_buffer read");
     return result;
 }
 
@@ -42,6 +42,6 @@ static void qInstallMetalFetch(id<MTLDevice> device) {
             qOriginalAsync=(QAsyncLibrary)method_getImplementation(b);
             class_replaceMethod(cls,asyncSel,(IMP)qCompileAsync,method_getTypeEncoding(b));
         }
-        quartz_probe_event([NSString stringWithFormat:@"Q13N METAL_FETCH device=%@ sync=%d async=%d",NSStringFromClass(cls),!!a,!!b]);
+        quartz_probe_event([NSString stringWithFormat:@"Q13O METAL_FETCH device=%@ sync=%d async=%d",NSStringFromClass(cls),!!a,!!b]);
     });
 }

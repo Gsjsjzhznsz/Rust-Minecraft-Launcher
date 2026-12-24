@@ -114,3 +114,7 @@ Q13L 四次测试。按最后一次 SESSION 分段。1.20.1 两轮均出现 LAZY
 ## Q13N · 实际呈现与提交时间
 
 [补丁审查及 Q13M 数据](../PATCH_AUDIT.md)。Q13N 没有改变渲染路径或内存策略。SUBMIT_PEAK 为每个窗口最慢一次提交，before_swap_ms 含游戏执行、调度、上轮报告等，swap_ms 含回读和呈现提交。METAL_DISPLAY 通过 Metal drawable 的 presentedTime 统计交给屏幕的时间间隔，不用回调到达时间估算。两种时间对齐至 CLOCK_MONOTONIC。异步回调、双 PBO 和在途画面可跨统计窗口，用时间而非行号关联。回调只更新定长计数，日志合并到原有报告。无回调、零或乱序时间、取不到 drawable 分别核对 shown、invalid_or_late、no_drawable。前后台转换可能产生长间隔，需排除。显示时间不能证明连续帧内容不同。
+
+## Q13O · Zink 收尾
+
+逐项取舍与五版量化见 [补丁审查](../PATCH_AUDIT.md)。运行 ios/tests/zink.c 时在库路径后加 direct 可验证现代纹理直传。两条路径均校验像素、解包状态、两段 120 帧统计与一次首帧采样。下一阶段为 Q14 MobileGlues。

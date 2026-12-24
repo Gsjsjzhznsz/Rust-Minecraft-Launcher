@@ -32,7 +32,7 @@ static void qLimits(unsigned key,int *out) {
         return;
     }
     *out=QRow*QRow;
-    if(!terrain.queries++) LOG("Q13N TEXEL_LIMIT elements=%d rgba32ui_bytes=%d",*out,*out*16);
+    if(!terrain.queries++) LOG("Q13O TEXEL_LIMIT elements=%d rgba32ui_bytes=%d",*out,*out*16);
 }
 static void qReleaseBuffers(int n,const unsigned *ids) {
     for(int i=0;i<n && terrain.head;i++) {
@@ -82,7 +82,7 @@ static void qTerrainBuffer(unsigned buffer) {
     cloud.buffer(QUnpack,buffer);
     qgl.parameter(QUnpack,0x8764,&size);
     if(size<=0 || size%16 || size>QRow*QRow*16) {
-        LOG("Q13N TEXEL_INVALID buffer=%u bytes=%d",buffer,size);
+        LOG("Q13O TEXEL_INVALID buffer=%u bytes=%d",buffer,size);
         cloud.buffer(QUnpack,prev);
         return;
     }
@@ -109,7 +109,7 @@ static void qTerrainBuffer(unsigned buffer) {
     if(tail && end>rows) cloud.upload(QArrayTexture,0,0,rows,0,tail,1,1,0x8D99,0x1405,(void *)(size_t)(rows*16*QRow));
     for(int i=0;i<6;i++) cloud.store(keys[i],saved[i]);
     cloud.buffer(QUnpack,prev);
-    if(++terrain.uploads<=8) LOG("Q13N TEXEL_UPLOAD buffer=%u bytes=%d rows=%d..%d",buffer,size,start,end);
+    if(++terrain.uploads<=8) LOG("Q13O TEXEL_UPLOAD buffer=%u bytes=%d rows=%d..%d",buffer,size,start,end);
     m->first=size; m->last=0;
 }
 static int qTerrainSource(unsigned id,char *src) {
@@ -149,7 +149,7 @@ static int qTerrainSource(unsigned id,char *src) {
         int lengths[]={(int)(line-src),-1,-1};
         qgl.source(id,3,parts,lengths);
         terrain.enabled=1;
-        LOG("Q13N TEXEL_SHADER shader=%u fetches=%d",id,count);
+        LOG("Q13O TEXEL_SHADER shader=%u fetches=%d",id,count);
     }
     free(body);
     return count;

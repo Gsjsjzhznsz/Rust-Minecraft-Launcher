@@ -26,6 +26,7 @@ static struct {
     unsigned (*wait)(void *,unsigned,uint64_t);
     void *(*map)(unsigned,ptrdiff_t,ptrdiff_t,unsigned);
     int zink;
+    void (*bindBuffer)(unsigned,unsigned);
     void (*bindVao)(unsigned);
     void (*genVao)(int,unsigned *),(*genBuffers)(int,unsigned *);
     void (*delVao)(int,const unsigned *),(*delBuffers)(int,const unsigned *);
@@ -174,6 +175,12 @@ static void qTimedClear(unsigned mask) {
 // Draws can run thousands of times per frame. Count without timers or GL queries.
 static inline void qTimedTexSubImage2D(unsigned,int,int,int,int,int,unsigned,unsigned,const void *);
 #include "QuartzAtlas.h"
+static void qBindBuffer(unsigned target,unsigned id) {
+    if(target==0x88EC && qa.ready) {qaFlush();qa.known=0;}
+    qTimingGL.bindBuffer(target,id);
+    if(target==0x8892) qLedger.array=id;
+    if(target==0x8893) qLedger.element=id;
+}
 static inline void qCountDraw(int n,int instances) {
     if(qa.dirty) qaFlush();
     qTiming.draws++;
@@ -241,16 +248,6 @@ static void qTimedDrawElementsInstancedBaseVertex(unsigned mode,int n,unsigned t
 // while LWJGL can use them. Leave foreign or missing entry points alone.
 static inline void qPrepareTiming(void *lib,int zink) {
     qTimingGL.zink=zink;
-    qTimingGL.bindVao=dlsym(lib,"glBindVertexArray");
-    qTimingGL.delVao=dlsym(lib,"glDeleteVertexArrays");
-    qTimingGL.delBuffers=dlsym(lib,"glDeleteBuffers");
-    qTimingGL.genVao=dlsym(lib,"glGenVertexArrays");
-    qTimingGL.genBuffers=dlsym(lib,"glGenBuffers");
-    qTimingGL.namedData=dlsym(lib,"glNamedBufferData");
-    qTimingGL.namedStorage=dlsym(lib,"glNamedBufferStorage");
-    qTimingGL.namedMap=dlsym(lib,"glMapNamedBufferRange");
-    qTimingGL.namedSub=dlsym(lib,"glNamedBufferSubData");
-    qTimingGL.namedCopy=dlsym(lib,"glCopyNamedBufferSubData");
     qTimingGL.upload=dlsym(lib,"glBufferSubData");
     qTimingGL.blit=dlsym(lib,"glBlitFramebuffer");
     qTimingGL.wait=dlsym(lib,"glClientWaitSync");
@@ -269,16 +266,19 @@ static inline void qPrepareTiming(void *lib,int zink) {
 static void *qTimedBackend(const char *name,void *original,int translate) {
     if(original) {
 #define TIMED(symbol,slot,wrapper) if(original==(void *)qTimingGL.slot && !strcmp(name,#symbol)) return (void *)wrapper;
-        if(!translate) { TIMED(glBindVertexArray,bindVao,qBindVao) }
-        if(!translate) { TIMED(glNamedBufferStorage,namedStorage,qNamedStorage) }
-        if(!translate) { TIMED(glMapNamedBufferRange,namedMap,qNamedMap) }
-        if(!translate) { TIMED(glNamedBufferSubData,namedSub,qNamedSub) }
-        if(!translate) { TIMED(glCopyNamedBufferSubData,namedCopy,qNamedCopy) }
-        if(!translate) { TIMED(glGenBuffers,genBuffers,qglGenBuffers) }
-        if(!translate) { TIMED(glGenVertexArrays,genVao,qglGenVertexArrays) }
-        if(!translate) { TIMED(glDeleteBuffers,delBuffers,qglDeleteBuffers) }
-        if(!translate) { TIMED(glDeleteVertexArrays,delVao,qglDeleteVertexArrays) }
-        if(!translate) { TIMED(glNamedBufferData,namedData,qNamedData) }
+        if(!translate) {
+            TIMED(glBindBuffer,bindBuffer,qBindBuffer)
+            TIMED(glBindVertexArray,bindVao,qBindVao)
+            TIMED(glNamedBufferStorage,namedStorage,qNamedStorage)
+            TIMED(glMapNamedBufferRange,namedMap,qNamedMap)
+            TIMED(glNamedBufferSubData,namedSub,qNamedSub)
+            TIMED(glCopyNamedBufferSubData,namedCopy,qNamedCopy)
+            TIMED(glGenBuffers,genBuffers,qglGenBuffers)
+            TIMED(glGenVertexArrays,genVao,qglGenVertexArrays)
+            TIMED(glDeleteBuffers,delBuffers,qglDeleteBuffers)
+            TIMED(glDeleteVertexArrays,delVao,qglDeleteVertexArrays)
+            TIMED(glNamedBufferData,namedData,qNamedData)
+        }
         TIMED(glBufferSubData,upload,qTimedUpload)
         TIMED(glBlitFramebuffer,blit,qTimedBlit)
         TIMED(glClientWaitSync,wait,qTimedWait)
@@ -301,12 +301,12 @@ static void *qTimedResolve(const char *name,void *original) {return qTimedBacken
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q13N GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q13O GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q13N UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q13O UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);
