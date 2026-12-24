@@ -13,6 +13,8 @@ static _Thread_local struct {
     uint64_t storageBytes,mapBytes,copyBytes,subBytes;
     unsigned storageCalls,persistent,unsync,ordered,nullMaps,timeouts,failedWaits;
     unsigned calls[QStages],bins[5];
+    unsigned blockingWaits,waitSlices;
+    uint64_t peakWaitNs;
     uint64_t draws,elements,ns[QStages],bytes,unalignedNs,peakUploadNs;
     unsigned unaligned,slowUploads,peakTarget;
     unsigned tinyTextures,mipTextures,slowTextures;
@@ -88,6 +90,29 @@ static unsigned qTimedWait(void *sync,unsigned flags,uint64_t timeout) {
     qTiming.timeouts+=result==0x911B; // GL_TIMEOUT_EXPIRED
     qTiming.failedWaits+=result==0x911D; // GL_WAIT_FAILED
     qEnd(QWait,t);
+    return result;
+}
+// MG forwards desktop fences to GLES. A ring slot cannot be reused on
+// timeout: the game ignores the boolean returned by awaitCompletion.
+// Only split the blocking sentinel. Preserve polls and finite deadlines.
+static unsigned qMGWait(void *sync,unsigned flags,uint64_t timeout) {
+    if(timeout!=INT64_MAX || (flags & ~1u)) return qTimedWait(sync,flags,timeout);
+    const uint64_t slice=50000000; // 50 ms
+    uint64_t start=quartzNowNs();
+    unsigned result,attempt=0;
+    ++qTiming.blockingWaits;
+    do {
+        // GL_SYNC_FLUSH_COMMANDS_BIT submits pending work on the first wait.
+        result=qTimedWait(sync,attempt?0:1u,slice);
+        ++attempt;
+        if(result==0x911B && (attempt==1 || attempt%100==0))
+            LOG("Q14C MG_FENCE pending slices=%u elapsed_ms=%.2f",attempt,(quartzNowNs()-start)/1e6);
+    } while(result==0x911B);
+    qTiming.waitSlices+=attempt;
+    uint64_t elapsed=quartzNowNs()-start;
+    if(elapsed>qTiming.peakWaitNs) qTiming.peakWaitNs=elapsed;
+    if(attempt>1 || result==0x911D)
+        LOG("Q14C MG_FENCE result=0x%x slices=%u elapsed_ms=%.2f",result,attempt,elapsed/1e6);
     return result;
 }
 static void qBindVao(unsigned id) {
@@ -297,16 +322,21 @@ static void *qTimedBackend(const char *name,void *original,int translate) {
     }
     return translate ? quartzGLResolve(name,original) : original;
 }
+static void *mgResolve(const char *name,void *fn) {
+    if(fn && fn==(void *)qTimingGL.wait && !strcmp(name,"glClientWaitSync"))
+        return (void *)qMGWait;
+    return qTimedBackend(name,fn,0);
+}
 static void *qTimedResolve(const char *name,void *original) {return qTimedBackend(name,original,1);}
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q14B GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q14C GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q14B UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q14C UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);

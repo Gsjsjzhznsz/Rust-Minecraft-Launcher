@@ -18,3 +18,11 @@ Q14A 加载了 MobileGlues 2.0.22，GL_VERSION 报告 4.0，LWJGL 报告 GL32 �
 [MG egl.cpp](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/blob/v1.0.0/Natives/external/MobileGlues/MobileGlues-cpp/egl/egl.cpp) 根据前端绑定的 API 区分桌面上下文和 ES 上下文。[getter.cpp](https://github.com/Gsjsjzhznsz/Prisma-Minecraft-iOS-Launcher2/blob/v1.0.0/Natives/external/MobileGlues/MobileGlues-cpp/gl/getter.cpp) 在前者报告获授的桌面版本，在后者查询驱动的 ES 整数版本。Q14A 沿用了上游 ES 绑定，但 Quartz 要检查桌面版本，二者不匹配。
 
 Q14B 只在引导时用原始 ES3。接管 EGL 后经 MG 绑定桌面 API，提交 Core Profile 属性，由 MG 按配置决定版本并在内部建立 ES 后端。0x3098 既表示 ES 客户端版本也表示桌面主版本，不能复用引导属性。保留 GLFW 的真实能力检查，SDL 读取同一上下文。比较 MG_CONTEXT 的 granted、C_WINDOW 的 actual 与 accepted、首个 GAME_SWAP。即使通过窗口检查，仍需真机验证游戏着色器和世界。
+
+## Q14C · 三帧后阻塞
+
+Q14B 的 1.20.1 已确认实际 GL 4.0、进入世界并保存全部维度。1.21.11 申请 3.3 Core、实际 4.0，前三帧成功交换。第三帧后约 26 秒才切后台，主线程仍响应，WATCH 持续处于 sync。两次 JVM 栈都停在 GL32C.nglClientWaitSync → fxf.awaitCompletion → hol.b。
+
+核对客户端字节码，hol 的三个缓冲槽轮换使用，复用前等待 Long.MAX_VALUE，fxf 传入 flags=0。超时会返回 false，但调用方未使用该返回值就关闭栅栏。Prisma2 的 MobileGlues-cpp/gl/gl_native.cpp 将该调用直接转发到 GLES。日志定位了等待位置，无法单独判定是未提交还是驱动长超时处理。
+
+C 侧对 MG 的该种阻塞等待置首次 GL_SYNC_FLUSH_COMMANDS_BIT，按 50 ms 分段。仅在 GL_TIMEOUT_EXPIRED 时重试，保留原始成功和失败值。不使用 glFinish，不跳过栅栏。若 GPU 一直没有进展，仍会等待。看 MG_FENCE 的 pending、result 与窗口统计，结合 GAME_SWAP 和线程栈判断。零超时和常规有限等待不改动。

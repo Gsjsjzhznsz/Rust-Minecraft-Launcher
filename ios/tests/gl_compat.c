@@ -26,6 +26,15 @@ static unsigned waitStub(void *s,unsigned flags,uint64_t timeout) {
     assert(s && flags==1 && timeout==UINT64_MAX);
     return 0x911C;
 }
+static unsigned waitStep;
+static unsigned mgWaitStub(void *s,unsigned flags,uint64_t timeout) {
+    assert(s);
+    if(timeout==0 || timeout==123) { assert(!flags); return 0x911B; }
+    assert(timeout==50000000);
+    assert(flags==(waitStep==1?0:1));
+    unsigned results[]={0x911B,0x911C,0x911D,0x911A};
+    return results[waitStep++];
+}
 static void uploadStub(unsigned target,ptrdiff_t offset,ptrdiff_t size,const void *data) {
     assert(target==0x8892 && offset==12 && size==32 && data);
 }
@@ -154,5 +163,14 @@ int main(void) {
     assert(!strcmp(qStageNames[atomic_load(&qCurrentStage)],"other"));
     qReportTiming(1);
     assert(!qTiming.bytes && !qTiming.calls[QWait]);
+    qTimingGL.wait=mgWaitStub;
+    assert(mgResolve("glClientWaitSync",mgWaitStub)==(void *)qMGWait);
+    assert(mgResolve("glClientWaitSync",NULL)==NULL);
+    assert(qTimedResolve("glClientWaitSync",mgWaitStub)==(void *)qTimedWait);
+    assert(qMGWait(bytes,0,0)==0x911B && qMGWait(bytes,0,123)==0x911B);
+    assert(qMGWait(bytes,0,INT64_MAX)==0x911C && waitStep==2);
+    assert(qMGWait(bytes,1,INT64_MAX)==0x911D);
+    assert(qMGWait(bytes,0,INT64_MAX)==0x911A);
+    assert(qTiming.blockingWaits==3 && qTiming.waitSlices==4 && qTiming.failedWaits==1);
     puts("GL compatibility OK");
 }

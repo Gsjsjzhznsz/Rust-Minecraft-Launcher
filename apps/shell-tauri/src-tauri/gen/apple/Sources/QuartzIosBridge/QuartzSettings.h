@@ -20,7 +20,7 @@ static inline int quartzGraphicsOption(char *line) {
 
 static inline void quartzReportGraphics(const char *path,void (*report)(const char *)) {
     FILE *file=path?fopen(path,"r"):NULL;
-    if(!file){report("Q14B OPTIONS no readable saved preferences");return;}
+    if(!file){report("Q14C OPTIONS no readable saved preferences");return;}
     char line[512],message[560];
     while(fgets(line,sizeof line,file)){
         if(!strchr(line,'\n') && !feof(file)){
@@ -29,7 +29,7 @@ static inline void quartzReportGraphics(const char *path,void (*report)(const ch
             continue;
         }
         if(quartzGraphicsOption(line)){
-            snprintf(message,sizeof message,"Q14B OPTIONS saved %s",line);
+            snprintf(message,sizeof message,"Q14C OPTIONS saved %s",line);
             report(message);
         }
     }

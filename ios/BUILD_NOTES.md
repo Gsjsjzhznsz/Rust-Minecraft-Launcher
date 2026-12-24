@@ -1,3 +1,9 @@
+## Quartz iOS · Q14C
+
+- MobileGlues 在阻塞等待 GPU 栅栏时先提交待处理命令，分段等待真实完成。保留轮询、有限等待和错误返回。新增 MG_FENCE 统计。
+- 冷启动 1.21.11、Java 21、MobileGlues，沿用 16 区块。确认加载画面、主菜单按钮和文字，进入测试存档跑图一分钟，保存退出。若黑屏持续 20 秒，保留本轮日志。
+- 导出 quartz-probe.log、quartz-q14c-jvm.log、quartz-perf-1.21.11.log、quartz-latest.log、quartz-dependencies.log，若有 MG/latest.log 一并保留。
+
 ## Quartz iOS · Q14B
 
 - 修正 MobileGlues 上下文交接。只在引导阶段请求 ES3，游戏阶段通过 MG 请求桌面 OpenGL Core。记录实际授予版本、上下文绑定及窗口校验结果。

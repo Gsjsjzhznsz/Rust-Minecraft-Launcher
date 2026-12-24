@@ -67,7 +67,7 @@ public final class GLFW {
     }
     public static void glfwSetWindowIcon(long id,GLFWImage.Buffer images) {
         require(id);
-        System.err.println("Q14B UIKit uses the installed application icon");
+        System.err.println("Q14C UIKit uses the installed application icon");
     }
     private static GLFWFramebufferSizeCallbackI bufferSize;
     private static java.nio.ByteBuffer mode;
@@ -316,18 +316,18 @@ public final class GLFW {
         if(!NativeWindow.swapBuffers(id)) throw new IllegalStateException("present failed");
     }
     public static void glfwDestroyWindow(long id) {
-        System.err.println("Q14B EXIT window destroy begin");
+        System.err.println("Q14C EXIT window destroy begin");
         require(id);
         int mask=NativeWindow.mouse(id);
         if(button!=null) for(int i=0;i<3;i++) if((mask&(1<<i))!=0) button.invoke(id,i,0,0);
         NativeWindow.destroy(id);
-        System.err.println("Q14B EXIT window destroy end");
+        System.err.println("Q14C EXIT window destroy end");
         windowSize=null; bufferSize=null; moved=null; dropped=null;
         closeCallback=null; iconifyCallback=null; closing=false;
         keys=null; chars=null; scroll=null; focus=null; enter=null; cursor=null; button=null; window=0;
     }
     public static void glfwTerminate() {
-        System.err.println("Q14B EXIT glfw terminate");
+        System.err.println("Q14C EXIT glfw terminate");
         if(window!=0) glfwDestroyWindow(window);
         mode=null; displays=null; monitorsChanged=null; owner=null;
     }
