@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q13O：Retire redundant Zink hooks and consolidate frame diagnostics"
+run-name: "⚠️[PrivateTest]⚠️Q14A：Add MobileGlues GLES rendering and phase-wide build summaries"
 on:
   push:
     branches: ['新架构']
@@ -30,10 +30,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/quartz-assets
-          key: quartz-ios-assets-${{ hashFiles('ios/q6b/assets.sh', 'ios/q2/angle.sha256', 'ios/q13/zink.sha256') }}
+          key: quartz-ios-assets-${{ hashFiles('ios/q6b/assets.sh', 'ios/q2/angle.sha256', 'ios/q13/zink.sha256', 'ios/q14/assets.sh', 'ios/q14/mg.sha256') }}
 
       - name: Fetch and verify graphics libraries before compilation
-        run: bash ios/q6b/assets.sh
+        run: |
+          bash ios/q14/assets.sh & mg_pid=$!
+          bash ios/q6b/assets.sh
+          wait "$mg_pid"
 
       - name: Cache verified runtime files
         if: steps.assets.outputs.cache-hit != 'true'
@@ -130,7 +133,7 @@ jobs:
           "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar:$RUNNER_TEMP/link-test" SDLLink "$RUNNER_TEMP/host.dylib" "$RUNNER_TEMP/lwjgl-341.jar" "$RUNNER_TEMP/lwjgl-sdl-341.jar" "$RUNNER_TEMP/host-callback.jar"
           "$JDK/bin/java" "${agent_exports[@]}" "-javaagent:$RUNNER_TEMP/QuartzProbe.jar" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q13O CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q14A CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$entry_test"
@@ -413,7 +416,12 @@ jobs:
             xcrun lipo "$dst" -verify_arch arm64
             xcrun otool -L "$dst"
             ldid -S "$dst"
-          done < ios/q13/zink.sha256
+          done < <(cat ios/q13/zink.sha256 ios/q14/mg.sha256)
+          cp ios/q14/MobileGlues-LICENSE.txt "$APPDIR/"
+          xcrun nm -gU "$APPDIR/Frameworks/libmobileglues.dylib" > "$RUNNER_TEMP/mg.exports"
+          for symbol in mg_init_gles eglBindAPI eglCreateContext eglDestroyContext eglMakeCurrent eglSwapBuffers eglSwapInterval eglGetError glGetString glGetIntegerv glViewport glDeleteSync; do
+            grep -w "_$symbol" "$RUNNER_TEMP/mg.exports"
+          done
           xcrun nm -gU "$APPDIR/Frameworks/libOSMesa.8.dylib" > "$RUNNER_TEMP/osmesa.exports"
           for symbol in OSMesaCreateContextAttribs OSMesaMakeCurrent OSMesaGetProcAddress OSMesaPixelStore glFinish glDeleteSync; do
             grep -w "_$symbol" "$RUNNER_TEMP/osmesa.exports"
@@ -528,7 +536,7 @@ jobs:
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q13O-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q14A-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload
@@ -539,7 +547,7 @@ jobs:
           {
             printf '%s\n' Quartz-JRE17-Q11E.js {GLCheck,lwjgl,lwjgl-{glfw,opengl,openal,stb,tinyfd,freetype,shaderc,spvc,vma,vulkan,jemalloc,sdl}}-341.jar
             printf '%s\n' jna-{5.13.0,platform-5.13.0}.jar Frameworks/jna613/libjnidispatch.dylib Frameworks/lwjgl341/liblwjgl{,_stb}.dylib Frameworks/libSDL3.dylib
-            awk '{print "Frameworks/" $2}' ios/q13/zink.sha256 ios/q12/shaders.sha256
+            awk '{print "Frameworks/" $2}' ios/q13/zink.sha256 ios/q14/mg.sha256 ios/q12/shaders.sha256
           } > "$RUNNER_TEMP/required-files"
           awk -v root="$APPDIR/" 'NR==FNR {need[root $0]=1; next}
             {delete need[$0]}
@@ -564,7 +572,7 @@ jobs:
           path: Quartz-JRE17-Q11E.zip
           archive: false
           if-no-files-found: error
-      - name: Summarize the five most recent architecture runs
+      - name: Summarize all builds in the current Q phase
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}

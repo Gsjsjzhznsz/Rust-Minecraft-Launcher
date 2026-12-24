@@ -12,6 +12,7 @@ extern void quartz_probe_game_end(CAMetalLayer *layer);
 
 #define LOG(...) quartz_probe_event([NSString stringWithFormat:__VA_ARGS__])
 #include "QuartzFrame.h"
+#include "QuartzPacing.h"
 #include "QuartzInput.h"
 #import <Metal/Metal.h>
 #include "QuartzDisplay.h"
@@ -35,12 +36,14 @@ QuartzDisplayTrace quartzDisplaySnapshot(void) {
 }
 int quartz_ios_renderer(int value) {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
-    if(value==0 || value==1) [prefs setBool:value==1 forKey:@"QuartzUseZink"];
-    return [prefs boolForKey:@"QuartzUseZink"]?1:0;
+    if(value>=QuartzANGLE && value<=QuartzMG) [prefs setInteger:value forKey:@"QuartzRenderer"];
+    if(![prefs objectForKey:@"QuartzRenderer"]) return [prefs boolForKey:@"QuartzUseZink"]?QuartzZink:QuartzANGLE;
+    NSInteger saved=[prefs integerForKey:@"QuartzRenderer"];
+    return saved>=QuartzANGLE && saved<=QuartzMG ? (int)saved : QuartzANGLE;
 }
-static int zinkLaunch;
-int quartzZinkSelected(void) { return zinkLaunch; }
-int quartzSelectForLaunch(void) { return zinkLaunch=quartz_ios_renderer(-1); }
+static int launchRenderer;
+int quartzLaunchRenderer(void) { return launchRenderer; }
+int quartzSelectForLaunch(void) { return launchRenderer=quartz_ios_renderer(-1); }
 
 // Keep a pair of shared staging buffers. Never overwrite a pending GPU copy.
 @interface QuartzBlit : NSObject {
@@ -61,7 +64,7 @@ static int quartzShowPixels(void *opaque,const void *src,int w,int h,int bottomU
         id<MTLCommandBuffer> last=blit->pending[slot];
         [last waitUntilCompleted];
         if(last.status==MTLCommandBufferStatusError){
-            LOG(@"Q13O ZINK_BLIT %@",last.error);
+            LOG(@"Q14A ZINK_BLIT %@",last.error);
             return 0;
         }
         NSUInteger row=(NSUInteger)w*4, stride=(row+255)&~(NSUInteger)255;
@@ -80,7 +83,7 @@ static int quartzShowPixels(void *opaque,const void *src,int w,int h,int bottomU
             return 1;
         }
         if(drawable.texture.width!=(NSUInteger)w || drawable.texture.height!=(NSUInteger)h) {
-            LOG(@"Q13O ZINK_SIZE drawable mismatch");
+            LOG(@"Q14A ZINK_SIZE drawable mismatch");
             return 0;
         }
         id<MTLCommandBuffer> command=[blit->queue commandBuffer];
@@ -106,7 +109,7 @@ static int startZink(CAMetalLayer *layer,int refresh,NSString *dir,QuartzGLCheck
     NSString *file=[dir stringByAppendingPathComponent:@"libMoltenVK.dylib"];
     void *vk=dlopen(file.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
     if(!vk || !dlsym(vk,"vkGetInstanceProcAddr")){
-        LOG(@"Q13O ZINK_DEP MoltenVK %s",dlerror());return -47;
+        LOG(@"Q14A ZINK_DEP MoltenVK %s",dlerror());return -47;
     }
     __attribute__((objc_precise_lifetime)) QuartzBlit *blit=[QuartzBlit new];
     blit->layer=layer;
@@ -139,9 +142,9 @@ int quartz_q6_render(QuartzGLCheck check, void *user) {
         if(!layer) return -13;
         usleep(250000);
         NSString *dir=NSBundle.mainBundle.privateFrameworksPath;
-        NSString *gl=[dir stringByAppendingPathComponent:@"libGLESv2.framework/libGLESv2"];
+        NSString *gl=[dir stringByAppendingPathComponent:[NSString stringWithUTF8String:quartzGLLibrary(launchRenderer)]];
         NSString *egl=[dir stringByAppendingPathComponent:@"libEGL.framework/libEGL"];
-        int result=quartzZinkSelected()?startZink(layer,refresh,dir,check,user):quartzRunAngle((__bridge void *)layer,1,refresh,gl.fileSystemRepresentation,
+        int result=launchRenderer==QuartzZink?startZink(layer,refresh,dir,check,user):quartzRunAngle((__bridge void *)layer,launchRenderer==QuartzMG?QuartzMGGL:QuartzCoreGL,refresh,gl.fileSystemRepresentation,
             egl.fileSystemRepresentation,check,user);
         __block int disposed=0;
         dispatch_semaphore_t finished=dispatch_semaphore_create(0);

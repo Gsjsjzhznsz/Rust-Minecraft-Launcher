@@ -266,7 +266,7 @@ static inline void qPrepareTiming(void *lib,int zink) {
 static void *qTimedBackend(const char *name,void *original,int translate) {
     if(original) {
 #define TIMED(symbol,slot,wrapper) if(original==(void *)qTimingGL.slot && !strcmp(name,#symbol)) return (void *)wrapper;
-        if(!translate) {
+        if(qTimingGL.zink && !translate) {
             TIMED(glBindBuffer,bindBuffer,qBindBuffer)
             TIMED(glBindVertexArray,bindVao,qBindVao)
             TIMED(glNamedBufferStorage,namedStorage,qNamedStorage)
@@ -301,12 +301,12 @@ static void *qTimedResolve(const char *name,void *original) {return qTimedBacken
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q13O GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q14A GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q13O UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q14A UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);

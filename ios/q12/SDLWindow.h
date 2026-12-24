@@ -17,7 +17,7 @@ static bool qsInit(SDL_InitFlags flags) {
     if(!api.SetHintWithPriority(SDL_HINT_VIDEO_DRIVER,"dummy",SDL_HINT_OVERRIDE)) return false;
     bool ok=api.Init(flags);
     const char *driver=api.GetCurrentVideoDriver();
-    fprintf(stderr,"Q13O SDL_INIT flags=%x ok=%d driver=%s error=%s\n",flags,ok,driver?driver:"-",ok?"-":api.GetError());
+    fprintf(stderr,"Q14A SDL_INIT flags=%x ok=%d driver=%s error=%s\n",flags,ok,driver?driver:"-",ok?"-":api.GetError());
     return ok;
 }
 static SDL_Window *qsWindow(const char *title,int w,int h,SDL_WindowFlags flags) {
@@ -25,7 +25,7 @@ static SDL_Window *qsWindow(const char *title,int w,int h,SDL_WindowFlags flags)
     if(!f || !api.GetCurrentVideoDriver() || strcmp(api.GetCurrentVideoDriver(),"dummy")) return NULL;
     screen=api.CreateWindow(title,f->w,f->h,flags & ~(SDL_WINDOW_OPENGL|SDL_WINDOW_VULKAN|SDL_WINDOW_FULLSCREEN|SDL_WINDOW_HIDDEN));
     sid=screen?api.GetWindowID(screen):0;
-    fprintf(stderr,"Q13O SDL_WINDOW requested=%dx%d drawable=%dx%d id=%u error=%s\n",w,h,f->w,f->h,sid,screen?"-":api.GetError());
+    fprintf(stderr,"Q14A SDL_WINDOW requested=%dx%d drawable=%dx%d id=%u error=%s\n",w,h,f->w,f->h,sid,screen?"-":api.GetError());
     if(screen) {
         f->window.open=1; f->window.cursorMode=0x34001;
         f->window.x=f->window.y=-1;
@@ -43,14 +43,14 @@ static bool qsAttribute(SDL_GLAttr attr,int *value) {
         default: return false;
     }
     active->integer(name,value);
-    fprintf(stderr,"Q13O SDL_GL attr=%d actual=%d\n",attr,*value);
+    fprintf(stderr,"Q14A SDL_GL attr=%d actual=%d\n",attr,*value);
     return true;
 }
 static bool qsLoad(const char *path) { return active && active->glLibrary; }
 static void qsUnload(void) { /* Quartz owns the library for the process lifetime. */ }
 static SDL_GLContext qsContext(SDL_Window *w) {
     if(!active || !w || w!=screen || active->current()!=active->ctx) return NULL;
-    fprintf(stderr,"Q13O SDL_CONTEXT borrowed GL context\n");
+    fprintf(stderr,"Q14A SDL_CONTEXT borrowed GL context\n");
     return active->ctx;
 }
 static bool qsCurrent(SDL_Window *w,SDL_GLContext c) {
@@ -62,13 +62,13 @@ static bool qsRelease(SDL_GLContext c) { return active && c==active->ctx; }
 static SDL_FunctionPointer qsProc(const char *name) {
     if(!active || !name) return NULL;
     void *p=active->resolve(name,dlsym(active->glLibrary,name));
-    if(!strcmp(name,"glGetError")) fprintf(stderr,"Q13O SDL_GL glGetError=%s\n",p?"resolved":"missing");
+    if(!strcmp(name,"glGetError")) fprintf(stderr,"Q14A SDL_GL glGetError=%s\n",p?"resolved":"missing");
     return (SDL_FunctionPointer)p;
 }
 static bool qsSwap(SDL_Window *w) {
     if(!active || w!=screen) return false;
     bool ok=presentWindow(active);
-    if(active->frames==1 || !ok) fprintf(stderr,"Q13O SDL_SWAP frame=%d ok=%d\n",active->frames,ok);
+    if(active->frames==1 || !ok) fprintf(stderr,"Q14A SDL_SWAP frame=%d ok=%d\n",active->frames,ok);
     return ok;
 }
 static bool qsInterval(int n) { return active && active->interval(active->display,n<1?1:n); }
@@ -142,7 +142,7 @@ static bool qsPoll(SDL_Event *event) {
     static bool drained;
     if(active && screen && !drained) {
         drained=true;
-        if(drainWindow(active,0,qsEvent,NULL)<0) fprintf(stderr,"Q13O SDL_INPUT drain failed\n");
+        if(drainWindow(active,0,qsEvent,NULL)<0) fprintf(stderr,"Q14A SDL_INPUT drain failed\n");
     }
     bool ok=api.PollEvent(event);
     if(!ok) drained=false;

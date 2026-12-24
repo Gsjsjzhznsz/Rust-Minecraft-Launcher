@@ -33,6 +33,6 @@ typedef struct QuartzFrame {
 } QuartzFrame;
 typedef int (*QuartzGLCheck)(void *,QuartzFrame *);
 #include "QuartzLog.h"
-int quartzRunAngle(void *layer,int desktop,int refresh,const char *glPath,const char *eglPath,QuartzGLCheck check,void *user);
+enum { QuartzES3, QuartzCoreGL, QuartzMGGL };
+int quartzRunAngle(void *layer,int mode,int refresh,const char *glPath,const char *eglPath,QuartzGLCheck check,void *user);
 int quartzRunOSMesa(const char *,void *,int,int,int,const char *,int (*)(void *,const void *,int,int,int),QuartzGLCheck,void *);
-int quartzZinkSelected(void);

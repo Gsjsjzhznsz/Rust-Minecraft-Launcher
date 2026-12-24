@@ -206,13 +206,13 @@
     <div class="card panel rise" style="--i:1">
       <div class="card-title-row"><Icon name="cube" /><h3>游戏渲染器</h3></div>
       <p class="page-sub">所有实例共用，下次启动游戏时生效。</p>
-      {#each ["ANGLE", "Zink"] as name, id}
+      {#each ["ANGLE", "Zink", "MobileGlues"] as name, id}
         <div class="renderer-row">
           <div class="renderer-row-main">
             <span class="renderer-name">{name}</span>
             {#if iosRenderer === id}<span class="badge badge-ok">已选择</span>{/if}
           </div>
-          <div class="renderer-row-note">{id ? "实验性 · Mesa / Vulkan / MoltenVK" : "默认 · OpenGL / Metal"}</div>
+          <div class="renderer-row-note">{["默认 · OpenGL / Metal", "实验性 · Mesa / Vulkan / MoltenVK", "实验性 · OpenGL / GLES / ANGLE Metal"][id]}</div>
           {#if iosRenderer !== id}
             <button class="btn btn-sm btn-primary renderer-act" disabled={switching || iosRenderer < 0} onclick={() => setIosRenderer(id)}>选择</button>
           {/if}

@@ -1,3 +1,9 @@
+## Quartz iOS · Q14A
+
+- 接入 MobileGlues GLES，复用现有 ANGLE 框架，隔离三条渲染路径。增加 MG 初始化、GL 身份与帧提交记录。构建摘要按当前 Q 阶段汇总。
+- 设置 → 渲染器 → MobileGlues。冷启动原版 1.20.1，外置 Java 17，16 区块。主菜单检查字体与控件，进入已有测试世界，静止 15 秒，跑图一分钟，检查地形、水面、云和物品栏，保存返回菜单。
+- 导出 quartz-probe.log、quartz-q14a-jvm.log、quartz-latest.log、quartz-perf-1.20.1.log、quartz-dependencies.log 及 MG/latest.log（若生成）。注明最后看见的画面。
+
 ## Quartz iOS · Q13O
 
 - 收尾审查见 ios/PATCH_AUDIT.md。Zink 现代纹理直接提交，旧版保留热点合并。清除未证实生效的 Mesa 线程设置，合并帧计数和 IPA 内容检查。保留现有堆预算、地形策略与 Metal 呈现探针。
