@@ -26,11 +26,17 @@ pub fn http_client() -> reqwest::Client {
     static SHARED_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     SHARED_HTTP_CLIENT
         .get_or_init(|| {
+            #[cfg(target_os = "ios")]
+            const MAX_IDLE_PER_HOST: usize = 32;
+            #[cfg(not(target_os = "ios"))]
+            const MAX_IDLE_PER_HOST: usize = 256;
+
             reqwest::Client::builder()
                 .user_agent("Quartz/0.1.0 (Rust Minecraft Launcher; offline)")
                 .connect_timeout(std::time::Duration::from_secs(10))
-                .pool_max_idle_per_host(256)
+                .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
                 .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .http2_adaptive_window(true)
                 .tcp_nodelay(true)
                 .tcp_keepalive(std::time::Duration::from_secs(60))
                 .build()

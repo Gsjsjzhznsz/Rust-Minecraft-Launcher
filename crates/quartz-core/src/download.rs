@@ -14,10 +14,6 @@ use sha2::{Digest, Sha256, Sha512};
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
-/// 单任务执行结果：(label, bytes, skipped) 或 (label, 错误)。
-/// JoinSet 泛型参数较长，收敛为别名（clippy::type_complexity）。
-type TaskExecOutcome = std::result::Result<(String, u64, bool), (String, Error)>;
-
 /// 下载校验哈希算法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashAlgo {
@@ -494,9 +490,23 @@ async fn run_task(task: DownloadTask, client: reqwest::Client) -> Result<(u64, b
     // FCL FileDownloadTask 风格候选链重试：逐候选直发，任一候选在连接/流读取/SHA 校验
     // 失败时立即标记该候选冷却并无缝切到下一候选，全部失败后再做一轮瞬态重试。
     let mut last_err: Option<Error> = None;
-    for round in 0..2u8 {
+    for round in 0..3u8 {
         if round > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let is_port_exhausted = last_err
+                .as_ref()
+                .map(|e| {
+                    let msg = e.to_string();
+                    msg.contains("os error 49")
+                        || msg.contains("Can't assign requested address")
+                        || msg.contains("EADDRNOTAVAIL")
+                })
+                .unwrap_or(false);
+            let delay_ms = if is_port_exhausted {
+                1000 * u64::from(round)
+            } else {
+                500 * u64::from(round)
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         }
         let sources: Vec<Source> = match &task.source {
             Source::Local(_) => vec![task.source.clone()],
@@ -607,75 +617,102 @@ pub async fn execute(
             crate::space::human_bytes(plan.total_bytes()),
         ),
     );
-    let mut set: JoinSet<TaskExecOutcome> = JoinSet::new();
-    let mut inflight = 0usize;
-    let mut iter = plan.tasks.iter().cloned();
     let mut summary = ExecSummary::default();
+    let mut pending: Vec<DownloadTask> = plan.tasks.clone();
+    let mut final_failures: Vec<(String, String)> = Vec::new();
 
-    // 简单窗口并发：最多同时 inflight 个任务。
-    loop {
-        while inflight < concurrency {
-            let Some(task) = iter.next() else { break };
-            let label = task.label.clone();
-            let _ = events
-                .send(ProgressEvent::TaskStart {
-                    label: label.clone(),
-                })
-                .await;
-            let client = client.clone();
-            set.spawn(async move {
-                match run_task(task, client).await {
-                    Ok((bytes, skipped)) => Ok((label, bytes, skipped)),
-                    Err(e) => Err((label, e)),
-                }
-            });
-            inflight += 1;
-        }
-        let Some(next) = set.join_next().await else {
+    // 主波次按目标并发执行；若存在瞬态失败（如 iOS/VPN 临时端口耗尽 os error 49），
+    // 等待端口回收后以低并发（<= 8）自动补漏最多 2 轮，避免个别资产抖动拖垮整次安装。
+    for pass in 0..3u8 {
+        if pending.is_empty() {
             break;
+        }
+        let pass_conc = if pass == 0 {
+            concurrency
+        } else {
+            let cooldown_ms = 1200 * u64::from(pass);
+            crate::eventlog::event(
+                "DL",
+                &format!(
+                    "低并发补漏第 {pass} 轮：{} 个待重试文件（冷却 {cooldown_ms}ms，并发 ≤ 8）",
+                    pending.len()
+                ),
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(cooldown_ms)).await;
+            concurrency.min(8).max(1)
         };
-        inflight -= 1;
-        match next {
-            Ok(Ok((label, bytes, skipped))) => {
-                if skipped {
-                    summary.skipped += 1;
-                    let _ = events.send(ProgressEvent::TaskSkipped { label }).await;
-                } else {
-                    summary.done += 1;
-                    summary.bytes += bytes;
-                    crate::eventlog::event(
-                        "DL",
-                        &format!("完成：{label}（{}）", crate::space::human_bytes(bytes)),
-                    );
-                    let _ = events.send(ProgressEvent::TaskDone { label, bytes }).await;
+
+        let mut set: JoinSet<(DownloadTask, std::result::Result<(u64, bool), Error>)> =
+            JoinSet::new();
+        let mut inflight = 0usize;
+        let mut iter = std::mem::take(&mut pending).into_iter();
+        let mut retry_next: Vec<DownloadTask> = Vec::new();
+
+        loop {
+            while inflight < pass_conc {
+                let Some(task) = iter.next() else { break };
+                let label = task.label.clone();
+                let _ = events
+                    .send(ProgressEvent::TaskStart {
+                        label: label.clone(),
+                    })
+                    .await;
+                let client = client.clone();
+                set.spawn(async move {
+                    let res = run_task(task.clone(), client).await;
+                    (task, res)
+                });
+                inflight += 1;
+            }
+            let Some(next) = set.join_next().await else {
+                break;
+            };
+            inflight -= 1;
+            match next {
+                Ok((task, Ok((bytes, skipped)))) => {
+                    let label = task.label;
+                    if skipped {
+                        summary.skipped += 1;
+                        let _ = events.send(ProgressEvent::TaskSkipped { label }).await;
+                    } else {
+                        summary.done += 1;
+                        summary.bytes += bytes;
+                        crate::eventlog::event(
+                            "DL",
+                            &format!("完成：{label}（{}）", crate::space::human_bytes(bytes)),
+                        );
+                        let _ = events.send(ProgressEvent::TaskDone { label, bytes }).await;
+                    }
+                }
+                Ok((task, Err(e))) => {
+                    if pass < 2 {
+                        crate::eventlog::warn(
+                            "DL",
+                            &format!("待补漏：{} —— {e}", task.label),
+                        );
+                        retry_next.push(task);
+                    } else {
+                        let label = task.label;
+                        let err_msg = e.to_string();
+                        crate::eventlog::warn("DL", &format!("失败：{label} —— {err_msg}"));
+                        final_failures.push((label, err_msg));
+                    }
+                }
+                Err(join_err) => {
+                    let err_msg = join_err.to_string();
+                    crate::eventlog::warn("DL", &format!("任务崩溃：{err_msg}"));
+                    final_failures.push(("task(panic)".to_string(), err_msg));
                 }
             }
-            // 失败必须携带真实任务标签（v5 前丢标签导致 UI 只能显示 "task"）。
-            Ok(Err((label, e))) => {
-                summary.failed += 1;
-                crate::eventlog::warn("DL", &format!("失败：{label} —— {e}"));
-                let _ = events
-                    .send(ProgressEvent::TaskFailed {
-                        label,
-                        error: e.to_string(),
-                    })
-                    .await;
-            }
-            Err(join_err) => {
-                summary.failed += 1;
-                crate::eventlog::warn("DL", &format!("任务崩溃：{join_err}"));
-                let _ = events
-                    .send(ProgressEvent::TaskFailed {
-                        label: "task(panic)".to_string(),
-                        error: join_err.to_string(),
-                    })
-                    .await;
-            }
         }
-        // v0.2.66 热修：不再「首个失败即中止」——数千资产对象里一个瞬时
-        // 错误就掐死整个计划，用户只会看到「缺 N 项资产，可重跑续传」。
-        // 改为失败计数并继续跑完剩余任务（每任务失败已带标签落事件日志
-        // 并推 UI「任务失败（可重试）」），与主流启动器的资产批处理一致。
+        pending = retry_next;
+    }
+
+    for (label, error) in final_failures {
+        summary.failed += 1;
+        let _ = events
+            .send(ProgressEvent::TaskFailed { label, error })
+            .await;
     }
     crate::eventlog::event(
         "DL",
