@@ -27,7 +27,7 @@ export type EnvInfo = {
   fullAccess: boolean;
   freeBytes?: number | null;
 };
-export type AppMeta = { name: string; version: string; os: string; arch: string };
+export type AppMeta = { nativeControls?: boolean; name: string; version: string; os: string; arch: string };
 export type Preflight = {
   versionInstalled: boolean;
   versionJsonOk: boolean;
@@ -74,6 +74,7 @@ export type InstanceEntry = {
   loaderVersionId?: string | null;
   javaMajor: number;
   memoryMb: number;
+  memoryLimitMb?: number;
   renderer: string | null;
   createdAt: string;
   selected: boolean;

@@ -43,15 +43,9 @@ configs:
 settingGroups:
   app:
     base:
-      # Prisma/Amethyst 的 iOS GLFW overlay 在 <clinit> 里硬编码
-      # System.load(BUNDLE_PATH + "/AngelAuraAmethyst") 与
-      # MacOSXLibraryDL("AngelAuraAmethyst", RTLD_DEFAULT)。可执行文件名
-      # 必须对齐，否则 pojav* 符号找不到；桌面显示名仍由
-      # CFBundleDisplayName 保持 Quartz Launcher。
-      PRODUCT_NAME: AngelAuraAmethyst
+      PRODUCT_NAME: Quartz Launcher
       PRODUCT_BUNDLE_IDENTIFIER: com.quartz.launcher
       ENABLE_USER_SCRIPT_SANDBOXING: NO
-      SWIFT_VERSION: "5.0"
 targetTemplates:
   app:
     type: application
@@ -76,11 +70,6 @@ targets:
       - path: Assets.xcassets
       - path: quartz-shell-tauri
       - path: LaunchScreen.storyboard
-      # v0.2.84：UniversalJIT26.js / UniversalJIT26Extension.js（TXM 调试器
-      # 握手脚本，Prisma Natives/resources 同源拷贝，QuartzDyldLVBypass.m
-      # 运行期 pathForResource 消费）。非源码扩展名落 resources phase，
-      # 拷进 .app 根目录。
-      - path: JITScripts
     info:
       path: quartz-shell-tauri/Info.plist
       properties:
@@ -96,9 +85,6 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleDisplayName: Quartz Launcher
-        CFBundleName: AngelAuraAmethyst
-        # v0.2.84：与 tauri.conf.json 同步（此前滞后在 0.2.64）
         CFBundleShortVersionString: "0.2.84"
         CFBundleVersion: "1"
         ITSAppUsesNonExemptEncryption: false
@@ -109,16 +95,9 @@ targets:
         # 游戏/WebView 全屏；不设 UIRequiresFullScreen（iPadOS 26 多任务窗口可用，
         # Prisma 已验证画面分裂真因是 EGL 常量与 px/pt 语义，与窗口模式无关）。
         UIStatusBarHidden: true
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: true
-          UISceneConfigurations:
-            UIWindowSceneSessionRoleApplication:
-              - UISceneConfigurationName: Default Configuration
-                UISceneDelegateClassName: QuartzSceneDelegate
         # 联机（局域网自动直连/TouchController UDP 回落）在 iOS 上需要本地网络授权
         # 描述；不声明则系统静默拒绝所有组播/本机流量。
         NSLocalNetworkUsageDescription: "Quartz 需要访问本地网络以支持局域网联机与游戏输入回落通道。"
-        # 注册自定义 URL Scheme 供外部 JIT 工具/深链回调，并声明允许探测的 JIT 工具 Scheme。
         CFBundleURLTypes:
           - CFBundleURLName: com.quartz.launcher
             CFBundleURLSchemes:
@@ -154,16 +133,16 @@ targets:
         # jlihook dylib（jlihook/QuartzJliHook.c，RTLD_GLOBAL dlopen 后
         # apple_main 按加载序命中其导出 _main），参照系 Prisma/Amethyst
         # -fuse-ld=lld 全量导出。ios.yml 有双通道断言）。
-        OTHER_LDFLAGS:
-          - "-Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt"
-          - "-Wl,-rpath,@executable_path/Frameworks"
-          - "-Wl,-rpath,@executable_path/ios-lwjgl/natives/26.2"
+        OTHER_LDFLAGS: ["-Wl,-exported_symbols_list,$(PROJECT_DIR)/exported_symbols.txt"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"
         MARKETING_VERSION: "0.2.84"
       groups: [app]
     dependencies:
       - framework: libapp.a
+        embed: false
+      # JVM-only build links the compatibility stubs from scripts/ios-tools/sunrise-disabled.c.
+      - framework: libsunrise_embed.a
         embed: false
       - sdk: CoreGraphics.framework
       - sdk: Metal.framework
@@ -172,6 +151,7 @@ targets:
         weak: true
       - sdk: QuartzCore.framework
       - sdk: Security.framework
+      - sdk: CoreFoundation.framework
       - sdk: UIKit.framework
       - sdk: WebKit.framework
       # 联机/UDP（TouchController 回落通道 ::1:12450）与局域网端口探测

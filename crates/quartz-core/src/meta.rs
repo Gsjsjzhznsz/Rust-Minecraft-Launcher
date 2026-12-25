@@ -31,7 +31,10 @@ pub fn http_client() -> reqwest::Client {
             #[cfg(not(target_os = "ios"))]
             const MAX_IDLE_PER_HOST: usize = 256;
 
-            reqwest::Client::builder()
+            let builder = reqwest::Client::builder();
+            #[cfg(target_os = "ios")]
+            let builder = builder.read_timeout(std::time::Duration::from_secs(15));
+            builder
                 .user_agent("Quartz/0.1.0 (Rust Minecraft Launcher; offline)")
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .pool_max_idle_per_host(MAX_IDLE_PER_HOST)

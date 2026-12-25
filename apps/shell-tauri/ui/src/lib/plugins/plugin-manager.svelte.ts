@@ -322,7 +322,7 @@ export async function loadOrHotReloadPlugin(pluginId: string, silent = false): P
     if (bundle.wasmBase64) {
       wasmRuntime = await instantiatePluginWasm(pluginId, bundle.wasmBase64, {
         onLog: (m) => pushPluginLog(pluginId, "info", `[wasm] ${m}`),
-        onToast: (m, kind) => toast(m, kind ?? "info"),
+        onToast: (m, kind) => toast(m, kind === "info" ? "" : kind),
         onEmitHook: (name, json) => {
           let parsed: unknown = json;
           try {
@@ -348,7 +348,7 @@ export async function loadOrHotReloadPlugin(pluginId: string, silent = false): P
       log: (...args: unknown[]) => pushPluginLog(pluginId, "info", ...args),
       warn: (...args: unknown[]) => pushPluginLog(pluginId, "warn", ...args),
       error: (...args: unknown[]) => pushPluginLog(pluginId, "err", ...args),
-      toast: (msg: string, kind: "ok" | "err" | "info" = "info") => toast(msg, kind),
+      toast: (msg: string, kind: "ok" | "err" | "info" = "info") => toast(msg, kind === "info" ? "" : kind),
       navigate: (page: string) => showPage(page as never),
       onCleanup: (fn: () => void) => {
         disposers.push(fn);
@@ -600,7 +600,7 @@ export async function togglePlugin(id: string, enabled: boolean) {
         disposers: [],
       },
     };
-    toast(`已禁用插件 ${id}`, "info");
+    toast(`已禁用插件 ${id}`);
   }
 }
 

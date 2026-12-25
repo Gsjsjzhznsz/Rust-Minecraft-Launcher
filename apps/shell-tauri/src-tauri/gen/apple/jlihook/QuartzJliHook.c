@@ -27,6 +27,8 @@
 // quartz_jlihook_set 传 JLI_Launch 指针）。
 
 #include <stdint.h>
+#include <unistd.h>
+#include <stdio.h>
 #include <stddef.h>
 
 // jni.h 在 iOS SDK 不存在；与 QuartzIosBridge.m 同款最小定义。
@@ -60,9 +62,13 @@ int main(int argc, char *argv[]) {
     if (fn == NULL) {
         return -6; // 桥接层未就绪（理论不可达：set 先于 jli() 首遍调用）
     }
-    return fn(argc, (const char **)argv,
+    static const char enter[]="Q6 JLI hook reentry\n";
+    write(2,enter,sizeof enter-1);
+    int result=fn(argc, (const char **)argv,
               0, NULL, 0, NULL,
               "", "", "java", "java",
               (quartz_hook_jboolean)0, (quartz_hook_jboolean)0,
               (quartz_hook_jboolean)0, (quartz_hook_jint)0);
+    dprintf(2,"Q6 JLI hook returned rc=%d\n",result);
+    return result;
 }

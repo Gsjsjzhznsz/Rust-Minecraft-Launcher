@@ -13,6 +13,7 @@
 //   -5  进程内 JVM 已创建过（同进程二次 JLI_Launch 必崩，需重启 app）
 //   -100 plan_json 解析失败
 //   -101 参数为空（jre_root 缺失）
+//   -102 外部 Java 的 dyld 库签名绕过不可用（需要 JIT/调试会话或系统不支持）
 //   0   JVM 已在本线程启动完成并返回（Prisma 语义：JLI_Launch 的返回值）
 //
 // 进程内 JVM 只能创建一次：任何一次 JLI_Launch（游戏或 headless）后本进程
@@ -41,7 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
 //   jvm_used         bool（本进程 JVM 是否已创建过）
 //   device_model     UIDevice model（iPad/iPhone）
 //   os_version       iOS 版本串
-int quartz_ios_probe_environment(char *out_buf, int out_len);
+int quartz_ios_probe_environment(char *out_buf, int out_len, unsigned required);
 
 // 启动游戏 JVM（同进程 JLI_Launch）。
 // plan_json 字段（quartz-core LaunchPlan 序列化）：
@@ -62,10 +63,6 @@ int quartz_ios_last_error(char *out_buf, int out_len);
 // 替代 HOME 拼接 —— v0.2.59 路径自愈锚点）。返回 0 = 成功；-1 = 解析失败。
 int quartz_ios_documents_dir_c(char *out_buf, int out_len);
 
-// 应用包 resourcePath（内置 JRE 装载根：<bundle>/jres/jre<主版本>）。
-// 返回 0 = 成功；-1 = 解析失败。
-int quartz_ios_bundle_path_c(char *out_buf, int out_len);
-
 // ---------------------------------------------------------------------------
 // v0.2.55：JIT 自开轨判定面 + 连续 VA 预检（Prisma main.m/utils 直译）。
 // ---------------------------------------------------------------------------
@@ -83,45 +80,13 @@ BOOL quartz_ios_has_no_sandbox_ent(void);
 
 // 连续 VA 预检（Prisma validateVirtualMemorySpace 同款）：试探 mb MB 连续
 // 地址空间可否 mmap 预留（MAP_ANONYMOUS，成功即释放）。返回 1 = 可行。
-// ios_bridge.rs 在 -Xmx 定值前消费（512MB 步进降档，下限 1024MB）。
+// QuartzMemory.h 在 -Xmx 定值前消费（512MB 步进降档，下限 1024MB）。
 int quartz_ios_validate_va_space(int mb);
 
 // ---------------------------------------------------------------------------
-// M-i2 渲染链 C ABI（QuartzIosBridge.m 实现；内部调 quartz-bridge
-// ios_bridge.rs 的 Rust 导出符号 —— libapp.a 同链接单元普通 C 符号直连，
-// 方向 = ObjC 调 Rust，无 dlopen，见 .m 内符号声明块注释）。
-// 尺寸参数统一为像素（点→像素换算一次到位，Prisma 错位坑；见 .m）。
-// ---------------------------------------------------------------------------
-
-// 创建游戏 Surface：全屏 GameSurfaceView（CAMetalLayer，asynchronous）铺在
-// key window root view 之上，层注册给 Rust 显示桥并开启输入注入。
-// 主线程执行（非主线程调用时同步派发）。返回 1 = 成功，0 = 失败（key window
-// 缺失 / 层注册失败；诊断走 quartz_ios_last_error）。
+// UIKit owns the CAMetalLayer. QuartzRender.c owns EGL and presentation.
 int quartz_ios_surface_create(int width, int height);
-
-// 注销并销毁 Surface（层注销 + 视图移除 + 呈现循环停止）。可重入安全。
 void quartz_ios_surface_dispose(void);
-
-// 尺寸变更（旋转 / Stage Manager）：更新层 drawableSize + 帧布局，Rust 侧
-// 标记 NEW_WINDOW 由渲染线程下帧换绑；同时向桥注入 send_screen_size。
 int quartz_ios_surface_resize(int width, int height);
-
-// CADisplayLink 呈现循环挂点（surface_create 时随视图启动）：
-// MC 渲染线程自驱 eglSwapBuffers（pojavSwapBuffers），本挂点不触发任何 GL
-// 调用，仅维持 Metal 呈现层活性 + 预留 FSR/帧率解锁拦截（M-i3）；
-// 随 app 前后台自动 pause/resume（WillResignActive / DidBecomeActive）。
-void quartz_ios_surface_present(void);
-
-// Surface 就绪（层已注册且尺寸有效）：1 = 就绪，0 = 否。
-int quartz_ios_surface_ready(void);
-
-// 渲染器 dylib 装载转发（Rust 侧 dlopen 候选表 + LOAD_DIAG 逐候选诊断）。
-// base_dir = 运行时根（<root>/renderers/<pack_id>/ 布局，与 quartz-core
-// paths::install_dir 同约定）；pack_id = ios-mobilegl-moltenvk / ios-zink /
-// ios-gl4es。返回 1 = 成功；0 = 失败（错误串走 quartz_ios_last_error）。
-int quartz_ios_renderer_load(const char *base_dir, const char *pack_id);
-
-// 在系统浏览器（Safari）中打开外部 http/https 链接（微软一键登录验证页）。返回 1 = 已派发。
-int quartz_ios_open_url(const char *url);
 
 NS_ASSUME_NONNULL_END

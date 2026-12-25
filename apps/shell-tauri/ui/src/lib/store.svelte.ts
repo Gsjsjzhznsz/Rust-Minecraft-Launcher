@@ -46,6 +46,7 @@ import {
   type SettingsInfo,
   type TaskFlow,
   type VersionInfo,
+  type UpscaleConfig,
 } from "./types";
 import { IS_DEMO } from "./demo";
 import { bytes, fmtBytes } from "./format";
@@ -163,6 +164,7 @@ export const rtState = $state({
   file: "",
 });
 let runtimeDownloading = false;
+let launchChecking = false;
 let pendingLaunchVersion: string | null = null;
 /* v0.2.38：运行时自动下载完成后续启时要透传的快速启动地址（服务器卡）。 */
 let pendingQuickPlayServer: string | undefined = undefined;
@@ -413,15 +415,26 @@ export function openDiagnostics() {
 }
 
 /* ============ Java 运行时状态 ============ */
-async function refreshRuntimeBadge() {
+function iosJava(id: string): number | undefined {
+  if (/^26\.[1-9]\d*(?:\.\d+)?$/.test(id)) return 25;
+  return id === "1.21.11" ? 21 : id === "1.20.1" ? 17 : undefined;
+}
+export async function refreshRuntimeBadge() {
+  const javaMajor = envState.meta?.nativeControls ? (iosJava(versionsState.selected ?? "") ?? 17) : 17;
   try {
-    const st = await invoke<{ installed: boolean; version: string | null; path: string; specAvailable: boolean }>(
+    const st = await invoke<{ installed: boolean; version: string | null; path: string; specAvailable: boolean; selectedMajor?: number | null }>(
       "get_runtime_status",
-      { javaMajor: 17 },
+      { javaMajor },
     );
+    if (st.selectedMajor != null) {
+      const text = st.selectedMajor ? `已选 Java ${st.selectedMajor} · 文件已安装` : "所选 Java 未安装或不可用";
+      envState.runtimeText = text;
+      envState.runtimeBadge = { text, cls: st.selectedMajor ? "ok" : "warn" };
+      return;
+    }
     if (st.installed) {
-      envState.runtimeBadge = { text: `Java 运行时就绪（${st.version ?? "17"}）`, cls: "ok" };
-      envState.runtimeText = `就绪（${st.version ?? "17"}）`;
+      envState.runtimeBadge = { text: `Java 运行时就绪（${st.version ?? javaMajor}）`, cls: "ok" };
+      envState.runtimeText = `就绪（${st.version ?? javaMajor}）`;
     } else if (st.specAvailable) {
       envState.runtimeBadge = { text: "运行时未下载（启动时自动获取）", cls: "warn" };
       envState.runtimeText = "未下载（启动时自动获取）";
@@ -465,13 +478,16 @@ function onRuntimeProgress(p: DownloadProgress) {
     runtimeDownloading = false;
     rtState.visible = false;
     appendLog("quartz", `[quartz] Java 运行时就绪：${p.file}`);
-    toast("Java 运行时就绪", "ok");
+    toast(envState.meta?.nativeControls ? "Java 已安装" : "Java 运行时就绪", "ok");
+    void refreshJavaRuntimes();
     refreshRuntimeBadge();
     const v = pendingLaunchVersion;
     pendingLaunchVersion = null;
     const qs = pendingQuickPlayServer;
     pendingQuickPlayServer = undefined;
-    if (v) void doLaunch(v, qs);
+    if (v && envState.meta?.nativeControls) {
+      if (versionsState.selected === v) void launchChecked(qs);
+    } else if (v) void doLaunch(v, qs);
     return;
   }
   rtState.stage = p.stage === "runtime-download" ? "下载" : "解包";
@@ -1440,12 +1456,19 @@ function sanitizeQuickPlayServer(v: unknown): string | undefined {
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
 }
 
+export function launchInstanceId(version: string) {
+  if (!envState.meta?.nativeControls) return instancesState.selectedId;
+  const matches = instancesState.list.filter(i => i.mcVersion === version && i.loaderDesc === "原版");
+  return (matches.find(i => i.id === instancesState.selectedId) ??
+    matches.find(i => i.id === version) ?? matches[0])?.id ?? null;
+}
+
 async function doLaunch(versionId: string, quickPlayServer?: string) {
   quickPlayServer = sanitizeQuickPlayServer(quickPlayServer);
   try {
     setLaunchBadge("启动中…", "warn");
     if (instancesState.selectedId) {
-      appendLog("quartz", `[quartz] 实例隔离模式：${instancesState.selectedId}`);
+      appendLog("quartz", `[quartz] 启动实例：${instancesState.selectedId}`);
     }
     if (quickPlayServer) {
       appendLog("quartz", `[quartz] 服务器快速启动：${quickPlayServer}`);
@@ -1453,11 +1476,11 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
     appendLog("quartz", `[quartz] 启动 Minecraft ${versionId}…`);
     await invoke("launch_game", {
       versionId,
-      instanceId: instancesState.selectedId || null,
+      instanceId: launchInstanceId(versionId) || null,
       quickPlayServer: quickPlayServer ?? null,
     });
-    setLaunchBadge("运行中", "ok");
-    launchState.stopVisible = true;
+    setLaunchBadge(envState.meta?.nativeControls ? "启动请求已提交" : "运行中", "ok");
+    launchState.stopVisible = !envState.meta?.nativeControls;
   } catch (e) {
     const msg = String(e);
     if (msg.startsWith("RUNTIME_MISSING:")) {
@@ -1483,6 +1506,20 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
 }
 
 export async function launch(quickPlayServer?: string) {
+  if (runtimeDownloading) {
+    toast("Java 正在下载或安装，可在 Java 管理中查看进度");
+    return;
+  }
+  if (launchChecking) return;
+  launchChecking = true;
+  try {
+    await launchChecked(quickPlayServer);
+  } finally {
+    launchChecking = false;
+  }
+}
+
+async function launchChecked(quickPlayServer?: string) {
   quickPlayServer = sanitizeQuickPlayServer(quickPlayServer);
   const versionId = versionsState.selected;
   if (!versionId) {
@@ -1494,6 +1531,16 @@ export async function launch(quickPlayServer?: string) {
     return;
   }
   try {
+    if (envState.meta?.nativeControls && !iosJava(versionId)) {
+      toast("当前 iOS 支持原版 1.20.1、1.21.11 和 26.x 正式版", "err");
+      return;
+    }
+    if (envState.meta?.nativeControls) {
+      if (!launchInstanceId(versionId)) await refreshInstances();
+      const id = launchInstanceId(versionId);
+      await invoke("select_instance", { id });
+      instancesState.selectedId = id;
+    }
     const pf = await invoke<Preflight>("launch_preflight", { versionId });
     if (!pf.accountOk) {
       toast("请先在「账户」页登录", "err");
@@ -1505,14 +1552,26 @@ export async function launch(quickPlayServer?: string) {
       return;
     }
     if (!pf.runtimeInstalled) {
+      if (envState.meta?.nativeControls) { void refreshRuntimeBadge(); void refreshJavaRuntimes(); }
       if (!pf.runtimeSpecAvailable) {
-        toast(`该版本需要 Java ${pf.javaMajor}，运行时下载源暂未收录`, "err");
+        toast(envState.meta?.nativeControls && iosJava(versionId)
+          ? "请在设置 → Java 管理中重新下载或选择可用的 Java"
+          : `该版本需要 Java ${pf.javaMajor}，运行时下载源暂未收录`, "err");
         return;
       }
       appendLog("quartz", `[quartz] 需要 Java ${pf.javaMajor} 运行时，开始自动下载…`);
       pendingLaunchVersion = versionId;
+      pendingQuickPlayServer = quickPlayServer;
       showRtProgress();
-      await invoke("download_runtime", { javaMajor: pf.javaMajor });
+      try {
+        await invoke("download_runtime", { javaMajor: pf.javaMajor });
+      } catch (error) {
+        runtimeDownloading = false;
+        rtState.visible = false;
+        pendingLaunchVersion = null;
+        pendingQuickPlayServer = undefined;
+        throw error;
+      }
       return; // 完成事件回调里继续 doLaunch
     }
     // v0.2.38：快速启动地址透传（服务器卡 → doLaunch → launch_game）
@@ -1529,7 +1588,7 @@ export async function launch(quickPlayServer?: string) {
       setLaunchBadge("启动编排中…", "warn");
       const report = await invoke<LaunchFlowReport>("launch_flow", {
         versionId,
-        instanceId: instancesState.selectedId,
+        instanceId: launchInstanceId(versionId),
       });
       for (const s of report.steps) {
         appendLog("quartz", `[quartz] 启动编排 · ${FLOW_STEP_LABELS[s.step] ?? s.step}：${s.detail}`);
@@ -1623,6 +1682,11 @@ export async function instanceAction(act: string, id: string) {
   try {
     if (act === "select") {
       await invoke("select_instance", { id });
+      const inst = instancesState.list.find(i => i.id === id);
+      if (envState.meta?.nativeControls && inst) {
+        versionsState.selected = inst.mcVersion;
+        window.localStorage.setItem("quartz.selectedVersion", inst.mcVersion);
+      }
       toast("已切换实例", "ok");
     } else if (act === "unselect") {
       await invoke("select_instance", { id: null });
@@ -2044,6 +2108,10 @@ export function enterApp() {
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && session.entered) {
+      if (envState.meta?.nativeControls) {
+        void refreshRuntimeBadge();
+        void refreshJavaRuntimes();
+      }
       void takePendingImport();
     }
   });
@@ -2988,8 +3056,8 @@ export async function refreshJavaRuntimes() {
 }
 
 export async function downloadJavaRuntime(major: number) {
-  if (runtimeDownloading) {
-    toast("已有运行时下载任务", "");
+  if (runtimeDownloading || launchChecking) {
+    toast(runtimeDownloading ? "Java 正在下载或安装" : "正在检查启动条件");
     return;
   }
   appendLog("quartz", `[quartz] 手动下载 Java ${major} 运行时…`);
@@ -3007,7 +3075,7 @@ export async function downloadJavaRuntime(major: number) {
    quartz-game/jre-import/（文件 App / adb），按钮扫目录取最新的包；
    也可传入具体路径。iOS 仅 TrollStore 渠道可导入伪签包 —— 缺签报错。 */
 export async function importJavaRuntimePack(source?: string) {
-  if (runtimeDownloading) {
+  if (runtimeDownloading || launchChecking) {
     toast("已有运行时下载/导入任务", "");
     return;
   }

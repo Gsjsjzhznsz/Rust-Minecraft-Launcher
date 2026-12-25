@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { fade } from "svelte/transition";
   import Icon from "../components/Icon.svelte";
   import ControlManage from "../components/ControlManage.svelte";
@@ -49,6 +50,40 @@
     | "about";
   let sec = $state<Sec>("game");
 
+  let iosRenderer = $state(-1);
+  let switching = $state(false);
+  async function setIosRenderer(value: number) {
+    if (switching) return;
+    switching = true;
+    try {
+      iosRenderer = await invoke<number>("ios_renderer", { value });
+    } catch (error) {
+      toast(String(error), "err");
+    } finally {
+      switching = false;
+    }
+  }
+  $effect(() => {
+    if (envState.meta?.nativeControls) void invoke<number>("ios_renderer", { value: -1 })
+      .then(value => { iosRenderer = value; }).catch(error => toast(String(error), "err"));
+  });
+  let openingControls = $state(false);
+  async function selectSection(id: Sec) {
+    if (id !== "controlmanage" || !envState.meta?.nativeControls) {
+      sec = id;
+      return;
+    }
+    if (openingControls) return;
+    openingControls = true;
+    try {
+      await invoke("open_ios_controls");
+    } catch (error) {
+      toast(String(error), "err");
+    } finally {
+      openingControls = false;
+    }
+  }
+  $effect(() => { if (sec === "java" && envState.meta?.nativeControls) void refreshJavaRuntimes(); });
   const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
     { id: "game", label: "游戏", icon: "play" },
     { id: "renderer", label: "渲染器", icon: "gpu" },
@@ -241,17 +276,17 @@
         {#if s.division}
           <div class="set-rail-divider"></div>
         {/if}
-        <button class="set-rail-item" class:active={sec === s.id} onclick={() => (sec = s.id)}>
+        <button class="set-rail-item" class:active={sec === s.id} onclick={() => selectSection(s.id)}>
           <Icon name={s.icon} />
-          <span>{s.label}</span>
+          <span>{s.id === "controlmanage" && envState.meta?.nativeControls ? "键位" : s.label}</span>
         </button>
       {/each}
     </nav>
 
     <div class="set-rail-mobile chip-row">
       {#each sections as s (s.id)}
-        <button class="chip" class:active={sec === s.id} onclick={() => (sec = s.id)}>
-          {s.label}
+        <button class="chip" class:active={sec === s.id} onclick={() => selectSection(s.id)}>
+          {s.id === "controlmanage" && envState.meta?.nativeControls ? "键位" : s.label}
         </button>
       {/each}
     </div>
@@ -402,6 +437,23 @@
         </div>
 
       <!-- 渲染器分区 -->
+  {:else if sec === "renderer" && envState.meta?.nativeControls}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row"><Icon name="cube" /><h3>游戏渲染器</h3></div>
+      <p class="page-sub">所有实例共用，下次启动游戏时生效。</p>
+      {#each ["ANGLE", "Zink", "MobileGlues"] as name, id}
+        <div class="renderer-row">
+          <div class="renderer-row-main">
+            <span class="renderer-name">{name}</span>
+            {#if iosRenderer === id}<span class="badge badge-ok">已选择</span>{/if}
+          </div>
+          <div class="renderer-row-note">{["默认 · OpenGL / Metal", "实验性 · Mesa / Vulkan / MoltenVK", "实验性 · OpenGL / GLES / ANGLE Metal"][id]}</div>
+          {#if iosRenderer !== id}
+            <button class="btn btn-sm btn-primary renderer-act" disabled={switching || iosRenderer < 0} onclick={() => setIosRenderer(id)}>选择</button>
+          {/if}
+        </div>
+      {/each}
+    </div>
       {:else if sec === "renderer"}
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
@@ -892,6 +944,67 @@
         </div>
 
       <!-- Java 管理分区 -->
+  {:else if sec === "java" && envState.meta?.nativeControls}
+    <div class="card panel rise" style="--i:1">
+      <div class="card-title-row">
+        <Icon name="cube" />
+        <h3>Java 运行时管理</h3>
+      </div>
+      {#if envState.meta?.nativeControls}
+        <p class="page-sub">原版 1.20.1 使用 Java 17，1.21.11 使用 Java 21，26.x 正式版按 Java 25 尝试启动。下载到 java_runtimes 后按版本自动匹配，优先使用同一主版本的自选目录。</p>
+        <p class="list-note">已安装仅表示文件齐全。iOS 会在启动时检查动态库签名。</p>
+        <button class="btn btn-primary" onclick={() => invoke("open_ios_runtimes").catch(error => toast(String(error), "err"))}>扫描并选择 Java</button>
+      {:else}
+      <p class="page-sub">
+        按游戏版本自动选择合适的 Java 大版本（启动前自动下载对应运行时）；也可在此手动预下载。
+        离线备用：把 .tar.xz / .zip 放进 <code>quartz-game/jre-import/</code>（文件 App / adb），点「导入」即装（iOS 仅 TrollStore 渠道可导伪签包）。
+      </p>
+      {/if}
+      {#if javaState.list === null}
+        <div class="list-note">检测中…</div>
+      {:else}
+        {#each javaState.list.filter(j => !envState.meta?.nativeControls || j.major !== 8) as j (j.major)}
+          <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
+            <span class="kv-key" style="min-width:70px">Java {j.major}</span>
+            <span class="kv-val" style="flex:1">
+              {#if j.installed}
+                {envState.meta?.nativeControls ? "已安装" : "已就绪"}{j.version ? `（${j.version}）` : ""}
+              {:else if j.specAvailable}
+                未下载（启动需要时自动获取）
+              {:else}
+                暂无下载源
+              {/if}
+            </span>
+            {#if j.installed && envState.meta?.nativeControls}
+              <button class="btn btn-sm" disabled={rtState.visible} onclick={() => downloadJavaRuntime(j.major)}>重新下载</button>
+            {:else if j.installed}
+              <span class="badge badge-ok">就绪</span>
+            {:else if j.specAvailable}
+              <button class="btn btn-sm btn-primary" disabled={rtState.visible} onclick={() => downloadJavaRuntime(j.major)}>下载</button>
+            {:else}
+              <span class="badge badge-dim">无源</span>
+            {/if}
+          </div>
+        {/each}
+        {#if !envState.meta?.nativeControls}
+        <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
+          <span class="kv-key" style="min-width:70px">本地导入</span>
+          <span class="kv-val" style="flex:1">扫 jre-import/ 目录取最新包（tar.xz / zip），自动识别版本</span>
+          <button class="btn btn-sm btn-primary" onclick={() => importJavaRuntimePack()}>导入</button>
+        </div>
+        {/if}
+      {/if}
+      <ProgressCard
+        title="Java 运行时"
+        stage={rtState.stage}
+        percent={rtState.percent}
+        current={rtState.current}
+        total={rtState.total}
+        file={rtState.file}
+        visible={rtState.visible}
+        status={null}
+      />
+    </div>
       {:else if sec === "java"}
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">

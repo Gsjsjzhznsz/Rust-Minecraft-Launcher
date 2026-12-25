@@ -48,6 +48,8 @@ mod game_bridge;
 // Rust 对端；无独立进程，fork 禁止，JLI_Launch 同进程分线程）。
 #[cfg(target_os = "ios")]
 mod ios_bridge;
+#[cfg(target_os = "ios")]
+mod ios_data;
 
 mod multiplayer;
 
@@ -58,11 +60,7 @@ mod rustmc_bridge;
 // 并列的原生路径 —— crates/sunrise-native cdylib，链路 rustmc 同构）
 mod sunrise_native_bridge;
 
-// Sunrise 26.3 引擎进程内桥（阶段二）：iOS 专属（libsunrise_embed.a + ObjC
-// 包装，不经 src-tauri 的 Rust 依赖图）。桌面/Android 返回「仅 iOS」。
-#[cfg(target_os = "ios")]
-mod sunrise_bridge;
-#[cfg(not(target_os = "ios"))]
+// The JVM-only iOS build does not embed Sunrise.
 mod sunrise_bridge_disabled {
     // v0.2.65 CI 根修（Android run #69 实锤）：generate_handler! 对每个命令
     // 路径展开 __cmd__<name> / __tauri_command_name_<name> 查找，stub 必须
@@ -70,40 +68,37 @@ mod sunrise_bridge_disabled {
     // 桌面构建 E0433 `cannot find __cmd__sunrise_embed_*`。
     #[tauri::command]
     pub async fn sunrise_embed_launch() -> Result<serde_json::Value, String> {
-        Err("Sunrise 引擎进程内启动仅支持 iOS".into())
+        Err("当前构建未内置 Sunrise 引擎".into())
     }
     #[tauri::command]
     pub fn sunrise_embed_state() -> Result<serde_json::Value, String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
+        Err("当前构建未内置 Sunrise 引擎".into())
     }
     #[tauri::command]
     pub async fn sunrise_embed_stop_cmd() -> Result<serde_json::Value, String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
+        Err("当前构建未内置 Sunrise 引擎".into())
     }
     #[tauri::command]
     pub fn sunrise_embed_key(_name: String, _pressed: bool) -> Result<(), String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
+        Err("当前构建未内置 Sunrise 引擎".into())
     }
     #[tauri::command]
     pub fn sunrise_embed_turn(_dyaw: f32, _dpitch: f32) -> Result<(), String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
+        Err("当前构建未内置 Sunrise 引擎".into())
     }
     #[tauri::command]
     pub fn sunrise_embed_scroll(_steps: f32) -> Result<(), String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
+        Err("当前构建未内置 Sunrise 引擎".into())
     }
     #[tauri::command]
     pub fn sunrise_embed_focus(_focused: bool) -> Result<(), String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
+        Err("当前构建未内置 Sunrise 引擎".into())
     }
     #[tauri::command]
     pub fn sunrise_embed_log_path() -> Result<String, String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
+        Err("当前构建未内置 Sunrise 引擎".into())
     }
 }
-#[cfg(target_os = "ios")]
-use sunrise_bridge as sunrise_commands;
-#[cfg(not(target_os = "ios"))]
 use sunrise_bridge_disabled as sunrise_commands;
 
 /// 下载并发互斥：同一时刻只允许一个下载任务。
@@ -638,26 +633,12 @@ fn init_storage() -> StorageDiag {
         paths::set_native_lib_dir(lib_dir);
     }
 
-    // iOS：JRE pack 随沙盒容器（dlopen 允许，无 FUSE noexec 问题）；
-    // 统一 jres 根同步注入 QUARTZ_JRES_ROOT（对齐 Android quartz-root.txt 惯例）。
-    // v0.2.59：新增 QUARTZ_JRE_ROOT（无 S）同步注入 —— ObjC probe
-    // （QuartzIosBridge.m quartz_ios_probe_environment）读的是历史接口名
-    // QUARTZ_JRE_ROOT，此前从未注入，probe 的 jre_ready 永远为假（两名
-    // 漂移事故面，注释在此防再漂移）。值与 runtime::install_dir(17) 单源：
-    // bundle 内置 JRE（随包签名）命中即 bundle 路径；该目录 lib/libjli.dylib
-    // 缺失时回退 jres/jre17（运行期下载落点，TrollStore 渠道语义）。
     #[cfg(target_os = "ios")]
     {
-        let jres = root.join("jres");
-        paths::set_runtime_jres_root(jres.clone());
-        std::env::set_var("QUARTZ_JRES_ROOT", &jres);
-        let jre17 = runtime::install_dir(17);
-        let jre17 = if jre17.join("lib/libjli.dylib").exists() {
-            jre17
-        } else {
-            jres.join("jre17")
-        };
-        std::env::set_var("QUARTZ_JRE_ROOT", &jre17);
+        let java = runtime::java_root();
+        let _ = std::fs::create_dir_all(&java);
+        std::env::set_var("QUARTZ_JRES_ROOT", &java);
+        std::env::set_var("QUARTZ_JRE_ROOT", java.join("jre17"));
     }
 
     // ---- v0.2.59 iOS：嵌套垃圾自愈迁移（嵌套在本函数内的 cfg 专属 fn）----
@@ -1996,7 +1977,7 @@ fn export_diagnostic_bundle(console_tail: Option<String>) -> Result<String, Stri
     );
     #[cfg(target_os = "ios")]
     {
-        let info = ios_bridge::preflight_info();
+        let info = ios_bridge::preflight_info(17);
         header.push_str(&format!("\niOS 环境: {info}"));
     }
     sections.push(header);
@@ -2069,11 +2050,60 @@ fn export_diagnostic_bundle(console_tail: Option<String>) -> Result<String, Stri
 // 应用信息
 // ---------------------------------------------------------------------------
 
+#[tauri::command]
+async fn open_ios_runtimes() -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn quartz_ios_runtime_picker() -> std::ffi::c_int;
+        }
+        if unsafe { quartz_ios_runtime_picker() } == 0 {
+            return Ok(());
+        }
+    }
+    Err("请在 iOS 游戏启动前选择 Java，并关闭其他弹窗".into())
+}
+
+#[tauri::command]
+fn ios_renderer(value: i32) -> i32 {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        extern "C" {
+            fn quartz_ios_renderer(value: i32) -> i32;
+        }
+        quartz_ios_renderer(value)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = value;
+        -1
+    }
+}
+
+// Native UIKit owns the editor and layout. No game session is needed.
+#[tauri::command]
+async fn open_ios_controls() -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn quartz_ios_edit_controls() -> std::ffi::c_int;
+        }
+        // The native entry point marshals presentation to the main thread.
+        if unsafe { quartz_ios_edit_controls() } == 0 {
+            return Ok(());
+        }
+        Err("请先关闭其他弹窗或退出游戏，再打开键位编辑器".into())
+    }
+    #[cfg(not(target_os = "ios"))]
+    Err("仅 iOS 支持原生键位编辑器".into())
+}
+
 /// 应用基础信息。
 #[tauri::command]
 fn app_meta() -> serde_json::Value {
     let hal = platform::default_hal();
     json!({
+        "nativeControls": cfg!(target_os = "ios"),
         "name": "Quartz Launcher",
         "version": env!("CARGO_PKG_VERSION"),
         "os": hal.os().rule_name(),
@@ -2508,13 +2538,28 @@ fn get_game_dir() -> String {
 #[tauri::command]
 fn get_runtime_status(java_major: u32) -> serde_json::Value {
     let java_major = runtime::normalize_java_major(java_major);
+    #[cfg(target_os = "ios")]
+    let selected = if matches!(java_major, 17 | 21 | 25) {
+        ios_bridge::probe_environment(java_major)["java_major"].as_u64()
+    } else { None };
+    #[cfg(not(target_os = "ios"))]
+    let selected: Option<u64> = None;
     json!({
+        "selectedMajor": selected,
         "installed": runtime::is_installed(java_major),
         "version": runtime::installed_version(java_major),
         "path": runtime::install_dir(java_major).to_string_lossy(),
         // M-i1：平台路由收录（iOS 走 ios pack 口径，与下载入口同源）
         "specAvailable": runtime::spec_available(java_major),
     })
+}
+
+#[cfg(target_os = "ios")]
+fn log_java_download(major: u32, phase: u32) {
+    extern "C" {
+        fn quartz_ios_java_download(major: u32, phase: u32);
+    }
+    unsafe { quartz_ios_java_download(major, phase) }
 }
 
 /// 后台下载 JVM 运行时 pack，进度经 `runtime://progress` 上报（与下载游戏事件同构）。
@@ -2525,14 +2570,24 @@ async fn download_runtime(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let java_major = runtime::normalize_java_major(java_major);
+    check_download_floor(&runtime::java_root())?;
     if state
         .runtime_busy
         .swap(true, std::sync::atomic::Ordering::SeqCst)
     {
+        #[cfg(target_os = "ios")]
+        log_java_download(java_major, 1);
         return Err("已有运行时下载任务正在进行".to_string());
     }
-    check_download_floor(&paths::runtime_dir())?;
-    let busy = state.runtime_busy.clone();
+    struct RuntimeGuard(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for RuntimeGuard {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let guard = RuntimeGuard(state.runtime_busy.clone());
+    #[cfg(target_os = "ios")]
+    log_java_download(java_major, 0);
     let app = app.clone();
     let task_id = format!("runtime-{java_major}");
     quartz_core::game::TaskSystem::global().begin(&task_id, "runtime", &format!("Java {java_major} 运行时"));
@@ -2543,15 +2598,24 @@ async fn download_runtime(
         let forwarder = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 track_task(&task_id_events, &ev);
+                if ev.done { return Some(ev); }
                 let _ = forwarder_app.emit("runtime://progress", &ev);
             }
+            None
         });
 
         let client = meta::http_client();
         let result = runtime::download_and_install(&client, java_major, host_arch(), tx).await;
+        let terminal = forwarder.await.ok().flatten();
+        #[cfg(target_os = "ios")]
+        log_java_download(java_major, if result.is_ok() { 2 } else { 3 });
+        drop(guard);
         match &result {
             Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "运行时就绪"),
             Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
+        }
+        if let Some(done) = terminal {
+            let _ = app.emit("runtime://progress", &done);
         }
         if let Err(e) = &result {
             let _ = app.emit(
@@ -2567,9 +2631,7 @@ async fn download_runtime(
                 },
             );
         }
-        drop(result);
-        busy.store(false, std::sync::atomic::Ordering::SeqCst);
-        let _ = forwarder.await;
+
     });
 
     Ok(())
@@ -3034,6 +3096,20 @@ async fn install_loader_cmd(
 
 // ---- 实例体系（FCL 版本隔离语义） ----
 
+fn instance_memory_limit() -> u32 {
+    #[cfg(target_os = "ios")]
+    { ios_bridge::physical_mb() }
+    #[cfg(not(target_os = "ios"))]
+    { 4096 }
+}
+
+fn default_instance_memory() -> u32 {
+    #[cfg(target_os = "ios")]
+    { instance_memory_limit() / 2 }
+    #[cfg(not(target_os = "ios"))]
+    { get_memory_mb_inner() }
+}
+
 fn instances_store() -> instance::InstanceStore {
     instance::InstanceStore::new(paths::minecraft_dir().join("instances"))
 }
@@ -3123,7 +3199,7 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                 mc_version: mc_version.clone(),
                 loader,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: default_instance_memory(),
             };
             match store.create(input) {
                 Ok(inst) => imported.push(inst),
@@ -3255,6 +3331,10 @@ fn list_instances() -> Result<Vec<serde_json::Value>, String> {
             );
             let normalized_stored = runtime::normalize_java_major(i.java_major);
             let java_major = normalized_stored.max(required_java);
+            #[cfg(target_os = "ios")]
+            let java_major = if i.loader.is_none() {
+                ios_bridge::required_java(&i.mc_version).unwrap_or(java_major)
+            } else { java_major };
             if java_major != i.java_major {
                 let _ = store.update(&i.id, |inst| inst.java_major = java_major);
             }
@@ -3265,6 +3345,7 @@ fn list_instances() -> Result<Vec<serde_json::Value>, String> {
                 "loaderDesc": loader_desc,
                 "loaderVersionId": loader_version_id,
                 "javaMajor": java_major,
+                "memoryLimitMb": instance_memory_limit(),
                 "memoryMb": i.memory_mb,
                 "renderer": i.renderer,
                 "createdAt": i.created_at,
@@ -3614,7 +3695,7 @@ fn create_instance_cmd(
         mc_version: mc_version.clone(),
         loader: spec,
         java_major,
-        memory_mb: get_memory_mb_inner(),
+        memory_mb: default_instance_memory(),
     };
     let inst = instances_store().create(input).map_err(|e| e.to_string())?;
     settings::save(&settings::Settings {
@@ -3731,6 +3812,8 @@ fn select_instance(id: Option<String>) -> Result<(), String> {
 /// 修改实例内存分配。
 #[tauri::command]
 fn set_instance_memory(id: String, memory_mb: u32) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    let memory_mb = memory_mb.clamp(512, instance_memory_limit());
     instances_store()
         .update(&id, |i| i.memory_mb = memory_mb)
         .map_err(|e| e.to_string())?;
@@ -4810,7 +4893,7 @@ async fn import_mrpack(
                 mc_version: mc,
                 loader: spec,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: default_instance_memory(),
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
             spawn_modpack_install(app, state.downloading.clone(), inst, index);
@@ -4831,7 +4914,7 @@ async fn import_mrpack(
                 mc_version: meta.mc_version.clone(),
                 loader: spec,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: default_instance_memory(),
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
             let inst_dir = instances_store().instance_dir(&inst.id);
@@ -4972,10 +5055,7 @@ async fn launch_flow(
     }
 
     // ② ScanMods（实例隔离目录优先，与启动时 mods 目录解析一致）
-    let mods_dir = match &instance_id {
-        Some(id) => instances_store().instance_dir(id).join("mods"),
-        None => paths::minecraft_dir().join("mods"),
-    };
+    let mods_dir = instance_dir_for(&instance_id).unwrap_or_else(paths::minecraft_dir).join("mods");
     let s2 = flow::scan_mods(&mods_dir);
     sys.update(&task_id, s2.step.label(), 100.0);
 
@@ -5717,7 +5797,7 @@ async fn spawn_modpack_install_from_file(
         mc_version: mc,
         loader: spec,
         java_major,
-        memory_mb: get_memory_mb_inner(),
+        memory_mb: default_instance_memory(),
     };
     let inst = instances_store().create(input).map_err(|e| e.to_string())?;
     let app2 = app.clone();
@@ -5846,6 +5926,14 @@ fn import_content_bytes_cmd(
 
 /// 实例内容目录解析（None = 全局 .minecraft；"__sunrise__" = Sunrise 引擎 game 目录）。
 fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "ios")]
+    if let Some(id) = instance_id {
+        if let Ok(Some(i)) = instances_store().get(id) {
+            if i.loader.is_none() && ios_data::shared(&i.mc_version) {
+                return Some(paths::minecraft_dir());
+            }
+        }
+    }
     instance_id.as_ref().map(|id| {
         if id == "__sunrise__" {
             quartz_core::sunrise::dir().join("game")
@@ -6517,7 +6605,17 @@ fn launch_preflight(version_id: String) -> serde_json::Value {
     // 可直接展示「TrollStore JIT 就绪 / 需侧载工具」与运行时下载引导。
     #[cfg(target_os = "ios")]
     {
-        let probe = ios_bridge::preflight_info();
+        let Some(required) = ios_bridge::required_java(&version_id) else {
+            pf["runtimeInstalled"] = json!(false);
+            pf["runtimeSpecAvailable"] = json!(false);
+            return pf;
+        };
+        let probe = ios_bridge::preflight_info(required);
+        pf["runtimeInstalled"] = json!(probe["jre_ready"] == true);
+        pf["runtimeSpecAvailable"] = json!(runtime::spec_available(required) && !runtime::is_installed(required));
+        pf["javaMajor"] = json!(required);
+        pf["runtimeDir"] = probe["jre_root"].clone();
+        pf["runtimeVersion"] = json!(runtime::installed_version(required));
         if let Some(obj) = pf.as_object_mut() {
             for (k, v) in probe.as_object().unwrap_or(&serde_json::Map::new()) {
                 obj.insert(k.clone(), v.clone());
@@ -6565,252 +6663,7 @@ fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::pat
 /// 解析版本 JSON（含 inheritsFrom 链）并装配 LaunchPlan。
 /// 实例隔离：instance_id 有值时游戏目录 = 实例目录（saves/mods/config 隔离，
 /// 资产/库仍全局共享，与 FCL 的版本隔离语义一致）。
-/// iOS 内置 LWJGL pack 根目录（Xcode folder reference 复制到 .app/ios-lwjgl）。
-/// 桌面/Android 不会调用；保留函数便于单元/条件编译。
-fn ios_lwjgl_root() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("ios-lwjgl")
-}
-
-/// iOS：把只读 app bundle 内的 LWJGL pack 复制到沙盒可写目录。
-///
-/// 不能直接把 `natives_root` 指向 `.app/ios-lwjgl/natives/26.2`：
-/// MC 26.2 的 `NativeLibrariesBootstrap` 会在这里创建 `lwjgl/` 子目录并
-/// 解压 native，而 iOS app bundle 只读 → `FileSystemException: Operation
-/// not permitted`（launch-1796926458 实机崩溃）。复制一次后后续启动只做
-/// 存在性/大小校验。
-#[cfg(target_os = "ios")]
-fn resolve_ios_lwjgl_natives_src(version_id: &str) -> Result<PathBuf, String> {
-    let natives_dir = ios_lwjgl_root().join("natives");
-    let exact = natives_dir.join(version_id);
-    if exact.is_dir() {
-        return Ok(exact);
-    }
-    // 包内只内置一套通用 LWJGL3 arm64 natives（当前目录名为 26.2），
-    // 启动 1.20.4 / 1.21.x 等其他版本时自动回落到包内可用 natives 目录。
-    let preferred = natives_dir.join("26.2");
-    if preferred.is_dir() {
-        eprintln!(
-            "[quartz] iOS LWJGL: 无 natives/{version_id}，回落复用内置 {}",
-            preferred.display()
-        );
-        return Ok(preferred);
-    }
-    if let Ok(rd) = std::fs::read_dir(&natives_dir) {
-        let mut candidates: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        candidates.sort();
-        if let Some(fallback) = candidates.pop() {
-            eprintln!(
-                "[quartz] iOS LWJGL: 无 natives/{version_id}，回落复用内置 {}",
-                fallback.display()
-            );
-            return Ok(fallback);
-        }
-    }
-    Err(format!(
-        "iOS LWJGL pack 缺少 natives/{version_id} 且未找到可用回落目录：{}",
-        exact.display()
-    ))
-}
-
-#[cfg(target_os = "ios")]
-fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf, String> {
-    let src = resolve_ios_lwjgl_natives_src(version_id)?;
-    let root = mc_dir.join("ios-lwjgl").join("natives");
-    let dst = root.join(version_id);
-    std::fs::create_dir_all(&dst)
-        .map_err(|e| format!("创建可写 natives 目录 {} 失败：{e}", dst.display()))?;
-    let mut copied = 0usize;
-    for entry in std::fs::read_dir(&src)
-        .map_err(|e| format!("读取 iOS LWJGL pack {} 失败：{e}", src.display()))?
-    {
-        let entry = entry.map_err(|e| format!("读取 pack 条目失败：{e}"))?;
-        let ft = entry.file_type().map_err(|e| e.to_string())?;
-        if !ft.is_file() {
-            continue;
-        }
-        let sp = entry.path();
-        let dp = dst.join(entry.file_name());
-        let need = match (std::fs::metadata(&sp), std::fs::metadata(&dp)) {
-            (Ok(sm), Ok(dm)) => sm.len() != dm.len(),
-            (Ok(_), Err(_)) => true,
-            (Err(_), _) => false,
-        };
-        if need {
-            std::fs::copy(&sp, &dp)
-                .map_err(|e| format!("复制 {} -> {} 失败：{e}", sp.display(), dp.display()))?;
-            copied += 1;
-        }
-    }
-    // NativeLibrariesBootstrap / JNA 会尝试创建这些子目录；提前建好并确保
-    // 父目录可写，避免下一次又落到 app bundle 只读路径。
-    for sub in ["lwjgl", "jna"] {
-        std::fs::create_dir_all(dst.join(sub))
-            .map_err(|e| format!("创建 natives/{sub} 失败：{e}"))?;
-    }
-    if copied > 0 {
-        eprintln!(
-            "[quartz] iOS LWJGL: 复制 {copied} 个 native 到可写目录 {}",
-            dst.display()
-        );
-    }
-
-    // Prisma 的渲染器和 LWJGL 同处 Frameworks/；Quartz 的 iOS 桥按
-    // <game_root>/renderers/<pack_id>/ 找 dylib。把整包目录软链到该
-    // 约定路径，等价于 Prisma 的“同一 Frameworks 目录”。
-    //
-    // 不能只判断 `!exists()`：升级/重装后 app container UUID 改变，
-    // 旧绝对软链会变成 broken symlink（exists=false），直接 symlink 又
-    // EEXIST；旧版本还会留下空目录。按 symlink_metadata 清理旧链接/目录，
-    // 并优先使用相对 target（跨 container 仍有效）。
-    let game_root = paths::game_root();
-    let renderer_dir = game_root
-        .join("renderers")
-        .join("ios-mobilegl-moltenvk");
-    if let Some(parent) = renderer_dir.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let rel_target = match dst.strip_prefix(&game_root) {
-        Ok(suffix) => PathBuf::from("../..").join(suffix),
-        Err(_) => dst.clone(),
-    };
-    let mut stale = false;
-    if let Ok(meta) = std::fs::symlink_metadata(&renderer_dir) {
-        if meta.file_type().is_symlink() {
-            let correct = std::fs::read_link(&renderer_dir).ok().as_deref()
-                == Some(rel_target.as_path())
-                && renderer_dir.join("libMobileGL.dylib").exists();
-            if !correct {
-                stale = true;
-            }
-        } else {
-            stale = true;
-        }
-    }
-    if stale {
-        if std::fs::symlink_metadata(&renderer_dir)
-            .map(|m| m.is_dir())
-            .unwrap_or(false)
-        {
-            let _ = std::fs::remove_dir_all(&renderer_dir);
-        } else {
-            let _ = std::fs::remove_file(&renderer_dir);
-        }
-    }
-    if std::fs::symlink_metadata(&renderer_dir).is_err() {
-        #[cfg(unix)]
-        {
-            match std::os::unix::fs::symlink(&rel_target, &renderer_dir) {
-                Ok(()) => eprintln!(
-                    "[quartz] iOS 渲染器目录软链：{} -> {}（relative）",
-                    renderer_dir.display(),
-                    rel_target.display()
-                ),
-                Err(e) => eprintln!(
-                    "[quartz] iOS 渲染器目录软链失败（{}）：{}；继续用直连 native 兜底",
-                    renderer_dir.display(),
-                    e
-                ),
-            }
-        }
-    }
-    // 软链失败/被文件系统拒绝时，至少把 renderer 主库复制到约定目录，
-    // 避免 pojavInit 再次“渲染器 dylib 未装载”。
-    if !renderer_dir.join("libMobileGL.dylib").exists() {
-        let _ = std::fs::create_dir_all(&renderer_dir);
-        let _ = std::fs::copy(src.join("libMobileGL.dylib"), renderer_dir.join("libMobileGL.dylib"));
-    }
-    // 同步把全部内置 iOS 渲染器（对齐 Prisma2：NGGL4ES / ANGLE / Zink / Mithril / Metallum / MoltenVK）
-    // 软链到同一可写 native 目录，确保用户切换任意渲染器均可直接命中 dylib。
-    let bundled_ios_anchors: &[(&str, &str)] = &[
-        ("ios-nggl4es", "libgl4eszl2.dylib"),
-        ("ios-angle", "libtinygl4angle.dylib"),
-        ("ios-zink", "libOSMesa.8.dylib"),
-        ("ios-mithril", "libmithril.dylib"),
-        ("ios-metallum", "libmetallum.dylib"),
-        ("ios-moltenvk", "libMoltenVK.dylib"),
-    ];
-    for &(pack_id, anchor_dylib) in bundled_ios_anchors {
-        if !src.join(anchor_dylib).is_file() {
-            continue;
-        }
-        let pack_dir = game_root.join("renderers").join(pack_id);
-        if let Ok(meta) = std::fs::symlink_metadata(&pack_dir) {
-            let ok = meta.file_type().is_symlink()
-                && std::fs::read_link(&pack_dir).ok().as_deref() == Some(rel_target.as_path())
-                && pack_dir.join(anchor_dylib).exists();
-            if !ok {
-                if meta.is_dir() {
-                    let _ = std::fs::remove_dir_all(&pack_dir);
-                } else {
-                    let _ = std::fs::remove_file(&pack_dir);
-                }
-            }
-        }
-        if std::fs::symlink_metadata(&pack_dir).is_err() {
-            #[cfg(unix)]
-            {
-                let _ = std::os::unix::fs::symlink(&rel_target, &pack_dir);
-            }
-        }
-    }
-    // 将用户在线下载的当前选中 iOS 渲染器（含 Prisma2 插件包 dylib / metallum_agent.jar）
-    // 同步覆写到可写 natives 目录，确保 LWJGL 与 QuartzIosBridge 均可直接加载。
-    let active_ios_pack = renderers::active();
-    let downloaded_dir = renderers::install_dir(&active_ios_pack);
-    if downloaded_dir.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(&downloaded_dir) {
-            for entry in rd.flatten() {
-                let p = entry.path();
-                if !p.is_file() {
-                    continue;
-                }
-                let name = entry.file_name();
-                let name_s = name.to_string_lossy();
-                if name_s.ends_with(".dylib") || name_s.ends_with(".jar") || name_s.ends_with(".metallib") {
-                    let dp = dst.join(&name);
-                    let _ = std::fs::copy(&p, &dp);
-                }
-            }
-        }
-    }
-    Ok(root)
-}
-
-/// iOS：MC 26.2 默认 OpenGL backend 会走 MacosUtil → ca.weblite.objc
-/// → JNA；iOS 没有 macOS JNA，直接 ClassNotFound/UnsatisfiedLink。Quartz
-/// 先走 Prisma 的 iOS 主推 Vulkan/MoltenVK 后端，绕开 MacosUtil；
-/// options.txt 明确指定 preferredGraphicsBackend:"vulkan"。
-#[cfg(target_os = "ios")]
-fn ensure_ios_vulkan_option(game_dir: &Path) {
-    let path = game_dir.join("options.txt");
-    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut replaced = false;
-    let mut lines = Vec::new();
-    for line in text.lines() {
-        if line.starts_with("preferredGraphicsBackend:") {
-            lines.push("preferredGraphicsBackend:\"vulkan\"".to_string());
-            replaced = true;
-        } else {
-            lines.push(line.to_string());
-        }
-    }
-    if !replaced {
-        lines.push("preferredGraphicsBackend:\"vulkan\"".to_string());
-    }
-    text = lines.join("\n") + "\n";
-    if let Err(e) = std::fs::write(&path, text) {
-        eprintln!("[quartz] iOS options.txt 写入失败（{}）：{e}", path.display());
-    }
-}
-
+#[cfg(not(target_os = "ios"))]
 fn build_plan_for(
     version_id: &str,
     instance_id: Option<&str>,
@@ -6846,10 +6699,6 @@ fn build_plan_for(
         .collect();
 
     let mc_dir = paths::minecraft_dir();
-    #[cfg(target_os = "ios")]
-    let natives_root = prepare_ios_lwjgl_natives(&mc_dir, version_id)
-        .map_err(|e| format!("iOS LWJGL 原生目录准备失败：{e}"))?;
-    #[cfg(not(target_os = "ios"))]
     let natives_root = mc_dir.join("natives");
     // v0.2.42 版本隔离（FCL/HMCL 同款语义）：设置开启且未选实例 → gameDir
     // 落 versions/<v>/（saves/mods/config 按版本独立；assets/libraries 仍全局共享）。
@@ -6896,12 +6745,7 @@ fn build_plan_for(
     // v0.2.45：SDL 模式（26.3+ 且 SDL3 运行时就绪）→ LWJGL 3.4.1 官方合并 jar
     //（org.lwjgl.sdl ≥500 类在内）替代 3.3.x glfw-classes —— classpath 最前插
     // + 剔除 Mojang org.lwjgl:* 同语义（jvmops lwjgl_classes_jar 机制复用）。
-    let lwjgl_jar = if cfg!(target_os = "ios") {
-        // iOS 的 lwjgl-ios.jar 已内置 LWJGL 3.4.1 全量模块（含 org.lwjgl.sdl 512 类、
-        // org.lwjgl.util.spvc 44 类、org.lwjgl.vulkan 3842 类），26.2/26.3+/26.4 通用。
-        let jar = ios_lwjgl_root().join("lwjgl-ios.jar");
-        jar.exists().then_some(jar)
-    } else if quartz_core::sdl::needs_sdl(version_id) && sdl_runtime_ok {
+    let lwjgl_jar = if quartz_core::sdl::needs_sdl(version_id) && sdl_runtime_ok {
         Some(quartz_core::sdl::merged_jar())
     } else if cfg!(target_os = "android") {
         let _ = lwjgl::upgrade_in_place();
@@ -6941,174 +6785,6 @@ fn build_plan_for(
     })
     .map_err(|e| format!("启动计划装配失败：{e}"))?;
 
-    // iOS：Prisma/Amethyst 同源 LWJGL pack 的显式 native 属性。仅靠
-    // java.library.path 不够：liblwjgl 的 OpenAL/OpenGL/SPIR-V 加载器读
-    // 专属 Configuration 属性，且依赖 @rpath 解析。
-    #[cfg(target_os = "ios")]
-    {
-        let nd = plan.natives_dir.display().to_string();
-        plan.jvm_args.push(format!("-Djava.library.path={nd}"));
-        // iOS JNA 引导库：MC 26.3 (JNA 5.17.0) 与 MC 26.4 (JNA 5.19.1-mojang) 若缺
-        // 签名 iOS libjnidispatch.dylib，JNA 会从 jar 解包 macOS Mach-O → dlopen
-        // incompatible platform (have 'macOS', need 'iOS') 必崩。
-        // 直接指向 .app 只读 bundle 内已签名的 ios-lwjgl/jna/<6|7>/（JNA 只读不写
-        // boot path；临时目录显式指到可写 {nd}/jna），并禁 jar 解包。
-        let jna_abi = jvmops::jna_native_abi_from_classpath(&plan.classpath);
-        let bundle_jna_dir = ios_lwjgl_root().join("jna").join(jna_abi);
-        if bundle_jna_dir.join("libjnidispatch.dylib").is_file() {
-            plan.jvm_args
-                .push(format!("-Djna.boot.library.path={}", bundle_jna_dir.display()));
-            plan.jvm_args.push("-Djna.nounpack=true".into());
-        } else {
-            plan.jvm_args.push(format!("-Djna.boot.library.path={nd}"));
-        }
-        plan.jvm_args.push(format!("-Djna.tmpdir={nd}/jna"));
-        // iOS 兼容 Agent：屏蔽 MC 26.3+ MacosUtil 对 AppKit / macOS libjcocoa.dylib 的调用，
-        // 避免 JNA 就绪后在 Window.<init> -> MacosUtil.disableCloseWindowMenuItem 处二次崩溃。
-        let compat_agent = ios_lwjgl_root().join("quartz-ios-compat-agent.jar");
-        if compat_agent.is_file() {
-            plan.jvm_args
-                .push(format!("-javaagent:{}", compat_agent.display()));
-        }
-        // Java 8 旧版 MC（如 1.5.2 LaunchWrapper/VanillaTweaker）会在 Minecraft.main 创建 AWT Frame，
-        // iOS 无 AppKit WindowServer 默认触发 java.awt.HeadlessException；注入 Caciocavallo 虚拟 AWT
-        // Toolkit（对齐 Prisma2 JavaLauncher.m），使旧版客户端正常初始化并由 LWJGL/GLFW 接管渲染。
-        if plan.java_major <= 8 {
-            let cacio_dir = ios_lwjgl_root().join("caciocavallo");
-            let cacio_jars: Vec<String> = [
-                "ResConfHack.jar",
-                "cacio-shared-1.10-SNAPSHOT.jar",
-                "cacio-androidnw-1.10-SNAPSHOT.jar",
-            ]
-            .iter()
-            .map(|name| cacio_dir.join(name))
-            .filter(|jar| jar.is_file())
-            .map(|jar| jar.display().to_string())
-            .collect();
-            if !cacio_jars.is_empty() {
-                // OpenJDK 8 在 -Djava.awt.headless=false 时会由 libawt.dylib 加载 <jre>/lib/libawt_xawt.dylib；
-                // 将随包编译的 Caciocavallo libawt_xawt.dylib 复制到 JRE lib 目录，使 @loader_path 命中同目录的 libawt_headless.dylib。
-                let cacio_xawt_src = cacio_dir.join("libawt_xawt.dylib");
-                if cacio_xawt_src.is_file() {
-                    let jre_lib_dir = runtime::install_dir(plan.java_major).join("lib");
-                    if jre_lib_dir.is_dir() {
-                        let jre_xawt_dst = jre_lib_dir.join("libawt_xawt.dylib");
-                        let _ = std::fs::remove_file(&jre_xawt_dst);
-                        if let Err(err) = std::fs::copy(&cacio_xawt_src, &jre_xawt_dst) {
-                            eprintln!(
-                                "[quartz-ios] copy libawt_xawt.dylib -> {} failed: {err}",
-                                jre_xawt_dst.display()
-                            );
-                        }
-                    }
-                }
-                if std::env::var_os("LD_LIBRARY_PATH").is_none() {
-                    std::env::set_var("LD_LIBRARY_PATH", "");
-                }
-                plan.jvm_args
-                    .push(format!("-Xbootclasspath/p:{}", cacio_jars.join(":")));
-                plan.jvm_args.push("-Djava.awt.headless=false".into());
-                plan.jvm_args
-                    .push("-Dcacio.font.fontmanager=sun.awt.X11FontManager".into());
-                plan.jvm_args
-                    .push("-Dcacio.font.fontscaler=sun.font.FreetypeFontScaler".into());
-                plan.jvm_args
-                    .push("-Dcacio.managed.screensize=1280x720".into());
-                plan.jvm_args
-                    .push("-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel".into());
-                plan.jvm_args
-                    .push("-Dawt.toolkit=net.java.openjdk.cacio.ctc.CTCToolkit".into());
-                plan.jvm_args.push(
-                    "-Djava.awt.graphicsenv=net.java.openjdk.cacio.ctc.CTCGraphicsEnvironment"
-                        .into(),
-                );
-            }
-        }
-        let openal_lib = if plan.natives_dir.join("libopenal_impl.dylib").is_file() {
-            "libopenal_impl.dylib"
-        } else {
-            "libopenal.dylib"
-        };
-        plan.jvm_args.push(format!("-Dorg.lwjgl.openal.libname={nd}/{openal_lib}"));
-        let requested_ios_pack = renderers::active();
-        let (ios_pack, compat_note) =
-            renderers::resolve_effective_renderer(&requested_ios_pack, &version.id, true);
-        if let Some(note) = compat_note {
-            eprintln!("[quartz-ios] 渲染器版本自动适配：{note}");
-        }
-        std::env::set_var("POJAV_RENDERER", &ios_pack);
-        for (k, v) in renderers::launch_env(&ios_pack) {
-            std::env::set_var(k, v);
-        }
-        let ios_spec = renderers::spec_for_ios_renderer(&ios_pack);
-        let ios_egl = ios_spec.map(|s| s.egl_lib).unwrap_or("libMobileGL.dylib");
-        let ios_gl = ios_spec.map(|s| s.gl_lib).unwrap_or("libMobileGL.dylib");
-        std::env::set_var("QUARTZ_IOS_GL_LIB", format!("{nd}/{ios_gl}"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/{ios_egl}"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/{ios_gl}"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
-        if plan.natives_dir.join("libSDL3.dylib").is_file() {
-            plan.jvm_args.push(format!("-Dorg.lwjgl.sdl.libname={nd}/libSDL3.dylib"));
-        }
-        let spvc_lib = if plan.natives_dir.join("libspirv-cross-c-shared.0.impl.dylib").is_file() {
-            "libspirv-cross-c-shared.0.impl.dylib"
-        } else if plan.natives_dir.join("libspirv-cross-c-shared.0.dylib").is_file() {
-            "libspirv-cross-c-shared.0.dylib"
-        } else {
-            "libspirv-cross.dylib"
-        };
-        plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/{spvc_lib}"));
-        // MC 26.4 RenderPearl PipelineValidator.validateSPIRV 调用 LWJGL SPV（SPIRV-Tools C API），
-        // 而内置 libshaderc_impl.dylib 仅导出 shaderc_*；指向随包签名的 iOS SPIRV-Tools 桩库。
-        let spv_stub = ios_lwjgl_root().join("libquartz_spirv_tools_stub.dylib");
-        if spv_stub.is_file() {
-            let spv_path = spv_stub.display().to_string();
-            plan.jvm_args
-                .push(format!("-Dorg.lwjgl.shaderc.spirv_tools.libname={spv_path}"));
-            plan.jvm_args.push(format!(
-                "-Dorg.lwjgl.shaderc.spirv_tools_optimizer.libname={spv_path}"
-            ));
-        }
-        if ios_pack == "ios-metallum" {
-            let agent = plan.natives_dir.join("metallum_agent.jar");
-            if agent.is_file() {
-                plan.jvm_args.push(format!("-javaagent:{}", agent.display()));
-            }
-        }
-        plan.jvm_args.push("-Dorg.lwjgl.system.allocator=system".into());
-        // Prisma GLFW 叠层的 <clinit> 直接读这两个属性；Quartz 直接 JLI
-        // 启动 Main（不经 PojavLauncher 包装），必须自己补，否则 GLFW 类
-        // 初始化时 NPE（launch-1796963133：String.split on null）。
-        plan.jvm_args.push("-Dglfw.windowSize=1280x720".into());
-        plan.jvm_args.push("-DUIScreen.maximumFramesPerSecond=60".into());
-        plan.jvm_args.push("-Dorg.lwjgl.glfw.checkThread0=false".into());
-        plan.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
-        let detected_lwjgl_ver = version
-            .libraries
-            .iter()
-            .find_map(|lib| {
-                let mut parts = lib.name.split(':');
-                let group = parts.next()?;
-                let artifact = parts.next()?;
-                let ver = parts.next()?;
-                if group == "org.lwjgl" && artifact == "lwjgl" && !ver.is_empty() {
-                    Some(ver.to_string())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| {
-                if quartz_core::sdl::needs_sdl(version_id) {
-                    "3.4.3".to_string()
-                } else {
-                    "3.3.3".to_string()
-                }
-            });
-        plan.jvm_args.push(format!("-Dorg.lwjgl.version.report={detected_lwjgl_ver}"));
-        plan.jvm_args.push("-Dpojav.lwjgl.version=341".into());
-    }
-    #[cfg(target_os = "ios")]
-    ensure_ios_vulkan_option(&plan.working_dir);
     Ok((version, plan, major))
 }
 
@@ -7139,7 +6815,7 @@ fn ensure_tagfix_lib() -> Option<PathBuf> {
 
 /// 拉起 JVM 子进程并托管日志/退出（`launch://log` / `launch://exit` 事件）。
 /// v0.1.7 起 Android 走 game_bridge::launch_via_game_process（:game 独立进程）；
-/// v0.2.46 起 iOS 走 ios_bridge::launch_in_process（同进程 JLI_Launch），
+/// v0.2.46 起 iOS 走 ios_bridge::start_vanilla（同进程 JLI_Launch），
 /// 本函数仅供桌面 target（macOS ARM / Windows ARM / Linux）。
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 fn spawn_game(
@@ -7892,6 +7568,27 @@ async fn ensure_turnip_pack(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "ios")]
+#[tauri::command]
+async fn launch_game(
+    version_id: String,
+    instance_id: Option<String>,
+    quick_play_server: Option<String>,
+    app: AppHandle,
+) -> Result<(), String> {
+    if ios_bridge::required_java(&version_id).is_none() {
+        return Err("当前 iOS 后端支持原版 1.20.1、1.21.11 和 26.x 正式版".into());
+    }
+    if quick_play_server.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        return Err("暂不支持快速直连，请从游戏主菜单进入服务器".into());
+    }
+    emit_launch_phase(&app, "plan", "准备 iOS 游戏环境", 15.0, &version_id);
+    tauri::async_runtime::spawn_blocking(move || ios_bridge::start_vanilla(instance_id, &version_id))
+        .await
+        .map_err(|e| format!("iOS 启动任务失败：{e}"))?
+}
+
+#[cfg(not(target_os = "ios"))]
 /// 真实启动：版本 JSON -> LaunchPlan -> 游戏运行（M0 已接入）。
 /// Android：进程内 JVM + 显示桥（SurfaceView + EGL，v0.1.5 游戏显示接入）；
 /// 桌面：JVM 子进程。JVM pack 缺失时返回 `RUNTIME_MISSING:<major>`，UI 自动触发下载。
@@ -7960,21 +7657,7 @@ async fn launch_game(
     // 改为运行时保障：ensure 幂等下载校验（runtime-assets/lwjgl34-sdl-aarch64.zip），
     // 成功则 build_plan_for 自动切 merged jar（classpath 携带 org.lwjgl.sdl），
     // spec.sdl=true 驱动 :game 侧 SDL 窗口管线；失败保留可执行指引。
-    // iOS（M-i0）：SDL pack（lwjgl34-sdl-aarch64.zip）是 Android bionic 产物，
-    // 下载到 iOS 也无法 dlopen —— 26.3+ 在 iOS 上先给明确门控说明（M-i2 接
-    // Prisma sdl3_hook.m 同款通路后再解除，见 docs/IOS-ADAPTATION-PLAN.md §5）。
     let mut sdl_available = false;
-    #[cfg(target_os = "ios")]
-    if quartz_core::sdl::needs_sdl(&version_id) {
-        sdl_available = true;
-        let _ = app.emit(
-            "launch://log",
-            &LaunchLog {
-                source: "quartz".into(),
-                line: "[quartz] iOS SDL3 + SPVC 运行时就绪（LWJGL 3.4.1 + libSDL3.dylib + spirv-cross，适配 MC 26.3+/26.4）".into(),
-            },
-        );
-    }
     #[cfg(not(target_os = "ios"))]
     if quartz_core::sdl::needs_sdl(&version_id) {
         emit_launch_phase(&app, "sdl", "检查 SDL3 运行时（MC 26.3+）", 20.0, "");
@@ -8315,44 +7998,6 @@ async fn launch_game(
         return Ok(());
     }
 
-    // iOS：同进程 JLI_Launch（无独立进程，fork 禁止；QuartzIosBridge.m 装载）。
-    // M-i0 契约层：JRE pack 就位即可验证 JVM/签名/运行时根因；渲染链 M-i2。
-    // 日志文件独立创建（Android 的 log_path/log_file 在其 cfg 块内，iOS 不可见）。
-    #[cfg(target_os = "ios")]
-    {
-        use std::io::Write;
-        let logs_dir = paths::game_root().join("logs");
-        let _ = std::fs::create_dir_all(&logs_dir);
-        let log_path = logs_dir.join(format!(
-            "launch-{}.log",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-        ));
-        let log_file: Arc<Mutex<Option<std::fs::File>>> =
-            Arc::new(Mutex::new(std::fs::File::create(&log_path).ok()));
-        // 让出调度并留出短暂刷新窗口，确保前端先收到 launch://progress 更新
-        // 再进入阻塞式 ObjC/JIT 握手，避免界面视觉停留在 2%「装配启动计划」。
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-        let version_id_for_ios = version_id.clone();
-        let app_for_ios = app.clone();
-        let log_path_for_ios = log_path.clone();
-        tokio::task::spawn_blocking(move || {
-            ios_bridge::launch_in_process(
-                version_id_for_ios,
-                plan,
-                major,
-                app_for_ios,
-                log_file,
-                &log_path_for_ios,
-            )
-        })
-        .await
-        .map_err(|e| format!("iOS 启动线程异常：{e}"))??;
-        return Ok(());
-    }
-
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         spawn_game(
@@ -8513,6 +8158,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             quartz_dispatch,
             app_meta,
+            open_ios_controls,
+            ios_renderer,
+            open_ios_runtimes,
             renderer_advice,
             plan_offline,
             offline_login,

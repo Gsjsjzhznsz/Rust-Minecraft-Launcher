@@ -1,0 +1,581 @@
+name: 新架构
+run-name: "⚠️[PrivateTest]⚠️Q15A：Integrate native iOS launch with the shared frontend"
+on:
+  workflow_call:
+  push:
+    branches: ['新架构']
+    paths: ['ios/q2/build.txt']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: quartz-new-architecture-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    # macos-14 已退役（2026 年 runner-images 仅剩 macos-15/macos-26 系列）；
+    # macos-15-intel = x86_64 标准线：排队短，交叉编译到
+    # aarch64-apple-ios 由 rustup/LLVM 原生支持，产物仍为 iOS 真机 arm64。
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ---- 工具链 ----
+
+      - name: Restore graphics libraries
+        id: assets
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/quartz-assets
+          key: quartz-ios-assets-${{ hashFiles('ios/q6b/assets.sh', 'ios/q2/angle.sha256', 'ios/q13/zink.sha256', 'ios/q14/assets.sh', 'ios/q14/mg.sha256') }}
+
+      - name: Fetch and verify graphics libraries before compilation
+        run: |
+          bash ios/q14/assets.sh & mg_pid=$!
+          bash ios/q6b/assets.sh
+          wait "$mg_pid"
+
+      - name: Cache verified runtime files
+        if: steps.assets.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/quartz-assets
+          key: ${{ steps.assets.outputs.cache-primary-key }}
+
+
+      - name: Cache pinned LWJGL and launcher inputs
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/quartz-lwjgl
+          key: quartz-lwjgl-v1-${{ hashFiles('ios/q6b/lwjgl.sh', 'ios/q12/shaders.sha256') }}
+          restore-keys: quartz-lwjgl-v1-
+
+      - name: Prepare pinned tools and verify native backend, Java 17 and JNI
+        run: |
+          test "$(grep -c '^[[:space:]]*curl .* -o ldid ' .github/workflows/new-architecture.yml)" -eq 1
+          (
+            set -euo pipefail
+            tools=$(mktemp -d "$RUNNER_TEMP/quartz-tools.XXXXXX")
+            cd "$tools"
+            curl -fsSL --retry 3 -o xcodegen.zip https://raw.githubusercontent.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/196ff4a9af391a18a827dadf4a5442a61940a35b/scripts/ios-tools/xcodegen.zip & xcodegen_pid=$!
+            curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+            wait "$xcodegen_pid"
+            echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
+            echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
+            unzip -q xcodegen.zip
+            chmod +x xcodegen/bin/xcodegen ldid
+            echo "$tools/xcodegen/bin" >> "$GITHUB_PATH"
+            echo "$tools" >> "$GITHUB_PATH"
+            ./xcodegen/bin/xcodegen --version
+            file ./ldid
+            chmod a-w ldid xcodegen/bin/xcodegen
+          ) & tools_pid=$!
+          # Independent fingerprint inputs can be collected during Java checks.
+          (
+            set -e
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+          ) > "$RUNNER_TEMP/quartz-xcode-id" & xcode_id_pid=$!
+          JDK=$(/usr/libexec/java_home -v 17)
+          # Warm Xcode resource services alongside the existing independent checks.
+          (xcrun actool --version && xcrun ibtool --version) & resources_pid=$!
+          rustup toolchain install stable --profile minimal & rust_pid=$!
+          bash ios/tests/native.sh & native_pid=$!
+          bash ios/q12/shaders.sh & shader_pid=$!
+          bash ios/q6b/lwjgl.sh
+          (
+            "$JDK/bin/java" -Djna.nosys=true -cp "$RUNNER_TEMP/jna-5.13.0.jar:$RUNNER_TEMP/jna-platform-5.13.0.jar" ios/tests/JnaLink.java
+            # Strip only foreign binaries from the staged copy. Preserve licenses and cached original.
+            zip -qd "$RUNNER_TEMP/jna-5.13.0.jar" 'com/sun/jna/*/libjnidispatch.*' 'com/sun/jna/*/jnidispatch.dll'
+          ) & jna_pid=$!
+          (
+            python3 ios/q6k/prepare.py "$RUNNER_TEMP" Quartz-JRE17-Q11E.js
+            node ios/tests/session.cjs Quartz-JRE17-Q11E.js
+            zip -j Quartz-JRE17-Q11E.zip Quartz-JRE17-Q11E.js
+            unzip -p Quartz-JRE17-Q11E.zip Quartz-JRE17-Q11E.js | cmp - Quartz-JRE17-Q11E.js
+          ) & script_check=$!
+          mkdir -p "$RUNNER_TEMP/q5" "$RUNNER_TEMP/glcheck"
+          # Keep LWJGL callback types but provide exactly one iOS GLFW implementation.
+          zip -qd "$RUNNER_TEMP/lwjgl-glfw.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class'
+          zip -qd "$RUNNER_TEMP/lwjgl-glfw-341.jar" 'org/lwjgl/glfw/GLFW.class' 'org/lwjgl/glfw/GLFW$*.class' 'org/lwjgl/glfw/GLFWVulkan*.class' 'org/lwjgl/glfw/Callbacks.class'
+          python3 ios/q12/glfw341.py "$RUNNER_TEMP/GLFW.java"
+          zip -qd "$RUNNER_TEMP/lwjgl-sdl-341.jar" org/lwjgl/sdl/SDL.class
+          clang -dynamiclib -I"$RUNNER_TEMP" -I"$JDK/include" -I"$JDK/include/darwin" ios/tests/entry.c -o "$RUNNER_TEMP/host.dylib" &
+          entry_pid=$!
+          agent_exports=(--add-exports=java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED --add-exports=java.base/jdk.internal.org.objectweb.asm.tree=ALL-UNNAMED)
+          "$JDK/bin/javac" "${agent_exports[@]}" -d "$RUNNER_TEMP/q5" ios/q13/LazyVertex.java ios/q5/QuartzProbe.java ios/q6j/NativeWindow.java "$RUNNER_TEMP/PojavClassLoader.java"
+          (
+            mkdir -p "$RUNNER_TEMP/gl341"
+            "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl-341.jar:$RUNNER_TEMP/lwjgl-glfw-341.jar:$RUNNER_TEMP/lwjgl-opengl-341.jar" -d "$RUNNER_TEMP/gl341" "$RUNNER_TEMP/GLFW.java" ios/q12/GLFWVulkan.java ios/q12/Callbacks.java ios/q6b/GLCheck.java ios/q12/SDL.java
+            "$JDK/bin/jar" uf "$RUNNER_TEMP/lwjgl-sdl-341.jar" -C "$RUNNER_TEMP/gl341" org/lwjgl/sdl
+            "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck-341.jar" -C "$RUNNER_TEMP/gl341" org/lwjgl/glfw -C "$RUNNER_TEMP/gl341" quartz
+          ) & modern_pid=$!
+          "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/q5:$RUNNER_TEMP/lwjgl.jar:$RUNNER_TEMP/lwjgl-glfw.jar:$RUNNER_TEMP/lwjgl-opengl.jar" -d "$RUNNER_TEMP/glcheck" ios/q6j/GLFW.java ios/q6b/GLCheck.java
+          "$JDK/bin/jar" cf "$RUNNER_TEMP/GLCheck.jar" -C "$RUNNER_TEMP/glcheck" . & gl_jar=$!
+          echo 'Premain-Class: quartz.ios.runtime.LazyVertex' > "$RUNNER_TEMP/lazy.mf"
+          "$JDK/bin/jar" cfm "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/lazy.mf" -C "$RUNNER_TEMP/q5" . -C ios/q5 quartz-log4j2.xml -C ios/q12 shaders-26.3.txt
+          wait "$gl_jar"
+          wait "$modern_pid"
+          # Keep unsigned helpers out of the signed client's unnamed package.
+          for jar in GLCheck QuartzProbe; do
+            unzip -Z1 "$RUNNER_TEMP/$jar.jar" > "$RUNNER_TEMP/$jar.list"
+            if grep -E '^[^/]+[.]class$' "$RUNNER_TEMP/$jar.list"; then exit 1; fi
+          done
+          grep -Fx 'quartz/ios/graphics/GLCheck.class' "$RUNNER_TEMP/GLCheck.list"
+          grep -Fx 'quartz/ios/runtime/QuartzProbe.class' "$RUNNER_TEMP/QuartzProbe.list"
+          grep -Fx "quartz-log4j2.xml" "$RUNNER_TEMP/QuartzProbe.list"
+          "$JDK/bin/javac" --release 17 -cp "$RUNNER_TEMP/QuartzProbe.jar" -d "$RUNNER_TEMP/link-test" ios/tests/SDLLink.java
+          wait "$entry_pid"
+          "$JDK/bin/java" ios/tests/EntryTest.java "$RUNNER_TEMP/host.dylib" & entry_test=$!
+          "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar:$RUNNER_TEMP/link-test" SDLLink "$RUNNER_TEMP/host.dylib" "$RUNNER_TEMP/lwjgl-341.jar" "$RUNNER_TEMP/lwjgl-sdl-341.jar" "$RUNNER_TEMP/host-callback.jar"
+          "$JDK/bin/java" "${agent_exports[@]}" "-javaagent:$RUNNER_TEMP/QuartzProbe.jar" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
+          cat "$RUNNER_TEMP/q5.log"
+          grep -q "Q15A CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
+          grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
+          wait "$entry_test"
+          wait "$native_pid"
+          wait "$rust_pid"
+          wait "$xcode_id_pid"
+          wait "$script_check"
+          wait "$jna_pid"
+          wait "$shader_pid"
+          wait "$tools_pid"
+          wait "$resources_pid" || echo "::warning::Resource tool warm-up unavailable"
+          rustc --version && cargo --version
+
+      - name: Fingerprint shared host inputs
+        id: inputs
+        run: |
+          digest=$({
+            git ls-files -s -- . ':!ios' ':!.github' ':!QUARTZ-IOS-HANDOFF.md' ':!apps/shell-tauri/src-tauri/gen/apple/Sources' ':!apps/shell-tauri/src-tauri/gen/apple/Assets.xcassets/MousePointer.imageset'
+            rustc -vV
+            cat "$RUNNER_TEMP/quartz-xcode-id"
+            echo 'aarch64-apple-ios release jvm-only-v2 custom-protocol node20'
+          } | shasum -a 256 | awk '{print $1}')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Host input digest: \`$digest\`"
+
+      - name: Restore Quartz host static library
+        id: host
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          key: quartz-host-v1-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
+
+      - name: Recover exact host from a verified workflow backup
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST_HIT: ${{ steps.host.outputs.cache-hit }}
+          BACKUP_NAME: ci-host-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
+        run: python3 ios/q2/host_backup.py
+
+      - name: 缓存 Cargo 依赖
+        if: steps.reuse.outputs.source == 'build'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-registry-v1-
+      - name: 缓存 Cargo 构建产物（aarch64-apple-ios）
+        id: cargo-target
+        if: steps.reuse.outputs.source == 'build'
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/src-tauri/target
+          key: ios-cargo-v3-aarch64-apple-ios-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: ios-cargo-v3-aarch64-apple-ios-
+      - name: 缓存前端资源（ui/dist）
+        id: ui-cache
+        if: steps.reuse.outputs.source == 'build'
+        uses: actions/cache@v4
+        with:
+          path: apps/shell-tauri/ui/dist
+          key: ui-dist-${{ hashFiles('apps/shell-tauri/ui/**', 'apps/shell-tauri/ui/index.html', 'apps/shell-tauri/ui/package-lock.json', 'apps/shell-tauri/ui/vite.config.ts', 'apps/shell-tauri/ui/svelte.config.js', 'apps/shell-tauri/ui/tsconfig.json', 'apps/shell-tauri/src-tauri/tauri.conf.json') }}
+
+      - name: Node 20
+        if: steps.reuse.outputs.source == 'build' && steps.ui-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+
+      # ---- UI 构建（frontendDist，必须先于 cargo build）----
+      - name: 构建 UI（ui/dist）
+        if: steps.reuse.outputs.source == 'build' && steps.ui-cache.outputs.cache-hit != 'true'
+        run: |
+          cd apps/shell-tauri/ui
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run build
+          ls -la dist | head
+
+      # ---- Rust staticlib（libquartz_shell_lib.a → libapp.a）----
+      - name: 编译 Quartz 共享核心与 Tauri 宿主（Rust → iOS libapp.a）
+        if: steps.reuse.outputs.source == 'build'
+        run: |
+          rustup target add aarch64-apple-ios
+          cd apps/shell-tauri/src-tauri
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT}"
+          # custom-protocol（官方模板 feature，v0.2.48 落进 Cargo.toml [features]）
+          # 生产构建必须显式启用，dev 判定与资产嵌入双锚点（2026-12-02 实机根治）：
+          # 1) tauri-macros generate_context! 对本 crate 求
+          #    cfg!(feature = "custom-protocol") —— 缺省则 dev=true，资产表嵌空
+          #    且运行时回落 devUrl；启用后 frontendDist（../ui/dist，上文已先
+          #    构建）在编译期编入 staticlib；
+          # 2) tauri crate build.rs cargo:dev=.. -> DEP_TAURI_DEV -> 应用侧
+          #    cfg_alias("dev", ...) —— 运行时据此选 devUrl 或 tauri://localhost。
+          # tauri ios build 由 CLI 自动带上，本流水线直调 cargo 必须手动补齐；
+          # 裸 cargo build 的包真机加载必败（「Failed to request
+          # http://localhost:5173/」）。
+          cargo tree --locked --target aarch64-apple-ios -e normal --no-default-features --features custom-protocol --prefix none > "$RUNNER_TEMP/ios-tree"
+          if grep -E '^(quartz-bridge|quartz-rustmc|sunrise-embed|sunrise-native) ' "$RUNNER_TEMP/ios-tree"; then exit 1; fi
+          set -o pipefail
+          started=$SECONDS
+          cargo build --color never --locked --target aarch64-apple-ios --lib --release --no-default-features \
+            --features custom-protocol 2>&1 | tee "$RUNNER_TEMP/cargo-build.log"
+          echo "Cargo elapsed $((SECONDS-started))s"
+          LIB=target/aarch64-apple-ios/release/libquartz_shell_lib.a
+          test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
+          # v0.2.48：路径大小写与 Xcode CONFIGURATION 对齐（Release）——
+          # pre-build script 以 ${CONFIGURATION}=Release 检测预构建产物，
+          # APFS 虽大小写不敏感，显式一致避免依赖文件系统语义。
+          mkdir -p gen/apple/Externals/arm64/Release
+          cp "$LIB" gen/apple/Externals/arm64/Release/libapp.a
+          ls -la gen/apple/Externals/arm64/Release/
+
+      - name: Verify prebuilt arm64 library
+        run: |
+          lib=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          test -s "$lib"
+          xcrun lipo "$lib" -verify_arch arm64
+          if [[ "${{ steps.reuse.outputs.source }}" != build ]]; then
+            echo "Host library reused (${{ steps.reuse.outputs.source }}) · Cargo and UI build skipped"
+          else
+            count=$(awk '$1=="Compiling" {n++} END {print n+0}' "$RUNNER_TEMP/cargo-build.log")
+            case "${{ steps.cargo-target.outputs.cache-hit }}" in
+              true) reuse=exact ;;
+              false) reuse=partial ;;
+              *) reuse=miss ;;
+            esac
+            echo "Host rebuilt · Cargo target cache $reuse · $count compilation steps · UI cache ${{ steps.ui-cache.outputs.cache-hit == 'true' }}"
+          fi
+
+      - name: Save Quartz host static library
+        if: steps.host.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          key: ${{ steps.host.outputs.cache-primary-key }}
+
+      - name: Preserve host independently of the shared cache
+        if: steps.reuse.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-host-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
+          path: apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release/libapp.a
+          retention-days: 14
+          compression-level: 1
+          if-no-files-found: error
+
+      - name: 仅链接 Sunrise 禁用接口（不编译引擎）
+        run: |
+          DIR=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
+          xcrun --sdk iphoneos clang -target arm64-apple-ios14.0 -c scripts/ios-tools/sunrise-disabled.c -o "$RUNNER_TEMP/disabled.o"
+          xcrun libtool -static -o "$DIR/libsunrise_embed.a" "$RUNNER_TEMP/disabled.o"
+      # ---- Xcode 工程 + 构建 ----
+      - name: xcodegen 生成工程
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          # The local project retains its Cargo fallback. CI always supplies libapp.a.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          source = Path("project.yml").read_text()
+          base, scripts = source.split("    preBuildScripts:\n")
+          assert scripts.count("        name: ") == 1 and "name: Build Rust Code" in scripts
+          assert all(not line.strip() or line.startswith("      ") for line in scripts.splitlines())
+          base=base.replace('          - "**/*.a"', '          - "**/*.a"\n          - "**/QuartzRustMcUi.m"')
+          Path("ci.yml").write_text(base)
+          PYTHON
+          xcodegen generate --spec ci.yml
+          if grep -q "Build Rust Code" quartz-shell-tauri.xcodeproj/project.pbxproj; then exit 1; fi
+
+      - name: xcodebuild（未签名，iphoneos）
+        run: |
+          cd apps/shell-tauri/src-tauri/gen/apple
+          set -o pipefail
+          start=$SECONDS
+          xcodebuild -parallelizeTargets -showBuildTimingSummary -project quartz-shell-tauri.xcodeproj \
+            -scheme quartz-shell-tauri_iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            SWIFT_EMIT_LOC_STRINGS=NO COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            build 2>&1 | tee /tmp/xcodebuild.log | tail -40 || {
+              awk '/error:|Undefined symbols for architecture/ {
+                sub(/^.*\/Sources\//, "Sources/")
+                print "::error::" $0
+                if (++n==30) exit
+              }' /tmp/xcodebuild.log
+              exit 1
+            }
+          {
+            echo "### Xcode · $((SECONDS-start)) s · $(sysctl -n hw.logicalcpu) logical CPUs"
+            echo '```'
+            awk '/^Build Timing Summary/{show=1;next} show && /seconds|[0-9]s$/ && rows++<15' /tmp/xcodebuild.log
+            echo '```'
+          }
+          # v0.2.64：留全量链接诊断 —— Ld 行含 OTHER_LDFLAGS 实际传递值
+          #（-exported_symbol 首轮 CI 实测被 ld-prime 接受未生效，导出问题
+          # 只能靠链接命令行 + 导出断言双面夹击定位）
+          grep -m2 -A1 "^Ld " /tmp/xcodebuild.log || echo "（未见 Ld 行：增量构建无链接或日志格式变化）"
+          grep -m2 "exported_symbols" /tmp/xcodebuild.log || echo "（Ld 参数里未见 exported_symbols —— flag 未传入链接命令！）"
+
+      # ---- 打包 ipa / tipa ----
+      - name: Package Quartz IPA without Java runtimes
+        run: |
+          # v0.2.48：只认 Release-iphoneos 产品目录 —— project.yml configs 已
+          # 回归标准 Debug/Release 命名，若再出现 debug 回落（configs 退化/
+          # 配置名不匹配），此处立即报错而非把 debug 包（devUrl + 空资产）
+          # 悄悄打包上架（v0.2.47 真机事故根因）。
+          trap 'echo "::error::IPA packaging line $LINENO failed ($?)"' ERR
+          PROD=apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/Release-iphoneos
+          test -d "$PROD" || { echo "未找到 Release-iphoneos 产品目录（配置回落 debug？）"; ls apps/shell-tauri/src-tauri/gen/apple/build/Build/Products/; exit 1; }
+          APP=$(find "$PROD" -type d -name "*.app" | head -1)
+          test -n "$APP" || { echo "未找到 .app 产物"; exit 1; }
+          echo "APP=$APP"
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+          APPDIR=$(ls -d Payload/*.app | head -1)
+          plutil -replace CADisableMinimumFrameDurationOnPhone -bool YES "$APPDIR/Info.plist"
+          EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
+          test -s "$APPDIR/Assets.car"
+          test -d "$APPDIR/LaunchScreen.storyboardc" || test -d "$APPDIR/Base.lproj/LaunchScreen.storyboardc"
+          test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
+          xcrun dyld_info -exports "$APPDIR/$EXEC" > "$RUNNER_TEMP/quartz-exports"
+          grep -w _quartz_q6_render "$RUNNER_TEMP/quartz-exports"
+          xcrun nm "$APPDIR/$EXEC" > "$RUNNER_TEMP/ios-symbols"
+          if grep -E '(_quartz_shell_ios_bridge_anchor|_quartz_bridge_ios_set_surface|_pojavInit)$' "$RUNNER_TEMP/ios-symbols"; then exit 1; fi
+          echo '### Quartz iOS · dyld exports'
+          while read -r sym; do
+            if grep -qw "$sym" "$RUNNER_TEMP/quartz-exports"; then state=visible; else state=missing; fi
+            echo "- $sym $state"
+          done < apps/shell-tauri/src-tauri/gen/apple/exported_symbols.txt
+          grep -w _pojavRewindEvents "$RUNNER_TEMP/quartz-exports"
+          # v0.2.64 Java 版启动闪退根修 —— _main 命中点双通道：libjli（openjdk
+          # mobile java_md_macosx.m）apple_main 线程 dlsym(RTLD_DEFAULT, "main")
+          # 重入宿主 main 跑 JavaMain。dyld4 语义：主二进制有 trie 时只查 trie
+          # （符号表回退被短路），ld-prime 默认不导出可执行普通符号且
+          # -exported_symbols_list 实测不生效（run #65/#67）→ 主二进制 trie 缺
+          # _main（警告）；确定性命中点是 jlihook dylib（下方构建，桥接层
+          # RTLD_GLOBAL dlopen 后 apple_main 按加载序扫到其导出 _main）。
+          if grep -qE '(^|[[:space:]])_main$' "$RUNNER_TEMP/quartz-exports"; then
+            echo "主二进制导出 _main（链接器兜底路径就绪）"
+          else
+            echo "::warning::主程序未导出 _main，将验证 JLI 入口库。"
+          fi
+          # jlihook dylib 构建（_main trampoline，源码 jlihook/QuartzJliHook.c，
+          # 桥接 QuartzIosBridge.m 首遍 JLI_Launch 前 RTLD_GLOBAL dlopen +
+          # quartz_jlihook_set 注入指针；Prisma/Amethyst -fuse-ld=lld 全量导出
+          # 同语义等价）。
+          HL_SRC="apps/shell-tauri/src-tauri/gen/apple/jlihook/QuartzJliHook.c"
+          HL_OUT="$APPDIR/libquartzjlihook.dylib"
+          SDK=$(xcrun -sdk iphoneos -show-sdk-path)
+          xcrun clang -arch arm64 -target arm64-apple-ios14.0 -dynamiclib \
+            -isysroot "$SDK" -install_name @executable_path/libquartzjlihook.dylib \
+            -o "$HL_OUT" "$HL_SRC" \
+            || { echo "jlihook dylib 构建失败"; exit 1; }
+          # Signing consumes the verified binary prepared before project generation.
+          test -x "$(command -v ldid)"
+          ldid -S "$HL_OUT" || { echo "jlihook dylib 伪签失败"; exit 1; }
+          if xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | grep -qE '(^|[[:space:]])_main$'; then
+            echo "jlihook dylib 导出 _main 验证通过（apple_main dlsym 命中点就绪）"
+          else
+            echo "::error::JLI 入口库未导出 _main。"
+            xcrun dyld_info -exports "$HL_OUT" 2>/dev/null | head -20 || true
+            exit 1
+          fi
+
+          rm -rf "$APPDIR/jres"
+          mkdir -p "$APPDIR/Frameworks"
+          cp ios/q2/ANGLE-LICENSE.txt "$APPDIR/"
+          while read -r hash path; do
+            dst="$APPDIR/Frameworks/$path"
+            cp "$RUNNER_TEMP/quartz-assets/$path" "$dst"
+            xcrun lipo "$dst" -verify_arch arm64
+            xcrun otool -L "$dst"
+            ldid -S "$dst"
+          done < <(cat ios/q13/zink.sha256 ios/q14/mg.sha256)
+          cp ios/q14/MobileGlues-LICENSE.txt "$APPDIR/"
+          xcrun nm -gU "$APPDIR/Frameworks/libmobileglues.dylib" > "$RUNNER_TEMP/mg.exports"
+          for symbol in mg_init_gles eglBindAPI eglCreateContext eglDestroyContext eglMakeCurrent eglSwapBuffers eglSwapInterval eglGetError glGetString glGetIntegerv glViewport glDeleteSync; do
+            grep -w "_$symbol" "$RUNNER_TEMP/mg.exports"
+          done
+          xcrun nm -gU "$APPDIR/Frameworks/libOSMesa.8.dylib" > "$RUNNER_TEMP/osmesa.exports"
+          for symbol in OSMesaCreateContextAttribs OSMesaMakeCurrent OSMesaGetProcAddress OSMesaPixelStore glFinish glDeleteSync; do
+            grep -w "_$symbol" "$RUNNER_TEMP/osmesa.exports"
+          done
+          cp ios/q2/SDL3-LICENSE.txt "$APPDIR/"
+          cp "$RUNNER_TEMP/QuartzProbe.jar" Quartz-JRE17-Q11E.js "$APPDIR/"
+          JDK=$(/usr/libexec/java_home -v 17)
+          cp "$RUNNER_TEMP/lwjgl-opengl.jar" "$RUNNER_TEMP/lwjgl.jar" "$RUNNER_TEMP/lwjgl-glfw.jar" "$RUNNER_TEMP/GLCheck.jar" "$RUNNER_TEMP/Amethyst-LICENSE.txt" "$APPDIR/"
+          cp "$RUNNER_TEMP"/*-341.jar "$APPDIR/"
+          cp "$RUNNER_TEMP/jna-5.13.0.jar" "$RUNNER_TEMP/jna-platform-5.13.0.jar" "$APPDIR/"
+          mkdir -p "$APPDIR/Frameworks/jna613"
+          dispatch="$APPDIR/Frameworks/jna613/libjnidispatch.dylib"
+          cp "$RUNNER_TEMP/libjnidispatch.dylib" "$dispatch"
+          xcrun lipo "$dispatch" -verify_arch arm64
+          xcrun otool -L "$dispatch"
+          ldid -S "$dispatch"
+          xcrun nm -gU "$dispatch" | awk '{print $NF}' > "$RUNNER_TEMP/jna.exports"
+          for fn in initIDs getNativeVersion getLastError; do
+            grep -Fxq "_Java_com_sun_jna_Native_$fn" "$RUNNER_TEMP/jna.exports"
+          done
+          mkdir -p "$APPDIR/Frameworks/lwjgl341"
+          for lib in lwjgl lwjgl_stb; do
+            target="$APPDIR/Frameworks/lwjgl341/lib$lib.dylib"
+            cp "$RUNNER_TEMP/lib${lib}341.dylib" "$target"
+            xcrun lipo "$target" -verify_arch arm64
+            ldid -S "$target"
+          done
+          cp ios/q12/Prisma2-LICENSE.txt "$APPDIR/"
+          : > "$RUNNER_TEMP/shader.exports"
+          while read -r digest file; do
+            target="$APPDIR/Frameworks/$file"
+            cp "$RUNNER_TEMP/quartz-lwjgl/shaders/$file" "$target"
+            xcrun lipo "$target" -verify_arch arm64
+            xcrun otool -L "$target"
+            ldid -S "$target"
+            xcrun nm -gU "$target" | awk '{print $NF}' >> "$RUNNER_TEMP/shader.exports"
+          done < ios/q12/shaders.sha256
+          awk 'NR==FNR {exports[$1]=1; next}
+               !("_" $1 in exports) {print "Missing shader export", $1; failed=1}
+               END {exit failed}' "$RUNNER_TEMP/shader.exports" ios/q12/shaders-26.3.txt
+          sdl="$APPDIR/Frameworks/libSDL3.dylib"
+          cp "$RUNNER_TEMP/libSDL3.dylib" "$sdl"
+          xcrun lipo "$sdl" -verify_arch arm64
+          xcrun otool -L "$sdl"
+          ldid -S "$sdl"
+          xcrun nm -gU "$sdl" | awk '{print $NF}' > "$RUNNER_TEMP/sdl.exports"
+          awk 'NR==FNR {exports[$1]=1; next}
+               !("_" $1 in exports) {print "Missing SDL3 export", $1; failed=1}
+               END {exit failed}' "$RUNNER_TEMP/sdl.exports" ios/q12/sdl-26.3.txt
+          for api in GetVersion GetNumVideoDrivers GetVideoDriver SetMainReady InitSubSystem QuitSubSystem RegisterEvents PushEvent PeepEvents GetError; do
+            grep -Fxq "_SDL_${api}" "$RUNNER_TEMP/sdl.exports"
+          done
+          for module in openal stb tinyfd freetype; do
+            cp "$RUNNER_TEMP/lwjgl-$module.jar" "$APPDIR/"
+            case "$module" in
+              freetype) lib=libfreetype; symbol=_FT_Init_FreeType ;;
+              openal) lib=libopenal; symbol=_alcOpenDevice ;;
+              stb) lib=liblwjgl_stb; symbol=_Java_org_lwjgl_stb_STBImage_ ;;
+              tinyfd) lib=liblwjgl_tinyfd; symbol=_Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ ;;
+            esac
+            target="$APPDIR/Frameworks/$lib.dylib"
+            cp "$RUNNER_TEMP/$lib.dylib" "$target"
+            xcrun lipo "$target" -verify_arch arm64
+            xcrun otool -L "$target"
+            ldid -S "$target"
+            xcrun dyld_info -exports "$target" > "$RUNNER_TEMP/$lib.exports"
+            grep -m1 -F "$symbol" "$RUNNER_TEMP/$lib.exports"
+          done
+          cp "$RUNNER_TEMP/liblwjgl_opengl.dylib" "$APPDIR/Frameworks/"
+          xcrun lipo "$APPDIR/Frameworks/liblwjgl_opengl.dylib" -verify_arch arm64
+          ldid -S "$APPDIR/Frameworks/liblwjgl_opengl.dylib"
+          cp "$RUNNER_TEMP/liblwjgl.dylib" "$APPDIR/Frameworks/"
+          xcrun lipo "$APPDIR/Frameworks/liblwjgl.dylib" -verify_arch arm64
+          xcrun otool -L "$APPDIR/Frameworks/liblwjgl.dylib"
+          ldid -S "$APPDIR/Frameworks/liblwjgl.dylib"
+          JNI="$APPDIR/Frameworks/libQuartzProbe.dylib"
+          xcrun clang -target arm64-apple-ios14.0 -dynamiclib -isysroot "$SDK" \
+            -I"$RUNNER_TEMP" -I"$JDK/include" -I"$JDK/include/darwin" -install_name @rpath/libQuartzProbe.dylib \
+            ios/q5/probe.c -o "$JNI"
+          ldid -S "$JNI"
+          xcrun nm -gU "$JNI" > "$RUNNER_TEMP/q5.exports"
+          grep -w _Java_quartz_ios_NativeWindow_resolveSDL "$RUNNER_TEMP/q5.exports"
+          grep -w _Java_quartz_ios_runtime_QuartzProbe_bridgeMask "$RUNNER_TEMP/q5.exports"
+          grep -w _Java_quartz_ios_runtime_QuartzProbe_render "$RUNNER_TEMP/q5.exports"
+          grep -w _Java_quartz_ios_runtime_QuartzProbe_runEntry "$RUNNER_TEMP/q5.exports"
+          grep -w _quartzInstallProfile "$RUNNER_TEMP/q5.exports"
+          for fn in resolve error consumeError monitor title clipboard time display refresh current bind size interval pollEvents swapBuffers hint open closing mouse key translate label inputMode position destroy; do
+            grep -w "_Java_quartz_ios_NativeWindow_$fn" "$RUNNER_TEMP/q5.exports"
+          done
+          manifest="$PWD/ios/q2/angle.sha256"
+          (
+            cd "$APPDIR/Frameworks"
+            while read -r hash path; do
+              mkdir -p "$(dirname "$path")"
+              cp "$RUNNER_TEMP/quartz-assets/$path" "$path"
+            done < "$manifest"
+          )
+          # Read-only ANGLE checks can overlap IPA compression. Both must pass.
+          (
+            set -e
+            cd "$APPDIR/Frameworks"
+            shasum -a 256 -c "$manifest"
+            for lib in libEGL libGLESv2; do
+              bin="$lib.framework/$lib"
+              xcrun lipo "$bin" -verify_arch arm64
+              xcrun otool -L "$bin"
+              xcrun nm -gU "$bin" > "$RUNNER_TEMP/$lib.exports"
+            done
+            grep -w _eglSwapBuffers "$RUNNER_TEMP/libEGL.exports"
+            for symbol in glPixelStorei glBindBuffer glBindTexture glBufferSubData glTexSubImage2D glDrawArrays glCreateShader glCreateProgram glAttachShader glLinkProgram glGetProgramiv glGetProgramInfoLog glDeleteShader glDeleteProgram glShaderSource glCompileShader glGetShaderiv glGetShaderInfoLog glTexParameterf glMapBufferRange glUnmapBuffer glGetBufferParameteriv glGetIntegerv glTexImage2D glGetTexLevelParameteriv glClearDepthf glDepthRangef; do
+              grep -w "_$symbol" "$RUNNER_TEMP/libGLESv2.exports"
+            done
+          ) & angle_check=$!
+          VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
+          OUT="Quartz-Q15A-${VERSION}-ios-arm64.ipa"
+          # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
+          # get-task-allow → CS_DEBUGGED 通道可开 JIT）
+          zip -1qr "$OUT" Payload
+          unzip -tq "$OUT" & ipa_check=$!
+          shasum -a 256 "$OUT" & ipa_digest=$!
+          unzip -Z1 "$OUT" > "$RUNNER_TEMP/ipa-files"
+          # Match complete paths in one pass. Keep the runtime exclusion check independent.
+          {
+            printf '%s\n' Quartz-JRE17-Q11E.js {GLCheck,lwjgl,lwjgl-{glfw,opengl,openal,stb,tinyfd,freetype,shaderc,spvc,vma,vulkan,jemalloc,sdl}}-341.jar
+            printf '%s\n' jna-{5.13.0,platform-5.13.0}.jar Frameworks/jna613/libjnidispatch.dylib Frameworks/lwjgl341/liblwjgl{,_stb}.dylib Frameworks/libSDL3.dylib
+            awk '{print "Frameworks/" $2}' ios/q13/zink.sha256 ios/q14/mg.sha256 ios/q12/shaders.sha256
+          } > "$RUNNER_TEMP/required-files"
+          awk -v root="$APPDIR/" 'NR==FNR {need[root $0]=1; next}
+            {delete need[$0]}
+            END {for (file in need) {print "::error::Missing " file; failed=1} exit failed+0}' \
+            "$RUNNER_TEMP/required-files" "$RUNNER_TEMP/ipa-files"
+          if grep -E '/(jres/|java_runtimes/|bin/javac?$|jmods/|libjli[.]dylib$|libjvm[.]dylib$|lib/modules$)' "$RUNNER_TEMP/ipa-files"; then
+            echo "::error::Unexpected extra runtime"
+            exit 1
+          fi
+          wait "$ipa_digest"
+          wait "$angle_check"
+          wait "$ipa_check"
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: Quartz-*.ipa
+          archive: false
+          if-no-files-found: error
+      - name: Upload StikDebug script
+        uses: actions/upload-artifact@v7
+        with:
+          path: Quartz-JRE17-Q11E.zip
+          archive: false
+          if-no-files-found: error
+      - name: Summarize all builds in the current Q phase
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_STATUS: ${{ job.status }}
+        run: python3 ios/q2/recent_runs.py >> "$GITHUB_STEP_SUMMARY"
