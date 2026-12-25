@@ -14,6 +14,8 @@ static _Thread_local struct {
     unsigned storageCalls,persistent,unsync,ordered,nullMaps,timeouts,failedWaits;
     unsigned calls[QStages],bins[5];
     unsigned blockingWaits,waitSlices;
+    unsigned colorBlits;
+    int readFbo,drawFbo,blitWidth,blitHeight;
     uint64_t peakWaitNs;
     uint64_t draws,elements,ns[QStages],bytes,unalignedNs,peakUploadNs;
     unsigned unaligned,slowUploads,peakTarget;
@@ -28,6 +30,7 @@ static struct {
     unsigned (*wait)(void *,unsigned,uint64_t);
     void *(*map)(unsigned,ptrdiff_t,ptrdiff_t,unsigned);
     int zink;
+    void (*mgInteger)(unsigned,int *);
     void (*bindBuffer)(unsigned,unsigned);
     void (*bindVao)(unsigned);
     void (*genVao)(int,unsigned *),(*genBuffers)(int,unsigned *);
@@ -83,6 +86,15 @@ static void qTimedBlit(int x,int y,int r,int b,int dx,int dy,int dr,int db,unsig
     uint64_t t=qStart(QBlit);
     qTimingGL.blit(x,y,r,b,dx,dy,dr,db,mask,filter);
     qEnd(QBlit,t);
+    // Sample the first color copy per reporting window. No pixel readback,
+    // framebuffer rebinding or consumption of the application's GL errors.
+    if(qTimingGL.mgInteger && (mask&0x4000) && ++qTiming.colorBlits==1) {
+        qTiming.readFbo=qTiming.drawFbo=-1;
+        qTimingGL.mgInteger(0x8CAA,&qTiming.readFbo);
+        qTimingGL.mgInteger(0x8CA6,&qTiming.drawFbo);
+        qTiming.blitWidth=dr-dx;
+        qTiming.blitHeight=db-dy;
+    }
 }
 static unsigned qTimedWait(void *sync,unsigned flags,uint64_t timeout) {
     uint64_t t=qStart(QWait);
@@ -106,13 +118,13 @@ static unsigned qMGWait(void *sync,unsigned flags,uint64_t timeout) {
         result=qTimedWait(sync,attempt?0:1u,slice);
         ++attempt;
         if(result==0x911B && (attempt==1 || attempt%100==0))
-            LOG("Q14C MG_FENCE pending slices=%u elapsed_ms=%.2f",attempt,(quartzNowNs()-start)/1e6);
+            LOG("Q14D MG_FENCE pending slices=%u elapsed_ms=%.2f",attempt,(quartzNowNs()-start)/1e6);
     } while(result==0x911B);
     qTiming.waitSlices+=attempt;
     uint64_t elapsed=quartzNowNs()-start;
     if(elapsed>qTiming.peakWaitNs) qTiming.peakWaitNs=elapsed;
     if(attempt>1 || result==0x911D)
-        LOG("Q14C MG_FENCE result=0x%x slices=%u elapsed_ms=%.2f",result,attempt,elapsed/1e6);
+        LOG("Q14D MG_FENCE result=0x%x slices=%u elapsed_ms=%.2f",result,attempt,elapsed/1e6);
     return result;
 }
 static void qBindVao(unsigned id) {
@@ -273,6 +285,7 @@ static void qTimedDrawElementsInstancedBaseVertex(unsigned mode,int n,unsigned t
 // while LWJGL can use them. Leave foreign or missing entry points alone.
 static inline void qPrepareTiming(void *lib,int zink) {
     qTimingGL.zink=zink;
+    qTimingGL.mgInteger=NULL;
     qTimingGL.upload=dlsym(lib,"glBufferSubData");
     qTimingGL.blit=dlsym(lib,"glBlitFramebuffer");
     qTimingGL.wait=dlsym(lib,"glClientWaitSync");
@@ -331,12 +344,12 @@ static void *qTimedResolve(const char *name,void *original) {return qTimedBacken
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q14C GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q14D GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q14C UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q14D UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);

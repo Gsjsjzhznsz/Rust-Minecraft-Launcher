@@ -26,6 +26,16 @@ static unsigned waitStub(void *s,unsigned flags,uint64_t timeout) {
     assert(s && flags==1 && timeout==UINT64_MAX);
     return 0x911C;
 }
+static unsigned blits,queries;
+static void blitStub(int x,int y,int r,int b,int dx,int dy,int dr,int db,unsigned mask,unsigned filter) {
+    assert(dr==640 && db==480 && filter==0x2600);
+    ++blits;
+}
+static void bindingStub(unsigned key,int *v) {
+    assert(key==0x8CAA || key==0x8CA6);
+    *v=key==0x8CAA?7:0;
+    ++queries;
+}
 static unsigned waitStep;
 static unsigned mgWaitStub(void *s,unsigned flags,uint64_t timeout) {
     assert(s);
@@ -172,5 +182,13 @@ int main(void) {
     assert(qMGWait(bytes,1,INT64_MAX)==0x911D);
     assert(qMGWait(bytes,0,INT64_MAX)==0x911A);
     assert(qTiming.blockingWaits==3 && qTiming.waitSlices==4 && qTiming.failedWaits==1);
+    qTimingGL.blit=blitStub;
+    assert(mgResolve("glBlitFramebuffer",blitStub)==(void *)qTimedBlit);
+    qTimedBlit(0,0,640,480,0,0,640,480,0x4000,0x2600);
+    qTimingGL.mgInteger=bindingStub;
+    qTimedBlit(0,0,640,480,0,0,640,480,0x100,0x2600);
+    for(int i=0;i<2;i++) qTimedBlit(0,0,640,480,0,0,640,480,0x4000,0x2600);
+    assert(blits==4 && queries==2 && qTiming.colorBlits==2);
+    assert(qTiming.readFbo==7 && qTiming.drawFbo==0 && qTiming.blitWidth==640 && qTiming.blitHeight==480);
     puts("GL compatibility OK");
 }

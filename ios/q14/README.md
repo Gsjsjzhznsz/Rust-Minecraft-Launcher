@@ -26,3 +26,11 @@ Q14B 的 1.20.1 已确认实际 GL 4.0、进入世界并保存全部维度。1.2
 核对客户端字节码，hol 的三个缓冲槽轮换使用，复用前等待 Long.MAX_VALUE，fxf 传入 flags=0。超时会返回 false，但调用方未使用该返回值就关闭栅栏。Prisma2 的 MobileGlues-cpp/gl/gl_native.cpp 将该调用直接转发到 GLES。日志定位了等待位置，无法单独判定是未提交还是驱动长超时处理。
 
 C 侧对 MG 的该种阻塞等待置首次 GL_SYNC_FLUSH_COMMANDS_BIT，按 50 ms 分段。仅在 GL_TIMEOUT_EXPIRED 时重试，保留原始成功和失败值。不使用 glFinish，不跳过栅栏。若 GPU 一直没有进展，仍会等待。看 MG_FENCE 的 pending、result 与窗口统计，结合 GAME_SWAP 和线程栈判断。零超时和常规有限等待不改动。
+
+## Q14D · 验证画面复制路径
+
+Q14C 在 1.21.11 上完成至少 1801 次交换。十个完整窗口累计 11683 次阻塞等待，零超时、零失败，已进入世界。声音和点击正常，屏幕持续黑色。客户端报告启用 GL_ARB_direct_state_access，常规 blit_calls 每帧均值显示为 0.0。该计数不含命名帧缓冲调用，无法据此判断实际像素。
+
+核查 1.21.11 的 fxb.presentTexture 和 fwz，最终颜色复制目标为 0，启用 ARB DSA 时走 glBlitNamedFramebuffer。MG 的 gl/ExtWrappers/DSAWrapper.cpp 通过临时绑定模拟该接口。Prisma2 和 Air 的 JavaLauncher.m 在配置层默认关掉 MG 的 DSA。上游 version.h Task166–169 记录相似症状，涉及 FSR 的环境与本次不同。Quartz 只在 MG 的 LWJGL 能力表过滤这一项，避免改写磁盘配置。MG 自身仍可报告 enableExtDirectStateAccess=true，核对客户端 GL_CAPS dsa=false 及实际启用扩展。
+
+MG_BLIT 每个报告窗口统计常规颜色复制次数，抽样首个源、目标 FBO 和目标尺寸。first_draw=0 表示该次目标为默认帧缓冲，无法证明像素有效。若路径切换后仍黑屏，核对源和目标内容再决定是否保留本项。

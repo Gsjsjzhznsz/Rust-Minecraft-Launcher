@@ -1,3 +1,9 @@
+## Quartz iOS · Q14D
+
+- MobileGlues 在 LWJGL 层过滤可选 ARB DSA 扩展，让客户端选择绑定帧缓冲的复制路径。新增 MG_BLIT，保留阻塞等待修复。
+- 原版 1.21.11、Java 21、MobileGlues、16 区块。先确认 Mojang、菜单和按钮可见，再进测试存档检查地形和背包，保存退出。持续黑屏时等待 20 秒后导出日志，不盲点存档。
+- 导出 quartz-probe.log、quartz-q14d-jvm.log、quartz-latest.log、quartz-perf-1.21.11.log、quartz-dependencies.log。核对 GL_CAPS dsa、MG_BLIT 与 GAME_SWAP。
+
 ## Quartz iOS · Q14C
 
 - MobileGlues 在阻塞等待 GPU 栅栏时先提交待处理命令，分段等待真实完成。保留轮询、有限等待和错误返回。新增 MG_FENCE 统计。
