@@ -1,3 +1,9 @@
+## Quartz iOS · Q14G
+
+- MobileGlues 对已识别的 RGBA32UI 地形纹理按变化范围更新。保留首次整图创建、云层映射与未知状态回退。新增 MG_DELTA。
+- 26.4.1、Java 25、MobileGlues、16 区块，保持相同画质与内存。进入测试存档，静止 10 秒、连续跑图一分钟、原地转身并保存退出。观察新地形、破坏方块后的刷新、云和水面。
+- 导出 quartz-probe.log、quartz-q14g-jvm.log、quartz-latest.log、quartz-perf-26.4.1.log 和 quartz-dependencies.log。对比 TOTAL_moving、MG_DELTA 与 GL_CPU_PER_FRAME。
+
 ## Quartz iOS · Q14F
 
 - 修正 MobileGlues 在纹理缓冲区上限不可用时的地形暂存容量。保留有效原值，记录 MG_TEXEL_LIMIT、MG_VIEW 与 MG_MAP。

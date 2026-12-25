@@ -1,5 +1,5 @@
 name: 新架构
-run-name: "⚠️[PrivateTest]⚠️Q14F：Report bounded texture buffer capacity for MobileGlues terrain uploads"
+run-name: "⚠️[PrivateTest]⚠️Q14G：Update modified terrain texels incrementally on MobileGlues"
 on:
   push:
     branches: ['新架构']
@@ -133,7 +133,7 @@ jobs:
           "$JDK/bin/java" -cp "$RUNNER_TEMP/QuartzProbe.jar:$RUNNER_TEMP/link-test" SDLLink "$RUNNER_TEMP/host.dylib" "$RUNNER_TEMP/lwjgl-341.jar" "$RUNNER_TEMP/lwjgl-sdl-341.jar" "$RUNNER_TEMP/host-callback.jar"
           "$JDK/bin/java" "${agent_exports[@]}" "-javaagent:$RUNNER_TEMP/QuartzProbe.jar" -Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader -cp "$RUNNER_TEMP/QuartzProbe.jar" quartz.ios.runtime.QuartzProbe "$RUNNER_TEMP/q5.log" "$RUNNER_TEMP/QuartzProbe.jar" "$RUNNER_TEMP/host.dylib"
           cat "$RUNNER_TEMP/q5.log"
-          grep -q "Q14F CLOCK shared=true" "$RUNNER_TEMP/q5.log"
+          grep -q "Q14G CLOCK shared=true" "$RUNNER_TEMP/q5.log"
           grep -q 'Q5 JAVA_DONE' "$RUNNER_TEMP/q5.log"
           grep -q "Q6 JAVA_SHUTDOWN" "$RUNNER_TEMP/q5.log"
           wait "$entry_test"
@@ -531,12 +531,12 @@ jobs:
               xcrun nm -gU "$bin" > "$RUNNER_TEMP/$lib.exports"
             done
             grep -w _eglSwapBuffers "$RUNNER_TEMP/libEGL.exports"
-            for symbol in glDrawArrays glCreateShader glCreateProgram glAttachShader glLinkProgram glGetProgramiv glGetProgramInfoLog glDeleteShader glDeleteProgram glShaderSource glCompileShader glGetShaderiv glGetShaderInfoLog glTexParameterf glMapBufferRange glUnmapBuffer glGetBufferParameteriv glGetIntegerv glTexImage2D glGetTexLevelParameteriv glClearDepthf glDepthRangef; do
+            for symbol in glActiveTexture glBindTexture glBufferSubData glTexSubImage2D glDrawArrays glCreateShader glCreateProgram glAttachShader glLinkProgram glGetProgramiv glGetProgramInfoLog glDeleteShader glDeleteProgram glShaderSource glCompileShader glGetShaderiv glGetShaderInfoLog glTexParameterf glMapBufferRange glUnmapBuffer glGetBufferParameteriv glGetIntegerv glTexImage2D glGetTexLevelParameteriv glClearDepthf glDepthRangef; do
               grep -w "_$symbol" "$RUNNER_TEMP/libGLESv2.exports"
             done
           ) & angle_check=$!
           VERSION=$(grep -o '"version": *"[^"]*"' apps/shell-tauri/src-tauri/tauri.conf.json | head -1 | grep -o '[0-9.]\+')
-          OUT="Quartz-Q14F-${VERSION}-ios-arm64.ipa"
+          OUT="Quartz-Q14G-${VERSION}-ios-arm64.ipa"
           # ipa：未签名原样打包（AltStore/SideStore 导入后重签，签名通道自带
           # get-task-allow → CS_DEBUGGED 通道可开 JIT）
           zip -1qr "$OUT" Payload

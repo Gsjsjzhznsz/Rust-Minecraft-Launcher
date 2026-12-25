@@ -141,6 +141,34 @@ static void testMGLimits(void) {
     textureSide=16384; qTimingGL.mgView=NULL;
     qMGLimits(QMaxTexels,&value); assert(value==0);
 }
+static unsigned deltaTexture=13,deltaCalls,deltaBytes,deltaPbo;
+static unsigned char pixels[QMWidth*QMStride*2];
+static void deltaGet(unsigned key,int *out) {
+    *out=key==0x8069?deltaTexture:key==0x88EF?deltaPbo:0;
+}
+static void deltaBind(unsigned target,unsigned texture) {
+    assert(target==QM2D); deltaTexture=texture;
+}
+static void deltaUpload(unsigned target,ptrdiff_t off,ptrdiff_t size,const void *data) {
+    assert(target==QMGWrite && off==(QMWidth-1)*16 && size==sizeof pixels && data==pixels);
+}
+static void deltaPatch(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void *data) {
+    assert(target==QM2D && deltaTexture==8 && !level && fmt==0x8D99 && type==0x1405);
+    assert(data==pixels+deltaBytes && x+w<=QMWidth && w>0 && h>0);
+    assert((x+y*QMWidth)*16==(QMWidth-1)*16+deltaBytes);
+    deltaCalls++; deltaBytes+=w*h*16;
+}
+static void testDelta(void) {
+    qm.ready=1; qm.get=deltaGet; qm.bind=deltaBind; qm.upload=deltaUpload; qm.patch=deltaPatch;
+    qmStores[9]=(QMStore){9,8,4*QMWidth*16};
+    assert(!qmDelta(9,1,16,pixels) && !qmDelta(9,4*QMWidth*16,16,pixels));
+    assert(!qmDelta(9+QMSlots,0,16,pixels));
+    deltaPbo=1; assert(!qmDelta(9,0,16,pixels)); deltaPbo=0;
+    assert(qmDelta(9,(QMWidth-1)*16,sizeof pixels,pixels));
+    assert(deltaTexture==13 && deltaCalls==3 && deltaBytes==sizeof pixels);
+    qMGDelete(1,(unsigned[]){9});
+    assert(!qmDelta(9,0,16,pixels));
+}
 int main(void) {
     testOutputArrays();
     const char *modern[]={"26","26.1","26.1.2","26.2","26.3","26.4-pre-1","27.0","100.1"};
@@ -259,5 +287,6 @@ int main(void) {
     assert(qTiming.readFbo==7 && qTiming.drawFbo==0 && qTiming.blitWidth==640 && qTiming.blitHeight==480);
     testMGTexture();
     testMGLimits();
+    testDelta();
     puts("GL compatibility OK");
 }

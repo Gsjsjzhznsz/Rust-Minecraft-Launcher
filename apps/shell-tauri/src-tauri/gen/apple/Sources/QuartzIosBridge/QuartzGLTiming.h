@@ -14,7 +14,8 @@ static _Thread_local struct {
     unsigned storageCalls,persistent,unsync,ordered,nullMaps,timeouts,failedWaits;
     unsigned calls[QStages],bins[5];
     unsigned blockingWaits,waitSlices;
-    unsigned colorBlits,mgMaps;
+    unsigned colorBlits,mgMaps,mgPartial,mgFallback;
+    uint64_t mgChanged,mgFullEstimate;
     int readFbo,drawFbo,blitWidth,blitHeight;
     uint64_t peakWaitNs;
     uint64_t draws,elements,ns[QStages],bytes,unalignedNs,peakUploadNs;
@@ -68,6 +69,7 @@ static inline void qEnd(int stage,uint64_t start) {
 // Keep the original bind and the texture view itself under MG control.
 enum { QMGWrite=0x8F37 };
 static _Thread_local unsigned qMGTexture;
+#include "QuartzMGUpload.h"
 // MG emulates samplerBuffer with 2D rows up to 8192 texels wide.
 // An ES driver can leave the desktop limit query untouched. Keep valid
 // native limits and budget the same 1M texels as the ANGLE terrain path.
@@ -80,7 +82,7 @@ static void qMGLimits(unsigned key,int *out) {
     qTimingGL.mgInteger(key,&raw);
     if(raw<=0 && qTimingGL.mgView) qTimingGL.mgInteger(0x0D33,&side);
     *out=side>=8192 ? QRow*QRow : raw;
-    LOG("Q14F MG_TEXEL_LIMIT raw=%d fallback_side=%d elements=%d rgba32ui_bytes=%lld",
+    LOG("Q14G MG_TEXEL_LIMIT raw=%d fallback_side=%d elements=%d rgba32ui_bytes=%lld",
         raw,side,*out,16LL * *out);
 }
 static void qMGView(unsigned target,unsigned format,unsigned buffer) {
@@ -88,17 +90,21 @@ static void qMGView(unsigned target,unsigned format,unsigned buffer) {
     unsigned bit=format==QR8I?1:format==QRgba32ui?2:4;
     if(buffer && !(seen&bit)) {
         seen|=bit;
-        LOG("Q14F MG_VIEW target=0x%x format=0x%x buffer=%u",target,format,buffer);
+        LOG("Q14G MG_VIEW target=0x%x format=0x%x buffer=%u",target,format,buffer);
     }
     qTimingGL.mgView(target,format,buffer);
+    if(target==QBufferTexture) qmTrack(buffer,format);
 }
 static void qMGBind(unsigned target,unsigned id) {
     qTimingGL.bindBuffer(target,id);
     if(target==QBufferTexture) qMGTexture=id;
 }
 static void qMGDelete(int count,const unsigned *ids) {
-    if(qMGTexture && ids) for(int i=0;i<count;i++)
-        if(ids[i]==qMGTexture) { qMGTexture=0; break; }
+    for(int i=0;ids && i<count;i++) {
+        QMStore *s=&qmStores[ids[i]%QMSlots];
+        if(s->buffer==ids[i]) *s=(QMStore){0};
+        if(ids[i]==qMGTexture) qMGTexture=0;
+    }
     qTimingGL.delBuffers(count,ids);
 }
 static inline unsigned qMGBorrow(unsigned target,int *saved) {
@@ -115,14 +121,17 @@ static unsigned char qMGUnmap(unsigned target) {
     unsigned actual=qMGBorrow(target,&saved);
     unsigned char ok=qTimingGL.mgUnmap(actual);
     qMGRestore(target,actual,saved);
-    if(!ok) LOG("Q14F MG_UNMAP target=0x%x actual=0x%x buffer=%u failed",target,actual,qMGTexture);
+    if(!ok) LOG("Q14G MG_UNMAP target=0x%x actual=0x%x buffer=%u failed",target,actual,qMGTexture);
     return ok;
 }
 static void qTimedUpload(unsigned target,ptrdiff_t offset,ptrdiff_t size,const void *p) {
     uint64_t t=qStart(QUpload);
     int saved=0;
     unsigned actual=qMGBorrow(target,&saved);
-    qTimingGL.upload(actual,offset,size,p);
+    if(actual==target || !qmDelta(qMGTexture,offset,size,p)) {
+        if(actual!=target) qTiming.mgFallback++;
+        qTimingGL.upload(actual,offset,size,p);
+    }
     qMGRestore(target,actual,saved);
     qMarkWrite(target,offset,size);
     uint64_t elapsed=quartzNowNs()-t;
@@ -178,13 +187,13 @@ static unsigned qMGWait(void *sync,unsigned flags,uint64_t timeout) {
         result=qTimedWait(sync,attempt?0:1u,slice);
         ++attempt;
         if(result==0x911B && (attempt==1 || attempt%100==0))
-            LOG("Q14F MG_FENCE pending slices=%u elapsed_ms=%.2f",attempt,(quartzNowNs()-start)/1e6);
+            LOG("Q14G MG_FENCE pending slices=%u elapsed_ms=%.2f",attempt,(quartzNowNs()-start)/1e6);
     } while(result==0x911B);
     qTiming.waitSlices+=attempt;
     uint64_t elapsed=quartzNowNs()-start;
     if(elapsed>qTiming.peakWaitNs) qTiming.peakWaitNs=elapsed;
     if(attempt>1 || result==0x911D)
-        LOG("Q14F MG_FENCE result=0x%x slices=%u elapsed_ms=%.2f",result,attempt,elapsed/1e6);
+        LOG("Q14G MG_FENCE result=0x%x slices=%u elapsed_ms=%.2f",result,attempt,elapsed/1e6);
     return result;
 }
 static void qBindVao(unsigned id) {
@@ -264,7 +273,7 @@ static void *qTimedRange(unsigned target,ptrdiff_t offset,ptrdiff_t size,unsigne
     void *p=qTimingGL.map(actual,offset,size,flags);
     qMGRestore(target,actual,saved);
     if(qTimingGL.mgInteger && (!p || (actual!=target && !qTiming.mgMaps++)))
-        LOG("Q14F MG_MAP target=0x%x actual=0x%x tbo=%u saved=%d offset=%td size=%td flags=0x%x ok=%d",
+        LOG("Q14G MG_MAP target=0x%x actual=0x%x tbo=%u saved=%d offset=%td size=%td flags=0x%x ok=%d",
             target,actual,qMGTexture,saved,offset,size,flags,p!=NULL);
     if(p && (flags&2)) qMarkWrite(target,offset,size);
     qEnd(QMapRange,t);
@@ -294,6 +303,7 @@ static void qTimedBufferData(unsigned target,ptrdiff_t size,const void * data,un
     int saved=0;
     unsigned actual=qMGBorrow(target,&saved);
     qTimingGL.bufferData(actual,size,data,usage);
+    if(actual!=target) qmStores[qMGTexture%QMSlots]=(QMStore){qMGTexture,0,size};
     qMGRestore(target,actual,saved);
     if(qTimingGL.zink) qbResize(target==0x8892?qLedger.array:target==0x8893?qLedger.element:0,size);
     if(size>0) qTiming.dataBytes+=size;
@@ -406,6 +416,7 @@ static void *qTimedBackend(const char *name,void *original,int translate) {
     return translate ? quartzGLResolve(name,original) : original;
 }
 static void *mgResolve(const char *name,void *fn) {
+    if(qm.ready && fn==(void *)qm.drop && !strcmp(name,"glDeleteTextures")) return (void *)qmDeleteTextures;
     if(fn && fn==(void *)qTimingGL.mgInteger && !strcmp(name,"glGetIntegerv")) return (void *)qMGLimits;
     if(fn && fn==(void *)qTimingGL.mgView && !strcmp(name,"glTexBuffer")) return (void *)qMGView;
     if(fn && qTimingGL.mgUnmap && qTimingGL.bindBuffer && qTimingGL.delBuffers) {
@@ -421,12 +432,12 @@ static void *qTimedResolve(const char *name,void *original) {return qTimedBacken
 static void qReportTiming(unsigned frames) {
     double divisor=1e6*frames;
     (void)divisor;
-    LOG("Q14F GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
+    LOG("Q14G GPU_CALL cpu_ms_per_frame upload=%.2f blit=%.2f sync=%.2f map=%.2f clear=%.2f uploads=%u KiB=%llu frames_le_10_17_34_50_over=%u,%u,%u,%u,%u",
         qTiming.ns[QUpload]/divisor,qTiming.ns[QBlit]/divisor,qTiming.ns[QWait]/divisor,
         qTiming.ns[QMapRange]/divisor,qTiming.ns[QClear]/divisor,qTiming.calls[QUpload],
         (unsigned long long)(qTiming.bytes/1024),qTiming.bins[0],qTiming.bins[1],qTiming.bins[2],qTiming.bins[3],qTiming.bins[4]);
     if(qTiming.calls[QUpload])
-        LOG("Q14F UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
+        LOG("Q14G UPLOAD calls=%u over1ms=%u unaligned=%u unaligned_ms_per_frame=%.3f peak_ms=%.3f target=0x%x bytes=%td offset=%td",
             qTiming.calls[QUpload],qTiming.slowUploads,qTiming.unaligned,
             qTiming.unalignedNs/divisor,qTiming.peakUploadNs/1e6,qTiming.peakTarget,
             qTiming.peakSize,qTiming.peakOffset);
