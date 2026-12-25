@@ -112,6 +112,35 @@ static void testMGTexture(void) {
     qMGDelete(1,(unsigned[]){9});
     assert(!qMGTexture);
 }
+static int rawLimit,textureSide,viewCalls;
+static void mgLimitStub(unsigned key,int *out) {
+    if(key==QMaxTexels) { if(rawLimit) *out=rawLimit; }
+    else if(key==0x0D33) *out=textureSide;
+    else *out=123;
+}
+static void mgViewStub(unsigned target,unsigned format,unsigned id) {
+    assert(target==QBufferTexture && format==QRgba32ui && id==9);
+    viewCalls++;
+}
+static void testMGLimits(void) {
+    qTimingGL.mgInteger=mgLimitStub;
+    qTimingGL.mgView=mgViewStub;
+    assert(mgResolve("glGetIntegerv",mgLimitStub)==(void *)qMGLimits);
+    assert(mgResolve("glTexBuffer",mgViewStub)==(void *)qMGView);
+    int value=777;
+    textureSide=8192;
+    qMGLimits(QMaxTexels,&value); assert(value==1048576);
+    rawLimit=65536;
+    qMGLimits(QMaxTexels,&value); assert(value==65536);
+    rawLimit=0; textureSide=4096;
+    qMGLimits(QMaxTexels,&value); assert(value==0);
+    qMGLimits(0x821b,&value); assert(value==123);
+    qMGView(QBufferTexture,QRgba32ui,9);
+    qMGView(QBufferTexture,QRgba32ui,9);
+    assert(viewCalls==2);
+    textureSide=16384; qTimingGL.mgView=NULL;
+    qMGLimits(QMaxTexels,&value); assert(value==0);
+}
 int main(void) {
     testOutputArrays();
     const char *modern[]={"26","26.1","26.1.2","26.2","26.3","26.4-pre-1","27.0","100.1"};
@@ -229,5 +258,6 @@ int main(void) {
     assert(blits==4 && queries==2 && qTiming.colorBlits==2);
     assert(qTiming.readFbo==7 && qTiming.drawFbo==0 && qTiming.blitWidth==640 && qTiming.blitHeight==480);
     testMGTexture();
+    testMGLimits();
     puts("GL compatibility OK");
 }

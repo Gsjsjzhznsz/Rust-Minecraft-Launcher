@@ -40,3 +40,11 @@ MG_BLIT 每个报告窗口统计常规颜色复制次数，抽样首个源、目
 Q14D 的 1.21.11、26.2、26.3 均有进世界和移动记录。26.4.1 加入世界同秒，CloudRenderer.prepare 调用 GlBuffer.Direct.map 抛出 Failed to map buffer。RenderPearl 的 DirectStateAccess.Emulated 使用 GlUtil.selectBufferBindTarget，Cloud UTB 的 usage 258 对应 GL_TEXTURE_BUFFER。崩溃栈不含实参，目标仍需探针确认。
 
 Prisma2 的 MobileGlues-cpp/gl/buffer.cpp 中，borrowed_target_t 模拟纹理缓冲时通过 find_bound_buffer_by_target 取名字，但 binding_target_to_index 缺少 GL_TEXTURE_BUFFER，会返回空绑定。对照源码与发布二进制不保证完全一致。仅对 MG 跟踪该目标，在分配、局部更新、映射和解除映射时临时绑定至 GL_COPY_WRITE_BUFFER，通过 MG 获取并恢复原应用侧名字。原 glTexBuffer 视图、着色器、同步与其他后端不变。MG_MAP 记录窗口首个借用映射和失败，actual=0x8f37 且 ok=1 表示映射成功。若仍失败，检查实际 target 与栈，若映射成功但天空缺失，核查纹理视图刷新。
+
+## Q14F · 地形暂存容量
+
+Q14E 的 MG_MAP 显示 181818 字节映射成功。新异常为 Batching sections，StagingBuffer.tryAppend 向容量 0 的暂存区分配 3072 字节失败。26.4.1 的 GlHeuristics 查询 GL_MAX_TEXTURE_BUFFER_SIZE，SectionRenderDispatcher 用元素数乘以 RGBA32_UINT 的 16 字节，最大 64 MiB，同时决定地形暂存区和顶点堆大小。实际 GL 查询原值仍需真机确认。
+
+MobileGlues-cpp/gl/buffer.cpp 使用宽度至多 8192 的二维纹理模拟纹理缓冲区，支持 R8I 和 RGBA32UI。MG 查询有效时原样返回，缺失或非正时，仅在 glTexBuffer 存在且最大纹理边长至少 8192 时采用与 ANGLE 路径相同的 1048576 元素预算，对应 8192 × 128 个纹素。只报告容量，不预分配内存。MG_TEXEL_LIMIT 记录原值与结果，MG_VIEW 每线程记录各类首次非空视图请求，不能据此推断画面正确。
+
+下一步核对进世界、跑图、保存重进。若容量正常但地形缺失，优先核对复制写入后的视图刷新。通过后补测 26.4 和旧版回归，收尾时清点兼容改动及探针。

@@ -1,3 +1,9 @@
+## Quartz iOS · Q14F
+
+- 修正 MobileGlues 在纹理缓冲区上限不可用时的地形暂存容量。保留有效原值，记录 MG_TEXEL_LIMIT、MG_VIEW 与 MG_MAP。
+- 原版 26.4.1、外置 Java 25、MobileGlues、16 区块、云开启。进入测试存档，观察云层与新地形，移动一分钟，保存退出后重进。若崩溃，先导出日志。
+- 导出 quartz-probe.log、quartz-q14f-jvm.log、quartz-latest.log、quartz-perf-26.4.1.log、quartz-dependencies.log 及崩溃报告（若有）。
+
 ## Quartz iOS · Q14E
 
 - MobileGlues 纹理缓冲区分配与映射临时使用 COPY_WRITE，完成后恢复绑定。保留云层与原画面复制路径。
