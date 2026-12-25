@@ -74,6 +74,44 @@ static void testOutputArrays(void) {
     assert(!qFragmentArray("out vec4 a[10000]; void main(){a[i]=vec4(0.);}"));
     assert(!qFragmentArray("out vec4 a[2]; /*"));
 }
+// Simulate a backend that drops texture-buffer binds but tracks COPY_WRITE.
+static unsigned copySlot=42;
+static void mgBind(unsigned target,unsigned id) {
+    if(target==QMGWrite) copySlot=id;
+}
+static void mgGet(unsigned key,int *id) {assert(key==QMGWrite); *id=(int)copySlot;}
+static void mgData(unsigned target,ptrdiff_t bytes,const void *p,unsigned usage) {
+    assert(target==QMGWrite && copySlot==9 && bytes==32 && !p && usage==0x88e8);
+}
+static void *mgMap(unsigned target,ptrdiff_t off,ptrdiff_t len,unsigned flags) {
+    assert(target==QMGWrite && copySlot==9 && off==0 && flags==2);
+    return len==32 ? &mapFlags : NULL;
+}
+static unsigned char mgEnd(unsigned target) {assert(target==QMGWrite && copySlot==9); return 1;}
+static void mgDrop(int count,const unsigned *ids) {assert(count==1 && *ids==9);}
+static void testMGTexture(void) {
+    qTimingGL.bindBuffer=mgBind;
+    qTimingGL.mgInteger=mgGet;
+    qTimingGL.delBuffers=mgDrop;
+    qTimingGL.mgUnmap=mgEnd;
+    qTimingGL.bufferData=mgData;
+    qTimingGL.map=mgMap;
+    assert(mgResolve("glBindBuffer",mgBind)==(void *)qMGBind);
+    assert(mgResolve("glUnmapBuffer",mgEnd)==(void *)qMGUnmap);
+    assert(mgResolve("glDeleteBuffers",mgDrop)==(void *)qMGDelete);
+    assert(mgResolve("glMapBufferRange",mgMap)==(void *)qTimedRange);
+    qMGBind(QBufferTexture,9);
+    qTimedBufferData(QBufferTexture,32,NULL,0x88e8);
+    assert(copySlot==42);
+    qMGBind(QBufferTexture,0);
+    assert(!qMGTexture);
+    qMGBind(QBufferTexture,9);
+    assert(!qTimedRange(QBufferTexture,0,33,2) && copySlot==42);
+    assert(qTimedRange(QBufferTexture,0,32,2)==&mapFlags && copySlot==42);
+    assert(qMGUnmap(QBufferTexture) && copySlot==42);
+    qMGDelete(1,(unsigned[]){9});
+    assert(!qMGTexture);
+}
 int main(void) {
     testOutputArrays();
     const char *modern[]={"26","26.1","26.1.2","26.2","26.3","26.4-pre-1","27.0","100.1"};
@@ -190,5 +228,6 @@ int main(void) {
     for(int i=0;i<2;i++) qTimedBlit(0,0,640,480,0,0,640,480,0x4000,0x2600);
     assert(blits==4 && queries==2 && qTiming.colorBlits==2);
     assert(qTiming.readFbo==7 && qTiming.drawFbo==0 && qTiming.blitWidth==640 && qTiming.blitHeight==480);
+    testMGTexture();
     puts("GL compatibility OK");
 }

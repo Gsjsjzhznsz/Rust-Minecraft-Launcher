@@ -1,3 +1,9 @@
+## Quartz iOS · Q14E
+
+- MobileGlues 纹理缓冲区分配与映射临时使用 COPY_WRITE，完成后恢复绑定。保留云层与原画面复制路径。
+- 原版 26.4.1、Java 25、MobileGlues，开启云，沿用 16 区块。进测试存档观察天空和地形，移动一分钟，保存退出后重进。若崩溃先导出日志。
+- 保留 quartz-probe.log、quartz-q14e-jvm.log、quartz-latest.log、quartz-perf-26.4.1.log、quartz-dependencies.log 和崩溃报告（如有）。检查 MG_TBO、MG_MAP、MG_UNMAP 及 GAME_SWAP。
+
 ## Quartz iOS · Q14D
 
 - MobileGlues 在 LWJGL 层过滤可选 ARB DSA 扩展，让客户端选择绑定帧缓冲的复制路径。新增 MG_BLIT，保留阻塞等待修复。

@@ -34,3 +34,9 @@ Q14C 在 1.21.11 上完成至少 1801 次交换。十个完整窗口累计 11683
 核查 1.21.11 的 fxb.presentTexture 和 fwz，最终颜色复制目标为 0，启用 ARB DSA 时走 glBlitNamedFramebuffer。MG 的 gl/ExtWrappers/DSAWrapper.cpp 通过临时绑定模拟该接口。Prisma2 和 Air 的 JavaLauncher.m 在配置层默认关掉 MG 的 DSA。上游 version.h Task166–169 记录相似症状，涉及 FSR 的环境与本次不同。Quartz 只在 MG 的 LWJGL 能力表过滤这一项，避免改写磁盘配置。MG 自身仍可报告 enableExtDirectStateAccess=true，核对客户端 GL_CAPS dsa=false 及实际启用扩展。
 
 MG_BLIT 每个报告窗口统计常规颜色复制次数，抽样首个源、目标 FBO 和目标尺寸。first_draw=0 表示该次目标为默认帧缓冲，无法证明像素有效。若路径切换后仍黑屏，核对源和目标内容再决定是否保留本项。
+
+## Q14E · 纹理缓冲区写入
+
+Q14D 的 1.21.11、26.2、26.3 均有进世界和移动记录。26.4.1 加入世界同秒，CloudRenderer.prepare 调用 GlBuffer.Direct.map 抛出 Failed to map buffer。RenderPearl 的 DirectStateAccess.Emulated 使用 GlUtil.selectBufferBindTarget，Cloud UTB 的 usage 258 对应 GL_TEXTURE_BUFFER。崩溃栈不含实参，目标仍需探针确认。
+
+Prisma2 的 MobileGlues-cpp/gl/buffer.cpp 中，borrowed_target_t 模拟纹理缓冲时通过 find_bound_buffer_by_target 取名字，但 binding_target_to_index 缺少 GL_TEXTURE_BUFFER，会返回空绑定。对照源码与发布二进制不保证完全一致。仅对 MG 跟踪该目标，在分配、局部更新、映射和解除映射时临时绑定至 GL_COPY_WRITE_BUFFER，通过 MG 获取并恢复原应用侧名字。原 glTexBuffer 视图、着色器、同步与其他后端不变。MG_MAP 记录窗口首个借用映射和失败，actual=0x8f37 且 ok=1 表示映射成功。若仍失败，检查实际 target 与栈，若映射成功但天空缺失，核查纹理视图刷新。

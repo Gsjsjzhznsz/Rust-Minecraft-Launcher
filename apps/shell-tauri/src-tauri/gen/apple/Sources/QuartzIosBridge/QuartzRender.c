@@ -61,8 +61,8 @@ void quartzPerfOpen(const char *docs,const char *version,unsigned java) {
     if(n<0 || n>=(int)sizeof path) return;
     if(perf.out) fclose(perf.out);
     perf.out=fopen(path,"w");
-    if(!perf.out) { LOG("Q14D PERF file unavailable"); return; }
-    fprintf(perf.out,"Quartz Q14D mc=%s java=%u start_epoch=%lld timing=swap_to_swap cpu=one_core_percent phase=cursor_and_HID\n",
+    if(!perf.out) { LOG("Q14E PERF file unavailable"); return; }
+    fprintf(perf.out,"Quartz Q14E mc=%s java=%u start_epoch=%lld timing=swap_to_swap cpu=one_core_percent phase=cursor_and_HID\n",
             version,java,(long long)time(NULL));
     fflush(perf.out);
 }
@@ -167,7 +167,7 @@ static void perfEnd(void) {
 void quartzConfigureUploads(const char *version) {
     const char *policy=quartzAngleUploads(version);
     char message[192];
-    snprintf(message,sizeof message,"Q14D UPLOAD mc=%s policy=%s",version?version:"unknown",policy);
+    snprintf(message,sizeof message,"Q14E UPLOAD mc=%s policy=%s",version?version:"unknown",policy);
     quartzPerfOption(message);
 }
 #include <stdatomic.h>
@@ -183,7 +183,7 @@ void quartzSetInactive(int inactive) {
     int previous=atomic_exchange(&parked,inactive);
     if(!inactive) pthread_cond_broadcast(&parkChanged);
     pthread_mutex_unlock(&parkLock);
-    if(previous!=inactive) LOG("Q14D LIFECYCLE parked=%d",inactive);
+    if(previous!=inactive) LOG("Q14E LIFECYCLE parked=%d",inactive);
 }
 
 static void awaitForeground(QuartzFrame *f) {
@@ -205,7 +205,7 @@ void quartzWatchFrame(int mainResponsive) {
     uiStreak=!asleep && !mainResponsive ? uiStreak+1 : 0;
     previous=frames;
     if(++ticks%2==0 || streak==1 || uiStreak==1 || (old>=2 && !streak) || (oldUI>=2 && !uiStreak))
-        LOG("Q14D WATCH frames=%d parked=%d in_swap=%d render_misses=%d main_misses=%d stage=%s",
+        LOG("Q14E WATCH frames=%d parked=%d in_swap=%d render_misses=%d main_misses=%d stage=%s",
             frames,asleep,atomic_load(&swapping),streak,uiStreak,qStageNames[atomic_load(&qCurrentStage)]);
 }
 
@@ -241,7 +241,7 @@ static uint64_t quartzNowNs(void) {
 static int presentFrame(QuartzFrame *f) {
     awaitForeground(f);
     if(!boundFrame(f)) {
-        LOG("Q14D GAME_SWAP unbound after=%d",f->frames);
+        LOG("Q14E GAME_SWAP unbound after=%d",f->frames);
         return 0;
     }
     uint64_t before=quartzNowNs();
@@ -249,7 +249,7 @@ static int presentFrame(QuartzFrame *f) {
     unsigned ok=f->swap(f->display,f->surface);
     atomic_store(&swapping,0);
     if(!ok) {
-        LOG("Q14D GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
+        LOG("Q14E GAME_SWAP failed after=%d egl=0x%x",f->frames,f->eglError());
         return 0;
     }
     uint64_t now=quartzNowNs();
@@ -276,7 +276,7 @@ static int presentFrame(QuartzFrame *f) {
         if(seconds>=3) {
             uint64_t reportStart=quartzNowNs();
             perfReport(f,now,f->frames+1);
-            LOG("Q14D PACE fps=%.1f swap_ms=%.2f other_ms=%.2f worst_ms=%.1f over50=%u",
+            LOG("Q14E PACE fps=%.1f swap_ms=%.2f other_ms=%.2f worst_ms=%.1f over50=%u",
                 f->sampleFrames/seconds,f->swapNs/1e6/f->sampleFrames,
                 (now-f->sampleNs-f->swapNs)/1e6/f->sampleFrames,f->slowestNs/1e6,f->slowFrames);
             qReportTiming(f->sampleFrames);
@@ -301,7 +301,7 @@ static int presentFrame(QuartzFrame *f) {
     atomic_store(&submitted,f->frames);
     if(f->frames==1 || f->frames==120) quartzCheckGameLogs(f->frames);
     if(quartzFrameMilestone(f->frames))
-        LOG("Q14D GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
+        LOG("Q14E GAME_SWAP frame=%d size=%dx%d elapsed_ms=%llu input=%d",f->frames,f->w,f->h,
             (unsigned long long)((quartzNowNs()-f->startedNs)/1000000),f->received);
     return 1;
 }
@@ -365,7 +365,7 @@ int quartzRunAngle(void *layer,int mode,int refresh,const char *glPath,const cha
                                         dlsym(e,"eglQueryStringiANGLE"));
         }
         if(perf.out) { fprintf(perf.out,"ANGLE stage_status=%s\n",status); fflush(perf.out); }
-        LOG("Q14D UPLOAD driver_feature=%s status=%s",QUARTZ_STAGE_FEATURE,status);
+        LOG("Q14E UPLOAD driver_feature=%s status=%s",QUARTZ_STAGE_FEATURE,status);
     }
     LOG("EGL APIs=%s",eglQueryString(d,0x308D) ?: "unknown");
     CHECK(eglBindAPI(desktop?0x30A2:0x30A0))
@@ -413,7 +413,7 @@ int quartzRunAngle(void *layer,int mode,int refresh,const char *glPath,const cha
     CHECK(eglMakeCurrent(d,surface,surface,ctx))
     if(layer) {
         int ok=eglSwapInterval(d,1);
-        LOG("Q14D EGL interval=1 accepted=%d error=0x%x",ok,ok?0:eglGetError());
+        LOG("Q14E EGL interval=1 accepted=%d error=0x%x",ok,ok?0:eglGetError());
     }
     CHECK(eglQuerySurface(d,surface,0x3057,&w))
     CHECK(eglQuerySurface(d,surface,0x3056,&h))
@@ -443,9 +443,16 @@ int quartzRunAngle(void *layer,int mode,int refresh,const char *glPath,const cha
         }
     } else if(!quartzGLPrepare(g)) goto done;
     qPrepareTiming(g,0);
-    if(mg) qTimingGL.mgInteger=glGetIntegerv;
-    if(mg) LOG("Q14D MG_FENCE hook=%d first_flush=1 slice_ms=50",qTimingGL.wait!=NULL);
-    LOG("Q14D GLSL reported=%s",glGetString(0x8B8C));
+    if(mg) {
+        qTimingGL.mgInteger=glGetIntegerv;
+        qTimingGL.bindBuffer=dlsym(g,"glBindBuffer");
+        qTimingGL.delBuffers=dlsym(g,"glDeleteBuffers");
+        qTimingGL.mgUnmap=dlsym(g,"glUnmapBuffer");
+        LOG("Q14E MG_TBO bind=%d delete=%d unmap=%d map=%d",qTimingGL.bindBuffer!=NULL,
+            qTimingGL.delBuffers!=NULL,qTimingGL.mgUnmap!=NULL,qTimingGL.map!=NULL);
+    }
+    if(mg) LOG("Q14E MG_FENCE hook=%d first_flush=1 slice_ms=50",qTimingGL.wait!=NULL);
+    LOG("Q14E GLSL reported=%s",glGetString(0x8B8C));
     if(desktop && !quartzChooseDialect()) goto done;
     QuartzFrame state={
         .resolve=mg?mgResolve:qTimedResolve,
@@ -468,12 +475,12 @@ int quartzRunAngle(void *layer,int mode,int refresh,const char *glPath,const cha
     received=state.received;
     peak=state.peak;
 done:
-    if(layer) LOG("Q14D input received=%d peak=%d",received,peak);
+    if(layer) LOG("Q14E input received=%d peak=%d",received,peak);
     if(perf.out && perf.window.count && frames>0) {
         perfReport(&state,state.previousNs,frames);
     }
     perfEnd();
-    if(layer) LOG("Q14D GAME_END swaps=%d",frames);
+    if(layer) LOG("Q14E GAME_END swaps=%d",frames);
 
     if(d){
         if(ctx) eglMakeCurrent(d,NULL,NULL,NULL);
@@ -494,11 +501,11 @@ void quartzConfigureZink(const char *version) {
     if(!modern) {
         setenv("MVK_CONFIG_USE_COMMAND_POOLING","0",0);
         const char *pool=getenv("MVK_CONFIG_USE_COMMAND_POOLING");
-        quartzPerfOption(pool && !strcmp(pool,"0")?"Q14D command_pooling=off-requested":
-            "Q14D command_pooling=external-or-unavailable");
+        quartzPerfOption(pool && !strcmp(pool,"0")?"Q14E command_pooling=off-requested":
+            "Q14E command_pooling=external-or-unavailable");
     }
     setenv("MESA_GL_VERSION_OVERRIDE",modern?"4.5":"4.1",1);
     setenv("MESA_GLSL_VERSION_OVERRIDE",modern?"450":"410",1);
-    quartzPerfOption(modern?"Q14D backend=Zink requested_gl=4.5 glsl=450":
-                            "Q14D backend=Zink requested_gl=4.1 glsl=410");
+    quartzPerfOption(modern?"Q14E backend=Zink requested_gl=4.5 glsl=450":
+                            "Q14E backend=Zink requested_gl=4.1 glsl=410");
 }
