@@ -141,10 +141,11 @@ static void testMGLimits(void) {
     textureSide=16384; qTimingGL.mgView=NULL;
     qMGLimits(QMaxTexels,&value); assert(value==0);
 }
+static unsigned skipRows=3;
 static unsigned deltaTexture=13,deltaCalls,deltaBytes,deltaPbo;
 static unsigned char pixels[QMWidth*QMStride*2];
 static void deltaGet(unsigned key,int *out) {
-    *out=key==0x8069?deltaTexture:key==0x88EF?deltaPbo:0;
+    *out=key==0x8069?deltaTexture:key==0x88EF?deltaPbo:key==0x0CF3?skipRows:0;
 }
 static void deltaBind(unsigned target,unsigned texture) {
     assert(target==QM2D); deltaTexture=texture;
@@ -153,21 +154,42 @@ static void deltaUpload(unsigned target,ptrdiff_t off,ptrdiff_t size,const void 
     assert(target==QMGWrite && off==(QMWidth-1)*16 && size==sizeof pixels && data==pixels);
 }
 static void deltaPatch(unsigned target,int level,int x,int y,int w,int h,unsigned fmt,unsigned type,const void *data) {
+    assert(!skipRows && !deltaPbo);
     assert(target==QM2D && deltaTexture==8 && !level && fmt==0x8D99 && type==0x1405);
     assert(data==pixels+deltaBytes && x+w<=QMWidth && w>0 && h>0);
     assert((x+y*QMWidth)*16==(QMWidth-1)*16+deltaBytes);
     deltaCalls++; deltaBytes+=w*h*16;
 }
+static unsigned heapTex=7,heapBound,heapDrops;
+static void heapGen(int n,unsigned *tex) {assert(n==1); *tex=++heapTex;}
+static void heapBind(unsigned target,unsigned tex) {assert(target==QBufferTexture);heapBound=tex;}
+static void heapDrop(int n,const unsigned *tex) {assert(n==1 && *tex>=8);heapDrops++;}
+static void heapParameter(unsigned t,unsigned k,int *out) {
+    assert(t==QMGWrite && k==0x8764); *out=4*QMWidth*16;
+}
+static void heapBuffer(unsigned t,unsigned id) {assert(t==QUnpack);deltaPbo=id;}
+static void heapStore(unsigned k,int value) {assert(k==0x0CF3);skipRows=value;}
+static void heapView(unsigned t,unsigned f,unsigned id) {
+    assert(t==QBufferTexture && f==QRgba32ui && (id==9 || id==9+QMSlots));
+}
 static void testDelta(void) {
     qm.ready=1; qm.get=deltaGet; qm.bind=deltaBind; qm.upload=deltaUpload; qm.patch=deltaPatch;
-    qmStores[9]=(QMStore){9,8,4*QMWidth*16};
+    qm.generate=heapGen; qm.viewBind=heapBind; qm.drop=heapDrop; qm.parameter=heapParameter;
+    qm.buffer=heapBuffer; qm.store=heapStore; qTimingGL.mgInteger=mgGet; qTimingGL.mgView=heapView;
+    assert(qmTerrainView(9) && heapBound==8);
+    assert(qmTerrainView(9+QMSlots) && heapBound==9);
+    assert(qmTerrainView(9) && heapBound==8 && qTiming.mgReuse==1);
+    qmFind(9)->dirty=1;
+    assert(qmTerrainView(9) && qTiming.mgBuild==3);
+    qmForget(9+QMSlots);
     assert(!qmDelta(9,1,16,pixels) && !qmDelta(9,4*QMWidth*16,16,pixels));
     assert(!qmDelta(9+QMSlots,0,16,pixels));
-    deltaPbo=1; assert(!qmDelta(9,0,16,pixels)); deltaPbo=0;
+    deltaPbo=1;
     assert(qmDelta(9,(QMWidth-1)*16,sizeof pixels,pixels));
+    assert(deltaPbo==1 && skipRows==3);
     assert(deltaTexture==13 && deltaCalls==3 && deltaBytes==sizeof pixels);
     qMGDelete(1,(unsigned[]){9});
-    assert(!qmDelta(9,0,16,pixels));
+    assert(heapDrops==2 && !qmDelta(9,0,16,pixels));
 }
 int main(void) {
     testOutputArrays();

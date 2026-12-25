@@ -1,3 +1,9 @@
+## Quartz iOS · Q14H
+
+- MobileGlues 按地形缓冲区复用纹理视图，写入时保存并恢复解包状态。MG_HEAPS 分开报告重建、复用和各类回退。
+- 26.4.1、外置 Java 25、MobileGlues、16 区块。沿用相同画质和内存，静止 10 秒，连续跑向新地形 60 秒，再静止 10 秒。转身、破坏方块，检查地形刷新和内存，保存退出。
+- 导出 quartz-probe.log、quartz-q14h-jvm.log、quartz-latest.log、quartz-perf-26.4.1.log、quartz-dependencies.log。对照 MG_HEAPS、MG_DELTA、TOTAL_moving 和 footprint_MiB。
+
 ## Quartz iOS · Q14G
 
 - MobileGlues 对已识别的 RGBA32UI 地形纹理按变化范围更新。保留首次整图创建、云层映射与未知状态回退。新增 MG_DELTA。

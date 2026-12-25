@@ -54,3 +54,9 @@ MobileGlues-cpp/gl/buffer.cpp 使用宽度至多 8192 的二维纹理模拟纹�
 Q14F 已显示正常。MG_TEXEL_LIMIT 返回原值 0、模拟容量 1048576。移动 543 帧耗时 33.820 秒，平均 16.06 FPS，P95 为 139.5 ms，97 帧超过 100 ms。单窗口平均每帧最多 91.8 次局部上传，耗时 12.736 ms。CPU 计时不含全部异步 GPU 成本。JVM 最大堆 5456 MiB，年轻代回收后曾记录 501 MiB，低比例不能单独判断性能瓶颈。
 
 MG 2.0.22 参考实现 gl/buffer.cpp 的 glBufferSubData 经 mg_tbo_refresh_if_backing 调用 mg_tbo_emulated_upload，已挂接的纹理可能每次小写入都重新分配、逐行上传整图。Q14G 保留视图创建，记录第 15 号纹理单元上的 RGBA32UI 视图。对完整行布局且对齐的修改，向 GLES 写原缓冲和对应纹素，拆成首行、中段和末行，恢复绑定。非默认解包布局、未识别视图等交还 MG。MG_DELTA 的 full_equiv_MiB 为按全图重传推算的等效量，并非硬件实测。检查 partial 命中与画面正确性后再判断收益。
+
+## Q14H · 复用地形视图
+
+Q14G 在 48.406 秒移动窗口内平均 16.05 FPS，P95 158.50 ms，134/777 帧超过 100 ms。全程 MG_DELTA 增量 0，回退 26291。入口已加载，旧计数无法区分回退原因。约 45 秒窗口仅 5.96 FPS、每帧 118 次上传，约 72 秒窗口恢复到 46.57 FPS、每帧 3.9 次上传。Java 当时曾提交 1312/5456 MiB，低占用本身不足以判定堆限制。
+
+26.4.1 的 GlCommandEncoder 从 uniform 取 texture，从当前 slice 取 buffer，分别调用 glBindTexture 和 glTexBuffer。相同纹理名能对应多个缓冲区，旧表会清除前一个关联。MG 的 glTexBuffer 又会做整图快照。Q14H 放弃依赖外部纹理名，在首次视图请求时查询实际存储大小并为符合布局的缓冲区建立独立视图。局部更新暂存并恢复解包参数，COPY_WRITE 复制后下次使用重建，缓冲区删除时释放。上限 16 个视图，超限沿用 MG。观察 MG_HEAPS 的 reuse、rebuild、no_view、unsupported_size、capacity、invalid_range、unpack_restored。结合 MG_DELTA 与进程占用评估是否保留。
