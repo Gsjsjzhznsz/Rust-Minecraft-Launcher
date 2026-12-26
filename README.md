@@ -3,7 +3,7 @@
 [![CI](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/ci.yml)
 [![Pages](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/pages.yml/badge.svg)](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/pages.yml)
 
-**业界第一个 Rust 核心 + 五端同构的 Minecraft: Java Edition 启动器（立项代号 Quartz）。**
+**业界首个 Android Rust核心 + iOS C核心 的Minecraft Java Edition 启动器，立项代号：Quartz**
 
 > **非官方声明（Minecraft EULA 合规）**：Quartz 是独立的非官方第三方启动器，
 > 与 Mojang Studios / Microsoft / Xbox Game Studios 无任何从属或合作关系。
@@ -15,8 +15,10 @@
 > 见 [docs/EULA_COMPLIANCE.md](docs/EULA_COMPLIANCE.md)，
 > 第三方许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-方案 A 架构：Tauri 2 / 系统 WebView UI（ui-pack 可实时热更）+ Rust 启动器核心
-+ 各端原生游戏表面。目标平台：Android / iOS / macOS (ARM) / Windows (ARM) / 鸿蒙 NEXT。
+全新重构的Quartz架构，致力于：轻量、高效、兼容
+部分依赖、库参考Amethyst-iOS、Air、Prisma2启动器
+目标平台：Android / iOS / macOS (ARM) / Windows (ARM) / 鸿蒙 NEXT。
+目前使用：前端 Webview + Rust，Android后端Rust架构 iOS后端C架构
 
 设计依据来自五家竞品的调研：PojavLauncher（已归档→Amethyst）、FCL、参照启动器、
 Prism Launcher、Amethyst-iOS（Pojav_iOS 继任），以及 Rust 侧先例 Modrinth App（Theseus）
