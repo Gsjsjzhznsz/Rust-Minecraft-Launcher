@@ -28,12 +28,30 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include <math.h>
 
-// 引擎宿主导出（crates/sunrise-embed lib.rs，#[no_mangle] pub extern "C"）。
+// 动态绑定表：运行期由 sunrise_bridge.rs 在 dlopen(libsunrise_embed.dylib) 成功后注入，
+// 彻底解除主二进制对静态 libsunrise_embed.a / sunrise-disabled.c 桩的链接依赖。
 // phase 口径 0=Began 1=Moved 2=Ended 3=Cancelled；坐标为物理像素。
-extern void sunrise_embed_touch(float x, float y, int phase, long pointer_id);
-extern void sunrise_embed_scroll(float x, float y, float steps);
-extern void sunrise_embed_turn(float dyaw, float dpitch);
-extern void sunrise_embed_key(const char *name, int pressed);
+typedef void (*quartz_embed_touch_fn)(float x, float y, int phase, long pointer_id);
+typedef void (*quartz_embed_scroll_fn)(float x, float y, float steps);
+typedef void (*quartz_embed_turn_fn)(float dyaw, float dpitch);
+typedef void (*quartz_embed_key_fn)(const char *name, int pressed);
+
+static quartz_embed_touch_fn g_embed_touch = NULL;
+static quartz_embed_scroll_fn g_embed_scroll = NULL;
+static quartz_embed_turn_fn g_embed_turn = NULL;
+static quartz_embed_key_fn g_embed_key = NULL;
+
+void quartz_sunrise_ui_bind_api(
+    quartz_embed_touch_fn touch_fn,
+    quartz_embed_scroll_fn scroll_fn,
+    quartz_embed_turn_fn turn_fn,
+    quartz_embed_key_fn key_fn)
+{
+    g_embed_touch = touch_fn;
+    g_embed_scroll = scroll_fn;
+    g_embed_turn = turn_fn;
+    g_embed_key = key_fn;
+}
 
 // 触摸序号发生器（触摸事件仅主线程回调 → 无竞态）。
 static long g_sunrise_touch_seq = 0;
@@ -92,20 +110,20 @@ static long g_sunrise_touch_seq = 0;
         if (phase == 1) {
             float steps = (float)((p0.y - p.y) / 48.0);
             if (fabsf(steps) >= 0.25f) {
-                sunrise_embed_scroll(px, py, steps);
+                if (g_embed_scroll) g_embed_scroll(px, py, steps);
                 [self.touchMeta setObject:[NSValue valueWithCGPoint:p] forKey:idNum];
             }
         }
     } else if (p0.x * scale < self.bounds.size.width * 0.5f) {
         // 左半屏 → 鼠标指针（菜单/界面/点击）。
-        sunrise_embed_touch(px, py, phase, idNum.longValue);
+        if (g_embed_touch) g_embed_touch(px, py, phase, idNum.longValue);
     } else {
         // 右半屏拖动 → 视角（度）：引擎 apply_player_turn 的桌面口径。
         if (phase == 1) {
             float dx = (float)(p.x - p0.x);
             float dy = (float)(p.y - p0.y);
             if (dx != 0.0f || dy != 0.0f) {
-                sunrise_embed_turn(dx * 0.5f, -dy * 0.5f);
+                if (g_embed_turn) g_embed_turn(dx * 0.5f, -dy * 0.5f);
                 [self.touchMeta setObject:[NSValue valueWithCGPoint:p] forKey:idNum];
             }
         }

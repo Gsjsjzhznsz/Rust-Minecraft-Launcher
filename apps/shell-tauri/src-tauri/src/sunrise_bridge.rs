@@ -16,6 +16,12 @@ extern "C" {
     fn quartz_sunrise_ui_layer() -> *mut c_void;
     fn quartz_sunrise_ui_stop() -> c_int;
     fn quartz_sunrise_ui_size(out_w: *mut f64, out_h: *mut f64) -> c_int;
+    fn quartz_sunrise_ui_bind_api(
+        touch: embed_ffi::FnTouch,
+        scroll: embed_ffi::FnScroll,
+        turn: embed_ffi::FnTurn,
+        key: embed_ffi::FnKey,
+    );
     fn quartz_ios_install_crash_hooks(stage: *const c_char);
     fn quartz_ios_redirect_stderr(path: *const c_char);
     fn quartz_ios_set_log_file(path: *const c_char);
@@ -49,6 +55,7 @@ mod embed_ffi {
     ) -> c_int;
     pub type FnStop = unsafe extern "C" fn() -> c_int;
     pub type FnStatus = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
+    pub type FnTouch = unsafe extern "C" fn(f32, f32, c_int, libc::c_long);
     pub type FnKey = unsafe extern "C" fn(*const c_char, c_int);
     pub type FnTurn = unsafe extern "C" fn(f32, f32);
     pub type FnScroll = unsafe extern "C" fn(f32, f32, f32);
@@ -60,6 +67,7 @@ mod embed_ffi {
         pub start: FnStart,
         pub stop: FnStop,
         pub status: FnStatus,
+        pub touch: FnTouch,
         pub key: FnKey,
         pub turn: FnTurn,
         pub scroll: FnScroll,
@@ -116,6 +124,7 @@ mod embed_ffi {
             start: sym!("sunrise_embed_start"),
             stop: sym!("sunrise_embed_stop"),
             status: sym!("sunrise_embed_status"),
+            touch: sym!("sunrise_embed_touch"),
             key: sym!("sunrise_embed_key"),
             turn: sym!("sunrise_embed_turn"),
             scroll: sym!("sunrise_embed_scroll"),
@@ -124,7 +133,11 @@ mod embed_ffi {
             set_log_file: sym!("sunrise_embed_set_log_file"),
         };
         let _ = API.set(api);
-        Ok(API.get().unwrap())
+        let loaded = API.get().unwrap();
+        unsafe {
+            super::quartz_sunrise_ui_bind_api(loaded.touch, loaded.scroll, loaded.turn, loaded.key);
+        }
+        Ok(loaded)
     }
 }
 

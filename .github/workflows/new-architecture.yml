@@ -288,11 +288,6 @@ jobs:
           compression-level: 1
           if-no-files-found: error
 
-      - name: 仅链接 Sunrise 禁用接口（不编译引擎）
-        run: |
-          DIR=apps/shell-tauri/src-tauri/gen/apple/Externals/arm64/Release
-          xcrun --sdk iphoneos clang -target arm64-apple-ios14.0 -c scripts/ios-tools/sunrise-disabled.c -o "$RUNNER_TEMP/disabled.o"
-          xcrun libtool -static -o "$DIR/libsunrise_embed.a" "$RUNNER_TEMP/disabled.o"
       # ---- Xcode 工程 + 构建 ----
       - name: xcodegen 生成工程
         run: |
