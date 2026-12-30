@@ -352,8 +352,18 @@ pub fn android_engine_installed() -> bool {
     false
 }
 
-/// 确保 Android Sunrise 原生引擎已就绪：优先复用随包内置，否则从 runtime-assets 在线下载解压。
-pub async fn ensure_android_engine(client: &reqwest::Client) -> Result<PathBuf> {
+fn fmt_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// 确保 Android 原生引擎已就绪：优先复用随包内置，否则从 runtime-assets 在线下载解压（带实时进度与任务中心上报）。
+pub async fn ensure_android_engine_with_progress<F>(
+    client: &reqwest::Client,
+    mut on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, Option<u64>),
+{
     if let Some(lib_dir) = crate::paths::native_lib_dir() {
         if lib_dir.join("libsunrise_native.so").is_file() {
             return Ok(lib_dir);
@@ -366,13 +376,49 @@ pub async fn ensure_android_engine(client: &reqwest::Client) -> Result<PathBuf> 
         return Ok(dst);
     }
     std::fs::create_dir_all(&dst)?;
-    let bytes = crate::mirror::get_bytes(client, ANDROID_ENGINE_URL).await?;
-    extract_android_engine_zip(&bytes, &dst)?;
+    let task_id = "rustmc-engine-android";
+    let tasks = crate::game::TaskSystem::global();
+    tasks.begin(task_id, "runtime", "下载 Rust 26.3 Android 引擎");
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let bytes = match crate::mirror::get_bytes_with_progress(client, ANDROID_ENGINE_URL, |done, total| {
+        on_progress(done, total);
+        let finished = total.map(|t| done >= t).unwrap_or(false);
+        if finished || last_emit.elapsed() >= std::time::Duration::from_millis(180) {
+            last_emit = std::time::Instant::now();
+            let (pct, stage) = match total {
+                Some(t) if t > 0 => (
+                    (done as f64 / t as f64 * 90.0).min(90.0),
+                    format!("下载引擎 {} / {}", fmt_mb(done), fmt_mb(t)),
+                ),
+                _ => (10.0, format!("下载引擎 {}", fmt_mb(done))),
+            };
+            tasks.update(task_id, &stage, pct);
+        }
+    })
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => {
+            tasks.fail(task_id, &e.to_string());
+            return Err(e);
+        }
+    };
+    tasks.update(task_id, "解压 Android 引擎…", 95.0);
+    if let Err(e) = extract_android_engine_zip(&bytes, &dst) {
+        tasks.fail(task_id, &e.to_string());
+        return Err(e);
+    }
+    tasks.finish(task_id, "Rust 26.3 Android 引擎已就绪");
     crate::eventlog::event(
         "INST",
         &format!("Sunrise Android 引擎已下载并解压至 {}", dst.display()),
     );
     Ok(dst)
+}
+
+/// 确保 Android Sunrise 原生引擎已就绪：优先复用随包内置，否则从 runtime-assets 在线下载解压。
+pub async fn ensure_android_engine(client: &reqwest::Client) -> Result<PathBuf> {
+    ensure_android_engine_with_progress(client, |_, _| {}).await
 }
 
 /// iOS Sunrise 26.3 原生引擎包（libsunrise_embed.dylib）。
@@ -425,8 +471,14 @@ fn decompress_qzt_xz_to_file(xz_bytes: &[u8], dst_part: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 确保派生结构表包已缓存到本地（优先下载 XZ 压缩包 ~1.6 MB 并流式解压，失败时回退未压缩 QZT1）。
-pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
+/// 确保派生结构表包已缓存到本地（优先下载 XZ 压缩包并流式解压，失败时回退未压缩 QZT1；带实时进度与任务中心上报）。
+pub async fn ensure_tables_bundle_with_progress<F>(
+    client: &reqwest::Client,
+    mut on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, Option<u64>),
+{
     let dst = tables_bundle_path();
     if dst.is_file() && has_valid_qzt_file(&dst) {
         return Ok(dst);
@@ -435,9 +487,30 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = dst.with_extension("qzt.part");
+    let task_id = "rustmc-tables-26-3";
+    let tasks = crate::game::TaskSystem::global();
+    tasks.begin(task_id, "runtime", "下载 Rust 26.3 派生结构表（QZT1）");
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
-    match crate::mirror::get_bytes(client, TABLES_BUNDLE_XZ_URL).await {
+    match crate::mirror::get_bytes_with_progress(client, TABLES_BUNDLE_XZ_URL, |done, total| {
+        on_progress(done, total);
+        let finished = total.map(|t| done >= t).unwrap_or(false);
+        if finished || last_emit.elapsed() >= std::time::Duration::from_millis(150) {
+            last_emit = std::time::Instant::now();
+            let (pct, stage) = match total {
+                Some(t) if t > 0 => (
+                    (done as f64 / t as f64 * 85.0).min(85.0),
+                    format!("下载压缩表包 {} / {}", fmt_mb(done), fmt_mb(t)),
+                ),
+                _ => (10.0, format!("下载压缩表包 {}", fmt_mb(done))),
+            };
+            tasks.update(task_id, &stage, pct);
+        }
+    })
+    .await
+    {
         Ok(xz_bytes) => {
+            tasks.update(task_id, "流式解压派生结构表…", 92.0);
             let tmp_clone = tmp.clone();
             let res = tokio::task::spawn_blocking(move || {
                 decompress_qzt_xz_to_file(&xz_bytes, &tmp_clone)
@@ -446,6 +519,7 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
             .map_err(|e| Error::Other(format!("sunrise: 解压任务异常：{e}")))?;
             if let Ok(()) = res {
                 std::fs::rename(&tmp, &dst)?;
+                tasks.finish(task_id, "派生结构表已就绪");
                 return Ok(dst);
             }
             let _ = std::fs::remove_file(&tmp);
@@ -456,15 +530,44 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
         }
     }
 
-    let bytes = crate::mirror::get_bytes(client, TABLES_BUNDLE_URL).await?;
+    last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let bytes = match crate::mirror::get_bytes_with_progress(client, TABLES_BUNDLE_URL, |done, total| {
+        on_progress(done, total);
+        let finished = total.map(|t| done >= t).unwrap_or(false);
+        if finished || last_emit.elapsed() >= std::time::Duration::from_millis(180) {
+            last_emit = std::time::Instant::now();
+            let (pct, stage) = match total {
+                Some(t) if t > 0 => (
+                    (done as f64 / t as f64 * 95.0).min(95.0),
+                    format!("下载未压缩表包 {} / {}", fmt_mb(done), fmt_mb(t)),
+                ),
+                _ => (15.0, format!("下载未压缩表包 {}", fmt_mb(done))),
+            };
+            tasks.update(task_id, &stage, pct);
+        }
+    })
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => {
+            tasks.fail(task_id, &e.to_string());
+            return Err(e);
+        }
+    };
     if !is_valid_qzt_header(&bytes) {
-        return Err(Error::Other(
-            "sunrise: 下载的派生表包魔数无效（期望 QZT1），请检查 runtime-assets 发布状态".into(),
-        ));
+        let err = "sunrise: 下载的派生表包魔数无效（期望 QZT1），请检查 runtime-assets 发布状态";
+        tasks.fail(task_id, err);
+        return Err(Error::Other(err.into()));
     }
     std::fs::write(&tmp, &bytes)?;
     std::fs::rename(&tmp, &dst)?;
+    tasks.finish(task_id, "派生结构表已就绪");
     Ok(dst)
+}
+
+/// 确保派生结构表包已缓存到本地（优先下载 XZ 压缩包 ~1.6 MB 并流式解压，失败时回退未压缩 QZT1）。
+pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
+    ensure_tables_bundle_with_progress(client, |_, _| {}).await
 }
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
@@ -534,9 +637,15 @@ pub fn ios_engine_installed() -> bool {
     ios_engine_up_to_date(&ios_engine_dir())
 }
 
-/// 确保 iOS Sunrise 动态引擎已下载解压至 `<game_root>/sunrise/engine/libsunrise_embed.dylib`。
+/// 确保 iOS 动态引擎已下载解压至 `<game_root>/sunrise/engine/libsunrise_embed.dylib`（带实时进度与任务中心上报）。
 /// 若设备上残留无版本戳或旧版本戳的 dylib，会自动重新下载最新引擎包覆盖。
-pub async fn ensure_ios_engine(client: &reqwest::Client) -> Result<PathBuf> {
+pub async fn ensure_ios_engine_with_progress<F>(
+    client: &reqwest::Client,
+    mut on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, Option<u64>),
+{
     let dst = ios_engine_dir();
     let home = dir().join("home");
     if ios_engine_up_to_date(&dst) {
@@ -544,10 +653,41 @@ pub async fn ensure_ios_engine(client: &reqwest::Client) -> Result<PathBuf> {
         return Ok(dst);
     }
     std::fs::create_dir_all(&dst)?;
-    let bytes = crate::mirror::get_bytes(client, IOS_ENGINE_URL).await?;
-    extract_ios_engine_zip(&bytes, &dst)?;
+    let task_id = "rustmc-engine-ios";
+    let tasks = crate::game::TaskSystem::global();
+    tasks.begin(task_id, "runtime", "下载 Rust 26.3 iOS 引擎");
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let bytes = match crate::mirror::get_bytes_with_progress(client, IOS_ENGINE_URL, |done, total| {
+        on_progress(done, total);
+        let finished = total.map(|t| done >= t).unwrap_or(false);
+        if finished || last_emit.elapsed() >= std::time::Duration::from_millis(180) {
+            last_emit = std::time::Instant::now();
+            let (pct, stage) = match total {
+                Some(t) if t > 0 => (
+                    (done as f64 / t as f64 * 90.0).min(90.0),
+                    format!("下载引擎 {} / {}", fmt_mb(done), fmt_mb(t)),
+                ),
+                _ => (10.0, format!("下载引擎 {}", fmt_mb(done))),
+            };
+            tasks.update(task_id, &stage, pct);
+        }
+    })
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => {
+            tasks.fail(task_id, &e.to_string());
+            return Err(e);
+        }
+    };
+    tasks.update(task_id, "解压 iOS 引擎…", 95.0);
+    if let Err(e) = extract_ios_engine_zip(&bytes, &dst) {
+        tasks.fail(task_id, &e.to_string());
+        return Err(e);
+    }
     std::fs::write(dst.join(IOS_ENGINE_VERSION_FILE), IOS_ENGINE_VERSION)?;
     let _ = clear_stale_mod_content_cache(&home, true);
+    tasks.finish(task_id, "Rust 26.3 iOS 引擎已就绪");
     crate::eventlog::event(
         "INST",
         &format!(
@@ -557,6 +697,12 @@ pub async fn ensure_ios_engine(client: &reqwest::Client) -> Result<PathBuf> {
         ),
     );
     Ok(dst)
+}
+
+/// 确保 iOS Sunrise 动态引擎已下载解压至 `<game_root>/sunrise/engine/libsunrise_embed.dylib`。
+/// 若设备上残留无版本戳或旧版本戳的 dylib，会自动重新下载最新引擎包覆盖。
+pub async fn ensure_ios_engine(client: &reqwest::Client) -> Result<PathBuf> {
+    ensure_ios_engine_with_progress(client, |_, _| {}).await
 }
 
 fn extract_ios_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {

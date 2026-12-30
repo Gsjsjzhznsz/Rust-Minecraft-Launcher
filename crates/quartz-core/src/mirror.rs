@@ -166,6 +166,19 @@ const GH_PROXIES: &[&str] = &[
     "https://ghfast.top",
     "https://gh-proxy.com",
     "https://ghproxy.net",
+    "https://gh-proxy.org",
+];
+
+/// 所有需要套加速源的 GitHub 资源域名前缀。
+const GH_ORIGINS: &[&str] = &[
+    "https://raw.githubusercontent.com/",
+    "https://github.com/",
+    "https://release-assets.githubusercontent.com/",
+    "https://objects.githubusercontent.com/",
+    "https://codeload.github.com/",
+    "https://gist.githubusercontent.com/",
+    "https://gist.github.com/",
+    "https://avatars.githubusercontent.com/",
 ];
 
 /// Mojang / Modloader 官方源国内镜像（BMCLAPI，对标 FCL `BMCLAPIDownloadProvider`）。
@@ -234,8 +247,6 @@ fn candidates_all(url: &str) -> Vec<String> {
     const FORGECDN_EDGE: &str = "https://edge.forgecdn.net/";
     const FORGECDN_MEDIAFILEZ: &str = "https://mediafilez.forgecdn.net/";
     const FORGECDN_MEDIA: &str = "https://media.forgecdn.net/";
-    const GH_RAW: &str = "https://raw.githubusercontent.com/";
-    const GH_MAIN: &str = "https://github.com/";
 
     let mut out: Vec<String> = Vec::new();
     let mut push = |u: String| {
@@ -296,7 +307,7 @@ fn candidates_all(url: &str) -> Vec<String> {
     {
         push(format!("{MCIM_CDN}/{rest}"));
         push(url.to_string());
-    } else if url.starts_with(GH_RAW) || url.starts_with(GH_MAIN) {
+    } else if GH_ORIGINS.iter().any(|prefix| url.starts_with(prefix)) {
         for p in GH_PROXIES {
             push(format!("{p}/{url}"));
         }
@@ -453,14 +464,32 @@ pub async fn get_text_fast(client: &reqwest::Client, url: &str) -> Result<String
     Err(last_err.unwrap_or_else(|| Error::Other("获取元数据失败".into())))
 }
 
-/// 按候选列表取全量字节。
-pub async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+/// 按候选列表取全量字节，并在每个分片回调 `(已下载字节, 总字节 Option<u64>)`。
+pub async fn get_bytes_with_progress<F>(
+    client: &reqwest::Client,
+    url: &str,
+    mut on_progress: F,
+) -> Result<Vec<u8>>
+where
+    F: FnMut(u64, Option<u64>),
+{
     let mut resp = get_stream(client, url).await?;
-    let mut data: Vec<u8> = Vec::new();
+    let total = resp.content_length();
+    let mut data: Vec<u8> = total
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| Vec::with_capacity(n.min(64 * 1024 * 1024)))
+        .unwrap_or_default();
+    on_progress(0, total);
     while let Some(chunk) = next_chunk(&mut resp).await? {
         data.extend_from_slice(&chunk);
+        on_progress(data.len() as u64, total);
     }
     Ok(data)
+}
+
+/// 按候选列表取全量字节。
+pub async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+    get_bytes_with_progress(client, url, |_, _| {}).await
 }
 
 #[cfg(test)]
@@ -511,21 +540,21 @@ mod tests {
     fn github_release_mirror_first_direct_last() {
         let url = "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz";
         let c = candidates(url);
-        assert_eq!(c.len(), 5, "4 镜像 + 1 直连");
+        assert_eq!(c.len(), GH_PROXIES.len() + 1, "全部 GitHub 加速镜像 + 1 直连");
         assert!(c[0].starts_with("https://github.akams.cn/https://github.com/"));
         assert!(c[1].starts_with("https://ghfast.top/https://github.com/"));
         assert!(c[2].starts_with("https://gh-proxy.com/"));
         assert!(c[3].starts_with("https://ghproxy.net/"));
-        assert_eq!(c[4], url);
+        assert_eq!(c.last().map(String::as_str), Some(url));
     }
 
     #[test]
     fn github_raw_mirror_first() {
         let url = "https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libvgpu.so";
         let c = candidates(url);
-        assert_eq!(c.len(), 5);
+        assert_eq!(c.len(), GH_PROXIES.len() + 1);
         assert!(c[0].contains("github.akams.cn/https://raw.githubusercontent.com/"));
-        assert_eq!(c[4], url);
+        assert_eq!(c.last().map(String::as_str), Some(url));
     }
 
     #[test]
@@ -577,6 +606,21 @@ mod tests {
             candidates(nf)[0],
             "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml"
         );
+    }
+
+    #[test]
+    fn github_all_asset_hosts_get_proxies() {
+        for url in [
+            "https://objects.githubusercontent.com/github-production-release-asset/foo.zip",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/bar.qzt.xz",
+            "https://codeload.github.com/NativeCraftLauncherRust/NCLR-Android/tar.gz/main",
+            "https://gist.githubusercontent.com/user/id/raw/file.json",
+        ] {
+            let cands = candidates_all(url);
+            assert!(cands.len() > 1, "expected proxies for {url}");
+            assert!(cands[0].starts_with("https://github.akams.cn/"));
+            assert_eq!(cands.last().map(String::as_str), Some(url));
+        }
     }
 
     #[test]

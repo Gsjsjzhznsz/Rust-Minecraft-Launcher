@@ -227,14 +227,26 @@ fn android_launch(resources: &str, home: &str, game_dir: &str) -> Result<(), Str
 /// 启动 Sunrise 26.3（安卓 = NativeActivity；其它平台 stub 报错 ——
 /// 单按钮 UI 按平台分派，iOS 走 sunrise_embed_launch，桌面走 sunrise_launch）。
 #[tauri::command]
-pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
+pub async fn sunrise_native_launch(
+    #[allow(unused_variables)] app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
         if !quartz_core::sunrise::android_engine_installed() {
             let client = quartz_core::meta::http_client();
-            quartz_core::sunrise::ensure_android_engine(&client)
-                .await
-                .map_err(|e| format!("Sunrise 原生引擎下载失败：{e}"))?;
+            let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            quartz_core::sunrise::ensure_android_engine_with_progress(&client, |done, total| {
+                crate::emit_sunrise_byte_progress(
+                    &app,
+                    &mut last_emit,
+                    "下载 Rust 26.3 Android 引擎",
+                    "sunrise-android-arm64.zip",
+                    done,
+                    total,
+                );
+            })
+            .await
+            .map_err(|e| format!("Rust 26.3 原生引擎下载失败：{e}"))?;
         }
         let resources = prepared_root()?;
         let home = quartz_core::sunrise::dir().join("home");

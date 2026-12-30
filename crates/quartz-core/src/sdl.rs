@@ -165,15 +165,11 @@ pub async fn ensure_installed() -> Result<()> {
 /// 流式下载（Content-Length 进度日志）。reqwest/io/zip 错误经 thiserror
 /// #[from] 自动转换；自检项（包过小）手动 Error::Other。
 async fn download_to(client: &reqwest::Client, url: &str, dest: &PathBuf) -> Result<()> {
-    let resp = client.get(url).send().await?;
-    if !resp.status().is_success() {
-        return Err(Error::Other(format!("HTTP {}", resp.status())));
-    }
+    let mut stream = crate::mirror::get_stream_direct(client, url).await?;
     let mut file = std::fs::File::create(dest)?;
-    let mut stream = resp;
     use std::io::Write;
     let mut total = 0u64;
-    while let Some(chunk) = stream.chunk().await? {
+    while let Some(chunk) = crate::mirror::next_chunk(&mut stream).await? {
         file.write_all(&chunk)?;
         total += chunk.len() as u64;
     }
