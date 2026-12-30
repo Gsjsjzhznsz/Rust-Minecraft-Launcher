@@ -62,14 +62,14 @@
       </span>
     {/if}
     {#if crashState.latest?.engine}
-      <span class="badge">{crashState.latest.engine === "sunrise" ? "Sunrise" : "Java"}</span>
+      <span class="badge">{crashState.latest.engine === "sunrise" ? "Rust 26.3" : "Java"}</span>
     {/if}
     {#if crashState.latest?.recoveredFromPrevious}
       <span class="badge sev-fatal">上次闪退恢复</span>
     {/if}
     <span class="title-spacer"></span>
     <button class="btn btn-sm btn-ghost" disabled={crashState.analyzing} onclick={() => void analyzeLatestCrash("java", false)}>分析 Java</button>
-    <button class="btn btn-sm btn-ghost" disabled={crashState.analyzing} onclick={() => void analyzeLatestCrash("sunrise", false)}>分析 Sunrise</button>
+    <button class="btn btn-sm btn-ghost" disabled={crashState.analyzing} onclick={() => void analyzeLatestCrash("sunrise", false)}>分析 Rust 26.3</button>
     <button class="btn btn-sm btn-ghost" onclick={() => void loadCrashHistory()}>刷新</button>
   </div>
 
