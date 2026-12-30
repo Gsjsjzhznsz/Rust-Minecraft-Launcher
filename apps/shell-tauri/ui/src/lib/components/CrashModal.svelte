@@ -80,7 +80,7 @@
             {SEV_LABEL[report.severity] ?? report.severity}
           </span>
           <span class="cm-badge engine-{isSunrise ? 'sunrise' : 'java'}">
-            {isSunrise ? "Sunrise 引擎" : "Java 版"}
+            {isSunrise ? "Rust 26.3 引擎" : "Java 版"}
           </span>
           {#if report.recoveredFromPrevious}
             <span class="cm-badge recovered">上次闪退自动捕获</span>

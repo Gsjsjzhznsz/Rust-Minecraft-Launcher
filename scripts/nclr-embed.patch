@@ -509,6 +509,21 @@ index 513ada03..8062d0d2 100644
                  true,
              )
              .map_err(AdapterFailure::CannotPresent)?,
+diff --git a/crates/horizon-client-render/src/options_ui_pages.rs b/crates/horizon-client-render/src/options_ui_pages.rs
+index 986e8d6a..d12e8fb3 100644
+--- a/crates/horizon-client-render/src/options_ui_pages.rs
++++ b/crates/horizon-client-render/src/options_ui_pages.rs
+@@ -140,10 +140,6 @@ impl OptionsUi {
+             ),
+             Row::Buttons(agent, Some(self.extra_button(s, crate::extras::Item::NoAi))),
+             Row::Buttons(open("horizon.mods.browse", Page::ModBrowser), None),
+-            Row::Buttons(
+-                open("nclr.account.title", Page::Account),
+-                Some(open("nclr.resource.title", Page::ResourceCenter)),
+-            ),
+         ];
+         self.added_entries(&mut rows);
+         rows
 diff --git a/crates/horizon-client/src/embed.rs b/crates/horizon-client/src/embed.rs
 new file mode 100644
 index 00000000..bed9b37f
@@ -1054,6 +1069,19 @@ index 77776432..ce8d9016 100644
  pub mod game;
  /// The deterministic commands microbenchmark harness, for its example only:
  /// not part of the shipped game or the mod surface.
+diff --git a/crates/horizon-client/src/title/preset_buttons.rs b/crates/horizon-client/src/title/preset_buttons.rs
+index b5e91296..bc9b58e0 100644
+--- a/crates/horizon-client/src/title/preset_buttons.rs
++++ b/crates/horizon-client/src/title/preset_buttons.rs
+@@ -155,7 +155,7 @@ impl Title {
+                             if lang::code().starts_with("zh") {
+                                 "返回启动器".to_owned()
+                             } else {
+-                                "Back to NCLR".to_owned()
++                                "Back to Quartz".to_owned()
+                             }
+                         } else {
+                             lang::get_or("menu.quit", "Quit Game")
 diff --git a/crates/horizon-game/src/lib.rs b/crates/horizon-game/src/lib.rs
 index 34c1a496..d1a79f95 100644
 --- a/crates/horizon-game/src/lib.rs

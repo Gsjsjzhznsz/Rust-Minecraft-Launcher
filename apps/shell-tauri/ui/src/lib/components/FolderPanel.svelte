@@ -20,7 +20,7 @@
   ];
 
   const sunriseFolders: { name: string; sub: string; icon: string }[] = [
-    { name: "Sunrise 目录", sub: "game", icon: "folder" },
+    { name: "Rust 26.3 目录", sub: "game", icon: "folder" },
     { name: "模组", sub: "game/mods", icon: "grid" },
     { name: "资源包", sub: "game/resourcepacks", icon: "layers" },
     { name: "光影包", sub: "game/shaderpacks", icon: "cube" },
@@ -86,7 +86,7 @@
     </div>
     <div class="chip-row">
       <button class="chip" class:active={scope === "java"} onclick={() => (scope = "java")}>Java 版</button>
-      <button class="chip" class:active={scope === "sunrise"} onclick={() => (scope = "sunrise")}>Rust 26.3 (Sunrise)</button>
+      <button class="chip" class:active={scope === "sunrise"} onclick={() => (scope = "sunrise")}>Rust 26.3</button>
     </div>
     <div class="folder-path-line">{fullPath(scope === "sunrise" ? "game" : "")}</div>
     <div class="folder-list">

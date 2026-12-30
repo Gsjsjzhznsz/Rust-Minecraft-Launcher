@@ -73,7 +73,7 @@ pub fn content_dir(kind: ContentKind, instance_dir: Option<&Path>) -> PathBuf {
     if kind == ContentKind::Mods {
         if let Some(inst) = instance_dir {
             if crate::sunrise::is_game_dir(inst) {
-                return inst.join("sunrise-mods");
+                return inst.join("horizon-mods");
             }
         }
     }

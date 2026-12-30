@@ -469,7 +469,7 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.30-nclr-horizon-26.3";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.30-horizon-26.3-clean";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
@@ -479,10 +479,10 @@ const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 const IOS_MOD_CONTENT_CACHE_VERSION: &str = "2026.12.30-nclr-horizon-26.3";
 const IOS_MOD_CONTENT_CACHE_VERSION_FILE: &str = ".quartz-mod-content-version";
 
-/// 若 `<home>/.sunrise-cache/mod-content` 存在且版本戳过期（或缺失），删除之以便
+/// 若 `<home>/.horizon-cache/mod-content` 存在且版本戳过期（或缺失），删除之以便
 /// Sunrise 启动时重新生成与当前引擎 ABI 匹配的 `gameplay-facts.json`。
 fn clear_stale_mod_content_cache(home: &Path, force: bool) -> bool {
-    let cache_root = home.join(".sunrise-cache");
+    let cache_root = home.join(".horizon-cache");
     let mod_content = cache_root.join("mod-content");
     let stamp = cache_root.join(IOS_MOD_CONTENT_CACHE_VERSION_FILE);
     let up_to_date = std::fs::read_to_string(&stamp)
@@ -1243,8 +1243,8 @@ pub fn ensure_gameplay_facts_sound_identity(resources_root: &Path) -> Result<boo
     }
 
     std::fs::rename(&tmp, &path)?;
-    // 同步清理 home/.sunrise-cache/mod-content，迫使引擎基于补齐后的 vanilla gameplay-facts.json 重建合并缓存。
-    let mod_content_cache = dir().join("home").join(".sunrise-cache").join("mod-content");
+    // 同步清理 home/.horizon-cache/mod-content，迫使引擎基于补齐后的 vanilla gameplay-facts.json 重建合并缓存。
+    let mod_content_cache = dir().join("home").join(".horizon-cache").join("mod-content");
     if mod_content_cache.exists() {
         let _ = std::fs::remove_dir_all(&mod_content_cache);
     }
@@ -2626,7 +2626,7 @@ pub fn sync_active_account(game_dir: &Path) -> Option<String> {
         return None;
     }
     let _ = std::fs::create_dir_all(game_dir);
-    let _ = std::fs::write(game_dir.join("sunrise-player.txt"), format!("{name}\n"));
+    let _ = std::fs::write(game_dir.join("horizon-player.txt"), format!("{name}\n"));
     Some(name.to_string())
 }
 
@@ -2878,8 +2878,18 @@ fn scan_shader_packs(game_dir: &Path) -> Vec<String> {
 pub fn load_options(game_dir: &Path) -> SunriseOptions {
     let mut o = SunriseOptions::default();
     let opt = parse_kv_file(&game_dir.join("options.txt"));
-    let gfx = parse_kv_file(&game_dir.join("sunrise-graphics.txt"));
-    let ext = parse_kv_file(&game_dir.join("sunrise-extras.txt"));
+    let gfx_path = game_dir.join("horizon-graphics.txt");
+    let gfx = if gfx_path.is_file() {
+        parse_kv_file(&gfx_path)
+    } else {
+        parse_kv_file(&game_dir.join("horizon-graphics.txt"))
+    };
+    let ext_path = game_dir.join("horizon-extras.txt");
+    let ext = if ext_path.is_file() {
+        parse_kv_file(&ext_path)
+    } else {
+        parse_kv_file(&game_dir.join("horizon-extras.txt"))
+    };
 
     // options.txt
     o.render_distance = parse_u32(&opt, "renderDistance", o.render_distance).clamp(2, 128);
@@ -3048,7 +3058,7 @@ pub fn save_options(game_dir: &Path, o: &SunriseOptions) -> Result<()> {
     )?;
 
     update_kv_file(
-        &game_dir.join("sunrise-graphics.txt"),
+        &game_dir.join("horizon-graphics.txt"),
         &[
             ("preset", o.preset.clone()),
             ("lodDistance", o.lod_distance.min(512).to_string()),
@@ -3083,7 +3093,7 @@ pub fn save_options(game_dir: &Path, o: &SunriseOptions) -> Result<()> {
     )?;
 
     update_kv_file(
-        &game_dir.join("sunrise-extras.txt"),
+        &game_dir.join("horizon-extras.txt"),
         &[
             ("fullbright", b(o.fullbright)),
             ("dynamicLights", b(o.dynamic_lights)),
@@ -3362,7 +3372,7 @@ fn update_sunrise_mods_txt<F>(game_dir: &Path, mut update: F)
 where
     F: FnMut(&mut Vec<String>),
 {
-    let list_path = game_dir.join("sunrise-mods.txt");
+    let list_path = game_dir.join("horizon-mods.txt");
     let orig = std::fs::read_to_string(&list_path).unwrap_or_default();
     let mut lines: Vec<String> = orig.lines().map(str::to_string).collect();
     let before = lines.clone();
@@ -3399,24 +3409,27 @@ fn set_mod_line(lines: &mut Vec<String>, id: &str, enabled: bool, overwrite_exis
 ///
 /// 返回迁移的文件数。
 pub fn sync_sunrise_mods(game_dir: &Path) -> usize {
-    let legacy_mods = game_dir.join("mods");
-    let sunrise_mods = game_dir.join("sunrise-mods");
+    let horizon_mods = game_dir.join("horizon-mods");
     let mut moved = 0usize;
-    if legacy_mods.is_dir() {
-        merge_move_non_clobber(&legacy_mods, &sunrise_mods, &mut moved);
-        if moved > 0 {
-            #[cfg(not(test))]
-            crate::eventlog::event(
-                "SUNRISE",
-                &format!(
-                    "已将 {} 个模组从旧目录 game/mods 迁移至 game/sunrise-mods",
-                    moved
-                ),
-            );
+    for legacy_name in ["mods", "sunrise-mods"] {
+        let legacy_dir = game_dir.join(legacy_name);
+        if legacy_dir.is_dir() {
+            let before = moved;
+            merge_move_non_clobber(&legacy_dir, &horizon_mods, &mut moved);
+            if moved > before {
+                #[cfg(not(test))]
+                crate::eventlog::event(
+                    "RUSTMC",
+                    &format!(
+                        "已将 {} 个模组从旧目录 game/{legacy_name} 迁移至 game/horizon-mods",
+                        moved - before
+                    ),
+                );
+            }
         }
     }
 
-    let Ok(rd) = std::fs::read_dir(&sunrise_mods) else {
+    let Ok(rd) = std::fs::read_dir(&horizon_mods) else {
         return moved;
     };
     let mut active_ids: Vec<String> = Vec::new();
@@ -3452,38 +3465,12 @@ pub fn sync_sunrise_mods(game_dir: &Path) -> usize {
             }
         });
     }
-    // NCLR (Horizon 26.3) 读取 game/horizon-mods/ 与 horizon-mods.txt：
-    // 将 sunrise-mods 中的启用模组同步镜像到 horizon-mods，确保老目录模组直接生效。
-    let horizon_mods = game_dir.join("horizon-mods");
-    if let Ok(rd) = std::fs::read_dir(&sunrise_mods) {
-        let _ = std::fs::create_dir_all(&horizon_mods);
-        for entry in rd.flatten() {
-            let src = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".disabled") || !src.is_file() || !is_sunrise_mod_package(&name) {
-                continue;
-            }
-            let dst = horizon_mods.join(&name);
-            let needs_copy = match (std::fs::metadata(&src), std::fs::metadata(&dst)) {
-                (Ok(sm), Ok(dm)) => sm.len() != dm.len(),
-                (Ok(_), Err(_)) => true,
-                _ => false,
-            };
-            if needs_copy {
-                let _ = std::fs::copy(&src, &dst);
-            }
-        }
-    }
-    let sunrise_txt = game_dir.join("sunrise-mods.txt");
-    if sunrise_txt.is_file() {
-        let _ = std::fs::copy(&sunrise_txt, game_dir.join("horizon-mods.txt"));
-    }
     moved
 }
 
 /// 在 `sunrise-mods.txt` 中显式更新指定模组文件的启用状态（供启动器禁用/启用按钮调用）。
 pub fn set_sunrise_mod_enabled(game_dir: &Path, mod_file_name: &str, enabled: bool) {
-    let path = game_dir.join("sunrise-mods").join(mod_file_name);
+    let path = game_dir.join("horizon-mods").join(mod_file_name);
     let Some(id) = extract_sunrise_mod_id(&path) else {
         return;
     };
@@ -3974,7 +3961,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         let facts_dir = home
-            .join(".sunrise-cache")
+            .join(".horizon-cache")
             .join("mod-content")
             .join("516a8b69a01bfa12");
         std::fs::create_dir_all(&facts_dir).unwrap();
@@ -4056,16 +4043,16 @@ mod tests {
 
         let moved = sync_sunrise_mods(&dir);
         assert_eq!(moved, 2);
-        assert!(dir.join("sunrise-mods/supercam-1.0.3.smod").is_file());
-        assert!(dir.join("sunrise-mods/equivalent.hmod").is_file());
+        assert!(dir.join("horizon-mods/supercam-1.0.3.smod").is_file());
+        assert!(dir.join("horizon-mods/equivalent.hmod").is_file());
         assert!(!legacy.exists());
 
-        let txt = std::fs::read_to_string(dir.join("sunrise-mods.txt")).unwrap();
+        let txt = std::fs::read_to_string(dir.join("horizon-mods.txt")).unwrap();
         assert!(txt.contains("mod.supercam:true"), "got: {txt}");
         assert!(txt.contains("mod.equivalent:true"), "got: {txt}");
 
         set_sunrise_mod_enabled(&dir, "supercam-1.0.3.smod", false);
-        let txt2 = std::fs::read_to_string(dir.join("sunrise-mods.txt")).unwrap();
+        let txt2 = std::fs::read_to_string(dir.join("horizon-mods.txt")).unwrap();
         assert!(txt2.contains("mod.supercam:false"), "got: {txt2}");
         assert!(txt2.contains("mod.equivalent:true"), "got: {txt2}");
 

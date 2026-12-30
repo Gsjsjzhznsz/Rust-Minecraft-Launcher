@@ -182,17 +182,15 @@ pub async fn sunrise_embed_launch(
         crate::launcher_log(&format!("[SUNRISE-iOS] synced active player name: {name}"));
     }
     if let Some(session_path) = quartz_core::sunrise::write_sunrise_session_file(&home) {
-        std::env::set_var("SUNRISE_SESSION_FILE", &session_path);
         std::env::set_var("HORIZON_SESSION_FILE", &session_path);
         crate::launcher_log("[SUNRISE-iOS] synced Microsoft session file (HORIZON_SESSION_FILE)");
     } else {
-        std::env::remove_var("SUNRISE_SESSION_FILE");
         std::env::remove_var("HORIZON_SESSION_FILE");
     }
     let migrated_mods = quartz_core::sunrise::sync_sunrise_mods(&game_dir);
     if migrated_mods > 0 {
         crate::launcher_log(&format!(
-            "[SUNRISE-iOS] migrated {migrated_mods} mod(s) from game/mods to game/sunrise-mods"
+            "[RUSTMC-iOS] migrated {migrated_mods} mod(s) to game/horizon-mods"
         ));
     }
     if state.downloading.lock().map_err(|e| e.to_string())?.clone() {
@@ -219,22 +217,18 @@ pub async fn sunrise_embed_launch(
     let engine_dir = quartz_core::sunrise::ensure_ios_engine(&quartz_core::meta::http_client())
         .await
         .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
-    let sunrise_std = engine_dir.join("sunrise-wasm-std.wasm");
     let horizon_std = engine_dir.join("horizon-wasm-std.wasm");
     let horizon_std_dir = engine_dir.join("horizon-wasm-std");
     if horizon_std_dir.join("manifest.json").is_file() {
         std::env::set_var("HORIZON_WASM_STD_DIR", &horizon_std_dir);
     }
-    if sunrise_std.is_file() {
-        std::env::set_var("SUNRISE_WASM_STD", &sunrise_std);
-    }
     if horizon_std.is_file() {
         std::env::set_var("HORIZON_WASM_STD", &horizon_std);
     }
     crate::launcher_log(&format!(
-        "[SUNRISE-iOS] wasm-std sunrise={}({}) horizon={}({})",
-        sunrise_std.display(),
-        sunrise_std.is_file(),
+        "[RUSTMC-iOS] wasm-std dir={}({}) fallback={}({})",
+        horizon_std_dir.display(),
+        horizon_std_dir.join("manifest.json").is_file(),
         horizon_std.display(),
         horizon_std.is_file()
     ));

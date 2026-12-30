@@ -147,7 +147,7 @@
       opts = await invoke<SunriseOptions>("sunrise_get_options");
       optDirty = false;
     } catch (e) {
-      toast(`读取 Sunrise 选项失败：${String(e)}`, "err");
+      toast(`读取 Rust 26.3 选项失败：${String(e)}`, "err");
     } finally {
       optLoading = false;
     }
@@ -166,7 +166,7 @@
     try {
       opts = await invoke<SunriseOptions>("sunrise_save_options", { options: opts });
       optDirty = false;
-      toast("Sunrise 高级选项已保存（下次启动生效）", "ok");
+      toast("Rust 26.3 高级选项已保存（下次启动生效）", "ok");
     } catch (e) {
       toast(`保存失败：${String(e)}`, "err");
     } finally {
@@ -253,7 +253,7 @@
   }
 
   const RES_TABS: { id: ResTab; label: string; accept: string }[] = [
-    { id: "mods", label: "模组", accept: ".smod,.hmod,.jar,.zip" },
+    { id: "mods", label: "模组", accept: ".hmod,.zip" },
     { id: "resourcepacks", label: "资源包", accept: ".zip" },
     { id: "shaderpacks", label: "光影", accept: ".zip" },
     { id: "saves", label: "存档", accept: ".zip" },
@@ -530,7 +530,7 @@
   }
 
   $effect(() => {
-    setSubTitle("Rust 26.3 (NCLR) · 一键启动");
+    setSubTitle("Rust 26.3 · 一键启动");
     let disposed = false;
     const listen = async () => {
       try {
@@ -566,7 +566,7 @@
 <section class="page rust-page">
   <div class="rust-hero card panel">
     <h2 class="rust-title">Rust 26.3</h2>
-    <p class="rust-sub">NCLR (Horizon 26.3) 原生引擎 · 无 JVM · 无 JIT · 一键自动配置</p>
+    <p class="rust-sub">原生 Rust 26.3 引擎 · 无 JVM · 无 JIT · 一键自动配置</p>
 
     {#if activeAccount}
       <div class="acct-pill">
@@ -581,7 +581,7 @@
       </div>
       {#if activeAccount.kind === "authlib"}
         <p class="acct-note">
-          启动时会自动同步角色名到 Sunrise；外置皮肤与外置正版验证仅 Java 版生效（Sunrise 上游暂不支持 authlib-injector）。
+          启动时会自动同步角色名到 Rust 26.3；外置皮肤与外置正版验证仅 Java 版生效（原生引擎暂不支持 authlib-injector）。
         </p>
       {/if}
     {/if}

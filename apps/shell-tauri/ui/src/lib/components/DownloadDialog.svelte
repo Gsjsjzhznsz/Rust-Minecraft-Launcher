@@ -230,7 +230,7 @@
 
     {#if hit.jit_requirement === "native_build"}
       <div class="alert alert-warn" style="margin:0 16px 8px;font-size:12.5px">
-        ⚠️ 此模组为原生 Rust 源码包（需桌面端/CI 预编译，iOS JIT 无法在手机上编译 Rust 源码），安装到 iOS / Android 移动端 Sunrise 26.3 不会执行代码。移动端请选「移动端直跑」的纯内容 .smod、Sunrise WASM 模组或支持「Horizon v1 兼容桥」的 .hmod。
+        ⚠️ 此模组为原生 Rust 源码包（需桌面端/CI 预编译，移动端无法即时编译 Rust 源码），安装到 iOS / Android Rust 26.3 不会执行代码。移动端请选择免 JIT 的 .hmod WASM 模组或纯数据包。
       </div>
     {/if}
 

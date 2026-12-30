@@ -65,13 +65,11 @@
   const platform = $derived(modrinthState.platforms[kind] ?? "java_aggregate");
   const platformItems = [
     { id: "java_aggregate", label: "Java 聚合 (MR + CF)" },
-    { id: "rust_aggregate", label: "Rust MC 聚合 (AOT + NCLR + Horizon + Sunrise)" },
+    { id: "rust_aggregate", label: "Rust MC 聚合 (Horizon + NCLR .hmod)" },
     { id: "modrinth", label: "Modrinth (Java)" },
     { id: "curseforge", label: "CurseForge (Java)" },
     { id: "nclr", label: "NCLR (.hmod WASM)" },
     { id: "horizon", label: "Horizon (.hmod)" },
-    { id: "sunrise_aot", label: "Sunrise AOT (.smod WASM 直跑)" },
-    { id: "sunrise", label: "Sunrise (.smod)" },
   ];
   const PLATFORM_LABELS: Record<AddonPlatform, string> = {
     java_aggregate: "Java 聚合",
@@ -137,7 +135,7 @@
       return {
         label: hit.jit_label ?? "Horizon v1 兼容桥",
         cls: "badge-ok",
-        title: hit.jit_note ?? "基于 Horizon v1 WASM 接口（horizon::host），由 Sunrise 26.3 内置兼容桥在移动端加载",
+        title: hit.jit_note ?? "基于 Horizon WASM 接口（horizon::host），由 Rust 26.3 引擎在移动端直跑",
       };
     }
     if (hit.jit_requirement === "required") {
@@ -476,9 +474,7 @@
         <div class="list-note">搜索失败：{modrinthState.error}</div>
       {:else if (modrinthState.hits ?? []).length === 0}
         <div class="list-note">
-          {#if platform === "sunrise_aot" && !modrinthState.query.trim()}
-            Sunrise AOT 仓库已连接（每日自动预编译 Sunrise 26.3 WASM .smod，免 JIT 移动端直跑），若 CI 正在首次构建，稍后刷新即可看到预编译模组。
-          {:else if platform === "nclr" && !modrinthState.query.trim()}
+          {#if platform === "nclr" && !modrinthState.query.trim()}
             NCLR 模组源已连接（全量 .hmod WASM · 无需 JIT），当前官方目录暂无已发布模组，上游发布后将自动同步。
           {:else}
             没有匹配的 {kindMeta[kind].label}
