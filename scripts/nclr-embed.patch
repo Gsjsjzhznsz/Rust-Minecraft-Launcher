@@ -777,11 +777,12 @@ index 768591ac..3b0dc88f 100644
      /// What ticking by regions keeps (`regions.rs`).
      regions: regions::RegionState,
      /// Opt-in `[exploits]` toggles from `server.toml` (all `false` by default for 1:1 vanilla parity).
-@@ -12899,6 +12908,42 @@ pub(crate) fn run_with(
+@@ -12899,6 +12908,43 @@ pub(crate) fn run_with(
          )
      };
      let resources = loaded.resources;
 +    if let Some(surface) = crate::embed::take_request() {
++        options.offscreen = false;
 +        let pack = loaded.pack;
 +        let pack_err = loaded.pack_error.or(pack_error);
 +        let rest_loader = loaded.rest_loader;
