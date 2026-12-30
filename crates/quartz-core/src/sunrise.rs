@@ -337,6 +337,23 @@ pub fn android_engine_dir() -> Option<PathBuf> {
     crate::paths::internal_files_root().map(|p| p.join("sunrise-engine"))
 }
 
+/// Android 动态引擎版本戳：升级引擎 ABI 或线程栈/WASM 契约时递增，
+/// 使设备上缓存的旧版 `libsunrise_native.so` 自动重新下载。
+pub const ANDROID_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-guest-stack";
+const ANDROID_ENGINE_VERSION_FILE: &str = "engine-version.txt";
+
+fn android_engine_up_to_date(dir: &Path) -> bool {
+    if !dir.join("libsunrise_native.so").is_file()
+        || !dir.join("horizon-wasm-std").join("manifest.json").is_file()
+    {
+        return false;
+    }
+    match std::fs::read_to_string(dir.join(ANDROID_ENGINE_VERSION_FILE)) {
+        Ok(v) => v.trim() == ANDROID_ENGINE_VERSION,
+        Err(_) => false,
+    }
+}
+
 /// 判断 Android Sunrise 原生引擎（内置 jniLibs 或在线下载）是否已就绪。
 pub fn android_engine_installed() -> bool {
     if let Some(lib_dir) = crate::paths::native_lib_dir() {
@@ -345,7 +362,7 @@ pub fn android_engine_installed() -> bool {
         }
     }
     if let Some(eng_dir) = android_engine_dir() {
-        if eng_dir.join("libsunrise_native.so").is_file() {
+        if android_engine_up_to_date(&eng_dir) {
             return true;
         }
     }
@@ -372,7 +389,7 @@ where
     let dst = android_engine_dir().ok_or_else(|| {
         Error::Other("sunrise: 未注入 internal_files_root，无法定位引擎下载目录".into())
     })?;
-    if dst.join("libsunrise_native.so").is_file() {
+    if android_engine_up_to_date(&dst) {
         return Ok(dst);
     }
     std::fs::create_dir_all(&dst)?;
@@ -408,6 +425,7 @@ where
         tasks.fail(task_id, &e.to_string());
         return Err(e);
     }
+    std::fs::write(dst.join(ANDROID_ENGINE_VERSION_FILE), ANDROID_ENGINE_VERSION)?;
     tasks.finish(task_id, "Rust 26.3 Android 引擎已就绪");
     crate::eventlog::event(
         "INST",
@@ -572,7 +590,7 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.30-horizon-26.3-clean";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-guest-stack";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 

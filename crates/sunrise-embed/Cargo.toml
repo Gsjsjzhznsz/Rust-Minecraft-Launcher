@@ -23,6 +23,7 @@ crate-type = ["cdylib", "rlib"]
 # —— 与 CI 移动端引擎腿同一口径（docs/SUNRISE.md 阶段二第 3 步）。
 [dependencies]
 horizon-game = { path = "../../third_party/nclr-horizon/crates/horizon-game", default-features = false, features = ["system-allocator"] }
+horizon-guest-stack = { path = "../../third_party/nclr-horizon/crates/horizon-guest-stack" }
 wgpu = "30"
 # Android：winit 的 NDK 后端需显式选实现（NativeActivity）；其余平台无作用。
 winit = { version = "0.30", features = ["android-native-activity"] }

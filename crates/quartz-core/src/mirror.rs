@@ -162,11 +162,11 @@ pub fn order_by_health(urls: Vec<String>) -> Vec<String> {
 
 /// GitHub 加速代理（镜像优先；前缀拼接原始完整 URL）。
 const GH_PROXIES: &[&str] = &[
-    "https://github.akams.cn",
-    "https://ghfast.top",
-    "https://gh-proxy.com",
     "https://ghproxy.net",
     "https://gh-proxy.org",
+    "https://gh-proxy.com",
+    "https://ghfast.top",
+    "https://github.akams.cn",
 ];
 
 /// 所有需要套加速源的 GitHub 资源域名前缀。
@@ -465,6 +465,7 @@ pub async fn get_text_fast(client: &reqwest::Client, url: &str) -> Result<String
 }
 
 /// 按候选列表取全量字节，并在每个分片回调 `(已下载字节, 总字节 Option<u64>)`。
+/// 建连失败或流中途停滞/断连时自动熔断当前镜像并回退下一个候选源。
 pub async fn get_bytes_with_progress<F>(
     client: &reqwest::Client,
     url: &str,
@@ -473,18 +474,75 @@ pub async fn get_bytes_with_progress<F>(
 where
     F: FnMut(u64, Option<u64>),
 {
-    let mut resp = get_stream(client, url).await?;
-    let total = resp.content_length();
-    let mut data: Vec<u8> = total
-        .and_then(|n| usize::try_from(n).ok())
-        .map(|n| Vec::with_capacity(n.min(64 * 1024 * 1024)))
-        .unwrap_or_default();
-    on_progress(0, total);
-    while let Some(chunk) = next_chunk(&mut resp).await? {
-        data.extend_from_slice(&chunk);
-        on_progress(data.len() as u64, total);
+    let urls = order_by_health(candidates(url));
+    let mut last_err: Option<Error> = None;
+    for (idx, u) in urls.iter().enumerate() {
+        let started = Instant::now();
+        let resp_res = client.get(u).send().await.and_then(|r| r.error_for_status());
+        let mut resp = match resp_res {
+            Ok(r) => {
+                record_host_rtt(u, started.elapsed().as_millis() as u64);
+                if idx > 0 {
+                    crate::eventlog::event(
+                        "DL",
+                        &format!("镜像回退生效：第 {} 候选命中 —— {u}", idx + 1),
+                    );
+                }
+                r
+            }
+            Err(e) => {
+                mark_host_failed(u);
+                crate::eventlog::warn(
+                    "DL",
+                    &format!("候选源失败（{}/{}）：{u} —— {e}", idx + 1, urls.len()),
+                );
+                last_err = Some(e.into());
+                continue;
+            }
+        };
+        let total = resp.content_length();
+        let mut data: Vec<u8> = total
+            .and_then(|n| usize::try_from(n).ok())
+            .map(|n| Vec::with_capacity(n.min(64 * 1024 * 1024)))
+            .unwrap_or_default();
+        on_progress(0, total);
+        let mut stream_err: Option<Error> = None;
+        loop {
+            match next_chunk(&mut resp).await {
+                Ok(Some(chunk)) => {
+                    data.extend_from_slice(&chunk);
+                    on_progress(data.len() as u64, total);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    stream_err = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = stream_err {
+            mark_host_failed(u);
+            crate::eventlog::warn(
+                "DL",
+                &format!(
+                    "候选源流中断（{}/{}，已收 {} 字节）：{u} —— {e}",
+                    idx + 1,
+                    urls.len(),
+                    data.len()
+                ),
+            );
+            last_err = Some(e);
+            continue;
+        }
+        return Ok(data);
     }
-    Ok(data)
+    Err(Error::Other(format!(
+        "下载失败（已尝试 {} 个来源，含镜像）：{}",
+        urls.len(),
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "未知错误".into())
+    )))
 }
 
 /// 按候选列表取全量字节。
@@ -541,10 +599,10 @@ mod tests {
         let url = "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz";
         let c = candidates(url);
         assert_eq!(c.len(), GH_PROXIES.len() + 1, "全部 GitHub 加速镜像 + 1 直连");
-        assert!(c[0].starts_with("https://github.akams.cn/https://github.com/"));
-        assert!(c[1].starts_with("https://ghfast.top/https://github.com/"));
+        assert!(c[0].starts_with("https://ghproxy.net/https://github.com/"));
+        assert!(c[1].starts_with("https://gh-proxy.org/https://github.com/"));
         assert!(c[2].starts_with("https://gh-proxy.com/"));
-        assert!(c[3].starts_with("https://ghproxy.net/"));
+        assert!(c[3].starts_with("https://ghfast.top/"));
         assert_eq!(c.last().map(String::as_str), Some(url));
     }
 
@@ -553,7 +611,7 @@ mod tests {
         let url = "https://raw.githubusercontent.com/FCL-Team/FoldCraftLauncher/main/FCL/src/main/jniLibs/arm64-v8a/libvgpu.so";
         let c = candidates(url);
         assert_eq!(c.len(), GH_PROXIES.len() + 1);
-        assert!(c[0].contains("github.akams.cn/https://raw.githubusercontent.com/"));
+        assert!(c[0].contains("ghproxy.net/https://raw.githubusercontent.com/"));
         assert_eq!(c.last().map(String::as_str), Some(url));
     }
 
@@ -618,7 +676,7 @@ mod tests {
         ] {
             let cands = candidates_all(url);
             assert!(cands.len() > 1, "expected proxies for {url}");
-            assert!(cands[0].starts_with("https://github.akams.cn/"));
+            assert!(cands[0].starts_with("https://ghproxy.net/"));
             assert_eq!(cands.last().map(String::as_str), Some(url));
         }
     }
