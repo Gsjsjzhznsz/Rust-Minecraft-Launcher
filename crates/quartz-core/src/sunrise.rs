@@ -339,7 +339,7 @@ pub fn android_engine_dir() -> Option<PathBuf> {
 
 /// Android 动态引擎版本戳：升级引擎 ABI 或线程栈/WASM 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_native.so` 自动重新下载。
-pub const ANDROID_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-guest-stack";
+pub const ANDROID_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-present";
 const ANDROID_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
 fn android_engine_up_to_date(dir: &Path) -> bool {
@@ -590,7 +590,7 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-guest-stack";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-present";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
