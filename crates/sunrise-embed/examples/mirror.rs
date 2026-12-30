@@ -2,7 +2,7 @@
 //! Sunrise 引擎桌面镜像运行测试（examples/mirror，feature mirror-test 门控）：
 //! 在无 GPU 实机的沙箱/CI 里用 Xvfb + lavapipe（软件 Vulkan）驱动
 //! **Sunrise 26.3 引擎真实 embed 链**——request_embedded →
-//! sunrise_game::main_embedded（完整启动链：mod host → entry → 设备搜索 →
+//! horizon_game::main_embedded（完整启动链：mod host → entry → 设备搜索 →
 //! surface → 资源加载）→ EmbeddedGame 停靠 → step 循环 → 状态落盘。
 //!
 //! 与真机唯一差异：渲染目标由 winit/X11 提供（Android 为 ANativeWindow），
@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sunrise_game::embed::{request_embedded, EmbeddedGame, ExternalSurface};
+use horizon_game::embed::{request_embedded, EmbeddedGame, ExternalSurface};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -143,7 +143,7 @@ impl ApplicationHandler for App {
         });
 
         eprintln!("mirror: 引擎启动链开始（阻塞到停靠）");
-        let game = match sunrise_game::main_embedded(args, &[]) {
+        let game = match horizon_game::main_embedded(args) {
             Ok(game) => game,
             Err(error) => {
                 write_status(
@@ -200,13 +200,13 @@ impl ApplicationHandler for App {
             return;
         };
         match game.step() {
-            sunrise_game::embed::Step::Continue(wait) => {
+            horizon_game::embed::Step::Continue(wait) => {
                 self.frames += 1;
                 el.set_control_flow(ControlFlow::WaitUntil(
                     Instant::now() + wait.min(Duration::from_millis(100)),
                 ));
             }
-            sunrise_game::embed::Step::Exit => {
+            horizon_game::embed::Step::Exited => {
                 write_status(
                     &self.status_path,
                     "exited",

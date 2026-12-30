@@ -184,8 +184,8 @@ fn make_external_surface(
     kind: c_int,
     width: u32,
     height: u32,
-) -> sunrise_game::embed::ExternalSurface {
-    sunrise_game::embed::ExternalSurface {
+) -> horizon_game::embed::ExternalSurface {
+    horizon_game::embed::ExternalSurface {
         make: std::sync::Arc::new(move |instance: &wgpu::Instance| {
             let _ = instance;
             // 防闭包字段级拆分捕获：保持 RawTarget 整体（其 unsafe Send/Sync
@@ -244,7 +244,7 @@ impl PointerRouter {
 
     fn feed(
         &mut self,
-        game: &mut sunrise_game::embed::EmbeddedGame,
+        game: &mut horizon_game::embed::EmbeddedGame,
         x: f32,
         y: f32,
         phase: c_int,
@@ -322,12 +322,38 @@ fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width:
     STOP_REQUESTED.store(false, Ordering::Relaxed);
     GRABBED.store(false, Ordering::Relaxed);
 
+    // 若宿主未显式设置 HORIZON_WASM_STD_DIR（例如 Android :game 独立进程），
+    // 自动探测 home 相邻的 engine/horizon-wasm-std 或 sunrise-engine/horizon-wasm-std。
+    if std::env::var_os("HORIZON_WASM_STD_DIR").is_none() {
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--home" {
+                if let Some(home) = iter.next() {
+                    let home_path = std::path::Path::new(home);
+                    let candidates = [
+                        home_path.parent().map(|p| p.join("engine").join("horizon-wasm-std")),
+                        home_path.parent().map(|p| p.join("sunrise-engine").join("horizon-wasm-std")),
+                        home_path.parent().and_then(|p| p.parent()).map(|p| p.join("sunrise-engine").join("horizon-wasm-std")),
+                    ];
+                    for cand in candidates.into_iter().flatten() {
+                        if cand.join("manifest.json").is_file() {
+                            std::env::set_var("HORIZON_WASM_STD_DIR", &cand);
+                            log::info!("sunrise-embed: auto-detected HORIZON_WASM_STD_DIR={}", cand.display());
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
     // 宿主递入的 surface：先挂号，引擎链的 desktop 分支据此停靠游戏。
-    sunrise_game::embed::request_embedded(make_external_surface(target, kind, width, height));
+    horizon_game::embed::request_embedded(make_external_surface(target, kind, width, height));
 
     let started = Instant::now();
     log::info!("sunrise-embed: engine chain starting ({} args)", args.len());
-    let mut game = match sunrise_game::main_embedded(args, &[]) {
+    let mut game = match horizon_game::main_embedded(args) {
         Ok(game) => game,
         Err(error) => {
             log::error!("sunrise-embed: engine start failed: {error}");
@@ -380,20 +406,20 @@ fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width:
             }
         }
         if STOP_REQUESTED.swap(false, Ordering::Relaxed) {
-            game.close();
+            break;
         }
         match game.step() {
-            sunrise_game::embed::Step::Continue(wait) => {
-                GRABBED.store(game.is_grabbed(), Ordering::Relaxed);
+            horizon_game::embed::Step::Continue(wait) => {
+                GRABBED.store(game.grabbed(), Ordering::Relaxed);
                 if !wait.is_zero() {
                     std::thread::sleep(wait.min(Duration::from_millis(16)));
                 }
             }
-            sunrise_game::embed::Step::Exit => break,
+            horizon_game::embed::Step::Exited => break,
         }
     }
     log::info!("sunrise-embed: game exited; finishing (closing save)");
-    game.finish();
+    let _ = game.finish();
     GRABBED.store(false, Ordering::Relaxed);
     set_phase(Phase::Exited, None);
 }

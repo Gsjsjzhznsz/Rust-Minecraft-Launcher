@@ -22,7 +22,7 @@ crate-type = ["cdylib", "rlib"]
 # `client` + `system-allocator`：无 audio（cpal 无移动端 host）、无 sunrise-extras
 # —— 与 CI 移动端引擎腿同一口径（docs/SUNRISE.md 阶段二第 3 步）。
 [dependencies]
-sunrise-game = { path = "../../third_party/sunrise/crates/sunrise-game", default-features = false, features = ["client", "system-allocator"] }
+horizon-game = { path = "../../third_party/nclr-horizon/crates/horizon-game", default-features = false, features = ["system-allocator"] }
 wgpu = "30"
 # Android：winit 的 NDK 后端需显式选实现（NativeActivity）；其余平台无作用。
 winit = { version = "0.30", features = ["android-native-activity"] }
@@ -34,9 +34,10 @@ serde_json = "1"
 # 上游同款补丁（third_party/sunrise/Cargo.toml 的 fork，均为桌面特定修复，
 # 但 naga 的 GLSL InterfaceLimits 是 sunrise-glsl 的硬依赖，必须带）。
 [patch.crates-io]
-wgpu-hal = { path = "../../third_party/sunrise/third_party/wgpu-hal" }
-naga = { path = "../../third_party/sunrise/third_party/naga" }
-libmimalloc-sys = { path = "../../third_party/sunrise/third_party/libmimalloc-sys" }
+winit = { path = "../../third_party/nclr-horizon/third_party/winit" }
+wgpu-hal = { path = "../../third_party/nclr-horizon/third_party/wgpu-hal" }
+naga = { path = "../../third_party/nclr-horizon/third_party/naga" }
+libmimalloc-sys = { path = "../../third_party/nclr-horizon/third_party/libmimalloc-sys" }
 
 # 依赖的 debug 信息只留行表：全量 debug 让 target 膨胀到数 GB。
 [profile.dev]

@@ -152,8 +152,9 @@ fn engine_status_json() -> serde_json::Value {
 
 fn prepared_root() -> Result<std::path::PathBuf, String> {
     let root = quartz_core::sunrise::resources_dir();
-    let manifest = root.join("sunrise-resources.json");
-    if !manifest.is_file() {
+    let has_manifest = root.join("horizon-resources.json").is_file()
+        || root.join("sunrise-resources.json").is_file();
+    if !has_manifest {
         return Err(format!(
             "修补产物不存在：{} —— 请在桌面端完成「Sunrise 修补」后，把该目录同步到设备（文件 App / adb），再用「导入修补产物」选择其父目录",
             root.display()
@@ -182,9 +183,11 @@ pub async fn sunrise_embed_launch(
     }
     if let Some(session_path) = quartz_core::sunrise::write_sunrise_session_file(&home) {
         std::env::set_var("SUNRISE_SESSION_FILE", &session_path);
-        crate::launcher_log("[SUNRISE-iOS] synced Microsoft session file (SUNRISE_SESSION_FILE)");
+        std::env::set_var("HORIZON_SESSION_FILE", &session_path);
+        crate::launcher_log("[SUNRISE-iOS] synced Microsoft session file (HORIZON_SESSION_FILE)");
     } else {
         std::env::remove_var("SUNRISE_SESSION_FILE");
+        std::env::remove_var("HORIZON_SESSION_FILE");
     }
     let migrated_mods = quartz_core::sunrise::sync_sunrise_mods(&game_dir);
     if migrated_mods > 0 {
@@ -218,6 +221,10 @@ pub async fn sunrise_embed_launch(
         .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
     let sunrise_std = engine_dir.join("sunrise-wasm-std.wasm");
     let horizon_std = engine_dir.join("horizon-wasm-std.wasm");
+    let horizon_std_dir = engine_dir.join("horizon-wasm-std");
+    if horizon_std_dir.join("manifest.json").is_file() {
+        std::env::set_var("HORIZON_WASM_STD_DIR", &horizon_std_dir);
+    }
     if sunrise_std.is_file() {
         std::env::set_var("SUNRISE_WASM_STD", &sunrise_std);
     }

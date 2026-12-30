@@ -684,13 +684,22 @@ bool write_sunrise_manifests_and_compat(
     manifest["data_version"] = JsonValue(5023);
     manifest["device_no_jit"] = JsonValue(true);
     manifest["parser_backend"] = JsonValue("hzr-cpp");
-    if (!write_string(out / "sunrise-resources.json", JsonValue(std::move(manifest)).dump(true), written, err)) {
+    const std::string manifest_json = JsonValue(std::move(manifest)).dump(true);
+    if (!write_string(out / "sunrise-resources.json", manifest_json, written, err)) {
+        return false;
+    }
+    if (!write_string(out / "horizon-resources.json", manifest_json, written, err)) {
         return false;
     }
 
     JsonValue::Object stamp;
     stamp["output_version"] = JsonValue(9);
     if (!write_string(out / "sunrise-prepare.json", JsonValue(std::move(stamp)).dump(true), written, err)) {
+        return false;
+    }
+    JsonValue::Object horizon_stamp;
+    horizon_stamp["output_version"] = JsonValue(5);
+    if (!write_string(out / "horizon-prepare.json", JsonValue(std::move(horizon_stamp)).dump(true), written, err)) {
         return false;
     }
 

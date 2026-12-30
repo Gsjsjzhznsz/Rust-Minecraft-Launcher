@@ -36,8 +36,9 @@
 /// 才算 prepared，缺了给出可执行指引）。
 fn prepared_root() -> Result<std::path::PathBuf, String> {
     let root = quartz_core::sunrise::resources_dir();
-    let manifest = root.join("sunrise-resources.json");
-    if !manifest.is_file() {
+    let has_manifest = root.join("horizon-resources.json").is_file()
+        || root.join("sunrise-resources.json").is_file();
+    if !has_manifest {
         return Err(format!(
             "修补产物不存在：{} —— 请先完成一键配置（下载/导入修补产物）",
             root.display()
@@ -246,11 +247,13 @@ pub async fn sunrise_native_launch() -> Result<serde_json::Value, String> {
         }
         if let Some(session_path) = quartz_core::sunrise::write_sunrise_session_file(&home) {
             std::env::set_var("SUNRISE_SESSION_FILE", &session_path);
+            std::env::set_var("HORIZON_SESSION_FILE", &session_path);
             crate::launcher_log(
-                "[SUNRISE-Android] synced Microsoft session file (SUNRISE_SESSION_FILE)",
+                "[SUNRISE-Android] synced Microsoft session file (HORIZON_SESSION_FILE)",
             );
         } else {
             std::env::remove_var("SUNRISE_SESSION_FILE");
+            std::env::remove_var("HORIZON_SESSION_FILE");
         }
         quartz_core::crash::mark_session_start("sunrise", "Sunrise 26.3");
         let (r, h, g) = (

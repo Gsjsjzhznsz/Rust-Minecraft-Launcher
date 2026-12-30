@@ -1,8 +1,8 @@
-name: Sunrise Tables 26.3 (QZT1)
+name: Sunrise Tables 26.3 (QZT1 — NCLR Horizon)
 
-# 独立构建并发布 Sunrise 26.3 纯派生结构表（sunrise-tables-26.3.qzt）到 runtime-assets：
-# - 仅包含官方 sunrise-prepare 导出的结构表（剥离所有 Mojang 原版资产），体积仅 ~300 KB
-# - 独立于耗时较长的 Android/iOS Sunrise 引擎编译，2~3 分钟即可完成发布
+# 独立构建并发布 NCLR (Horizon 26.3) 纯派生结构表（sunrise-tables-26.3.qzt）到 runtime-assets：
+# - 仅包含官方 horizon-prepare 导出的结构表（剥离所有 Mojang 原版资产），压缩后 ~1.6 MB
+# - 独立于耗时较长的 Android/iOS 引擎编译，2~3 分钟即可完成发布
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
     branches: [main]
     paths:
       - 'native/hzr-cpp/**'
-      - 'third_party/sunrise'
+      - 'scripts/fetch-nclr.sh'
       - '.github/workflows/sunrise-tables.yml'
 
 permissions:
@@ -22,33 +22,34 @@ concurrency:
 
 jobs:
   sunrise-tables:
-    name: 构建并发布 Sunrise 26.3 纯派生结构表 (QZT1)
+    name: 构建并发布 NCLR 26.3 纯派生结构表 (QZT1)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: 检出仓库（含 third_party/sunrise）
+      - name: 检出仓库
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: 拉取 NCLR (Horizon 26.3) 引擎源码
+        run: bash scripts/fetch-nclr.sh
 
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable
 
-      - name: 安装 JDK 25（sunrise-prepare 导出器所需）
+      - name: 安装 JDK 25（horizon-prepare 导出器所需）
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
 
-      - name: 缓存·sunrise-prepare cargo 依赖与编译产物
+      - name: 缓存·horizon-prepare cargo 依赖与编译产物
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            third_party/sunrise/target
-          key: sunrise-tables-cargo-v1-${{ hashFiles('third_party/sunrise/Cargo.lock', 'third_party/sunrise/Cargo.toml') }}
-          restore-keys: sunrise-tables-cargo-v1-
+            third_party/nclr-horizon/target
+          key: sunrise-tables-nclr-v1-${{ hashFiles('scripts/fetch-nclr.sh', 'third_party/nclr-horizon/Cargo.lock', 'third_party/nclr-horizon/Cargo.toml') }}
+          restore-keys: sunrise-tables-nclr-v1-
 
       - name: 编译 C++17 quartz-tables-pack 工具
         run: |
@@ -86,7 +87,7 @@ jobs:
                           raise
                       time.sleep(1.5 * (attempt + 1))
 
-          lock = json.loads(pathlib.Path("third_party/sunrise/research-lock.json").read_text(encoding="utf-8"))
+          lock = json.loads(pathlib.Path("third_party/nclr-horizon/research-lock.json").read_text(encoding="utf-8"))
           msha = lock["minecraft"]["manifest_sha1"]
           ver = lock["minecraft"]["version"]
           vj_url = f"https://piston-meta.mojang.com/v1/packages/{msha}/{ver}.json"
@@ -110,12 +111,12 @@ jobs:
           print("All 26.3 inputs downloaded and verified.")
           EOF
 
-      - name: 运行官方 sunrise-prepare 导出 26.3 结构表并剥离 Mojang 资产打包 QZT1
+      - name: 运行官方 horizon-prepare 导出 26.3 结构表并剥离 Mojang 资产打包 QZT1
         run: |
           set -euo pipefail
-          cd third_party/sunrise
-          cargo build --release -p sunrise-prepare
-          PREP_BIN="$PWD/target/release/sunrise-prepare"
+          cd third_party/nclr-horizon
+          cargo build --release -p horizon-prepare
+          PREP_BIN="$PWD/target/release/horizon-prepare"
           WORK="/tmp/sunrise-tables-work"
           rm -rf "$WORK"
           mkdir -p "$WORK"
