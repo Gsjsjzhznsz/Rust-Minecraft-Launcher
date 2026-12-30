@@ -1,4 +1,3 @@
-#import "../QuartzIosBridge/QuartzLog.h"
 // Quartz iOS 入口。
 // ffi::start_app 由 quartz_shell_lib 的 #[tauri::mobile_entry_point] 导出
 // （apps/shell-tauri/src-tauri/src/lib.rs run()），iOS 上 Tauri 在 Rust 侧
@@ -79,7 +78,6 @@ int main(int argc, char * argv[]) {
                         wait(nullptr);
                 }
         }
-        quartz_probe_install();
         ffi::start_app();
         return 0;
 }

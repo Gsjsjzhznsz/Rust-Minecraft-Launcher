@@ -8,7 +8,6 @@
   import {
     launch,
     launchPhase,
-    envState, rtState, refreshRuntimeBadge, launchInstanceId,
     versionsState,
     instancesState,
     instanceAction,
@@ -22,7 +21,6 @@
   const selected = $derived(versionsState.selected);
   const instances = $derived(instancesState.list ?? []);
   const curInst = $derived(
-    envState.meta?.nativeControls ? instances.find(i => i.id === launchInstanceId(selected)) ?? null :
     instances.find((i) => i.id === instancesState.selectedId) ??
       instances.find((i) => i.selected) ??
       instances.find((i) => i.id === selected || i.mcVersion === selected) ??
@@ -33,9 +31,7 @@
     curInst ? curInst.name : selected || "选择版本",
   );
   const launchSub = $derived(
-    envState.meta?.nativeControls
-      ? (rtState.visible ? `Java ${rtState.stage} ${Math.round(rtState.percent)}%` : `${curInst?.mcVersion ?? selected} · ${envState.runtimeText}`)
-      : curInst
+    curInst
       ? `${curInst.mcVersion} · ${curInst.loaderDesc}`
       : selected && versionsState.installed.includes(selected)
         ? "已安装版本"
@@ -116,18 +112,13 @@
         removedCardIds.includes("server:default")),
   );
 
-  $effect(() => {
-    if (envState.meta?.nativeControls) void refreshRuntimeBadge();
-  });
   async function selectInstanceCard(instId: string) {
     const inst = instances.find((i) => i.id === instId);
     if (!inst) return;
     if (instancesState.selectedId !== inst.id) {
       await instanceAction("select", inst.id);
     }
-    if (envState.meta?.nativeControls && !inst.loaderVersionId) {
-      versionsState.selected = inst.mcVersion;
-    } else if (inst.loaderVersionId && versionsState.installed.includes(inst.loaderVersionId)) {
+    if (inst.loaderVersionId && versionsState.installed.includes(inst.loaderVersionId)) {
       versionsState.selected = inst.loaderVersionId;
     } else if (versionsState.installed.includes(inst.id)) {
       versionsState.selected = inst.id;
@@ -179,7 +170,7 @@
     const seen = new Set<string>();
     const opts: QuickOption[] = [];
     for (const inst of instances) {
-      const versionId = envState.meta?.nativeControls && !inst.loaderVersionId ? inst.mcVersion :
+      const versionId =
         inst.loaderVersionId && versionsState.installed.includes(inst.loaderVersionId)
           ? inst.loaderVersionId
           : versionsState.installed.includes(inst.id)

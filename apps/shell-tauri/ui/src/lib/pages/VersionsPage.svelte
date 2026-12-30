@@ -771,14 +771,10 @@
                     <input
                       type="range"
                       min="512"
-                      max={inst.memoryLimitMb ?? 4096}
-                      step={envState.meta?.nativeControls ? 128 : 256}
+                      max="4096"
+                      step="256"
                       value={memDraft[inst.id] ?? inst.memoryMb}
-                      oninput={(e) => {
-                        const mb = Number(e.currentTarget.value);
-                        const limit = inst.memoryLimitMb ?? 4096;
-                        memDraft[inst.id] = envState.meta?.nativeControls && mb + 128 > limit ? limit : mb;
-                      }}
+                      oninput={(e) => (memDraft[inst.id] = Number((e.target as HTMLInputElement).value))}
                     />
                     <button
                       class="btn btn-sm btn-primary"
@@ -787,10 +783,6 @@
                     >
                       保存内存
                     </button>
-                    {#if envState.meta?.nativeControls}
-                      <button class="btn btn-sm" onclick={() => { memDraft[inst.id] = Math.floor((inst.memoryLimitMb ?? 4096) / 2); }}>恢复一半</button>
-                      <p class="hint">设备 {inst.memoryLimitMb} MB · 渲染器在设置中统一选择。</p>
-                    {:else}
                     <div class="kv" style="margin-top:10px">
                       <span class="kv-key">渲染层（按版本覆盖）</span>
                       <select
@@ -806,7 +798,6 @@
                       </select>
                     </div>
                     <p class="hint">单版本设置优先于全局设置。</p>
-                    {/if}
                   {:else if vTab === "servers"}
                     <div class="kv kv-row">
                       <span class="kv-key">多人联机服务器</span>
