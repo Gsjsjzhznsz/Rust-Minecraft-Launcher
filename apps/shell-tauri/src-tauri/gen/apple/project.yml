@@ -141,8 +141,6 @@ targets:
     dependencies:
       - framework: libapp.a
         embed: false
-      # JVM-only build links the compatibility stubs from scripts/ios-tools/sunrise-disabled.c.
-      - framework: libsunrise_embed.a
         embed: false
       - sdk: CoreGraphics.framework
       - sdk: Metal.framework

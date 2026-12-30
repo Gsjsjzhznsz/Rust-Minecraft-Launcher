@@ -60,7 +60,14 @@ mod rustmc_bridge;
 // 并列的原生路径 —— crates/sunrise-native cdylib，链路 rustmc 同构）
 mod sunrise_native_bridge;
 
-// The JVM-only iOS build does not embed Sunrise.
+// iOS 端通过 dlopen 动态加载按需下载的 NCLR (Horizon 26.3) 引擎 libsunrise_embed.dylib，
+// 零静态链接体积，不依赖 sunrise-embed crate。
+#[cfg(target_os = "ios")]
+mod sunrise_bridge;
+#[cfg(target_os = "ios")]
+use sunrise_bridge as sunrise_commands;
+
+#[cfg(not(target_os = "ios"))]
 mod sunrise_bridge_disabled {
     // v0.2.65 CI 根修（Android run #69 实锤）：generate_handler! 对每个命令
     // 路径展开 __cmd__<name> / __tauri_command_name_<name> 查找，stub 必须
@@ -99,6 +106,7 @@ mod sunrise_bridge_disabled {
         Err("当前构建未内置 Sunrise 引擎".into())
     }
 }
+#[cfg(not(target_os = "ios"))]
 use sunrise_bridge_disabled as sunrise_commands;
 
 /// 下载并发互斥：同一时刻只允许一个下载任务。
