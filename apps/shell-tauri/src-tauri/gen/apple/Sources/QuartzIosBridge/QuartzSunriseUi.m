@@ -26,7 +26,14 @@
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import "QuartzIosBridge.h"
+#include "QuartzDyldBypass.h"
+#include "QuartzLog.h"
+#include <fcntl.h>
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 
 // 动态绑定表：运行期由 sunrise_bridge.rs 在 dlopen(libsunrise_embed.dylib) 成功后注入，
 // 彻底解除主二进制对静态 libsunrise_embed.a / sunrise-disabled.c 桩的链接依赖。
@@ -268,4 +275,75 @@ int quartz_sunrise_ui_active(void) {
         active = (st == UIApplicationStateActive) ? 1 : 0;
     });
     return active;
+}
+
+// ---------------------------------------------------------------------------
+// 兼容 sunrise_bridge.rs 依赖的日志 / 崩溃探针 / dyld 库签名绕过 C ABI
+// （Q15A 新架构将底层实现迁至 QuartzLog.c 与 QuartzDyldBypass.c）
+// ---------------------------------------------------------------------------
+
+void quartz_ios_set_log_file(const char *path) {
+    if (!path || !*path) {
+        return;
+    }
+    const char *slash = strrchr(path, '/');
+    if (slash && slash > path) {
+        size_t dir_len = (size_t)(slash - path);
+        char dir[1024];
+        if (dir_len < sizeof(dir)) {
+            memcpy(dir, path, dir_len);
+            dir[dir_len] = '\0';
+            quartzLogStart(dir);
+        }
+    }
+    char msg[1200];
+    snprintf(msg, sizeof(msg), "[SUNRISE-iOS] engine log path=%s", path);
+    quartzRenderLog(msg);
+}
+
+void quartz_ios_install_crash_hooks(const char *stage) {
+    quartz_probe_install();
+    char msg[256];
+    snprintf(msg, sizeof(msg), "[SUNRISE-iOS] stage=%s", (stage && *stage) ? stage : "unknown");
+    quartzRenderLog(msg);
+}
+
+void quartz_ios_redirect_stderr(const char *path) {
+    if (!path || !*path) {
+        return;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        dup2(fd, STDERR_FILENO);
+        close(fd);
+    }
+}
+
+int quartz_ios_ensure_dyldlv(char *err_buf, int err_cap) {
+    @autoreleasepool {
+        if (quartz_ios_has_no_sandbox_ent() || access("/var/jb/usr/bin/trollstore", F_OK) == 0) {
+            if (quartz_ios_cs_debugged()) {
+                (void)quartzDyldBypassInstall();
+            }
+            return 0;
+        }
+        if (!quartz_ios_cs_debugged()) {
+            const char *msg = "加载外部 Rust 26.3 引擎需要 JIT / 调试会话（请先在 StikDebug 等工具开启 JIT）";
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, (size_t)err_cap, "%s", msg);
+            }
+            quartzRenderLog("[SUNRISE-iOS] FAIL: CS_DEBUGGED not set before dlopen");
+            return -1;
+        }
+        int bypass = quartzDyldBypassInstall();
+        if (!bypass) {
+            const char *msg = "无法启用 dyld 库签名绕过（需要有效 JIT 调试会话或当前系统不支持）";
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, (size_t)err_cap, "%s", msg);
+            }
+            quartzRenderLog("[SUNRISE-iOS] FAIL: quartzDyldBypassInstall returned 0");
+            return -2;
+        }
+        return 0;
+    }
 }

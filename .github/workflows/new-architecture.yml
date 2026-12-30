@@ -319,7 +319,9 @@ jobs:
             SWIFT_EMIT_LOC_STRINGS=NO COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_ENTITLEMENTS="$(pwd)/QuartzLaunch.entitlements" ENABLE_USER_SCRIPT_SANDBOXING=NO \
             build 2>&1 | tee /tmp/xcodebuild.log | tail -40 || {
-              awk '/error:|Undefined symbols for architecture/ {
+              awk '/Undefined symbols for architecture/ { sym=20 }
+              sym > 0 { print "::error::" $0; sym--; next }
+              /error:/ {
                 sub(/^.*\/Sources\//, "Sources/")
                 print "::error::" $0
                 if (++n==30) exit
