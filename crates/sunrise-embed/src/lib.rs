@@ -514,9 +514,11 @@ pub extern "C" fn sunrise_embed_start(
     .collect();
     set_phase(Phase::Starting, None);
     let target = RawTarget(surface_ptr);
-    let handle = std::thread::Builder::new()
+    // NCLR Horizon 26.3 的 horizon_mod_wasm 要求引擎线程栈满足 guest stack 预算
+    // （iOS 72 MiB / Android 137 MiB），直接复用上游 horizon_guest_stack::builder()
+    // 对齐双端策略，避免 WASM 模组因 GuestStackUnavailable 被拒载。
+    let handle = horizon_guest_stack::builder()
         .name("sunrise-embed".to_owned())
-        .stack_size(8 * 1024 * 1024)
         .spawn(move || engine_main(args, target, surface_kind, width, height));
     match handle {
         Ok(handle) => {

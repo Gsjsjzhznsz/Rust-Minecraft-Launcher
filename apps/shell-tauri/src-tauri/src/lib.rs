@@ -8546,10 +8546,18 @@ pub fn run() {
                 static LOGGED_TASK_STAGES: std::sync::OnceLock<
                     std::sync::Mutex<std::collections::HashSet<String>>,
                 > = std::sync::OnceLock::new();
+                // 去掉阶段文案中的动态字节/百分比数字（如「下载引擎 12.3 MB / 66.5 MB」→「下载引擎」），
+                // 避免进度刷新刷爆启动器日志文件，同时保留每次阶段切换与出错日志。
+                let stage_key = flow
+                    .stage
+                    .find(|c: char| c.is_ascii_digit())
+                    .map(|i| flow.stage[..i].trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(flow.stage.as_str());
                 let mark = format!(
                     "{}|{}|{}",
                     flow.id,
-                    flow.stage,
+                    stage_key,
                     flow.error.as_deref().unwrap_or("")
                 );
                 let fresh = LOGGED_TASK_STAGES
