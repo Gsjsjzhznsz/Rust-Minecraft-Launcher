@@ -44,3 +44,6 @@ __pycache__/
 .cargo-home/
 .rustup-home/
 target/
+
+# NCLR Horizon 26.3 引擎源码（SHA-256 仓库，由 scripts/fetch-nclr.sh 拉取）
+third_party/nclr-horizon/

@@ -137,6 +137,7 @@ fn research_lock_candidates() -> Vec<PathBuf> {
     }
     out.push(dir().join("prepare/research-lock.json"));
     if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
+        out.push(Path::new(&manifest_dir).join("../../third_party/nclr-horizon/research-lock.json"));
         out.push(Path::new(&manifest_dir).join("../../third_party/sunrise/research-lock.json"));
     }
     out
@@ -468,14 +469,14 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.22-pr175-jei-abi-fg-edge";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.30-nclr-horizon-26.3";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
 /// Sunrise `mod-content` 缓存契约版本戳：当 `gameplay-facts.json` schema 变更（例如
 /// 新增 `sound type identity` 字段）时递增，自动清理旧缓存以避免启动报契约错误，
 /// 无需重新下载 `libsunrise_embed.dylib`。
-const IOS_MOD_CONTENT_CACHE_VERSION: &str = "2026.12.21-pr158-sound-type";
+const IOS_MOD_CONTENT_CACHE_VERSION: &str = "2026.12.30-nclr-horizon-26.3";
 const IOS_MOD_CONTENT_CACHE_VERSION_FILE: &str = ".quartz-mod-content-version";
 
 /// 若 `<home>/.sunrise-cache/mod-content` 存在且版本戳过期（或缺失），删除之以便
@@ -518,6 +519,7 @@ fn ios_engine_up_to_date(dir: &Path) -> bool {
     if !dir.join("libsunrise_embed.dylib").is_file()
         || !dir.join("sunrise-wasm-std.wasm").is_file()
         || !dir.join("horizon-wasm-std.wasm").is_file()
+        || !dir.join("horizon-wasm-std").join("manifest.json").is_file()
     {
         return false;
     }
@@ -570,23 +572,38 @@ fn extract_ios_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {
         if entry.is_dir() {
             continue;
         }
-        let Some(base) = Path::new(entry.name())
+        let entry_name = entry.name().replace('\\', "/");
+        let Some(base) = Path::new(&entry_name)
             .file_name()
             .and_then(|n| n.to_str())
             .map(str::to_string)
         else {
             continue;
         };
-        if !matches!(
-            base.as_str(),
-            "libsunrise_embed.dylib" | "sunrise-wasm-std.wasm" | "horizon-wasm-std.wasm"
-        ) {
+        let is_wasm_std_member = entry_name.starts_with("horizon-wasm-std/")
+            && !base.is_empty()
+            && !base.contains("..");
+        if !is_wasm_std_member
+            && !matches!(
+                base.as_str(),
+                "libsunrise_embed.dylib" | "sunrise-wasm-std.wasm" | "horizon-wasm-std.wasm"
+            )
+        {
             continue;
         }
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf)?;
-        let out_path = dst.join(&base);
-        let tmp_path = dst.join(format!(".{base}.tmp"));
+        let out_path = if is_wasm_std_member {
+            let sub = dst.join("horizon-wasm-std");
+            std::fs::create_dir_all(&sub)?;
+            sub.join(&base)
+        } else {
+            dst.join(&base)
+        };
+        let tmp_path = out_path
+            .parent()
+            .unwrap_or(dst)
+            .join(format!(".{base}.tmp"));
         std::fs::write(&tmp_path, &buf)?;
         #[cfg(unix)]
         {
@@ -619,27 +636,42 @@ fn extract_android_engine_zip(bytes: &[u8], dst: &Path) -> Result<()> {
         if entry.is_dir() {
             continue;
         }
-        let Some(base) = Path::new(entry.name())
+        let entry_name = entry.name().replace('\\', "/");
+        let Some(base) = Path::new(&entry_name)
             .file_name()
             .and_then(|n| n.to_str())
             .map(str::to_string)
         else {
             continue;
         };
-        if !matches!(
-            base.as_str(),
-            "libsunrise_native.so"
-                | "libsunrise_prepare.so"
-                | "libsunrise_kit.tar.xz"
-                | "sunrise-wasm-std.wasm"
-                | "horizon-wasm-std.wasm"
-        ) {
+        let is_wasm_std_member = entry_name.starts_with("horizon-wasm-std/")
+            && !base.is_empty()
+            && !base.contains("..");
+        if !is_wasm_std_member
+            && !matches!(
+                base.as_str(),
+                "libsunrise_native.so"
+                    | "libsunrise_prepare.so"
+                    | "libsunrise_kit.tar.xz"
+                    | "sunrise-wasm-std.wasm"
+                    | "horizon-wasm-std.wasm"
+            )
+        {
             continue;
         }
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf)?;
-        let out_path = dst.join(&base);
-        let tmp_path = dst.join(format!(".{base}.tmp"));
+        let out_path = if is_wasm_std_member {
+            let sub = dst.join("horizon-wasm-std");
+            std::fs::create_dir_all(&sub)?;
+            sub.join(&base)
+        } else {
+            dst.join(&base)
+        };
+        let tmp_path = out_path
+            .parent()
+            .unwrap_or(dst)
+            .join(format!(".{base}.tmp"));
         std::fs::write(&tmp_path, &buf)?;
         #[cfg(unix)]
         {
@@ -689,14 +721,17 @@ pub fn import_prepared(source: &std::path::Path) -> std::result::Result<ImportRe
     ];
     let src = candidates
         .iter()
-        .find(|c| c.join("sunrise-resources.json").is_file())
+        .find(|c| {
+            c.join("horizon-resources.json").is_file() || c.join("sunrise-resources.json").is_file()
+        })
         .ok_or_else(|| {
             format!(
-                "导入目录中找不到 sunrise-resources.json（查找过 {} 的 26.3 / sunrise-client/26.3 / 本身）",
+                "导入目录中找不到 horizon-resources.json / sunrise-resources.json（查找过 {} 的 26.3 / sunrise-client/26.3 / 本身）",
                 source.display()
             )
         })?;
-    let stamp_ok = src.join("sunrise-prepare.json").is_file();
+    let stamp_ok =
+        src.join("horizon-prepare.json").is_file() || src.join("sunrise-prepare.json").is_file();
     let dest = resources_dir();
     std::fs::create_dir_all(&dest).map_err(|e| format!("创建目标目录失败：{e}"))?;
     let mut files = 0u64;
@@ -1223,13 +1258,42 @@ pub fn ensure_gameplay_facts_sound_identity(resources_root: &Path) -> Result<boo
     Ok(true)
 }
 
+fn ensure_horizon_manifest_aliases(resources_root: &Path) -> bool {
+    let mut changed = false;
+    let sr = resources_root.join("sunrise-resources.json");
+    let hr = resources_root.join("horizon-resources.json");
+    if sr.is_file() && !hr.is_file() {
+        if std::fs::copy(&sr, &hr).is_ok() {
+            changed = true;
+        }
+    } else if hr.is_file() && !sr.is_file() {
+        if std::fs::copy(&hr, &sr).is_ok() {
+            changed = true;
+        }
+    }
+    let sp = resources_root.join("sunrise-prepare.json");
+    let hp = resources_root.join("horizon-prepare.json");
+    if !hp.is_file() && (sr.is_file() || hr.is_file()) {
+        if std::fs::write(&hp, "{\n  \"output_version\": 5\n}\n").is_ok() {
+            changed = true;
+        }
+    }
+    if !sp.is_file() && (sr.is_file() || hr.is_file()) {
+        if std::fs::write(&sp, "{\n  \"output_version\": 9\n}\n").is_ok() {
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn ensure_prepared_compat(resources_root: &Path) -> Result<bool> {
+    let m = ensure_horizon_manifest_aliases(resources_root);
     let a = ensure_fluid_state_definitions(resources_root)?;
     let b = ensure_creative_inventory_schema4(resources_root)?;
     let c = ensure_indexed_assets_restored(resources_root)?;
     let d = ensure_worldgen_biome_parameters(resources_root)?;
     let e = ensure_gameplay_facts_sound_identity(resources_root)?;
-    Ok(a || b || c || d || e)
+    Ok(m || a || b || c || d || e)
 }
 
 fn resolve_asset_index_path(assets_root: &Path) -> Result<PathBuf> {
@@ -3388,6 +3452,32 @@ pub fn sync_sunrise_mods(game_dir: &Path) -> usize {
             }
         });
     }
+    // NCLR (Horizon 26.3) 读取 game/horizon-mods/ 与 horizon-mods.txt：
+    // 将 sunrise-mods 中的启用模组同步镜像到 horizon-mods，确保老目录模组直接生效。
+    let horizon_mods = game_dir.join("horizon-mods");
+    if let Ok(rd) = std::fs::read_dir(&sunrise_mods) {
+        let _ = std::fs::create_dir_all(&horizon_mods);
+        for entry in rd.flatten() {
+            let src = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".disabled") || !src.is_file() || !is_sunrise_mod_package(&name) {
+                continue;
+            }
+            let dst = horizon_mods.join(&name);
+            let needs_copy = match (std::fs::metadata(&src), std::fs::metadata(&dst)) {
+                (Ok(sm), Ok(dm)) => sm.len() != dm.len(),
+                (Ok(_), Err(_)) => true,
+                _ => false,
+            };
+            if needs_copy {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+    }
+    let sunrise_txt = game_dir.join("sunrise-mods.txt");
+    if sunrise_txt.is_file() {
+        let _ = std::fs::copy(&sunrise_txt, game_dir.join("horizon-mods.txt"));
+    }
     moved
 }
 
@@ -3866,9 +3956,11 @@ mod tests {
         // 匹配当前版本戳但缺少 wasm-std → 视为过期
         std::fs::write(dir.join(IOS_ENGINE_VERSION_FILE), format!("{IOS_ENGINE_VERSION}\n")).unwrap();
         assert!(!ios_engine_up_to_date(&dir));
-        // 补齐两个 wasm-std 成员 → 就绪
+        // 补齐两个 wasm-std 成员 + NCLR 多版本目录 → 就绪
         std::fs::write(dir.join("sunrise-wasm-std.wasm"), b"std").unwrap();
         std::fs::write(dir.join("horizon-wasm-std.wasm"), b"hstd").unwrap();
+        std::fs::create_dir_all(dir.join("horizon-wasm-std")).unwrap();
+        std::fs::write(dir.join("horizon-wasm-std").join("manifest.json"), b"{}").unwrap();
         assert!(ios_engine_up_to_date(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }

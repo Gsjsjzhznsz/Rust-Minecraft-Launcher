@@ -530,7 +530,7 @@
   }
 
   $effect(() => {
-    setSubTitle("Rust 26.3 · 一键启动");
+    setSubTitle("Rust 26.3 (NCLR) · 一键启动");
     let disposed = false;
     const listen = async () => {
       try {
@@ -566,7 +566,7 @@
 <section class="page rust-page">
   <div class="rust-hero card panel">
     <h2 class="rust-title">Rust 26.3</h2>
-    <p class="rust-sub">原生 Rust 引擎 · 无 JVM · 无 JIT · 一键自动配置</p>
+    <p class="rust-sub">NCLR (Horizon 26.3) 原生引擎 · 无 JVM · 无 JIT · 一键自动配置</p>
 
     {#if activeAccount}
       <div class="acct-pill">

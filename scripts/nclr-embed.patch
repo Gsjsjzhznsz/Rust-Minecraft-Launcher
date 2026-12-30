@@ -1,0 +1,1084 @@
+diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
+index db583dcc..61a6d2b7 100644
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -2078,7 +2078,7 @@ pub struct Renderer {
+     reading: output::DisplayReading,
+     /// The watch was just made: the settings' Auto values take what it reported.
+     display_fresh: bool,
+-    window: Arc<Window>,
++    surface_source: SurfaceSource,
+     pub device: wgpu::Device,
+     /// The shader modules, layouts and pipelines kept for the next renderer on
+     /// this device ([`reuse`]).
+@@ -3257,6 +3257,7 @@ fn mip_chain_layers(
+     }
+ }
+ mod device;
++pub use device::{MakeExternalSurface, SurfaceSource};
+ pub use device::*;
+ /// Logs a step of the renderer's start, for a native crash in the graphics
+ /// driver: it leaves no panic or crash report, so the log's last line is the
+@@ -3348,6 +3349,55 @@ impl Renderer {
+         previous: Option<&Self>,
+         api: GraphicsApi,
+         translucent_batching: bool,
++        shader_pack_flags: (bool, bool),
++        settings: &crate::graphics::Graphics,
++        request: output::FrameRequest,
++        display: output::DisplayReading,
++    ) -> Result<Self> {
++        Self::new_with_source(
++            SurfaceSource::Window(window),
++            offscreen,
++            sprite_pixels,
++            sprite_size,
++            sprite_minimum_size,
++            layers,
++            sprite_mips,
++            animations,
++            hud_atlas,
++            glint,
++            glint_armor,
++            forcefield,
++            panorama_faces,
++            prepared,
++            previous,
++            api,
++            translucent_batching,
++            shader_pack_flags,
++            settings,
++            request,
++            display,
++        )
++        .await
++    }
++
++    pub async fn new_with_source(
++        surface_source: SurfaceSource,
++        offscreen: bool,
++        sprite_pixels: &[u8],
++        sprite_size: u32,
++        sprite_minimum_size: u32,
++        layers: u32,
++        sprite_mips: &[crate::mipmap::Settings],
++        animations: &[SpriteAnimation],
++        hud_atlas: (&[u8], u32, u32),
++        glint: (&[u8], u32, u32),
++        glint_armor: (&[u8], u32, u32),
++        forcefield: (&[u8], u32),
++        panorama_faces: Arc<panorama::Faces>,
++        prepared: Option<PreparedTextures>,
++        previous: Option<&Self>,
++        api: GraphicsApi,
++        translucent_batching: bool,
+         (shader_pack, pack_starts_wide): (bool, bool),
+         // The settings and the pack's `request` pick the frame (`output::resolve_frame`),
+         // with what this window's display reported to the renderer before (`display`).
+@@ -3382,7 +3432,7 @@ impl Renderer {
+                             .take();
+                         Some(match spare {
+                             Some(surface) => surface,
+-                            None => renderer.instance.create_surface(window.clone())?,
++                            None => surface_source.create_surface(&renderer.instance).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?,
+                         })
+                     },
+                     instance: renderer.instance.clone(),
+@@ -3396,7 +3446,7 @@ impl Renderer {
+             None => {
+                 let _step = crate::spans::startup::step("renderer.open_device");
+                 open_device(
+-                    &window,
++                    &surface_source,
+                     offscreen,
+                     api,
+                     request.needs(layers, settings.ray_tracing, settings.terrain_pipeline),
+@@ -3424,7 +3474,7 @@ impl Renderer {
+         let mut bound = BoundArrays::set(&BOUND_SPRITE_ARRAYS, bound_arrays);
+         let info = adapter.get_info();
+         surface_setup::log_sprite_split(&info, split, layers);
+-        let size = window.inner_size();
++        let size = surface_source.inner_size();
+         let max_side = device.limits().max_texture_dimension_2d;
+         let configured = match (&surface, configured) {
+             (Some(_), Some(configured)) => Some(configured),
+@@ -3436,7 +3486,7 @@ impl Renderer {
+                 surface.get_capabilities(&adapter),
+                 size,
+                 previous.map(|renderer| renderer.config.present_mode),
+-                window_on_wayland(&window),
++                surface_source.window().is_some_and(|w| window_on_wayland(w)),
+                 previous.is_none(),
+             )?),
+             (None, _) => None,
+@@ -5696,7 +5746,7 @@ impl Renderer {
+             lightmap_pixels: [0; 16 * 16 * 4],
+             last_wait: std::time::Duration::ZERO,
+             last_encode: std::time::Duration::ZERO,
+-            window,
++            surface_source,
+             ray_scene: rt::scene::RayScene::forced(&device, settings.ray_tracing),
+             looks_layout: None,
+             device,
+@@ -6369,14 +6419,14 @@ impl Renderer {
+         self.surface = None;
+         let surface = match spare {
+             Some(surface) => surface,
+-            None => self.instance.create_surface(self.window.clone())?,
++            None => self.surface_source.create_surface(&self.instance).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?,
+         };
+         let configured = Self::configure(
+             &self.device,
+             &surface,
+             &self.surface_config(),
+             self.hdr.as_ref(),
+-            window_on_wayland(&self.window),
++            self.surface_source.window().is_some_and(|w| window_on_wayland(w)),
+             &self.device_lost,
+         );
+         if let Err(e) = &configured {
+@@ -6489,7 +6539,7 @@ impl Renderer {
+             self.reset_shader_pack_history();
+             self.frame_lost = true; // draw_frame calls upload_again before any world passes.
+             if self.surface.is_some() && self.frame_export.is_none() {
+-                let size = self.window.inner_size();
++                let size = self.surface_source.inner_size();
+                 // Invalidate the depth binding even for a zero-size transition.
+                 // resize retries at the next drawable size if this one is invalid.
+                 if let Some(cull) = &mut self.cull {
+@@ -6502,7 +6552,7 @@ impl Renderer {
+                 }
+             }
+         }
+-        self.window.request_redraw();
++        if let Some(w) = self.surface_source.window() { w.request_redraw(); }
+     }
+ 
+     /// Follows the window to `width` x `height`. A size the swapchain can't take
+@@ -8185,7 +8235,7 @@ impl Renderer {
+             surface,
+             &self.surface_config(),
+             self.hdr.as_ref(),
+-            window_on_wayland(&self.window),
++            self.surface_source.window().is_some_and(|w| window_on_wayland(w)),
+             &self.device_lost,
+         );
+         self.configure_failed = configured.is_err();
+@@ -10200,7 +10250,7 @@ impl Renderer {
+                 surface,
+                 &self.surface_config(),
+                 self.hdr.as_ref(),
+-                window_on_wayland(&self.window),
++                self.surface_source.window().is_some_and(|w| window_on_wayland(w)),
+                 &self.device_lost,
+             )
+             .is_err()
+@@ -10286,12 +10336,13 @@ impl Renderer {
+             let format = self.output.frame.format;
+             let (device, frame_gen) = (&self.device, &mut self.frame_gen);
+             let made = frame_targets::made(device, frame_targets::Kind::FrameGeneration, || {
++                let window = self.surface_source.window()?;
+                 let frames = frame_gen.frames(
+                     device,
+                     &self.queue,
+                     self.surface.as_ref(),
+                     self.offscreen.as_ref(),
+-                    &self.window,
++                    window,
+                     &config,
+                 );
+                 if frames.is_some() {
+@@ -16115,7 +16166,7 @@ impl Renderer {
+             // callbacks, one per refresh. Only VSync (Fifo) waits for the
+             // display: with it off, vanilla's window draws uncapped.
+             if self.config.present_mode == wgpu::PresentMode::Fifo {
+-                self.window.pre_present_notify();
++                if let Some(w) = self.surface_source.window() { w.pre_present_notify(); }
+             }
+             if first_frame {
+                 startup_step(format_args!("presenting the first frame"));
+diff --git a/crates/horizon-client-render/src/gfx/device.rs b/crates/horizon-client-render/src/gfx/device.rs
+index 5f7588c7..daf92f62 100644
+--- a/crates/horizon-client-render/src/gfx/device.rs
++++ b/crates/horizon-client-render/src/gfx/device.rs
+@@ -21,6 +21,50 @@ use super::*;
+ /// try at a backend that had no adapter at all. On DirectX 12, `dx12_compiler`
+ /// compiles the shaders (`gfx/dx12_compiler.rs`), unless `WGPU_DX12_COMPILER`
+ /// names another.
++/// Host-provided external `wgpu::Surface` factory (iOS CAMetalLayer / Android ANativeWindow).
++pub type MakeExternalSurface = Arc<
++    dyn Fn(&wgpu::Instance) -> std::result::Result<wgpu::Surface<'static>, String> + Send + Sync,
++>;
++
++/// Rendering target handed to `Renderer::new_with_source`: either a winit `Window`
++/// or an embedded host's external surface factory + physical pixel size.
++#[derive(Clone)]
++pub enum SurfaceSource {
++    Window(Arc<Window>),
++    External {
++        make: MakeExternalSurface,
++        size: [u32; 2],
++    },
++}
++
++impl SurfaceSource {
++    pub(crate) fn window(&self) -> Option<&Arc<Window>> {
++        match self {
++            Self::Window(w) => Some(w),
++            Self::External { .. } => None,
++        }
++    }
++
++    pub(crate) fn inner_size(&self) -> winit::dpi::PhysicalSize<u32> {
++        match self {
++            Self::Window(w) => w.inner_size(),
++            Self::External { size, .. } => {
++                winit::dpi::PhysicalSize::new(size[0].max(1), size[1].max(1))
++            }
++        }
++    }
++
++    pub(crate) fn create_surface(
++        &self,
++        instance: &wgpu::Instance,
++    ) -> std::result::Result<wgpu::Surface<'static>, String> {
++        match self {
++            Self::Window(w) => instance.create_surface(w.clone()).map_err(|e| e.to_string()),
++            Self::External { make, .. } => make(instance),
++        }
++    }
++}
++
+ pub(crate) fn instance_descriptor(
+     backends: wgpu::Backends,
+     window: Option<&Arc<Window>>,
+@@ -284,7 +328,7 @@ pub(super) fn parse_device_open_timeout(seconds: Option<&str>) -> Duration {
+ /// Offscreen rendering needs no surface, so it can use a GPU the window's
+ /// display cannot present from (a headless compositor).
+ pub(super) async fn open_device(
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     api: GraphicsApi,
+     needs: surface_setup::DeviceNeeds,
+@@ -318,7 +362,7 @@ pub(super) async fn open_device(
+         },
+     );
+     let opened = open_device_search(
+-        window.clone(),
++        source.clone(),
+         offscreen,
+         wgpu_backend,
+         api,
+@@ -336,7 +380,7 @@ pub(super) async fn open_device(
+ /// `open_device`'s tries in turn, each a set of backends and whether a software adapter
+ /// (WARP, llvmpipe) is allowed.
+ async fn open_device_search(
+-    window: Arc<Window>,
++    source: SurfaceSource,
+     offscreen: bool,
+     wgpu_backend: bool,
+     api: GraphicsApi,
+@@ -352,7 +396,7 @@ async fn open_device_search(
+     );
+     let mut first = None;
+     for (order, allow_cpu) in tries {
+-        match open_device_with(&window, offscreen, &order, needs, allow_cpu, active_api).await {
++        match open_device_with(&source, offscreen, &order, needs, allow_cpu, active_api).await {
+             Ok(opened) => {
+                 if let Some(first) = &first {
+                     log::warn!(
+@@ -462,7 +506,7 @@ fn api_for_backends(backends: wgpu::Backends, fallback: GraphicsApi) -> Graphics
+ /// `open_device` on `order`'s backends in turn, taking an adapter of the CPU type
+ /// (software rendering) only when `allow_cpu`.
+ async fn open_device_with(
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     order: &[wgpu::Backends],
+     needs: surface_setup::DeviceNeeds,
+@@ -483,7 +527,7 @@ async fn open_device_with(
+             // whose driver hung (#16769).
+             startup_step(format_args!("asking {name} for a graphics device"));
+         }
+-        match open_with_retry(backends, window, offscreen, needs, allow_cpu).await {
++        match open_with_retry(backends, source, offscreen, needs, allow_cpu).await {
+             Ok(opened) => return Ok(opened),
+             Err(e) => failures.push(e),
+         }
+@@ -504,19 +548,19 @@ enum NoDevice {
+ /// all they get). Returns why the backend gave no device.
+ async fn open_with_retry(
+     backends: wgpu::Backends,
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     needs: surface_setup::DeviceNeeds,
+     allow_cpu: bool,
+ ) -> std::result::Result<Opened, String> {
+-    match open_backend(backends, window, offscreen, false, needs, allow_cpu).await {
++    match open_backend(backends, source, offscreen, false, needs, allow_cpu).await {
+         Err(NoDevice::NoAdapter(hidden)) => {
+             log::warn!(
+                 "Horizon renderer: {} has no conformant adapter ({hidden}); asking again for the \
+                  ones wgpu hides as non-conformant",
+                 backends_name(backends)
+             );
+-            match open_backend(backends, window, offscreen, true, needs, allow_cpu).await {
++            match open_backend(backends, source, offscreen, true, needs, allow_cpu).await {
+                 Ok(opened) => {
+                     let info = opened.adapter.get_info();
+                     if is_broken_haswell_vulkan(&info) {
+@@ -562,7 +606,7 @@ pub(crate) fn is_broken_haswell_vulkan(info: &wgpu::AdapterInfo) -> bool {
+ /// software adapter is taken only when `allow_cpu`.
+ async fn open_backend(
+     backends: wgpu::Backends,
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     allow_nonconformant: bool,
+     needs: surface_setup::DeviceNeeds,
+@@ -573,7 +617,7 @@ async fn open_backend(
+         && backends.with_env().contains(wgpu::Backends::VULKAN))
+     .then(crate::render_slots::vulkan_device::collect_once);
+     let open = |dx12_compiler| {
+-        let desc = instance_descriptor(backends, Some(window), allow_nonconformant, dx12_compiler);
++        let desc = instance_descriptor(backends, source.window(), allow_nonconformant, dx12_compiler);
+         if let Some(req) = vulkan_req
+             && !req.instance_extensions().is_empty()
+             && let Some(instance) = horizon_hdr::vulkan_interop::create_vulkan_instance(
+@@ -588,7 +632,7 @@ async fn open_backend(
+     let instance = open(wgpu::Dx12Compiler::Fxc);
+     let (surface, adapter) = match surface_and_adapter(
+         &instance,
+-        window,
++        source,
+         offscreen,
+         vulkan_req.and_then(|req| req.adapter_picker()),
+     )
+@@ -614,7 +658,7 @@ async fn open_backend(
+     let forced = dx12_compiler::forced();
+     let sm_6_5 = needs.shader_model_6_5();
+     let dxc = if dx12_compiler::wants_dxc(&adapter.get_info(), forced, sm_6_5) {
+-        open_dxc(&adapter.get_info(), window, offscreen, open).await
++        open_dxc(&adapter.get_info(), source, offscreen, open).await
+     } else {
+         None
+     };
+@@ -641,7 +685,7 @@ async fn open_backend(
+     let mut tried = Vec::new();
+     let mut adapter = adapter;
+     loop {
+-        let failure = match open_adapter(name, window, surface.as_ref(), &adapter, needs).await {
++        let failure = match open_adapter(name, source, surface.as_ref(), &adapter, needs).await {
+             Ok(adapted) => {
+                 return Ok(Opened {
+                     instance,
+@@ -711,7 +755,7 @@ fn gives_way(failure: &AdapterFailure, _allow_cpu: bool) -> bool {
+ /// request's.
+ async fn surface_and_adapter(
+     instance: &wgpu::Instance,
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     adapter_picker: Option<crate::render_slots::vulkan_device::PickAdapterFn>,
+ ) -> std::result::Result<(Option<wgpu::Surface<'static>>, wgpu::Adapter), NoDevice> {
+@@ -719,9 +763,9 @@ async fn surface_and_adapter(
+         None
+     } else {
+         Some(
+-            instance
+-                .create_surface(window.clone())
+-                .map_err(|e| NoDevice::Failed(e.to_string()))?,
++            source
++                .create_surface(instance)
++                .map_err(NoDevice::Failed)?,
+         )
+     };
+     if let Some(picker) = adapter_picker
+@@ -759,7 +803,7 @@ async fn surface_and_adapter(
+ /// offers another GPU: the FXC instance stays.
+ async fn open_dxc(
+     fxc: &wgpu::AdapterInfo,
+-    window: &Arc<Window>,
++    source: &SurfaceSource,
+     offscreen: bool,
+     open: impl FnOnce(wgpu::Dx12Compiler) -> wgpu::Instance,
+ ) -> Option<(
+@@ -775,7 +819,7 @@ async fn open_dxc(
+         return None;
+     };
+     let instance = open(dx12_compiler::dxc(&dll));
+-    let why = match surface_and_adapter(&instance, window, offscreen, None).await {
++    let why = match surface_and_adapter(&instance, source, offscreen, None).await {
+         Ok((surface, adapter)) if dx12_compiler::same_adapter(fxc, &adapter.get_info()) => {
+             log::info!(
+                 "Horizon renderer: DirectX 12 compiles shaders with DXC ({}) on this {:?}",
+diff --git a/crates/horizon-client-render/src/gfx/frame_targets.rs b/crates/horizon-client-render/src/gfx/frame_targets.rs
+index 70d67ce3..ceb73424 100644
+--- a/crates/horizon-client-render/src/gfx/frame_targets.rs
++++ b/crates/horizon-client-render/src/gfx/frame_targets.rs
+@@ -276,7 +276,7 @@ impl super::Renderer {
+         if let Some(surface) = frame.surface {
+             // As the frame's own present would (Wayland's frame callbacks).
+             if self.config.present_mode == wgpu::PresentMode::Fifo {
+-                self.window.pre_present_notify();
++                if let Some(w) = self.surface_source.window() { w.pre_present_notify(); }
+             }
+             self.queue.present(surface);
+         }
+diff --git a/crates/horizon-client-render/src/gfx/output_apply.rs b/crates/horizon-client-render/src/gfx/output_apply.rs
+index b4e11f0d..f328a801 100644
+--- a/crates/horizon-client-render/src/gfx/output_apply.rs
++++ b/crates/horizon-client-render/src/gfx/output_apply.rs
+@@ -375,7 +375,7 @@ impl Present for Applying<'_> {
+                 surface,
+                 &surface_config(&r.config, output.encoding),
+                 hdr.filter(|_| output.encoding.is_some()),
+-                super::window_on_wayland(&r.window),
++                r.surface_source.window().is_some_and(|w| super::window_on_wayland(w)),
+                 &r.device_lost,
+             );
+             r.frame_gen.refused = configured.is_err();
+@@ -434,7 +434,7 @@ impl Renderer {
+                 surface,
+                 &self.config,
+                 None,
+-                super::window_on_wayland(&self.window),
++                self.surface_source.window().is_some_and(|w| super::window_on_wayland(w)),
+                 &self.device_lost,
+             )
+             .is_err();
+@@ -574,15 +574,17 @@ impl Renderer {
+             self.reading.stop_watching();
+             self.follow_reference_80();
+         } else if self.display.is_none() {
+-            let (watch, now) =
+-                DisplayWatch::new(&self.window, self.surface.as_deref(), &self.adapter);
+-            self.display = Some(watch);
+-            self.start_display_reader();
+-            let offer = offer(self.surface.as_deref(), &self.adapter);
+-            self.output_caps.hdr = offer.unwrap_or(self.output_caps.hdr);
+-            self.reading = now;
+-            self.display_fresh = true;
+-            self.follow_reference_80();
++            if let Some(window) = self.surface_source.window() {
++                let (watch, now) =
++                    DisplayWatch::new(window, self.surface.as_deref(), &self.adapter);
++                self.display = Some(watch);
++                self.start_display_reader();
++                let offer = offer(self.surface.as_deref(), &self.adapter);
++                self.output_caps.hdr = offer.unwrap_or(self.output_caps.hdr);
++                self.reading = now;
++                self.display_fresh = true;
++                self.follow_reference_80();
++            }
+         }
+     }
+ 
+diff --git a/crates/horizon-client-render/src/gfx/surface_setup.rs b/crates/horizon-client-render/src/gfx/surface_setup.rs
+index 513ada03..8062d0d2 100644
+--- a/crates/horizon-client-render/src/gfx/surface_setup.rs
++++ b/crates/horizon-client-render/src/gfx/surface_setup.rs
+@@ -11,7 +11,6 @@ pub(super) mod mesh_autotune;
+ #[path = "mesh_shader.rs"]
+ pub(super) mod mesh_shader;
+ use std::sync::Arc;
+-use winit::window::Window;
+ 
+ /// Video memory the allocator shares out in blocks of 4-16 MiB (Vulkan and DirectX 12); a
+ /// buffer or texture larger than a block gets a block of exactly its size, which is freed
+@@ -209,7 +208,7 @@ impl super::output::FrameRequest {
+ /// offscreen). An adapter the surface offers no format on fails before its device opens.
+ pub(super) async fn open_adapter(
+     name: &str,
+-    window: &Arc<Window>,
++    source: &super::device::SurfaceSource,
+     surface: Option<&wgpu::Surface<'static>>,
+     adapter: &wgpu::Adapter,
+     needs: DeviceNeeds,
+@@ -311,9 +310,9 @@ pub(super) async fn open_adapter(
+                 &device,
+                 &device_lost,
+                 caps,
+-                window.inner_size(),
++                source.inner_size(),
+                 None,
+-                super::window_on_wayland(window),
++                source.window().is_some_and(|w| super::window_on_wayland(w)),
+                 true,
+             )
+             .map_err(AdapterFailure::CannotPresent)?,
+diff --git a/crates/horizon-client/src/embed.rs b/crates/horizon-client/src/embed.rs
+new file mode 100644
+index 00000000..bed9b37f
+--- /dev/null
++++ b/crates/horizon-client/src/embed.rs
+@@ -0,0 +1,168 @@
++//! In-process embedding for hosts with no winit loop (iOS CAMetalLayer / Android ANativeWindow).
++use crate::game::{EventLoopCtl, Game, OwnedEmbeddedGame};
++use std::cell::{Cell, RefCell};
++use std::time::{Duration, Instant};
++use winit::event::MouseButton;
++use winit::event_loop::ControlFlow;
++
++pub struct ExternalSurface {
++    pub make: horizon_client::gfx::MakeExternalSurface,
++    pub size: [u32; 2],
++}
++
++thread_local! {
++    static REQUEST: RefCell<Option<ExternalSurface>> = const { RefCell::new(None) };
++    static EMBED_START: Cell<bool> = const { Cell::new(false) };
++    static DELIVERED: RefCell<Option<std::result::Result<OwnedEmbeddedGame, String>>> =
++        const { RefCell::new(None) };
++}
++
++pub fn request_embedded(surface: ExternalSurface) {
++    EMBED_START.with(|flag| flag.set(true));
++    REQUEST.with(|request| *request.borrow_mut() = Some(surface));
++}
++
++pub(crate) fn take_request() -> Option<ExternalSurface> {
++    REQUEST.with(|request| request.borrow_mut().take())
++}
++
++pub(crate) fn deliver(game: OwnedEmbeddedGame) {
++    DELIVERED.with(|slot| *slot.borrow_mut() = Some(Ok(game)));
++}
++
++pub(crate) fn deliver_error(error: String) {
++    DELIVERED.with(|slot| *slot.borrow_mut() = Some(Err(error)));
++}
++
++pub(crate) fn game_parked() -> bool {
++    DELIVERED.with(|slot| slot.borrow().is_some())
++}
++
++pub(crate) fn embed_requested() -> bool {
++    EMBED_START.with(|flag| flag.get())
++        || REQUEST.with(|request| request.borrow().is_some())
++        || DELIVERED.with(|slot| slot.borrow().is_some())
++}
++
++pub fn take_embedded_game() -> Option<std::result::Result<OwnedEmbeddedGame, String>> {
++    let outcome = DELIVERED.with(|slot| slot.borrow_mut().take());
++    if outcome.is_some() {
++        EMBED_START.with(|flag| flag.set(false));
++    }
++    outcome
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum Step {
++    Continue(Duration),
++    Exited,
++}
++
++struct EmbeddedLoop {
++    exit: Cell<bool>,
++    flow: Cell<ControlFlow>,
++}
++
++impl EventLoopCtl for EmbeddedLoop {
++    fn exit(&self) {
++        self.exit.set(true);
++    }
++    fn set_control_flow(&self, flow: ControlFlow) {
++        self.flow.set(flow);
++    }
++}
++
++pub struct EmbeddedGame {
++    owned: OwnedEmbeddedGame,
++    ctl: EmbeddedLoop,
++    shut_down: bool,
++}
++
++impl EmbeddedGame {
++    pub fn take() -> std::result::Result<Self, String> {
++        match take_embedded_game() {
++            Some(Ok(owned)) => Ok(Self {
++                owned,
++                ctl: EmbeddedLoop {
++                    exit: Cell::new(false),
++                    flow: Cell::new(ControlFlow::Poll),
++                },
++                shut_down: false,
++            }),
++            Some(Err(e)) => Err(e),
++            None => Err("NCLR 引擎未进入嵌入停靠阶段（请查看日志）".into()),
++        }
++    }
++
++    fn with_game<R>(&mut self, f: impl FnOnce(&mut Game<'_>, &EmbeddedLoop) -> R) -> R {
++        let ctl = &self.ctl;
++        self.owned.with_dependent_mut(|_, game| f(game, ctl))
++    }
++
++    pub fn pointer_move(&mut self, x: f32, y: f32) {
++        self.with_game(|g, ctl| g.embed_pointer_move(ctl, x, y));
++    }
++
++    pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
++        self.with_game(|g, ctl| g.embed_mouse_button(ctl, button, pressed));
++    }
++
++    pub fn scroll(&mut self, x: f32, y: f32, steps: f32) {
++        self.with_game(|g, ctl| g.embed_scroll(ctl, x, y, steps));
++    }
++
++    pub fn key(&mut self, name: &str, pressed: bool) -> std::result::Result<(), String> {
++        self.with_game(|g, ctl| g.embed_key(ctl, name, pressed, false).map_err(|e| e.to_string()))
++    }
++
++    pub fn turn(&mut self, dyaw: f32, dpitch: f32) {
++        self.with_game(|g, _| g.embed_turn(dyaw, dpitch));
++    }
++
++    pub fn resized(&mut self, w: u32, h: u32) {
++        self.with_game(|g, ctl| g.embed_resized(ctl, w, h));
++    }
++
++    pub fn focus(&mut self, focused: bool) {
++        self.with_game(|g, ctl| g.embed_focus(ctl, focused));
++    }
++
++    pub fn grabbed(&mut self) -> bool {
++        self.with_game(|g, _| g.embed_grabbed())
++    }
++
++    pub fn step(&mut self) -> Step {
++        if self.ctl.exit.get() {
++            return Step::Exited;
++        }
++        let started = Instant::now();
++        self.ctl.flow.set(ControlFlow::Poll);
++        self.with_game(|g, ctl| g.embed_step(ctl));
++        if self.ctl.exit.get() {
++            return Step::Exited;
++        }
++        let wait = match self.ctl.flow.get() {
++            ControlFlow::WaitUntil(at) => at.saturating_duration_since(Instant::now()),
++            ControlFlow::Poll => Duration::from_millis(16).saturating_sub(started.elapsed()),
++            ControlFlow::Wait => Duration::from_millis(16),
++        };
++        Step::Continue(wait)
++    }
++
++    pub fn finish(&mut self) -> std::result::Result<(), String> {
++        if self.shut_down {
++            return Ok(());
++        }
++        self.shut_down = true;
++        let res = self.with_game(|g, _| g.embed_shutdown().map_err(|e| e.to_string()));
++        horizon_hooks::engine::shutdown();
++        crate::logging::flush();
++        res
++    }
++}
++
++impl Drop for EmbeddedGame {
++    fn drop(&mut self) {
++        let _ = self.finish();
++    }
++}
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index c2c187d0..670575e7 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -172,6 +172,17 @@ impl Startup {
+ /// Holder mode runs first. The game's sole Options validation reads arguments/environment
+ /// and resource marker metadata only: no logging, account loading, mods or worker threads.
+ /// Account IO, cwd changes and command registration remain in Options::read, after leases.
++pub fn prepare_with_command(command: std::process::Command) -> crate::Result<Startup> {
++    let launch = LaunchArguments::for_command(&command)?;
++    let options = game::Options::validate(launch.clone())?
++        .ok_or_else(|| -> Box<dyn std::error::Error> { "NCLR 启动参数未产出运行选项".into() })?;
++    Ok(Startup {
++        launch,
++        options,
++        _capture: None,
++    })
++}
++
+ pub fn prepare() -> Startup {
+     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+     horizon_mod_package::holder::enter();
+@@ -815,12 +826,19 @@ pub fn start<G>(
+             eprintln!("Press Enter to close.");
+             let _ = std::io::stdin().read_line(&mut String::new());
+         }
++        if crate::embed::embed_requested() {
++            crate::embed::deliver_error(error.to_string());
++            return;
++        }
+         std::process::exit(if usage {
+             game::exit_code::USAGE
+         } else {
+             game::exit_code::ERROR
+         });
+     }
++    if crate::embed::game_parked() {
++        return;
++    }
+     log::info!("Horizon: startup: game loop returned cleanly");
+     horizon_hooks::engine::shutdown();
+     logging::flush();
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 768591ac..3b0dc88f 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -152,12 +152,21 @@ pub(crate) use inventory_add::{inventory_add, place_whole_in_empty};
+ mod host;
+ mod native_hooks;
+ use editor_overlay::EditorOverlay;
+-use event_loop::EventLoopCtl;
++pub(crate) use event_loop::EventLoopCtl;
++#[path = "game/runtime/embed.rs"]
++
++self_cell::self_cell! {
++    pub(crate) struct OwnedEmbeddedGame {
++        owner: Arc<Resources>,
++        #[not_covariant]
++        dependent: Game,
++    }
++}
+ use hand::interact_location;
+ pub(crate) use hit::Hit;
+ use horizon_client::random_source;
+ use loading_window::{
+-    build_renderer, loading_frame, loading_renderer, prepare_renderer_textures, start_game,
++    build_renderer, build_renderer_with_source, loading_frame, loading_renderer, prepare_renderer_textures, start_game,
+ };
+ use resource_loader::{
+     EntityModels, GameCpuResources, Loaded, LoaderMsg, PendingWorldEntry, WorldRestLoader,
+@@ -1097,7 +1106,7 @@ impl FallingVertexCache {
+     }
+ }
+ 
+-struct Game<'a> {
++pub(crate) struct Game<'a> {
+     /// What ticking by regions keeps (`regions.rs`).
+     regions: regions::RegionState,
+     /// Opt-in `[exploits]` toggles from `server.toml` (all `false` by default for 1:1 vanilla parity).
+@@ -12899,6 +12908,42 @@ pub(crate) fn run_with(
+         )
+     };
+     let resources = loaded.resources;
++    if let Some(surface) = crate::embed::take_request() {
++        let pack = loaded.pack;
++        let pack_err = loaded.pack_error.or(pack_error);
++        let rest_loader = loaded.rest_loader;
++        let client_applies = std::mem::take(&mut loaded.client_applies);
++        let entity_models = loaded.entity_models;
++        let owned = OwnedEmbeddedGame::try_new(resources, |res| -> Result<Game<'_>> {
++            let mut game = start_game(
++                res,
++                pack,
++                gui,
++                options,
++                pack_err,
++                audio,
++                vanilla_root,
++                started,
++                rest_loader,
++                None,
++                None,
++                client_applies,
++                entity_models,
++            )?
++            .ok_or("NCLR 引擎未创建游戏实例")?;
++            if game.options.execution_role.is_client() {
++                game.settings.file.set(
++                    "startedCleanly",
++                    horizon_client::options_file::V::Bool(true),
++                );
++                game.settings.save(&Game::options_path());
++            }
++            game.embed_attach_surface(surface.make, surface.size)?;
++            Ok(game)
++        })?;
++        crate::embed::deliver(owned);
++        return Ok(());
++    }
+     let game = start_game(
+         &resources,
+         loaded.pack,
+diff --git a/crates/horizon-client/src/game/interface/render_settings.rs b/crates/horizon-client/src/game/interface/render_settings.rs
+index 12ad472c..f4058b55 100644
+--- a/crates/horizon-client/src/game/interface/render_settings.rs
++++ b/crates/horizon-client/src/game/interface/render_settings.rs
+@@ -29,8 +29,17 @@ impl Game<'_> {
+         pack: &PackResources,
+         gui: &UiResources,
+     ) -> Result<Renderer> {
+-        build_renderer(
+-            window,
++        self.renderer_for_source(horizon_client::gfx::SurfaceSource::Window(window), pack, gui)
++    }
++
++    pub(super) fn renderer_for_source(
++        &self,
++        source: horizon_client::gfx::SurfaceSource,
++        pack: &PackResources,
++        gui: &UiResources,
++    ) -> Result<Renderer> {
++        build_renderer_with_source(
++            source,
+             self.options.offscreen,
+             pack,
+             gui,
+diff --git a/crates/horizon-client/src/game/runtime/embed.rs b/crates/horizon-client/src/game/runtime/embed.rs
+new file mode 100644
+index 00000000..2b502ecd
+--- /dev/null
++++ b/crates/horizon-client/src/game/runtime/embed.rs
+@@ -0,0 +1,140 @@
++//! Synthetic input and external-surface attachment for an embedded mobile host
++//! (iOS CAMetalLayer / Android ANativeWindow) with no winit event loop.
++use super::*;
++use winit::event::{
++    DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
++};
++use winit::window::WindowId;
++
++impl Game<'_> {
++    pub(crate) fn embed_attach_surface(
++        &mut self,
++        make: horizon_client::gfx::MakeExternalSurface,
++        size: [u32; 2],
++    ) -> Result<()> {
++        let source = horizon_client::gfx::SurfaceSource::External { make, size };
++        let renderer = self.renderer_for_source(source, &self.pack, &self.gui)?;
++        let physical = winit::dpi::PhysicalSize::new(size[0].max(1), size[1].max(1));
++        self.renderer = Some(renderer);
++        self.resize_state = Some(self.resize_state_of(physical));
++        self.world_renderer_ready = true;
++        self.apply_settings();
++        self.previous = Instant::now();
++        Ok(())
++    }
++
++    pub(crate) fn embed_pointer_move(&mut self, event_loop: &dyn EventLoopCtl, x: f32, y: f32) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::CursorMoved {
++                device_id: DeviceId::dummy(),
++                position: winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)),
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    pub(crate) fn embed_mouse_button(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        button: MouseButton,
++        pressed: bool,
++    ) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::MouseInput {
++                device_id: DeviceId::dummy(),
++                state: if pressed {
++                    ElementState::Pressed
++                } else {
++                    ElementState::Released
++                },
++                button,
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    pub(crate) fn embed_scroll(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        x: f32,
++        y: f32,
++        steps: f32,
++    ) {
++        self.embed_pointer_move(event_loop, x, y);
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::MouseWheel {
++                device_id: DeviceId::dummy(),
++                delta: MouseScrollDelta::LineDelta(0.0, steps),
++                phase: TouchPhase::Moved,
++            },
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    pub(crate) fn embed_key(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        name: &str,
++        pressed: bool,
++        repeat: bool,
++    ) -> Result<()> {
++        let action = if !pressed {
++            "up"
++        } else if repeat {
++            "repeat"
++        } else {
++            "down"
++        };
++        let (tx, _rx) = std::sync::mpsc::channel();
++        let line = format!("key {name} {action}");
++        self.control_command(&line, &tx, event_loop)?;
++        Ok(())
++    }
++
++    pub(crate) fn embed_turn(&mut self, dyaw: f32, dpitch: f32) {
++        self.turn_player(f64::from(dyaw / 0.15), f64::from(dpitch / 0.15));
++    }
++
++    pub(crate) fn embed_resized(&mut self, event_loop: &dyn EventLoopCtl, w: u32, h: u32) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::Resized(winit::dpi::PhysicalSize::new(w.max(1), h.max(1))),
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    pub(crate) fn embed_focus(&mut self, event_loop: &dyn EventLoopCtl, focused: bool) {
++        self.handle_window_event(
++            event_loop,
++            WindowId::dummy(),
++            WindowEvent::Focused(focused),
++            input_trace::InputOrigin::Agent,
++        );
++    }
++
++    pub(crate) fn embed_grabbed(&self) -> bool {
++        self.captured
++    }
++
++    pub(crate) fn embed_step(&mut self, event_loop: &dyn EventLoopCtl) {
++        self.idle(event_loop);
++    }
++
++    pub(crate) fn embed_shutdown(&mut self) -> Result<()> {
++        narrator::stop();
++        let result = write_report(self)
++            .and_then(|()| self.error.take().map_or(Ok(()), |e| Err(e.boxed())));
++        if self.options.is_client_start() {
++            self.native_client_stopped();
++            self.native_game_shutting_down();
++        }
++        result
++    }
++}
+diff --git a/crates/horizon-client/src/game/runtime/event_loop.rs b/crates/horizon-client/src/game/runtime/event_loop.rs
+index f4aef51e..07a42924 100644
+--- a/crates/horizon-client/src/game/runtime/event_loop.rs
++++ b/crates/horizon-client/src/game/runtime/event_loop.rs
+@@ -20,7 +20,7 @@ pub(super) fn redraw_flow(frame_drawn: &mut bool, offscreen: bool, now: Instant)
+     }
+ }
+ 
+-pub(super) trait EventLoopCtl {
++pub(crate) trait EventLoopCtl {
+     /// Ends the loop after the current iteration (`ActiveEventLoop::exit`).
+     fn exit(&self);
+     /// When the loop wakes next (`ActiveEventLoop::set_control_flow`).
+diff --git a/crates/horizon-client/src/game/runtime/loading_window.rs b/crates/horizon-client/src/game/runtime/loading_window.rs
+index 99d97b61..a2269237 100644
+--- a/crates/horizon-client/src/game/runtime/loading_window.rs
++++ b/crates/horizon-client/src/game/runtime/loading_window.rs
+@@ -33,6 +33,38 @@ pub(super) fn build_renderer(
+     api: horizon_client::graphics::GraphicsApi,
+     translucent_batching: bool,
+     vsync: bool,
++    settings: &horizon_client::graphics::Graphics,
++    shader_pack: shader_packs::PickedPack,
++    display: horizon_client::gfx::DisplayReading,
++    filtering: (i32, i32),
++) -> Result<Renderer> {
++    build_renderer_with_source(
++        horizon_client::gfx::SurfaceSource::Window(window),
++        offscreen,
++        pack,
++        gui,
++        previous,
++        prepared,
++        api,
++        translucent_batching,
++        vsync,
++        settings,
++        shader_pack,
++        display,
++        filtering,
++    )
++}
++
++pub(super) fn build_renderer_with_source(
++    source: horizon_client::gfx::SurfaceSource,
++    offscreen: bool,
++    pack: &PackResources,
++    gui: &UiResources,
++    previous: Option<&Renderer>,
++    prepared: Option<horizon_client::gfx::PreparedTextures>,
++    api: horizon_client::graphics::GraphicsApi,
++    translucent_batching: bool,
++    vsync: bool,
+     // HDR picks the frame, with what the window's display reported to the
+     // renderer before (`display`, `Renderer::new`).
+     settings: &horizon_client::graphics::Graphics,
+@@ -53,8 +85,8 @@ pub(super) fn build_renderer(
+     // Made here when the worker did not: the renderer's own fallback has no LabPBR maps.
+     let prepared = Some(prepared.unwrap_or_else(|| prepare_renderer_textures(pack)));
+     let atlas_pixels = atlas.pixels();
+-    let mut renderer = pollster::block_on(Renderer::new(
+-        window,
++    let mut renderer = pollster::block_on(Renderer::new_with_source(
++        source,
+         offscreen,
+         &assets.pixels.get(),
+         assets.sprite_size,
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+index 77776432..ce8d9016 100644
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -16,6 +16,7 @@ pub mod android_entry;
+ #[cfg(not(feature = "system-allocator"))]
+ #[global_allocator]
+ static ALLOCATOR: horizon_threads::GameAllocator = horizon_threads::GAME_ALLOCATOR;
++pub mod embed;
+ pub mod game;
+ /// The deterministic commands microbenchmark harness, for its example only:
+ /// not part of the shipped game or the mod surface.
+diff --git a/crates/horizon-game/src/lib.rs b/crates/horizon-game/src/lib.rs
+index 34c1a496..d1a79f95 100644
+--- a/crates/horizon-game/src/lib.rs
++++ b/crates/horizon-game/src/lib.rs
+@@ -61,6 +61,23 @@ pub fn main() {
+     horizon_mod_host::main_with(Vec::new(), &[], &[], startup);
+ }
+ 
++#[doc(hidden)]
++pub use horizon_client::embed;
++
++pub fn main_embedded(
++    args: Vec<std::ffi::OsString>,
++) -> std::result::Result<horizon_client::embed::EmbeddedGame, String> {
++    give_menu_look();
++    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
++    command.args(args);
++    let startup = horizon_client::entry::prepare_with_command(command)
++        .map_err(|e| e.to_string())?;
++    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
++    std::hint::black_box(&horizon_mod_package::holder::CAPABILITY);
++    horizon_mod_host::main_with(Vec::new(), &[], &[], startup);
++    horizon_client::embed::EmbeddedGame::take()
++}
++
+ /// Establish the executable main thread stack before initialization.
+ pub use horizon_guest_stack::prepare_main as prepare_main_stack;
+ /// Run an executable's whole `main` on a main thread stack the guest fits on.

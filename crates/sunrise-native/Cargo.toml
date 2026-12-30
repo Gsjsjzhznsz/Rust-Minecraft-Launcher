@@ -41,9 +41,10 @@ jni = "0.21"
 # naga 会落到 crates.io 版本，sunrise-glsl 的 GLSL InterfaceLimits 硬依赖
 # 直接 E0560（本地 cargo check 实锤）。
 [patch.crates-io]
-wgpu-hal = { path = "../../third_party/sunrise/third_party/wgpu-hal" }
-naga = { path = "../../third_party/sunrise/third_party/naga" }
-libmimalloc-sys = { path = "../../third_party/sunrise/third_party/libmimalloc-sys" }
+winit = { path = "../../third_party/nclr-horizon/third_party/winit" }
+wgpu-hal = { path = "../../third_party/nclr-horizon/third_party/wgpu-hal" }
+naga = { path = "../../third_party/nclr-horizon/third_party/naga" }
+libmimalloc-sys = { path = "../../third_party/nclr-horizon/third_party/libmimalloc-sys" }
 
 # 依赖的 debug 信息只留行表：全量 debug 让 target 膨胀到数 GB。
 [profile.dev]
