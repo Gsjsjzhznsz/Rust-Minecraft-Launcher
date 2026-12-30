@@ -4384,23 +4384,69 @@ async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 
+pub(crate) fn emit_sunrise_byte_progress(
+    app: &AppHandle,
+    last_emit: &mut std::time::Instant,
+    stage_prefix: &str,
+    file: &str,
+    downloaded: u64,
+    total: Option<u64>,
+) {
+    let finished = total.map(|t| t > 0 && downloaded >= t).unwrap_or(false);
+    if !finished && downloaded > 0 && last_emit.elapsed() < std::time::Duration::from_millis(120) {
+        return;
+    }
+    *last_emit = std::time::Instant::now();
+    let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
+    let stage = match total {
+        Some(t) if t > 0 => {
+            let tot_mb = t as f64 / (1024.0 * 1024.0);
+            let pct = ((downloaded as f64 / t as f64) * 100.0).min(100.0).round() as u64;
+            format!("{stage_prefix}（{dl_mb:.1} / {tot_mb:.1} MB · {pct}%）")
+        }
+        _ => format!("{stage_prefix}（{dl_mb:.1} MB）"),
+    };
+    let _ = app.emit(
+        "sunrise://progress",
+        &json!({
+            "stage": stage,
+            "current": downloaded,
+            "total": total.unwrap_or(0),
+            "file": file,
+            "bytes": downloaded,
+            "done": false,
+            "error": serde_json::Value::Null,
+        }),
+    );
+}
+
 async fn run_ios_no_jit_prepare(app: &AppHandle) -> Result<(), String> {
     let _ = app.emit(
         "sunrise://progress",
         &json!({
-            "stage": "下载 Sunrise 26.3 纯派生结构表（免 JIT）…",
+            "stage": "下载 Rust 26.3 派生结构表（QZT1）…",
             "current": 0,
-            "total": 3,
-            "file": "sunrise-tables-26.3.qzt",
+            "total": 0,
+            "file": "sunrise-tables-26.3.qzt.xz",
             "bytes": 0,
             "done": false,
             "error": serde_json::Value::Null,
         }),
     );
     let client = meta::http_client();
-    quartz_core::sunrise::ensure_tables_bundle(&client)
-        .await
-        .map_err(|e| format!("派生表包下载失败：{e}"))?;
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    quartz_core::sunrise::ensure_tables_bundle_with_progress(&client, |done, total| {
+        emit_sunrise_byte_progress(
+            app,
+            &mut last_emit,
+            "下载 Rust 26.3 派生结构表",
+            "sunrise-tables-26.3.qzt.xz",
+            done,
+            total,
+        );
+    })
+    .await
+    .map_err(|e| format!("派生表包下载失败：{e}"))?;
     let app_prog = app.clone();
     tokio::task::spawn_blocking(move || {
         quartz_core::sunrise::prepare_device_no_jit(|done, total| {
@@ -4562,25 +4608,45 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
             let client = meta::http_client();
             if cfg!(target_os = "android") && !quartz_core::sunrise::android_engine_installed() {
                 emit(
-                    "一键 0/3：在线下载 Sunrise 原生引擎（首次按需获取）",
+                    "一键 0/3：在线下载 Rust 26.3 Android 引擎…",
                     "sunrise-android-arm64.zip",
                     None,
                     false,
                 );
-                quartz_core::sunrise::ensure_android_engine(&client)
-                    .await
-                    .map_err(|e| format!("Sunrise 引擎下载失败：{e}"))?;
+                let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+                quartz_core::sunrise::ensure_android_engine_with_progress(&client, |done, total| {
+                    emit_sunrise_byte_progress(
+                        &app2,
+                        &mut last_emit,
+                        "一键 0/3：下载 Rust 26.3 Android 引擎",
+                        "sunrise-android-arm64.zip",
+                        done,
+                        total,
+                    );
+                })
+                .await
+                .map_err(|e| format!("Rust 26.3 引擎下载失败：{e}"))?;
             }
             if cfg!(target_os = "ios") && !quartz_core::sunrise::ios_engine_installed() {
                 emit(
-                    "一键 0/3：在线下载 Sunrise iOS 引擎（首次按需获取）",
+                    "一键 0/3：在线下载 Rust 26.3 iOS 引擎…",
                     "sunrise-ios-arm64.zip",
                     None,
                     false,
                 );
-                quartz_core::sunrise::ensure_ios_engine(&client)
-                    .await
-                    .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
+                let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+                quartz_core::sunrise::ensure_ios_engine_with_progress(&client, |done, total| {
+                    emit_sunrise_byte_progress(
+                        &app2,
+                        &mut last_emit,
+                        "一键 0/3：下载 Rust 26.3 iOS 引擎",
+                        "sunrise-ios-arm64.zip",
+                        done,
+                        total,
+                    );
+                })
+                .await
+                .map_err(|e| format!("Rust 26.3 iOS 引擎下载失败：{e}"))?;
             }
             // ① 资产下载：若已通过一次完整校验（store-verified.json）则直接跳过，避免重复全量重检；
             //    iOS 走纯 Rust 无 JIT 导出仅需 client.jar + assets，无需下载 server.jar 与 libraries（省 ~150MB）。

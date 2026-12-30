@@ -169,6 +169,7 @@ fn prepared_root() -> Result<std::path::PathBuf, String> {
 /// 启动引擎（异步）：返回当前状态（starting）。已运行时报错。
 #[tauri::command]
 pub async fn sunrise_embed_launch(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     width: Option<u32>,
     height: Option<u32>,
@@ -213,10 +214,23 @@ pub async fn sunrise_embed_launch(
         unsafe { quartz_ios_redirect_stderr(stderr_c.as_ptr()) };
     }
 
-    // 在线按需获取 libsunrise_embed.dylib 与 wasm-std 成员（已落盘则直接复用）
-    let engine_dir = quartz_core::sunrise::ensure_ios_engine(&quartz_core::meta::http_client())
-        .await
-        .map_err(|e| format!("Sunrise iOS 引擎下载失败：{e}"))?;
+    // 在线按需获取 libsunrise_embed.dylib 与 wasm-std 成员（已落盘则直接复用，下载时实时回报字节进度）
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let engine_dir = quartz_core::sunrise::ensure_ios_engine_with_progress(
+        &quartz_core::meta::http_client(),
+        |done, total| {
+            crate::emit_sunrise_byte_progress(
+                &app,
+                &mut last_emit,
+                "下载 Rust 26.3 iOS 引擎",
+                "sunrise-ios-arm64.zip",
+                done,
+                total,
+            );
+        },
+    )
+    .await
+    .map_err(|e| format!("Rust 26.3 iOS 引擎下载失败：{e}"))?;
     let horizon_std = engine_dir.join("horizon-wasm-std.wasm");
     let horizon_std_dir = engine_dir.join("horizon-wasm-std");
     if horizon_std_dir.join("manifest.json").is_file() {

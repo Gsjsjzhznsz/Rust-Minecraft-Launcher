@@ -1027,13 +1027,7 @@ pub fn parse_nclr_catalog(
 // ---------------------------------------------------------------------------
 
 async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String> {
-    let resp = client
-        .get(url)
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await?
-        .error_for_status()?;
-    Ok(resp.text().await?)
+    crate::mirror::get_text(client, url).await
 }
 
 
@@ -1660,38 +1654,36 @@ pub async fn install_version<F: FnMut(InstallProgress)>(
     let mut downloaded = false;
 
     for url in &candidate_urls {
-        match client.get(url).send().await {
-            Ok(resp) => match resp.error_for_status() {
-                Ok(mut ok_resp) => {
-                    use std::io::Write;
-                    let mut out = std::fs::File::create(&tmp)?;
-                    let mut stream_err = None;
-                    while let Some(chunk_res) = ok_resp.chunk().await.transpose() {
-                        match chunk_res {
-                            Ok(chunk) => {
-                                if let Err(e) = out.write_all(&chunk) {
-                                    stream_err = Some(Error::from(e));
-                                    break;
-                                }
-                            }
-                            Err(e) => {
+        match crate::mirror::get_stream(client, url).await {
+            Ok(mut ok_resp) => {
+                use std::io::Write;
+                let mut out = std::fs::File::create(&tmp)?;
+                let mut stream_err = None;
+                loop {
+                    match crate::mirror::next_chunk(&mut ok_resp).await {
+                        Ok(Some(chunk)) => {
+                            if let Err(e) = out.write_all(&chunk) {
                                 stream_err = Some(Error::from(e));
                                 break;
                             }
                         }
+                        Ok(None) => break,
+                        Err(e) => {
+                            stream_err = Some(e);
+                            break;
+                        }
                     }
-                    if let Some(e) = stream_err {
-                        let _ = std::fs::remove_file(&tmp);
-                        last_err = Some(e);
-                        continue;
-                    }
-                    out.flush()?;
-                    downloaded = true;
-                    break;
                 }
-                Err(e) => last_err = Some(e.into()),
-            },
-            Err(e) => last_err = Some(e.into()),
+                if let Some(e) = stream_err {
+                    let _ = std::fs::remove_file(&tmp);
+                    last_err = Some(e);
+                    continue;
+                }
+                out.flush()?;
+                downloaded = true;
+                break;
+            }
+            Err(e) => last_err = Some(e),
         }
     }
 
