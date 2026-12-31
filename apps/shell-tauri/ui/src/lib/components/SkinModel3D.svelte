@@ -57,6 +57,7 @@
     height?: number;
   } = $props();
 
+  let wrapEl: HTMLDivElement | null = $state(null);
   let canvas: HTMLCanvasElement | null = $state(null);
   let failed = $state(false);
 
@@ -114,24 +115,56 @@
     }
   }
 
+  function isAppleWebKit(): boolean {
+    if (typeof navigator === "undefined") return false;
+    const ua = navigator.userAgent || "";
+    const isIOS =
+      /iPad|iPhone|iPod/.test(ua) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isSafari = /Safari/.test(ua) && !/Chrome|Chromium|Edg/.test(ua);
+    return isIOS || isSafari;
+  }
+
+  function syncViewerSize(): void {
+    if (!viewer || !wrapEl) return;
+    const rect = wrapEl.getBoundingClientRect();
+    const w = Math.round(rect.width || wrapEl.clientWidth);
+    const h = Math.round(rect.height || wrapEl.clientHeight || height);
+    if (w > 0 && h > 0 && (w !== viewer.width || h !== viewer.height)) {
+      viewer.setSize(w, h);
+    }
+  }
+
   async function mountViewer(): Promise<void> {
-    if (!canvas) return;
+    if (!canvas || !wrapEl) return;
     try {
       const mod = await import("../vendor/skinview3d.esm");
-      if (destroyed || !canvas) return;
+      if (destroyed || !canvas || !wrapEl) return;
       skinMod = mod;
-      const wCss = canvas.clientWidth || 220;
-      const hCss = canvas.clientHeight || height;
+      const rect = wrapEl.getBoundingClientRect();
+      const wCss = Math.round(rect.width || wrapEl.clientWidth || 220);
+      const hCss = Math.round(rect.height || wrapEl.clientHeight || height);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       viewer = new mod.SkinViewer({
         canvas,
         width: wCss,
         height: hCss,
+        pixelRatio: dpr,
         skin: dataUrl ?? null,
         model: model === "slim" ? "slim" : "default",
         fov: 32,
-        zoom: 0.9,
+        zoom: 0.85,
         preserveDrawingBuffer: true, // parity 像素断言依赖（无它 readPixels 恒空）
       });
+      // iOS 15 WebKit WebGL2 + EffectComposer(depthTexture) + Retina DPR 存在
+      // viewport 2x 错位/顶底裁切 bug；Apple WebKit 改为直接 renderer.render，
+      // 像素风皮肤更清晰且完全避免离屏 FBO 视口错位。
+      if (isAppleWebKit()) {
+        const v = viewer;
+        v.render = () => {
+          v.renderer.render(v.scene, v.camera);
+        };
+      }
       viewer.animation = new mod.IdleAnimation(); // 站立摆手（皮肤站同款 idle）
       viewer.autoRotate = true; // 待机自转；用户拖拽时 OrbitControls 会接管
       viewer.autoRotateSpeed = 1.2;
@@ -139,14 +172,14 @@
       viewerReady = true;
       applySkin(dataUrl ?? null, model);
       applyCape(capeUrl); // 披风初装：走统一入口，失败可 catch（构造器 cape 选项的 promise 无法捕获）
-      // 对话框开合/视口旋转引起容器尺寸变化 → 同步渲染缓冲
+      // 对话框开合/页面过渡/视口旋转引起容器尺寸变化 → 按 wrap 容器实测尺寸同步渲染缓冲
       ro = new ResizeObserver(() => {
-        if (!viewer || !canvas) return;
-        const w = canvas.clientWidth;
-        const h = canvas.clientHeight || height;
-        if (w > 0 && h > 0) viewer.setSize(w, h);
+        syncViewerSize();
       });
-      if (canvas.parentElement) ro.observe(canvas.parentElement);
+      ro.observe(wrapEl);
+      requestAnimationFrame(() => {
+        if (!destroyed) syncViewerSize();
+      });
     } catch (e) {
       console.error("[skin3d] skinview3d 初始化失败", e);
       viewer = null;
@@ -222,7 +255,7 @@
     try {
       viewer.resetCameraPose();
       viewer.playerWrapper.rotation.y = 0;
-      viewer.zoom = 0.9;
+      viewer.zoom = 0.85;
     } catch (e) {
       console.error("[skin3d] 视角重置失败", e);
     }
@@ -272,13 +305,13 @@
 
 <div class="skin3d-root">
   {#if failed}
-    <div class="skin3d-wrap" style="min-height:{height}px">
+    <div class="skin3d-wrap" style="height:var(--skin3d-h, {height}px)">
       <div class="skin3d-fallback">当前环境不支持 3D 皮肤预览</div>
     </div>
   {:else}
-    <!-- v0.2.58：画布独占一区（无覆盖层），min-height 兜底 + flex:1 在
-         弹性父容器里自动撑满；ResizeObserver 观察 wrap 同步渲染缓冲 -->
-    <div class="skin3d-wrap" style="min-height:{height}px">
+    <!-- v0.2.58：画布独占一区（无覆盖层）；明确高度避免 iOS 15 flex 子 canvas
+         height:100% 退化为默认 150px，ResizeObserver 观察 wrapEl 同步渲染缓冲 -->
+    <div class="skin3d-wrap" bind:this={wrapEl} style="height:var(--skin3d-h, {height}px)">
       <canvas bind:this={canvas} style="touch-action:none"></canvas>
     </div>
     <!-- 工具区（正常文档流，位于画布下方，永不遮挡模型）：
@@ -354,6 +387,7 @@
   .skin3d-wrap {
     width: 100%;
     flex: 1 1 auto;
+    min-height: 180px;
     position: relative;
     overflow: hidden;
     border-radius: 12px;
@@ -364,8 +398,10 @@
     cursor: grabbing;
   }
   .skin3d-wrap canvas {
-    width: 100%;
-    height: 100%;
+    position: absolute;
+    inset: 0;
+    width: 100% !important;
+    height: 100% !important;
     display: block;
     outline: none;
   }
