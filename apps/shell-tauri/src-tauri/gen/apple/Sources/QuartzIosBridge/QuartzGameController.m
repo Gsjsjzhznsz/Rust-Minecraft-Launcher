@@ -141,55 +141,60 @@ static int q_hid_to_glfw(GCKeyCode code) API_AVAILABLE(ios(14.0)) {
     }
     if (code == GCKeyCodeKeypad0) return Q_KEY_KP_0;
 
-    switch (code) {
-        case GCKeyCodeReturnOrEnter:    return Q_KEY_ENTER;
-        case GCKeyCodeEscape:           return Q_KEY_ESC;
-        case GCKeyCodeDeleteOrBackspace:return Q_KEY_BACKSPACE;
-        case GCKeyCodeTab:              return Q_KEY_TAB;
-        case GCKeyCodeSpacebar:         return Q_KEY_SPACE;
-        case GCKeyCodeHyphen:           return Q_KEY_MINUS;
-        case GCKeyCodeEqualSign:        return Q_KEY_EQUAL;
-        case GCKeyCodeOpenBracket:      return Q_KEY_LBRACKET;
-        case GCKeyCodeCloseBracket:     return Q_KEY_RBRACKET;
-        case GCKeyCodeBackslash:        return Q_KEY_BACKSLASH;
-        case GCKeyCodeSemicolon:        return Q_KEY_SEMICOLON;
-        case GCKeyCodeQuote:            return Q_KEY_APOSTROPHE;
-        case GCKeyCodeGraveAccentAndTilde: return Q_KEY_GRAVE_ACCENT;
-        case GCKeyCodeComma:            return Q_KEY_COMMA;
-        case GCKeyCodePeriod:           return Q_KEY_PERIOD;
-        case GCKeyCodeSlash:            return Q_KEY_SLASH;
-        case GCKeyCodeCapsLock:         return Q_KEY_CAPS_LOCK;
-        case GCKeyCodePrintScreen:      return Q_KEY_PRINT_SCREEN;
-        case GCKeyCodeScrollLock:       return Q_KEY_SCROLL_LOCK;
-        case GCKeyCodePause:            return Q_KEY_PAUSE;
-        case GCKeyCodeInsert:           return Q_KEY_INSERT;
-        case GCKeyCodeHome:             return Q_KEY_HOME;
-        case GCKeyCodePageUp:           return Q_KEY_PAGE_UP;
-        case GCKeyCodeDeleteForward:    return Q_KEY_DELETE;
-        case GCKeyCodeEnd:              return Q_KEY_END;
-        case GCKeyCodePageDown:         return Q_KEY_PAGE_DOWN;
-        case GCKeyCodeRightArrow:       return Q_KEY_RIGHT;
-        case GCKeyCodeLeftArrow:        return Q_KEY_LEFT;
-        case GCKeyCodeDownArrow:        return Q_KEY_DOWN;
-        case GCKeyCodeUpArrow:          return Q_KEY_UP;
-        case GCKeyCodeKeypadNumLock:    return Q_KEY_NUM_LOCK;
-        case GCKeyCodeKeypadSlash:      return Q_KEY_KP_DIVIDE;
-        case GCKeyCodeKeypadAsterisk:   return Q_KEY_KP_MULTIPLY;
-        case GCKeyCodeKeypadHyphen:     return Q_KEY_KP_SUBTRACT;
-        case GCKeyCodeKeypadPlus:       return Q_KEY_KP_ADD;
-        case GCKeyCodeKeypadEnter:      return Q_KEY_KP_ENTER;
-        case GCKeyCodeKeypadPeriod:     return Q_KEY_KP_DECIMAL;
-        case GCKeyCodeKeypadEqualSign:  return Q_KEY_KP_EQUAL;
-        case GCKeyCodeLeftControl:      return Q_KEY_LCTRL;
-        case GCKeyCodeLeftShift:        return Q_KEY_LSHIFT;
-        case GCKeyCodeLeftAlt:          return Q_KEY_LALT;
-        case GCKeyCodeLeftGUI:          return Q_KEY_LSUPER;
-        case GCKeyCodeRightControl:     return Q_KEY_RCTRL;
-        case GCKeyCodeRightShift:       return Q_KEY_RSHIFT;
-        case GCKeyCodeRightAlt:         return Q_KEY_RALT;
-        case GCKeyCodeRightGUI:         return Q_KEY_RSUPER;
-        default:                        return 0;
-    }
+    static NSDictionary<NSNumber *, NSNumber *> *map = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        map = @{
+            @(GCKeyCodeReturnOrEnter):      @(Q_KEY_ENTER),
+            @(GCKeyCodeEscape):             @(Q_KEY_ESC),
+            @(GCKeyCodeDeleteOrBackspace):  @(Q_KEY_BACKSPACE),
+            @(GCKeyCodeTab):                @(Q_KEY_TAB),
+            @(GCKeyCodeSpacebar):           @(Q_KEY_SPACE),
+            @(GCKeyCodeHyphen):             @(Q_KEY_MINUS),
+            @(GCKeyCodeEqualSign):          @(Q_KEY_EQUAL),
+            @(GCKeyCodeOpenBracket):        @(Q_KEY_LBRACKET),
+            @(GCKeyCodeCloseBracket):       @(Q_KEY_RBRACKET),
+            @(GCKeyCodeBackslash):          @(Q_KEY_BACKSLASH),
+            @(GCKeyCodeSemicolon):          @(Q_KEY_SEMICOLON),
+            @(GCKeyCodeQuote):              @(Q_KEY_APOSTROPHE),
+            @(GCKeyCodeGraveAccentAndTilde):@(Q_KEY_GRAVE_ACCENT),
+            @(GCKeyCodeComma):              @(Q_KEY_COMMA),
+            @(GCKeyCodePeriod):             @(Q_KEY_PERIOD),
+            @(GCKeyCodeSlash):              @(Q_KEY_SLASH),
+            @(GCKeyCodeCapsLock):           @(Q_KEY_CAPS_LOCK),
+            @(GCKeyCodePrintScreen):        @(Q_KEY_PRINT_SCREEN),
+            @(GCKeyCodeScrollLock):         @(Q_KEY_SCROLL_LOCK),
+            @(GCKeyCodePause):              @(Q_KEY_PAUSE),
+            @(GCKeyCodeInsert):             @(Q_KEY_INSERT),
+            @(GCKeyCodeHome):               @(Q_KEY_HOME),
+            @(GCKeyCodePageUp):             @(Q_KEY_PAGE_UP),
+            @(GCKeyCodeDeleteForward):      @(Q_KEY_DELETE),
+            @(GCKeyCodeEnd):                @(Q_KEY_END),
+            @(GCKeyCodePageDown):           @(Q_KEY_PAGE_DOWN),
+            @(GCKeyCodeRightArrow):         @(Q_KEY_RIGHT),
+            @(GCKeyCodeLeftArrow):          @(Q_KEY_LEFT),
+            @(GCKeyCodeDownArrow):          @(Q_KEY_DOWN),
+            @(GCKeyCodeUpArrow):            @(Q_KEY_UP),
+            @(GCKeyCodeKeypadNumLock):      @(Q_KEY_NUM_LOCK),
+            @(GCKeyCodeKeypadSlash):        @(Q_KEY_KP_DIVIDE),
+            @(GCKeyCodeKeypadAsterisk):     @(Q_KEY_KP_MULTIPLY),
+            @(GCKeyCodeKeypadHyphen):       @(Q_KEY_KP_SUBTRACT),
+            @(GCKeyCodeKeypadPlus):         @(Q_KEY_KP_ADD),
+            @(GCKeyCodeKeypadEnter):        @(Q_KEY_KP_ENTER),
+            @(GCKeyCodeKeypadPeriod):       @(Q_KEY_KP_DECIMAL),
+            @(GCKeyCodeKeypadEqualSign):    @(Q_KEY_KP_EQUAL),
+            @(GCKeyCodeLeftControl):        @(Q_KEY_LCTRL),
+            @(GCKeyCodeLeftShift):          @(Q_KEY_LSHIFT),
+            @(GCKeyCodeLeftAlt):            @(Q_KEY_LALT),
+            @(GCKeyCodeLeftGUI):            @(Q_KEY_LSUPER),
+            @(GCKeyCodeRightControl):       @(Q_KEY_RCTRL),
+            @(GCKeyCodeRightShift):         @(Q_KEY_RSHIFT),
+            @(GCKeyCodeRightAlt):           @(Q_KEY_RALT),
+            @(GCKeyCodeRightGUI):           @(Q_KEY_RSUPER),
+        };
+    });
+    NSNumber *v = map[@(code)];
+    return v ? v.intValue : 0;
 }
 
 // Convert GLFW key + shift state to printable US-QWERTY character for text fields/chat.

@@ -28,7 +28,7 @@ index a320b302..b2517c12 100644
 +    }
 +    let mut out = String::with_capacity(raw.len());
 +    for line in raw.split_inclusive('\n') {
-+        if let Some(colon) = line.find("":") {
++        if let Some(colon) = line.find("\":") {
 +            out.push_str(&line[..colon + 2]);
 +            let val = line[colon + 2..]
 +                .replace("nclauncher.top", "Quartz Launcher")
