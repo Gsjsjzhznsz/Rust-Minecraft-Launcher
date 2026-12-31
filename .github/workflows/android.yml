@@ -60,6 +60,14 @@ concurrency:
   group: android-${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('rel-{0}', inputs.release_tag) || format('ci-{0}', github.ref) }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: "0"
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_IDLE_TIMEOUT: "0"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -67,6 +75,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: 启用 sccache（内容哈希编译缓存）
+        uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: 缓存·内置三渲染器（MobileGL / Zink / NGGL4ES）
         id: renderers-cache
@@ -118,15 +129,7 @@ jobs:
       #    会让 runner 抛「Fail to hash files under directory」直接终止 job
       #    （v0.2.38 首跑 run 46437780370 即栽在这里）。
       #    workspace 统一用根 Cargo.lock（覆盖 crates/*），壳层用自己的。
-      - name: 缓存·cargo
-        uses: actions/cache@v4
-        with:
-          path: /tmp/my-project/.qz-cargo-target
-          key: cargo-target-v2-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'crates/**/Cargo.toml', 'apps/shell-tauri/src-tauri/src/**', 'apps/shell-tauri/src-tauri/Cargo.toml', 'apps/shell-tauri/src-tauri/build.rs', 'native/hzr-cpp/**') }}
-          restore-keys: |
-            cargo-target-v2-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}-
-            cargo-target-v2-
-            cargo-target-
+
       # ③ gradle（wrapper 下载 + 构建缓存）
       - name: 缓存·gradle
         uses: actions/cache@v4
@@ -207,11 +210,14 @@ jobs:
 
       - name: 构建（桥 + hook + 壳层 APK）
         env:
+          RUSTC_WRAPPER: sccache
           # UI dist 缓存命中 → beforeBuildCommand 跳过 vite build（tauri.conf.json）
           QUARTZ_UI_SKIP: ${{ steps.ui-cache.outputs.cache-hit == 'true' && '1' || '0' }}
           # 启用 Gradle 构建缓存与多核并行，关闭无用 daemon 节省内存
           GRADLE_OPTS: "-Dorg.gradle.caching=true -Dorg.gradle.parallel=true -Dorg.gradle.daemon=false"
-        run: sh scripts/build-android.sh
+        run: |
+          sh scripts/build-android.sh
+          sccache --show-stats || true
 
       # strip 壳层 so → repack → zipalign -P 16 → apksigner（repo 内 debug keystore）→ 验证
       - name: 打包收尾

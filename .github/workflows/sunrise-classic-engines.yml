@@ -37,8 +37,10 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_IDLE_TIMEOUT: "0"
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   android-sunrise-classic:
@@ -83,14 +85,6 @@ jobs:
           path: /tmp/sunrise-prepare-cache
           key: sunrise-prepare-android-v1-${{ hashFiles('third_party/sunrise/research-lock.json') }}
 
-      - name: 缓存·Sunrise 经典引擎 target
-        uses: actions/cache/restore@v4
-        with:
-          path: /tmp/my-project/.qz-cargo-target/sunrise-classic-native
-          key: cargo-sunrise-classic-v2-android-${{ github.sha }}-${{ hashFiles('crates/sunrise-classic-native/Cargo.lock', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-native/src/**') }}
-          restore-keys: |
-            cargo-sunrise-classic-v2-android-${{ github.sha }}-
-            cargo-sunrise-classic-v2-android-
 
       - name: 构建工具链（缺失时补齐）
         run: sh scripts/ensure-toolchain.sh
@@ -130,7 +124,7 @@ jobs:
               --manifest-path /home/z/my-project/third_party/sunrise/Cargo.toml
             cp /tmp/my-project/.qz-cargo-target/sunrise-classic/aarch64-linux-android/fast/sunrise-prepare /tmp/sunrise-prepare-cache/libsunrise_prepare.so
             $NDKBIN/llvm-strip /tmp/sunrise-prepare-cache/libsunrise_prepare.so
-            tar -cJf /tmp/sunrise-prepare-cache/libsunrise_kit.tar.xz -C /home/z/my-project/third_party/sunrise research-lock.json mods/sunrise/src/test/java
+            XZ_OPT="-T0" tar -cJf /tmp/sunrise-prepare-cache/libsunrise_kit.tar.xz -C /home/z/my-project/third_party/sunrise research-lock.json mods/sunrise/src/test/java
           else
             echo "[cache] sunrise-prepare + kit 命中缓存，跳过编译"
           fi
@@ -151,15 +145,9 @@ jobs:
 
           OUT=/tmp/sunrise-classic-android-arm64.zip
           rm -f "$OUT"
-          (cd "$STAGE" && zip -9 "$OUT" libsunrise_native.so libsunrise_prepare.so libsunrise_kit.tar.xz sunrise-wasm-std.wasm horizon-wasm-std.wasm)
+          (cd "$STAGE" && zip -3 "$OUT" libsunrise_native.so libsunrise_prepare.so libsunrise_kit.tar.xz sunrise-wasm-std.wasm horizon-wasm-std.wasm)
           ls -lh "$OUT"
 
-      - name: 缓存·保存 Sunrise 经典 target
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: /tmp/my-project/.qz-cargo-target/sunrise-classic-native
-          key: cargo-sunrise-classic-v2-android-${{ github.sha }}-${{ hashFiles('crates/sunrise-classic-native/Cargo.lock', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-native/src/**') }}
 
       - name: 上传 sunrise-classic-android-arm64.zip 到 runtime-assets 预发行版
         env:
@@ -208,12 +196,6 @@ jobs:
           key: ios-sunrise-registry-v2-arm64-${{ hashFiles('crates/sunrise-classic-embed/Cargo.lock') }}
           restore-keys: ios-sunrise-registry-v2-arm64-
 
-      - name: 缓存·Sunrise 经典 iOS target
-        uses: actions/cache@v4
-        with:
-          path: crates/sunrise-classic-embed/target
-          key: ios-sunrise-classic-v2-arm64-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-embed/Cargo.toml', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/research-lock.json') }}
-          restore-keys: ios-sunrise-classic-v2-arm64-${{ env.RUST_VERSION }}-
 
       - name: 构建 libsunrise_embed.dylib（Sunrise 经典 aarch64-apple-ios）
         env:
@@ -253,7 +235,7 @@ jobs:
 
           OUT=/tmp/sunrise-classic-ios-arm64.zip
           rm -f "$OUT"
-          (cd "$STAGE" && zip -9 "$OUT" libsunrise_embed.dylib sunrise-wasm-std.wasm horizon-wasm-std.wasm)
+          (cd "$STAGE" && zip -3 "$OUT" libsunrise_embed.dylib sunrise-wasm-std.wasm horizon-wasm-std.wasm)
           ls -lh "$OUT"
 
       - name: 上传 sunrise-classic-ios-arm64.zip 到 runtime-assets 预发行版

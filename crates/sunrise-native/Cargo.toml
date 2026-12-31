@@ -49,3 +49,9 @@ libmimalloc-sys = { path = "../../third_party/nclr-horizon/third_party/libmimall
 # 依赖的 debug 信息只留行表：全量 debug 让 target 膨胀到数 GB。
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.release]
+opt-level = 3
+lto = false
+debug = 0
+codegen-units = 16
