@@ -1072,10 +1072,73 @@ const commands: Record<string, Cmd> = {
     azureClientIdSet: settings.azureClientId !== null,
     azureClientId: settings.azureClientId,
     selectedInstance: settings.selectedInstance,
+    jvmAutoTune: (settings as Record<string, unknown>).jvmAutoTune ?? true,
+    jvmTuneProfile: (settings as Record<string, unknown>).jvmTuneProfile ?? "auto",
   }),
   set_jvm_args_cmd: (a) => {
     settings.extraJvmArgs = Array.isArray(a?.args) ? (a.args as string[]) : [];
     return null;
+  },
+  get_jvm_tune_preview: (a) => {
+    const enabled = ((settings as Record<string, unknown>).jvmAutoTune as boolean | undefined) ?? true;
+    const profile = ((settings as Record<string, unknown>).jvmTuneProfile as string | undefined) ?? "auto";
+    const mem = Number(a?.memoryMb ?? memoryMb);
+    return {
+      enabled,
+      profile,
+      resolvedProfile: profile === "auto" ? "balanced" : profile,
+      resolvedLabel: profile === "auto" ? "均衡低卡顿（自动）" : profile,
+      reason: `演示环境（8192 MB / 8 核，分配 ${mem} MB），自动启用均衡 G1GC`,
+      totalRamMb: 8192,
+      cpuCores: 8,
+      platform: "android",
+      memoryMb: mem,
+      recommendedMemoryMb: 2560,
+      javaMajor: Number(a?.javaMajor ?? 17),
+      args: enabled
+        ? [
+            "-XX:+UnlockExperimentalVMOptions",
+            "-XX:+UseG1GC",
+            "-XX:MaxGCPauseMillis=40",
+            "-XX:G1NewSizePercent=25",
+            "-XX:G1ReservePercent=20",
+            "-XX:G1HeapRegionSize=16M",
+            "-XX:+ParallelRefProcEnabled",
+            "-XX:+UseStringDeduplication",
+          ]
+        : [],
+    };
+  },
+  set_jvm_auto_tune: (a) => {
+    const enabled = Boolean(a?.enabled ?? true);
+    const profile = a?.profile ? String(a.profile) : (((settings as Record<string, unknown>).jvmTuneProfile as string | undefined) ?? "auto");
+    (settings as Record<string, unknown>).jvmAutoTune = enabled;
+    (settings as Record<string, unknown>).jvmTuneProfile = profile;
+    return {
+      enabled,
+      profile,
+      resolvedProfile: profile === "auto" ? "balanced" : profile,
+      resolvedLabel: profile === "auto" ? "均衡低卡顿（自动）" : profile,
+      reason: `演示环境（8192 MB / 8 核，分配 ${memoryMb} MB），自动启用均衡 G1GC`,
+      totalRamMb: 8192,
+      cpuCores: 8,
+      platform: "android",
+      memoryMb,
+      recommendedMemoryMb: 2560,
+      javaMajor: 17,
+      args: enabled
+        ? [
+            "-XX:+UnlockExperimentalVMOptions",
+            "-XX:+UseG1GC",
+            "-XX:MaxGCPauseMillis=40",
+            "-XX:G1NewSizePercent=25",
+            "-XX:G1ReservePercent=20",
+            "-XX:G1HeapRegionSize=16M",
+            "-XX:+ParallelRefProcEnabled",
+            "-XX:+UseStringDeduplication",
+          ]
+        : [],
+    };
   },
   set_azure_client_id: (a) => {
     settings.azureClientId = (a?.id as string | null) ?? null;

@@ -22,6 +22,7 @@
     rendererState,
     rtState,
     saveJvmArgs,
+    saveJvmAutoTune,
     saveMemorySetting,
     saveDownloadThreads,
     saveVersionIsolation,
@@ -88,6 +89,13 @@
   });
 
   const MEM_PRESETS = [1024, 2048, 3072, 4096, 6144, 8192];
+  const JVM_TUNE_PROFILES = [
+    { id: "auto", label: "智能自动" },
+    { id: "low_mem", label: "低内存防闪退" },
+    { id: "balanced", label: "均衡低卡顿" },
+    { id: "high_fps", label: "高帧率低停顿" },
+  ] as const;
+  let showJvmTuneArgs = $state(false);
   const memPercent = $derived(((memSlider - 512) / (8192 - 512)) * 100);
   const memDirty = $derived(settingsState.memory > 0 && memSlider !== settingsState.memory);
 
@@ -347,10 +355,102 @@
 
         <div class="card panel rise" style="--i:3">
           <div class="card-title-row">
+            <Icon name="spark" />
+            <h3>JVM 自动调优</h3>
+            <span class="badge badge-{settingsState.jvmAutoTune ? 'ok' : 'dim'}">
+              {settingsState.jvmAutoTune
+                ? (settingsState.jvmTunePreview?.resolvedLabel ?? "已开启")
+                : "已关闭"}
+            </span>
+          </div>
+          <p class="page-sub">
+            启动游戏时自动探测设备内存、CPU 核数、系统平台与 Java 版本，注入无冲突的低卡顿 GC 参数；若下方填写了自定义 GC 参数，自动以自定义优先。
+          </p>
+          <div class="set-switch-row" style="margin-top:8px">
+            <div class="set-switch-info">
+              <div class="set-switch-title">启用自动调优（推荐）</div>
+              <div class="set-switch-sub">
+                {settingsState.jvmAutoTune
+                  ? (settingsState.jvmTunePreview?.reason ?? "已开启：启动时自动生成最优 GC 调优参数")
+                  : "已关闭：仅使用版本默认参数与下方自定义 JVM 参数"}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              class="qz-switch"
+              class:on={settingsState.jvmAutoTune}
+              aria-checked={settingsState.jvmAutoTune}
+              aria-label="切换 JVM 自动调优"
+              onclick={() => saveJvmAutoTune(!settingsState.jvmAutoTune)}
+            >
+              <span class="qz-switch-thumb"></span>
+            </button>
+          </div>
+
+          {#if settingsState.jvmAutoTune}
+            <div class="chips" style="margin-top:10px">
+              {#each JVM_TUNE_PROFILES as p}
+                <button
+                  type="button"
+                  class="chip"
+                  class:active={settingsState.jvmTuneProfile === p.id}
+                  onclick={() => saveJvmAutoTune(true, p.id)}
+                >
+                  {p.label}
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          {#if settingsState.jvmTunePreview}
+            <div class="kv" style="margin-top:10px">
+              <span class="kv-key">设备硬件</span>
+              <span class="kv-val">
+                {settingsState.jvmTunePreview.totalRamMb} MB 内存 · {settingsState.jvmTunePreview.cpuCores} 核（{settingsState.jvmTunePreview.platform}）
+              </span>
+            </div>
+            <div class="kv">
+              <span class="kv-key">推荐堆内存</span>
+              <span class="kv-val">
+                {settingsState.jvmTunePreview.recommendedMemoryMb} MB
+                {#if settingsState.memory !== settingsState.jvmTunePreview.recommendedMemoryMb}
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    style="margin-left:8px;padding:2px 8px;font-size:11.5px"
+                    onclick={() => pickMemPreset(settingsState.jvmTunePreview!.recommendedMemoryMb)}
+                  >
+                    一键应用
+                  </button>
+                {/if}
+              </span>
+            </div>
+            {#if settingsState.jvmAutoTune && settingsState.jvmTunePreview.args.length > 0}
+              <div style="margin-top:8px">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost"
+                  onclick={() => (showJvmTuneArgs = !showJvmTuneArgs)}
+                >
+                  {showJvmTuneArgs
+                    ? "收起自动注入参数"
+                    : `查看自动注入参数（${settingsState.jvmTunePreview.args.length} 项）`}
+                </button>
+                {#if showJvmTuneArgs}
+                  <pre class="tree" style="margin-top:8px;white-space:pre-wrap;font-size:11.5px">{settingsState.jvmTunePreview.args.join("\n")}</pre>
+                {/if}
+              </div>
+            {/if}
+          {/if}
+        </div>
+
+        <div class="card panel rise" style="--i:4">
+          <div class="card-title-row">
             <Icon name="console" />
             <h3>自定义 JVM 参数</h3>
           </div>
-          <p class="page-sub">每行一条，-Xmx 由内存设置自动管理。</p>
+          <p class="page-sub">每行一条，-Xmx 由内存设置自动管理；与自动调优冲突的参数会优先保留此处的自定义项。</p>
           <textarea
             class="tree"
             rows="3"

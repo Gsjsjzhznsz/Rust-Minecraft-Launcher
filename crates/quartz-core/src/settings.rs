@@ -68,6 +68,12 @@ pub struct Settings {
     /// 实验性超分与帧生成配置（Apple MetalFX / 非 Apple FSR 3.1，默认关闭）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upscale: Option<quartz_upscale::UpscaleConfig>,
+    /// v0.2.96：JVM 自动调优总开关（None = 默认开启）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jvm_auto_tune: Option<bool>,
+    /// v0.2.96：JVM 自动调优档位（"auto" | "low_mem" | "balanced" | "high_fps"，None = "auto"）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jvm_tune_profile: Option<String>,
 }
 
 /// 生效的下载并发数：设置 > 自动（数百并发量级，v0.2.66 对齐主流启动器）。
@@ -179,6 +185,13 @@ fn summarize(s: &Settings) -> String {
     if let Some(u) = &s.upscale {
         parts.push(format!("超分={:?}/{:?}/FG={}", u.backend, u.quality, u.frame_gen));
     }
+    if s.jvm_auto_tune.is_some() || s.jvm_tune_profile.is_some() {
+        parts.push(format!(
+            "JVM自动调优={}/{}",
+            s.jvm_auto_tune.unwrap_or(true),
+            s.jvm_tune_profile.as_deref().unwrap_or("auto")
+        ));
+    }
     if parts.is_empty() {
         "（全部默认值）".into()
     } else {
@@ -209,6 +222,30 @@ pub fn set_jvm_args(args: Vec<String>) -> Result<Settings> {
         .map(|a| a.trim().to_string())
         .filter(|a| !a.is_empty())
         .collect();
+    save(&s)?;
+    Ok(s)
+}
+
+/// JVM 自动调优是否启用（默认 true）。
+pub fn effective_jvm_auto_tune() -> bool {
+    load().jvm_auto_tune.unwrap_or(true)
+}
+
+/// JVM 自动调优档位（默认 "auto"）。
+pub fn effective_jvm_tune_profile() -> String {
+    crate::jvm_tuner::normalize_profile(
+        load().jvm_tune_profile.as_deref().unwrap_or("auto"),
+    )
+    .to_string()
+}
+
+/// 保存 JVM 自动调优开关与档位。
+pub fn set_jvm_auto_tune(enabled: bool, profile: Option<String>) -> Result<Settings> {
+    let mut s = load();
+    s.jvm_auto_tune = Some(enabled);
+    if let Some(p) = profile {
+        s.jvm_tune_profile = Some(crate::jvm_tuner::normalize_profile(&p).to_string());
+    }
     save(&s)?;
     Ok(s)
 }

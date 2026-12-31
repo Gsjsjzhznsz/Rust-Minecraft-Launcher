@@ -35,6 +35,7 @@ pub mod horizon;
 pub mod hzr_cpp;
 pub mod inputbus;
 pub mod instance;
+pub mod jvm_tuner;
 pub mod jvmops;
 pub mod lang;
 pub mod lwjgl;

@@ -2693,16 +2693,20 @@ unsafe fn run_game_from_spec(
         "-Dorg.lwjgl.system.SharedLibraryExtractPath={}",
         tmp_dir.display()
     ));
-    // G1 调优（Pojav 系移动端默认配方）：降低长停顿，改善低端机体验。
+    // G1 调优兜底：若原生 JVM 自动调优或用户自定义参数尚未指定 GC，再注入默认低停顿配方。
     // v0.2.0-e 修复：G1NewSizePercent 在 OpenJDK17 为 experimental —— 解锁项
     // 必须位于所有实验项之前（缺它则全参数集 rc=-6，退化到最小集回退路径）。
-    options.push("-XX:+UnlockExperimentalVMOptions".into());
-    options.push("-XX:+UseG1GC".into());
-    options.push("-XX:G1NewSizePercent=20".into());
-    options.push("-XX:G1ReservePercent=20".into());
-    options.push("-XX:MaxGCPauseMillis=50".into());
-    options.push("-XX:G1HeapRegionSize=16M".into());
-    options.push("-XX:-UsePerfData".into());
+    if !quartz_core::jvm_tuner::has_gc_selector(&options) {
+        options.push("-XX:+UnlockExperimentalVMOptions".into());
+        options.push("-XX:+UseG1GC".into());
+        options.push("-XX:G1NewSizePercent=20".into());
+        options.push("-XX:G1ReservePercent=20".into());
+        options.push("-XX:MaxGCPauseMillis=50".into());
+        options.push("-XX:G1HeapRegionSize=16M".into());
+    }
+    if !options.iter().any(|o| o == "-XX:-UsePerfData") {
+        options.push("-XX:-UsePerfData".into());
+    }
     options.push(format!(
         "-XX:ErrorFile={}",
         crate::paths::game_root()

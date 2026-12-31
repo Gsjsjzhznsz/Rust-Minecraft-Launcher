@@ -295,9 +295,25 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
     if let Some(agent) = vars.get("authlib_injector") {
         jvm_args.insert(0, format!("-javaagent:{}", agent));
     }
+    // 原生 JVM 自动调优（v0.2.96，默认开启）：在用户自定义参数之前注入，
+    // 自动规避与版本 JSON 或用户 extra_jvm_args 冲突的 GC/参数键，确保用户自定义优先。
+    let cfg = crate::settings::load();
+    let auto_tune_enabled = cfg.jvm_auto_tune.unwrap_or(true);
+    let auto_tune_profile = cfg.jvm_tune_profile.as_deref().unwrap_or("auto");
+    let tuned = crate::jvm_tuner::tune_jvm_args(
+        auto_tune_enabled,
+        auto_tune_profile,
+        input.memory_mb,
+        input.java_major,
+        &jvm_args,
+        &cfg.extra_jvm_args,
+    );
+    if !tuned.is_empty() {
+        jvm_args.extend(tuned);
+    }
     // 用户自定义 JVM 参数：追加在计划之后（重复参数如 -Xmx 以用户为准：
     // Java 实际取后出现的值，因此移除先前的同前缀参数再追加）。
-    let extra = crate::settings::load().extra_jvm_args;
+    let extra = cfg.extra_jvm_args;
     if !extra.is_empty() {
         for a in &extra {
             if a.starts_with("-Xmx") || a.starts_with("-Xms") {

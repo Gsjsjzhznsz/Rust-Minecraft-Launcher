@@ -1317,19 +1317,6 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             source: "builtin".into(),
         },
         BuiltinPluginCatalogItem {
-            id: "quartz-jvm-tuner".into(),
-            name: "JVM 性能调优大师".into(),
-            version: "1.0.0".into(),
-            author: "Quartz Team".into(),
-            category: "性能".into(),
-            description: "基于 WASM 内存预算计算与 G1GC / 低内存 / 高帧率三档预设，自动向 Java 启动参数注入低卡顿 GC 调优项。".into(),
-            tags: vec!["WASM".into(), "JVM Hook".into(), "GC 调优".into()],
-            has_wasm: true,
-            hooks: vec!["backend:jvm_args".into(), "ui:home_widgets".into(), "ui:page".into()],
-            download_url: None,
-            source: "builtin".into(),
-        },
-        BuiltinPluginCatalogItem {
             id: "quartz-sunrise-optimizer".into(),
             name: "Sunrise 移动端防卡顿助手".into(),
             version: "1.0.0".into(),
@@ -1440,125 +1427,6 @@ fn write_builtin_plugin(
 pub fn install_builtin_plugin(id: &str) -> Result<PluginBundle, String> {
     match id {
         "quartz-demo-powerpack" => create_sample_plugin(),
-        "quartz-jvm-tuner" => write_builtin_plugin(
-            PluginManifest {
-                id: "quartz-jvm-tuner".into(),
-                name: "JVM 性能调优大师".into(),
-                version: "1.0.0".into(),
-                author: "Quartz Team".into(),
-                description: "基于 WASM 内存计算与 G1GC / 低内存 / 高帧率三档预设，自动向 Java 启动参数注入低卡顿 GC 调优项。".into(),
-                entry: Some("index.js".into()),
-                style: Some("style.css".into()),
-                wasm: Some("main.wasm".into()),
-                permissions: vec!["hooks".into(), "ui".into(), "wasm".into(), "backend".into(), "storage".into()],
-                hooks: vec!["backend:jvm_args".into(), "ui:home_widgets".into(), "ui:page".into()],
-                environments: vec![PluginEnvRequirement { kind: "jre".into(), min_version: Some("17".into()), optional: true }],
-                renderers: Vec::new(),
-            },
-            r##"// JVM 性能调优大师（WASM 内存计算 + 原生 JVM 参数 Hook）
-const PRESETS = {
-  mobile_low: {
-    label: "移动端低内存 (2–4GB 设备)",
-    args: [
-      "-XX:+UseG1GC",
-      "-XX:MaxGCPauseMillis=45",
-      "-XX:G1NewSizePercent=20",
-      "-XX:G1ReservePercent=15",
-      "-XX:G1HeapRegionSize=16M",
-      "-Dfml.ignoreInvalidMinecraftCertificates=true",
-    ],
-  },
-  balanced_g1: {
-    label: "均衡 G1GC (推荐)",
-    args: [
-      "-XX:+UseG1GC",
-      "-XX:+UnlockExperimentalVMOptions",
-      "-XX:G1NewSizePercent=20",
-      "-XX:G1ReservePercent=20",
-      "-XX:MaxGCPauseMillis=50",
-      "-XX:G1HeapRegionSize=32M",
-      "-XX:+ParallelRefProcEnabled",
-      "-Dfml.ignoreInvalidMinecraftCertificates=true",
-    ],
-  },
-  high_fps: {
-    label: "高帧率低停顿 (大内存设备)",
-    args: [
-      "-XX:+UseG1GC",
-      "-XX:+UnlockExperimentalVMOptions",
-      "-XX:G1NewSizePercent=30",
-      "-XX:G1ReservePercent=20",
-      "-XX:MaxGCPauseMillis=35",
-      "-XX:G1HeapRegionSize=32M",
-      "-XX:+AlwaysPreTouch",
-      "-XX:+ParallelRefProcEnabled",
-    ],
-  },
-};
-
-export async function activate(ctx) {
-  const saved = (await ctx.storage.get()) || {};
-  let activeKey = PRESETS[saved.preset] ? saved.preset : "balanced_g1";
-  const recRam = ctx.wasm?.exports?.calc_recommended_ram_mb?.(2048) ?? 2560;
-
-  async function applyPreset(key) {
-    activeKey = PRESETS[key] ? key : "balanced_g1";
-    const p = PRESETS[activeKey];
-    await ctx.storage.set({ preset: activeKey });
-    await ctx.backend.setHooks({
-      extraJvmArgs: p.args,
-      removeJvmArgs: [],
-      extraEnv: { QUARTZ_JVM_TUNER_PRESET: activeKey },
-      urlRewrites: [],
-      sunriseOptions: {},
-      customCrashRules: [],
-    });
-    ctx.log(`已应用 JVM 预设：${p.label}（注入 ${p.args.length} 条参数）`);
-    ctx.ui.addHomeWidget({
-      id: "jvm-tuner-card",
-      title: "JVM 性能调优大师",
-      badge: p.label,
-      html: `<p style="margin:0;font-size:12.5px;opacity:.88">已注入 <b>${p.args.length}</b> 条 G1GC 调优参数 · WASM 建议堆内存 <b>${recRam} MB</b></p>`,
-    });
-  }
-
-  await applyPreset(activeKey);
-
-  ctx.ui.registerPage({
-    id: "tuner",
-    title: "JVM 调优大师",
-    mount(el) {
-      el.innerHTML = `
-        <div class="qt-plugin-box">
-          <h3>JVM 性能调优大师</h3>
-          <p class="qt-sub">WASM 推荐堆内存：<b>${recRam} MB</b>，选择预设后立即同步到原生启动参数 Hook：</p>
-          <div class="qt-btn-row">
-            ${Object.entries(PRESETS).map(([k, v]) => `<button data-preset="${k}" class="qt-pill ${k === activeKey ? "on" : ""}">${v.label}</button>`).join("")}
-          </div>
-          <pre class="qt-pre" id="qt-jvm-args"></pre>
-        </div>`;
-      const pre = el.querySelector("#qt-jvm-args");
-      const refresh = () => {
-        if (pre) pre.textContent = PRESETS[activeKey].args.join("\n");
-        el.querySelectorAll("button[data-preset]").forEach((b) => {
-          b.classList.toggle("on", b.getAttribute("data-preset") === activeKey);
-        });
-      };
-      refresh();
-      el.querySelectorAll("button[data-preset]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          await applyPreset(btn.getAttribute("data-preset"));
-          refresh();
-          ctx.toast("JVM 调优预设已生效", "ok");
-        });
-      });
-    },
-  });
-}
-"##,
-            ".qt-plugin-box{padding:14px;border:1px solid rgba(255,255,255,.14);border-radius:12px;background:rgba(16,17,22,.82)}.qt-sub{font-size:12.5px;opacity:.8;margin:6px 0 12px}.qt-btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.qt-pill{padding:6px 12px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:transparent;color:inherit;cursor:pointer;font-size:12px}.qt-pill.on{border-color:#38bdf8;background:rgba(56,189,248,.18);color:#e0f2fe}.qt-pre{margin:0;padding:10px;border-radius:8px;background:rgba(0,0,0,.35);font-size:11.5px;overflow:auto}\n",
-            Some(SAMPLE_PLUGIN_WASM),
-        ),
         "quartz-sunrise-optimizer" => write_builtin_plugin(
             PluginManifest {
                 id: "quartz-sunrise-optimizer".into(),
@@ -2255,7 +2123,7 @@ mod tests {
         // 测试仓库在线清单解析与合并
         let sample_online = r#"{"schemaVersion":1,"plugins":[{"id":"quartz-junk-cleaner","name":"启动器专业清理助手","version":"1.0.1","author":"Quartz Team","category":"维护","description":"online","tags":["在线"],"hasWasm":false,"hooks":["ui:page"]}]}"#;
         let merged = merge_online_plugin_registry(sample_online).expect("merge online registry");
-        assert!(merged.len() >= 8);
+        assert!(merged.len() >= 7);
         assert_eq!(merged[0].id, "quartz-junk-cleaner");
         assert_eq!(merged[0].source, "online");
         assert_eq!(merged[0].version, "1.0.1");
