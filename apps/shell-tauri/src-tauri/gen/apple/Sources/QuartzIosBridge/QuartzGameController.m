@@ -304,7 +304,8 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         (void)input;
         if (quartz_ios_is_in_background()) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            QuartzControlsOverlay *ov = weakSelf ? weakSelf->_overlay : nil;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
             if (!ov || !ov.surfaceDelegate) return;
             // GCMouse deltaY is upward-positive; UIKit/GLFW deltaY is downward-positive.
             [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:(CGFloat)deltaX deltaY:(CGFloat)(-deltaY)];
@@ -315,7 +316,8 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         (void)btn; (void)value;
         if (quartz_ios_is_in_background()) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            QuartzControlsOverlay *ov = weakSelf ? weakSelf->_overlay : nil;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
             if (!ov) return;
             quartz_ios_input_send_mouse(ov.sunriseMode, 0, pressed ? 1 : 0);
         });
@@ -325,7 +327,8 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         (void)btn; (void)value;
         if (quartz_ios_is_in_background()) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            QuartzControlsOverlay *ov = weakSelf ? weakSelf->_overlay : nil;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
             if (!ov) return;
             quartz_ios_input_send_mouse(ov.sunriseMode, 1, pressed ? 1 : 0);
         });
@@ -336,7 +339,8 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
             (void)btn; (void)value;
             if (quartz_ios_is_in_background()) return;
             dispatch_async(dispatch_get_main_queue(), ^{
-                QuartzControlsOverlay *ov = weakSelf ? weakSelf->_overlay : nil;
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+            QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
                 if (!ov) return;
                 quartz_ios_input_send_mouse(ov.sunriseMode, 2, pressed ? 1 : 0);
             });
@@ -348,7 +352,8 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         if (quartz_ios_is_in_background()) return;
         if (fabsf(xValue) < 0.01f && fabsf(yValue) < 0.01f) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            QuartzControlsOverlay *ov = weakSelf ? weakSelf->_overlay : nil;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
             if (!ov) return;
             quartz_ios_input_send_scroll(ov.sunriseMode, (double)xValue, (double)yValue);
         });
