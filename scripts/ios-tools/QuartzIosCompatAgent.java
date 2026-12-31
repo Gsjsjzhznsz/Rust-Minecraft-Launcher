@@ -36,6 +36,7 @@ import java.util.Map;
  */
 public final class QuartzIosCompatAgent implements ClassFileTransformer {
     private static final String TARGET_MACOS_UTIL = "com/mojang/blaze3d/platform/MacosUtil";
+    private static final String TARGET_NARRATOR_OSX = "com/mojang/text2speech/NarratorOSX";
     private static final String TARGET_ASM_CLASS_READER = "org/objectweb/asm/ClassReader";
     private static final int ACC_STATIC = 0x0008;
 
@@ -156,6 +157,16 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
         if (TARGET_MACOS_UTIL.equals(className)) {
             try {
                 byte[] patched = stubStaticMethods(classfileBuffer);
+                logDiag("[quartz-ios-agent] neutralized " + className + " for iOS");
+                return patched;
+            } catch (Throwable t) {
+                logDiag("[quartz-ios-agent] failed to transform " + className + ": " + t);
+                return null;
+            }
+        }
+        if (TARGET_NARRATOR_OSX.equals(className)) {
+            try {
+                byte[] patched = neutralizeNarratorOsx(classfileBuffer);
                 logDiag("[quartz-ios-agent] neutralized " + className + " for iOS");
                 return patched;
             } catch (Throwable t) {
@@ -352,6 +363,202 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
         byte[] buf = new byte[len];
         in.readFully(buf);
         return buf;
+    }
+
+    /**
+     * Neutralizes com.mojang.text2speech.NarratorOSX for iOS.
+     *
+     * On iOS, OpenJDK reports os.name="Mac OS X", causing text2speech's
+     * Narrator.getNarrator() to instantiate NarratorOSX, which constructs a
+     * ca.weblite.objc.NSObject for macOS AppKit NSSpeechSynthesizer and calls
+     * RuntimeUtils.init() (UnsatisfiedLinkError: libobjcbridge.dylib absent on
+     * iOS). Rewriting <init>()V to just super() and stubbing say/clear/active/
+     * destroy avoids loading java-objc-bridge entirely while keeping active()
+     * returning false.
+     */
+    static byte[] neutralizeNarratorOsx(byte[] raw) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(raw));
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(raw.length);
+        DataOutputStream out = new DataOutputStream(baos);
+
+        int magic = in.readInt();
+        int minor = in.readUnsignedShort();
+        int major = in.readUnsignedShort();
+        out.writeInt(magic);
+        out.writeShort(minor);
+        out.writeShort(major);
+
+        int cpCount = in.readUnsignedShort();
+        out.writeShort(cpCount);
+        String[] utf8 = new String[cpCount];
+        int[] classNameIdx = new int[cpCount];
+        for (int i = 1; i < cpCount; i++) {
+            int tag = in.readUnsignedByte();
+            out.writeByte(tag);
+            switch (tag) {
+                case 1: { // CONSTANT_Utf8
+                    int len = in.readUnsignedShort();
+                    byte[] bytes = readExact(in, len);
+                    utf8[i] = new String(bytes, StandardCharsets.UTF_8);
+                    out.writeShort(len);
+                    out.write(bytes);
+                    break;
+                }
+                case 3:
+                case 4:
+                case 9:
+                case 10:
+                case 11:
+                case 12:
+                case 17:
+                case 18:
+                    out.write(readExact(in, 4));
+                    break;
+                case 5:
+                case 6:
+                    out.write(readExact(in, 8));
+                    i++;
+                    break;
+                case 7: { // CONSTANT_Class
+                    int idx = in.readUnsignedShort();
+                    classNameIdx[i] = idx;
+                    out.writeShort(idx);
+                    break;
+                }
+                case 8:
+                case 16:
+                case 19:
+                case 20:
+                    out.write(readExact(in, 2));
+                    break;
+                case 15:
+                    out.write(readExact(in, 3));
+                    break;
+                default:
+                    throw new IOException("Unsupported constant pool tag: " + tag);
+            }
+        }
+
+        // access_flags, this_class, super_class
+        int classAccess = in.readUnsignedShort();
+        int thisClass = in.readUnsignedShort();
+        int superClass = in.readUnsignedShort();
+        out.writeShort(classAccess);
+        out.writeShort(thisClass);
+        out.writeShort(superClass);
+
+        String superName = null;
+        if (superClass > 0 && superClass < cpCount) {
+            int ni = classNameIdx[superClass];
+            if (ni > 0 && ni < cpCount) {
+                superName = utf8[ni];
+            }
+        }
+
+        // interfaces
+        int ifCount = in.readUnsignedShort();
+        out.writeShort(ifCount);
+        out.write(readExact(in, ifCount * 2));
+
+        // fields
+        int fieldCount = in.readUnsignedShort();
+        out.writeShort(fieldCount);
+        for (int i = 0; i < fieldCount; i++) {
+            out.write(readExact(in, 6));
+            copyAttributes(in, out);
+        }
+
+        // methods
+        int methodCount = in.readUnsignedShort();
+        out.writeShort(methodCount);
+        for (int i = 0; i < methodCount; i++) {
+            int access = in.readUnsignedShort();
+            int nameIdx = in.readUnsignedShort();
+            int descIdx = in.readUnsignedShort();
+            out.writeShort(access);
+            out.writeShort(nameIdx);
+            out.writeShort(descIdx);
+
+            String name = (nameIdx > 0 && nameIdx < cpCount) ? utf8[nameIdx] : null;
+            String desc = (descIdx > 0 && descIdx < cpCount) ? utf8[descIdx] : null;
+            boolean isObjectNoArgInit = "<init>".equals(name)
+                    && "()V".equals(desc)
+                    && "java/lang/Object".equals(superName);
+            byte[] stub = (!"<clinit>".equals(name) && !"<init>".equals(name) && desc != null)
+                    ? stubCodeForDescriptorOrNull(desc)
+                    : null;
+
+            int attrCount = in.readUnsignedShort();
+            out.writeShort(attrCount);
+            for (int a = 0; a < attrCount; a++) {
+                int attrNameIdx = in.readUnsignedShort();
+                int attrLen = in.readInt();
+                byte[] attrData = readExact(in, attrLen);
+                String attrName = (attrNameIdx > 0 && attrNameIdx < cpCount) ? utf8[attrNameIdx] : null;
+                out.writeShort(attrNameIdx);
+                if (isObjectNoArgInit && "Code".equals(attrName) && attrData.length >= 12) {
+                    int origCodeLen = ((attrData[4] & 0xFF) << 24)
+                            | ((attrData[5] & 0xFF) << 16)
+                            | ((attrData[6] & 0xFF) << 8)
+                            | (attrData[7] & 0xFF);
+                    if (origCodeLen >= 4 && attrData.length >= 8 + origCodeLen
+                            && attrData[8] == (byte) 0x2A && attrData[9] == (byte) 0xB7) {
+                        byte[] initCode = new byte[] {
+                            attrData[8], attrData[9], attrData[10], attrData[11], (byte) 0xB1
+                        };
+                        ByteArrayOutputStream codeBuf = new ByteArrayOutputStream();
+                        DataOutputStream codeOut = new DataOutputStream(codeBuf);
+                        codeOut.writeShort(1); // max_stack
+                        codeOut.writeShort(1); // max_locals (this)
+                        codeOut.writeInt(initCode.length);
+                        codeOut.write(initCode);
+                        codeOut.writeShort(0); // exception_table_length
+                        codeOut.writeShort(0); // attributes_count
+                        byte[] newAttr = codeBuf.toByteArray();
+                        out.writeInt(newAttr.length);
+                        out.write(newAttr);
+                    } else {
+                        out.writeInt(attrLen);
+                        out.write(attrData);
+                    }
+                } else if (stub != null && "Code".equals(attrName)) {
+                    int maxLocals = ((access & ACC_STATIC) == 0 ? 1 : 0) + paramSlots(desc);
+                    ByteArrayOutputStream codeBuf = new ByteArrayOutputStream();
+                    DataOutputStream codeOut = new DataOutputStream(codeBuf);
+                    codeOut.writeShort(2); // max_stack
+                    codeOut.writeShort(maxLocals); // max_locals
+                    codeOut.writeInt(stub.length);
+                    codeOut.write(stub);
+                    codeOut.writeShort(0); // exception_table_length
+                    codeOut.writeShort(0); // attributes_count
+                    byte[] newAttr = codeBuf.toByteArray();
+                    out.writeInt(newAttr.length);
+                    out.write(newAttr);
+                } else {
+                    out.writeInt(attrLen);
+                    out.write(attrData);
+                }
+            }
+        }
+
+        // class attributes
+        copyAttributes(in, out);
+        return baos.toByteArray();
+    }
+
+    private static byte[] stubCodeForDescriptorOrNull(String desc) {
+        byte[] prim = stubCodeForDescriptor(desc);
+        if (prim != null) {
+            return prim;
+        }
+        int rp = desc.indexOf(')');
+        if (rp >= 0 && rp + 1 < desc.length()) {
+            char c = desc.charAt(rp + 1);
+            if (c == 'L' || c == '[') {
+                return new byte[] { (byte) 0x01, (byte) 0xB0 }; // aconst_null; areturn
+            }
+        }
+        return null;
     }
 
     private static byte[] stubCodeForDescriptor(String desc) {
