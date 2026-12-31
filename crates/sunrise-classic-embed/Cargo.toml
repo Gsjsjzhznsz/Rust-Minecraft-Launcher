@@ -44,7 +44,8 @@ debug = "line-tables-only"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = false
+debug = 0
 
 # 桌面镜像运行测试（examples/mirror）：Xvfb + lavapipe 驱动 Sunrise 引擎
 # 真实 embed 链（request_embedded → main_embedded 停靠 → step 循环）。

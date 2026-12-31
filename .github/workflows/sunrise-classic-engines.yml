@@ -1,0 +1,273 @@
+name: Sunrise 26.3 Classic Engines (Android & iOS)
+
+# 独立构建并发布 Sunrise 26.3（原版上游经典引擎）双端产物到 runtime-assets：
+# - Android：sunrise-classic-android-arm64.zip
+# - iOS：sunrise-classic-ios-arm64.zip
+# 仅在 Sunrise 经典宿主 crate 或 scripts/sunrise-embed.patch / third_party/sunrise 变更时触发，
+# 平时修改 Horizon 补丁完全不陪跑。
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "构建目标平台"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - ios
+          - android
+  push:
+    branches: [main]
+    paths:
+      - 'crates/sunrise-classic-native/**'
+      - 'crates/sunrise-classic-embed/**'
+      - 'scripts/sunrise-embed.patch'
+      - 'third_party/sunrise'
+      - '.github/workflows/sunrise-classic-engines.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sunrise-classic-engines-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  SCCACHE_GHA_ENABLED: "true"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+jobs:
+  android-sunrise-classic:
+    name: Android Sunrise 26.3 经典引擎 (arm64)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'both' || inputs.platform == 'android' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout（含 Sunrise 子模块）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 启用 sccache（内容哈希编译缓存）
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: 路径兼容层
+        run: |
+          sudo mkdir -p /home/z
+          sudo ln -sfn "$GITHUB_WORKSPACE" /home/z/my-project
+          mkdir -p /tmp/my-project/.qz-tmp /tmp/my-project/.qz-cargo-target/sunrise-classic-native /tmp/my-project/.qz-cargo-target/sunrise-classic /tmp/sunrise-prepare-cache
+
+      - name: 缓存·工具链
+        uses: actions/cache@v4
+        with:
+          path: /home/z/my-project/.toolchain
+          key: toolchain-v2-${{ hashFiles('scripts/ensure-toolchain.sh') }}
+          restore-keys: toolchain-v2-
+
+      - name: 缓存·cargo registry/git
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/z/my-project/.toolchain/cargo/registry
+            /home/z/my-project/.toolchain/cargo/git
+          key: android-registry-v1-${{ hashFiles('Cargo.lock', 'crates/sunrise-classic-native/Cargo.lock', 'crates/sunrise-classic-embed/Cargo.lock') }}
+          restore-keys: android-registry-v1-
+
+      - name: 缓存·sunrise-prepare 与修补材料包
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sunrise-prepare-cache
+          key: sunrise-prepare-android-v1-${{ hashFiles('third_party/sunrise/research-lock.json') }}
+
+      - name: 缓存·Sunrise 经典引擎 target
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/my-project/.qz-cargo-target/sunrise-classic-native
+          key: cargo-sunrise-classic-v2-android-${{ github.sha }}-${{ hashFiles('crates/sunrise-classic-native/Cargo.lock', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-native/src/**') }}
+          restore-keys: |
+            cargo-sunrise-classic-v2-android-${{ github.sha }}-
+            cargo-sunrise-classic-v2-android-
+
+      - name: 构建工具链（缺失时补齐）
+        run: sh scripts/ensure-toolchain.sh
+
+      - name: 构建 Sunrise 经典引擎 cdylib + sunrise-prepare + 修补材料包
+        env:
+          RUSTC_WRAPPER: sccache
+        run: |
+          set -euo pipefail
+          . /home/z/my-project/scripts/setup-env.sh
+          export TMPDIR=/tmp/my-project/.qz-tmp
+          NDKBIN=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export PATH="$NDKBIN:$PATH"
+          export CC_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang
+          export CXX_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang++
+          export AR_aarch64_linux_android=$NDKBIN/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDKBIN/aarch64-linux-android24-clang
+
+          cd third_party/sunrise
+          if git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            git apply ../../scripts/sunrise-embed.patch
+          elif git apply --check -R ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            echo "[patch] sunrise-embed.patch 已在位"
+          else
+            echo "::error::sunrise-embed.patch 冲突"
+            exit 1
+          fi
+          cd /home/z/my-project
+
+          export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/sunrise-classic-native
+          cargo build --target aarch64-linux-android --release \
+            --manifest-path /home/z/my-project/crates/sunrise-classic-native/Cargo.toml
+
+          if [ ! -f /tmp/sunrise-prepare-cache/libsunrise_prepare.so ] || [ ! -f /tmp/sunrise-prepare-cache/libsunrise_kit.tar.xz ]; then
+            export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/sunrise-classic
+            cargo build --profile fast -p sunrise-prepare --target aarch64-linux-android \
+              --manifest-path /home/z/my-project/third_party/sunrise/Cargo.toml
+            cp /tmp/my-project/.qz-cargo-target/sunrise-classic/aarch64-linux-android/fast/sunrise-prepare /tmp/sunrise-prepare-cache/libsunrise_prepare.so
+            $NDKBIN/llvm-strip /tmp/sunrise-prepare-cache/libsunrise_prepare.so
+            tar -cJf /tmp/sunrise-prepare-cache/libsunrise_kit.tar.xz -C /home/z/my-project/third_party/sunrise research-lock.json mods/sunrise/src/test/java
+          else
+            echo "[cache] sunrise-prepare + kit 命中缓存，跳过编译"
+          fi
+
+          sccache --show-stats || true
+
+          STAGE=/tmp/sunrise-classic-android-stage
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp /tmp/my-project/.qz-cargo-target/sunrise-classic-native/aarch64-linux-android/release/libsunrise_native.so "$STAGE/libsunrise_native.so"
+          $NDKBIN/llvm-strip "$STAGE/libsunrise_native.so"
+          cp /tmp/sunrise-prepare-cache/libsunrise_prepare.so "$STAGE/libsunrise_prepare.so"
+          cp /tmp/sunrise-prepare-cache/libsunrise_kit.tar.xz "$STAGE/libsunrise_kit.tar.xz"
+
+          curl -fsSL "https://raw.githubusercontent.com/Gsjsjzhznsz/quartz-sunrise-26-3-web/gh-pages/wasm-std/horizon-wasm-std.wasm.gz" \
+            | gzip -dc > "$STAGE/horizon-wasm-std.wasm"
+          cp "$STAGE/horizon-wasm-std.wasm" "$STAGE/sunrise-wasm-std.wasm"
+
+          OUT=/tmp/sunrise-classic-android-arm64.zip
+          rm -f "$OUT"
+          (cd "$STAGE" && zip -9 "$OUT" libsunrise_native.so libsunrise_prepare.so libsunrise_kit.tar.xz sunrise-wasm-std.wasm horizon-wasm-std.wasm)
+          ls -lh "$OUT"
+
+      - name: 缓存·保存 Sunrise 经典 target
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/my-project/.qz-cargo-target/sunrise-classic-native
+          key: cargo-sunrise-classic-v2-android-${{ github.sha }}-${{ hashFiles('crates/sunrise-classic-native/Cargo.lock', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-native/src/**') }}
+
+      - name: 上传 sunrise-classic-android-arm64.zip 到 runtime-assets 预发行版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view runtime-assets >/dev/null 2>&1; then
+            gh release create runtime-assets --prerelease --title "Runtime Assets" --notes "Quartz 运行时资源统一入口"
+          fi
+          gh release upload runtime-assets /tmp/sunrise-classic-android-arm64.zip --clobber
+
+      - name: 上传 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunrise-classic-android-arm64
+          path: /tmp/sunrise-classic-android-arm64.zip
+          retention-days: 14
+
+  ios-sunrise-classic:
+    name: iOS Sunrise 26.3 经典引擎 (arm64)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'both' || inputs.platform == 'ios' }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      RUST_VERSION: "1.100.1"
+    steps:
+      - name: Checkout（含 Sunrise 子模块）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 启用 sccache（内容哈希编译缓存）
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: 安装 Rust 工具链 (${{ env.RUST_VERSION }} + aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-ios
+
+      - name: 缓存·cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ios-sunrise-registry-v2-arm64-${{ hashFiles('crates/sunrise-classic-embed/Cargo.lock') }}
+          restore-keys: ios-sunrise-registry-v2-arm64-
+
+      - name: 缓存·Sunrise 经典 iOS target
+        uses: actions/cache@v4
+        with:
+          path: crates/sunrise-classic-embed/target
+          key: ios-sunrise-classic-v2-arm64-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-embed/Cargo.toml', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/research-lock.json') }}
+          restore-keys: ios-sunrise-classic-v2-arm64-${{ env.RUST_VERSION }}-
+
+      - name: 构建 libsunrise_embed.dylib（Sunrise 经典 aarch64-apple-ios）
+        env:
+          RUSTC_WRAPPER: sccache
+        run: |
+          set -euo pipefail
+          cd third_party/sunrise
+          if git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            git apply ../../scripts/sunrise-embed.patch
+          elif git apply --check -R ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            echo "[patch] sunrise-embed.patch 已在位"
+          else
+            echo "::error::sunrise-embed.patch 冲突"
+            exit 1
+          fi
+          cd ../../crates/sunrise-classic-embed
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export IPHONEOS_DEPLOYMENT_TARGET="14.0"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT} -miphoneos-version-min=14.0"
+          export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT} -miphoneos-version-min=14.0"
+          cargo build --workspace --target aarch64-apple-ios --release
+          sccache --show-stats || true
+
+          LIB=target/aarch64-apple-ios/release/libsunrise_embed.dylib
+          test -f "$LIB"
+          strip -x "$LIB"
+          install_name_tool -id @rpath/libsunrise_embed.dylib "$LIB"
+          codesign --force --sign - "$LIB"
+
+          STAGE=/tmp/sunrise-classic-ios-stage
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp "$LIB" "$STAGE/libsunrise_embed.dylib"
+          curl -fsSL "https://raw.githubusercontent.com/Gsjsjzhznsz/quartz-sunrise-26-3-web/gh-pages/wasm-std/horizon-wasm-std.wasm.gz" \
+            | gzip -dc > "$STAGE/horizon-wasm-std.wasm"
+          cp "$STAGE/horizon-wasm-std.wasm" "$STAGE/sunrise-wasm-std.wasm"
+
+          OUT=/tmp/sunrise-classic-ios-arm64.zip
+          rm -f "$OUT"
+          (cd "$STAGE" && zip -9 "$OUT" libsunrise_embed.dylib sunrise-wasm-std.wasm horizon-wasm-std.wasm)
+          ls -lh "$OUT"
+
+      - name: 上传 sunrise-classic-ios-arm64.zip 到 runtime-assets 预发行版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view runtime-assets >/dev/null 2>&1; then
+            gh release create runtime-assets --prerelease --title "Runtime Assets" --notes "Quartz 运行时资源统一入口"
+          fi
+          gh release upload runtime-assets /tmp/sunrise-classic-ios-arm64.zip --clobber
+
+      - name: 上传 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunrise-classic-ios-arm64
+          path: /tmp/sunrise-classic-ios-arm64.zip
+          retention-days: 14
