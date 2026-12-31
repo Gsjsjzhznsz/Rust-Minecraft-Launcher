@@ -24,6 +24,14 @@ use std::sync::{
 use tauri::Emitter;
 
 static LOG_TAIL_GEN: AtomicU64 = AtomicU64::new(0);
+static IOS_LAUNCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct LaunchInFlightGuard;
+impl Drop for LaunchInFlightGuard {
+    fn drop(&mut self) {
+        IOS_LAUNCH_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
 
 // ObjC 桥 C ABI（libapp.a 同链接单元，链接期符号解析）。
 extern "C" {
@@ -276,6 +284,14 @@ pub fn launch_in_process(
     log_path: &Path,
 ) -> Result<(), String> {
     use std::io::Write;
+
+    if IOS_LAUNCH_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("游戏正在启动或等待 JIT 挂载中，请勿重复点击启动".to_string());
+    }
+    let _in_flight_guard = LaunchInFlightGuard;
 
     let jre_root = jre_root_for(plan.java_major);
     // M-i1：就位判定与 quartz-core runtime 同口径（libjli/libjvm dylib），

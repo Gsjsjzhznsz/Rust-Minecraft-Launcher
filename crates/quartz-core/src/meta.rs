@@ -531,13 +531,15 @@ fn merge_parent_child(acc: &mut Value, child: &crate::model::VersionJson) -> Res
             acc[key] = v;
         }
     }
-    // - minecraftArguments（旧格式）：parent 在前、child 追加
+    // - minecraftArguments（旧格式）：
+    //   Forge 1.12.2 等自带完整命令行（含 --username）应覆盖 parent，避免参数重复；
+    //   OptiFine 等仅写 --tweakClass 片段则追加在 parent 之后。
     if let Some(ma) = &child.minecraft_arguments {
         let parent = acc
             .get("minecraftArguments")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let combined = if parent.is_empty() {
+        let combined = if parent.is_empty() || ma.contains("--username") {
             ma.clone()
         } else {
             format!("{parent} {ma}")
@@ -569,7 +571,9 @@ fn merge_parent_child(acc: &mut Value, child: &crate::model::VersionJson) -> Res
             game.push(v);
         }
     }
-    acc["arguments"] = serde_json::json!({ "jvm": jvm, "game": game });
+    if !jvm.is_empty() || !game.is_empty() {
+        acc["arguments"] = serde_json::json!({ "jvm": jvm, "game": game });
+    }
     // - libraries：child 在前（优先），parent 补齐；按 name 去重
     let mut libs: Vec<Value> = Vec::new();
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();

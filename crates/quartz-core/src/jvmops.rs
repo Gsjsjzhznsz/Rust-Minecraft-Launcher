@@ -303,9 +303,14 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
     // ---- 游戏参数 ----
     let mut game_args: Vec<String> = Vec::new();
     if let Some(args) = &version.arguments {
-        game_args.extend(expand_entries(&args.game, input.ctx, &vars));
-    } else if let Some(legacy) = &version.minecraft_arguments {
-        game_args.extend(legacy.split_whitespace().map(|s| expand_str(s, &vars)));
+        if !args.game.is_empty() {
+            game_args.extend(expand_entries(&args.game, input.ctx, &vars));
+        }
+    }
+    if game_args.is_empty() {
+        if let Some(legacy) = &version.minecraft_arguments {
+            game_args.extend(legacy.split_whitespace().map(|s| expand_str(s, &vars)));
+        }
     }
     // 确保 --userType 始终传递给客户端（部分版本/Fabric 合并清单省略了 --userType，
     // Minecraft Main.java 缺省会回落到 legacy 而非 msa，导致无法识别微软正版凭证）。
