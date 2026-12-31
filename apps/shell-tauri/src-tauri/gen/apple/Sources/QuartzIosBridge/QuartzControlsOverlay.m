@@ -8,14 +8,15 @@ extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
 extern void quartz_bridge_send_key(int key, int scancode, int action, int mods);
 extern void quartz_bridge_send_char(int codepoint, int mods);
 extern void quartz_bridge_send_scroll(double dx, double dy);
+extern void *quartz_sunrise_ui_sym(const char *name);
 static void q_ios_sunrise_send_key_dyn(const char *name, int pressed) {
     typedef void (*fn_t)(const char *, int);
-    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_key");
+    fn_t fn = (fn_t)quartz_sunrise_ui_sym("sunrise_embed_key");
     if (fn && name) fn(name, pressed);
 }
 static void q_ios_sunrise_send_scroll_dyn(float x, float y, float steps) {
     typedef void (*fn_t)(float, float, float);
-    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_scroll");
+    fn_t fn = (fn_t)quartz_sunrise_ui_sym("sunrise_embed_scroll");
     if (fn) fn(x, y, steps);
 }
 extern char *quartz_controls_resolve_active_json(float width, float height, float density, float safeLeft, float safeTop, float safeRight, float safeBottom);
@@ -90,8 +91,7 @@ static const char * _Nullable q_ios_glfw_to_sunrise_name(int glfw) {
 
 static void q_ios_sunrise_send_mouse_dyn(int button, int pressed) {
     typedef void (*fn_t)(int, int);
-    static fn_t fn = NULL;
-    if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
+    fn_t fn = (fn_t)quartz_sunrise_ui_sym("sunrise_embed_mouse");
     if (fn) fn(button, pressed);
 }
 
