@@ -71,8 +71,9 @@ static const char * _Nullable q_ios_glfw_to_sunrise_name(int glfw) {
         case 264: return "key.keyboard.down";
         case 263: return "key.keyboard.left";
         case 262: return "key.keyboard.right";
-        case 280: return "key.keyboard.page.up";
-        case 281: return "key.keyboard.page.down";
+        case 266: return "key.keyboard.page.up";
+        case 267: return "key.keyboard.page.down";
+        case 280: return "key.keyboard.caps.lock";
         case 268: return "key.keyboard.home";
         case 269: return "key.keyboard.end";
         case 45:  return "key.keyboard.minus";
@@ -96,15 +97,19 @@ static void q_ios_sunrise_send_mouse_dyn(int button, int pressed) {
     if (fn) fn(button, pressed);
 }
 
-static void q_ios_send_key(BOOL sunriseMode, int key, int action) {
+static void q_ios_send_key_mods(BOOL sunriseMode, int key, int action, int mods) {
     if (sunriseMode) {
         const char *name = q_ios_glfw_to_sunrise_name(key);
         if (name) q_ios_sunrise_send_key_dyn(name, action ? 1 : 0);
     } else if (quartz_ios_sdl3_is_active()) {
         quartz_ios_sdl3_send_key(key, action);
     } else {
-        quartz_bridge_send_key(key, 0, action, 0);
+        quartz_bridge_send_key(key, 0, action, mods);
     }
+}
+
+static void q_ios_send_key(BOOL sunriseMode, int key, int action) {
+    q_ios_send_key_mods(sunriseMode, key, action, 0);
 }
 
 static void q_ios_send_mouse(BOOL sunriseMode, int button, int action) {
@@ -119,7 +124,8 @@ static void q_ios_send_mouse(BOOL sunriseMode, int button, int action) {
 
 static void q_ios_send_scroll(BOOL sunriseMode, double dx, double dy) {
     if (sunriseMode) {
-        q_ios_sunrise_send_scroll_dyn(0.0f, 0.0f, (float)dy);
+        // Negative coordinates signal embed_scroll to preserve the current pointer position.
+        q_ios_sunrise_send_scroll_dyn(-1.0f, -1.0f, (float)dy);
     } else if (quartz_ios_sdl3_is_active()) {
         quartz_ios_sdl3_send_scroll(dx, dy);
     } else {
@@ -128,13 +134,22 @@ static void q_ios_send_scroll(BOOL sunriseMode, double dx, double dy) {
 }
 
 void quartz_ios_input_send_key(BOOL sunriseMode, int glfwKey, int action) {
-    q_ios_send_key(sunriseMode, glfwKey, action);
+    q_ios_send_key_mods(sunriseMode, glfwKey, action, 0);
+}
+void quartz_ios_input_send_key_mods(BOOL sunriseMode, int glfwKey, int action, int mods) {
+    q_ios_send_key_mods(sunriseMode, glfwKey, action, mods);
 }
 void quartz_ios_input_send_mouse(BOOL sunriseMode, int glfwButton, int action) {
     q_ios_send_mouse(sunriseMode, glfwButton, action);
 }
 void quartz_ios_input_send_scroll(BOOL sunriseMode, double dx, double dy) {
     q_ios_send_scroll(sunriseMode, dx, dy);
+}
+
+static void q_ios_send_text(BOOL sunriseMode, NSString *text);
+
+void quartz_ios_input_send_text(BOOL sunriseMode, NSString *text) {
+    q_ios_send_text(sunriseMode, text);
 }
 
 static void q_ios_send_text(BOOL sunriseMode, NSString *text) {

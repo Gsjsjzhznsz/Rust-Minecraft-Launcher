@@ -1323,6 +1323,7 @@ static void *gQuartzPrimaryTouchId = NULL;
 static void *gQuartzSecondaryTouchId = NULL;
 // 虚拟鼠标模式（默认 YES：相对拖动移动光标 + 轻点点击 + 双击拖拽；NO：直接触碰）
 static BOOL gQuartzVirtualMouseEnabled = YES;
+static BOOL gQuartzHwPointerActive = NO;
 static BOOL gQuartzGrabbed = NO;
 static CGPoint gQuartzCursorPt = {0, 0};
 static BOOL gQuartzCursorInit = NO;
@@ -3075,7 +3076,7 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
             gQuartzVirtualXY.y += scaledDy;
             quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
         }
-    } else if (gQuartzVirtualMouseEnabled) {
+    } else {
         CGSize bsz = [self quartzTouchHostView].bounds.size;
         if (!gQuartzCursorInit) {
             gQuartzCursorPt = CGPointMake(bsz.width * 0.5, bsz.height * 0.5);
@@ -3083,6 +3084,7 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
         }
         CGFloat mdx = dx * gQuartzCursorSensitivity;
         CGFloat mdy = dy * gQuartzCursorSensitivity;
+        gQuartzHwPointerActive = YES;
         gQuartzCursorPt.x = MIN(MAX(0.0, gQuartzCursorPt.x + mdx), MAX(1.0, bsz.width));
         gQuartzCursorPt.y = MIN(MAX(0.0, gQuartzCursorPt.y + mdy), MAX(1.0, bsz.height));
         [self quartzUpdateCursorVisual];
@@ -3256,7 +3258,7 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 - (void)quartzUpdateCursorVisual {
     CAShapeLayer *cursor = [self quartzEnsureCursorLayer];
-    cursor.hidden = gQuartzGrabbed || !gQuartzVirtualMouseEnabled;
+    cursor.hidden = gQuartzGrabbed || (!gQuartzVirtualMouseEnabled && !gQuartzHwPointerActive);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     cursor.position = gQuartzCursorPt;

@@ -89,6 +89,7 @@ static int quartz_sunrise_query_grabbed(void) {
     void *_vmPrimaryTouchId;
     CGPoint _vmCursorPt;
     BOOL _vmCursorInit;
+    BOOL _hwPointerActive;
     CGPoint _vmDownPt;
     CGPoint _vmLastPt;
     BOOL _vmMoved;
@@ -245,11 +246,12 @@ static int quartz_sunrise_query_grabbed(void) {
 }
 
 - (void)quartzDispatchPassThroughDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
-    if (!_isGrabbed && _virtualMouseEnabled) {
+    if (!_isGrabbed) {
         if (!_vmCursorInit) {
             _vmCursorPt = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
             _vmCursorInit = YES;
         }
+        _hwPointerActive = YES;
         _vmCursorPt.x = MIN(MAX(0.0, _vmCursorPt.x + dx * _cursorSensitivity), MAX(1.0, self.bounds.size.width));
         _vmCursorPt.y = MIN(MAX(0.0, _vmCursorPt.y + dy * _cursorSensitivity), MAX(1.0, self.bounds.size.height));
         [self updateCursorVisual];
@@ -327,7 +329,7 @@ static int quartz_sunrise_query_grabbed(void) {
 
 - (void)updateCursorVisual {
     CAShapeLayer *cursor = [self ensureCursorLayer];
-    cursor.hidden = _isGrabbed || !_virtualMouseEnabled;
+    cursor.hidden = _isGrabbed || (!_virtualMouseEnabled && !_hwPointerActive);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     cursor.position = _vmCursorPt;

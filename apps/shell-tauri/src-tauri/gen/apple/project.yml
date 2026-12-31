@@ -99,7 +99,7 @@ targets:
         CFBundleDisplayName: Quartz Launcher
         CFBundleName: AngelAuraAmethyst
         # v0.2.84：与 tauri.conf.json 同步（此前滞后在 0.2.64）
-        CFBundleShortVersionString: "0.2.93"
+        CFBundleShortVersionString: "0.2.94"
         CFBundleVersion: "1"
         ITSAppUsesNonExemptEncryption: false
         # 沙盒 Documents 对文件 App 暴露：整合包/JRE tar.xz/模组可从任意位置导入
@@ -109,6 +109,12 @@ targets:
         # 游戏/WebView 全屏；不设 UIRequiresFullScreen（iPadOS 26 多任务窗口可用，
         # Prisma 已验证画面分裂真因是 EGL 常量与 px/pt 语义，与窗口模式无关）。
         UIStatusBarHidden: true
+        # iPadOS 14+ 硬件键鼠/触控板（GCMouse + prefersPointerLocked）与 MFi/Xbox/DualSense 手柄声明
+        UIApplicationSupportsIndirectInputEvents: true
+        GCSupportsControllerUserInteraction: true
+        GCSupportedGameControllers:
+          - ProfileName: ExtendedGamepad
+          - ProfileName: MicroGamepad
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations:
@@ -160,7 +166,7 @@ targets:
           - "-Wl,-rpath,@executable_path/ios-lwjgl/natives/26.2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"
-        MARKETING_VERSION: "0.2.93"
+        MARKETING_VERSION: "0.2.94"
       groups: [app]
     dependencies:
       - framework: libapp.a
