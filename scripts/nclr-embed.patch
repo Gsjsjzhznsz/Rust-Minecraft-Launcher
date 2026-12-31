@@ -1462,7 +1462,7 @@ index 00000000..2b502ecd
 +    }
 +
 +    pub(crate) fn embed_grabbed(&self) -> bool {
-+        self.captured
++        self.title.is_none() && self.screen == Screen::Playing && !self.screen_over_playing()
 +    }
 +
 +    pub(crate) fn embed_step(&mut self, event_loop: &dyn EventLoopCtl) {

@@ -408,9 +408,9 @@ pub fn android_engine_dir() -> Option<PathBuf> {
 }
 
 /// Android Horizon 动态引擎版本戳。
-pub const ANDROID_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-quartz-ui";
+pub const ANDROID_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-extras-controls";
 /// Android Sunrise 经典动态引擎版本戳。
-pub const ANDROID_SUNRISE_CLASSIC_VERSION: &str = "2026.12.31-sunrise-26.3";
+pub const ANDROID_SUNRISE_CLASSIC_VERSION: &str = "2026.12.31-sunrise-26.3-extras";
 const ANDROID_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
 fn android_engine_up_to_date_for(dir: &Path, engine: Rust26Engine) -> bool {
@@ -696,8 +696,8 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-quartz-ui";
-pub const IOS_SUNRISE_CLASSIC_VERSION: &str = "2026.12.31-sunrise-26.3";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-extras-controls";
+pub const IOS_SUNRISE_CLASSIC_VERSION: &str = "2026.12.31-sunrise-26.3-extras";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 

@@ -35,9 +35,12 @@ static void *gQuartzSunriseEngineHandle = NULL;
 void quartz_sunrise_ui_set_engine_handle(void *handle) {
     gQuartzSunriseEngineHandle = handle;
 }
-static inline void *quartz_sunrise_sym(const char *name) {
+void *quartz_sunrise_ui_sym(const char *name) {
     void *h = gQuartzSunriseEngineHandle ? gQuartzSunriseEngineHandle : RTLD_DEFAULT;
     return dlsym(h, name);
+}
+static inline void *quartz_sunrise_sym(const char *name) {
+    return quartz_sunrise_ui_sym(name);
 }
 static void quartz_sunrise_send_touch(float x, float y, int phase, long pointer_id) {
     typedef void (*fn_t)(float, float, int, long);
