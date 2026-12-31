@@ -1063,7 +1063,7 @@
        SkinModel3D 固定 fov 的横向裁剪 = 整块空白（实机「皮肤 3D 预览无法
        正常使用」根因）。恢复上下堆叠：预览全宽 + 按钮底部全宽。
        v0.2.57：预览卡画布内边距与操作行间距随窄屏收紧。 */
-    .acc-pv-stage { padding: 8px; }
+    .acc-pv-stage { padding: 8px; --skin3d-h: 220px; }
     .acc-pv-loading { top: 8px; left: 8px; }
     /* v0.2.55：窄屏账号卡横排宽度吃紧 —— 皮肤管理按钮收成 40px 图标态
        （title/aria 保留语义，热区仍 ≥44px）；宽屏（横屏/平板）显示全文案。 */
