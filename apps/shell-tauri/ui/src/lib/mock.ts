@@ -1301,6 +1301,7 @@ const commands: Record<string, Cmd> = {
           swapCmdCtrl: false,
           enableSideButtons: true,
           gamepadEnabled: true,
+          sdlDirectInput: false,
         },
         mpSession: null,
       };

@@ -291,13 +291,14 @@ pub fn build_tuned_args(
     let parallel_gc = (hw.cpu_cores / 2).clamp(2, 4);
     let conc_gc = (parallel_gc / 2).clamp(1, 2);
 
-    // iOS OpenJDK 8（MC 1.12.2 / Forge 1.12.2 等）在 iOS 26+ TXM -XX:+MirrorMappedCodeCache 下，
-    // G1GC 的 G1ParCopyClosure::do_oop_work (nmethod::oops_do) 会直接向 RX 只读 CodeCache 写入
-    // 导致 SIGBUS (BUS_ADRALN)；必须使用安全的 ParallelGC，且禁用 UseCodeCacheFlushing。
+    // iOS OpenJDK 8（MC 1.12.2 / Forge 1.12.2 等）在 iOS 26+ TXM -XX:+MirrorMappedCodeCache 下：
+    // 1. G1GC 的 G1ParCopyClosure::do_oop_work 会写 RX CodeCache 触发 SIGBUS；
+    // 2. 多线程 ParallelGC + C2 编译会在双映射 128m CodeCache 与 safepoint 阶段卡死或耗尽 CodeCache；
+    // 因此使用单线程 SerialGC + C1-only (TieredStopAtLevel=1)，既避免 SIGBUS 也避免 Forge 启动/运行卡死。
     if hw.platform == "ios" && java_major <= 8 {
-        args.push("-XX:+UseParallelGC".into());
+        args.push("-XX:+UseSerialGC".into());
+        args.push("-XX:TieredStopAtLevel=1".into());
         args.push("-XX:-UsePerfData".into());
-        args.push(format!("-XX:ParallelGCThreads={parallel_gc}"));
         args.push("-XX:+OptimizeStringConcat".into());
         return args;
     }
@@ -555,12 +556,14 @@ mod tests {
     }
 
     #[test]
-    fn ios_java8_uses_parallel_gc_not_g1_for_txm_safety() {
+    fn ios_java8_uses_serial_gc_and_c1_for_txm_safety() {
         let dev = hw("ios", 6144, 6);
         for prof in ["low_mem", "balanced", "high_fps"] {
             let args = build_tuned_args(prof, &dev, 1024, 8);
-            assert!(args.contains(&"-XX:+UseParallelGC".to_string()));
+            assert!(args.contains(&"-XX:+UseSerialGC".to_string()));
+            assert!(args.contains(&"-XX:TieredStopAtLevel=1".to_string()));
             assert!(args.contains(&"-XX:+OptimizeStringConcat".to_string()));
+            assert!(!args.iter().any(|a| a.contains("UseParallelGC")));
             assert!(!args.iter().any(|a| a.contains("UseG1GC") || a.starts_with("-XX:G1")));
             assert!(!args.iter().any(|a| a.contains("UseCodeCacheFlushing")));
         }

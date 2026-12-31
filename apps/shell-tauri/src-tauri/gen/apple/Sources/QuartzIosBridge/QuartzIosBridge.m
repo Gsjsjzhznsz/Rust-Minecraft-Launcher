@@ -1607,7 +1607,21 @@ typedef void (*qz_fn_SDL_DestroyWindow)(void *);
 typedef void *(*qz_fn_SDL_GetWindowFromEvent)(const void *);
 typedef uint64_t (*qz_fn_SDL_GetWindowFlags)(void *);
 typedef bool (*qz_fn_SDL_SetWindowRelativeMouseMode)(void *, bool);
+typedef bool (*qz_fn_SDL_GetWindowRelativeMouseMode)(void *);
+typedef bool (*qz_fn_SDL_SetWindowMouseGrab)(void *, bool);
+typedef bool (*qz_fn_SDL_GetWindowMouseGrab)(void *);
+typedef bool (*qz_fn_SDL_SetWindowKeyboardGrab)(void *, bool);
+typedef bool (*qz_fn_SDL_GetWindowKeyboardGrab)(void *);
+typedef bool (*qz_fn_SDL_HideCursor)(void);
+typedef bool (*qz_fn_SDL_ShowCursor)(void);
+typedef bool (*qz_fn_SDL_CursorVisible)(void);
+typedef uint32_t (*qz_fn_SDL_GetMouseState)(float *, float *);
+typedef void (*qz_fn_SDL_WarpMouseInWindow)(void *, float, float);
 typedef bool (*qz_fn_SDL_StartTextInput)(void *);
+
+extern BOOL quartz_ios_has_hardware_mouse(void);
+extern BOOL quartz_ios_is_pointer_capture_enabled(void);
+extern BOOL quartz_ios_is_sdl_direct_input_enabled(void);
 typedef bool (*qz_fn_SDL_StartTextInputWithProperties)(void *, uint32_t);
 typedef bool (*qz_fn_SDL_StopTextInput)(void *);
 typedef bool (*qz_fn_SDL_SetTextInputArea)(void *, const void *, int);
@@ -1639,6 +1653,16 @@ static qz_fn_SDL_DestroyWindow gQzRealSdlDestroyWindow = NULL;
 static qz_fn_SDL_GetWindowFromEvent gQzRealSdlGetWindowFromEvent = NULL;
 static qz_fn_SDL_GetWindowFlags gQzRealSdlGetWindowFlags = NULL;
 static qz_fn_SDL_SetWindowRelativeMouseMode gQzRealSdlSetRelMode = NULL;
+static qz_fn_SDL_GetWindowRelativeMouseMode gQzRealSdlGetRelMode = NULL;
+static qz_fn_SDL_SetWindowMouseGrab gQzRealSdlSetMouseGrab = NULL;
+static qz_fn_SDL_GetWindowMouseGrab gQzRealSdlGetMouseGrab = NULL;
+static qz_fn_SDL_SetWindowKeyboardGrab gQzRealSdlSetKbGrab = NULL;
+static qz_fn_SDL_GetWindowKeyboardGrab gQzRealSdlGetKbGrab = NULL;
+static qz_fn_SDL_HideCursor gQzRealSdlHideCursor = NULL;
+static qz_fn_SDL_ShowCursor gQzRealSdlShowCursor = NULL;
+static qz_fn_SDL_CursorVisible gQzRealSdlCursorVisible = NULL;
+static qz_fn_SDL_GetMouseState gQzRealSdlGetMouseState = NULL;
+static qz_fn_SDL_WarpMouseInWindow gQzRealSdlWarpMouseInWindow = NULL;
 static qz_fn_SDL_StartTextInput gQzRealSdlStartTextInput = NULL;
 static qz_fn_SDL_StartTextInputWithProperties gQzRealSdlStartTextInputWithProps = NULL;
 static qz_fn_SDL_StopTextInput gQzRealSdlStopTextInput = NULL;
@@ -1813,49 +1837,70 @@ static uint64_t qz_hook_SDL_GetWindowFlags(void *window) {
 // iOS UIKit 的原生 SDL_SetWindowRelativeMouseMode 会返回 false ("That operation is not supported")，
 // 导致 MC 26.4 MouseHandler 反复报错且视角抓取异常；由 Quartz 触摸层接管相对鼠标模式并直接返回 true。
 static bool qz_hook_SDL_SetWindowRelativeMouseMode(void *window, bool enabled) {
-    (void)window;
     gQzSdlRelativeMouseMode = enabled ? YES : NO;
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlSetRelMode) {
+        return gQzRealSdlSetRelMode(window, enabled);
+    }
     return true;
 }
 
 static bool qz_hook_SDL_GetWindowRelativeMouseMode(void *window) {
-    (void)window;
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlGetRelMode) {
+        return gQzRealSdlGetRelMode(window);
+    }
     return gQzSdlRelativeMouseMode ? true : false;
 }
 
 static bool qz_hook_SDL_SetWindowMouseGrab(void *window, bool grabbed) {
-    (void)window;
     gQzSdlMouseGrab = grabbed ? YES : NO;
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlSetMouseGrab) {
+        return gQzRealSdlSetMouseGrab(window, grabbed);
+    }
     return true;
 }
 
 static bool qz_hook_SDL_GetWindowMouseGrab(void *window) {
-    (void)window;
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlGetMouseGrab) {
+        return gQzRealSdlGetMouseGrab(window);
+    }
     return gQzSdlMouseGrab ? true : false;
 }
 
 static bool qz_hook_SDL_SetWindowKeyboardGrab(void *window, bool grabbed) {
-    (void)window;
     gQzSdlKeyboardGrab = grabbed ? YES : NO;
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlSetKbGrab) {
+        return gQzRealSdlSetKbGrab(window, grabbed);
+    }
     return true;
 }
 
 static bool qz_hook_SDL_GetWindowKeyboardGrab(void *window) {
-    (void)window;
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlGetKbGrab) {
+        return gQzRealSdlGetKbGrab(window);
+    }
     return gQzSdlKeyboardGrab ? true : false;
 }
 
 static bool qz_hook_SDL_HideCursor(void) {
     gQzSdlCursorVisible = NO;
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlHideCursor) {
+        return gQzRealSdlHideCursor();
+    }
     return true;
 }
 
 static bool qz_hook_SDL_ShowCursor(void) {
     gQzSdlCursorVisible = YES;
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlShowCursor) {
+        return gQzRealSdlShowCursor();
+    }
     return true;
 }
 
 static bool qz_hook_SDL_CursorVisible(void) {
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlCursorVisible) {
+        return gQzRealSdlCursorVisible();
+    }
     return gQzSdlCursorVisible ? true : false;
 }
 
@@ -1864,6 +1909,9 @@ static CGSize quartz_active_overlay_bounds_size(void);
 static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat relPtY);
 
 static uint32_t qz_hook_SDL_GetMouseState(float *x, float *y) {
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlGetMouseState) {
+        return gQzRealSdlGetMouseState(x, y);
+    }
     float sx = 0.0f, sy = 0.0f;
     quartz_sdl3_point_to_sdl_coords(gQuartzCursorPt, quartz_active_overlay_bounds_size(), &sx, &sy, NULL, NULL);
     if (x) *x = sx;
@@ -1872,6 +1920,10 @@ static uint32_t qz_hook_SDL_GetMouseState(float *x, float *y) {
 }
 
 static void qz_hook_SDL_WarpMouseInWindow(void *window, float x, float y) {
+    if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlWarpMouseInWindow) {
+        gQzRealSdlWarpMouseInWindow(window, x, y);
+        return;
+    }
     CGSize bsz = quartz_active_overlay_bounds_size();
     int ww = 0, wh = 0;
     void *win = window ? window : quartz_sdl3_primary_window();
@@ -1929,10 +1981,12 @@ static bool qz_hook_SDL_TextInputActive(void *window) {
 }
 
 static bool qz_hook_SDL_InitSubSystem(uint32_t flags) {
-    qz_fn_SDL_SetHint setHint = (qz_fn_SDL_SetHint)gQzOrigDlsym(RTLD_DEFAULT, "SDL_SetHint");
-    if (setHint) {
-        setHint("SDL_TOUCH_MOUSE_EVENTS", "0");
-        setHint("SDL_MOUSE_TOUCH_EVENTS", "0");
+    if (!quartz_ios_is_sdl_direct_input_enabled()) {
+        qz_fn_SDL_SetHint setHint = (qz_fn_SDL_SetHint)gQzOrigDlsym(RTLD_DEFAULT, "SDL_SetHint");
+        if (setHint) {
+            setHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+            setHint("SDL_MOUSE_TOUCH_EVENTS", "0");
+        }
     }
     return gQzRealSdlInitSubSystem ? gQzRealSdlInitSubSystem(flags) : false;
 }
@@ -2083,33 +2137,43 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
         return (void *)qz_hook_SDL_SetWindowRelativeMouseMode;
     }
     if (strcmp(name, "SDL_GetWindowRelativeMouseMode") == 0) {
+        if (!gQzRealSdlGetRelMode) gQzRealSdlGetRelMode = (qz_fn_SDL_GetWindowRelativeMouseMode)real;
         return (void *)qz_hook_SDL_GetWindowRelativeMouseMode;
     }
     if (strcmp(name, "SDL_SetWindowMouseGrab") == 0) {
+        if (!gQzRealSdlSetMouseGrab) gQzRealSdlSetMouseGrab = (qz_fn_SDL_SetWindowMouseGrab)real;
         return (void *)qz_hook_SDL_SetWindowMouseGrab;
     }
     if (strcmp(name, "SDL_GetWindowMouseGrab") == 0) {
+        if (!gQzRealSdlGetMouseGrab) gQzRealSdlGetMouseGrab = (qz_fn_SDL_GetWindowMouseGrab)real;
         return (void *)qz_hook_SDL_GetWindowMouseGrab;
     }
     if (strcmp(name, "SDL_SetWindowKeyboardGrab") == 0) {
+        if (!gQzRealSdlSetKbGrab) gQzRealSdlSetKbGrab = (qz_fn_SDL_SetWindowKeyboardGrab)real;
         return (void *)qz_hook_SDL_SetWindowKeyboardGrab;
     }
     if (strcmp(name, "SDL_GetWindowKeyboardGrab") == 0) {
+        if (!gQzRealSdlGetKbGrab) gQzRealSdlGetKbGrab = (qz_fn_SDL_GetWindowKeyboardGrab)real;
         return (void *)qz_hook_SDL_GetWindowKeyboardGrab;
     }
     if (strcmp(name, "SDL_HideCursor") == 0) {
+        if (!gQzRealSdlHideCursor) gQzRealSdlHideCursor = (qz_fn_SDL_HideCursor)real;
         return (void *)qz_hook_SDL_HideCursor;
     }
     if (strcmp(name, "SDL_ShowCursor") == 0) {
+        if (!gQzRealSdlShowCursor) gQzRealSdlShowCursor = (qz_fn_SDL_ShowCursor)real;
         return (void *)qz_hook_SDL_ShowCursor;
     }
     if (strcmp(name, "SDL_CursorVisible") == 0) {
+        if (!gQzRealSdlCursorVisible) gQzRealSdlCursorVisible = (qz_fn_SDL_CursorVisible)real;
         return (void *)qz_hook_SDL_CursorVisible;
     }
     if (strcmp(name, "SDL_GetMouseState") == 0) {
+        if (!gQzRealSdlGetMouseState) gQzRealSdlGetMouseState = (qz_fn_SDL_GetMouseState)real;
         return (void *)qz_hook_SDL_GetMouseState;
     }
     if (strcmp(name, "SDL_WarpMouseInWindow") == 0) {
+        if (!gQzRealSdlWarpMouseInWindow) gQzRealSdlWarpMouseInWindow = (qz_fn_SDL_WarpMouseInWindow)real;
         return (void *)qz_hook_SDL_WarpMouseInWindow;
     }
     if (strcmp(name, "SDL_StartTextInput") == 0) {
@@ -2992,10 +3056,25 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
         [overlay syncVirtualMouseBadge:gQuartzVirtualMouseEnabled];
         [overlay setGrabbed:gQuartzGrabbed];
         [self quartzUpdateCursorVisual];
+        if (@available(iOS 13.4, *)) {
+            UIHoverGestureRecognizer *hover =
+                [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(quartzOnSurfaceHover:)];
+            [self addGestureRecognizer:hover];
+        }
 
         [self quartzStartDisplayLink];
     }
     return self;
+}
+
+- (void)quartzOnSurfaceHover:(UIHoverGestureRecognizer *)gr API_AVAILABLE(ios(13.4)) {
+    if (gQuartzGrabbed) return;
+    if (quartz_ios_sdl3_is_active() && quartz_ios_is_sdl_direct_input_enabled()) return;
+    if (quartz_ios_is_pointer_capture_enabled()) return;
+    if (gr.state == UIGestureRecognizerStateBegan || gr.state == UIGestureRecognizerStateChanged) {
+        CGPoint loc = [gr locationInView:[self quartzTouchHostView]];
+        [self quartzUpdateNativePointerPoint:loc];
+    }
 }
 
 #pragma mark - QuartzControlsSurfaceDelegate
@@ -3256,9 +3335,20 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
     return cursor;
 }
 
+- (void)quartzUpdateNativePointerPoint:(CGPoint)pt {
+    if (gQuartzGrabbed) return;
+    gQuartzCursorPt = pt;
+    gQuartzCursorInit = YES;
+    gQuartzHwPointerActive = NO;
+    [self quartzUpdateCursorVisual];
+    [self quartzSendCursorPoint:pt relPtX:0.0 relPtY:0.0];
+}
+
 - (void)quartzUpdateCursorVisual {
     CAShapeLayer *cursor = [self quartzEnsureCursorLayer];
-    cursor.hidden = gQuartzGrabbed || (!gQuartzVirtualMouseEnabled && !gQuartzHwPointerActive);
+    BOOL directSdl = quartz_ios_sdl3_is_active() && quartz_ios_is_sdl_direct_input_enabled();
+    BOOL nativeHwPointer = quartz_ios_has_hardware_mouse() && !quartz_ios_is_pointer_capture_enabled();
+    cursor.hidden = gQuartzGrabbed || directSdl || nativeHwPointer || (!gQuartzVirtualMouseEnabled && !gQuartzHwPointerActive);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     cursor.position = gQuartzCursorPt;
@@ -3280,8 +3370,6 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 - (void)quartzOverlayTouchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [self touchesCancelled:touches withEvent:event];
 }
-
-extern BOOL quartz_ios_has_hardware_mouse(void);
 
 static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches) {
     if (!quartz_ios_has_hardware_mouse()) return touches;

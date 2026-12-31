@@ -16,6 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)quartzOverlayTouchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;
 - (void)quartzOverlayTouchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;
 - (void)quartzOverlayTouchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;
+- (void)quartzUpdateNativePointerPoint:(CGPoint)pt;
 @end
 
 #ifdef __cplusplus

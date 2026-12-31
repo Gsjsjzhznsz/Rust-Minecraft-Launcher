@@ -483,40 +483,44 @@ pub fn launch_in_process(
             .any(|a| a.contains("MirrorMappedCodeCache"))
     {
         plan.jvm_args.push("-XX:+MirrorMappedCodeCache".to_string());
-        if !plan.jvm_args.iter().any(|a| a.starts_with("-XX:InitialCodeCacheSize=")) {
+        if plan.java_major > 8
+            && !plan.jvm_args.iter().any(|a| a.starts_with("-XX:InitialCodeCacheSize="))
+        {
             plan.jvm_args.push("-XX:InitialCodeCacheSize=64m".to_string());
         }
         if !plan.jvm_args.iter().any(|a| a.starts_with("-XX:ReservedCodeCacheSize=")) {
             plan.jvm_args.push("-XX:ReservedCodeCacheSize=128m".to_string());
         }
         if plan.java_major <= 8 {
-            // OpenJDK 8 + TXM MirrorMappedCodeCache 下 G1GC (G1ParCopyClosure::do_oop_work)
-            // 会直接写入 RX CodeCache 触发 SIGBUS；兜底剔除 G1 与 CodeCacheFlushing 并切回 ParallelGC。
+            // OpenJDK 8 + TXM MirrorMappedCodeCache 下：
+            // G1GC 会写 RX CodeCache 触发 SIGBUS；ParallelGC + C2 易导致 Forge 1.12.2 卡死或 CodeCache 满载。
+            // 兜底剔除 G1 / ParallelGC / CodeCacheFlushing，切换单线程 SerialGC + C1-only (TieredStopAtLevel=1)。
             plan.jvm_args.retain(|a| {
                 let t = a.trim();
                 !(t == "-XX:+UseG1GC"
                     || t.starts_with("-XX:G1")
+                    || t == "-XX:+UseParallelGC"
+                    || t == "-XX:+UseParallelOldGC"
+                    || t.starts_with("-XX:ParallelGCThreads=")
                     || t == "-XX:+UseStringDeduplication"
                     || t == "-XX:+UseCodeCacheFlushing"
                     || t.starts_with("-XX:ConcGCThreads="))
             });
-            let has_other_gc = plan.jvm_args.iter().any(|a| {
-                matches!(
-                    a.trim(),
-                    "-XX:+UseParallelGC"
-                        | "-XX:+UseParallelOldGC"
-                        | "-XX:+UseSerialGC"
-                        | "-XX:+UseConcMarkSweepGC"
-                )
-            });
-            if !has_other_gc {
-                plan.jvm_args.push("-XX:+UseParallelGC".to_string());
+            if !plan.jvm_args.iter().any(|a| a.trim() == "-XX:+UseSerialGC") {
+                plan.jvm_args.push("-XX:+UseSerialGC".to_string());
+            }
+            if !plan
+                .jvm_args
+                .iter()
+                .any(|a| a.trim().starts_with("-XX:TieredStopAtLevel="))
+            {
+                plan.jvm_args.push("-XX:TieredStopAtLevel=1".to_string());
             }
         } else if !plan.jvm_args.iter().any(|a| a.contains("UseCodeCacheFlushing")) {
             plan.jvm_args.push("-XX:+UseCodeCacheFlushing".to_string());
         }
         let mirror_line = if plan.java_major <= 8 {
-            "[quartz-ios] iOS 26+ FORCE_MIRRORED (JRE 8): 已注入 -XX:+MirrorMappedCodeCache (CodeCache 64m/128m, ParallelGC 安全模式)"
+            "[quartz-ios] iOS 26+ FORCE_MIRRORED (JRE 8): 已注入 -XX:+MirrorMappedCodeCache (CodeCache 128m, SerialGC + C1 安全模式)"
         } else {
             "[quartz-ios] iOS 26+ FORCE_MIRRORED: 已注入 -XX:+MirrorMappedCodeCache (CodeCache 64m/128m + Flushing)"
         };

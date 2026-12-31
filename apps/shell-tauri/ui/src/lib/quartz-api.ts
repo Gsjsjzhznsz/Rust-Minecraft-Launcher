@@ -65,6 +65,7 @@ export interface InputSettings {
   swapCmdCtrl: boolean;
   enableSideButtons: boolean;
   gamepadEnabled: boolean;
+  sdlDirectInput: boolean;
 }
 
 /**

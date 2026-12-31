@@ -65,10 +65,10 @@
   const platform = $derived(modrinthState.platforms[kind] ?? "java_aggregate");
   const platformItems = [
     { id: "java_aggregate", label: "Java 聚合 (MR + CF)" },
-    { id: "rust_aggregate", label: "Rust MC 聚合 (Horizon + NCLR .hmod)" },
+    { id: "rust_aggregate", label: "Rust MC 聚合 (Horizon .hmod)" },
     { id: "modrinth", label: "Modrinth (Java)" },
     { id: "curseforge", label: "CurseForge (Java)" },
-    { id: "nclr", label: "NCLR (.hmod WASM)" },
+    { id: "nclr", label: "Horizon WASM (.hmod)" },
     { id: "horizon", label: "Horizon (.hmod)" },
   ];
   const PLATFORM_LABELS: Record<AddonPlatform, string> = {
@@ -79,12 +79,12 @@
     sunrise: "Sunrise (.smod)",
     sunrise_aot: "Sunrise AOT (.smod WASM)",
     horizon: "Horizon (.hmod)",
-    nclr: "NCLR (.hmod WASM)",
+    nclr: "Horizon WASM (.hmod)",
   };
   const SOURCE_SHORT_LABELS: Record<string, { label: string; cls: string }> = {
     modrinth: { label: "Modrinth", cls: "badge-ok" },
     curseforge: { label: "CurseForge", cls: "badge-warn" },
-    nclr: { label: "NCLR", cls: "badge-purple" },
+    nclr: { label: "Horizon WASM", cls: "badge-purple" },
     horizon: { label: "Horizon", cls: "badge-dim" },
     sunrise_aot: { label: "Sunrise AOT", cls: "badge-ok" },
     sunrise: { label: "Sunrise", cls: "badge-dim" },
@@ -192,7 +192,7 @@
       { id: "jit_free", label: "全量 AOT WASM 移动端直跑 (.smod)" },
     ],
     nclr: [
-      { id: "jit_free", label: "仅看免 JIT 直跑 (NCLR WASM)" },
+      { id: "jit_free", label: "仅看免 JIT 直跑 (Horizon WASM)" },
     ],
   };
   const loaderItems = $derived(
@@ -475,7 +475,7 @@
       {:else if (modrinthState.hits ?? []).length === 0}
         <div class="list-note">
           {#if platform === "nclr" && !modrinthState.query.trim()}
-            NCLR 模组源已连接（全量 .hmod WASM · 无需 JIT），当前官方目录暂无已发布模组，上游发布后将自动同步。
+            Horizon WASM 模组源已连接（全量 .hmod · 无需 JIT），当前目录暂无已发布模组，上游发布后将自动同步。
           {:else}
             没有匹配的 {kindMeta[kind].label}
           {/if}

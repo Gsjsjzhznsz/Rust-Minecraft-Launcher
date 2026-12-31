@@ -358,7 +358,7 @@ pub fn classify_kind(
 
         (NativeRegistry::Nclr, _) => (
             "mod",
-            ".hmod (NCLR Horizon ABI)",
+            ".hmod (Horizon WASM ABI)",
             JitRequirement::HorizonLegacy,
             "nclr-wasm",
         ),

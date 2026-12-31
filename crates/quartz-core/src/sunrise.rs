@@ -1224,13 +1224,25 @@ pub fn ensure_creative_inventory_schema4(resources_root: &Path) -> Result<bool> 
     let Some(obj) = doc.as_object_mut() else {
         return Ok(false);
     };
+    let tab_needs_items_backfill = |t: &serde_json::Value| -> bool {
+        let has_build_items = t
+            .get("operator_build")
+            .or_else(|| t.get("build"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty());
+        let has_legacy_items = t
+            .get("items")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty());
+        has_build_items && !has_legacy_items
+    };
     let already_v4 = obj.get("schema").and_then(|v| v.as_u64()) == Some(4)
         && obj.contains_key("item_features")
         && obj.contains_key("potion_features")
-        && obj
-            .get("tabs")
-            .and_then(|t| t.as_array())
-            .is_some_and(|tabs| tabs.iter().all(|t| t.get("build").is_some()));
+        && obj.get("tabs").and_then(|t| t.as_array()).is_some_and(|tabs| {
+            tabs.iter()
+                .all(|t| t.get("build").is_some() && !tab_needs_items_backfill(t))
+        });
     if already_v4 {
         return Ok(false);
     }
@@ -1254,17 +1266,67 @@ pub fn ensure_creative_inventory_schema4(resources_root: &Path) -> Result<bool> 
                 continue;
             };
             if tobj.contains_key("build") {
+                // Horizon 26.3 客户端仍读取 schema 3 的 `items` / `permissions_only`；
+                // 若此前升级到 schema 4 时被移除了 `items`，这里从 `operator_build` / `build` 无损回填，
+                // 让 Sunrise 26.3 与 Horizon 26.3 共用同一份 creative-inventory.json 时原版分类都可见。
+                let has_legacy_items = tobj
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty());
+                if !has_legacy_items {
+                    let src_rows = tobj
+                        .get("operator_build")
+                        .and_then(|v| v.as_array())
+                        .filter(|a| !a.is_empty())
+                        .or_else(|| tobj.get("build").and_then(|v| v.as_array()))
+                        .cloned()
+                        .unwrap_or_default();
+                    if !src_rows.is_empty() {
+                        let normal_snbts: std::collections::HashSet<String> = tobj
+                            .get("build")
+                            .and_then(|v| v.as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|r| r.get("snbt").and_then(|s| s.as_str()).map(str::to_string))
+                            .collect();
+                        let has_op = tobj
+                            .get("operator_build")
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|a| !a.is_empty());
+                        let mut restored_items = Vec::with_capacity(src_rows.len());
+                        let mut restored_perms = Vec::new();
+                        for row in &src_rows {
+                            if let Some(snbt) = row.get("snbt").and_then(|s| s.as_str()) {
+                                let idx = restored_items.len();
+                                restored_items.push(serde_json::Value::String(snbt.to_string()));
+                                if has_op && !normal_snbts.contains(snbt) {
+                                    restored_perms.push(serde_json::Value::from(idx as u64));
+                                }
+                            }
+                        }
+                        if !restored_items.is_empty() {
+                            tobj.insert("items".to_string(), serde_json::Value::Array(restored_items));
+                            if !restored_perms.is_empty() && !tobj.contains_key("permissions_only") {
+                                tobj.insert(
+                                    "permissions_only".to_string(),
+                                    serde_json::Value::Array(restored_perms),
+                                );
+                            }
+                        }
+                    }
+                }
                 continue;
             }
+            // 保留原始 `items` 与 `permissions_only`（不 remove），确保 Horizon 26.3 与 Sunrise 26.3 双引擎兼容。
             let items: Vec<String> = tobj
-                .remove("items")
+                .get("items")
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect();
             let perm_set: std::collections::HashSet<usize> = tobj
-                .remove("permissions_only")
+                .get("permissions_only")
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
                 .into_iter()
@@ -3883,7 +3945,23 @@ mod tests {
         assert_eq!(doc["tabs"][0]["build"][0]["kind"], "stack");
         assert_eq!(doc["tabs"][0]["build"][0]["visibility"], "PARENT_AND_SEARCH_TABS");
         assert_eq!(doc["tabs"][0]["build"][0]["snbt"], r#"{count:1,id:"minecraft:stone"}"#);
+        assert_eq!(doc["tabs"][0]["items"].as_array().unwrap().len(), 2);
         assert_eq!(doc["tabs"][1]["build"].as_array().unwrap().len(), 0);
+
+        // 验证已丢失 `items` 的旧 schema 4 文件会被自动回填，恢复 Horizon 26.3 原版分类
+        std::fs::write(
+            &path,
+            r#"{"schema":4,"item_features":{},"potion_features":{},"tabs":[{"id":"minecraft:building_blocks","type":"CATEGORY","build":[{"visibility":"PARENT_AND_SEARCH_TABS","kind":"stack","snbt":"{count:1,id:\"minecraft:stone\"}"}]}]}"#,
+        )
+        .unwrap();
+        assert!(super::ensure_creative_inventory_schema4(&dir).unwrap());
+        assert!(!super::ensure_creative_inventory_schema4(&dir).unwrap());
+        let backfilled: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            backfilled["tabs"][0]["items"][0],
+            r#"{count:1,id:"minecraft:stone"}"#
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
