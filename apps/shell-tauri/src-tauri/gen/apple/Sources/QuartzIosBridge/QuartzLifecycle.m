@@ -16,10 +16,9 @@ void quartz_ios_audio_session_configure(void) {
     @autoreleasepool {
         AVAudioSession *session = [AVAudioSession sharedInstance];
         NSError *err = nil;
-        AVAudioSessionCategoryOptions opts =
-            AVAudioSessionCategoryOptionMixWithOthers |
-            AVAudioSessionCategoryOptionAllowBluetooth |
-            AVAudioSessionCategoryOptionAllowBluetoothA2DP;
+        // AVAudioSessionCategoryPlayback routes to Bluetooth A2DP / headphones by default.
+        // Passing AllowBluetooth (HFP mic) with Playback is invalid and fails with OSStatus -50.
+        AVAudioSessionCategoryOptions opts = AVAudioSessionCategoryOptionMixWithOthers;
         if (![session setCategory:AVAudioSessionCategoryPlayback
                              mode:AVAudioSessionModeDefault
                           options:opts

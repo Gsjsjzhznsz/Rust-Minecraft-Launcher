@@ -1,3 +1,71 @@
+diff --git a/crates/horizon-client-core/src/lang.rs b/crates/horizon-client-core/src/lang.rs
+index a320b302..b2517c12 100644
+--- a/crates/horizon-client-core/src/lang.rs
++++ b/crates/horizon-client-core/src/lang.rs
+@@ -414,10 +414,11 @@ impl ResourceSource for Bundled {
+             }
+             _ => return None,
+         };
++        let sanitized = sanitize_bundled_lang_values(body);
+         if swiss {
+-            return Some(body.replace('ß', "ss").into_bytes());
++            return Some(sanitized.replace('ß', "ss").into_bytes());
+         }
+-        Some(body.as_bytes().to_vec())
++        Some(sanitized.into_bytes())
+     }
+     fn namespaces(&self) -> Vec<String> {
+         vec!["horizon".into()]
+@@ -2001,3 +2002,23 @@ mod tests {
+ #[cfg(test)]
+ #[path = "lang_tests.rs"]
+ mod shared_source_tests;
++
++/// Replaces legacy NCLR branding inside JSON string values (preserving keys).
++fn sanitize_bundled_lang_values(raw: &str) -> String {
++    if !raw.contains("NCLR") && !raw.contains("nclauncher.top") {
++        return raw.to_owned();
++    }
++    let mut out = String::with_capacity(raw.len());
++    for line in raw.split_inclusive('\n') {
++        if let Some(colon) = line.find("":") {
++            out.push_str(&line[..colon + 2]);
++            let val = line[colon + 2..]
++                .replace("nclauncher.top", "Quartz Launcher")
++                .replace("NCLR", "Horizon");
++            out.push_str(&val);
++        } else {
++            out.push_str(line);
++        }
++    }
++    out
++}
+diff --git a/crates/horizon-client-render/src/assets.rs b/crates/horizon-client-render/src/assets.rs
+index 394347da..15b4afc3 100644
+--- a/crates/horizon-client-render/src/assets.rs
++++ b/crates/horizon-client-render/src/assets.rs
+@@ -246,7 +246,7 @@ impl Assets {
+         let manifest: Manifest =
+             horizon_world::json_file::read(&root.join("horizon-resources.json"))?;
+         if manifest.data_version != i64::from(DATA_VERSION) {
+-            return Err(invalid("resources do not match NCLR's pinned data version").into());
++            return Err(invalid("resources do not match Horizon's pinned data version").into());
+         }
+         let (registry, flags) = horizon_world::level::data::load_registry_with_flags(root)?;
+         // Parse the bundle straight into its string map instead of a `Value`
+diff --git a/crates/horizon-client-render/src/crash.rs b/crates/horizon-client-render/src/crash.rs
+index 55a78c1d..71a7a97b 100644
+--- a/crates/horizon-client-render/src/crash.rs
++++ b/crates/horizon-client-render/src/crash.rs
+@@ -653,7 +653,7 @@ fn deliver(home: &Path, report: Report) -> Option<PathBuf> {
+     crate::logging::write_only(
+         log::Level::Error,
+         &format!(
+-            "NCLR crashed: {}\n{}",
++            "Horizon crashed: {}\n{}",
+             report.error,
+             report
+                 .stack
 diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
 index db583dcc..cdddf01d 100644
 --- a/crates/horizon-client-render/src/gfx.rs
@@ -519,6 +587,67 @@ index 513ada03..8062d0d2 100644
                  true,
              )
              .map_err(AdapterFailure::CannotPresent)?,
+diff --git a/crates/horizon-client-render/src/level_loading.rs b/crates/horizon-client-render/src/level_loading.rs
+index fe1179d8..089d16d2 100644
+--- a/crates/horizon-client-render/src/level_loading.rs
++++ b/crates/horizon-client-render/src/level_loading.rs
+@@ -595,19 +595,6 @@ fn draw_brand(
+         faded(style.background, background_alpha),
+     );
+     let (_, _, half_width, _) = logo_layout(w, h);
+-    if logo_alpha != 0
+-        && matches!(&style.logo, LoadingOverlayLogo::Original)
+-        && logo.len() == 5
+-        && logo[0].1 == 0xFF61_C9B0
+-        && atlas.sprites.contains_key(crate::mark_sprite::SPRITE)
+-    {
+-        let side = logo_layout(w, h).3 as f32;
+-        batch.sprite_scaled(
+-            atlas, crate::mark_sprite::SPRITE, (w - side) * 0.5, (h - side) * 0.5,
+-            side, side, faded(u32::MAX, logo_alpha),
+-        );
+-        return half_width;
+-    }
+     if logo_alpha != 0 {
+         // Native fills record one run under `blend`; a pack's `core/gui` would add a second.
+         let mut draw_logo = |tint: u32, blend| {
+diff --git a/crates/horizon-client-render/src/mark_sprite.rs b/crates/horizon-client-render/src/mark_sprite.rs
+index 4c218020..63b92a0a 100644
+--- a/crates/horizon-client-render/src/mark_sprite.rs
++++ b/crates/horizon-client-render/src/mark_sprite.rs
+@@ -1,11 +1,27 @@
+-//! Horizon's mark (`docs/media/brand/mark-dark.svg`) on the text grid, for an inline text sprite.
++//! Horizon's geometric mark on the text grid, for an inline text sprite.
+ 
+ /// The mark's name in the HUD atlas.
+ pub const SPRITE: &str = "horizon:gui/mark";
+-const PNG: &[u8] = include_bytes!("../../horizon-client/assets/horizon/textures/gui/mark.png");
+ 
+-/// The mark as the HUD atlas takes an image.
++/// The mark as the HUD atlas takes an image (clean procedural 16x16 Horizon 5-bar emblem).
+ pub fn image() -> std::iter::Once<(String, u32, u32, Vec<u8>)> {
+-    let (width, height, rgba) = crate::hud::decode_bytes(PNG).expect("Horizon's mark is PNG");
+-    std::iter::once((SPRITE.to_owned(), width, height, rgba))
++    const W: u32 = 16;
++    const H: u32 = 16;
++    let mut rgba = vec![0u8; (W * H * 4) as usize];
++    // Five ascending teal/cyan horizon bars matching Horizon's native loading mark palette.
++    let bars: &[(u32, u32, u32, u32, [u8; 4])] = &[
++        (2, 11, 12, 2, [0x61, 0xC9, 0xB0, 0xFF]),
++        (3, 8, 10, 2, [0x4B, 0xB7, 0xC6, 0xFF]),
++        (4, 5, 8, 2, [0x58, 0x9F, 0xE2, 0xFF]),
++        (6, 2, 4, 2, [0x84, 0x8F, 0xF5, 0xFF]),
++    ];
++    for &(x0, y0, bw, bh, col) in bars {
++        for y in y0..(y0 + bh).min(H) {
++            for x in x0..(x0 + bw).min(W) {
++                let idx = ((y * W + x) * 4) as usize;
++                rgba[idx..idx + 4].copy_from_slice(&col);
++            }
++        }
++    }
++    std::iter::once((SPRITE.to_owned(), W, H, rgba))
+ }
 diff --git a/crates/horizon-client-render/src/mods_screen.rs b/crates/horizon-client-render/src/mods_screen.rs
 index 8aa0c6ea..633cd028 100644
 --- a/crates/horizon-client-render/src/mods_screen.rs
@@ -532,6 +661,19 @@ index 8aa0c6ea..633cd028 100644
              version: horizon_core::release::VERSION.into(),
              authors: "Ludovic Marie and the Horizon contributors".into(),
              license: "MIT".into(),
+diff --git a/crates/horizon-client-render/src/nclr_center.rs b/crates/horizon-client-render/src/nclr_center.rs
+index bb697320..baf51c70 100644
+--- a/crates/horizon-client-render/src/nclr_center.rs
++++ b/crates/horizon-client-render/src/nclr_center.rs
+@@ -666,7 +666,7 @@ impl ResourceKind {
+     }
+     pub fn source_note(self) -> &'static str {
+         match self {
+-            ResourceKind::Mods => "内容来自 NCLR 模组社区（nclauncher.top）",
++            ResourceKind::Mods => "内容来自 Horizon 模组社区",
+             ResourceKind::Shaders => "内容来自 Modrinth",
+             ResourceKind::Packs => "内容来自 Modrinth",
+         }
 diff --git a/crates/horizon-client-render/src/options_ui_pages.rs b/crates/horizon-client-render/src/options_ui_pages.rs
 index 986e8d6a..d12e8fb3 100644
 --- a/crates/horizon-client-render/src/options_ui_pages.rs
@@ -548,7 +690,7 @@ index 986e8d6a..d12e8fb3 100644
          self.added_entries(&mut rows);
          rows
 diff --git a/crates/horizon-client/assets/horizon/lang/en_us.json b/crates/horizon-client/assets/horizon/lang/en_us.json
-index fcb1fdfc..119f58a6 100644
+index fcb1fdfc..22dfcf90 100644
 --- a/crates/horizon-client/assets/horizon/lang/en_us.json
 +++ b/crates/horizon-client/assets/horizon/lang/en_us.json
 @@ -5,9 +5,9 @@
@@ -803,8 +945,23 @@ index fcb1fdfc..119f58a6 100644
    "horizon.pages.open.controller_binds": "Bindings...",
    "horizon.mods.empty": "No mods: put .hmod files in the horizon-mods folder",
    "horizon.mods.stopped": " (Stopped)",
+@@ -1462,5 +1462,13 @@
+   "horizon.options.sprint_button.about": "Hold the button to sprint, or press it once to start and again to stop.",
+   "horizon.options.hide_touch_controls": "Hide Touch Controls With Controller",
+   "horizon.options.hide_touch_controls.about": "Hide touch controls while using a controller. Touching the screen shows them again.",
+-  "horizon.touch.keyboard": "Keyboard"
++  "horizon.touch.keyboard": "Keyboard",
++  "nclr.account.title": "Account",
++  "nclr.account.waiting": "Waiting for browser authorization",
++  "nclr.account.current": "Current Account",
++  "nclr.account.login_methods": "Sign-in Methods",
++  "nclr.account.client_id": "Custom Client ID",
++  "nclr.resource.title": "Resource Center",
++  "nclr.resource.about": "About",
++  "nclr.resource.versions": "Versions"
+ }
 diff --git a/crates/horizon-client/assets/horizon/lang/zh_cn.json b/crates/horizon-client/assets/horizon/lang/zh_cn.json
-index 4e2d07bc..6047b7bb 100644
+index 4e2d07bc..8399550a 100644
 --- a/crates/horizon-client/assets/horizon/lang/zh_cn.json
 +++ b/crates/horizon-client/assets/horizon/lang/zh_cn.json
 @@ -10,12 +10,12 @@
@@ -993,9 +1150,46 @@ index 4e2d07bc..6047b7bb 100644
    "horizon.pages.open.shader_packs": "光影包…",
    "horizon.studio.keyframe.save_error": "无法保存相机路径：%s",
    "horizon.studio.topbar.close_replay": "✕ 关闭回放",
+@@ -1157,5 +1157,13 @@
+   "horizon.options.sprint_button.about": "按住按键疾跑，或按一下开启、再次按下关闭。",
+   "horizon.options.hide_touch_controls": "手柄模式下自动隐藏触控控件",
+   "horizon.options.hide_touch_controls.about": "使用手柄时隐藏触控控件，触摸屏幕时立即恢复。",
+-  "horizon.touch.keyboard": "键盘"
++  "horizon.touch.keyboard": "键盘",
++  "nclr.account.title": "账号管理",
++  "nclr.account.waiting": "等待浏览器授权",
++  "nclr.account.current": "当前账号",
++  "nclr.account.login_methods": "登录方式",
++  "nclr.account.client_id": "自定义 Client ID",
++  "nclr.resource.title": "资源中心",
++  "nclr.resource.about": "资源简介",
++  "nclr.resource.versions": "可用版本"
+ }
+diff --git a/crates/horizon-client/src/debug_overlay.rs b/crates/horizon-client/src/debug_overlay.rs
+index 39ecd894..5ea36c73 100644
+--- a/crates/horizon-client/src/debug_overlay.rs
++++ b/crates/horizon-client/src/debug_overlay.rs
+@@ -713,7 +713,7 @@ mod tests {
+         assert_eq!(
+             lines,
+             [
+-                "NCLR pass detail (timestamps inside passes)",
++                "Horizon pass detail (timestamps inside passes)",
+                 "GPU culling › cull: 0.31 ms",
+                 "P3: 1.00M fragments, 4000.00 per pixel, 1.00k vertices, 300 of 400 triangles kept",
+                 "  a: 600k fragments, 2400.00 per pixel, 1.00k vertices, 300 of 400 triangles kept",
+@@ -741,7 +741,7 @@ mod tests {
+         assert_eq!(
+             lines,
+             [
+-                "NCLR pass detail (separate passes, adds GPU time)",
++                "Horizon pass detail (separate passes, adds GPU time)",
+                 "GPU counters: Vulkan only"
+             ]
+         );
 diff --git a/crates/horizon-client/src/embed.rs b/crates/horizon-client/src/embed.rs
 new file mode 100644
-index 00000000..bed9b37f
+index 00000000..ec9452fb
 --- /dev/null
 +++ b/crates/horizon-client/src/embed.rs
 @@ -0,0 +1,168 @@
@@ -1091,7 +1285,7 @@ index 00000000..bed9b37f
 +                shut_down: false,
 +            }),
 +            Some(Err(e)) => Err(e),
-+            None => Err("NCLR 引擎未进入嵌入停靠阶段（请查看日志）".into()),
++            None => Err("Horizon 引擎未进入嵌入停靠阶段（请查看日志）".into()),
 +        }
 +    }
 +
@@ -1168,7 +1362,7 @@ index 00000000..bed9b37f
 +    }
 +}
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index c2c187d0..670575e7 100644
+index c2c187d0..f0cd8415 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -172,6 +172,17 @@ impl Startup {
@@ -1178,7 +1372,7 @@ index c2c187d0..670575e7 100644
 +pub fn prepare_with_command(command: std::process::Command) -> crate::Result<Startup> {
 +    let launch = LaunchArguments::for_command(&command)?;
 +    let options = game::Options::validate(launch.clone())?
-+        .ok_or_else(|| -> Box<dyn std::error::Error> { "NCLR 启动参数未产出运行选项".into() })?;
++        .ok_or_else(|| -> Box<dyn std::error::Error> { "Horizon 启动参数未产出运行选项".into() })?;
 +    Ok(Startup {
 +        launch,
 +        options,
@@ -1210,7 +1404,7 @@ index c2c187d0..670575e7 100644
      horizon_hooks::engine::shutdown();
      logging::flush();
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 768591ac..d4c745ad 100644
+index 768591ac..9afc965b 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -152,12 +152,21 @@ pub(crate) use inventory_add::{inventory_add, place_whole_in_empty};
@@ -1273,7 +1467,7 @@ index 768591ac..d4c745ad 100644
 +                client_applies,
 +                entity_models,
 +            )?
-+            .ok_or("NCLR 引擎未创建游戏实例")?;
++            .ok_or("Horizon 引擎未创建游戏实例")?;
 +            if game.options.execution_role.is_client() {
 +                game.settings.file.set(
 +                    "startedCleanly",
@@ -1290,6 +1484,32 @@ index 768591ac..d4c745ad 100644
      let game = start_game(
          &resources,
          loaded.pack,
+diff --git a/crates/horizon-client/src/game/interface/debug_lines.rs b/crates/horizon-client/src/game/interface/debug_lines.rs
+index 0430a5dc..fe95c444 100644
+--- a/crates/horizon-client/src/game/interface/debug_lines.rs
++++ b/crates/horizon-client/src/game/interface/debug_lines.rs
+@@ -176,10 +176,10 @@ impl Game<'_> {
+                     }
+                     // Horizon's own passes, in a group of their own.
+                     let own_lines = self.renderer.as_ref().map_or_else(Vec::new, |r| {
+-                        overlay::labelled_pass_lines("NCLR GPU", &r.own_pass_times())
++                        overlay::labelled_pass_lines("Horizon GPU", &r.own_pass_times())
+                     });
+                     if self.debug && !own_lines.is_empty() {
+-                        d.group("NCLR passes", own_lines);
++                        d.group("Horizon passes", own_lines);
+                     }
+                     let detail_lines = self.renderer.as_ref().map_or_else(Vec::new, |r| {
+                         let support = r.pass_detail_support().filter(|_| r.pass_detail());
+@@ -192,7 +192,7 @@ impl Game<'_> {
+                         })
+                     });
+                     if self.debug && !detail_lines.is_empty() {
+-                        d.group("NCLR pass detail", detail_lines);
++                        d.group("Horizon pass detail", detail_lines);
+                     }
+                 }
+                 "tps" => self.debug_tps_line(d),
 diff --git a/crates/horizon-client/src/game/interface/hud.rs b/crates/horizon-client/src/game/interface/hud.rs
 index d72050c5..d00f9551 100644
 --- a/crates/horizon-client/src/game/interface/hud.rs
@@ -1320,6 +1540,32 @@ index d72050c5..d00f9551 100644
          // The touch HUD draws over the HUD and the open screen: the on-screen controls,
          // the touchpad, the pixel inventory, and the touch menus' pointer and ESC box.
          if self.screen == Screen::Playing
+diff --git a/crates/horizon-client/src/game/interface/nclr_center.rs b/crates/horizon-client/src/game/interface/nclr_center.rs
+index 3268c57d..f852b30a 100644
+--- a/crates/horizon-client/src/game/interface/nclr_center.rs
++++ b/crates/horizon-client/src/game/interface/nclr_center.rs
+@@ -553,7 +553,7 @@ fn fetch_nclr_projects() -> Result<Vec<ResourceHit>, String> {
+     let items = v
+         .get("items")
+         .and_then(|x| x.as_array())
+-        .ok_or("NCLR 社区返回格式异常（缺少 items）")?;
++        .ok_or("模组社区返回格式异常（缺少 items）")?;
+     let mut out = Vec::new();
+     for item in items {
+         let s = |k: &str| item.get(k).and_then(|x| x.as_str()).unwrap_or("");
+diff --git a/crates/horizon-client/src/game/interface/profile_lines.rs b/crates/horizon-client/src/game/interface/profile_lines.rs
+index 9b98868b..0fdfab34 100644
+--- a/crates/horizon-client/src/game/interface/profile_lines.rs
++++ b/crates/horizon-client/src/game/interface/profile_lines.rs
+@@ -21,7 +21,7 @@ fn tagged(body: Text, color: u32) -> Notice {
+         inline_object: Some(InlineObject::Atlas {
+             atlas: "minecraft:gui".into(),
+             sprite: MARK_SPRITE.into(),
+-            fallback: "NCLR".into(),
++            fallback: "Horizon".into(),
+         }),
+         ..Style::default()
+     };
 diff --git a/crates/horizon-client/src/game/interface/render_settings.rs b/crates/horizon-client/src/game/interface/render_settings.rs
 index 12ad472c..fb53324f 100644
 --- a/crates/horizon-client/src/game/interface/render_settings.rs
@@ -1366,12 +1612,25 @@ index 12ad472c..fb53324f 100644
              Ok(renderer) => renderer,
              Err(error) => {
                  if let Some(renderer) = &mut self.renderer {
+diff --git a/crates/horizon-client/src/game/network/remote/menus.rs b/crates/horizon-client/src/game/network/remote/menus.rs
+index 37fe0243..57b619c9 100644
+--- a/crates/horizon-client/src/game/network/remote/menus.rs
++++ b/crates/horizon-client/src/game/network/remote/menus.rs
+@@ -704,7 +704,7 @@ impl Game<'_> {
+                     log::warn!("Fabric: no static layout for {menu}");
+                     format!("无法识别 {menu} 的静态界面。旧版导入包请重新导入原 JAR 并重启。")
+                 } else {
+-                    format!("(NCLR cannot show {menu} screens yet)")
++                    format!("(Horizon cannot show {menu} screens yet)")
+                 };
+                 self.add_chat_line(
+                     horizon_client::text::Text::literal(message),
 diff --git a/crates/horizon-client/src/game/runtime/embed.rs b/crates/horizon-client/src/game/runtime/embed.rs
 new file mode 100644
-index 00000000..d7d24976
+index 00000000..2c8ad96e
 --- /dev/null
 +++ b/crates/horizon-client/src/game/runtime/embed.rs
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,142 @@
 +//! Synthetic input and external-surface attachment for an embedded mobile host
 +//! (iOS CAMetalLayer / Android ANativeWindow) with no winit event loop.
 +use super::*;
@@ -1438,7 +1697,9 @@ index 00000000..d7d24976
 +        y: f32,
 +        steps: f32,
 +    ) {
-+        self.embed_pointer_move(event_loop, x, y);
++        if x >= 0.0 && y >= 0.0 {
++            self.embed_pointer_move(event_loop, x, y);
++        }
 +        self.handle_window_event(
 +            event_loop,
 +            WindowId::dummy(),
@@ -1525,6 +1786,57 @@ index f4aef51e..07a42924 100644
      /// Ends the loop after the current iteration (`ActiveEventLoop::exit`).
      fn exit(&self);
      /// When the loop wakes next (`ActiveEventLoop::set_control_flow`).
+diff --git a/crates/horizon-client/src/game/runtime/graphics_tuning.rs b/crates/horizon-client/src/game/runtime/graphics_tuning.rs
+index b3bc48b1..e6cc9ef8 100644
+--- a/crates/horizon-client/src/game/runtime/graphics_tuning.rs
++++ b/crates/horizon-client/src/game/runtime/graphics_tuning.rs
+@@ -426,7 +426,7 @@ impl Tuning {
+         let status = if self.error {
+             "Could not access the local benchmark. Try again."
+         } else if self.running {
+-            "Benchmark running. Close NCLR to pause it."
++            "Benchmark running. Close Horizon to pause it."
+         } else if self.session.as_ref().is_some_and(|s| !s.is_complete()) {
+             "Benchmark interrupted. It resumes at the next trial."
+         } else if different {
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index 286d0609..6a2127b3 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -148,7 +148,7 @@ impl Loading {
+             .map(f64::from);
+         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+         let attributes =
+-            horizon_client::window::with_icon(Window::default_attributes().with_title("NCLR"));
++            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
+         // NCLR: the home bar auto-hides; both system edges stay deferred, so a
+         // thumb at the bottom (or the top) reaches the game before the
+         // system's own swipe leaves it.
+@@ -1491,21 +1491,21 @@ pub(super) fn missing_resources(
+     if !root.join("horizon-resources.json").is_file() {
+         let launcher = get.map_or(String::new(), |get| {
+             format!(
+-                "NCLR is started from its launcher: download it at {} (Download). It needs \
++                "Horizon is started from its launcher: download it at {} (Download). It needs \
+                  your own Minecraft: Java Edition; the launcher signs you in and prepares the \
+                  game files.\nDevelopers: ",
+                 get.address
+             )
+         });
+         return Some(format!(
+-            "NCLR's prepared game files are missing: no horizon-resources.json in {}\n\
++            "Horizon's prepared game files are missing: no horizon-resources.json in {}\n\
+              {launcher}horizon-prepare --prepare, or pass --resources <folder>",
+             shown.display(),
+         ));
+     }
+     damaged_prepared(root).map(|problem| {
+         format!(
+-            "NCLR's prepared game files are damaged: {problem} in {}\n\
++            "Horizon's prepared game files are damaged: {problem} in {}\n\
+              Prepare them again with the launcher, or: horizon-prepare --prepare",
+             shown.display()
+         )
 diff --git a/crates/horizon-client/src/game/runtime/loading_window.rs b/crates/horizon-client/src/game/runtime/loading_window.rs
 index 99d97b61..a2269237 100644
 --- a/crates/horizon-client/src/game/runtime/loading_window.rs
@@ -1579,6 +1891,48 @@ index 99d97b61..a2269237 100644
          offscreen,
          &assets.pixels.get(),
          assets.sprite_size,
+diff --git a/crates/horizon-client/src/game/runtime/no_resources.rs b/crates/horizon-client/src/game/runtime/no_resources.rs
+index fe7d5d26..b6e33a4a 100644
+--- a/crates/horizon-client/src/game/runtime/no_resources.rs
++++ b/crates/horizon-client/src/game/runtime/no_resources.rs
+@@ -105,7 +105,7 @@ impl ApplicationHandler for Missing {
+             return;
+         }
+         let attributes =
+-            horizon_client::window::with_icon(Window::default_attributes().with_title("NCLR"))
++            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"))
+                 .with_inner_size(winit::dpi::LogicalSize::new(1040.0, 700.0));
+         // NCLR: the home bar auto-hides; both system edges stay deferred, so a
+         // thumb at the bottom (or the top) reaches the game before the
+diff --git a/crates/horizon-client/src/game/runtime/split/windows.rs b/crates/horizon-client/src/game/runtime/split/windows.rs
+index ebeedbe4..a7a58cb7 100644
+--- a/crates/horizon-client/src/game/runtime/split/windows.rs
++++ b/crates/horizon-client/src/game/runtime/split/windows.rs
+@@ -473,9 +473,9 @@ impl<'a> Split<'a> {
+             n => format!(" - {}", window_name(n)),
+         };
+         if self.players() > 1 && !who.is_empty() {
+-            format!("NCLR{name} · {}", who.join(", "))
++            format!("Horizon{name} · {}", who.join(", "))
+         } else {
+-            format!("NCLR{name}")
++            format!("Horizon{name}")
+         }
+     }
+ 
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index fbd3a090..5971905e 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -702,7 +702,7 @@ impl ApplicationHandler for Game<'_> {
+         let size = self.options.window_size.map(f64::from);
+         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+         let attributes =
+-            horizon_client::window::with_icon(Window::default_attributes().with_title("NCLR"));
++            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
+         // NCLR: the home bar auto-hides; both system edges stay deferred, so a
+         // thumb at the bottom (or the top) reaches the game before the
+         // system's own swipe leaves it.
 diff --git a/crates/horizon-client/src/game/world/packs/mod.rs b/crates/horizon-client/src/game/world/packs/mod.rs
 index 47301d24..1ca073f3 100644
 --- a/crates/horizon-client/src/game/world/packs/mod.rs
@@ -1654,6 +2008,28 @@ index 7fdbc0f1..0cd9596a 100644
  
  /// A translation, or the key itself (Language.getOrDefault).
  fn tr(lang: &Language, key: &str) -> String {
+diff --git a/crates/horizon-client/src/reconnect.rs b/crates/horizon-client/src/reconnect.rs
+index 2e25d436..a72ed056 100644
+--- a/crates/horizon-client/src/reconnect.rs
++++ b/crates/horizon-client/src/reconnect.rs
+@@ -280,7 +280,7 @@ mod tests {
+             "unknown server reasons are not retried"
+         );
+         assert!(!allowed(
+-            "This server is in online mode. NCLR only joins offline-mode servers.",
++            "This server is in online mode. Horizon only joins offline-mode servers.",
+             Some("horizon.multiplayer.not_signed_in"),
+             true
+         ));
+@@ -369,7 +369,7 @@ mod tests {
+         assert_eq!(zh("multiplayer.disconnect.server_shutdown"), "服务器已关闭");
+         assert_eq!(
+             zh("horizon.multiplayer.not_signed_in"),
+-            "该服务器为在线模式服务器。请先在 NCLR 启动器中登录 Microsoft 账户再加入。"
++            "该服务器为在线模式服务器。请先在 Quartz 启动器中登录 Microsoft 账户再加入。"
+         );
+         // Shutdowns, a full server and a slow login are retried, kicks and
+         // bans are not — whatever the resolved text says.
 diff --git a/crates/horizon-client/src/title/draw.rs b/crates/horizon-client/src/title/draw.rs
 index e6ef1404..3f277a25 100644
 --- a/crates/horizon-client/src/title/draw.rs
