@@ -3281,7 +3281,27 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
     [self touchesCancelled:touches withEvent:event];
 }
 
+extern BOOL quartz_ios_has_hardware_mouse(void);
+
+static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches) {
+    if (!quartz_ios_has_hardware_mouse()) return touches;
+    NSMutableSet<UITouch *> *out = nil;
+    for (UITouch *t in touches) {
+        BOOL isIndirect = (t.type == UITouchTypeIndirect);
+        if (@available(iOS 13.4, *)) {
+            if (t.type == UITouchTypeIndirectPointer) isIndirect = YES;
+        }
+        if (isIndirect) {
+            if (!out) out = [touches mutableCopy];
+            [out removeObject:t];
+        }
+    }
+    return out ? out : touches;
+}
+
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    touches = quartz_bridge_filter_touches(touches);
+    if (touches.count == 0) return;
     UIView *host = [self quartzTouchHostView];
     static BOOL sFirstTouchLogged = NO;
     if (!sFirstTouchLogged) {
@@ -3354,6 +3374,8 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    touches = quartz_bridge_filter_touches(touches);
+    if (touches.count == 0) return;
     UIView *host = [self quartzTouchHostView];
     CGSize bsz = host.bounds.size;
     for (UITouch *t in touches) {
@@ -3396,6 +3418,8 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    touches = quartz_bridge_filter_touches(touches);
+    if (touches.count == 0) return;
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzSecondaryTouchId) {
             [self quartzSendMouseButton:kQuartzGlfwMouseButtonRight action:kQuartzGlfwRelease];
