@@ -1,5 +1,6 @@
 #import "QuartzControlsOverlay.h"
 #import "QuartzIosBridge.h"
+#import "QuartzGameController.h"
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
 
@@ -124,6 +125,16 @@ static void q_ios_send_scroll(BOOL sunriseMode, double dx, double dy) {
     } else {
         quartz_bridge_send_scroll(dx, dy);
     }
+}
+
+void quartz_ios_input_send_key(BOOL sunriseMode, int glfwKey, int action) {
+    q_ios_send_key(sunriseMode, glfwKey, action);
+}
+void quartz_ios_input_send_mouse(BOOL sunriseMode, int glfwButton, int action) {
+    q_ios_send_mouse(sunriseMode, glfwButton, action);
+}
+void quartz_ios_input_send_scroll(BOOL sunriseMode, double dx, double dy) {
+    q_ios_send_scroll(sunriseMode, dx, dy);
 }
 
 static void q_ios_send_text(BOOL sunriseMode, NSString *text) {
@@ -851,6 +862,10 @@ static NSDictionary *q_ios_default_layout(void) {
     BOOL _hasAttemptedResolve;
     CGSize _lastResolvedSize;
     UIEdgeInsets _lastResolvedSafe;
+    BOOL _editMode;
+    NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *_customOffsets;
+    UIView *_editBanner;
+    UIView *_hotbarTapBar;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -865,10 +880,22 @@ static NSDictionary *q_ios_default_layout(void) {
         [self loadBallSettings];
         [self setupHiddenInput];
         [self setupMenuPanel];
+        [self loadCustomOffsets];
+        [self setupHotbarTapBar];
+        [self setupEditBanner];
         [self setupMenuBall];
         [self reloadLayout];
     }
     return self;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) {
+        [[QuartzGameControllerManager shared] attachOverlay:self];
+    } else {
+        [[QuartzGameControllerManager shared] detachOverlay:self];
+    }
 }
 
 /// 空白区域不拦截触摸，透传给底层 QuartzGameSurfaceView 移动视角 / 虚拟鼠标！
@@ -1162,6 +1189,10 @@ static NSDictionary *q_ios_default_layout(void) {
     // 5. 会话与系统工具
     y += 4.0;
     addSection(@"会话与工具");
+    layoutRow(@[
+        [self makeMenuPillWithTitle:@"编辑布局" action:@selector(enterLayoutEditMode) danger:NO],
+        [self makeMenuPillWithTitle:@"重置布局" action:@selector(resetCustomOffsets) danger:NO]
+    ], 34.0);
     layoutRow(@[
         [self makeMenuPillWithTitle:@"联机状态" action:@selector(showMpPanel) danger:NO],
         [self makeMenuPillWithTitle:@"返回启动器" action:@selector(minimizeToLauncher) danger:NO],
@@ -2036,8 +2067,9 @@ static NSDictionary *q_ios_default_layout(void) {
             CGFloat minDim = v.userInteractionEnabled ? 16.0 : 1.0;
             CGFloat w = MAX(minDim, [spec[@"w"] doubleValue] / uiScale);
             CGFloat h = MAX(minDim, [spec[@"h"] doubleValue] / uiScale);
-            v.frame = CGRectMake(x, y, w, h);
+            v.frame = [self frameWithCustomOffset:CGRectMake(x, y, w, h) forView:v];
         }
+        [self layoutHotbarAndEditBanner:safe];
         return;
     }
 
@@ -2073,8 +2105,9 @@ static NSDictionary *q_ios_default_layout(void) {
             ? MAX(0.0, MIN(contentH - sh, contentH - (_canvasH - y) * scale))
             : MAX(0.0, y * scale);
 
-        v.frame = CGRectMake(contentX + px, contentY + py, sw, sh);
+        v.frame = [self frameWithCustomOffset:CGRectMake(contentX + px, contentY + py, sw, sh) forView:v];
     }
+    [self layoutHotbarAndEditBanner:safe];
 }
 
 - (void)setGrabbed:(BOOL)grabbed {
@@ -2115,6 +2148,9 @@ static NSDictionary *q_ios_default_layout(void) {
         BOOL modeOk = [vis isEqualToString:@"menu"] ? !_isGrabbed : ([vis isEqualToString:@"game"] ? _isGrabbed : YES);
         v.hidden = !(layerOk && modeOk);
     }
+    if (_hotbarTapBar) {
+        _hotbarTapBar.hidden = (!_isGrabbed || _guiHidden || _editMode);
+    }
 }
 
 #pragma mark - QuartzButtonTouchDelegate
@@ -2149,6 +2185,197 @@ static NSDictionary *q_ios_default_layout(void) {
     [target applyVisualActive:NO];
     if (target.onReleaseBlock) target.onReleaseBlock();
     _activeSwipeBtn = nil;
+}
+
+
+#pragma mark - In-Game Layout Edit Mode & Hotbar Direct Tap
+
+static NSString *const kQuartzCustomOffsetsKey = @"quartz.overlay.customOffsets.v1";
+
+- (NSString *)itemKeyForView:(UIView *)v {
+    NSDictionary *spec = [v isKindOfClass:[QuartzControlButtonView class]]
+        ? ((QuartzControlButtonView *)v).spec
+        : (NSDictionary *)[v.layer valueForKey:@"quartzSpec"];
+    if ([spec[@"id"] isKindOfClass:[NSString class]] && [spec[@"id"] length] > 0) {
+        return spec[@"id"];
+    }
+    if ([spec[@"label"] isKindOfClass:[NSString class]] && [spec[@"label"] length] > 0) {
+        return [NSString stringWithFormat:@"lbl:%@", spec[@"label"]];
+    }
+    return [NSString stringWithFormat:@"idx:%lu", (unsigned long)[_items indexOfObject:v]];
+}
+
+- (void)loadCustomOffsets {
+    NSDictionary *saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kQuartzCustomOffsetsKey];
+    _customOffsets = saved ? [saved mutableCopy] : [NSMutableDictionary dictionary];
+}
+
+- (void)saveCustomOffsets {
+    [[NSUserDefaults standardUserDefaults] setObject:_customOffsets forKey:kQuartzCustomOffsetsKey];
+}
+
+- (CGRect)frameWithCustomOffset:(CGRect)base forView:(UIView *)v {
+    NSString *key = [self itemKeyForView:v];
+    NSArray<NSNumber *> *off = _customOffsets[key];
+    if ([off isKindOfClass:[NSArray class]] && off.count >= 2 &&
+        self.bounds.size.width > 1.0 && self.bounds.size.height > 1.0) {
+        CGFloat dx = [off[0] doubleValue] * self.bounds.size.width;
+        CGFloat dy = [off[1] doubleValue] * self.bounds.size.height;
+        CGFloat nx = MAX(0.0, MIN(self.bounds.size.width - base.size.width, base.origin.x + dx));
+        CGFloat ny = MAX(0.0, MIN(self.bounds.size.height - base.size.height, base.origin.y + dy));
+        return CGRectMake(nx, ny, base.size.width, base.size.height);
+    }
+    return base;
+}
+
+- (void)setupEditBanner {
+    _editBanner = [[UIView alloc] initWithFrame:CGRectZero];
+    _editBanner.backgroundColor = [UIColor colorWithRed:0.06 green:0.10 blue:0.16 alpha:0.92];
+    _editBanner.layer.cornerRadius = 14.0;
+    _editBanner.layer.borderWidth = 1.0;
+    _editBanner.layer.borderColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.85].CGColor;
+    _editBanner.hidden = YES;
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 0, 175, 36)];
+    lbl.text = @"拖动控件调整位置";
+    lbl.textColor = [UIColor whiteColor];
+    lbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    [_editBanner addSubview:lbl];
+
+    UIButton *resetBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    resetBtn.frame = CGRectMake(190, 4, 52, 28);
+    [resetBtn setTitle:@"重置" forState:UIControlStateNormal];
+    [resetBtn setTitleColor:[UIColor colorWithRed:0.98 green:0.75 blue:0.14 alpha:1.0] forState:UIControlStateNormal];
+    resetBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+    [resetBtn addTarget:self action:@selector(resetCustomOffsets) forControlEvents:UIControlEventTouchUpInside];
+    [_editBanner addSubview:resetBtn];
+
+    UIButton *doneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    doneBtn.frame = CGRectMake(246, 4, 54, 28);
+    doneBtn.backgroundColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.9];
+    doneBtn.layer.cornerRadius = 10.0;
+    [doneBtn setTitle:@"完成" forState:UIControlStateNormal];
+    [doneBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    doneBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+    [doneBtn addTarget:self action:@selector(exitLayoutEditMode) forControlEvents:UIControlEventTouchUpInside];
+    [_editBanner addSubview:doneBtn];
+
+    [self addSubview:_editBanner];
+}
+
+- (void)enterLayoutEditMode {
+    if (_menuOpen) [self toggleMenu];
+    _editMode = YES;
+    _editBanner.hidden = NO;
+    [self bringSubviewToFront:_editBanner];
+    for (UIView *v in _items) {
+        v.layer.borderWidth = 1.5;
+        v.layer.borderColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.9].CGColor;
+        BOOL hasPan = NO;
+        for (UIGestureRecognizer *gr in v.gestureRecognizers) {
+            if ([gr isKindOfClass:[UIPanGestureRecognizer class]] && gr.name && [gr.name isEqualToString:@"quartzEditPan"]) {
+                hasPan = YES;
+                gr.enabled = YES;
+            }
+        }
+        if (!hasPan) {
+            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onEditItemPan:)];
+            pan.name = @"quartzEditPan";
+            [v addGestureRecognizer:pan];
+        }
+    }
+    [self refreshVisibility];
+}
+
+- (void)exitLayoutEditMode {
+    _editMode = NO;
+    _editBanner.hidden = YES;
+    for (UIView *v in _items) {
+        v.layer.borderWidth = 0.0;
+        for (UIGestureRecognizer *gr in v.gestureRecognizers) {
+            if ([gr.name isEqualToString:@"quartzEditPan"]) {
+                gr.enabled = NO;
+            }
+        }
+    }
+    [self saveCustomOffsets];
+    [self refreshVisibility];
+}
+
+- (void)resetCustomOffsets {
+    [_customOffsets removeAllObjects];
+    [self saveCustomOffsets];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void)onEditItemPan:(UIPanGestureRecognizer *)gr {
+    if (!_editMode) return;
+    UIView *v = gr.view;
+    if (!v || self.bounds.size.width <= 1.0 || self.bounds.size.height <= 1.0) return;
+    CGPoint delta = [gr translationInView:self];
+    [gr setTranslation:CGPointZero inView:self];
+
+    CGRect f = v.frame;
+    CGFloat nx = MAX(0.0, MIN(self.bounds.size.width - f.size.width, f.origin.x + delta.x));
+    CGFloat ny = MAX(0.0, MIN(self.bounds.size.height - f.size.height, f.origin.y + delta.y));
+    CGFloat appliedDx = nx - f.origin.x;
+    CGFloat appliedDy = ny - f.origin.y;
+    v.frame = CGRectMake(nx, ny, f.size.width, f.size.height);
+
+    NSString *key = [self itemKeyForView:v];
+    NSArray<NSNumber *> *prev = _customOffsets[key];
+    double curDx = (prev.count >= 2) ? [prev[0] doubleValue] : 0.0;
+    double curDy = (prev.count >= 2) ? [prev[1] doubleValue] : 0.0;
+    curDx += (double)(appliedDx / self.bounds.size.width);
+    curDy += (double)(appliedDy / self.bounds.size.height);
+    _customOffsets[key] = @[@(curDx), @(curDy)];
+    if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled) {
+        [self saveCustomOffsets];
+    }
+}
+
+- (void)setupHotbarTapBar {
+    _hotbarTapBar = [[UIView alloc] initWithFrame:CGRectZero];
+    _hotbarTapBar.backgroundColor = [UIColor clearColor];
+    _hotbarTapBar.userInteractionEnabled = YES;
+    _hotbarTapBar.hidden = YES;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onHotbarTap:)];
+    [_hotbarTapBar addGestureRecognizer:tap];
+    [self insertSubview:_hotbarTapBar atIndex:0];
+}
+
+- (void)onHotbarTap:(UITapGestureRecognizer *)gr {
+    if (!_isGrabbed || _guiHidden || _editMode) return;
+    CGPoint pt = [gr locationInView:_hotbarTapBar];
+    CGFloat w = _hotbarTapBar.bounds.size.width;
+    if (w < 18.0) return;
+    int slot = (int)floor((pt.x / w) * 9.0);
+    if (slot < 0) slot = 0;
+    if (slot > 8) slot = 8;
+    int glfwKey = 49 + slot; // GLFW_KEY_1 .. GLFW_KEY_9
+    BOOL sr = self.sunriseMode;
+    q_ios_send_key(sr, glfwKey, 1);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        q_ios_send_key(sr, glfwKey, 0);
+    });
+}
+
+- (void)layoutHotbarAndEditBanner:(UIEdgeInsets)safe {
+    CGFloat W = self.bounds.size.width;
+    CGFloat H = self.bounds.size.height;
+    if (_editBanner) {
+        CGFloat bw = 308.0;
+        _editBanner.frame = CGRectMake((W - bw) * 0.5, MAX(10.0, safe.top + 8.0), bw, 36.0);
+    }
+    if (_hotbarTapBar && W > 200.0 && H > 120.0) {
+        // Minecraft hotbar spans ~182 GUI px (9 slots) centered at the bottom.
+        CGFloat hbW = MIN(W * 0.52, MAX(252.0, MIN(432.0, H * 0.62)));
+        CGFloat hbH = MAX(38.0, hbW / 9.0);
+        CGFloat hbX = (W - hbW) * 0.5;
+        CGFloat hbY = H - hbH - MAX(4.0, safe.bottom * 0.35);
+        _hotbarTapBar.frame = CGRectMake(hbX, hbY, hbW, hbH);
+    }
 }
 
 @end
