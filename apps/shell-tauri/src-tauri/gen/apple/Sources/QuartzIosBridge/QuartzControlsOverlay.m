@@ -911,8 +911,7 @@ static NSDictionary *q_ios_default_layout(void) {
 
 - (void)quartzOnPointerHover:(UIHoverGestureRecognizer *)gr API_AVAILABLE(ios(13.4)) {
     if (_editMode || _isGrabbed) return;
-    if (quartz_ios_sdl3_is_active() && quartz_ios_is_sdl_direct_input_enabled()) return;
-    if (quartz_ios_is_pointer_capture_enabled()) return;
+    if (quartz_ios_is_sdl3_expected() && quartz_ios_is_sdl_direct_input_enabled()) return;
     if (gr.state == UIGestureRecognizerStateBegan || gr.state == UIGestureRecognizerStateChanged) {
         CGPoint loc = [gr locationInView:self];
         if ([self.surfaceDelegate respondsToSelector:@selector(quartzUpdateNativePointerPoint:)]) {

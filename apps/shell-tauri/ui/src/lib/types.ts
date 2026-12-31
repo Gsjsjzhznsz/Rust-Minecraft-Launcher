@@ -81,6 +81,7 @@ export type InstanceEntry = {
 export type ContentEntry = { name: string; kind: string; sizeBytes: number; isDir: boolean; modifiedAt: number; disabled: boolean };
 export type UpscaleBackend = "off" | "auto" | "metalFx" | "fsr31";
 export type UpscaleQuality = "native" | "ultraQuality" | "quality" | "balanced" | "performance";
+export type MetalFxColorMode = "perceptual" | "linear" | "hdr";
 export type UpscaleConfig = {
   backend: UpscaleBackend;
   quality: UpscaleQuality;
@@ -88,6 +89,14 @@ export type UpscaleConfig = {
   frameGen: boolean;
   frameGenMinFps: number;
   showOverlay: boolean;
+  customRenderScale?: number | null;
+  metalfxColorMode?: MetalFxColorMode;
+  fsrRcasDenoise?: boolean;
+  fgAntiJelly?: number;
+  fgFlowSmoothness?: number;
+  fgDisoccThreshold?: number;
+  fgHudProtection?: number;
+  fgMaxMotionPx?: number;
 };
 
 export type JvmTuneProfile = "auto" | "low_mem" | "balanced" | "high_fps";

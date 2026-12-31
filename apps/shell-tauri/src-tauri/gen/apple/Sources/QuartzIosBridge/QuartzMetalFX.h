@@ -39,6 +39,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// 是否显示 FX 实时监测叠加层（默认 NO）。
 @property (nonatomic, assign) BOOL quartzOverlayEnabled;
 
+/// 高级微调参数（由 QUARTZ_METALFX_* / QUARTZ_FSR_* / QUARTZ_FG_* 环境变量同步）。
+@property (nonatomic, assign) NSInteger quartzColorProcessingMode; // 0=perceptual, 1=linear, 2=hdr
+@property (nonatomic, assign) BOOL quartzRcasDenoise;
+@property (nonatomic, assign) float quartzFgAntiJelly;
+@property (nonatomic, assign) float quartzFgFlowSmoothness;
+@property (nonatomic, assign) float quartzFgDisoccThreshold;
+@property (nonatomic, assign) float quartzFgHudProtection;
+@property (nonatomic, assign) float quartzFgMaxMotionPx;
+
 /// 宿主窗口显式更新真实屏幕物理像素尺寸（支持横竖屏旋转，不受缩放回写启发式拦截）。
 - (void)quartzSetNativeDrawableSize:(CGSize)nativeSize;
 

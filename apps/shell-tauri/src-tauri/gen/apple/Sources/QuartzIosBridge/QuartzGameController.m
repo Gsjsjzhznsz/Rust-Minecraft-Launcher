@@ -358,7 +358,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
 }
 
 - (BOOL)isSdlDirectPassthroughActive {
-    return _sdlDirectInput && quartz_ios_sdl3_is_active();
+    return _sdlDirectInput && quartz_ios_is_sdl3_expected();
 }
 
 - (void)unbindPeripheralsForDirectPassthrough {
@@ -978,9 +978,10 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
             if (!ov || !ov.surfaceDelegate || !strongSelf->_keyboardMouseEnabled) return;
             if ([strongSelf isSdlDirectPassthroughActive]) return;
-            // 非原生指针捕获模式且处于菜单界面时，由 UIHoverGestureRecognizer 1:1 同步系统原生光标，
-            // 不再叠加 GCMouse 相对增量以免出现双光标和点击错位；3D 视角锁定态仍使用相对增量。
-            if (!strongSelf->_pointerCapture && !ov.isGrabbed) return;
+            // 处于菜单界面且（未开指针捕获 或 系统原生光标仍在悬停未锁定）时，
+            // 由 UIHoverGestureRecognizer 1:1 同步系统原生光标，不再叠加 GCMouse 相对增量以免出现双光标和点击错位；
+            // 3D 视角锁定态仍使用相对增量。
+            if (!ov.isGrabbed && (!strongSelf->_pointerCapture || quartz_ios_is_native_pointer_hovering())) return;
             float sens = strongSelf->_mouseSensitivity > 0.05f ? strongSelf->_mouseSensitivity : 1.0f;
             // GCMouse deltaY is upward-positive; UIKit/GLFW deltaY is downward-positive.
             [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:(CGFloat)(deltaX * sens)
