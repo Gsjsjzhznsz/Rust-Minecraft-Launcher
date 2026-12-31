@@ -291,6 +291,17 @@ pub fn build_tuned_args(
     let parallel_gc = (hw.cpu_cores / 2).clamp(2, 4);
     let conc_gc = (parallel_gc / 2).clamp(1, 2);
 
+    // iOS OpenJDK 8（MC 1.12.2 / Forge 1.12.2 等）在 iOS 26+ TXM -XX:+MirrorMappedCodeCache 下，
+    // G1GC 的 G1ParCopyClosure::do_oop_work (nmethod::oops_do) 会直接向 RX 只读 CodeCache 写入
+    // 导致 SIGBUS (BUS_ADRALN)；必须使用安全的 ParallelGC，且禁用 UseCodeCacheFlushing。
+    if hw.platform == "ios" && java_major <= 8 {
+        args.push("-XX:+UseParallelGC".into());
+        args.push("-XX:-UsePerfData".into());
+        args.push(format!("-XX:ParallelGCThreads={parallel_gc}"));
+        args.push("-XX:+OptimizeStringConcat".into());
+        return args;
+    }
+
     // Java 21+ 桌面大内存高帧率档：优先使用分代 ZGC（极低停顿）。
     if resolved_profile == "high_fps" && !hw.is_mobile() && java_major >= 21 && memory_mb >= 4096 {
         args.push("-XX:+UseZGC".into());
@@ -537,10 +548,22 @@ mod tests {
 
     #[test]
     fn java8_gets_code_cache_flushing_and_string_concat() {
-        let dev = hw("ios", 6144, 6);
+        let dev = hw("android", 6144, 6);
         let args = build_tuned_args("balanced", &dev, 1536, 8);
         assert!(args.contains(&"-XX:+OptimizeStringConcat".to_string()));
         assert!(args.contains(&"-XX:+UseCodeCacheFlushing".to_string()));
+    }
+
+    #[test]
+    fn ios_java8_uses_parallel_gc_not_g1_for_txm_safety() {
+        let dev = hw("ios", 6144, 6);
+        for prof in ["low_mem", "balanced", "high_fps"] {
+            let args = build_tuned_args(prof, &dev, 1024, 8);
+            assert!(args.contains(&"-XX:+UseParallelGC".to_string()));
+            assert!(args.contains(&"-XX:+OptimizeStringConcat".to_string()));
+            assert!(!args.iter().any(|a| a.contains("UseG1GC") || a.starts_with("-XX:G1")));
+            assert!(!args.iter().any(|a| a.contains("UseCodeCacheFlushing")));
+        }
     }
 
     #[test]

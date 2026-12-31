@@ -240,13 +240,51 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
     }
 }
 
+static NSDictionary *q_gc_read_input_settings(void) {
+    NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
+    NSString *cfgPath = [[[[docs stringByAppendingPathComponent:@"quartz-game"]
+        stringByAppendingPathComponent:@"minecraft"]
+        stringByAppendingPathComponent:@"config"]
+        stringByAppendingPathComponent:@"quartz-input-settings.json"];
+    NSData *data = [NSData dataWithContentsOfFile:cfgPath];
+    if (!data) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
+}
+
+static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(ios(14.0)) {
+    if (!vc) return;
+    [vc setNeedsUpdateOfPrefersPointerLocked];
+    for (UIViewController *child in vc.childViewControllers) {
+        quartz_request_pointer_lock_vc(child);
+    }
+    if (vc.presentedViewController) {
+        quartz_request_pointer_lock_vc(vc.presentedViewController);
+    }
+}
+
 @implementation QuartzGameControllerManager {
     __weak QuartzControlsOverlay *_overlay;
     CADisplayLink *_pollLink;
+    NSTimer *_rebindTimer;
     QuartzPadState _padState;
     BOOL _observersInstalled;
     int _kbMods;
     NSMutableSet<NSNumber *> *_heldKbKeys;
+    // User input preferences loaded from quartz-input-settings.json
+    BOOL _keyboardMouseEnabled;
+    BOOL _autoHideTouchControls;
+    BOOL _pointerCapture;
+    float _mouseSensitivity;
+    float _scrollSpeed;
+    BOOL _invertScroll;
+    BOOL _swapCmdCtrl;
+    BOOL _gamepadEnabled;
+    BOOL _lastAutoHideState;
+    // Track installed handlers so the watchdog can detect if SDL3 / UIKit overwrote them.
+    id _installedKbHandler;
+    id _installedMouseMovedHandler;
 }
 
 + (void)load {
@@ -268,8 +306,50 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
 - (instancetype)init {
     if (self = [super init]) {
         _heldKbKeys = [NSMutableSet set];
+        _keyboardMouseEnabled = YES;
+        _autoHideTouchControls = YES;
+        _pointerCapture = YES;
+        _mouseSensitivity = 1.0f;
+        _scrollSpeed = 1.0f;
+        _invertScroll = NO;
+        _swapCmdCtrl = YES;
+        _gamepadEnabled = YES;
+        [self reloadInputSettings];
     }
     return self;
+}
+
+- (void)reloadInputSettings {
+    NSDictionary *cfg = q_gc_read_input_settings();
+    if (!cfg) return;
+    if (cfg[@"keyboardMouseEnabled"])  _keyboardMouseEnabled  = [cfg[@"keyboardMouseEnabled"] boolValue];
+    if (cfg[@"autoHideTouchControls"]) _autoHideTouchControls = [cfg[@"autoHideTouchControls"] boolValue];
+    if (cfg[@"pointerCapture"])        _pointerCapture        = [cfg[@"pointerCapture"] boolValue];
+    if (cfg[@"mouseSensitivity"]) {
+        float v = [cfg[@"mouseSensitivity"] floatValue];
+        _mouseSensitivity = fminf(fmaxf(v, 0.1f), 5.0f);
+    }
+    if (cfg[@"scrollSpeed"]) {
+        float v = [cfg[@"scrollSpeed"] floatValue];
+        _scrollSpeed = fminf(fmaxf(v, 0.2f), 4.0f);
+    }
+    if (cfg[@"invertScroll"])          _invertScroll          = [cfg[@"invertScroll"] boolValue];
+    if (cfg[@"swapCmdCtrl"])           _swapCmdCtrl           = [cfg[@"swapCmdCtrl"] boolValue];
+    if (cfg[@"gamepadEnabled"])        _gamepadEnabled        = [cfg[@"gamepadEnabled"] boolValue];
+}
+
+- (BOOL)shouldAutoHideTouchControls {
+    if (!_autoHideTouchControls) return NO;
+    BOOL hasKm = _keyboardMouseEnabled && ([self hasConnectedMouse] || [self hasConnectedKeyboard]);
+    BOOL hasPad = _gamepadEnabled && [self hasConnectedGamepad];
+    return hasKm || hasPad;
+}
+
+- (void)notifyOverlayVisibilityIfNeeded {
+    QuartzControlsOverlay *ov = _overlay;
+    if (!ov) return;
+    _lastAutoHideState = [self shouldAutoHideTouchControls];
+    [ov refreshVisibility];
 }
 
 - (void)installObserversIfNeeded {
@@ -290,11 +370,23 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
            selector:@selector(onForegroundReturn:)
                name:QuartzIosDidReturnToForegroundNotification
              object:nil];
+    [nc addObserver:self
+           selector:@selector(onAppDidBecomeActive:)
+               name:UIApplicationDidBecomeActiveNotification
+             object:nil];
+    [nc addObserver:self
+           selector:@selector(onWindowDidBecomeKey:)
+               name:UIWindowDidBecomeKeyNotification
+             object:nil];
 
     if (@available(iOS 14.0, *)) {
         [nc addObserver:self
                selector:@selector(onMouseConnected:)
                    name:GCMouseDidConnectNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(onMouseConnected:)
+                   name:GCMouseDidBecomeCurrentNotification
                  object:nil];
         [nc addObserver:self
                selector:@selector(onMouseDisconnected:)
@@ -315,18 +407,79 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
     [GCController startWirelessControllerDiscoveryWithCompletionHandler:nil];
 }
 
+- (void)resyncAllPeripheralsForOverlay:(QuartzControlsOverlay *)overlay {
+    if (!overlay || _overlay != overlay) return;
+    [self reloadInputSettings];
+    if (_keyboardMouseEnabled) {
+        [self bindExistingMice];
+        [self bindExistingKeyboard];
+    }
+    [self updatePollLoopState];
+    [self updatePointerLock];
+    [self notifyOverlayVisibilityIfNeeded];
+}
+
+- (void)startRebindWatchdog {
+    if (_rebindTimer) return;
+    __weak typeof(self) weakSelf = self;
+    _rebindTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf->_overlay) {
+            [timer invalidate];
+            if (strongSelf) strongSelf->_rebindTimer = nil;
+            return;
+        }
+        if (quartz_ios_is_in_background()) return;
+        BOOL needsRebind = NO;
+        if (@available(iOS 14.0, *)) {
+            if (strongSelf->_keyboardMouseEnabled) {
+                GCKeyboard *kb = [GCKeyboard coalescedKeyboard];
+                if (kb && kb.keyboardInput && (id)kb.keyboardInput.keyChangedHandler != strongSelf->_installedKbHandler) {
+                    needsRebind = YES;
+                }
+                for (GCMouse *m in [GCMouse mice]) {
+                    if (m.mouseInput && (id)m.mouseInput.mouseMovedHandler != strongSelf->_installedMouseMovedHandler) {
+                        needsRebind = YES;
+                        break;
+                    }
+                }
+            }
+        }
+        BOOL curAutoHide = [strongSelf shouldAutoHideTouchControls];
+        if (needsRebind) {
+            [strongSelf bindExistingMice];
+            [strongSelf bindExistingKeyboard];
+            [strongSelf updatePointerLock];
+        }
+        if (curAutoHide != strongSelf->_lastAutoHideState || needsRebind) {
+            [strongSelf notifyOverlayVisibilityIfNeeded];
+        }
+    }];
+}
+
+- (void)stopRebindWatchdog {
+    if (_rebindTimer) {
+        [_rebindTimer invalidate];
+        _rebindTimer = nil;
+    }
+}
+
 - (void)attachOverlay:(QuartzControlsOverlay *)overlay {
     if (!overlay) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         [self installObserversIfNeeded];
+        [self reloadInputSettings];
         self->_overlay = overlay;
         memset(&self->_padState, 0, sizeof(self->_padState));
         self->_kbMods = 0;
         [self->_heldKbKeys removeAllObjects];
-        [self bindExistingMice];
-        [self bindExistingKeyboard];
-        [self updatePollLoopState];
-        [self updatePointerLock];
+
+        // Relinquish WKWebView first responder so iPadOS immediately routes physical
+        // keyboard and pointer lock to the game surface without background/foreground cycling.
+        [overlay.window endEditing:YES];
+
+        [self resyncAllPeripheralsForOverlay:overlay];
+        [self startRebindWatchdog];
 
         NSUInteger padCount = [GCController controllers].count;
         NSUInteger mouseCount = 0;
@@ -335,24 +488,25 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
             mouseCount = [GCMouse mice].count;
             hasKb = ([GCKeyboard coalescedKeyboard] != nil);
         }
-        NSLog(@"[QuartzGameController] Attached overlay (sunrise=%d pads=%lu mice=%lu kb=%d)",
+        NSLog(@"[QuartzGameController] Attached overlay (sunrise=%d pads=%lu mice=%lu kb=%d autoHide=%d)",
               overlay.sunriseMode ? 1 : 0,
               (unsigned long)padCount,
               (unsigned long)mouseCount,
-              hasKb ? 1 : 0);
+              hasKb ? 1 : 0,
+              self->_autoHideTouchControls ? 1 : 0);
 
-        // Re-check once after 400ms in case GameController.framework finishes
-        // enumerating Bluetooth peripherals right after game view presentation.
+        // Staged re-sync: handles Bluetooth enumeration delay, scene transition completion,
+        // and SDL3/engine late initialization overwriting GCKeyboard/GCMouse handlers.
+        const int64_t delaysMs[] = { 250, 800, 2000, 4000 };
         __weak typeof(self) weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)),
-                       dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf || strongSelf->_overlay != overlay) return;
-            [strongSelf bindExistingMice];
-            [strongSelf bindExistingKeyboard];
-            [strongSelf updatePollLoopState];
-            [strongSelf updatePointerLock];
-        });
+        for (size_t i = 0; i < sizeof(delaysMs) / sizeof(delaysMs[0]); i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delaysMs[i] * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf->_overlay != overlay) return;
+                [strongSelf resyncAllPeripheralsForOverlay:overlay];
+            });
+        }
     });
 }
 
@@ -362,6 +516,7 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
             [self releaseAllHeldKeys];
             self->_overlay = nil;
             [self stopPollLoop];
+            [self stopRebindWatchdog];
             [self updatePointerLock];
         }
     });
@@ -386,6 +541,7 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
 }
 
 - (BOOL)shouldLockPointer {
+    if (!_keyboardMouseEnabled || !_pointerCapture) return NO;
     QuartzControlsOverlay *ov = _overlay;
     if (!ov || !ov.window || ov.hidden) return NO;
     return [self hasConnectedMouse];
@@ -398,11 +554,7 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
                 if (![scene isKindOfClass:[UIWindowScene class]]) continue;
                 UIWindowScene *ws = (UIWindowScene *)scene;
                 for (UIWindow *w in ws.windows) {
-                    UIViewController *vc = w.rootViewController;
-                    while (vc) {
-                        [vc setNeedsUpdateOfPrefersPointerLocked];
-                        vc = vc.presentedViewController;
-                    }
+                    quartz_request_pointer_lock_vc(w.rootViewController);
                 }
             }
         };
@@ -418,10 +570,26 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
     (void)note;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->_overlay) {
-            [self bindExistingMice];
-            [self bindExistingKeyboard];
-            [self updatePollLoopState];
-            [self updatePointerLock];
+            [self resyncAllPeripheralsForOverlay:self->_overlay];
+        }
+    });
+}
+
+- (void)onAppDidBecomeActive:(NSNotification *)note {
+    (void)note;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_overlay) {
+            [self->_overlay.window endEditing:YES];
+            [self resyncAllPeripheralsForOverlay:self->_overlay];
+        }
+    });
+}
+
+- (void)onWindowDidBecomeKey:(NSNotification *)note {
+    (void)note;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_overlay) {
+            [self resyncAllPeripheralsForOverlay:self->_overlay];
         }
     });
 }
@@ -429,7 +597,7 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
 #pragma mark - Poll Loop
 
 - (void)updatePollLoopState {
-    BOOL shouldRun = (_overlay != nil) && ([GCController controllers].count > 0);
+    BOOL shouldRun = (_overlay != nil) && _gamepadEnabled && ([GCController controllers].count > 0);
     if (shouldRun) {
         if (!_pollLink) {
             _pollLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onPadTick:)];
@@ -480,7 +648,9 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
     GCController *ctrl = note.object;
     NSLog(@"[QuartzGameController] Gamepad connected: %@", ctrl.vendorName ?: @"MFi");
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self reloadInputSettings];
         [self updatePollLoopState];
+        [self notifyOverlayVisibilityIfNeeded];
     });
 }
 
@@ -490,6 +660,7 @@ static unichar q_glfw_to_char(int glfwKey, BOOL shift) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self releaseAllHeldKeys];
         [self updatePollLoopState];
+        [self notifyOverlayVisibilityIfNeeded];
     });
 }
 
@@ -634,7 +805,9 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     GCKeyboard *kb = note.object ?: [GCKeyboard coalescedKeyboard];
     NSLog(@"[QuartzGameController] Physical keyboard connected: %@", kb.vendorName ?: @"Keyboard");
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (kb) [self bindKeyboard:kb];
+        [self reloadInputSettings];
+        if (kb && self->_keyboardMouseEnabled) [self bindKeyboard:kb];
+        [self notifyOverlayVisibilityIfNeeded];
     });
 }
 
@@ -643,6 +816,7 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     NSLog(@"[QuartzGameController] Physical keyboard disconnected");
     dispatch_async(dispatch_get_main_queue(), ^{
         [self releaseAllHeldKeys];
+        [self notifyOverlayVisibilityIfNeeded];
     });
 }
 
@@ -651,7 +825,7 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     if (!ki) return;
 
     __weak typeof(self) weakSelf = self;
-    ki.keyChangedHandler = ^(GCKeyboardInput * _Nonnull input, GCControllerButtonInput * _Nonnull key, GCKeyCode keyCode, BOOL pressed) {
+    GCKeyboardValueChangedHandler handler = ^(GCKeyboardInput * _Nonnull input, GCControllerButtonInput * _Nonnull key, GCKeyCode keyCode, BOOL pressed) {
         (void)input; (void)key;
         if (quartz_ios_is_in_background()) return;
         int glfwKey = q_hid_to_glfw(keyCode);
@@ -660,7 +834,14 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
-            if (!ov || !ov.window || ov.hidden) return;
+            if (!ov || !ov.window || ov.hidden || !strongSelf->_keyboardMouseEnabled) return;
+
+            int mappedKey = glfwKey;
+            if (strongSelf->_swapCmdCtrl) {
+                if (mappedKey == Q_KEY_LSUPER) mappedKey = Q_KEY_LCTRL;
+                else if (mappedKey == Q_KEY_RSUPER) mappedKey = Q_KEY_RCTRL;
+            }
+            glfwKey = mappedKey;
 
             // Update modifier mask
             int modBit = 0;
@@ -691,6 +872,8 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
             }
         });
     };
+    _installedKbHandler = [handler copy];
+    ki.keyChangedHandler = _installedKbHandler;
 }
 
 #pragma mark - GCMouse (Physical Mouse, iOS 14+)
@@ -704,11 +887,13 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
 }
 
 - (void)onMouseConnected:(NSNotification *)note API_AVAILABLE(ios(14.0)) {
-    GCMouse *mouse = note.object;
-    NSLog(@"[QuartzGameController] Physical mouse connected: %@", mouse.vendorName ?: @"Mouse");
+    GCMouse *mouse = [note.object isKindOfClass:[GCMouse class]] ? (GCMouse *)note.object : [GCMouse current];
+    NSLog(@"[QuartzGameController] Physical mouse connected/current: %@", mouse.vendorName ?: @"Mouse");
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self bindMouse:mouse];
+        [self reloadInputSettings];
+        if (mouse && self->_keyboardMouseEnabled) [self bindMouse:mouse];
         [self updatePointerLock];
+        [self notifyOverlayVisibilityIfNeeded];
     });
 }
 
@@ -717,6 +902,7 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     NSLog(@"[QuartzGameController] Physical mouse disconnected");
     dispatch_async(dispatch_get_main_queue(), ^{
         [self updatePointerLock];
+        [self notifyOverlayVisibilityIfNeeded];
     });
 }
 
@@ -725,17 +911,21 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     if (!mi) return;
 
     __weak typeof(self) weakSelf = self;
-    mi.mouseMovedHandler = ^(GCMouseInput * _Nonnull input, float deltaX, float deltaY) {
+    GCMouseMoved moveHandler = ^(GCMouseInput * _Nonnull input, float deltaX, float deltaY) {
         (void)input;
         if (quartz_ios_is_in_background()) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
-            if (!ov || !ov.surfaceDelegate) return;
+            if (!ov || !ov.surfaceDelegate || !strongSelf->_keyboardMouseEnabled) return;
+            float sens = strongSelf->_mouseSensitivity > 0.05f ? strongSelf->_mouseSensitivity : 1.0f;
             // GCMouse deltaY is upward-positive; UIKit/GLFW deltaY is downward-positive.
-            [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:(CGFloat)deltaX deltaY:(CGFloat)(-deltaY)];
+            [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:(CGFloat)(deltaX * sens)
+                                                         deltaY:(CGFloat)(-deltaY * sens)];
         });
     };
+    _installedMouseMovedHandler = [moveHandler copy];
+    mi.mouseMovedHandler = _installedMouseMovedHandler;
 
     mi.leftButton.pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull btn, float value, BOOL pressed) {
         (void)btn; (void)value;
@@ -779,8 +969,10 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
-            if (!ov) return;
-            quartz_ios_input_send_scroll(ov.sunriseMode, (double)xValue, (double)yValue);
+            if (!ov || !strongSelf->_keyboardMouseEnabled) return;
+            double mult = (double)(strongSelf->_scrollSpeed > 0.1f ? strongSelf->_scrollSpeed : 1.0f);
+            if (strongSelf->_invertScroll) mult = -mult;
+            quartz_ios_input_send_scroll(ov.sunriseMode, (double)xValue * mult, (double)yValue * mult);
         });
     };
 }

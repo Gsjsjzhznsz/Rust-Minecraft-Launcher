@@ -682,6 +682,8 @@ void *quartz_sunrise_ui_start(void) {
         }
         [window addSubview:view];
         [window bringSubviewToFront:view];
+        [window endEditing:YES];
+        [window makeKeyAndVisible];
         g_sunrise_view = view;
         view_ptr = (__bridge void *)view;
     });

@@ -27,6 +27,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// so GCMouse delivers raw relative deltas and right/middle clicks.
 - (BOOL)shouldLockPointer;
 
+/// Returns YES when touch controls should be automatically hidden because an enabled
+/// physical keyboard, mouse, or gamepad is connected and autoHideTouchControls is enabled.
+- (BOOL)shouldAutoHideTouchControls;
+
+/// Reload user input preferences from quartz-input-settings.json.
+- (void)reloadInputSettings;
+
 /// Request UIKit to re-query prefersPointerLocked on active window root view controllers.
 - (void)updatePointerLock;
 
