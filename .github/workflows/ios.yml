@@ -209,7 +209,7 @@ jobs:
           path: .ios-jna-stage
           key: ios-jna-stage-v2-4.4.0-5.13.0-5.19.1-${{ hashFiles('scripts/ios-tools/build_jnidispatch_ios.sh', 'scripts/ios-tools/QuartzIosCompatAgent.java') }}
 
-      - name: 构建 iOS JNA（ABI 6/7）与 MacosUtil 兼容 Agent
+      - name: 构建 iOS JNA（ABI 5/6/7）与 MacosUtil 兼容 Agent
         if: steps.ios-jna-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -240,7 +240,7 @@ jobs:
           printf 'Manifest-Version: 1.0\nPremain-Class: quartz.ios.QuartzIosCompatAgent\nCan-Redefine-Classes: false\nCan-Retransform-Classes: false\n' > "$AGENT_WORK/MANIFEST.MF"
           "$JAVA_HOME/bin/jar" cfm "$STAGE/quartz-ios-compat-agent.jar" "$AGENT_WORK/MANIFEST.MF" -C "$AGENT_WORK/classes" .
           rm -rf "$AGENT_WORK"
-          ls -lh "$STAGE/jna/6/libjnidispatch.dylib" "$STAGE/jna/7/libjnidispatch.dylib" "$STAGE/quartz-ios-compat-agent.jar"
+          ls -lh "$STAGE/jna/5/libjnidispatch.dylib" "$STAGE/jna/6/libjnidispatch.dylib" "$STAGE/jna/7/libjnidispatch.dylib" "$STAGE/quartz-ios-compat-agent.jar"
 
       # ---- UI 构建（frontendDist，必须先于 cargo build）----
       - name: 构建 UI（ui/dist）
