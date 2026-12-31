@@ -207,7 +207,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ios-jna-stage
-          key: ios-jna-stage-v1-5.13.0-5.19.1-${{ hashFiles('scripts/ios-tools/build_jnidispatch_ios.sh', 'scripts/ios-tools/QuartzIosCompatAgent.java') }}
+          key: ios-jna-stage-v2-4.4.0-5.13.0-5.19.1-${{ hashFiles('scripts/ios-tools/build_jnidispatch_ios.sh', 'scripts/ios-tools/QuartzIosCompatAgent.java') }}
 
       - name: 构建 iOS JNA（ABI 6/7）与 MacosUtil 兼容 Agent
         if: steps.ios-jna-cache.outputs.cache-hit != 'true'
@@ -215,7 +215,7 @@ jobs:
           set -euo pipefail
           STAGE="$PWD/.ios-jna-stage"
           rm -rf "$STAGE"
-          mkdir -p "$STAGE/jna/6" "$STAGE/jna/7"
+          mkdir -p "$STAGE/jna/5" "$STAGE/jna/6" "$STAGE/jna/7"
           if [ -z "${JAVA_HOME:-}" ] || [ ! -f "${JAVA_HOME}/include/jni.h" ]; then
             if [ -n "${JAVA_HOME_17_ARM64:-}" ] && [ -f "${JAVA_HOME_17_ARM64}/include/jni.h" ]; then
               export JAVA_HOME="$JAVA_HOME_17_ARM64"
@@ -230,6 +230,7 @@ jobs:
             fi
           fi
           echo "Using JAVA_HOME=$JAVA_HOME"
+          JNA_TAG=4.4.0 bash scripts/ios-tools/build_jnidispatch_ios.sh "$STAGE/jna/5/libjnidispatch.dylib"
           JNA_TAG=5.13.0 bash scripts/ios-tools/build_jnidispatch_ios.sh "$STAGE/jna/6/libjnidispatch.dylib"
           JNA_TAG=5.19.1 bash scripts/ios-tools/build_jnidispatch_ios.sh "$STAGE/jna/7/libjnidispatch.dylib"
 
@@ -387,6 +388,7 @@ jobs:
           test -f "$APPDIR/Frameworks/libGLESv2.framework/libGLESv2" || { echo "::error::libGLESv2.framework 未生成"; exit 1; }
           # 注入 iOS arm64 libjnidispatch.dylib（ABI 6 / ABI 7）与 MacosUtil 兼容 Agent，
           # 随后随下方循环一并完成 ldid -S 伪签（AltStore/SideStore 导入重签会自动覆盖）。
+          test -f .ios-jna-stage/jna/5/libjnidispatch.dylib || { echo "::error::缺少 iOS JNA ABI 5 libjnidispatch.dylib"; exit 1; }
           test -f .ios-jna-stage/jna/6/libjnidispatch.dylib || { echo "::error::缺少 iOS JNA ABI 6 libjnidispatch.dylib"; exit 1; }
           test -f .ios-jna-stage/jna/7/libjnidispatch.dylib || { echo "::error::缺少 iOS JNA ABI 7 libjnidispatch.dylib"; exit 1; }
           test -f .ios-jna-stage/quartz-ios-compat-agent.jar || { echo "::error::缺少 quartz-ios-compat-agent.jar"; exit 1; }

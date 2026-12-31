@@ -78,11 +78,22 @@ HDR="$PWD/hdr"
 rm -rf "$HDR" "$PWD/cls"
 mkdir -p "$HDR" "$PWD/cls"
 # shellcheck disable=SC2046
-"$JAVAC_BIN" -h "$HDR" -d "$PWD/cls" -nowarn -proc:none \
+"$JAVAC_BIN" --release 8 -h "$HDR" -d "$PWD/cls" -nowarn -proc:none \
   $(find jna/src -name '*.java' -path '*com/sun/jna/*' ! -path '*/win32/*' ! -path '*/platform/*') 2>/dev/null
 
-# Generate libffi darwin_ios sources (no autotools needed for arm64 slice)
+# Generate libffi darwin_ios sources (no autotools needed for arm64 slice).
+# Legacy JNA tags (e.g. 4.4.0 for MC 1.12.2, ABI 5.1.0) ship libffi 3.1 whose
+# generator lacks modern iOS arm64 / tramp.c; fall back to JNA 5.13.0's libffi
+# while keeping JNA 4.4.0's dispatch.c/callback.c and JNI version/md5.
 ( cd "$F" && python3 generate-darwin-source-and-headers.py --only-ios >/dev/null 2>&1 || true )
+if [ ! -f "$F/darwin_ios/src/aarch64/ffi_arm64.c" ] || [ ! -f "$F/darwin_common/src/tramp.c" ]; then
+  echo "[jnidispatch] $JNA_TAG bundled libffi lacks modern darwin_ios arm64; fetching libffi from JNA 5.13.0"
+  if [ ! -d "$WORKDIR/jna-ffi" ]; then
+    git clone -q --depth 1 --branch 5.13.0 https://github.com/java-native-access/jna.git "$WORKDIR/jna-ffi"
+  fi
+  F="$WORKDIR/jna-ffi/native/libffi"
+  ( cd "$F" && python3 generate-darwin-source-and-headers.py --only-ios >/dev/null 2>&1 || true )
+fi
 test -f "$F/darwin_ios/src/aarch64/ffi_arm64.c" || {
   echo "[jnidispatch] ERROR: libffi iOS arm64 sources not generated" >&2
   exit 1

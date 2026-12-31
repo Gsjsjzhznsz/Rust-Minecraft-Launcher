@@ -7055,6 +7055,35 @@ fn build_plan_for(
         // iOS 无 AppKit WindowServer 默认触发 java.awt.HeadlessException；注入 Caciocavallo 虚拟 AWT
         // Toolkit（对齐 Prisma2 JavaLauncher.m），使旧版客户端正常初始化并由 LWJGL/GLFW 接管渲染。
         if plan.java_major <= 8 {
+            // Forge 1.12.2 等旧版的 SplashProgress 会在独立线程 (Thread-2) 持有 EGL 上下文并
+            // 在资源加载尾声切回 Client thread，iOS GL4ES (libgl4eszl2.dylib) 多线程上下文交接
+            // 易触发 SIGSEGV；启动前自动禁用 splash.properties + 禁用 stencil（对齐 Pojav/Amethyst）。
+            let cfg_dir = plan.working_dir.join("config");
+            let splash_file = cfg_dir.join("splash.properties");
+            if std::fs::create_dir_all(&cfg_dir).is_ok() {
+                match std::fs::read_to_string(&splash_file) {
+                    Ok(existing) => {
+                        if existing.contains("enabled=true") {
+                            let _ = std::fs::write(
+                                &splash_file,
+                                existing.replace("enabled=true", "enabled=false"),
+                            );
+                        } else if !existing.contains("enabled=") {
+                            let _ = std::fs::write(
+                                &splash_file,
+                                format!("{existing}
+enabled=false
+"),
+                            );
+                        }
+                    }
+                    Err(_) => {
+                        let _ = std::fs::write(&splash_file, "enabled=false
+");
+                    }
+                }
+            }
+            plan.jvm_args.push("-Dforge.forceNoStencil=true".into());
             let cacio_dir = ios_lwjgl_root().join("caciocavallo");
             let cacio_jars: Vec<String> = [
                 "ResConfHack.jar",

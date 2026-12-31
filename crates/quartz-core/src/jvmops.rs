@@ -473,7 +473,8 @@ pub fn jna_native_abi_from_classpath(classpath: &[PathBuf]) -> &'static str {
         }
     }
     match detected {
-        Some((maj, min)) if maj < 5 || (maj == 5 && min < 15) => "6",
+        Some((maj, _)) if maj < 5 => "5",
+        Some((5, min)) if min < 15 => "6",
         _ => "7",
     }
 }
@@ -787,6 +788,9 @@ mod tests {
 
     #[test]
     fn jna_native_abi_selects_6_or_7() {
+        let cp44 = vec![PathBuf::from("/libs/net/java/dev/jna/jna/4.4.0/jna-4.4.0.jar")];
+        assert_eq!(jna_native_abi_from_classpath(&cp44), "5");
+
         let cp13 = vec![PathBuf::from("/libs/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar")];
         assert_eq!(jna_native_abi_from_classpath(&cp13), "6");
 
