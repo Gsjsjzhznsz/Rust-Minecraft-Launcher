@@ -4,7 +4,11 @@
 通知义务，本文件须随发布物一并传送（本仓库随 Release 同源公开，满足
 「分发时附带许可文本或其链接」的要求）。来源与许可以各上游仓库的当期文本为准。
 
-## 1. Sunrise（third_party/sunrise 子模块 → libsunrise_native.so / libsunrise_embed.a）
+## 1. Sunrise Classic 与 NCLR Horizon（运行时按需下载，非静态链入主包）
+
+- **分发边界说明**：Quartz 启动器主包（IPA / APK）本身**不静态链接** Sunrise 引擎代码；
+  Horizon 26.3（默认引擎，MIT/Apache）与 Sunrise Classic 26.3（可选传统引擎，PolyForm Shield）
+  均作为独立动态库产物发布在 `runtime-assets` Release 中，仅在用户主动启用时由客户端按需下载并 `dlopen` 加载。
 
 - 来源：https://github.com/sunrise-org/sunrise —— Minecraft: Java Edition 的
   **非官方** Rust 重写实现。本仓库（Quartz）将其移植到 Android/iOS。
