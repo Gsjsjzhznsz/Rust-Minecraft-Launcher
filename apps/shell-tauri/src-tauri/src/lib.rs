@@ -7125,6 +7125,7 @@ enabled=false
                 }
             }
             plan.jvm_args.push("-Dforge.forceNoStencil=true".into());
+            plan.jvm_args.push("-Dforge.splash.enabled=false".into());
             let cacio_dir = ios_lwjgl_root().join("caciocavallo");
             let cacio_jars: Vec<String> = [
                 "ResConfHack.jar",

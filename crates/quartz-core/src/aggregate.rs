@@ -509,7 +509,7 @@ pub async fn search_rust(
     let mut errors: Vec<String> = Vec::new();
 
     for (label, key, res) in [
-        ("NCLR", "nclr", nclr_res),
+        ("Horizon WASM", "nclr", nclr_res),
         ("Horizon", "horizon", horizon_res),
     ] {
         match res {
@@ -526,7 +526,7 @@ pub async fn search_rust(
 
     if lists.is_empty() {
         return Err(Error::Other(format!(
-            "Rust MC 聚合搜索失败（NCLR / Horizon 均不可达）：{}",
+            "Rust MC 聚合搜索失败（Horizon 模组源均不可达）：{}",
             errors.join("；")
         )));
     }

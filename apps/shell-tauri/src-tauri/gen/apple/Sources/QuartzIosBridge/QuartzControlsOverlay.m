@@ -900,8 +900,25 @@ static NSDictionary *q_ios_default_layout(void) {
         [self setupEditBanner];
         [self setupMenuBall];
         [self reloadLayout];
+        if (@available(iOS 13.4, *)) {
+            UIHoverGestureRecognizer *hover =
+                [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(quartzOnPointerHover:)];
+            [self addGestureRecognizer:hover];
+        }
     }
     return self;
+}
+
+- (void)quartzOnPointerHover:(UIHoverGestureRecognizer *)gr API_AVAILABLE(ios(13.4)) {
+    if (_editMode || _isGrabbed) return;
+    if (quartz_ios_sdl3_is_active() && quartz_ios_is_sdl_direct_input_enabled()) return;
+    if (quartz_ios_is_pointer_capture_enabled()) return;
+    if (gr.state == UIGestureRecognizerStateBegan || gr.state == UIGestureRecognizerStateChanged) {
+        CGPoint loc = [gr locationInView:self];
+        if ([self.surfaceDelegate respondsToSelector:@selector(quartzUpdateNativePointerPoint:)]) {
+            [self.surfaceDelegate quartzUpdateNativePointerPoint:loc];
+        }
+    }
 }
 
 - (void)didMoveToWindow {
@@ -917,9 +934,10 @@ static NSDictionary *q_ios_default_layout(void) {
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit == self) {
-        // SDL3 模式下 overlay 挂在 SDL UIWindow 顶层，拦截空白区触摸并交给
-        // QuartzGameSurfaceView 统一处理虚拟鼠标与视角滑动（避免被 SDL 原生触摸抢走）。
-        return quartz_ios_sdl3_is_active() ? self : nil;
+        // SDL3 模式下 overlay 挂在 SDL UIWindow 顶层：
+        // - 开启「SDL 键鼠与手柄直通」时，空白区触摸与指针悬停完全透传给底层 SDL_uikitview；
+        // - 否则拦截空白区触摸并交给 QuartzGameSurfaceView 统一处理虚拟鼠标与视角滑动。
+        return (quartz_ios_sdl3_is_active() && !quartz_ios_is_sdl_direct_input_enabled()) ? self : nil;
     }
     return hit;
 }

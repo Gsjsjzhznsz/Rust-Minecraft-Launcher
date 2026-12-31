@@ -103,6 +103,14 @@ BOOL quartz_ios_has_hardware_mouse(void) {
     return NO;
 }
 
+BOOL quartz_ios_is_pointer_capture_enabled(void) {
+    return [[QuartzGameControllerManager shared] isPointerCaptureEnabled];
+}
+
+BOOL quartz_ios_is_sdl_direct_input_enabled(void) {
+    return [[QuartzGameControllerManager shared] isSdlDirectInputEnabled];
+}
+
 static BOOL quartz_vc_prefersPointerLocked(UIViewController *self, SEL _cmd) {
     if ([[QuartzGameControllerManager shared] shouldLockPointer]) {
         return YES;
@@ -281,6 +289,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
     BOOL _invertScroll;
     BOOL _swapCmdCtrl;
     BOOL _gamepadEnabled;
+    BOOL _sdlDirectInput;
     BOOL _lastAutoHideState;
     // Track installed handlers so the watchdog can detect if SDL3 / UIKit overwrote them.
     id _installedKbHandler;
@@ -314,6 +323,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
         _invertScroll = NO;
         _swapCmdCtrl = YES;
         _gamepadEnabled = YES;
+        _sdlDirectInput = NO;
         [self reloadInputSettings];
     }
     return self;
@@ -336,6 +346,42 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
     if (cfg[@"invertScroll"])          _invertScroll          = [cfg[@"invertScroll"] boolValue];
     if (cfg[@"swapCmdCtrl"])           _swapCmdCtrl           = [cfg[@"swapCmdCtrl"] boolValue];
     if (cfg[@"gamepadEnabled"])        _gamepadEnabled        = [cfg[@"gamepadEnabled"] boolValue];
+    if (cfg[@"sdlDirectInput"])        _sdlDirectInput        = [cfg[@"sdlDirectInput"] boolValue];
+}
+
+- (BOOL)isPointerCaptureEnabled {
+    return _pointerCapture;
+}
+
+- (BOOL)isSdlDirectInputEnabled {
+    return _sdlDirectInput;
+}
+
+- (BOOL)isSdlDirectPassthroughActive {
+    return _sdlDirectInput && quartz_ios_sdl3_is_active();
+}
+
+- (void)unbindPeripheralsForDirectPassthrough {
+    if (@available(iOS 14.0, *)) {
+        GCKeyboard *kb = [GCKeyboard coalescedKeyboard];
+        if (kb && kb.keyboardInput && _installedKbHandler &&
+            (id)kb.keyboardInput.keyChangedHandler == _installedKbHandler) {
+            kb.keyboardInput.keyChangedHandler = nil;
+        }
+        _installedKbHandler = nil;
+        for (GCMouse *m in [GCMouse mice]) {
+            GCMouseInput *mi = m.mouseInput;
+            if (mi && _installedMouseMovedHandler &&
+                (id)mi.mouseMovedHandler == _installedMouseMovedHandler) {
+                mi.mouseMovedHandler = nil;
+                mi.leftButton.pressedChangedHandler = nil;
+                mi.rightButton.pressedChangedHandler = nil;
+                if (mi.middleButton) mi.middleButton.pressedChangedHandler = nil;
+                mi.scroll.valueChangedHandler = nil;
+            }
+        }
+        _installedMouseMovedHandler = nil;
+    }
 }
 
 - (BOOL)shouldAutoHideTouchControls {
@@ -410,6 +456,13 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
 - (void)resyncAllPeripheralsForOverlay:(QuartzControlsOverlay *)overlay {
     if (!overlay || _overlay != overlay) return;
     [self reloadInputSettings];
+    if ([self isSdlDirectPassthroughActive]) {
+        [self unbindPeripheralsForDirectPassthrough];
+        [self stopPollLoop];
+        [self updatePointerLock];
+        [self notifyOverlayVisibilityIfNeeded];
+        return;
+    }
     if (_keyboardMouseEnabled) {
         [self bindExistingMice];
         [self bindExistingKeyboard];
@@ -431,8 +484,9 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
         }
         if (quartz_ios_is_in_background()) return;
         BOOL needsRebind = NO;
-        if (@available(iOS 14.0, *)) {
-            if (strongSelf->_keyboardMouseEnabled) {
+        if (![strongSelf isSdlDirectPassthroughActive]) {
+            if (@available(iOS 14.0, *)) {
+                if (strongSelf->_keyboardMouseEnabled) {
                 GCKeyboard *kb = [GCKeyboard coalescedKeyboard];
                 if (kb && kb.keyboardInput && (id)kb.keyboardInput.keyChangedHandler != strongSelf->_installedKbHandler) {
                     needsRebind = YES;
@@ -442,6 +496,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
                         needsRebind = YES;
                         break;
                     }
+                }
                 }
             }
         }
@@ -541,6 +596,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
 }
 
 - (BOOL)shouldLockPointer {
+    if ([self isSdlDirectPassthroughActive]) return NO;
     if (!_keyboardMouseEnabled || !_pointerCapture) return NO;
     QuartzControlsOverlay *ov = _overlay;
     if (!ov || !ov.window || ov.hidden) return NO;
@@ -597,7 +653,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
 #pragma mark - Poll Loop
 
 - (void)updatePollLoopState {
-    BOOL shouldRun = (_overlay != nil) && _gamepadEnabled && ([GCController controllers].count > 0);
+    BOOL shouldRun = (_overlay != nil) && _gamepadEnabled && ![self isSdlDirectPassthroughActive] && ([GCController controllers].count > 0);
     if (shouldRun) {
         if (!_pollLink) {
             _pollLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onPadTick:)];
@@ -806,7 +862,9 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     NSLog(@"[QuartzGameController] Physical keyboard connected: %@", kb.vendorName ?: @"Keyboard");
     dispatch_async(dispatch_get_main_queue(), ^{
         [self reloadInputSettings];
-        if (kb && self->_keyboardMouseEnabled) [self bindKeyboard:kb];
+        if (kb && self->_keyboardMouseEnabled && ![self isSdlDirectPassthroughActive]) {
+            [self bindKeyboard:kb];
+        }
         [self notifyOverlayVisibilityIfNeeded];
     });
 }
@@ -890,7 +948,9 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     NSLog(@"[QuartzGameController] Physical mouse connected/current: %@", mouse.vendorName ?: @"Mouse");
     dispatch_async(dispatch_get_main_queue(), ^{
         [self reloadInputSettings];
-        if (mouse && self->_keyboardMouseEnabled) [self bindMouse:mouse];
+        if (mouse && self->_keyboardMouseEnabled && ![self isSdlDirectPassthroughActive]) {
+            [self bindMouse:mouse];
+        }
         [self updatePointerLock];
         [self notifyOverlayVisibilityIfNeeded];
     });
@@ -917,6 +977,10 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
             if (!ov || !ov.surfaceDelegate || !strongSelf->_keyboardMouseEnabled) return;
+            if ([strongSelf isSdlDirectPassthroughActive]) return;
+            // 非原生指针捕获模式且处于菜单界面时，由 UIHoverGestureRecognizer 1:1 同步系统原生光标，
+            // 不再叠加 GCMouse 相对增量以免出现双光标和点击错位；3D 视角锁定态仍使用相对增量。
+            if (!strongSelf->_pointerCapture && !ov.isGrabbed) return;
             float sens = strongSelf->_mouseSensitivity > 0.05f ? strongSelf->_mouseSensitivity : 1.0f;
             // GCMouse deltaY is upward-positive; UIKit/GLFW deltaY is downward-positive.
             [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:(CGFloat)(deltaX * sens)
@@ -932,7 +996,7 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
-            if (!ov) return;
+            if (!ov || [strongSelf isSdlDirectPassthroughActive]) return;
             quartz_ios_input_send_mouse(ov.sunriseMode, 0, pressed ? 1 : 0);
         });
     };
@@ -943,7 +1007,7 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
-            if (!ov) return;
+            if (!ov || [strongSelf isSdlDirectPassthroughActive]) return;
             quartz_ios_input_send_mouse(ov.sunriseMode, 1, pressed ? 1 : 0);
         });
     };
@@ -955,7 +1019,7 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
             dispatch_async(dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
                 QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
-                if (!ov) return;
+                if (!ov || [strongSelf isSdlDirectPassthroughActive]) return;
                 quartz_ios_input_send_mouse(ov.sunriseMode, 2, pressed ? 1 : 0);
             });
         };
@@ -968,7 +1032,7 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
-            if (!ov || !strongSelf->_keyboardMouseEnabled) return;
+            if (!ov || !strongSelf->_keyboardMouseEnabled || [strongSelf isSdlDirectPassthroughActive]) return;
             double mult = (double)(strongSelf->_scrollSpeed > 0.1f ? strongSelf->_scrollSpeed : 1.0f);
             if (strongSelf->_invertScroll) mult = -mult;
             quartz_ios_input_send_scroll(ov.sunriseMode, (double)xValue * mult, (double)yValue * mult);

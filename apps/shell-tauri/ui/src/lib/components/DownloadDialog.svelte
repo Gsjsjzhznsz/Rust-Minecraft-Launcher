@@ -43,7 +43,7 @@
     sunrise: "Sunrise (.smod)",
     sunrise_aot: "Sunrise AOT (.smod WASM)",
     horizon: "Horizon (.hmod)",
-    nclr: "NCLR (.hmod WASM)",
+    nclr: "Horizon WASM (.hmod)",
   };
   const jitBadge = $derived.by(() => {
     if (hit.jit_requirement === "none") {

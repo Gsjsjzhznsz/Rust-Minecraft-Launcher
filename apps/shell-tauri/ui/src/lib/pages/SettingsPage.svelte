@@ -731,11 +731,19 @@
           </div>
           <div class="kv kv-row">
             <span class="kv-key">原生指针捕获（360° 视角）</span>
-            <span class="kv-val">{inp.pointerCapture ? "已开启" : "已关闭"}</span>
+            <span class="kv-val">{inp.pointerCapture ? "已开启" : "已关闭（系统原生光标）"}</span>
             <button
               class="btn btn-sm {inp.pointerCapture ? 'btn-primary' : 'btn-ghost'}"
               onclick={() => void patchInput({ pointerCapture: !inp.pointerCapture })}
             >{inp.pointerCapture ? "关闭" : "开启"}</button>
+          </div>
+          <div class="kv kv-row">
+            <span class="kv-key">SDL 键鼠与手柄直通（仅 SDL3 引擎）</span>
+            <span class="kv-val">{inp.sdlDirectInput ? "已开启（完全交由 SDL3 与模组处理）" : "已关闭（由启动器接管映射）"}</span>
+            <button
+              class="btn btn-sm {inp.sdlDirectInput ? 'btn-primary' : 'btn-ghost'}"
+              onclick={() => void patchInput({ sdlDirectInput: !inp.sdlDirectInput })}
+            >{inp.sdlDirectInput ? "关闭" : "开启"}</button>
           </div>
           <div class="kv kv-row">
             <span class="kv-key">鼠标灵敏度</span>

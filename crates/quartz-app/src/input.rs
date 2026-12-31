@@ -32,6 +32,8 @@ pub struct InputSettings {
     pub enable_side_buttons: bool,
     /// 启用蓝牙/有线游戏手柄支持（Xbox / PlayStation / MFi）
     pub gamepad_enabled: bool,
+    /// SDL3 键鼠/手柄直通模式（绕过启动器外设拦截与虚拟光标，直接交由 SDL3 游戏与模组处理）
+    pub sdl_direct_input: bool,
 }
 
 impl Default for InputSettings {
@@ -46,6 +48,7 @@ impl Default for InputSettings {
             swap_cmd_ctrl: cfg!(any(target_os = "ios", target_os = "macos")),
             enable_side_buttons: true,
             gamepad_enabled: true,
+            sdl_direct_input: false,
         }
     }
 }
@@ -102,6 +105,9 @@ pub fn update(args: &Value) -> Result<Value, String> {
     }
     if let Some(b) = args.get("gamepadEnabled").and_then(Value::as_bool) {
         cfg.gamepad_enabled = b;
+    }
+    if let Some(b) = args.get("sdlDirectInput").and_then(Value::as_bool) {
+        cfg.sdl_direct_input = b;
     }
     save(&cfg)?;
     Ok(get())

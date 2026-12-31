@@ -37,6 +37,22 @@ NS_ASSUME_NONNULL_BEGIN
 /// Request UIKit to re-query prefersPointerLocked on active window root view controllers.
 - (void)updatePointerLock;
 
+/// Returns YES if native pointer capture is enabled in user input settings.
+- (BOOL)isPointerCaptureEnabled;
+
+/// Returns YES if SDL3 direct input passthrough is enabled in user input settings.
+- (BOOL)isSdlDirectInputEnabled;
+
 @end
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+BOOL quartz_ios_has_hardware_mouse(void);
+BOOL quartz_ios_is_pointer_capture_enabled(void);
+BOOL quartz_ios_is_sdl_direct_input_enabled(void);
+#ifdef __cplusplus
+}
+#endif
 
 NS_ASSUME_NONNULL_END
