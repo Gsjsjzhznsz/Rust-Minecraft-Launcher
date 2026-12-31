@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
-index db583dcc..61a6d2b7 100644
+index db583dcc..cdddf01d 100644
 --- a/crates/horizon-client-render/src/gfx.rs
 +++ b/crates/horizon-client-render/src/gfx.rs
 @@ -2078,7 +2078,7 @@ pub struct Renderer {
@@ -120,7 +120,17 @@ index db583dcc..61a6d2b7 100644
              ray_scene: rt::scene::RayScene::forced(&device, settings.ray_tracing),
              looks_layout: None,
              device,
-@@ -6369,14 +6419,14 @@ impl Renderer {
+@@ -6339,6 +6389,9 @@ impl Renderer {
+     }
+     /// Hand the window surface over to the renderer that replaces this one on
+     /// the same device (it takes `spare_surface`).
++    pub fn surface_source(&self) -> SurfaceSource {
++        self.surface_source.clone()
++    }
+     #[horizon_mod_api_macros::replaceable]
+     pub fn release_surface(&mut self) {
+         self.frame_gen.stop();
+@@ -6369,14 +6422,14 @@ impl Renderer {
          self.surface = None;
          let surface = match spare {
              Some(surface) => surface,
@@ -137,7 +147,7 @@ index db583dcc..61a6d2b7 100644
              &self.device_lost,
          );
          if let Err(e) = &configured {
-@@ -6489,7 +6539,7 @@ impl Renderer {
+@@ -6489,7 +6542,7 @@ impl Renderer {
              self.reset_shader_pack_history();
              self.frame_lost = true; // draw_frame calls upload_again before any world passes.
              if self.surface.is_some() && self.frame_export.is_none() {
@@ -146,7 +156,7 @@ index db583dcc..61a6d2b7 100644
                  // Invalidate the depth binding even for a zero-size transition.
                  // resize retries at the next drawable size if this one is invalid.
                  if let Some(cull) = &mut self.cull {
-@@ -6502,7 +6552,7 @@ impl Renderer {
+@@ -6502,7 +6555,7 @@ impl Renderer {
                  }
              }
          }
@@ -155,7 +165,7 @@ index db583dcc..61a6d2b7 100644
      }
  
      /// Follows the window to `width` x `height`. A size the swapchain can't take
-@@ -8185,7 +8235,7 @@ impl Renderer {
+@@ -8185,7 +8238,7 @@ impl Renderer {
              surface,
              &self.surface_config(),
              self.hdr.as_ref(),
@@ -164,7 +174,7 @@ index db583dcc..61a6d2b7 100644
              &self.device_lost,
          );
          self.configure_failed = configured.is_err();
-@@ -10200,7 +10250,7 @@ impl Renderer {
+@@ -10200,7 +10253,7 @@ impl Renderer {
                  surface,
                  &self.surface_config(),
                  self.hdr.as_ref(),
@@ -173,7 +183,7 @@ index db583dcc..61a6d2b7 100644
                  &self.device_lost,
              )
              .is_err()
-@@ -10286,12 +10336,13 @@ impl Renderer {
+@@ -10286,12 +10339,13 @@ impl Renderer {
              let format = self.output.frame.format;
              let (device, frame_gen) = (&self.device, &mut self.frame_gen);
              let made = frame_targets::made(device, frame_targets::Kind::FrameGeneration, || {
@@ -188,7 +198,7 @@ index db583dcc..61a6d2b7 100644
                      &config,
                  );
                  if frames.is_some() {
-@@ -16115,7 +16166,7 @@ impl Renderer {
+@@ -16115,7 +16169,7 @@ impl Renderer {
              // callbacks, one per refresh. Only VSync (Fifo) waits for the
              // display: with it off, vanilla's window draws uncapped.
              if self.config.present_mode == wgpu::PresentMode::Fifo {
@@ -1311,7 +1321,7 @@ index d72050c5..d00f9551 100644
          // the touchpad, the pixel inventory, and the touch menus' pointer and ESC box.
          if self.screen == Screen::Playing
 diff --git a/crates/horizon-client/src/game/interface/render_settings.rs b/crates/horizon-client/src/game/interface/render_settings.rs
-index 12ad472c..f4058b55 100644
+index 12ad472c..fb53324f 100644
 --- a/crates/horizon-client/src/game/interface/render_settings.rs
 +++ b/crates/horizon-client/src/game/interface/render_settings.rs
 @@ -29,8 +29,17 @@ impl Game<'_> {
@@ -1334,9 +1344,31 @@ index 12ad472c..f4058b55 100644
              self.options.offscreen,
              pack,
              gui,
+@@ -131,14 +140,19 @@ impl Game<'_> {
+     /// pipelines that come out the same and the world the old one holds (`Renderer::take_world`):
+     /// only what draws in the frame is made again, and no section is meshed again.
+     fn rebuild_renderer(&mut self) -> Result<()> {
+-        let Some(window) = self.window.clone() else {
++        let Some(source) = self
++            .window
++            .clone()
++            .map(horizon_client::gfx::SurfaceSource::Window)
++            .or_else(|| self.renderer.as_ref().map(|r| r.surface_source()))
++        else {
+             return Ok(());
+         };
+         let started = std::time::Instant::now();
+         if let Some(renderer) = &mut self.renderer {
+             renderer.release_surface();
+         }
+-        let mut renderer = match self.renderer_for(window, &self.pack, &self.gui) {
++        let mut renderer = match self.renderer_for_source(source, &self.pack, &self.gui) {
+             Ok(renderer) => renderer,
+             Err(error) => {
+                 if let Some(renderer) = &mut self.renderer {
 diff --git a/crates/horizon-client/src/game/runtime/embed.rs b/crates/horizon-client/src/game/runtime/embed.rs
 new file mode 100644
-index 00000000..2b502ecd
+index 00000000..d7d24976
 --- /dev/null
 +++ b/crates/horizon-client/src/game/runtime/embed.rs
 @@ -0,0 +1,140 @@
@@ -1547,6 +1579,56 @@ index 99d97b61..a2269237 100644
          offscreen,
          &assets.pixels.get(),
          assets.sprite_size,
+diff --git a/crates/horizon-client/src/game/world/packs/mod.rs b/crates/horizon-client/src/game/world/packs/mod.rs
+index 47301d24..1ca073f3 100644
+--- a/crates/horizon-client/src/game/world/packs/mod.rs
++++ b/crates/horizon-client/src/game/world/packs/mod.rs
+@@ -1,12 +1,13 @@
+ //! Resource pack selection bound to the game: the pack screen lists, and a
+ //! full resource reload after a change, while playing.
+ use super::{
+-    Game, PackResources, Resources, UiResources, build_renderer, prepare_renderer_textures,
++    Game, PackResources, Resources, UiResources, build_renderer_with_source,
++    prepare_renderer_textures,
+ };
+ use horizon_client::{
+     assets::Assets,
+     datapack::DataPack,
+-    gfx::PreparedTextures,
++    gfx::{PreparedTextures, SurfaceSource},
+     hud::HudAtlas,
+     lang, pack_browser,
+     pack_screen::{self, Compat, PackInfo, Source as PackSource},
+@@ -520,16 +521,21 @@ impl Game<'_> {
+         self.creative_screen.set_pack_modifiers(tab_modifiers);
+         let standalone_geometry =
+             super::native_block_entity_draw::StandaloneGeometry::new(&pack, &gui);
+-        // Keep the working GPU resources, and hand its window surface over.
+-        if let Some(renderer) = &mut self.renderer {
+-            renderer.release_surface();
+-        }
+-        let renderer = match self
++        // Keep the working GPU resources, and hand its window/external surface over.
++        let surface_source = self
+             .window
+             .clone()
+-            .map(|window| {
+-                build_renderer(
+-                    window,
++            .map(SurfaceSource::Window)
++            .or_else(|| self.renderer.as_ref().map(|r| r.surface_source()));
++        if surface_source.is_some() {
++            if let Some(renderer) = &mut self.renderer {
++                renderer.release_surface();
++            }
++        }
++        let renderer = match surface_source
++            .map(|source| {
++                build_renderer_with_source(
++                    source,
+                     self.options.offscreen,
+                     &pack,
+                     &gui,
 diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
 index 77776432..ce8d9016 100644
 --- a/crates/horizon-client/src/lib.rs
