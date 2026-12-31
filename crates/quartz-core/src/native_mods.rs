@@ -1946,7 +1946,7 @@ UGXhhAEvSOZy2e3BfnH4OE2l+cCqN0hyllX8xbKcgu1DtTuahdZCHMb7eeebn4pXvixAJbcTIGJRTYFS
         let mods = parse_nclr_catalog(cat_raw, &HashSet::new()).unwrap();
         assert_eq!(mods.len(), 1);
         assert_eq!(mods[0].hit.jit_requirement, JitRequirement::HorizonLegacy);
-        assert_eq!(mods[0].hit.package_format, ".hmod (NCLR Horizon ABI)");
+        assert_eq!(mods[0].hit.package_format, ".hmod (Horizon WASM ABI)");
         assert_eq!(mods[0].versions[0].mirrors.len(), 1);
     }
 
