@@ -841,30 +841,29 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
                 if (mappedKey == Q_KEY_LSUPER) mappedKey = Q_KEY_LCTRL;
                 else if (mappedKey == Q_KEY_RSUPER) mappedKey = Q_KEY_RCTRL;
             }
-            glfwKey = mappedKey;
 
             // Update modifier mask
             int modBit = 0;
-            if (glfwKey == Q_KEY_LSHIFT || glfwKey == Q_KEY_RSHIFT) modBit = Q_MOD_SHIFT;
-            else if (glfwKey == Q_KEY_LCTRL || glfwKey == Q_KEY_RCTRL) modBit = Q_MOD_CONTROL;
-            else if (glfwKey == Q_KEY_LALT || glfwKey == Q_KEY_RALT) modBit = Q_MOD_ALT;
-            else if (glfwKey == Q_KEY_LSUPER || glfwKey == Q_KEY_RSUPER) modBit = Q_MOD_SUPER;
+            if (mappedKey == Q_KEY_LSHIFT || mappedKey == Q_KEY_RSHIFT) modBit = Q_MOD_SHIFT;
+            else if (mappedKey == Q_KEY_LCTRL || mappedKey == Q_KEY_RCTRL) modBit = Q_MOD_CONTROL;
+            else if (mappedKey == Q_KEY_LALT || mappedKey == Q_KEY_RALT) modBit = Q_MOD_ALT;
+            else if (mappedKey == Q_KEY_LSUPER || mappedKey == Q_KEY_RSUPER) modBit = Q_MOD_SUPER;
             if (modBit) {
                 if (pressed) strongSelf->_kbMods |= modBit;
                 else strongSelf->_kbMods &= ~modBit;
             }
 
-            NSNumber *keyObj = @(glfwKey);
+            NSNumber *keyObj = @(mappedKey);
             if (pressed) [strongSelf->_heldKbKeys addObject:keyObj];
             else [strongSelf->_heldKbKeys removeObject:keyObj];
 
             BOOL sr = ov.sunriseMode;
             int mods = strongSelf->_kbMods;
-            quartz_ios_input_send_key_mods(sr, glfwKey, pressed ? 1 : 0, mods);
+            quartz_ios_input_send_key_mods(sr, mappedKey, pressed ? 1 : 0, mods);
 
             // In menus/chat (ungrabbed), also emit printable character events for text inputs.
             if (pressed && !ov.isGrabbed && !(mods & (Q_MOD_CONTROL | Q_MOD_SUPER))) {
-                unichar ch = q_glfw_to_char(glfwKey, (mods & Q_MOD_SHIFT) != 0);
+                unichar ch = q_glfw_to_char(mappedKey, (mods & Q_MOD_SHIFT) != 0);
                 if (ch != 0) {
                     NSString *str = [NSString stringWithCharacters:&ch length:1];
                     quartz_ios_input_send_text(sr, str);
