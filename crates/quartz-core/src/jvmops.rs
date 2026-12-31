@@ -131,6 +131,21 @@ pub fn build_launch_plan(input: &PlanInputs) -> Result<LaunchPlan> {
         .and_then(|n| n.to_str())
         .map(|n| n.eq_ignore_ascii_case("lwjgl-ios.jar"))
         .unwrap_or(false);
+    // Java 8 (<= 8, no JPMS): lwjgl-ios.jar bundles ca.weblite.objc.* compiled as
+    // Java 11 (class major=55), which Java 8 rejects with NoClassDefFoundError when
+    // MC 1.12.2 NarratorOSX loads ca.weblite.objc.NSObject. Place Mojang's Java-8-
+    // compatible ca.weblite:java-objc-bridge BEFORE lwjgl-ios.jar on Java <= 8;
+    // on Java >= 9 (JPMS), keep stripping it to avoid split-package ResolutionException.
+    let strip_objc_bridge = lwjgl_bundles_objc_bridge && input.java_major >= 9;
+    if lwjgl_bundles_objc_bridge && !strip_objc_bridge {
+        for lib in input.allowed_libs {
+            if lib.name.starts_with("ca.weblite:java-objc-bridge") {
+                if let Some(rel) = meta::library_jar_path(lib) {
+                    classpath.push(input.libraries_root.join(rel));
+                }
+            }
+        }
+    }
     if let Some(jar) = &input.lwjgl_classes_jar {
         classpath.push(jar.clone());
     }
@@ -681,6 +696,43 @@ mod tests {
             .classpath
             .iter()
             .any(|p| p.to_string_lossy().contains("java-objc-bridge")));
+
+        // iOS Java 8（MC 1.12.2 等）：必须保留 Mojang 的 java-objc-bridge 并置于 lwjgl-ios.jar 之前
+        let ios_j8_plan = build_launch_plan(&PlanInputs {
+            ctx: &osx_ctx,
+            version: &v,
+            allowed_libs: &libs,
+            libraries_root: &root.join("libraries"),
+            natives_root: &root.join("natives"),
+            assets_root: &root.join("assets"),
+            versions_root: &root.join("versions"),
+            client_jar_path: None,
+            instance_dir: &inst,
+            account: &account,
+            memory_mb: 1024,
+            java_major: 8,
+            java_path: None,
+            window: None,
+            lwjgl_classes_jar: Some(ios_jar.clone()),
+            quick_play_server: None,
+            skin_server_url: None,
+        })
+        .unwrap();
+
+        let objc_idx = ios_j8_plan
+            .classpath
+            .iter()
+            .position(|p| p.to_string_lossy().contains("java-objc-bridge"))
+            .expect("java-objc-bridge must be present for iOS Java 8");
+        let lwjgl_idx = ios_j8_plan
+            .classpath
+            .iter()
+            .position(|p| p == &ios_jar)
+            .expect("lwjgl-ios.jar must be present");
+        assert!(
+            objc_idx < lwjgl_idx,
+            "java-objc-bridge ({objc_idx}) must precede lwjgl-ios.jar ({lwjgl_idx}) on Java 8"
+        );
     }
 
     #[test]
