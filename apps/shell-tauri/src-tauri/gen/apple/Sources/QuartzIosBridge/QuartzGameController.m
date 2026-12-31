@@ -96,6 +96,13 @@ typedef struct {
 // and right/middle clicks while a game surface is active with a connected physical mouse.
 static BOOL (*gOrigPrefersPointerLocked)(id, SEL) = NULL;
 
+BOOL quartz_ios_has_hardware_mouse(void) {
+    if (@available(iOS 14.0, *)) {
+        return [GCMouse mice].count > 0;
+    }
+    return NO;
+}
+
 static BOOL quartz_vc_prefersPointerLocked(UIViewController *self, SEL _cmd) {
     if ([[QuartzGameControllerManager shared] shouldLockPointer]) {
         return YES;

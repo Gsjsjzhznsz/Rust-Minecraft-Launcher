@@ -528,7 +528,27 @@ static int quartz_sunrise_query_grabbed(void) {
     }
 }
 
+extern BOOL quartz_ios_has_hardware_mouse(void);
+
+static NSSet<UITouch *> *quartz_sunrise_filter_touches(NSSet<UITouch *> *touches) {
+    if (!quartz_ios_has_hardware_mouse()) return touches;
+    NSMutableSet<UITouch *> *out = nil;
+    for (UITouch *t in touches) {
+        BOOL isIndirect = (t.type == UITouchTypeIndirect);
+        if (@available(iOS 13.4, *)) {
+            if (t.type == UITouchTypeIndirectPointer) isIndirect = YES;
+        }
+        if (isIndirect) {
+            if (!out) out = [touches mutableCopy];
+            [out removeObject:t];
+        }
+    }
+    return out ? out : touches;
+}
+
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    touches = quartz_sunrise_filter_touches(touches);
+    if (touches.count == 0) return;
     if (_isGrabbed) {
         [self handleGameTouchesBegan:touches];
         return;
@@ -542,6 +562,8 @@ static int quartz_sunrise_query_grabbed(void) {
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    touches = quartz_sunrise_filter_touches(touches);
+    if (touches.count == 0) return;
     if (_isGrabbed) {
         [self handleGameTouchesMoved:touches];
         return;
@@ -555,6 +577,8 @@ static int quartz_sunrise_query_grabbed(void) {
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    touches = quartz_sunrise_filter_touches(touches);
+    if (touches.count == 0) return;
     if (_isGrabbed) {
         [self handleGameTouchesEnded:touches cancelled:NO];
         return;
@@ -568,6 +592,8 @@ static int quartz_sunrise_query_grabbed(void) {
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    touches = quartz_sunrise_filter_touches(touches);
+    if (touches.count == 0) return;
     if (_isGrabbed) {
         [self handleGameTouchesEnded:touches cancelled:YES];
         return;

@@ -483,7 +483,16 @@ pub fn launch_in_process(
             .any(|a| a.contains("MirrorMappedCodeCache"))
     {
         plan.jvm_args.push("-XX:+MirrorMappedCodeCache".to_string());
-        let mirror_line = "[quartz-ios] iOS 26+ FORCE_MIRRORED: 已注入 -XX:+MirrorMappedCodeCache";
+        if !plan.jvm_args.iter().any(|a| a.starts_with("-XX:InitialCodeCacheSize=")) {
+            plan.jvm_args.push("-XX:InitialCodeCacheSize=64m".to_string());
+        }
+        if !plan.jvm_args.iter().any(|a| a.starts_with("-XX:ReservedCodeCacheSize=")) {
+            plan.jvm_args.push("-XX:ReservedCodeCacheSize=128m".to_string());
+        }
+        if !plan.jvm_args.iter().any(|a| a.contains("UseCodeCacheFlushing")) {
+            plan.jvm_args.push("-XX:+UseCodeCacheFlushing".to_string());
+        }
+        let mirror_line = "[quartz-ios] iOS 26+ FORCE_MIRRORED: 已注入 -XX:+MirrorMappedCodeCache (CodeCache 64m/128m + Flushing)";
         if let Ok(mut guard) = log_file.lock() {
             if let Some(f) = guard.as_mut() {
                 let _ = writeln!(f, "{mirror_line}");
