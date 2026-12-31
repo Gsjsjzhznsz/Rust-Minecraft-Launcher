@@ -78,8 +78,8 @@ HDR="$PWD/hdr"
 rm -rf "$HDR" "$PWD/cls"
 mkdir -p "$HDR" "$PWD/cls"
 # shellcheck disable=SC2046
-"$JAVAC_BIN" --release 8 -h "$HDR" -d "$PWD/cls" -nowarn -proc:none \
-  $(find jna/src -name '*.java' -path '*com/sun/jna/*' ! -path '*/win32/*' ! -path '*/platform/*') 2>/dev/null
+"$JAVAC_BIN" --release 8 -sourcepath jna/src -h "$HDR" -d "$PWD/cls" -nowarn -proc:none \
+  $(find jna/src -name '*.java' -path '*com/sun/jna/*' ! -path '*/platform/*')
 
 # Generate libffi darwin_ios sources (no autotools needed for arm64 slice).
 # Legacy JNA tags (e.g. 4.4.0 for MC 1.12.2, ABI 5.1.0) ship libffi 3.1 whose
