@@ -34,6 +34,16 @@ concurrency:
   group: ios-preview-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  RUST_VERSION: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_IDLE_TIMEOUT: "0"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
 jobs:
   preview:
     name: iPhone 模拟器渲染预览
@@ -54,20 +64,23 @@ jobs:
           # 'sunrise_embed' not found）。
           submodules: false
 
-      - name: Rust stable + iOS sim target
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add aarch64-apple-ios-sim
-          rustc --version && cargo --version
+      - name: 启用 sccache（内容哈希编译缓存）
+        uses: mozilla-actions/sccache-action@v0.0.9
 
-      - name: 安装 xcodegen
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - name: Rust stable + iOS sim target
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-ios-sim
+
+      - name: 安装 xcodegen（内置 universal 包，秒装）
         run: |
-          # brew 依赖升级撞预装包 link 冲突时整体 exit 1 但工具本体已装好
-          # （ios.yml run 48527235519 实锤），容错后显式验证可用。
-          brew install xcodegen || true
+          if ! command -v xcodegen >/dev/null; then
+            rm -rf /tmp/xcodegen-install
+            mkdir -p /tmp/xcodegen-install
+            unzip -q scripts/ios-tools/xcodegen.zip -d /tmp/xcodegen-install
+            bash /tmp/xcodegen-install/xcodegen/install.sh /usr/local
+          fi
           xcodegen --version
 
       - name: Node 20
@@ -88,12 +101,7 @@ jobs:
             ~/.cargo/git
           key: cargo-registry-v1-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
           restore-keys: cargo-registry-v1-
-      - name: 缓存·cargo target（aarch64-apple-ios-sim）
-        uses: actions/cache@v4
-        with:
-          path: apps/shell-tauri/src-tauri/target
-          key: ios-cargo-v3-aarch64-apple-ios-sim-${{ hashFiles('Cargo.lock', 'apps/shell-tauri/src-tauri/Cargo.lock') }}
-          restore-keys: ios-cargo-v3-aarch64-apple-ios-sim-
+
 
       # ---- UI 构建（frontendDist，必须先于 cargo build：编译期内嵌）----
       # v0.2.54：UI 产物缓存与 android/ios device 腿同键（ui-dist-*，hashFiles
@@ -116,6 +124,8 @@ jobs:
 
       # ---- Rust staticlib（aarch64-apple-ios-sim，custom-protocol 内嵌资产）----
       - name: 构建 Rust（aarch64-apple-ios-sim）
+        env:
+          RUSTC_WRAPPER: sccache
         run: |
           cd apps/shell-tauri/src-tauri
           export SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)"
@@ -123,6 +133,7 @@ jobs:
           export CXXFLAGS_aarch64_apple_ios_sim="-isysroot ${SDKROOT}"
           cargo build --target aarch64-apple-ios-sim --lib --release \
             --features custom-protocol
+          sccache --show-stats || true
           LIB=target/aarch64-apple-ios-sim/release/libquartz_shell_lib.a
           test -f "$LIB" || { echo "libquartz_shell_lib.a 未产出"; exit 1; }
           # 渲染判定硬门禁：资产嵌入键（v0.2.48 根因链回归探针）
