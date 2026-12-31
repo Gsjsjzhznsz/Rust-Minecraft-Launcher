@@ -43,6 +43,8 @@ import {
   type RendererInfo,
   type SearchHit,
   type SearchResp,
+  type JvmTunePreview,
+  type JvmTuneProfile,
   type SettingsInfo,
   type TaskFlow,
   type VersionInfo,
@@ -1210,6 +1212,9 @@ export const settingsState = $state({
     frameGenMinFps: 30,
     showOverlay: false,
   } as UpscaleConfig,
+  jvmAutoTune: true as boolean,
+  jvmTuneProfile: "auto" as JvmTuneProfile,
+  jvmTunePreview: null as JvmTunePreview | null,
 });
 
 async function loadSettings() {
@@ -1226,6 +1231,44 @@ async function loadSettings() {
     if (s.upscale) {
       settingsState.upscale = { ...settingsState.upscale, ...s.upscale };
     }
+    settingsState.jvmAutoTune = s.jvmAutoTune ?? true;
+    settingsState.jvmTuneProfile = s.jvmTuneProfile ?? "auto";
+    void refreshJvmTunePreview();
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function refreshJvmTunePreview(memoryMb?: number) {
+  try {
+    const p = await invoke<JvmTunePreview>("get_jvm_tune_preview", {
+      javaMajor: 17,
+      memoryMb: memoryMb ?? null,
+    });
+    settingsState.jvmTunePreview = p;
+    settingsState.jvmAutoTune = p.enabled;
+    settingsState.jvmTuneProfile = p.profile;
+  } catch {
+    /* 静默兜底 */
+  }
+}
+
+export async function saveJvmAutoTune(enabled: boolean, profile?: JvmTuneProfile) {
+  const nextProfile = profile ?? settingsState.jvmTuneProfile;
+  try {
+    const p = await invoke<JvmTunePreview>("set_jvm_auto_tune", {
+      enabled,
+      profile: nextProfile,
+    });
+    settingsState.jvmAutoTune = p.enabled;
+    settingsState.jvmTuneProfile = p.profile;
+    settingsState.jvmTunePreview = p;
+    toast(
+      p.enabled
+        ? `JVM 自动调优已生效：${p.resolvedLabel}（自动注入 ${p.args.length} 项）`
+        : "已关闭 JVM 自动调优",
+      "ok",
+    );
   } catch (e) {
     toast(String(e), "err");
   }
@@ -1244,7 +1287,9 @@ async function refreshMemorySetting() {
 export async function saveMemorySetting(mb: number) {
   try {
     await invoke("set_memory_mb", { mb });
+    settingsState.memory = mb;
     settingsState.memoryLabel = `${mb} MB`;
+    void refreshJvmTunePreview(mb);
     toast(`内存分配已保存为 ${mb} MB（下次启动生效）`, "ok");
   } catch (e) {
     toast(String(e), "err");
@@ -1415,6 +1460,7 @@ export async function saveJvmArgs(text: string) {
     .filter((l) => l.length > 0);
   try {
     await invoke("set_jvm_args_cmd", { args });
+    void refreshJvmTunePreview();
     toast("JVM 参数已保存", "ok");
   } catch (e) {
     toast(String(e), "err");

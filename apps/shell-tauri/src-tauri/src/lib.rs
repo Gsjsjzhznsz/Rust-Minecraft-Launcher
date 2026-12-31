@@ -5995,6 +5995,10 @@ fn get_settings() -> serde_json::Value {
         "verboseLog": s.verbose_log.unwrap_or(false),
         "skipIntegrityCheck": s.skip_integrity_check.unwrap_or(false),
         "upscale": s.upscale.clone().unwrap_or_default().normalized(),
+        "jvmAutoTune": s.jvm_auto_tune.unwrap_or(true),
+        "jvmTuneProfile": quartz_core::jvm_tuner::normalize_profile(
+            s.jvm_tune_profile.as_deref().unwrap_or("auto"),
+        ),
     })
 }
 
@@ -6041,6 +6045,43 @@ fn set_jvm_args_cmd(args: Vec<String>) -> Result<(), String> {
     settings::set_jvm_args(args)
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// 切换 JVM 自动调优开关/档位，并返回最新实时预览。
+#[tauri::command]
+fn set_jvm_auto_tune(
+    enabled: bool,
+    profile: Option<String>,
+) -> Result<quartz_core::jvm_tuner::JvmTunePreview, String> {
+    let s = settings::set_jvm_auto_tune(enabled, profile).map_err(|e| e.to_string())?;
+    let mem = get_memory_mb_inner();
+    let prof = s.jvm_tune_profile.as_deref().unwrap_or("auto");
+    Ok(quartz_core::jvm_tuner::preview(
+        s.jvm_auto_tune.unwrap_or(true),
+        prof,
+        mem,
+        17,
+        &s.extra_jvm_args,
+    ))
+}
+
+/// 获取当前硬件与内存分配下的 JVM 自动调优实时预览。
+#[tauri::command]
+fn get_jvm_tune_preview(
+    java_major: Option<u32>,
+    memory_mb: Option<u32>,
+) -> quartz_core::jvm_tuner::JvmTunePreview {
+    let s = settings::load();
+    let mem = memory_mb.unwrap_or_else(get_memory_mb_inner);
+    let major = java_major.unwrap_or(17);
+    let prof = s.jvm_tune_profile.as_deref().unwrap_or("auto");
+    quartz_core::jvm_tuner::preview(
+        s.jvm_auto_tune.unwrap_or(true),
+        prof,
+        mem,
+        major,
+        &s.extra_jvm_args,
+    )
 }
 
 // ==================== v0.2.41 崩溃分析 / 控件布局 / 灵敏度 ====================
@@ -8742,6 +8783,8 @@ pub fn run() {
             multiplayer_log_tail,
             get_settings,
             set_jvm_args_cmd,
+            set_jvm_auto_tune,
+            get_jvm_tune_preview,
             set_azure_client_id,
             list_crash_reports,
             read_crash_report,

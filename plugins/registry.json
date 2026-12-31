@@ -15,18 +15,6 @@
       "source": "online"
     },
     {
-      "id": "quartz-jvm-tuner",
-      "name": "JVM 性能调优大师",
-      "version": "1.0.0",
-      "author": "Quartz Team",
-      "category": "性能",
-      "description": "基于 WASM 内存预算计算与 G1GC / 低内存 / 高帧率三档预设，自动向 Java 启动参数注入低卡顿 GC 调优项。",
-      "tags": ["WASM", "JVM Hook", "GC 调优"],
-      "hasWasm": true,
-      "hooks": ["backend:jvm_args", "ui:home_widgets", "ui:page"],
-      "source": "online"
-    },
-    {
       "id": "quartz-sunrise-optimizer",
       "name": "Sunrise 移动端防卡顿助手",
       "version": "1.0.0",

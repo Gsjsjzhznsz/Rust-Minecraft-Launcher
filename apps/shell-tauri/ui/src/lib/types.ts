@@ -90,6 +90,22 @@ export type UpscaleConfig = {
   showOverlay: boolean;
 };
 
+export type JvmTuneProfile = "auto" | "low_mem" | "balanced" | "high_fps";
+export type JvmTunePreview = {
+  enabled: boolean;
+  profile: JvmTuneProfile;
+  resolvedProfile: string;
+  resolvedLabel: string;
+  reason: string;
+  totalRamMb: number;
+  cpuCores: number;
+  platform: string;
+  memoryMb: number;
+  recommendedMemoryMb: number;
+  javaMajor: number;
+  args: string[];
+};
+
 export type SettingsInfo = {
   extraJvmArgs: string[];
   azureClientIdSet: boolean;
@@ -101,6 +117,8 @@ export type SettingsInfo = {
   verboseLog?: boolean;
   skipIntegrityCheck?: boolean;
   upscale?: UpscaleConfig;
+  jvmAutoTune?: boolean;
+  jvmTuneProfile?: JvmTuneProfile;
 };
 export type AssetsStatus = {
   indexPresent: boolean;
