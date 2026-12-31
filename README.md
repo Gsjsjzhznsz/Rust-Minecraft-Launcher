@@ -1,6 +1,8 @@
 # Quartz Launcher
 
-[![CI](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/ci.yml)
+[![Rust Unit Tests](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/ci-test.yml/badge.svg)](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/ci-test.yml)
+[![iOS IPA CI](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/ios.yml/badge.svg)](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/ios.yml)
+[![Android APK CI](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/android.yml/badge.svg)](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/android.yml)
 [![Pages](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/pages.yml/badge.svg)](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions/workflows/pages.yml)
 
 **业界首个 Android Rust核心 + iOS C核心 的Minecraft Java Edition 启动器，立项代号：Quartz**
@@ -39,14 +41,13 @@ Prism Launcher、Amethyst-iOS（Pojav_iOS 继任），以及 Rust 侧先例 Modr
   其余语言配色取材 [Style Atlas](https://weepwood.github.io/style-atlas/)
   各风格实测值，Token 契约见 [docs/UI-THEMES.md](docs/UI-THEMES.md)
 
-## 当前状态（M0 基础已就位）
+## 当前状态（v0.2.90）
 
-- `crates/quartz-core` —— 启动器大脑：元数据/规则引擎/下载编排/实例/JVM 装配/
-  认证/整合包/渲染路由/输入协议/uipack/HAL，**37 项单测全绿，clippy 零告警**
-- `crates/quartz-cli` —— 离线可跑的 CLI（`qz`）
-- `crates/quartz-ffi` —— C-ABI 稳定边界样例（生产绑定走 UniFFI / NAPI-RS）
-- `apps/shell-tauri` —— Tauri 2 壳 + Web UI（桌面可 dev；浏览器预览走桩数据）
-- `docs/` —— 架构 / 路线图 / ui-pack 热更协议
+- `crates/quartz-core` —— 启动器核心引擎：元数据解析/规则评估/多源镜像下载编排/实例管理/JVM 装配（Java 8–25，含 1.12.2 Forge 到 26.x）/微软与外置登录/整合包/渲染路由/输入协议/原生 Rust 26.3 双引擎调度，**233+ 项单元测试接入 CI 自动门禁**
+- **Rust 26.3 双引擎支持** —— 同时支持 **NCLR Horizon 26.3**（默认，MIT/Apache）与 **Sunrise Classic 26.3**，均通过 `runtime-assets` 运行时按需下载与动态加载，内置游戏内 Mods 界面、引擎设置与 Play with Friends
+- **iOS 原生能力（`apps/shell-tauri/src-tauri/gen/apple`）** —— 同进程 JLI 启动 + TXM/StikDebug JIT 引导、全渲染器 **MetalFX 超分 + 2x 帧生成**、`AVAudioSession` 与前后台 GPU 挂起保护、**MFi/Xbox/DualSense 手柄（`GCController`）+ 物理鼠标（`GCMouse`）**、局内触控布局拖拽编辑与底部快捷栏 1–9 直点
+- **Android 原生能力** —— 独立 `:game` 进程 JVM + GL4ES / ANGLE / Zink / MobileGL / Turnip 渲染器包 + 原生触控覆盖层与 EasyTier 异地联机
+- `crates/quartz-cli` / `crates/quartz-ffi` / `apps/shell-tauri` —— Tauri 2 + Svelte 5 跨平台外壳，Apple Silicon `macos-15` + `sccache` 流水线 ~3–8 分钟出包
 
 ## UI 设计语言 1:1 迁移 参照启动器
 
