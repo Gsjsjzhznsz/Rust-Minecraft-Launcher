@@ -108,18 +108,19 @@ class GameSunriseActivity : Activity() {
         }
 
         @Volatile
-        private var libLoaded = false
+        private var loadedEngineSubdir: String? = null
 
         @Synchronized
-        fun ensureEngineLoaded(ctx: android.content.Context) {
-            if (libLoaded) return
-            val downloaded = java.io.File(ctx.filesDir, "sunrise-engine/libsunrise_native.so")
+        fun ensureEngineLoaded(ctx: android.content.Context, engineSubdir: String) {
+            val subdir = engineSubdir.ifBlank { "sunrise-engine" }
+            if (loadedEngineSubdir == subdir) return
+            val downloaded = java.io.File(ctx.filesDir, "$subdir/libsunrise_native.so")
             if (downloaded.isFile) {
                 System.load(downloaded.absolutePath)
             } else {
                 System.loadLibrary("sunrise_native")
             }
-            libLoaded = true
+            loadedEngineSubdir = subdir
         }
     }
 
@@ -177,7 +178,7 @@ class GameSunriseActivity : Activity() {
             java.io.File(filesDir, "quartz-active-activity.txt")
                 .writeText("${this::class.java.name}:${android.os.Process.myPid()}")
         } catch (_: Throwable) {}
-        ensureEngineLoaded(this)
+        ensureEngineLoaded(this, intent?.getStringExtra("engine_dir") ?: "sunrise-engine")
         instance = this
         GameIpc.sunriseDirect = true
 

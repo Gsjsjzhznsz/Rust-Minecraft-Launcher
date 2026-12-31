@@ -1,10 +1,12 @@
-name: Sunrise Engines (Android & iOS — NCLR Horizon 26.3)
+name: Sunrise & Horizon Engines (Android & iOS — Dual 26.3)
 
-# 统一构建并发布双端 NCLR (Horizon 26.3) 引擎产物到 runtime-assets 预发行版：
-# - Android：sunrise-android-arm64.zip（libsunrise_native.so + libsunrise_prepare.so + libsunrise_kit.tar.xz + horizon-wasm-std/）
-#   → 从 APK 剥离，由启动器在首次启动 Rust 26.3 时按需在线下载到 filesDir/sunrise-engine/
-# - iOS：sunrise-ios-arm64.zip（libsunrise_embed.dylib + horizon-wasm-std/）
-#   → 从 IPA 剥离，由启动器在首次启动 Rust 26.3 时按需在线下载并由 ldid/JIT26 签名加载
+# 统一构建并发布双引擎双端 Rust 26.3 产物到 runtime-assets 预发行版：
+# 1) Horizon 26.3（NCLR 上游深度整合版，默认）：
+#    - Android：sunrise-android-arm64.zip（libsunrise_native.so + libsunrise_prepare.so + libsunrise_kit.tar.xz + horizon-wasm-std/）
+#    - iOS：sunrise-ios-arm64.zip（libsunrise_embed.dylib + horizon-wasm-std/）
+# 2) Sunrise 26.3（原版 Sunrise 上游经典引擎）：
+#    - Android：sunrise-classic-android-arm64.zip（libsunrise_native.so + libsunrise_prepare.so + libsunrise_kit.tar.xz + sunrise-wasm-std.wasm）
+#    - iOS：sunrise-classic-ios-arm64.zip（libsunrise_embed.dylib + sunrise-wasm-std.wasm）
 
 on:
   workflow_dispatch:
@@ -13,8 +15,12 @@ on:
     paths:
       - 'crates/sunrise-native/**'
       - 'crates/sunrise-embed/**'
+      - 'crates/sunrise-classic-native/**'
+      - 'crates/sunrise-classic-embed/**'
       - 'scripts/fetch-nclr.sh'
       - 'scripts/nclr-embed.patch'
+      - 'scripts/sunrise-embed.patch'
+      - 'third_party/sunrise'
       - 'native/hzr-cpp/**'
       - '.github/workflows/sunrise-engines.yml'
 
@@ -26,15 +32,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android-sunrise:
-    name: Android NCLR 引擎 (arm64)
+  android-horizon:
+    name: Android Horizon 26.3 引擎 (arm64)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: 拉取 NCLR (Horizon 26.3) 引擎源码
+      - name: 拉取 Horizon 26.3 引擎源码
         run: bash scripts/fetch-nclr.sh
 
       - name: 路径兼容层
@@ -59,7 +65,7 @@ jobs:
           key: android-nclr-registry-v1-${{ hashFiles('Cargo.lock', 'crates/sunrise-native/Cargo.toml', 'crates/sunrise-embed/Cargo.toml', 'scripts/fetch-nclr.sh') }}
           restore-keys: android-nclr-registry-v1-
 
-      - name: 缓存·NCLR 引擎 target
+      - name: 缓存·Horizon 引擎 target
         uses: actions/cache/restore@v4
         with:
           path: /tmp/my-project/.qz-cargo-target/sunrise-native
@@ -71,7 +77,7 @@ jobs:
       - name: 构建工具链（缺失时补齐）
         run: sh scripts/ensure-toolchain.sh
 
-      - name: 构建 NCLR 引擎 cdylib + horizon-prepare + 修补材料包
+      - name: 构建 Horizon 引擎 cdylib + horizon-prepare + 修补材料包
         run: |
           set -euo pipefail
           . /home/z/my-project/scripts/setup-env.sh
@@ -97,12 +103,10 @@ jobs:
           SRCEPOCH=$(git log -1 --format=%ct)
           find third_party/nclr-horizon crates/sunrise-embed crates/sunrise-native -exec touch -d "@$SRCEPOCH" {} +
 
-          # 1) libsunrise_native.so（NCLR Horizon 26.3 引擎 + 冻结 sunrise_embed_* C ABI）
           export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/sunrise-native
           cargo build --target aarch64-linux-android --release \
             --manifest-path /home/z/my-project/crates/sunrise-native/Cargo.toml
 
-          # 2) horizon-prepare -> libsunrise_prepare.so
           export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/nclr
           cargo build --profile fast -p horizon-prepare --target aarch64-linux-android \
             --manifest-path /home/z/my-project/third_party/nclr-horizon/Cargo.toml
@@ -115,7 +119,6 @@ jobs:
           $NDKBIN/llvm-strip "$STAGE/libsunrise_native.so" "$STAGE/libsunrise_prepare.so"
           tar -cJf "$STAGE/libsunrise_kit.tar.xz" -C /home/z/my-project/third_party/nclr-horizon research-lock.json mods/horizon/src/test/java
 
-          # 3) 打包 NCLR 官方多版本 WASM 标准库（horizon-wasm-std/ + 兼容单文件兜底）
           cp -r /home/z/my-project/third_party/nclr-horizon/android/assets/horizon-wasm-std "$STAGE/horizon-wasm-std"
           cp "$STAGE/horizon-wasm-std/horizon-wasm-std-1.99.1.wasm" "$STAGE/horizon-wasm-std.wasm"
           cp "$STAGE/horizon-wasm-std/horizon-wasm-std-1.99.1.wasm" "$STAGE/sunrise-wasm-std.wasm"
@@ -126,7 +129,7 @@ jobs:
           (cd "$STAGE" && zip -9 -r "$OUT" libsunrise_native.so libsunrise_prepare.so libsunrise_kit.tar.xz horizon-wasm-std sunrise-wasm-std.wasm horizon-wasm-std.wasm)
           ls -lh "$OUT"
 
-      - name: 缓存·保存 NCLR target
+      - name: 缓存·保存 Horizon target
         if: always()
         uses: actions/cache/save@v4
         with:
@@ -149,8 +152,8 @@ jobs:
           path: /tmp/sunrise-android-arm64.zip
           retention-days: 14
 
-  ios-sunrise:
-    name: iOS NCLR 引擎 (arm64)
+  ios-horizon:
+    name: iOS Horizon 26.3 引擎 (arm64)
     runs-on: macos-15-intel
     timeout-minutes: 90
     env:
@@ -159,7 +162,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: 拉取 NCLR (Horizon 26.3) 引擎源码
+      - name: 拉取 Horizon 26.3 引擎源码
         run: bash scripts/fetch-nclr.sh
 
       - name: 安装 Rust 工具链 (${{ env.RUST_VERSION }} + aarch64-apple-ios)
@@ -177,7 +180,7 @@ jobs:
           key: ios-nclr-registry-v1-${{ hashFiles('crates/sunrise-embed/Cargo.toml', 'scripts/fetch-nclr.sh') }}
           restore-keys: ios-nclr-registry-v1-
 
-      - name: 缓存·NCLR iOS target
+      - name: 缓存·Horizon iOS target
         id: sunrise-ios-cache
         uses: actions/cache@v4
         with:
@@ -185,7 +188,7 @@ jobs:
           key: ios-sunrise-nclr-v1-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-embed/src/**', 'crates/sunrise-embed/Cargo.toml', 'scripts/fetch-nclr.sh', 'scripts/nclr-embed.patch') }}
           restore-keys: ios-sunrise-nclr-v1-aarch64-apple-ios-
 
-      - name: 构建 libsunrise_embed.dylib（aarch64-apple-ios）
+      - name: 构建 libsunrise_embed.dylib（Horizon aarch64-apple-ios）
         run: |
           set -euo pipefail
           cd third_party/nclr-horizon
@@ -212,7 +215,6 @@ jobs:
           install_name_tool -id @rpath/libsunrise_embed.dylib "$LIB"
           codesign --force --sign - "$LIB"
 
-          # 打包 NCLR 官方多版本 WASM 标准库（horizon-wasm-std/ + 兼容单文件兜底）
           STAGE=/tmp/sunrise-ios-stage
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
@@ -241,4 +243,213 @@ jobs:
         with:
           name: sunrise-ios-arm64
           path: /tmp/sunrise-ios-arm64.zip
+          retention-days: 14
+
+  android-sunrise-classic:
+    name: Android Sunrise 26.3 经典引擎 (arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout（含 Sunrise 子模块）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 路径兼容层
+        run: |
+          sudo mkdir -p /home/z
+          sudo ln -sfn "$GITHUB_WORKSPACE" /home/z/my-project
+          mkdir -p /tmp/my-project/.qz-tmp /tmp/my-project/.qz-cargo-target/sunrise-classic-native /tmp/my-project/.qz-cargo-target/sunrise-classic
+
+      - name: 缓存·工具链
+        uses: actions/cache@v4
+        with:
+          path: /home/z/my-project/.toolchain
+          key: toolchain-v2-${{ hashFiles('scripts/ensure-toolchain.sh') }}
+          restore-keys: toolchain-v2-
+
+      - name: 缓存·cargo registry/git
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/z/my-project/.toolchain/cargo/registry
+            /home/z/my-project/.toolchain/cargo/git
+          key: android-registry-v1-${{ hashFiles('Cargo.lock', 'crates/sunrise-classic-native/Cargo.lock', 'crates/sunrise-classic-embed/Cargo.lock') }}
+          restore-keys: android-registry-v1-
+
+      - name: 缓存·Sunrise 经典引擎 target
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/my-project/.qz-cargo-target/sunrise-classic-native
+          key: cargo-sunrise-native-v4-android-${{ github.sha }}-${{ hashFiles('crates/sunrise-classic-native/Cargo.lock', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-native/src/**') }}
+          restore-keys: |
+            cargo-sunrise-native-v4-android-${{ github.sha }}-
+            cargo-sunrise-native-v4-android-
+
+      - name: 构建工具链（缺失时补齐）
+        run: sh scripts/ensure-toolchain.sh
+
+      - name: 构建 Sunrise 经典引擎 cdylib + sunrise-prepare + 修补材料包
+        run: |
+          set -euo pipefail
+          . /home/z/my-project/scripts/setup-env.sh
+          export TMPDIR=/tmp/my-project/.qz-tmp
+          NDKBIN=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export PATH="$NDKBIN:$PATH"
+          export CC_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang
+          export CXX_aarch64_linux_android=$NDKBIN/aarch64-linux-android24-clang++
+          export AR_aarch64_linux_android=$NDKBIN/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDKBIN/aarch64-linux-android24-clang
+
+          cd third_party/sunrise
+          if git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            git apply ../../scripts/sunrise-embed.patch
+          elif git apply --check -R ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            echo "[patch] sunrise-embed.patch 已在位"
+          else
+            echo "::error::sunrise-embed.patch 冲突"
+            exit 1
+          fi
+          cd /home/z/my-project
+
+          SRCEPOCH=$(git log -1 --format=%ct)
+          find third_party/sunrise crates/sunrise-classic-embed crates/sunrise-classic-native -exec touch -d "@$SRCEPOCH" {} +
+
+          export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/sunrise-classic-native
+          cargo build --target aarch64-linux-android --release \
+            --manifest-path /home/z/my-project/crates/sunrise-classic-native/Cargo.toml
+
+          export CARGO_TARGET_DIR=/tmp/my-project/.qz-cargo-target/sunrise-classic
+          cargo build --profile fast -p sunrise-prepare --target aarch64-linux-android \
+            --manifest-path /home/z/my-project/third_party/sunrise/Cargo.toml
+
+          STAGE=/tmp/sunrise-classic-android-stage
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp /tmp/my-project/.qz-cargo-target/sunrise-classic-native/aarch64-linux-android/release/libsunrise_native.so "$STAGE/libsunrise_native.so"
+          cp /tmp/my-project/.qz-cargo-target/sunrise-classic/aarch64-linux-android/fast/sunrise-prepare "$STAGE/libsunrise_prepare.so"
+          $NDKBIN/llvm-strip "$STAGE/libsunrise_native.so" "$STAGE/libsunrise_prepare.so"
+          tar -cJf "$STAGE/libsunrise_kit.tar.xz" -C /home/z/my-project/third_party/sunrise research-lock.json mods/sunrise/src/test/java
+
+          curl -fsSL "https://raw.githubusercontent.com/Gsjsjzhznsz/quartz-sunrise-26-3-web/gh-pages/wasm-std/horizon-wasm-std.wasm.gz" \
+            | gzip -dc > "$STAGE/horizon-wasm-std.wasm"
+          cp "$STAGE/horizon-wasm-std.wasm" "$STAGE/sunrise-wasm-std.wasm"
+
+          OUT=/tmp/sunrise-classic-android-arm64.zip
+          rm -f "$OUT"
+          (cd "$STAGE" && zip -9 "$OUT" libsunrise_native.so libsunrise_prepare.so libsunrise_kit.tar.xz sunrise-wasm-std.wasm horizon-wasm-std.wasm)
+          ls -lh "$OUT"
+
+      - name: 缓存·保存 Sunrise 经典 target
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/my-project/.qz-cargo-target/sunrise-classic-native
+          key: cargo-sunrise-native-v4-android-${{ github.sha }}-${{ hashFiles('crates/sunrise-classic-native/Cargo.lock', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-native/src/**') }}
+
+      - name: 上传 sunrise-classic-android-arm64.zip 到 runtime-assets 预发行版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view runtime-assets >/dev/null 2>&1; then
+            gh release create runtime-assets --prerelease --title "Runtime Assets" --notes "Quartz 运行时资源统一入口"
+          fi
+          gh release upload runtime-assets /tmp/sunrise-classic-android-arm64.zip --clobber
+
+      - name: 上传 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunrise-classic-android-arm64
+          path: /tmp/sunrise-classic-android-arm64.zip
+          retention-days: 14
+
+  ios-sunrise-classic:
+    name: iOS Sunrise 26.3 经典引擎 (arm64)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      RUST_VERSION: "1.100.1"
+    steps:
+      - name: Checkout（含 Sunrise 子模块）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 安装 Rust 工具链 (${{ env.RUST_VERSION }} + aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-ios
+
+      - name: 缓存·cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ios-sunrise-registry-${{ hashFiles('crates/sunrise-classic-embed/Cargo.lock') }}
+          restore-keys: ios-sunrise-registry-
+
+      - name: 缓存·Sunrise 经典 iOS target
+        id: sunrise-classic-ios-cache
+        uses: actions/cache@v4
+        with:
+          path: crates/sunrise-classic-embed/target
+          key: ios-sunrise-embed-v3-aarch64-apple-ios-${{ env.RUST_VERSION }}-${{ hashFiles('crates/sunrise-classic-embed/src/**', 'crates/sunrise-classic-embed/Cargo.toml', 'crates/sunrise-classic-embed/Cargo.lock', 'scripts/sunrise-embed.patch', 'third_party/sunrise/**') }}
+          restore-keys: ios-sunrise-embed-v3-aarch64-apple-ios-
+
+      - name: 构建 libsunrise_embed.dylib（Sunrise 经典 aarch64-apple-ios）
+        run: |
+          set -euo pipefail
+          cd third_party/sunrise
+          if git apply --check ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            git apply ../../scripts/sunrise-embed.patch
+          elif git apply --check -R ../../scripts/sunrise-embed.patch 2>/dev/null; then
+            echo "[patch] sunrise-embed.patch 已在位"
+          else
+            echo "::error::sunrise-embed.patch 冲突"
+            exit 1
+          fi
+          cd ../../crates/sunrise-classic-embed
+          if [ "${{ steps.sunrise-classic-ios-cache.outputs.cache-hit }}" = "true" ] && [ -d target ]; then
+            find target -exec touch {} +
+          fi
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export IPHONEOS_DEPLOYMENT_TARGET="14.0"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT} -miphoneos-version-min=14.0"
+          export CXXFLAGS_aarch64_apple_ios="-isysroot ${SDKROOT} -miphoneos-version-min=14.0"
+          cargo build --workspace --target aarch64-apple-ios --release
+          LIB=target/aarch64-apple-ios/release/libsunrise_embed.dylib
+          test -f "$LIB"
+          strip -x "$LIB"
+          install_name_tool -id @rpath/libsunrise_embed.dylib "$LIB"
+          codesign --force --sign - "$LIB"
+
+          STAGE=/tmp/sunrise-classic-ios-stage
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp "$LIB" "$STAGE/libsunrise_embed.dylib"
+          curl -fsSL "https://raw.githubusercontent.com/Gsjsjzhznsz/quartz-sunrise-26-3-web/gh-pages/wasm-std/horizon-wasm-std.wasm.gz" \
+            | gzip -dc > "$STAGE/horizon-wasm-std.wasm"
+          cp "$STAGE/horizon-wasm-std.wasm" "$STAGE/sunrise-wasm-std.wasm"
+
+          OUT=/tmp/sunrise-classic-ios-arm64.zip
+          rm -f "$OUT"
+          (cd "$STAGE" && zip -9 "$OUT" libsunrise_embed.dylib sunrise-wasm-std.wasm horizon-wasm-std.wasm)
+          ls -lh "$OUT"
+
+      - name: 上传 sunrise-classic-ios-arm64.zip 到 runtime-assets 预发行版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view runtime-assets >/dev/null 2>&1; then
+            gh release create runtime-assets --prerelease --title "Runtime Assets" --notes "Quartz 运行时资源统一入口"
+          fi
+          gh release upload runtime-assets /tmp/sunrise-classic-ios-arm64.zip --clobber
+
+      - name: 上传 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunrise-classic-ios-arm64
+          path: /tmp/sunrise-classic-ios-arm64.zip
           retention-days: 14

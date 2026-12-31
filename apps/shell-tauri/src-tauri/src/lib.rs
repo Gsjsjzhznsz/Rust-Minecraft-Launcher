@@ -4787,6 +4787,21 @@ fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String
     }
 }
 
+/// 读取当前选中的 Rust 26.3 引擎核心（"horizon" | "sunrise"）。
+#[tauri::command]
+fn sunrise_get_engine() -> String {
+    quartz_core::sunrise::active_engine().as_str().to_string()
+}
+
+/// 切换 Rust 26.3 引擎核心（"horizon" | "sunrise"）。
+#[tauri::command]
+fn sunrise_set_engine(engine: String) -> Result<String, String> {
+    let parsed = quartz_core::sunrise::Rust26Engine::parse(&engine);
+    quartz_core::sunrise::set_active_engine(parsed)
+        .map(|e| e.as_str().to_string())
+        .map_err(|e| e.to_string())
+}
+
 /// 读取 Sunrise 原生引擎高级配置（options.txt / sunrise-graphics.txt / sunrise-extras.txt + 光影包列表）。
 #[tauri::command]
 fn sunrise_get_options() -> quartz_core::sunrise::SunriseOptions {
@@ -8658,6 +8673,8 @@ pub fn run() {
             sunrise_one_click,
             sunrise_java_install,
             sunrise_launch,
+            sunrise_get_engine,
+            sunrise_set_engine,
             sunrise_get_options,
             sunrise_save_options,
             import_mrpack,

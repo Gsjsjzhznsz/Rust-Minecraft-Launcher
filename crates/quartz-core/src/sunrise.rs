@@ -328,41 +328,127 @@ pub fn java_runtime_dir() -> PathBuf {
 /// （`sunrise-prepared-26.3.tar.xz`）的在线分发链路；所有游戏资源均由用户设备
 /// 从 Mojang 官方端点直连下载并在本地完成 prepare（或由用户自行本地导入）。
 
-/// Android Sunrise 26.3 原生引擎包（libsunrise_native.so + libsunrise_prepare.so + libsunrise_kit.tar.xz）。
-/// 从 APK 中剥离以大幅瘦身，首次点击启动时由 runtime-assets 预发行版在线下载到 internal_files_root/sunrise-engine。
-pub const ANDROID_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-android-arm64.zip";
-
-/// Android 下载态 Sunrise 引擎目录（位于应用内部私有 filesDir/sunrise-engine，允许 dlopen/exec）。
-pub fn android_engine_dir() -> Option<PathBuf> {
-    crate::paths::internal_files_root().map(|p| p.join("sunrise-engine"))
+/// Rust 26.3 双引擎核心选项：同时支持 Horizon（深度整合版，默认）与 Sunrise（原版经典）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Rust26Engine {
+    #[default]
+    Horizon,
+    Sunrise,
 }
 
-/// Android 动态引擎版本戳：升级引擎 ABI 或线程栈/WASM 契约时递增，
-/// 使设备上缓存的旧版 `libsunrise_native.so` 自动重新下载。
-pub const ANDROID_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-present";
+impl Rust26Engine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizon => "horizon",
+            Self::Sunrise => "sunrise",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Horizon => "Horizon 26.3",
+            Self::Sunrise => "Sunrise 26.3",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "sunrise" | "classic" => Self::Sunrise,
+            _ => Self::Horizon,
+        }
+    }
+
+    pub fn android_subdir(self) -> &'static str {
+        match self {
+            Self::Horizon => "sunrise-engine",
+            Self::Sunrise => "sunrise-engine-classic",
+        }
+    }
+
+    pub fn ios_subdir(self) -> &'static str {
+        match self {
+            Self::Horizon => "engine",
+            Self::Sunrise => "engine-classic",
+        }
+    }
+}
+
+const ENGINE_CHOICE_FILE: &str = "engine-choice.txt";
+
+/// 读取当前选中的 Rust 26.3 引擎核心（默认 Horizon）。
+pub fn active_engine() -> Rust26Engine {
+    let p = dir().join(ENGINE_CHOICE_FILE);
+    std::fs::read_to_string(&p)
+        .map(|s| Rust26Engine::parse(&s))
+        .unwrap_or_default()
+}
+
+/// 持久化选中的 Rust 26.3 引擎核心。
+pub fn set_active_engine(engine: Rust26Engine) -> Result<Rust26Engine> {
+    let root = dir();
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join(ENGINE_CHOICE_FILE), engine.as_str())?;
+    Ok(engine)
+}
+
+/// Android Horizon 26.3 原生引擎包（libsunrise_native.so + libsunrise_prepare.so + libsunrise_kit.tar.xz + horizon-wasm-std/）。
+pub const ANDROID_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-android-arm64.zip";
+/// Android Sunrise 26.3 经典引擎包。
+pub const ANDROID_SUNRISE_CLASSIC_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-classic-android-arm64.zip";
+
+/// Android 下载态指定引擎目录（位于应用内部私有 filesDir/<subdir>，允许 dlopen/exec）。
+pub fn android_engine_dir_for(engine: Rust26Engine) -> Option<PathBuf> {
+    crate::paths::internal_files_root().map(|p| p.join(engine.android_subdir()))
+}
+
+/// Android 下载态当前选中引擎目录。
+pub fn android_engine_dir() -> Option<PathBuf> {
+    android_engine_dir_for(active_engine())
+}
+
+/// Android Horizon 动态引擎版本戳。
+pub const ANDROID_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-quartz-ui";
+/// Android Sunrise 经典动态引擎版本戳。
+pub const ANDROID_SUNRISE_CLASSIC_VERSION: &str = "2026.12.31-sunrise-26.3";
 const ANDROID_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
-fn android_engine_up_to_date(dir: &Path) -> bool {
-    if !dir.join("libsunrise_native.so").is_file()
-        || !dir.join("horizon-wasm-std").join("manifest.json").is_file()
-    {
+fn android_engine_up_to_date_for(dir: &Path, engine: Rust26Engine) -> bool {
+    if !dir.join("libsunrise_native.so").is_file() {
         return false;
     }
+    let expected = match engine {
+        Rust26Engine::Horizon => {
+            if !dir.join("horizon-wasm-std").join("manifest.json").is_file() {
+                return false;
+            }
+            ANDROID_ENGINE_VERSION
+        }
+        Rust26Engine::Sunrise => {
+            if !dir.join("sunrise-wasm-std.wasm").is_file() {
+                return false;
+            }
+            ANDROID_SUNRISE_CLASSIC_VERSION
+        }
+    };
     match std::fs::read_to_string(dir.join(ANDROID_ENGINE_VERSION_FILE)) {
-        Ok(v) => v.trim() == ANDROID_ENGINE_VERSION,
+        Ok(v) => v.trim() == expected,
         Err(_) => false,
     }
 }
 
-/// 判断 Android Sunrise 原生引擎（内置 jniLibs 或在线下载）是否已就绪。
+/// 判断 Android 当前选中的 Rust 26.3 原生引擎是否已就绪。
 pub fn android_engine_installed() -> bool {
-    if let Some(lib_dir) = crate::paths::native_lib_dir() {
-        if lib_dir.join("libsunrise_native.so").is_file() {
-            return true;
+    let engine = active_engine();
+    if engine == Rust26Engine::Horizon {
+        if let Some(lib_dir) = crate::paths::native_lib_dir() {
+            if lib_dir.join("libsunrise_native.so").is_file() {
+                return true;
+            }
         }
     }
-    if let Some(eng_dir) = android_engine_dir() {
-        if android_engine_up_to_date(&eng_dir) {
+    if let Some(eng_dir) = android_engine_dir_for(engine) {
+        if android_engine_up_to_date_for(&eng_dir, engine) {
             return true;
         }
     }
@@ -373,31 +459,38 @@ fn fmt_mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-/// 确保 Android 原生引擎已就绪：优先复用随包内置，否则从 runtime-assets 在线下载解压（带实时进度与任务中心上报）。
-pub async fn ensure_android_engine_with_progress<F>(
+/// 确保指定 Android 原生引擎已就绪：按需从 runtime-assets 在线下载解压（带实时进度与任务中心上报）。
+pub async fn ensure_android_engine_for_with_progress<F>(
     client: &reqwest::Client,
+    engine: Rust26Engine,
     mut on_progress: F,
 ) -> Result<PathBuf>
 where
     F: FnMut(u64, Option<u64>),
 {
-    if let Some(lib_dir) = crate::paths::native_lib_dir() {
-        if lib_dir.join("libsunrise_native.so").is_file() {
-            return Ok(lib_dir);
+    if engine == Rust26Engine::Horizon {
+        if let Some(lib_dir) = crate::paths::native_lib_dir() {
+            if lib_dir.join("libsunrise_native.so").is_file() {
+                return Ok(lib_dir);
+            }
         }
     }
-    let dst = android_engine_dir().ok_or_else(|| {
+    let dst = android_engine_dir_for(engine).ok_or_else(|| {
         Error::Other("sunrise: 未注入 internal_files_root，无法定位引擎下载目录".into())
     })?;
-    if android_engine_up_to_date(&dst) {
+    if android_engine_up_to_date_for(&dst, engine) {
         return Ok(dst);
     }
     std::fs::create_dir_all(&dst)?;
+    let (url, stamp, label) = match engine {
+        Rust26Engine::Horizon => (ANDROID_ENGINE_URL, ANDROID_ENGINE_VERSION, "Horizon 26.3"),
+        Rust26Engine::Sunrise => (ANDROID_SUNRISE_CLASSIC_URL, ANDROID_SUNRISE_CLASSIC_VERSION, "Sunrise 26.3"),
+    };
     let task_id = "rustmc-engine-android";
     let tasks = crate::game::TaskSystem::global();
-    tasks.begin(task_id, "runtime", "下载 Rust 26.3 Android 引擎");
+    tasks.begin(task_id, "runtime", &format!("下载 {label} Android 引擎"));
     let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    let bytes = match crate::mirror::get_bytes_with_progress(client, ANDROID_ENGINE_URL, |done, total| {
+    let bytes = match crate::mirror::get_bytes_with_progress(client, url, |done, total| {
         on_progress(done, total);
         let finished = total.map(|t| done >= t).unwrap_or(false);
         if finished || last_emit.elapsed() >= std::time::Duration::from_millis(180) {
@@ -405,9 +498,9 @@ where
             let (pct, stage) = match total {
                 Some(t) if t > 0 => (
                     (done as f64 / t as f64 * 90.0).min(90.0),
-                    format!("下载引擎 {} / {}", fmt_mb(done), fmt_mb(t)),
+                    format!("下载 {label} 引擎 {} / {}", fmt_mb(done), fmt_mb(t)),
                 ),
-                _ => (10.0, format!("下载引擎 {}", fmt_mb(done))),
+                _ => (10.0, format!("下载 {label} 引擎 {}", fmt_mb(done))),
             };
             tasks.update(task_id, &stage, pct);
         }
@@ -420,18 +513,29 @@ where
             return Err(e);
         }
     };
-    tasks.update(task_id, "解压 Android 引擎…", 95.0);
+    tasks.update(task_id, &format!("解压 {label} Android 引擎…"), 95.0);
     if let Err(e) = extract_android_engine_zip(&bytes, &dst) {
         tasks.fail(task_id, &e.to_string());
         return Err(e);
     }
-    std::fs::write(dst.join(ANDROID_ENGINE_VERSION_FILE), ANDROID_ENGINE_VERSION)?;
-    tasks.finish(task_id, "Rust 26.3 Android 引擎已就绪");
+    std::fs::write(dst.join(ANDROID_ENGINE_VERSION_FILE), stamp)?;
+    tasks.finish(task_id, &format!("{label} Android 引擎已就绪"));
     crate::eventlog::event(
         "INST",
-        &format!("Sunrise Android 引擎已下载并解压至 {}", dst.display()),
+        &format!("{label} Android 引擎已下载并解压至 {}", dst.display()),
     );
     Ok(dst)
+}
+
+/// 确保当前选中 Android 原生引擎已就绪。
+pub async fn ensure_android_engine_with_progress<F>(
+    client: &reqwest::Client,
+    on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    ensure_android_engine_for_with_progress(client, active_engine(), on_progress).await
 }
 
 /// 确保 Android Sunrise 原生引擎已就绪：优先复用随包内置，否则从 runtime-assets 在线下载解压。
@@ -442,6 +546,8 @@ pub async fn ensure_android_engine(client: &reqwest::Client) -> Result<PathBuf> 
 /// iOS Sunrise 26.3 原生引擎包（libsunrise_embed.dylib）。
 /// 从 IPA 中剥离，首次点击启动时由 runtime-assets 预发行版在线下载到 `<game_root>/sunrise/engine`。
 pub const IOS_ENGINE_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-ios-arm64.zip";
+/// iOS Sunrise 26.3 经典原生引擎包。
+pub const IOS_SUNRISE_CLASSIC_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/sunrise-classic-ios-arm64.zip";
 
 /// Sunrise 26.3 纯派生结构表包（QZT1 格式，由官方 sunrise-prepare 在 CI 产出，
 /// 严格剥离全部 Mojang 版权素材，仅含方块/碰撞/注册表等派生元数据，供 iOS/Android
@@ -590,7 +696,8 @@ pub async fn ensure_tables_bundle(client: &reqwest::Client) -> Result<PathBuf> {
 
 /// iOS Sunrise 动态引擎版本戳：升级引擎 ABI 或 gameplay-facts 契约时递增，
 /// 使设备上缓存的旧版 `libsunrise_embed.dylib` 自动重新下载。
-pub const IOS_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-present";
+pub const IOS_ENGINE_VERSION: &str = "2026.12.31-horizon-26.3-quartz-ui";
+pub const IOS_SUNRISE_CLASSIC_VERSION: &str = "2026.12.31-sunrise-26.3";
 
 const IOS_ENGINE_VERSION_FILE: &str = "engine-version.txt";
 
@@ -631,51 +738,74 @@ fn clear_stale_mod_content_cache(home: &Path, force: bool) -> bool {
     cleared
 }
 
-/// iOS 下载态 Sunrise 引擎目录（`<game_root>/sunrise/engine`）。
-pub fn ios_engine_dir() -> PathBuf {
-    dir().join("engine")
+/// iOS 下载态指定引擎目录（`<game_root>/sunrise/engine` 或 `engine-classic`）。
+pub fn ios_engine_dir_for(engine: Rust26Engine) -> PathBuf {
+    dir().join(engine.ios_subdir())
 }
 
-fn ios_engine_up_to_date(dir: &Path) -> bool {
+/// iOS 下载态当前选中引擎目录。
+pub fn ios_engine_dir() -> PathBuf {
+    ios_engine_dir_for(active_engine())
+}
+
+fn ios_engine_up_to_date_for(dir: &Path, engine: Rust26Engine) -> bool {
     if !dir.join("libsunrise_embed.dylib").is_file()
         || !dir.join("sunrise-wasm-std.wasm").is_file()
         || !dir.join("horizon-wasm-std.wasm").is_file()
-        || !dir.join("horizon-wasm-std").join("manifest.json").is_file()
     {
         return false;
     }
+    let expected = match engine {
+        Rust26Engine::Horizon => {
+            if !dir.join("horizon-wasm-std").join("manifest.json").is_file() {
+                return false;
+            }
+            IOS_ENGINE_VERSION
+        }
+        Rust26Engine::Sunrise => IOS_SUNRISE_CLASSIC_VERSION,
+    };
     match std::fs::read_to_string(dir.join(IOS_ENGINE_VERSION_FILE)) {
-        Ok(v) => v.trim() == IOS_ENGINE_VERSION,
+        Ok(v) => v.trim() == expected,
         Err(_) => false,
     }
 }
 
-/// 判断 iOS Sunrise 动态引擎（libsunrise_embed.dylib）是否已下载且为当前版本。
-pub fn ios_engine_installed() -> bool {
-    ios_engine_up_to_date(&ios_engine_dir())
+#[cfg(test)]
+fn ios_engine_up_to_date(dir: &Path) -> bool {
+    ios_engine_up_to_date_for(dir, Rust26Engine::Horizon)
 }
 
-/// 确保 iOS 动态引擎已下载解压至 `<game_root>/sunrise/engine/libsunrise_embed.dylib`（带实时进度与任务中心上报）。
-/// 若设备上残留无版本戳或旧版本戳的 dylib，会自动重新下载最新引擎包覆盖。
-pub async fn ensure_ios_engine_with_progress<F>(
+/// 判断 iOS 当前选中的 Rust 26.3 动态引擎是否已下载且为当前版本。
+pub fn ios_engine_installed() -> bool {
+    let engine = active_engine();
+    ios_engine_up_to_date_for(&ios_engine_dir_for(engine), engine)
+}
+
+/// 确保指定 iOS 动态引擎已下载解压（带实时进度与任务中心上报）。
+pub async fn ensure_ios_engine_for_with_progress<F>(
     client: &reqwest::Client,
+    engine: Rust26Engine,
     mut on_progress: F,
 ) -> Result<PathBuf>
 where
     F: FnMut(u64, Option<u64>),
 {
-    let dst = ios_engine_dir();
+    let dst = ios_engine_dir_for(engine);
     let home = dir().join("home");
-    if ios_engine_up_to_date(&dst) {
+    if ios_engine_up_to_date_for(&dst, engine) {
         let _ = clear_stale_mod_content_cache(&home, false);
         return Ok(dst);
     }
     std::fs::create_dir_all(&dst)?;
+    let (url, stamp, label) = match engine {
+        Rust26Engine::Horizon => (IOS_ENGINE_URL, IOS_ENGINE_VERSION, "Horizon 26.3"),
+        Rust26Engine::Sunrise => (IOS_SUNRISE_CLASSIC_URL, IOS_SUNRISE_CLASSIC_VERSION, "Sunrise 26.3"),
+    };
     let task_id = "rustmc-engine-ios";
     let tasks = crate::game::TaskSystem::global();
-    tasks.begin(task_id, "runtime", "下载 Rust 26.3 iOS 引擎");
+    tasks.begin(task_id, "runtime", &format!("下载 {label} iOS 引擎"));
     let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    let bytes = match crate::mirror::get_bytes_with_progress(client, IOS_ENGINE_URL, |done, total| {
+    let bytes = match crate::mirror::get_bytes_with_progress(client, url, |done, total| {
         on_progress(done, total);
         let finished = total.map(|t| done >= t).unwrap_or(false);
         if finished || last_emit.elapsed() >= std::time::Duration::from_millis(180) {
@@ -683,9 +813,9 @@ where
             let (pct, stage) = match total {
                 Some(t) if t > 0 => (
                     (done as f64 / t as f64 * 90.0).min(90.0),
-                    format!("下载引擎 {} / {}", fmt_mb(done), fmt_mb(t)),
+                    format!("下载 {label} 引擎 {} / {}", fmt_mb(done), fmt_mb(t)),
                 ),
-                _ => (10.0, format!("下载引擎 {}", fmt_mb(done))),
+                _ => (10.0, format!("下载 {label} 引擎 {}", fmt_mb(done))),
             };
             tasks.update(task_id, &stage, pct);
         }
@@ -698,23 +828,33 @@ where
             return Err(e);
         }
     };
-    tasks.update(task_id, "解压 iOS 引擎…", 95.0);
+    tasks.update(task_id, &format!("解压 {label} iOS 引擎…"), 95.0);
     if let Err(e) = extract_ios_engine_zip(&bytes, &dst) {
         tasks.fail(task_id, &e.to_string());
         return Err(e);
     }
-    std::fs::write(dst.join(IOS_ENGINE_VERSION_FILE), IOS_ENGINE_VERSION)?;
+    std::fs::write(dst.join(IOS_ENGINE_VERSION_FILE), stamp)?;
     let _ = clear_stale_mod_content_cache(&home, true);
-    tasks.finish(task_id, "Rust 26.3 iOS 引擎已就绪");
+    tasks.finish(task_id, &format!("{label} iOS 引擎已就绪"));
     crate::eventlog::event(
         "INST",
         &format!(
-            "Sunrise iOS 引擎（{}）已下载并解压至 {}",
-            IOS_ENGINE_VERSION,
+            "{label} iOS 引擎（{stamp}）已下载并解压至 {}",
             dst.display()
         ),
     );
     Ok(dst)
+}
+
+/// 确保当前选中 iOS 动态引擎已下载解压。
+pub async fn ensure_ios_engine_with_progress<F>(
+    client: &reqwest::Client,
+    on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    ensure_ios_engine_for_with_progress(client, active_engine(), on_progress).await
 }
 
 /// 确保 iOS Sunrise 动态引擎已下载解压至 `<game_root>/sunrise/engine/libsunrise_embed.dylib`。
@@ -3256,17 +3396,20 @@ pub fn save_options(game_dir: &Path, o: &SunriseOptions) -> Result<()> {
         ],
     )?;
 
-    update_kv_file(
-        &game_dir.join("horizon-extras.txt"),
-        &[
-            ("fullbright", b(o.fullbright)),
-            ("dynamicLights", b(o.dynamic_lights)),
-            ("hideBlockParticles", b(o.hide_block_particles)),
-            ("sort", b(o.sort)),
-            ("mouseTweaks", b(o.mouse_tweaks)),
-            ("pregen", b(o.pregen)),
-        ],
-    )?;
+    let extras_pairs = [
+        ("fullbright", b(o.fullbright)),
+        ("dynamicLights", b(o.dynamic_lights)),
+        ("hideBlockParticles", b(o.hide_block_particles)),
+        ("sort", b(o.sort)),
+        ("mouseTweaks", b(o.mouse_tweaks)),
+        ("pregen", b(o.pregen)),
+    ];
+    update_kv_file(&game_dir.join("horizon-extras.txt"), &extras_pairs)?;
+    let _ = update_kv_file(&game_dir.join("sunrise-extras.txt"), &extras_pairs);
+    let _ = std::fs::copy(
+        game_dir.join("horizon-graphics.txt"),
+        game_dir.join("sunrise-graphics.txt"),
+    );
 
     Ok(())
 }

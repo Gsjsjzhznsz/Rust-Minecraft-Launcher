@@ -31,36 +31,42 @@
 
 // 引擎宿主导出（crates/sunrise-embed lib.rs，#[no_mangle] pub extern "C"）。
 // phase 口径 0=Began 1=Moved 2=Ended 3=Cancelled 4=Hover；坐标为物理像素。
+static void *gQuartzSunriseEngineHandle = NULL;
+void quartz_sunrise_ui_set_engine_handle(void *handle) {
+    gQuartzSunriseEngineHandle = handle;
+}
+static inline void *quartz_sunrise_sym(const char *name) {
+    void *h = gQuartzSunriseEngineHandle ? gQuartzSunriseEngineHandle : RTLD_DEFAULT;
+    return dlsym(h, name);
+}
 static void quartz_sunrise_send_touch(float x, float y, int phase, long pointer_id) {
     typedef void (*fn_t)(float, float, int, long);
-    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_touch");
+    fn_t fn = (fn_t)quartz_sunrise_sym("sunrise_embed_touch");
     if (fn) fn(x, y, phase, pointer_id);
 }
 static void quartz_sunrise_send_scroll(float x, float y, float steps) {
     typedef void (*fn_t)(float, float, float);
-    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_scroll");
+    fn_t fn = (fn_t)quartz_sunrise_sym("sunrise_embed_scroll");
     if (fn) fn(x, y, steps);
 }
 static void quartz_sunrise_send_turn(float dyaw, float dpitch) {
     typedef void (*fn_t)(float, float);
-    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_turn");
+    fn_t fn = (fn_t)quartz_sunrise_sym("sunrise_embed_turn");
     if (fn) fn(dyaw, dpitch);
 }
 static void quartz_sunrise_send_resize(uint32_t w, uint32_t h) {
     typedef void (*fn_t)(uint32_t, uint32_t);
-    fn_t fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_resize");
+    fn_t fn = (fn_t)quartz_sunrise_sym("sunrise_embed_resize");
     if (fn) fn(w, h);
 }
 static void quartz_sunrise_send_mouse(int button, int pressed) {
     typedef void (*fn_t)(int, int);
-    static fn_t fn = NULL;
-    if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_mouse");
+    fn_t fn = (fn_t)quartz_sunrise_sym("sunrise_embed_mouse");
     if (fn) fn(button, pressed);
 }
 static int quartz_sunrise_query_grabbed(void) {
     typedef int (*fn_t)(void);
-    static fn_t fn = NULL;
-    if (!fn) fn = (fn_t)dlsym(RTLD_DEFAULT, "sunrise_embed_is_grabbed");
+    fn_t fn = (fn_t)quartz_sunrise_sym("sunrise_embed_is_grabbed");
     if (!fn) return -1; // 旧版缓存 dylib 尚无此导出符号
     return fn() ? 1 : 0;
 }
