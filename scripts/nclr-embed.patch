@@ -509,6 +509,19 @@ index 513ada03..8062d0d2 100644
                  true,
              )
              .map_err(AdapterFailure::CannotPresent)?,
+diff --git a/crates/horizon-client-render/src/mods_screen.rs b/crates/horizon-client-render/src/mods_screen.rs
+index 8aa0c6ea..633cd028 100644
+--- a/crates/horizon-client-render/src/mods_screen.rs
++++ b/crates/horizon-client-render/src/mods_screen.rs
+@@ -98,7 +98,7 @@ impl Entry {
+     fn horizon() -> Self {
+         Self {
+             id: "horizon".into(),
+-            name: "NCLR".into(),
++            name: "Horizon".into(),
+             version: horizon_core::release::VERSION.into(),
+             authors: "Ludovic Marie and the Horizon contributors".into(),
+             license: "MIT".into(),
 diff --git a/crates/horizon-client-render/src/options_ui_pages.rs b/crates/horizon-client-render/src/options_ui_pages.rs
 index 986e8d6a..d12e8fb3 100644
 --- a/crates/horizon-client-render/src/options_ui_pages.rs
@@ -524,6 +537,452 @@ index 986e8d6a..d12e8fb3 100644
          ];
          self.added_entries(&mut rows);
          rows
+diff --git a/crates/horizon-client/assets/horizon/lang/en_us.json b/crates/horizon-client/assets/horizon/lang/en_us.json
+index fcb1fdfc..119f58a6 100644
+--- a/crates/horizon-client/assets/horizon/lang/en_us.json
++++ b/crates/horizon-client/assets/horizon/lang/en_us.json
+@@ -5,9 +5,9 @@
+   "horizon.no_resources.prepare": "Prepare them with horizon-prepare --prepare, or pass --resources <folder>.",
+   "horizon.no_resources.looked_in": "No prepared game files in %s",
+   "horizon.no_resources.quit": "Quit",
+-  "horizon.get_the_game.title": "Start NCLR from the launcher",
+-  "horizon.get_the_game.about": "This is the game the NCLR launcher installs and starts. On its own it has none of Minecraft's files, so it can't start.",
+-  "horizon.get_the_game.minecraft": "NCLR needs your own copy of Minecraft: Java Edition. The launcher signs you in and prepares the game files from it.",
++  "horizon.get_the_game.title": "Start Horizon from the launcher",
++  "horizon.get_the_game.about": "This is the game Quartz Launcher installs and starts. On its own it has none of Minecraft's files, so it can't start.",
++  "horizon.get_the_game.minecraft": "Horizon needs your own copy of Minecraft: Java Edition. The launcher signs you in and prepares the game files from it.",
+   "horizon.get_the_game.download": "Download the launcher at %s, then press Play there.",
+   "horizon.get_the_game.button": "Download the launcher",
+   "horizon.extras.header.world": "World",
+@@ -126,11 +126,11 @@
+   "horizon.options.nintendo_buttons.position": "By Position",
+   "horizon.options.nintendo_buttons.letter": "By Letter",
+   "horizon.options.keyboard.auto": "Auto",
+-  "horizon.options.keyboard.horizon": "NCLR",
++  "horizon.options.keyboard.horizon": "Horizon",
+   "horizon.options.keyboard.steam": "Steam",
+   "horizon.keybinds.owner.minecraft": "Minecraft",
+-  "horizon.keybinds.owner.horizon": "NCLR",
+-  "horizon.options.unavailable": "This feature is not yet available in NCLR.",
++  "horizon.keybinds.owner.horizon": "Horizon",
++  "horizon.options.unavailable": "This feature is not yet available in Horizon.",
+   "horizon.options.search": "Search settings...",
+   "horizon.studio.record.usage": "Usage: /studio record <start [name]|stop|status>",
+   "horizon.studio.record.started": "Studio recording started: %s",
+@@ -251,8 +251,8 @@
+   "horizon.radial.conflict": "Shared with another action: in play the menu takes that button. Press to pick another.",
+   "Radial Menu": "Radial Menu",
+   "Named pages of eight actions, held open with a button.": "Named pages of eight actions, held open with a button.",
+-  "horizon.pages.extras": "NCLR Extras",
+-  "horizon.pages.settings": "NCLR Settings",
++  "horizon.pages.extras": "Horizon Extras",
++  "horizon.pages.settings": "Horizon Settings",
+   "horizon.pages.studio": "Replay Studio",
+   "horizon.pages.agent": "AI Agent",
+   "horizon.split.leave": "Leave",
+@@ -273,23 +273,23 @@
+   "horizon.pages.music.other": "Other music",
+   "horizon.pages.music.empty": "No music tracks: the game's sounds are not loaded.",
+   "horizon.pages.music.tooltip": "The built-in tracks, by situation: play one now, or turn any off so the game stops picking it.",
+-  "horizon.pages.settings.tooltip": "NCLR's own settings: graphics, controllers, extras and mods.",
++  "horizon.pages.settings.tooltip": "Horizon's own settings: graphics, controllers, extras and mods.",
+   "horizon.pages.studio.tooltip": "Browse saved recordings and their metadata.",
+   "horizon.pages.graphics.tooltip": "Graphics, simply: each setting says what it costs.",
+-  "horizon.pages.graphics_advanced.tooltip": "Every graphics setting, NCLR's included, with what each costs.",
++  "horizon.pages.graphics_advanced.tooltip": "Every graphics setting, Horizon's included, with what each costs.",
+   "horizon.pages.controller.tooltip": "Controllers: their buttons, sticks, vibration and menu navigation.",
+   "horizon.pages.extras.tooltip": "Optional additions, all off by default: the game stays vanilla until you turn one on.",
+   "horizon.pages.agent.tooltip": "Let your own AI agent play: horizon-ctl and MCP clients on this computer.",
+   "horizon.pages.split_profiles.tooltip": "Who plays: a profile kept in this game folder.",
+   "horizon.pages.split_setup.tooltip": "The windows and monitors, and who plays where.",
+-  "horizon.pages.shader_packs.tooltip": "Shader packs from the shaderpacks folder: NCLR's own and those in the shaders/ format. One runs at a time.",
+-  "horizon.pages.mods.tooltip": "Mods made for NCLR, from the horizon-mods folder. Each runs in a sandbox.",
++  "horizon.pages.shader_packs.tooltip": "Shader packs from the shaderpacks folder: Horizon's own and those in the shaders/ format. One runs at a time.",
++  "horizon.pages.mods.tooltip": "Mods made for Horizon, from the horizon-mods folder. Each runs in a sandbox.",
+   "horizon.pages.open.controller": "Controller Settings...",
+   "horizon.pages.open.split_setup": "Splitscreen...",
+   "horizon.pages.open.extras": "Extras...",
+   "horizon.pages.open.mods": "Mods...",
+   "horizon.pages.open.agent": "AI Agent...",
+-  "horizon.pages.open.horizon_settings": "NCLR Settings...",
++  "horizon.pages.open.horizon_settings": "Horizon Settings...",
+   "horizon.pages.open.studio": "Replay Studio...",
+   "horizon.studio.saved_recordings": "Saved Recordings",
+   "horizon.studio.empty": "No recordings found in the recordings folder.",
+@@ -306,7 +306,7 @@
+   "horizon.mods.browse.title": "Browse Mods",
+   "horizon.mods.browse.search": "Search mods...",
+   "horizon.mods.browse.project": "Mod",
+-  "horizon.mods.browse.loading": "Reading NCLR's mod registry...",
++  "horizon.mods.browse.loading": "Reading Horizon's mod registry...",
+   "horizon.mods.browse.failed": "Couldn't read the mod registry: %s",
+   "horizon.mods.browse.none": "No mod found",
+   "horizon.mods.browse.has_update": " (update)",
+@@ -332,7 +332,7 @@
+   "horizon.multiplayer.invite_code": "Invite Code",
+   "horizon.multiplayer.relay": "Relay (optional)",
+   "Preset": "Preset",
+-  "Horizon Preset": "NCLR Preset",
++  "Horizon Preset": "Horizon Preset",
+   "LOD Distance": "LOD Distance",
+   "Far Detail": "Far Detail",
+   "Cave Culling": "Cave Culling",
+@@ -362,9 +362,9 @@
+   "UI Brightness": "UI Brightness",
+   "Color Boost": "Color Boost",
+   "horizon.hdr.look": "Look",
+-  "horizon.hdr.look.horizon": "NCLR",
++  "horizon.hdr.look.horizon": "Horizon",
+   "horizon.hdr.look.vanilla": "Vanilla",
+-  "Horizon: light sources and the sun shine past white. Vanilla: just as SDR.": "NCLR: light sources and the sun shine past white. Vanilla: just as SDR.",
++  "Horizon: light sources and the sun shine past white. Vanilla: just as SDR.": "Horizon: light sources and the sun shine past white. Vanilla: just as SDR.",
+   "Battery Mode": "Battery Mode",
+   "Graphics API": "Graphics API",
+   "Terrain Pipeline": "Terrain Pipeline",
+@@ -412,7 +412,7 @@
+   "HDR": "HDR",
+   "Graphics": "Graphics",
+   "Done": "Done",
+-  "This feature is not yet available in Horizon.": "This feature is not yet available in NCLR.",
++  "This feature is not yet available in Horizon.": "This feature is not yet available in Horizon.",
+   "Your display or system doesn't offer HDR output.": "Your display or system doesn't offer HDR output.",
+   "Turn HDR on to use it.": "Turn HDR on to use it.",
+   "The shader pack lights the world. Pick it under Shaders.": "The shader pack lights the world. Pick it under Shaders.",
+@@ -493,8 +493,8 @@
+   "Mesh data sent to the GPU per frame. Lower is smoother while loading.": "Mesh data sent to the GPU per frame. Lower is smoother while loading.",
+   "Frame rate and frame times over the game, with a graph.": "Frame rate and frame times over the game, with a graph.",
+   "horizon.multiplayer.finding_friend": "Finding your friend's world...",
+-  "horizon.multiplayer.not_signed_in": "This server is in online mode. Sign in with your Microsoft account in the NCLR launcher to join it.",
+-  "horizon.realms.not_signed_in": "Sign in with your Microsoft account in the NCLR launcher to play on Realms.",
++  "horizon.multiplayer.not_signed_in": "This server is in online mode. Sign in with your Microsoft account in Quartz Launcher to join it.",
++  "horizon.realms.not_signed_in": "Sign in with your Microsoft account in Quartz Launcher to play on Realms.",
+   "horizon.multiplayer.incoming_too_large": "The server sent more at once than the game can hold (%s bytes)",
+   "horizon.multiplayer.peer_state_too_large": "The server sent more state than the game can hold (%s)",
+   "horizon.multiplayer.session_rate_limited": "The authentication servers are busy. Retrying in %s s...",
+@@ -508,8 +508,8 @@
+   "nclr.protocol.incompatible": "Can't use this server protocol (%s). Check the server version.",
+   "horizon.multiplayer.invalid_address": "Invalid server address: %s",
+   "horizon.multiplayer.build_mismatch": "This server runs %s; your game is %s.",
+-  "horizon.multiplayer.build_mismatch.build": "NCLR %s",
+-  "horizon.multiplayer.build_mismatch.older": "an older NCLR build",
++  "horizon.multiplayer.build_mismatch.build": "Horizon %s",
++  "horizon.multiplayer.build_mismatch.older": "an older Horizon build",
+   "horizon.multiplayer.build_mismatch.update_game": "Update your game to join.",
+   "horizon.multiplayer.build_mismatch.update_server": "The server needs updating to match your game.",
+   "horizon.multiplayer.build_mismatch.same_build": "Join with the build the server runs.",
+@@ -540,7 +540,7 @@
+   "Brighter-than-white output on an HDR display.": "Brighter-than-white output on an HDR display.",
+   "Results for \"%s\"": "Results for \"%s\"",
+   "No settings match.": "No settings match.",
+-  "horizon.plain.official": "Official NCLR with launcher, mods and updates: nclauncher.top",
++  "horizon.plain.official": "Official Horizon with launcher, mods and updates: Quartz Launcher",
+   "horizon.title.not_affiliated": "Not affiliated with Mojang or Microsoft",
+   "horizon.extras.header.third_person": "Third person",
+   "horizon.extras.header.inventory": "Inventory",
+@@ -589,7 +589,7 @@
+   "horizon.extras.sort_key.tooltip": "Sorts the part under the cursor. Click, then press a key; Escape unbinds it.",
+   "horizon.extras.no_ai.tooltip": "Hides and turns off every AI feature: agent control, horizon-ctl and the MCP servers. The launcher's switch too.",
+   "horizon.extras.agent_control.tooltip": "Your own AI agent can play this game through horizon-ctl or an MCP client, on this computer only.",
+-  "horizon.extras.discord_presence.tooltip": "Shows Playing NCLR on your Discord profile while Discord runs: menus, single player or multiplayer, the dimension and the time played. Never a world's name or a server's address.",
++  "horizon.extras.discord_presence.tooltip": "Shows Playing Horizon on your Discord profile while Discord runs: menus, single player or multiplayer, the dimension and the time played. Never a world's name or a server's address.",
+   "Calibrate...": "Calibrate...",
+   "Calibrate Anyway...": "Calibrate Anyway...",
+   "Use Automatic Setup": "Use Automatic Setup",
+@@ -767,12 +767,12 @@
+   "Ray Tracing": "Ray Tracing",
+   "Ray tracing for packs that use it: Auto as the pack asks, On always, Off never.": "Ray tracing for packs that use it: Auto as the pack asks, On always, Off never.",
+   "Shaders": "Shaders",
+-  "Shader packs, Horizon's and shaders/ folder ones, and their options.": "Shader packs, NCLR's and shaders/ folder ones, and their options.",
++  "Shader packs, Horizon's and shaders/ folder ones, and their options.": "Shader packs, Horizon's and shaders/ folder ones, and their options.",
+   "Shader packs": "Shader packs",
+   "Installed": "Installed",
+   "Apply": "Apply",
+   "Reset all options": "Reset all options",
+-  "A Horizon shader pack.": "A NCLR shader pack.",
++  "A Horizon shader pack.": "A Horizon shader pack.",
+   "An OptiFine or Iris shader pack.": "An OptiFine or Iris shader pack.",
+   "In use: press to turn shaders off.": "In use: press to turn shaders off.",
+   "Press to use it.": "Press to use it.",
+@@ -807,7 +807,7 @@
+   "Only with Anisotropic texture filtering.": "Only with Anisotropic texture filtering.",
+   "Only with the default resource pack.": "Only with the default resource pack.",
+   "Shader Packs...": "Shader Packs...",
+-  "Picks a shader pack, Horizon's or a shaders/ folder one, and sets its options.": "Picks a shader pack, NCLR's or a shaders/ folder one, and sets its options.",
++  "Picks a shader pack, Horizon's or a shaders/ folder one, and sets its options.": "Picks a shader pack, Horizon's or a shaders/ folder one, and sets its options.",
+   "Reuses the pack shadow map when sun, view and world match. Off by default.": "Reuses the pack shadow map when sun, view and world match. Off by default.",
+   "Synchronous": "Synchronous",
+   "Asynchronous": "Asynchronous",
+@@ -885,14 +885,14 @@
+   "horizon.pack.options.impact.varies": "varies",
+   "horizon.extras.header.cosmetics": "Cosmetics",
+   "horizon.extras.cosmetics_mine": "My cosmetics",
+-  "horizon.extras.cosmetics_mine.tooltip": "Hidden: every NCLR player sees you without your cosmetics, you included. The same switch as the launcher's Wardrobe.",
++  "horizon.extras.cosmetics_mine.tooltip": "Hidden: every Horizon player sees you without your cosmetics, you included. The same switch as the launcher's Wardrobe.",
+   "key.emote": "Emote Wheel",
+   "key.fullbright": "Toggle Fullbright",
+   "horizon.emote_wheel.title": "Emotes",
+   "horizon.emote_wheel.empty": "No emotes yet",
+   "horizon.emote_wheel.help": "Release or click to play · 1–8 · Esc closes",
+   "horizon.extras.cosmetics_others": "Other players' cosmetics",
+-  "horizon.extras.cosmetics_others.tooltip": "What other NCLR players wear: everything, only their name tag styles, or nothing. Hidden unless you own cosmetics, until you choose. Hidden, the game never asks what they wear.",
++  "horizon.extras.cosmetics_others.tooltip": "What other Horizon players wear: everything, only their name tag styles, or nothing. Hidden unless you own cosmetics, until you choose. Hidden, the game never asks what they wear.",
+   "horizon.extras.cosmetics_hide_fx": "Hide other players' trails and auras",
+   "horizon.extras.cosmetics_hide_fx.tooltip": "Other players' trails and auras stay hidden; their other cosmetics still show. Off by default.",
+   "horizon.extras.cosmetics.shown": "Shown",
+@@ -905,10 +905,10 @@
+   "horizon.options.milliseconds": "%s ms",
+   "horizon.extras.cosmetics_solo": "In single player",
+   "horizon.extras.cosmetics_solo.tooltip": "Show your cosmetics and your name tag's badge in your single-player worlds too (your name tag with Own name tag). Off: only on servers.",
+-  "horizon.extras.horizon_marks": "NCLR logos",
+-  "horizon.extras.horizon_marks.tooltip": "Show the NCLR logo next to NCLR players: a small logo before the names of other players who use NCLR, above their heads and in the player list. Only NCLR players see it: servers receive nothing.",
+-  "horizon.extras.horizon_me": "Show me as NCLR",
+-  "horizon.extras.horizon_me.tooltip": "Show me as a NCLR player: other NCLR players see the logo by your name. On, the service answers anyone who asks about you that you played NCLR in the last 3 hours; off, it never reports you.",
++  "horizon.extras.horizon_marks": "Horizon logos",
++  "horizon.extras.horizon_marks.tooltip": "Show the Horizon logo next to Horizon players: a small logo before the names of other players who use Horizon, above their heads and in the player list. Only Horizon players see it: servers receive nothing.",
++  "horizon.extras.horizon_me": "Show me as Horizon",
++  "horizon.extras.horizon_me.tooltip": "Show me as a Horizon player: other Horizon players see the logo by your name. On, the service answers anyone who asks about you that you played Horizon in the last 3 hours; off, it never reports you.",
+   "horizon.pages.pvp": "PvP & HUD",
+   "horizon.pages.pvp.tooltip": "Crosshair, HUD and PvP settings, all off by default. Nothing here shows what vanilla doesn't.",
+   "horizon.pages.open.pvp": "PvP & HUD...",
+@@ -1144,9 +1144,9 @@
+   "Always shows Nintendo buttons.": "Always shows Nintendo buttons.",
+   "A, on the right, confirms and jumps and B goes back, as on a Switch.": "A, on the right, confirms and jumps and B goes back, as on a Switch.",
+   "B, at the bottom, confirms and jumps and A goes back, as on other controllers.": "B, at the bottom, confirms and jumps and A goes back, as on other controllers.",
+-  "Opens Steam's keyboard on a Steam Deck under Steam, and Horizon's otherwise.": "Opens Steam's keyboard on a Steam Deck under Steam, and NCLR's otherwise.",
+-  "Always opens Horizon's keyboard.": "Always opens NCLR's keyboard.",
+-  "Opens Steam's keyboard when Steam started the game, and Horizon's otherwise.": "Opens Steam's keyboard when Steam started the game, and NCLR's otherwise.",
++  "Opens Steam's keyboard on a Steam Deck under Steam, and Horizon's otherwise.": "Opens Steam's keyboard on a Steam Deck under Steam, and Horizon's otherwise.",
++  "Always opens Horizon's keyboard.": "Always opens Horizon's keyboard.",
++  "Opens Steam's keyboard when Steam started the game, and Horizon's otherwise.": "Opens Steam's keyboard when Steam started the game, and Horizon's otherwise.",
+   "The light on a DualSense or a DualShock 4 shows your health, from green through amber to red.": "The light on a DualSense or a DualShock 4 shows your health, from green through amber to red.",
+   "The light on a DualSense or a DualShock 4 changes with the dimension you're in.": "The light on a DualSense or a DualShock 4 changes with the dimension you're in.",
+   "A DualSense or a DualShock 4 keeps its own light.": "A DualSense or a DualShock 4 keeps its own light.",
+@@ -1194,7 +1194,7 @@
+   "horizon.recipe_transfer.no_room": "Inventory full",
+   "horizon.recipe_transfer.unavailable": "Recipe does not fit this menu",
+   "horizon.recipe_transfer.unsupported": "Server requires a known recipe",
+-  "horizon.debug.pass_detail.title": "NCLR pass detail (%s)",
++  "horizon.debug.pass_detail.title": "Horizon pass detail (%s)",
+   "horizon.debug.pass_detail.inside_passes": "timestamps inside passes",
+   "horizon.debug.pass_detail.separate_passes": "separate passes, adds GPU time",
+   "horizon.debug.pass_detail.part": "%s › %s: %s ms",
+@@ -1216,7 +1216,7 @@
+   "horizon.perf.open_failed": "Could not open the profile: %s. %s",
+   "horizon.perf.not_found": "No saved profile named %s.",
+   "horizon.perf.error": "Profiler: %s",
+-  "horizon.perf.not_horizon": "this server isn't running NCLR",
++  "horizon.perf.not_horizon": "this server isn't running Horizon",
+   "horizon.perf.denied": "a server profile needs operator level 4",
+   "horizon.perf.already_running": "the server is already running a profile",
+   "horizon.perf.not_running": "no server profile of yours is running",
+@@ -1347,7 +1347,7 @@
+   "horizon.mods.screen.copy_version": "Click to copy mod version",
+   "horizon.mods.screen.credits": "Credits: %s",
+   "horizon.mods.screen.homepage": "Homepage",
+-  "horizon.mods.screen.horizon.description": "NCLR is a Rust reimplementation of Minecraft: Java Edition. Mods in the horizon-mods folder run in a sandbox and extend it.",
++  "horizon.mods.screen.horizon.description": "Horizon is a Rust reimplementation of Minecraft: Java Edition. Mods in the horizon-mods folder run in a sandbox and extend it.",
+   "horizon.mods.screen.issues": "Issues",
+   "horizon.mods.screen.license": "License: %s",
+   "horizon.mods.screen.license.none": "All Rights Reserved",
+@@ -1394,7 +1394,7 @@
+   "horizon.pages.open.graphics": "Graphics...",
+   "horizon.pages.open.graphics_advanced": "Advanced Graphics...",
+   "horizon.pages.open.shader_packs": "Shader Packs...",
+-  "horizon.pages.open.horizon_graphics": "NCLR Graphics...",
++  "horizon.pages.open.horizon_graphics": "Horizon Graphics...",
+   "horizon.pages.open.controller_binds": "Bindings...",
+   "horizon.mods.empty": "No mods: put .hmod files in the horizon-mods folder",
+   "horizon.mods.stopped": " (Stopped)",
+diff --git a/crates/horizon-client/assets/horizon/lang/zh_cn.json b/crates/horizon-client/assets/horizon/lang/zh_cn.json
+index 4e2d07bc..6047b7bb 100644
+--- a/crates/horizon-client/assets/horizon/lang/zh_cn.json
++++ b/crates/horizon-client/assets/horizon/lang/zh_cn.json
+@@ -10,12 +10,12 @@
+   "The light on a DualSense or a DualShock 4 changes with the dimension you're in.": "DualSense 或 DualShock 4 的光条随你所在的维度变化。",
+   "The light on a DualSense or a DualShock 4 shows your health, from green through amber to red.": "DualSense 或 DualShock 4 的光条显示你的生命值，从绿色经琥珀色到红色。",
+   "A DualSense's triggers push back on bows and tools.": "DualSense 的扳机在拉弓和使用工具时产生阻力。",
+-  "A Horizon shader pack.": "NCLR 着色器包。",
++  "A Horizon shader pack.": "Horizon 着色器包。",
+   "A, on the right, confirms and jumps and B goes back, as on a Switch.": "右侧的 A 确认和跳跃，B 返回，与 Switch 相同。",
+   "Actions": "操作",
+   "Advanced": "高级",
+   "Already set up for your display. Only calibrate if HDR looks wrong.": "已按你的显示器设置好。只有在 HDR 显示异常时才需要校准。",
+-  "Always opens Horizon's keyboard.": "始终打开 NCLR 的键盘。",
++  "Always opens Horizon's keyboard.": "始终打开 Horizon 的键盘。",
+   "Always shows Nintendo buttons.": "始终显示 Nintendo 按键。",
+   "Always shows PlayStation buttons.": "始终显示 PlayStation 按键。",
+   "Always shows Xbox buttons.": "始终显示 Xbox 按键。",
+@@ -182,7 +182,7 @@
+   "Only with Anisotropic texture filtering.": "仅在启用各向异性纹理过滤时可用。",
+   "Opaque Ice": "不透明冰",
+   "OpenGL": "OpenGL",
+-  "Opens Steam's keyboard on a Steam Deck under Steam, and Horizon's otherwise.": "在 Steam 上的 Steam Deck 中打开 Steam 键盘，其他情况打开 NCLR 的键盘。",
++  "Opens Steam's keyboard on a Steam Deck under Steam, and Horizon's otherwise.": "在 Steam 上的 Steam Deck 中打开 Steam 键盘，其他情况打开 Horizon 的键盘。",
+   "Out of video memory: off until the next start.": "显存不足：已关闭，直到下次启动。",
+   "Output": "输出",
+   "Overlay": "叠加层",
+@@ -193,7 +193,7 @@
+   "Performance": "性能",
+   "Performance Overlay": "性能叠加层",
+   "Pick a shader pack. Picking the one in use turns shaders off.": "选择一个着色器包。选择正在使用的包会关闭着色器。",
+-  "Picks a shader pack, Horizon's or a shaders/ folder one, and sets its options.": "选择一个光影包（NCLR 自带的或 shaders/ 文件夹中的），并设置其选项。",
++  "Picks a shader pack, Horizon's or a shaders/ folder one, and sets its options.": "选择一个光影包（Horizon 自带的或 shaders/ 文件夹中的），并设置其选项。",
+   "Play": "游玩",
+   "Player profile": "玩家档案",
+   "Power": "电源",
+@@ -236,7 +236,7 @@
+   "Settings made by the pack's author: they change only this pack.": "由包作者制作的设置：只会更改此包。",
+   "Shader Packs...": "光影包…",
+   "Shader packs": "光影包",
+-  "Shader packs, Horizon's and shaders/ folder ones, and their options.": "光影包，包括 NCLR 自带的和 shaders/ 文件夹中的，以及它们的选项。",
++  "Shader packs, Horizon's and shaders/ folder ones, and their options.": "光影包，包括 Horizon 自带的和 shaders/ 文件夹中的，以及它们的选项。",
+   "Shaders": "着色器",
+   "Shadow Cache": "阴影缓存",
+   "Sharpens the upscaled picture. Higher: crisper edges, more shimmer.": "锐化放大后的画面。越高边缘越清晰，闪烁也越多。",
+@@ -274,7 +274,7 @@
+   "The sky and weather, lighting, textures and the image.": "天空与天气、光照、纹理与图像。",
+   "These settings belong to this player's profile.": "这些设置属于此玩家的档案。",
+   "This button also does: %s": "此按键还执行：%s",
+-  "This feature is not yet available in Horizon.": "此功能在 NCLR 中尚不可用。",
++  "This feature is not yet available in Horizon.": "此功能在 Horizon 中尚不可用。",
+   "Threads that generate, light and mesh chunks. Next start.": "负责生成、光照与网格化区块的线程数。下次启动生效。",
+   "Translucent Batching": "半透明批处理",
+   "Turn HDR on to use it.": "开启 HDR 后才能使用。",
+@@ -391,13 +391,13 @@
+   "horizon.extras.cosmetics_hide_fx": "隐藏其他玩家的拖尾和光环",
+   "horizon.extras.cosmetics_hide_fx.tooltip": "其他玩家的拖尾和光环保持隐藏；他们的其他装饰仍会显示。默认关闭。",
+   "horizon.extras.cosmetics_mine": "我的装饰",
+-  "horizon.extras.cosmetics_mine.tooltip": "隐藏后，每位 NCLR 玩家（包括你自己）都看不到你的装饰。与启动器“衣橱”中的开关相同。",
++  "horizon.extras.cosmetics_mine.tooltip": "隐藏后，每位 Horizon 玩家（包括你自己）都看不到你的装饰。与启动器“衣橱”中的开关相同。",
+   "horizon.extras.cosmetics_others": "其他玩家的装饰",
+-  "horizon.extras.cosmetics_others.tooltip": "其他 NCLR 玩家穿戴的内容：全部、仅其名字标签样式，或什么都不显示。在你做出选择之前，若你没有装饰则此项隐藏。隐藏时游戏不会询问他们穿戴什么。",
++  "horizon.extras.cosmetics_others.tooltip": "其他 Horizon 玩家穿戴的内容：全部、仅其名字标签样式，或什么都不显示。在你做出选择之前，若你没有装饰则此项隐藏。隐藏时游戏不会询问他们穿戴什么。",
+   "horizon.extras.cosmetics_solo": "单人游戏中",
+   "horizon.extras.cosmetics_solo.tooltip": "在你的单人世界中也显示你的装饰和名字标签徽章（名字标签需开启“自己的名字标签”）。关闭后仅在服务器上显示。",
+   "horizon.extras.discord_presence": "Discord 动态状态",
+-  "horizon.extras.discord_presence.tooltip": "Discord 运行时在你的 Discord 资料上显示“正在玩 NCLR”：菜单、单人、多人、维度以及游玩时长。绝不显示世界名称或服务器地址。",
++  "horizon.extras.discord_presence.tooltip": "Discord 运行时在你的 Discord 资料上显示“正在玩 Horizon”：菜单、单人、多人、维度以及游玩时长。绝不显示世界名称或服务器地址。",
+   "horizon.extras.dynamic_lights": "动态光源",
+   "horizon.extras.dynamic_lights.tooltip": "手持、掉落或燃烧中的火把等光源会照亮周围方块。",
+   "horizon.extras.fullbright": "全亮",
+@@ -412,10 +412,10 @@
+   "horizon.extras.header.world": "世界",
+   "horizon.extras.hide_block_particles": "隐藏方块破坏粒子",
+   "horizon.extras.hide_block_particles.tooltip": "隐藏方块被破坏时迸出的碎屑粒子，以及挖掘时掉落的碎屑。其它粒子仍会显示。",
+-  "horizon.extras.horizon_marks": "NCLR 标志",
+-  "horizon.extras.horizon_marks.tooltip": "在 NCLR 玩家名字旁显示 NCLR 标志：在其他使用 NCLR 的玩家名字前显示一个小标志，位于其头顶和玩家列表中。只有 NCLR 玩家能看到：服务器不会收到任何信息。",
+-  "horizon.extras.horizon_me": "将我显示为 NCLR 玩家",
+-  "horizon.extras.horizon_me.tooltip": "把我显示为 NCLR 玩家：其他 NCLR 玩家会在你的名字旁看到标志。开启后，服务会在任何人询问时回答你在过去 3 小时内玩过 NCLR；关闭后则永不报告。",
++  "horizon.extras.horizon_marks": "Horizon 标志",
++  "horizon.extras.horizon_marks.tooltip": "在 Horizon 玩家名字旁显示 Horizon 标志：在其他使用 Horizon 的玩家名字前显示一个小标志，位于其头顶和玩家列表中。只有 Horizon 玩家能看到：服务器不会收到任何信息。",
++  "horizon.extras.horizon_me": "将我显示为 Horizon 玩家",
++  "horizon.extras.horizon_me.tooltip": "把我显示为 Horizon 玩家：其他 Horizon 玩家会在你的名字旁看到标志。开启后，服务会在任何人询问时回答你在过去 3 小时内玩过 Horizon；关闭后则永不报告。",
+   "horizon.extras.mouse_tweaks": "鼠标调整控制",
+   "horizon.extras.mouse_tweaks.tooltip": "右键拖动每次放一个物品，左键拖动合并手持物品，Shift + 左键拖动移动所有槽位。",
+   "horizon.extras.mouse_tweaks_wheel": "滚轮移动物品",
+@@ -472,7 +472,7 @@
+   "horizon.mods.browse.installed": "已安装",
+   "horizon.mods.browse.installing": "正在安装…",
+   "horizon.mods.browse.is_installed": " （已安装）",
+-  "horizon.mods.browse.loading": "正在读取 NCLR 的模组注册表…",
++  "horizon.mods.browse.loading": "正在读取 Horizon 的模组注册表…",
+   "horizon.mods.browse.none": "未找到模组",
+   "horizon.mods.browse.open_page": "打开页面",
+   "horizon.mods.browse.project": "模组",
+@@ -501,7 +501,7 @@
+   "horizon.multiplayer.invite_code": "邀请码",
+   "horizon.multiplayer.join": "加入",
+   "horizon.multiplayer.join_friend": "加入好友",
+-  "horizon.multiplayer.not_signed_in": "该服务器为在线模式服务器。请先在 NCLR 启动器中登录 Microsoft 账户再加入。",
++  "horizon.multiplayer.not_signed_in": "该服务器为在线模式服务器。请先在 Quartz 启动器中登录 Microsoft 账户再加入。",
+   "horizon.multiplayer.relay": "中继（可选）",
+   "horizon.options.adaptive_triggers": "自适应扳机",
+   "horizon.options.button_glyphs": "按键图标",
+@@ -519,7 +519,7 @@
+   "horizon.options.invert_x": "反转视角 X 轴",
+   "horizon.options.invert_y": "反转视角 Y 轴",
+   "horizon.options.keyboard.auto": "自动",
+-  "horizon.options.keyboard.horizon": "NCLR",
++  "horizon.options.keyboard.horizon": "Horizon",
+   "horizon.options.keyboard.steam": "Steam",
+   "horizon.options.lightbar": "光条",
+   "horizon.options.lightbar.dimension": "维度",
+@@ -541,7 +541,7 @@
+   "horizon.options.sneak_button": "潜行按钮",
+   "horizon.options.three_d_skin_layers": "3D 皮肤层",
+   "horizon.options.trigger_threshold": "扳机阈值",
+-  "horizon.options.unavailable": "此功能在 NCLR 中尚不可用。",
++  "horizon.options.unavailable": "此功能在 Horizon 中尚不可用。",
+   "horizon.options.vibration": "振动",
+   "horizon.osk.close": "关闭",
+   "horizon.osk.delete": "删除",
+@@ -582,12 +582,12 @@
+   "horizon.pages.agent.tooltip": "让你的 AI 代理来玩：本机上的 horizon-ctl 和 MCP 客户端。",
+   "horizon.pages.controller": "手柄设置",
+   "horizon.pages.controller.tooltip": "手柄：按键、摇杆、振动和菜单导航。",
+-  "horizon.pages.extras": "NCLR 附加功能",
++  "horizon.pages.extras": "Horizon 附加功能",
+   "horizon.pages.extras.tooltip": "可选的附加功能，默认全部关闭：不开启时游戏保持原版行为。",
+   "horizon.pages.graphics.tooltip": "简单的图形设置：每一项都标明了它的开销。",
+-  "horizon.pages.graphics_advanced.tooltip": "每一项图形设置，包括 NCLR 自带的，并标明各自的开销。",
++  "horizon.pages.graphics_advanced.tooltip": "每一项图形设置，包括 Horizon 自带的，并标明各自的开销。",
+   "horizon.pages.mods": "模组",
+-  "horizon.pages.mods.tooltip": "为 NCLR 制作的模组，来自 horizon-mods 文件夹。每个模组都在沙盒中运行，开启前保持关闭。",
++  "horizon.pages.mods.tooltip": "为 Horizon 制作的模组，来自 horizon-mods 文件夹。每个模组都在沙盒中运行，开启前保持关闭。",
+   "horizon.pages.music": "音乐",
+   "horizon.pages.music.boss": "Boss",
+   "horizon.pages.music.creative": "创造",
+@@ -605,7 +605,7 @@
+   "horizon.pages.open.agent": "AI 代理…",
+   "horizon.pages.open.controller": "手柄设置…",
+   "horizon.pages.open.extras": "附加功能…",
+-  "horizon.pages.open.horizon_settings": "NCLR 设置…",
++  "horizon.pages.open.horizon_settings": "Horizon 设置…",
+   "horizon.pages.open.mods": "模组…",
+   "horizon.pages.open.music": "音乐…",
+   "horizon.pages.open.pvp": "PvP 与 HUD…",
+@@ -613,11 +613,11 @@
+   "horizon.pages.open.studio": "回放 Studio…",
+   "horizon.pages.pvp": "PvP 与 HUD",
+   "horizon.pages.pvp.tooltip": "准星、HUD 与 PvP 设置，默认全部关闭。这里不会显示原版没有的内容。",
+-  "horizon.pages.settings": "NCLR 设置",
+-  "horizon.pages.settings.tooltip": "NCLR 自带的设置：图形、手柄、附加功能和模组。",
++  "horizon.pages.settings": "Horizon 设置",
++  "horizon.pages.settings.tooltip": "Horizon 自带的设置：图形、手柄、附加功能和模组。",
+   "horizon.pages.shader_options": "光影选项",
+   "horizon.pages.shader_packs": "光影包",
+-  "horizon.pages.shader_packs.tooltip": "来自 shaderpacks 文件夹的光影包：NCLR 自带格式与 shaders/ 格式。同一时间只运行一个。",
++  "horizon.pages.shader_packs.tooltip": "来自 shaderpacks 文件夹的光影包：Horizon 自带格式与 shaders/ 格式。同一时间只运行一个。",
+   "horizon.pages.split_profiles": "谁在玩？",
+   "horizon.pages.split_profiles.tooltip": "谁在玩：保存在此游戏文件夹中的一份档案。",
+   "horizon.pages.split_settings": "分屏设置",
+@@ -625,7 +625,7 @@
+   "horizon.pages.split_setup.tooltip": "在本机游玩的玩家：手柄可以加入你的世界。",
+   "horizon.pages.studio": "回放 Studio",
+   "horizon.pages.studio.tooltip": "浏览已保存的录制及其元数据。",
+-  "horizon.plain.official": "带启动器、模组和更新的官方 NCLR：nclauncher.top",
++  "horizon.plain.official": "带启动器、模组和更新的Quartz Launcher · Horizon 26.3",
+   "horizon.pvp.chat_compact": "紧凑聊天",
+   "horizon.pvp.chat_compact.tooltip": "连续重复的消息只显示一次，并附上其出现的次数：（x3）。",
+   "horizon.pvp.chat_copy": "点击复制",
+@@ -817,7 +817,7 @@
+   "horizon.pvp.weather.clear": "晴朗",
+   "horizon.pvp.weather.rain": "下雨",
+   "horizon.pvp.weather.thunder": "雷雨",
+-  "horizon.realms.not_signed_in": "请在 NCLR 启动器中使用 Microsoft 账户登录，才能在 Realms 上游玩。",
++  "horizon.realms.not_signed_in": "请在 Quartz 启动器中使用 Microsoft 账户登录，才能在 Realms 上游玩。",
+   "horizon.recipe_transfer.missing": "缺少物品",
+   "horizon.recipe_transfer.no_room": "物品栏已满",
+   "horizon.recipe_transfer.unavailable": "此菜单不适用该配方",
+@@ -1047,7 +1047,7 @@
+   "horizon.pages.open.controller_binds": "手柄按键绑定…",
+   "horizon.pages.open.graphics": "图形…",
+   "horizon.pages.open.graphics_advanced": "高级图形…",
+-  "horizon.pages.open.horizon_graphics": "NCLR 图形…",
++  "horizon.pages.open.horizon_graphics": "Horizon 图形…",
+   "horizon.pages.open.shader_packs": "光影包…",
+   "horizon.studio.keyframe.save_error": "无法保存相机路径：%s",
+   "horizon.studio.topbar.close_replay": "✕ 关闭回放",
 diff --git a/crates/horizon-client/src/embed.rs b/crates/horizon-client/src/embed.rs
 new file mode 100644
 index 00000000..bed9b37f
@@ -741,7 +1200,7 @@ index c2c187d0..670575e7 100644
      horizon_hooks::engine::shutdown();
      logging::flush();
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 768591ac..3b0dc88f 100644
+index 768591ac..d4c745ad 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -152,12 +152,21 @@ pub(crate) use inventory_add::{inventory_add, place_whole_in_empty};
@@ -821,6 +1280,36 @@ index 768591ac..3b0dc88f 100644
      let game = start_game(
          &resources,
          loaded.pack,
+diff --git a/crates/horizon-client/src/game/interface/hud.rs b/crates/horizon-client/src/game/interface/hud.rs
+index d72050c5..d00f9551 100644
+--- a/crates/horizon-client/src/game/interface/hud.rs
++++ b/crates/horizon-client/src/game/interface/hud.rs
+@@ -128,9 +128,11 @@ impl Game<'_> {
+         }
+         // The touch controls' keyboard button and the iOS shell's pointer are
+         // drawn over every screen, the prompts and the debug overlay included.
+-        self.touch.viewport(size[0], size[1]);
+-        if let Some(bounds) = self.keyboard_button_rect(batch.width, batch.height) {
+-            self.touch.draw_keyboard_overlay(batch, &self.gui.atlas, bounds);
++        if self.window.is_some() {
++            self.touch.viewport(size[0], size[1]);
++            if let Some(bounds) = self.keyboard_button_rect(batch.width, batch.height) {
++                self.touch.draw_keyboard_overlay(batch, &self.gui.atlas, bounds);
++            }
+         }
+         #[cfg(target_os = "ios")]
+         // Direct touches already update self.cursor. Only opt into the drawing
+@@ -843,6 +845,10 @@ impl Game<'_> {
+         if show_hud {
+             self.draw_pad_guide(batch, guide_from);
+         }
++        // Embedded Quartz host owns all on-screen touch controls and keyboard UI.
++        if self.window.is_none() {
++            return;
++        }
+         // The touch HUD draws over the HUD and the open screen: the on-screen controls,
+         // the touchpad, the pixel inventory, and the touch menus' pointer and ESC box.
+         if self.screen == Screen::Playing
 diff --git a/crates/horizon-client/src/game/interface/render_settings.rs b/crates/horizon-client/src/game/interface/render_settings.rs
 index 12ad472c..f4058b55 100644
 --- a/crates/horizon-client/src/game/interface/render_settings.rs
@@ -1070,11 +1559,42 @@ index 77776432..ce8d9016 100644
  pub mod game;
  /// The deterministic commands microbenchmark harness, for its example only:
  /// not part of the shipped game or the mod surface.
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index 7fdbc0f1..0cd9596a 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -1058,7 +1058,7 @@ fn status(send: &ingress::Producer<Event>, text: &str) {
+ }
+ 
+ /// Shown when an online-mode server asks a client without an account to authenticate.
+-pub const NOT_SIGNED_IN: &str = "This server is in online mode. Sign in with your Microsoft account in the NCLR launcher to join it.";
++pub const NOT_SIGNED_IN: &str = "This server is in online mode. Sign in with your Microsoft account in Quartz Launcher to join it.";
+ 
+ /// A translation, or the key itself (Language.getOrDefault).
+ fn tr(lang: &Language, key: &str) -> String {
+diff --git a/crates/horizon-client/src/title/draw.rs b/crates/horizon-client/src/title/draw.rs
+index e6ef1404..3f277a25 100644
+--- a/crates/horizon-client/src/title/draw.rs
++++ b/crates/horizon-client/src/title/draw.rs
+@@ -394,7 +394,7 @@ impl Title {
+                         ];
+                     }
+                 }
+-                let version = format!("NCLR {} (Rust)", horizon_core::VANILLA_VERSION);
++                let version = format!("Horizon {} (Quartz)", horizon_core::VANILLA_VERSION);
+                 batch.text(atlas, &version, 2.0, h - 10.0, u32::MAX, true);
+                 // A nightly names its build in the top-left corner, the one spot no button reaches at any GUI
+                 // scale, so screenshots and reports say which build they come from.
 diff --git a/crates/horizon-client/src/title/preset_buttons.rs b/crates/horizon-client/src/title/preset_buttons.rs
-index b5e91296..bc9b58e0 100644
+index b5e91296..7f87288c 100644
 --- a/crates/horizon-client/src/title/preset_buttons.rs
 +++ b/crates/horizon-client/src/title/preset_buttons.rs
-@@ -155,7 +155,7 @@ impl Title {
+@@ -151,11 +151,11 @@ impl Title {
+                         cx + 2.0,
+                         y + 96.0 + shift,
+                         98.0,
+-                        &if cfg!(target_os = "ios") {
++                        &if cfg!(any(target_os = "ios", target_os = "android")) {
                              if lang::code().starts_with("zh") {
                                  "返回启动器".to_owned()
                              } else {
@@ -1083,6 +1603,36 @@ index b5e91296..bc9b58e0 100644
                              }
                          } else {
                              lang::get_or("menu.quit", "Quit Game")
+diff --git a/crates/horizon-client/src/ui_theme.rs b/crates/horizon-client/src/ui_theme.rs
+index d44a8b92..a14ddb70 100644
+--- a/crates/horizon-client/src/ui_theme.rs
++++ b/crates/horizon-client/src/ui_theme.rs
+@@ -773,14 +773,14 @@ fn wordmark(atlas: &HudAtlas, batch: &mut HudBatch) {
+     let small = (size * 0.25).clamp(micro(), 18.0);
+     let block = size * 1.45 + small * 0.6 + small * 1.5;
+     let top = (ui.h - block) / 2.0;
+-    ui.text_centered(Face::SemiBold, size, ui.w / 2.0, top, BOOT_TEXT, "NCLR");
++    ui.text_centered(Face::SemiBold, size, ui.w / 2.0, top, BOOT_TEXT, "Horizon");
+     ui.text_centered(
+         Face::Mono,
+         small,
+         ui.w / 2.0,
+         top + size * 1.45 + small * 0.6,
+         BOOT_LOG,
+-        "NativeCraft Launcher",
++        "Quartz Launcher",
+     );
+     ui.finish();
+ }
+@@ -798,7 +798,7 @@ pub fn draw_boot_log(atlas: &HudAtlas, batch: &mut HudBatch, logs: &[String]) {
+     let mut y = ui.h - pad - line;
+     let mut drawn = 0;
+     'lines: for text in logs.iter().rev() {
+-        let display = text.replace("Horizon:", "NCLR:").replace("Horizon ", "NCLR ");
++        let display = text.to_owned();
+         let chunks = wrapping_lines(&ui, Face::Mono, size, &display, max_w);
+         for chunk in chunks.iter().rev() {
+             if drawn == max_rows {
 diff --git a/crates/horizon-game/src/lib.rs b/crates/horizon-game/src/lib.rs
 index 34c1a496..d1a79f95 100644
 --- a/crates/horizon-game/src/lib.rs

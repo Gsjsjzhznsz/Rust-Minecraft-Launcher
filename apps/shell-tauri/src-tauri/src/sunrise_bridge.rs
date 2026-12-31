@@ -20,13 +20,15 @@ extern "C" {
     fn quartz_ios_redirect_stderr(path: *const c_char);
     fn quartz_ios_set_log_file(path: *const c_char);
     fn quartz_ios_ensure_dyldlv(err_buf: *mut c_char, err_cap: c_int) -> c_int;
+    fn quartz_sunrise_ui_set_engine_handle(handle: *mut c_void);
 }
 
 mod embed_ffi {
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_int, c_void};
-    use std::path::Path;
-    use std::sync::OnceLock;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
 
     unsafe extern "C" {
         fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
@@ -34,7 +36,7 @@ mod embed_ffi {
         fn dlerror() -> *const c_char;
     }
     const RTLD_NOW: c_int = 2;
-    const RTLD_GLOBAL: c_int = 8;
+    const RTLD_LOCAL: c_int = 4;
 
     pub type FnStart = unsafe extern "C" fn(
         *const c_char,
@@ -56,7 +58,9 @@ mod embed_ffi {
     pub type FnFocus = unsafe extern "C" fn(c_int);
     pub type FnSetLogFile = unsafe extern "C" fn(*const c_char) -> c_int;
 
+    #[derive(Clone, Copy)]
     pub struct SunriseEmbedApi {
+        pub handle: *mut c_void,
         pub start: FnStart,
         pub stop: FnStop,
         pub status: FnStatus,
@@ -67,16 +71,26 @@ mod embed_ffi {
         pub focus: FnFocus,
         pub set_log_file: FnSetLogFile,
     }
+    unsafe impl Send for SunriseEmbedApi {}
+    unsafe impl Sync for SunriseEmbedApi {}
 
-    static API: OnceLock<SunriseEmbedApi> = OnceLock::new();
+    static APIS: OnceLock<Mutex<HashMap<PathBuf, SunriseEmbedApi>>> = OnceLock::new();
+    static ACTIVE: OnceLock<Mutex<Option<SunriseEmbedApi>>> = OnceLock::new();
 
-    pub fn loaded() -> Option<&'static SunriseEmbedApi> {
-        API.get()
+    pub fn loaded() -> Option<SunriseEmbedApi> {
+        ACTIVE.get().and_then(|m| m.lock().ok()).and_then(|g| *g)
     }
 
-    pub fn load(dylib_path: &Path) -> Result<&'static SunriseEmbedApi, String> {
-        if let Some(api) = API.get() {
-            return Ok(api);
+    pub fn load(dylib_path: &Path) -> Result<SunriseEmbedApi, String> {
+        let cache = APIS.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some(&api) = guard.get(dylib_path) {
+                unsafe { super::quartz_sunrise_ui_set_engine_handle(api.handle) };
+                if let Ok(mut act) = ACTIVE.get_or_init(|| Mutex::new(None)).lock() {
+                    *act = Some(api);
+                }
+                return Ok(api);
+            }
         }
         let mut err_buf = vec![0u8; 512];
         let lv_rc = unsafe {
@@ -86,11 +100,11 @@ mod embed_ffi {
             let msg = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) }
                 .to_string_lossy()
                 .into_owned();
-            return Err(format!("启动 Sunrise 前 DyldLVBypass 准备失败({lv_rc})：{msg}"));
+            return Err(format!("启动 Rust 26.3 引擎前 DyldLVBypass 准备失败({lv_rc})：{msg}"));
         }
         let cpath = CString::new(dylib_path.to_string_lossy().as_bytes())
             .map_err(|_| "libsunrise_embed.dylib 路径含非法字节".to_string())?;
-        let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+        let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
         if handle.is_null() {
             let err = unsafe {
                 let p = dlerror();
@@ -113,6 +127,7 @@ mod embed_ffi {
             }};
         }
         let api = SunriseEmbedApi {
+            handle,
             start: sym!("sunrise_embed_start"),
             stop: sym!("sunrise_embed_stop"),
             status: sym!("sunrise_embed_status"),
@@ -123,8 +138,14 @@ mod embed_ffi {
             focus: sym!("sunrise_embed_focus"),
             set_log_file: sym!("sunrise_embed_set_log_file"),
         };
-        let _ = API.set(api);
-        Ok(API.get().unwrap())
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(dylib_path.to_path_buf(), api);
+        }
+        unsafe { super::quartz_sunrise_ui_set_engine_handle(api.handle) };
+        if let Ok(mut act) = ACTIVE.get_or_init(|| Mutex::new(None)).lock() {
+            *act = Some(api);
+        }
+        Ok(api)
     }
 }
 
@@ -184,9 +205,11 @@ pub async fn sunrise_embed_launch(
     }
     if let Some(session_path) = quartz_core::sunrise::write_sunrise_session_file(&home) {
         std::env::set_var("HORIZON_SESSION_FILE", &session_path);
-        crate::launcher_log("[SUNRISE-iOS] synced Microsoft session file (HORIZON_SESSION_FILE)");
+        std::env::set_var("SUNRISE_SESSION_FILE", &session_path);
+        crate::launcher_log("[SUNRISE-iOS] synced Microsoft session file");
     } else {
         std::env::remove_var("HORIZON_SESSION_FILE");
+        std::env::remove_var("SUNRISE_SESSION_FILE");
     }
     let migrated_mods = quartz_core::sunrise::sync_sunrise_mods(&game_dir);
     if migrated_mods > 0 {
@@ -232,12 +255,18 @@ pub async fn sunrise_embed_launch(
     .await
     .map_err(|e| format!("Rust 26.3 iOS 引擎下载失败：{e}"))?;
     let horizon_std = engine_dir.join("horizon-wasm-std.wasm");
+    let sunrise_std = engine_dir.join("sunrise-wasm-std.wasm");
     let horizon_std_dir = engine_dir.join("horizon-wasm-std");
     if horizon_std_dir.join("manifest.json").is_file() {
         std::env::set_var("HORIZON_WASM_STD_DIR", &horizon_std_dir);
+    } else {
+        std::env::remove_var("HORIZON_WASM_STD_DIR");
     }
     if horizon_std.is_file() {
         std::env::set_var("HORIZON_WASM_STD", &horizon_std);
+    }
+    if sunrise_std.is_file() {
+        std::env::set_var("SUNRISE_WASM_STD", &sunrise_std);
     }
     crate::launcher_log(&format!(
         "[RUSTMC-iOS] wasm-std dir={}({}) fallback={}({})",

@@ -193,10 +193,12 @@ fn android_launch(resources: &str, home: &str, game_dir: &str) -> Result<(), Str
         // v0.2.78 宿主复用：resources/home/game_dir 三路径 extras
         // （GameSunriseActivity.startEngine → nativeStart 直用；兜底
         // NativeActivity 路径仍读 sunrise-launch.json 镜像，互不干扰）。
+        let engine_subdir = quartz_core::sunrise::active_engine().android_subdir();
         for (k, v) in [
             ("resources", resources),
             ("home", home),
             ("game_dir", game_dir),
+            ("engine_dir", engine_subdir),
         ] {
             let jk = env
                 .new_string(k)

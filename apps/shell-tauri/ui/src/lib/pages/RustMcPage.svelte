@@ -118,6 +118,29 @@
     accountsState.list.find((a) => a.active) ?? accountsState.list[0] ?? null,
   );
 
+  /* ---- 双引擎核心选择（Horizon 26.3 / Sunrise 26.3） ---- */
+  let rustEngine = $state<"horizon" | "sunrise">("horizon");
+  let engineSwitching = $state(false);
+
+  async function selectRustEngine(next: "horizon" | "sunrise") {
+    if (next === rustEngine || phase !== "idle" || engineSwitching) return;
+    engineSwitching = true;
+    try {
+      const saved = await invoke<string>("sunrise_set_engine", { engine: next });
+      rustEngine = saved === "sunrise" ? "sunrise" : "horizon";
+      toast(
+        rustEngine === "horizon"
+          ? "已切换至 Horizon 26.3 引擎"
+          : "已切换至 Sunrise 26.3 经典引擎",
+        "ok",
+      );
+    } catch (e) {
+      toast(`切换引擎失败：${String(e)}`, "err");
+    } finally {
+      engineSwitching = false;
+    }
+  }
+
   /* ---- 启动状态机 ---- */
   let phase = $state<"idle" | "configuring" | "starting" | "running" | "stopping">("idle");
   let stage = $state("");
@@ -531,6 +554,11 @@
 
   $effect(() => {
     setSubTitle("Rust 26.3 · 一键启动");
+    void invoke<string>("sunrise_get_engine")
+      .then((v) => {
+        rustEngine = v === "sunrise" ? "sunrise" : "horizon";
+      })
+      .catch(() => {});
     let disposed = false;
     const listen = async () => {
       try {
@@ -566,7 +594,30 @@
 <section class="page rust-page">
   <div class="rust-hero card panel">
     <h2 class="rust-title">Rust 26.3</h2>
-    <p class="rust-sub">原生 Rust 26.3 引擎 · 无 JVM · 无 JIT · 一键自动配置</p>
+    <p class="rust-sub">原生 Rust 26.3 双引擎 · 无 JVM · 无 JIT · 一键自动配置</p>
+
+    <div class="engine-switch" role="radiogroup" aria-label="Rust 26.3 引擎核心">
+      <button
+        type="button"
+        class="engine-opt"
+        class:active={rustEngine === "horizon"}
+        disabled={phase !== "idle" || engineSwitching}
+        onclick={() => selectRustEngine("horizon")}
+      >
+        <span class="engine-name">Horizon 26.3</span>
+        <span class="engine-desc">深度整合 · 多版本 WASM 模组</span>
+      </button>
+      <button
+        type="button"
+        class="engine-opt"
+        class:active={rustEngine === "sunrise"}
+        disabled={phase !== "idle" || engineSwitching}
+        onclick={() => selectRustEngine("sunrise")}
+      >
+        <span class="engine-name">Sunrise 26.3</span>
+        <span class="engine-desc">原版上游 · 经典引擎</span>
+      </button>
+    </div>
 
     {#if activeAccount}
       <div class="acct-pill">
@@ -1478,5 +1529,43 @@
     max-height: 76vh;
     object-fit: contain;
     border-radius: 8px;
+  }
+  .engine-switch {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+    max-width: 420px;
+    margin: 4px auto 8px;
+  }
+  .engine-opt {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+    background: var(--surface-2, rgba(255, 255, 255, 0.04));
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .engine-opt.active {
+    border-color: var(--accent, #7c9cff);
+    background: color-mix(in srgb, var(--accent, #7c9cff) 16%, transparent);
+  }
+  .engine-opt:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .engine-name {
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  .engine-desc {
+    font-size: 0.74rem;
+    opacity: 0.75;
   }
 </style>
