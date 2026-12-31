@@ -489,10 +489,37 @@ pub fn launch_in_process(
         if !plan.jvm_args.iter().any(|a| a.starts_with("-XX:ReservedCodeCacheSize=")) {
             plan.jvm_args.push("-XX:ReservedCodeCacheSize=128m".to_string());
         }
-        if !plan.jvm_args.iter().any(|a| a.contains("UseCodeCacheFlushing")) {
+        if plan.java_major <= 8 {
+            // OpenJDK 8 + TXM MirrorMappedCodeCache 下 G1GC (G1ParCopyClosure::do_oop_work)
+            // 会直接写入 RX CodeCache 触发 SIGBUS；兜底剔除 G1 与 CodeCacheFlushing 并切回 ParallelGC。
+            plan.jvm_args.retain(|a| {
+                let t = a.trim();
+                !(t == "-XX:+UseG1GC"
+                    || t.starts_with("-XX:G1")
+                    || t == "-XX:+UseStringDeduplication"
+                    || t == "-XX:+UseCodeCacheFlushing"
+                    || t.starts_with("-XX:ConcGCThreads="))
+            });
+            let has_other_gc = plan.jvm_args.iter().any(|a| {
+                matches!(
+                    a.trim(),
+                    "-XX:+UseParallelGC"
+                        | "-XX:+UseParallelOldGC"
+                        | "-XX:+UseSerialGC"
+                        | "-XX:+UseConcMarkSweepGC"
+                )
+            });
+            if !has_other_gc {
+                plan.jvm_args.push("-XX:+UseParallelGC".to_string());
+            }
+        } else if !plan.jvm_args.iter().any(|a| a.contains("UseCodeCacheFlushing")) {
             plan.jvm_args.push("-XX:+UseCodeCacheFlushing".to_string());
         }
-        let mirror_line = "[quartz-ios] iOS 26+ FORCE_MIRRORED: 已注入 -XX:+MirrorMappedCodeCache (CodeCache 64m/128m + Flushing)";
+        let mirror_line = if plan.java_major <= 8 {
+            "[quartz-ios] iOS 26+ FORCE_MIRRORED (JRE 8): 已注入 -XX:+MirrorMappedCodeCache (CodeCache 64m/128m, ParallelGC 安全模式)"
+        } else {
+            "[quartz-ios] iOS 26+ FORCE_MIRRORED: 已注入 -XX:+MirrorMappedCodeCache (CodeCache 64m/128m + Flushing)"
+        };
         if let Ok(mut guard) = log_file.lock() {
             if let Some(f) = guard.as_mut() {
                 let _ = writeln!(f, "{mirror_line}");

@@ -2142,6 +2142,8 @@ static NSDictionary *q_ios_default_layout(void) {
 }
 
 - (void)refreshVisibility {
+    BOOL hwAutoHidden = (!_editMode) && [[QuartzGameControllerManager shared] shouldAutoHideTouchControls];
+    BOOL effectiveHidden = (_guiHidden || hwAutoHidden) && !_editMode;
     for (UIView *v in _items) {
         NSString *vis = @"both";
         NSString *lid = nil;
@@ -2155,7 +2157,7 @@ static NSDictionary *q_ios_default_layout(void) {
             vis = [v.layer valueForKey:@"quartzVis"] ?: @"game";
             lid = [v.layer valueForKey:@"quartzLayer"];
         }
-        if (_guiHidden && !isGuiToggle) {
+        if (hwAutoHidden || (_guiHidden && !isGuiToggle)) {
             v.hidden = YES;
             continue;
         }
@@ -2164,7 +2166,13 @@ static NSDictionary *q_ios_default_layout(void) {
         v.hidden = !(layerOk && modeOk);
     }
     if (_hotbarTapBar) {
-        _hotbarTapBar.hidden = (!_isGrabbed || _guiHidden || _editMode);
+        _hotbarTapBar.hidden = (!_isGrabbed || effectiveHidden || _editMode);
+    }
+    if (_menuBall) {
+        _menuBall.controlsHidden = effectiveHidden;
+        if (!_menuOpen && !_ballDragging) {
+            _menuBall.alpha = hwAutoHidden ? 0.26 : (_ballTucked ? 0.35 : 0.92);
+        }
     }
 }
 

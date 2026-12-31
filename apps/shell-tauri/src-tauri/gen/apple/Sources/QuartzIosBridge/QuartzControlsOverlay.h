@@ -43,6 +43,7 @@ void quartz_ios_sdl3_send_text(const char *utf8);
 - (void)reloadLayout;
 - (void)setGrabbed:(BOOL)grabbed;
 - (void)syncVirtualMouseBadge:(BOOL)enabled;
+- (void)refreshVisibility;
 
 @end
 
