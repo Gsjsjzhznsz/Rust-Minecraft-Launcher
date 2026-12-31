@@ -3,6 +3,7 @@
   import {
     setSubTitle,
     toast,
+    envState,
     mpState,
     refreshMultiplayer,
     mpToggle,
@@ -26,9 +27,18 @@
      直连模式（沙箱双节点 E2E PASS）——房主 PC 跑官方 EasyTier（TUN），平板侧
      免 VPN 权限，游戏内直连 127.0.0.1:<本地端口>。 */
 
+  const isIos = $derived(
+    envState.meta?.os === "ios" ||
+      (typeof navigator !== "undefined" &&
+        (/iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+          (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)))
+  );
+
   $effect(() => {
     setSubTitle("");
-    void refreshMultiplayer();
+    if (!isIos) {
+      void refreshMultiplayer();
+    }
   });
 
   /* 沙箱内验证过的关键事实（写进教程，防拍脑袋文案）：
@@ -90,7 +100,7 @@
   let autoInit = $state(false);
 
   $effect(() => {
-    if (autoInit) return;
+    if (autoInit || isIos) return;
     autoInit = true;
     void quartzDispatch<AutoMultiplayerStatus>("multiplayer.status")
       .then((res) => { autoSession = res?.session ?? null; })
@@ -182,6 +192,32 @@
 </script>
 
 <section class="page">
+  {#if isIos}
+    <div class="card panel rise" style="--i:0;max-width:760px;margin:0 auto">
+      <div class="card-title-row">
+        <Icon name="spark" />
+        <h3>iOS 联机说明</h3>
+        <span class="badge badge-dim">沙盒限制</span>
+      </div>
+      <p class="page-sub" style="margin-top:8px">
+        EasyTier 异地组网依赖独立子进程与虚拟网卡（TUN），受 iOS 沙盒机制限制无法在 iOS 上直接运行。
+      </p>
+      <div class="kv-list" style="margin-top:12px">
+        <div class="kv">
+          <span class="kv-key">局域网联机</span>
+          <span class="kv-val">与好友处于同一 Wi-Fi 时，可直接在游戏内「多人游戏」加入局域网世界或输入局域网 IP:端口直连。</span>
+        </div>
+        <div class="kv">
+          <span class="kv-key">公网服务器</span>
+          <span class="kv-val">Java 版与 Rust 26.3（Horizon / Sunrise）均支持直接连接公网服务器地址。</span>
+        </div>
+        <div class="kv">
+          <span class="kv-key">Horizon / Sunrise 联机</span>
+          <span class="kv-val">Rust 26.3 引擎内置 Play with Friends 与服务器列表，无需额外配置组网核心。</span>
+        </div>
+      </div>
+    </div>
+  {:else}
   <div class="mp-layout rise" style="--i:0">
     <!-- TutorialMenu（参照实现 weight .5）：SecondaryTabRow + 分页内容 -->
     <div class="card panel mp-tutorial">
@@ -410,6 +446,7 @@
       </details>
     </div>
   </div>
+  {/if}
 </section>
 
 <style>

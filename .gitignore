@@ -47,3 +47,6 @@ target/
 
 # NCLR Horizon 26.3 引擎源码（SHA-256 仓库，由 scripts/fetch-nclr.sh 拉取）
 third_party/nclr-horizon/
+
+# 历史发布说明草稿（统一走 GitHub Releases，不堆在根目录）
+release_notes_v*.md

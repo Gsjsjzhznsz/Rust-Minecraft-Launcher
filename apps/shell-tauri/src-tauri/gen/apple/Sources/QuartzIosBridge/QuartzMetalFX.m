@@ -1,4 +1,5 @@
 #import "QuartzMetalFX.h"
+#import "QuartzLifecycle.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
@@ -1344,6 +1345,9 @@ static UIWindow *quartz_find_key_window(void) {
 }
 
 - (nullable id<CAMetalDrawable>)nextDrawable {
+    if (quartz_ios_is_in_background()) {
+        return nil;
+    }
     if (![self quartzNeedsProxy]) {
         return [super nextDrawable];
     }
@@ -1376,6 +1380,10 @@ static UIWindow *quartz_find_key_window(void) {
 - (void)quartzPresentProxyStandalone:(id<CAMetalDrawable>)proxy
                         origSelector:(SEL)origSel
                              timeArg:(CFTimeInterval)timeArg {
+    if (quartz_ios_is_in_background()) {
+        [self quartzResetUpscaleHistory];
+        return;
+    }
     if (![proxy isKindOfClass:[QuartzMetalFXProxyDrawable class]]) return;
     id<MTLDevice> device = self.device ?: MTLCreateSystemDefaultDevice();
     if (!device) return;
@@ -1518,6 +1526,10 @@ static UIWindow *quartz_find_key_window(void) {
                     onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf
                        origSelector:(SEL)origSel
                             timeArg:(CFTimeInterval)timeArg {
+    if (quartz_ios_is_in_background()) {
+        [self quartzResetUpscaleHistory];
+        return;
+    }
     id<MTLDevice> device = cmdBuf.device ?: self.device;
     if (!device) return;
     if (self.framebufferOnly) {

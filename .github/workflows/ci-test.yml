@@ -1,0 +1,50 @@
+name: Rust Unit Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-test.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-test.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: rust-unit-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quartz-core-tests:
+    name: cargo test (quartz-core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Run quartz-core unit tests
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_IDLE_TIMEOUT: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo test -p quartz-core --lib -- --test-threads=1
+
+      - name: Print sccache stats
+        if: always()
+        run: sccache --show-stats || true
