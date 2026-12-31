@@ -37,6 +37,8 @@ import java.util.Map;
 public final class QuartzIosCompatAgent implements ClassFileTransformer {
     private static final String TARGET_MACOS_UTIL = "com/mojang/blaze3d/platform/MacosUtil";
     private static final String TARGET_NARRATOR_OSX = "com/mojang/text2speech/NarratorOSX";
+    private static final String TARGET_OBJC_NSOBJECT = "ca/weblite/objc/NSObject";
+    private static final String TARGET_OBJC_RUNTIME_UTILS = "ca/weblite/objc/RuntimeUtils";
     private static final String TARGET_ASM_CLASS_READER = "org/objectweb/asm/ClassReader";
     private static final int ACC_STATIC = 0x0008;
 
@@ -164,9 +166,12 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
                 return null;
             }
         }
-        if (TARGET_NARRATOR_OSX.equals(className)) {
+        if (TARGET_NARRATOR_OSX.equals(className)
+                || TARGET_OBJC_NSOBJECT.equals(className)
+                || TARGET_OBJC_RUNTIME_UTILS.equals(className)) {
             try {
-                byte[] patched = neutralizeNarratorOsx(classfileBuffer);
+                boolean stubClinit = TARGET_OBJC_RUNTIME_UTILS.equals(className);
+                byte[] patched = neutralizeObjcClass(classfileBuffer, stubClinit);
                 logDiag("[quartz-ios-agent] neutralized " + className + " for iOS");
                 return patched;
             } catch (Throwable t) {
@@ -376,7 +381,7 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
      * destroy avoids loading java-objc-bridge entirely while keeping active()
      * returning false.
      */
-    static byte[] neutralizeNarratorOsx(byte[] raw) throws IOException {
+    static byte[] neutralizeObjcClass(byte[] raw, boolean stubClinit) throws IOException {
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(raw));
         ByteArrayOutputStream baos = new ByteArrayOutputStream(raw.length);
         DataOutputStream out = new DataOutputStream(baos);
@@ -481,12 +486,13 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
 
             String name = (nameIdx > 0 && nameIdx < cpCount) ? utf8[nameIdx] : null;
             String desc = (descIdx > 0 && descIdx < cpCount) ? utf8[descIdx] : null;
-            boolean isObjectNoArgInit = "<init>".equals(name)
-                    && "()V".equals(desc)
-                    && "java/lang/Object".equals(superName);
-            byte[] stub = (!"<clinit>".equals(name) && !"<init>".equals(name) && desc != null)
-                    ? stubCodeForDescriptorOrNull(desc)
-                    : null;
+            boolean isInit = "<init>".equals(name);
+            boolean isClinitStub = stubClinit && "<clinit>".equals(name);
+            byte[] stub = isClinitStub
+                    ? new byte[] { (byte) 0xB1 }
+                    : ((!"<clinit>".equals(name) && !isInit && desc != null)
+                        ? stubCodeForDescriptorOrNull(desc)
+                        : null);
 
             int attrCount = in.readUnsignedShort();
             out.writeShort(attrCount);
@@ -496,20 +502,22 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
                 byte[] attrData = readExact(in, attrLen);
                 String attrName = (attrNameIdx > 0 && attrNameIdx < cpCount) ? utf8[attrNameIdx] : null;
                 out.writeShort(attrNameIdx);
-                if (isObjectNoArgInit && "Code".equals(attrName) && attrData.length >= 12) {
+                if (isInit && "Code".equals(attrName) && attrData.length >= 12) {
+                    int origMaxStack = ((attrData[0] & 0xFF) << 8) | (attrData[1] & 0xFF);
+                    int origMaxLocals = ((attrData[2] & 0xFF) << 8) | (attrData[3] & 0xFF);
                     int origCodeLen = ((attrData[4] & 0xFF) << 24)
                             | ((attrData[5] & 0xFF) << 16)
                             | ((attrData[6] & 0xFF) << 8)
                             | (attrData[7] & 0xFF);
-                    if (origCodeLen >= 4 && attrData.length >= 8 + origCodeLen
-                            && attrData[8] == (byte) 0x2A && attrData[9] == (byte) 0xB7) {
-                        byte[] initCode = new byte[] {
-                            attrData[8], attrData[9], attrData[10], attrData[11], (byte) 0xB1
-                        };
+                    int superEnd = findSimpleSuperInitEnd(attrData, 8, origCodeLen);
+                    if (superEnd > 0) {
+                        byte[] initCode = new byte[superEnd + 1];
+                        System.arraycopy(attrData, 8, initCode, 0, superEnd);
+                        initCode[superEnd] = (byte) 0xB1; // return
                         ByteArrayOutputStream codeBuf = new ByteArrayOutputStream();
                         DataOutputStream codeOut = new DataOutputStream(codeBuf);
-                        codeOut.writeShort(1); // max_stack
-                        codeOut.writeShort(1); // max_locals (this)
+                        codeOut.writeShort(Math.max(origMaxStack, 2));
+                        codeOut.writeShort(Math.max(origMaxLocals, 1));
                         codeOut.writeInt(initCode.length);
                         codeOut.write(initCode);
                         codeOut.writeShort(0); // exception_table_length
@@ -544,6 +552,38 @@ public final class QuartzIosCompatAgent implements ClassFileTransformer {
         // class attributes
         copyAttributes(in, out);
         return baos.toByteArray();
+    }
+
+    /**
+     * Finds the byte offset immediately after the first invokespecial (0xB7)
+     * in a constructor's bytecode if only simple argument-loading opcodes
+     * precede it. Supports super(), super("NSObject"), super(arg1, ...), etc.
+     * Returns -1 if any control-flow or unrecognized opcode is encountered.
+     */
+    private static int findSimpleSuperInitEnd(byte[] attrData, int codeStart, int codeLen) {
+        if (codeLen < 4 || attrData.length < codeStart + codeLen) {
+            return -1;
+        }
+        int pc = 0;
+        while (pc < codeLen) {
+            int op = attrData[codeStart + pc] & 0xFF;
+            if (op == 0xB7) { // invokespecial (3 bytes)
+                return (pc + 3 <= codeLen) ? (pc + 3) : -1;
+            }
+            if ((op >= 0x01 && op <= 0x0F) // aconst_null, iconst..dconst
+                    || (op >= 0x1A && op <= 0x2D)) { // iload_0..aload_3
+                pc += 1;
+            } else if (op == 0x10 || op == 0x12 || (op >= 0x15 && op <= 0x19)) {
+                // bipush, ldc, iload..aload
+                pc += 2;
+            } else if (op == 0x11 || op == 0x13 || op == 0x14) {
+                // sipush, ldc_w, ldc2_w
+                pc += 3;
+            } else {
+                return -1;
+            }
+        }
+        return -1;
     }
 
     private static byte[] stubCodeForDescriptorOrNull(String desc) {
