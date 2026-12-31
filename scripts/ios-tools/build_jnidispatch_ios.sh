@@ -81,6 +81,23 @@ mkdir -p "$HDR" "$PWD/cls"
 "$JAVAC_BIN" --release 8 -sourcepath jna/src -h "$HDR" -d "$PWD/cls" -nowarn -proc:none \
   $(find jna/src -name '*.java' -path '*com/sun/jna/*' ! -path '*/platform/*')
 
+# Legacy JNA tags (e.g. 4.4.0) have no native methods or @Native annotations in
+# Function.java, so javac -h omits com_sun_jna_Function.h (which javah used to
+# emit for static final int constants). Synthesize it directly from Function.java.
+if [ ! -f "$HDR/com_sun_jna_Function.h" ]; then
+  python3 - "$PWD/jna/src/com/sun/jna/Function.java" "$HDR/com_sun_jna_Function.h" <<'PYEOF'
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+text = open(src, encoding="utf-8").read()
+lines = ["#ifndef _Included_com_sun_jna_Function", "#define _Included_com_sun_jna_Function"]
+for m in re.finditer(r"\bstatic\s+final\s+int\s+([A-Z0-9_]+)\s*=\s*(0x[0-9a-fA-F]+|[0-9]+)\s*;", text):
+    name, val = m.group(1), int(m.group(2), 0)
+    lines.append(f"#define com_sun_jna_Function_{name} {val}L")
+lines.append("#endif")
+open(dst, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PYEOF
+fi
+
 # Generate libffi darwin_ios sources (no autotools needed for arm64 slice).
 # Legacy JNA tags (e.g. 4.4.0 for MC 1.12.2, ABI 5.1.0) ship libffi 3.1 whose
 # generator lacks modern iOS arm64 / tramp.c; fall back to JNA 5.13.0's libffi
