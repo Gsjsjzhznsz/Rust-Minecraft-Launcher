@@ -96,6 +96,24 @@
     { id: "high_fps", label: "高帧率低停顿" },
   ] as const;
   let showJvmTuneArgs = $state(false);
+  let showUpscaleAdvanced = $state(false);
+  const METALFX_COLOR_MODES = [
+    { id: "perceptual", label: "感知 (推荐)" },
+    { id: "linear", label: "线性" },
+    { id: "hdr", label: "HDR" },
+  ] as const;
+  function resetUpscaleAdvanced() {
+    void saveUpscaleSettings({
+      customRenderScale: null,
+      metalfxColorMode: "perceptual",
+      fsrRcasDenoise: true,
+      fgAntiJelly: 0.7,
+      fgFlowSmoothness: 0.65,
+      fgDisoccThreshold: 0.18,
+      fgHudProtection: 0.65,
+      fgMaxMotionPx: 48,
+    });
+  }
   const memPercent = $derived(((memSlider - 512) / (8192 - 512)) * 100);
   const memDirty = $derived(settingsState.memory > 0 && memSlider !== settingsState.memory);
 
@@ -641,6 +659,153 @@
                 onclick={() => void saveUpscaleSettings({ showOverlay: !settingsState.upscale.showOverlay })}
               >{settingsState.upscale.showOverlay ? "关闭" : "开启"}</button>
             </div>
+            <div class="kv kv-row" style="margin-top:10px">
+              <span class="kv-key">高级微调（MetalFX / FSR / 帧生成）</span>
+              <span class="kv-val">自定义渲染倍率、色彩空间、防果冻与光流参数</span>
+              <button
+                class="btn btn-sm btn-ghost"
+                onclick={() => (showUpscaleAdvanced = !showUpscaleAdvanced)}
+              >{showUpscaleAdvanced ? "收起" : "展开"}</button>
+            </div>
+            {#if showUpscaleAdvanced}
+              <div class="subcard" style="margin-top:8px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08)">
+                <div class="kv kv-row">
+                  <span class="kv-key">自定义渲染倍率</span>
+                  <span class="kv-val">
+                    {settingsState.upscale.customRenderScale != null
+                      ? `${Math.round(settingsState.upscale.customRenderScale * 100)}%（自定义）`
+                      : "跟随档位预设"}
+                  </span>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <input
+                      type="range"
+                      min="0.50"
+                      max="1.00"
+                      step="0.01"
+                      value={settingsState.upscale.customRenderScale ?? 0.67}
+                      onchange={(e) =>
+                        void saveUpscaleSettings({
+                          customRenderScale: Number((e.target as HTMLInputElement).value),
+                        })}
+                      style="width:120px"
+                    />
+                    {#if settingsState.upscale.customRenderScale != null}
+                      <button
+                        class="btn btn-sm btn-ghost"
+                        onclick={() => void saveUpscaleSettings({ customRenderScale: null })}
+                      >预设</button>
+                    {/if}
+                  </div>
+                </div>
+                <div class="kv kv-row" style="margin-top:8px">
+                  <span class="kv-key">MetalFX 色彩空间</span>
+                  <span class="kv-val">感知模式最适合 MC sRGB 画面</span>
+                </div>
+                <div class="chip-row">
+                  {#each METALFX_COLOR_MODES as m (m.id)}
+                    <button
+                      class="chip"
+                      class:active={(settingsState.upscale.metalfxColorMode ?? "perceptual") === m.id}
+                      onclick={() => void saveUpscaleSettings({ metalfxColorMode: m.id })}
+                    >{m.label}</button>
+                  {/each}
+                </div>
+                <div class="kv kv-row" style="margin-top:8px">
+                  <span class="kv-key">FSR / RCAS 锐化降噪</span>
+                  <span class="kv-val">{(settingsState.upscale.fsrRcasDenoise ?? true) ? "已开启（抑制锐化振铃噪点）" : "已关闭"}</span>
+                  <button
+                    class="btn btn-sm {(settingsState.upscale.fsrRcasDenoise ?? true) ? 'btn-primary' : 'btn-ghost'}"
+                    onclick={() =>
+                      void saveUpscaleSettings({
+                        fsrRcasDenoise: !(settingsState.upscale.fsrRcasDenoise ?? true),
+                      })}
+                  >{(settingsState.upscale.fsrRcasDenoise ?? true) ? "关闭" : "开启"}</button>
+                </div>
+                <div class="kv kv-row" style="margin-top:10px">
+                  <span class="kv-key">帧生成防果冻强度</span>
+                  <span class="kv-val">{Math.round((settingsState.upscale.fgAntiJelly ?? 0.7) * 100)}%</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={settingsState.upscale.fgAntiJelly ?? 0.7}
+                    onchange={(e) =>
+                      void saveUpscaleSettings({
+                        fgAntiJelly: Number((e.target as HTMLInputElement).value),
+                      })}
+                    style="width:140px"
+                  />
+                </div>
+                <div class="kv kv-row" style="margin-top:8px">
+                  <span class="kv-key">光流平滑度（抑制方块扭曲）</span>
+                  <span class="kv-val">{Math.round((settingsState.upscale.fgFlowSmoothness ?? 0.65) * 100)}%</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={settingsState.upscale.fgFlowSmoothness ?? 0.65}
+                    onchange={(e) =>
+                      void saveUpscaleSettings({
+                        fgFlowSmoothness: Number((e.target as HTMLInputElement).value),
+                      })}
+                    style="width:140px"
+                  />
+                </div>
+                <div class="kv kv-row" style="margin-top:8px">
+                  <span class="kv-key">遮挡/重影回退阈值</span>
+                  <span class="kv-val">{(settingsState.upscale.fgDisoccThreshold ?? 0.18).toFixed(2)}（越低越防重影）</span>
+                  <input
+                    type="range"
+                    min="0.08"
+                    max="0.40"
+                    step="0.02"
+                    value={settingsState.upscale.fgDisoccThreshold ?? 0.18}
+                    onchange={(e) =>
+                      void saveUpscaleSettings({
+                        fgDisoccThreshold: Number((e.target as HTMLInputElement).value),
+                      })}
+                    style="width:140px"
+                  />
+                </div>
+                <div class="kv kv-row" style="margin-top:8px">
+                  <span class="kv-key">HUD 与准星保护灵敏度</span>
+                  <span class="kv-val">{Math.round((settingsState.upscale.fgHudProtection ?? 0.65) * 100)}%</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={settingsState.upscale.fgHudProtection ?? 0.65}
+                    onchange={(e) =>
+                      void saveUpscaleSettings({
+                        fgHudProtection: Number((e.target as HTMLInputElement).value),
+                      })}
+                    style="width:140px"
+                  />
+                </div>
+                <div class="kv kv-row" style="margin-top:8px">
+                  <span class="kv-key">单帧最大位移上限</span>
+                  <span class="kv-val">{settingsState.upscale.fgMaxMotionPx ?? 48} px（防甩视角撕裂）</span>
+                  <input
+                    type="range"
+                    min="16"
+                    max="96"
+                    step="4"
+                    value={settingsState.upscale.fgMaxMotionPx ?? 48}
+                    onchange={(e) =>
+                      void saveUpscaleSettings({
+                        fgMaxMotionPx: Number((e.target as HTMLInputElement).value),
+                      })}
+                    style="width:140px"
+                  />
+                </div>
+                <div style="margin-top:10px;display:flex;justify-content:flex-end">
+                  <button class="btn btn-sm btn-ghost" onclick={resetUpscaleAdvanced}>恢复默认高级参数</button>
+                </div>
+              </div>
+            {/if}
           {/if}
           <p class="hint">修改后将在下次启动游戏或 Sunrise 引擎时生效；关闭状态下完全零开销透传。</p>
         </div>

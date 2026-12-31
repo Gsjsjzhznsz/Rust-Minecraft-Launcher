@@ -64,6 +64,28 @@ impl UpscaleQuality {
     }
 }
 
+fn default_metalfx_color_mode() -> String {
+    "perceptual".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_fg_anti_jelly() -> f32 {
+    0.70
+}
+fn default_fg_flow_smoothness() -> f32 {
+    0.65
+}
+fn default_fg_disocc_threshold() -> f32 {
+    0.18
+}
+fn default_fg_hud_protection() -> f32 {
+    0.65
+}
+fn default_fg_max_motion_px() -> u32 {
+    48
+}
+
 /// 持久化超分与实验性帧生成配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -79,6 +101,30 @@ pub struct UpscaleConfig {
     /// 是否显示 FX 实时监测叠加层（分辨率 / 原始 FPS / 插帧 FPS / 门控状态）。
     #[serde(default)]
     pub show_overlay: bool,
+    /// 自定义内部渲染倍率（0.50..=1.00，`None` 表示使用 quality 档位预设）。
+    #[serde(default)]
+    pub custom_render_scale: Option<f32>,
+    /// MetalFX 色彩处理模式（"perceptual" | "linear" | "hdr"，默认 "perceptual"）。
+    #[serde(default = "default_metalfx_color_mode")]
+    pub metalfx_color_mode: String,
+    /// FSR 3.1 / RCAS 锐化降噪防振铃开关（默认开启）。
+    #[serde(default = "default_true")]
+    pub fsr_rcas_denoise: bool,
+    /// 帧生成防果冻/邻域钳制强度（0.0..=1.0，默认 0.70；越高越稳、果冻越少）。
+    #[serde(default = "default_fg_anti_jelly")]
+    pub fg_anti_jelly: f32,
+    /// 帧生成光流平滑度（0.0..=1.0，默认 0.65；越高重复方块纹理越不易扭曲）。
+    #[serde(default = "default_fg_flow_smoothness")]
+    pub fg_flow_smoothness: f32,
+    /// 帧生成遮挡/色差回退阈值（0.08..=0.40，默认 0.18；越低越保守防重影）。
+    #[serde(default = "default_fg_disocc_threshold")]
+    pub fg_disocc_threshold: f32,
+    /// 帧生成 HUD / 准星静态保护灵敏度（0.0..=1.0，默认 0.65）。
+    #[serde(default = "default_fg_hud_protection")]
+    pub fg_hud_protection: f32,
+    /// 帧生成单帧最大光流位移上限（像素，16..=96，默认 48；防止快速甩视角撕裂）。
+    #[serde(default = "default_fg_max_motion_px")]
+    pub fg_max_motion_px: u32,
 }
 
 impl Default for UpscaleConfig {
@@ -90,15 +136,45 @@ impl Default for UpscaleConfig {
             frame_gen: false,
             frame_gen_min_fps: 30,
             show_overlay: false,
+            custom_render_scale: None,
+            metalfx_color_mode: default_metalfx_color_mode(),
+            fsr_rcas_denoise: true,
+            fg_anti_jelly: default_fg_anti_jelly(),
+            fg_flow_smoothness: default_fg_flow_smoothness(),
+            fg_disocc_threshold: default_fg_disocc_threshold(),
+            fg_hud_protection: default_fg_hud_protection(),
+            fg_max_motion_px: default_fg_max_motion_px(),
         }
     }
 }
 
 impl UpscaleConfig {
+    /// 实际生效的内部渲染倍率（优先自定义滑块，否则走质量档预设）。
+    pub fn effective_render_scale(&self) -> f32 {
+        match self.custom_render_scale {
+            Some(s) if s.is_finite() => s.clamp(0.50, 1.00),
+            _ => self.quality.render_scale(),
+        }
+    }
+
     /// 规范化边界值。
     pub fn normalized(mut self) -> Self {
         self.sharpness = self.sharpness.clamp(0.0, 1.0);
         self.frame_gen_min_fps = self.frame_gen_min_fps.clamp(15, 120);
+        self.custom_render_scale = self
+            .custom_render_scale
+            .filter(|v| v.is_finite())
+            .map(|v| (v.clamp(0.50, 1.00) * 100.0).round() / 100.0);
+        let mode = self.metalfx_color_mode.trim().to_ascii_lowercase();
+        self.metalfx_color_mode = match mode.as_str() {
+            "linear" | "hdr" | "perceptual" => mode,
+            _ => "perceptual".to_string(),
+        };
+        self.fg_anti_jelly = self.fg_anti_jelly.clamp(0.0, 1.0);
+        self.fg_flow_smoothness = self.fg_flow_smoothness.clamp(0.0, 1.0);
+        self.fg_disocc_threshold = self.fg_disocc_threshold.clamp(0.08, 0.40);
+        self.fg_hud_protection = self.fg_hud_protection.clamp(0.0, 1.0);
+        self.fg_max_motion_px = self.fg_max_motion_px.clamp(16, 96);
         self
     }
 
@@ -146,7 +222,7 @@ impl UpscaleConfig {
             ("QUARTZ_UPSCALE_BACKEND", backend_str.to_string()),
             (
                 "QUARTZ_UPSCALE_SCALE",
-                format!("{:.3}", norm.quality.render_scale()),
+                format!("{:.3}", norm.effective_render_scale()),
             ),
             (
                 "QUARTZ_UPSCALE_SHARPNESS",
@@ -171,6 +247,35 @@ impl UpscaleConfig {
                 } else {
                     "0".to_string()
                 },
+            ),
+            ("QUARTZ_METALFX_COLOR_MODE", norm.metalfx_color_mode),
+            (
+                "QUARTZ_FSR_RCAS_DENOISE",
+                if norm.fsr_rcas_denoise {
+                    "1".to_string()
+                } else {
+                    "0".to_string()
+                },
+            ),
+            (
+                "QUARTZ_FG_ANTI_JELLY",
+                format!("{:.3}", norm.fg_anti_jelly),
+            ),
+            (
+                "QUARTZ_FG_FLOW_SMOOTHNESS",
+                format!("{:.3}", norm.fg_flow_smoothness),
+            ),
+            (
+                "QUARTZ_FG_DISOCC_THRESHOLD",
+                format!("{:.3}", norm.fg_disocc_threshold),
+            ),
+            (
+                "QUARTZ_FG_HUD_PROTECTION",
+                format!("{:.3}", norm.fg_hud_protection),
+            ),
+            (
+                "QUARTZ_FG_MAX_MOTION_PX",
+                norm.fg_max_motion_px.to_string(),
             ),
         ]
     }
@@ -221,5 +326,31 @@ mod tests {
         let envs = cfg.to_env_vars("ios");
         assert!(envs.contains(&("QUARTZ_UPSCALE_BACKEND", "off".to_string())));
         assert!(envs.contains(&("QUARTZ_FRAME_GEN", "0".to_string())));
+    }
+
+    #[test]
+    fn custom_scale_and_advanced_fg_env_vars_export() {
+        let cfg = UpscaleConfig {
+            backend: UpscaleBackend::MetalFx,
+            custom_render_scale: Some(0.82),
+            metalfx_color_mode: "linear".to_string(),
+            fsr_rcas_denoise: false,
+            fg_anti_jelly: 0.85,
+            fg_flow_smoothness: 0.80,
+            fg_disocc_threshold: 0.14,
+            fg_hud_protection: 0.90,
+            fg_max_motion_px: 36,
+            frame_gen: true,
+            ..Default::default()
+        };
+        let envs = cfg.to_env_vars("ios");
+        assert!(envs.contains(&("QUARTZ_UPSCALE_SCALE", "0.820".to_string())));
+        assert!(envs.contains(&("QUARTZ_METALFX_COLOR_MODE", "linear".to_string())));
+        assert!(envs.contains(&("QUARTZ_FSR_RCAS_DENOISE", "0".to_string())));
+        assert!(envs.contains(&("QUARTZ_FG_ANTI_JELLY", "0.850".to_string())));
+        assert!(envs.contains(&("QUARTZ_FG_FLOW_SMOOTHNESS", "0.800".to_string())));
+        assert!(envs.contains(&("QUARTZ_FG_DISOCC_THRESHOLD", "0.140".to_string())));
+        assert!(envs.contains(&("QUARTZ_FG_HUD_PROTECTION", "0.900".to_string())));
+        assert!(envs.contains(&("QUARTZ_FG_MAX_MOTION_PX", "36".to_string())));
     }
 }

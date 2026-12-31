@@ -23,6 +23,8 @@ NS_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 BOOL quartz_ios_sdl3_is_active(void);
+BOOL quartz_ios_is_sdl3_expected(void);
+BOOL quartz_ios_is_native_pointer_hovering(void);
 void quartz_ios_sdl3_send_key(int glfwKey, int action);
 void quartz_ios_sdl3_send_mouse_button(int glfwButton, int action);
 void quartz_ios_sdl3_send_scroll(double dx, double dy);

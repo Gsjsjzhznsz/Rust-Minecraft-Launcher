@@ -1910,7 +1910,13 @@ static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat
 
 static uint32_t qz_hook_SDL_GetMouseState(float *x, float *y) {
     if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlGetMouseState) {
-        return gQzRealSdlGetMouseState(x, y);
+        uint32_t mask = gQzRealSdlGetMouseState(x, y);
+        double scale = quartz_sdl3_upscale_scale();
+        if (scale < 0.999) {
+            if (x) *x = (float)((double)(*x) * scale);
+            if (y) *y = (float)((double)(*y) * scale);
+        }
+        return mask;
     }
     float sx = 0.0f, sy = 0.0f;
     quartz_sdl3_point_to_sdl_coords(gQuartzCursorPt, quartz_active_overlay_bounds_size(), &sx, &sy, NULL, NULL);
@@ -1921,6 +1927,11 @@ static uint32_t qz_hook_SDL_GetMouseState(float *x, float *y) {
 
 static void qz_hook_SDL_WarpMouseInWindow(void *window, float x, float y) {
     if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlWarpMouseInWindow) {
+        double scale = quartz_sdl3_upscale_scale();
+        if (scale < 0.999 && scale > 0.01) {
+            x = (float)((double)x / scale);
+            y = (float)((double)y / scale);
+        }
         gQzRealSdlWarpMouseInWindow(window, x, y);
         return;
     }
@@ -2033,6 +2044,20 @@ static void quartz_sdl3_rewrite_window_event(QzSdlEvent *ev) {
         } else if (ev->type == 0x207u && pxW >= 64 && pxH >= 64) {
             ev->window.data1 = (int32_t)pxW;
             ev->window.data2 = (int32_t)pxH;
+        }
+    } else if (quartz_ios_is_sdl_direct_input_enabled()) {
+        float sf = (float)scale;
+        if (ev->type == 0x400u) { // SDL_EVENT_MOUSE_MOTION
+            ev->motion.x *= sf;
+            ev->motion.y *= sf;
+            ev->motion.xrel *= sf;
+            ev->motion.yrel *= sf;
+        } else if (ev->type == 0x401u || ev->type == 0x402u) { // SDL_EVENT_MOUSE_BUTTON_DOWN / UP
+            ev->button.x *= sf;
+            ev->button.y *= sf;
+        } else if (ev->type == 0x403u) { // SDL_EVENT_MOUSE_WHEEL
+            ev->wheel.mouse_x *= sf;
+            ev->wheel.mouse_y *= sf;
         }
     }
 }
@@ -2733,8 +2758,21 @@ static BOOL quartz_sdl3_push_event(QzSdlEvent *ev) {
     return gQzSdlPushEvent(ev) ? YES : NO;
 }
 
+static BOOL gQuartzNativePointerHovering = NO;
+static BOOL gQuartzPrimaryTouchIsIndirect = NO;
+
 BOOL quartz_ios_sdl3_is_active(void) {
     return (gQzSdlCapturedWindow != NULL) || (quartz_find_sdl_window() != nil);
+}
+
+BOOL quartz_ios_is_sdl3_expected(void) {
+    if (gQzSdlCapturedWindow != NULL || gQzSdlSubSystemInited || quartz_find_sdl_window() != nil) return YES;
+    const char *env = getenv("QUARTZ_USE_SDL3");
+    return (env != NULL && strcmp(env, "1") == 0);
+}
+
+BOOL quartz_ios_is_native_pointer_hovering(void) {
+    return gQuartzNativePointerHovering;
 }
 
 static BOOL quartz_sdl3_is_relative_mouse_mode(void) {
@@ -3069,8 +3107,7 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 - (void)quartzOnSurfaceHover:(UIHoverGestureRecognizer *)gr API_AVAILABLE(ios(13.4)) {
     if (gQuartzGrabbed) return;
-    if (quartz_ios_sdl3_is_active() && quartz_ios_is_sdl_direct_input_enabled()) return;
-    if (quartz_ios_is_pointer_capture_enabled()) return;
+    if (quartz_ios_is_sdl3_expected() && quartz_ios_is_sdl_direct_input_enabled()) return;
     if (gr.state == UIGestureRecognizerStateBegan || gr.state == UIGestureRecognizerStateChanged) {
         CGPoint loc = [gr locationInView:[self quartzTouchHostView]];
         [self quartzUpdateNativePointerPoint:loc];
@@ -3237,6 +3274,7 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
             [sdlWin bringSubviewToFront:overlay];
             [overlay setNeedsLayout];
             [self quartzUpdateCursorVisual];
+            [[QuartzGameControllerManager shared] updatePointerLock];
             QLOG(@"[QuartzIosBridge] reparented controlsOverlay onto SDL window %@ (vc=%@, %.0fx%.0f)",
                  NSStringFromClass([sdlWin class]),
                  sdlWin.rootViewController ? NSStringFromClass([sdlWin.rootViewController class]) : @"nil",
@@ -3336,7 +3374,11 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 }
 
 - (void)quartzUpdateNativePointerPoint:(CGPoint)pt {
-    if (gQuartzGrabbed) return;
+    if (gQuartzGrabbed) {
+        gQuartzNativePointerHovering = NO;
+        return;
+    }
+    gQuartzNativePointerHovering = YES;
     gQuartzCursorPt = pt;
     gQuartzCursorInit = YES;
     gQuartzHwPointerActive = NO;
@@ -3346,9 +3388,12 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 - (void)quartzUpdateCursorVisual {
     CAShapeLayer *cursor = [self quartzEnsureCursorLayer];
-    BOOL directSdl = quartz_ios_sdl3_is_active() && quartz_ios_is_sdl_direct_input_enabled();
+    if (gQuartzGrabbed) {
+        gQuartzNativePointerHovering = NO;
+    }
+    BOOL directSdl = quartz_ios_is_sdl3_expected() && quartz_ios_is_sdl_direct_input_enabled();
     BOOL nativeHwPointer = quartz_ios_has_hardware_mouse() && !quartz_ios_is_pointer_capture_enabled();
-    cursor.hidden = gQuartzGrabbed || directSdl || nativeHwPointer || (!gQuartzVirtualMouseEnabled && !gQuartzHwPointerActive);
+    cursor.hidden = gQuartzGrabbed || directSdl || nativeHwPointer || gQuartzNativePointerHovering || (!gQuartzVirtualMouseEnabled && !gQuartzHwPointerActive);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     cursor.position = gQuartzCursorPt;
@@ -3440,8 +3485,18 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
             gQuartzLastPt = loc;
             gQuartzMoved = NO;
             gQuartzDoubleTapDragging = NO;
-            if (gQuartzVirtualMouseEnabled) {
-                // 虚拟鼠标开启：相对拖动模式，按下不跳光标、不立即按左键；双击按住拖动 = 左键拖拽
+            BOOL isIndirectPtr = (t.type == UITouchTypeIndirect);
+            if (@available(iOS 13.4, *)) {
+                if (t.type == UITouchTypeIndirectPointer) isIndirectPtr = YES;
+            }
+            gQuartzPrimaryTouchIsIndirect = isIndirectPtr;
+            if (isIndirectPtr) {
+                gQuartzNativePointerHovering = YES;
+            } else {
+                gQuartzNativePointerHovering = NO;
+            }
+            if (gQuartzVirtualMouseEnabled && !isIndirectPtr) {
+                // 虚拟鼠标开启（手指触控）：相对拖动模式，按下不跳光标、不立即按左键；双击按住拖动 = 左键拖拽
                 [self quartzUpdateCursorVisual];
                 [self quartzSendCursorPoint:gQuartzCursorPt relPtX:0 relPtY:0];
                 NSTimeInterval now = CACurrentMediaTime();
@@ -3450,7 +3505,7 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
                     [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwPress];
                 }
             } else {
-                // 关闭虚拟鼠标：直接触碰
+                // 关闭虚拟鼠标 或 iPadOS 妙控键盘触控板间接指针点击：直接精确定位并按下左键
                 gQuartzCursorPt = loc;
                 [self quartzUpdateCursorVisual];
                 [self quartzSendCursorPoint:loc relPtX:0 relPtY:0];
@@ -3485,7 +3540,7 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
                     gQuartzVirtualXY.y += scaledDy;
                     quartz_bridge_send_cursor_pos((float)gQuartzVirtualXY.x, (float)gQuartzVirtualXY.y);
                 }
-            } else if (gQuartzVirtualMouseEnabled) {
+            } else if (gQuartzVirtualMouseEnabled && !gQuartzPrimaryTouchIsIndirect) {
                 CGFloat dx = (loc.x - gQuartzLastPt.x) * gQuartzCursorSensitivity;
                 CGFloat dy = (loc.y - gQuartzLastPt.y) * gQuartzCursorSensitivity;
                 gQuartzLastPt = loc;
@@ -3518,7 +3573,7 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
                     [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwPress];
                     [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
                 }
-            } else if (gQuartzVirtualMouseEnabled) {
+            } else if (gQuartzVirtualMouseEnabled && !gQuartzPrimaryTouchIsIndirect) {
                 if (gQuartzDoubleTapDragging) {
                     [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
                     gQuartzDoubleTapDragging = NO;
@@ -3534,6 +3589,7 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
                 [self quartzSendMouseButton:kQuartzGlfwMouseButtonLeft action:kQuartzGlfwRelease];
             }
             gQuartzPrimaryTouchId = NULL;
+            gQuartzPrimaryTouchIsIndirect = NO;
         }
     }
 }

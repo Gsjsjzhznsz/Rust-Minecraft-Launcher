@@ -548,6 +548,18 @@ pub fn launch_in_process(
         env_map.insert(k, v);
     }
     env_map.entry("POJAV_RENDERER".to_string()).or_insert(ios_pack);
+    let uses_sdl3 = plan
+        .classpath
+        .iter()
+        .any(|p| p.to_string_lossy().to_ascii_lowercase().contains("lwjgl-sdl"))
+        || plan
+            .jvm_args
+            .iter()
+            .any(|a| a.contains("org.lwjgl.sdl") || a.contains("SDL3"));
+    env_map.insert(
+        "QUARTZ_USE_SDL3".to_string(),
+        if uses_sdl3 { "1" } else { "0" }.to_string(),
+    );
     for (k, v) in &env_map {
         std::env::set_var(k, v);
     }

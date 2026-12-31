@@ -43,7 +43,11 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    int hasPrior;\n"
     "    float priorScale;\n"
     "    float flowScale;\n"
-    "    float _pad;\n"
+    "    float antiJelly;\n"
+    "    float flowSmoothness;\n"
+    "    float hudProtection;\n"
+    "    float maxMotionPx;\n"
+    "    int rcasDenoise;\n"
     "};\n"
     "\n"
     "static inline float qz_luma(float3 c) {\n"
@@ -80,6 +84,13 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    float3 hitMax = (1.0f - mx4) / max(4.0f * mn4 - 4.0f, float3(-1e-4f));\n"
     "    float3 lobeRGB = max(-hitMin, hitMax);\n"
     "    float lobe = max(-0.1875f, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0f)) * clamp(p.sharpness, 0.0f, 1.0f);\n"
+    "    if (p.rcasDenoise != 0) {\n"
+    "        float lB = qz_luma(b), lD = qz_luma(d), lE = qz_luma(e), lF = qz_luma(f), lH = qz_luma(h);\n"
+    "        float nz = 0.25f * (lB + lD + lF + lH) - lE;\n"
+    "        float rangeL = max(max(max(lB, lD), max(lF, lH)), lE) - min(min(min(lB, lD), min(lF, lH)), lE);\n"
+    "        float noiseFactor = clamp(fabs(nz) / max(rangeL, 1e-4f), 0.0f, 1.0f);\n"
+    "        lobe *= (1.0f - 0.5f * noiseFactor);\n"
+    "    }\n"
     "    float3 outRgb = clamp((lobe * (b + d + f + h) + e) / (4.0f * lobe + 1.0f), 0.0f, 1.0f);\n"
     "    dstTex.write(float4(outRgb, 1.0f), gid);\n"
     "}\n"
@@ -343,34 +354,59 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    float cLuma = lumas[4];\n"
     "    float cChroma = chromas[4];\n"
     "\n"
-    "    // Step 2: 亮度+色度联合双边保边滤波（同材质表面内高度一致，跨方块边界权重归零）\n"
+    "    // Step 2: 13-tap (3x3 + 5x5 轴向扩展) 亮度+色度联合双边保边滤波（根除重复方块纹理果冻扭曲）\n"
+    "    float smth = clamp(p.flowSmoothness, 0.0f, 1.0f);\n"
+    "    float edgeK = mix(18.0f, 8.5f, smth);\n"
+    "    float mvK = mix(0.28f, 0.11f, smth);\n"
     "    float2 mvSum = float2(0.0f);\n"
     "    float wSum = 0.0f;\n"
     "    for (int i = 0; i < 9; ++i) {\n"
     "        float dl = fabs(lumas[i] - cLuma) + 0.85f * fabs(chromas[i] - cChroma);\n"
     "        float dm = length(mvs[i] - mvMed);\n"
-    "        float wt = exp(-dl * 16.0f) * exp(-dm * 0.24f);\n"
+    "        float wt = exp(-dl * edgeK) * exp(-dm * mvK);\n"
     "        mvSum += mvs[i] * wt;\n"
     "        wSum += wt;\n"
     "    }\n"
+    "    // 4 个 5x5 轴向远距采样：在大面积重复方块（草地/石头/树叶）上进一步拉平局部抖动\n"
+    "    const float2 ringOff[4] = { float2(-2.0f, 0.0f), float2(2.0f, 0.0f), float2(0.0f, -2.0f), float2(0.0f, 2.0f) };\n"
+    "    float ringW = 0.35f + 0.55f * smth;\n"
+    "    for (int r = 0; r < 4; ++r) {\n"
+    "        float2 rp = pos + ringOff[r];\n"
+    "        float2 rmv = flowBwdL1.sample(sPoint, rp).xy;\n"
+    "        float4 rpf = currL1.sample(sPoint, rp);\n"
+    "        float dl = fabs(rpf.r - cLuma) + 0.85f * fabs(rpf.a - cChroma);\n"
+    "        float dm = length(rmv - mvMed);\n"
+    "        float wt = ringW * exp(-dl * edgeK) * exp(-dm * mvK);\n"
+    "        mvSum += rmv * wt;\n"
+    "        wSum += wt;\n"
+    "    }\n"
     "    float2 mvSmooth = (wSum > 1e-4f) ? (mvSum / wSum) : mvMed;\n"
+    "    // 单帧最大位移上限钳制（防快速甩视角或错配光流撕裂画面）\n"
+    "    float maxM = max(p.maxMotionPx, 16.0f);\n"
+    "    float mvLen = length(mvSmooth);\n"
+    "    if (mvLen > maxM) {\n"
+    "        mvSmooth *= (maxM / mvLen);\n"
+    "    }\n"
     "\n"
-    "    // Step 3: 前后向光流一致性 + 运动边界不连续性检测（抑制手持物/树干边缘拖拽光环）\n"
+    "    // Step 3: 前后向光流一致性 + 局部光流方差（防果冻核心度量）\n"
     "    float2 invOut = 1.0f / p.outputSize;\n"
     "    float2 uv = pos / float2(float(w), float(h));\n"
     "    float2 uvPrev = uv + mvSmooth * invOut;\n"
     "    float conf = 0.0f;\n"
-    "    float fbErr = 16.0f;\n"
+    "    float div = (length(mvs[5] - mvs[3]) + length(mvs[7] - mvs[1])) * 0.25f;\n"
+    "    float maxStep = max(max(length(mvs[5] - mvSmooth), length(mvs[3] - mvSmooth)),\n"
+    "                        max(length(mvs[7] - mvSmooth), length(mvs[1] - mvSmooth)));\n"
+    "    float flowVar = div * 0.6f + maxStep * 0.4f;\n"
     "    if (uvPrev.x >= 0.0f && uvPrev.x <= 1.0f && uvPrev.y >= 0.0f && uvPrev.y <= 1.0f) {\n"
     "        float2 mvFwd = flowFwdL1.sample(sLinear, uvPrev).xy;\n"
-    "        fbErr = length(mvSmooth + mvFwd);\n"
-    "        float div = (length(mvs[5] - mvs[3]) + length(mvs[7] - mvs[1])) * 0.25f;\n"
-    "        float maxStep = max(max(length(mvs[5] - mvSmooth), length(mvs[3] - mvSmooth)),\n"
-    "                            max(length(mvs[7] - mvSmooth), length(mvs[1] - mvSmooth)));\n"
-    "        float errMetric = fbErr + div * 0.18f + maxStep * 0.06f;\n"
-    "        conf = 1.0f - clamp(smoothstep(1.5f, 6.2f, errMetric), 0.0f, 1.0f);\n"
+    "        float fbErr = length(mvSmooth + mvFwd);\n"
+    "        float aj = clamp(p.antiJelly, 0.0f, 1.0f);\n"
+    "        float errMetric = fbErr + div * mix(0.18f, 0.48f, aj) + maxStep * mix(0.06f, 0.22f, aj);\n"
+    "        float hiCut = mix(6.2f, 3.4f, aj);\n"
+    "        float loCut = mix(1.5f, 0.7f, aj);\n"
+    "        conf = 1.0f - clamp(smoothstep(loCut, hiCut, errMetric), 0.0f, 1.0f);\n"
     "    }\n"
-    "    smoothOut.write(float4(mvSmooth.x, mvSmooth.y, conf, fbErr), gid);\n"
+    "    smoothOut.write(float4(mvSmooth.x, mvSmooth.y, conf, flowVar), gid);\n"
     "}\n"
     "\n"
     "// 3. 中点重投影光流上采样 + 双向 Warp + 双向一致性单侧遮挡优选（消除方块边缘 30Hz 抖动）\n"
@@ -408,18 +444,20 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    float maxStaticDiff = max(length(cOrigCurr - cOrigPrev),\n"
     "                              max(max(length(cL - pL), length(cR - pR)),\n"
     "                                  max(length(cU - pU), length(cD - pD))));\n"
-    "    if (maxStaticDiff < 0.018f) {\n"
+    "    float hudProt = clamp(p.hudProtection, 0.0f, 1.0f);\n"
+    "    float staticThresh = mix(0.008f, 0.036f, hudProt);\n"
+    "    if (maxStaticDiff < staticThresh) {\n"
     "        dstTex.write(float4(cOrigCurr, 1.0f), gid);\n"
     "        return;\n"
     "    }\n"
     "\n"
     "    // MC 中心反色准星保护：准星随背景反色变化导致静态检测失效，直接锁定中心高对比十字像素防重影\n"
     "    float2 fromCenter = fabs(float2(gid) + 0.5f - float2(float(w), float(h)) * 0.5f);\n"
-    "    float crosshairRadius = max(10.0f, float(h) * 0.011f);\n"
+    "    float crosshairRadius = max(10.0f, float(h) * mix(0.008f, 0.016f, hudProt));\n"
     "    float lumaOrig = qz_luma(cOrigCurr);\n"
-    "    if (fromCenter.x <= crosshairRadius && fromCenter.y <= crosshairRadius) {\n"
+    "    if (hudProt > 0.05f && fromCenter.x <= crosshairRadius && fromCenter.y <= crosshairRadius) {\n"
     "        float lNbrAvg = 0.25f * (qz_luma(cL) + qz_luma(cR) + qz_luma(cU) + qz_luma(cD));\n"
-    "        if (fabs(lumaOrig - lNbrAvg) > 0.12f) {\n"
+    "        if (fabs(lumaOrig - lNbrAvg) > mix(0.18f, 0.07f, hudProt)) {\n"
     "            dstTex.write(float4(cOrigCurr, 1.0f), gid);\n"
     "            return;\n"
     "        }\n"
@@ -463,11 +501,26 @@ static NSString * const kQuartzMetalFXShaderSource =
     "    mvBwd /= wTot;\n"
     "    conf /= wTot;\n"
     "\n"
-    "    // 结合 t=0.0 侧前向光流，在单侧遮挡区仍能保持真实位移速度（绝不对正常运动边缘衰减速度）\n"
-    "    float2 mvFwdAtMid = fwdFlowTex.sample(sLinear, uvPrevMid).xy;\n"
-    "    float2 mvFromFwd = -mvFwdAtMid;\n"
-    "    float2 mvPx = mix(mvFromFwd, mvBwd, smoothstep(0.08f, 0.35f, conf));\n"
-    "    float2 mvUv = mvPx * invDim;\n"
+    "    // 结合已平滑过滤的 t=0.0 前向光流，防止单侧未过滤噪点引发果冻撕裂\n"
+    "    float4 fwdSample = fwdFlowTex.sample(sLinear, uvPrevMid);\n"
+    "    float2 mvFromFwd = -fwdSample.xy;\n"
+    "    float fwdConf = fwdSample.z;\n"
+    "    float totalConf = max(conf, fwdConf);\n"
+    "    float bwdShare = (conf + 1e-4f) / (conf + fwdConf + 2e-4f);\n"
+    "    float2 mvPx = mix(mvFromFwd, mvBwd, bwdShare);\n"
+    "    float maxM = max(p.maxMotionPx, 16.0f);\n"
+    "    float mvLen = length(mvPx);\n"
+    "    if (mvLen > maxM) {\n"
+    "        mvPx *= (maxM / mvLen);\n"
+    "    }\n"
+    "\n"
+    "    // 防果冻阻尼：当局部光流方差大（树叶/水波/手持物边缘）或双向一致性低时平滑收敛位移，杜绝橡皮布拉扯\n"
+    "    float aj = clamp(p.antiJelly, 0.0f, 1.0f);\n"
+    "    float flowVar = max(flSeed.w, fwdSample.w);\n"
+    "    float jellyRisk = clamp(smoothstep(1.2f, 5.5f, flowVar), 0.0f, 1.0f);\n"
+    "    float confGate = smoothstep(0.08f, 0.48f, totalConf);\n"
+    "    float warpDamp = mix(1.0f, confGate * (1.0f - 0.55f * jellyRisk), aj);\n"
+    "    float2 mvUv = (mvPx * warpDamp) * invDim;\n"
     "\n"
     "    float2 rawPrev = uv + mvUv * a;\n"
     "    float2 rawCurr = uv - mvUv * (1.0f - a);\n"
@@ -488,9 +541,9 @@ static NSString * const kQuartzMetalFXShaderSource =
     "        blended = mix(cPrev, cCurr, a);\n"
     "    }\n"
     "\n"
-    "    // 双向一致性单侧遮挡优选（不再使用未 Warp 的 t=1.0 邻域钳制与锐化，根除边缘回弹闪烁）\n"
+    "    // 双向一致性单侧遮挡优选\n"
     "    float colorDiff = length(cPrev - cCurr);\n"
-    "    float thresh = max(p.disoccThreshold, 0.14f);\n"
+    "    float thresh = clamp(p.disoccThreshold, 0.08f, 0.40f);\n"
     "    float photoDisocc = clamp(smoothstep(thresh * 0.45f, thresh * 1.15f, colorDiff), 0.0f, 1.0f);\n"
     "    if (!oobPrev && !oobCurr && photoDisocc > 0.05f) {\n"
     "        float2 flAtCurr = flowTex.sample(sLinear, clampedCurr).xy;\n"
@@ -502,9 +555,21 @@ static NSString * const kQuartzMetalFXShaderSource =
     "        blended = mix(blended, singleSided, photoDisocc);\n"
     "    }\n"
     "\n"
-    "    // 仅在真正切场景/开背包（全局光流彻底失效且色差巨大）时平滑回退到 cOrigCurr\n"
-    "    float sceneCut = (1.0f - smoothstep(0.02f, 0.12f, conf)) * smoothstep(0.24f, 0.50f, colorDiff);\n"
+    "    // 低置信度/高方差区平滑回退到无畸变混合或真实帧，彻底消灭边缘果冻拖尾\n"
+    "    float unstableW = (1.0f - confGate) * max(photoDisocc, jellyRisk * 0.75f);\n"
+    "    float sceneCut = clamp(unstableW * mix(0.55f, 1.0f, aj), 0.0f, 1.0f);\n"
     "    float3 outRgb = mix(blended, cOrigCurr, sceneCut);\n"
+    "\n"
+    "    // 防果冻双帧邻域颜色包络软钳制：阻止错位光流拉出不属于当前/上一帧邻域的虚假拉伸条纹\n"
+    "    if (aj > 0.02f) {\n"
+    "        float3 envMin = min(min(cOrigCurr, cOrigPrev), min(min(cL, cR), min(cU, cD)));\n"
+    "        envMin = min(envMin, min(min(pL, pR), min(pU, pD)));\n"
+    "        float3 envMax = max(max(cOrigCurr, cOrigPrev), max(max(cL, cR), max(cU, cD)));\n"
+    "        envMax = max(envMax, max(max(pL, pR), max(pU, pD)));\n"
+    "        float margin = mix(0.16f, 0.025f, aj);\n"
+    "        float3 clampedOut = clamp(outRgb, envMin - margin, envMax + margin);\n"
+    "        outRgb = mix(outRgb, clampedOut, aj * 0.85f);\n"
+    "    }\n"
     "    dstTex.write(float4(clamp(outRgb, 0.0f, 1.0f), 1.0f), gid);\n"
     "}\n";
 
@@ -518,7 +583,11 @@ typedef struct {
     int32_t hasPrior;
     float priorScale;
     float flowScale;
-    float _pad;
+    float antiJelly;
+    float flowSmoothness;
+    float hudProtection;
+    float maxMotionPx;
+    int32_t rcasDenoise;
 } QuartzScaleParams;
 
 typedef NS_ENUM(int32_t, QuartzFgReason) {
@@ -613,6 +682,7 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     CGSize _scalerOutSize;
     MTLPixelFormat _scalerInFormat;
     MTLPixelFormat _scalerOutFormat;
+    NSInteger _scalerColorMode;
 
     // 帧生成 3 槽位原生分辨率环形缓存（零额外拷贝 + 异步补呈安全）
     NSMutableArray<id<MTLTexture>> *_nativeRing;
@@ -629,6 +699,7 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     id<MTLTexture> _flowL1Bwd;
     id<MTLTexture> _flowL1Fwd;
     id<MTLTexture> _flowSmoothTex;
+    id<MTLTexture> _flowFwdSmoothTex;
     id<MTLCommandQueue> _fgCmdQueue;
     id<MTLEvent> _fgEvent;
     uint64_t _fgEventVal;
@@ -841,6 +912,14 @@ static UIWindow *quartz_find_key_window(void) {
         _quartzNativeContentsScale = 1.0;
         _quartzSharpness = 0.5f;
         _quartzFrameGenMinFps = 30;
+        _quartzColorProcessingMode = 0;
+        _quartzRcasDenoise = YES;
+        _quartzFgAntiJelly = 0.70f;
+        _quartzFgFlowSmoothness = 0.65f;
+        _quartzFgDisoccThreshold = 0.18f;
+        _quartzFgHudProtection = 0.65f;
+        _quartzFgMaxMotionPx = 48.0f;
+        _scalerColorMode = -1;
         _emaDtSecs = 1.0 / 60.0;
         _offscreenPool = [NSMutableArray arrayWithCapacity:3];
         _nativeRing = [NSMutableArray arrayWithCapacity:3];
@@ -1021,12 +1100,53 @@ static UIWindow *quartz_find_key_window(void) {
     const char *overlayStr = getenv("QUARTZ_UPSCALE_OVERLAY");
     BOOL overlay = active && (overlayStr != NULL && strcmp(overlayStr, "1") == 0);
 
+    const char *cmStr = getenv("QUARTZ_METALFX_COLOR_MODE");
+    NSInteger colorMode = 0;
+    if (cmStr) {
+        if (strcasecmp(cmStr, "linear") == 0) colorMode = 1;
+        else if (strcasecmp(cmStr, "hdr") == 0) colorMode = 2;
+    }
+    const char *denoiseStr = getenv("QUARTZ_FSR_RCAS_DENOISE");
+    BOOL rcasDenoise = (denoiseStr == NULL || (strcmp(denoiseStr, "0") != 0 && strcasecmp(denoiseStr, "false") != 0));
+
+    const char *ajStr = getenv("QUARTZ_FG_ANTI_JELLY");
+    float antiJelly = (ajStr && ajStr[0]) ? strtof(ajStr, NULL) : 0.70f;
+    if (antiJelly < 0.0f) antiJelly = 0.0f;
+    if (antiJelly > 1.0f) antiJelly = 1.0f;
+
+    const char *fsStr = getenv("QUARTZ_FG_FLOW_SMOOTHNESS");
+    float flowSmooth = (fsStr && fsStr[0]) ? strtof(fsStr, NULL) : 0.65f;
+    if (flowSmooth < 0.0f) flowSmooth = 0.0f;
+    if (flowSmooth > 1.0f) flowSmooth = 1.0f;
+
+    const char *dtStr = getenv("QUARTZ_FG_DISOCC_THRESHOLD");
+    float disoccTh = (dtStr && dtStr[0]) ? strtof(dtStr, NULL) : 0.18f;
+    if (disoccTh < 0.08f) disoccTh = 0.08f;
+    if (disoccTh > 0.40f) disoccTh = 0.40f;
+
+    const char *hpStr = getenv("QUARTZ_FG_HUD_PROTECTION");
+    float hudProt = (hpStr && hpStr[0]) ? strtof(hpStr, NULL) : 0.65f;
+    if (hudProt < 0.0f) hudProt = 0.0f;
+    if (hudProt > 1.0f) hudProt = 1.0f;
+
+    const char *mmStr = getenv("QUARTZ_FG_MAX_MOTION_PX");
+    float maxMotion = (mmStr && mmStr[0]) ? strtof(mmStr, NULL) : 48.0f;
+    if (maxMotion < 16.0f) maxMotion = 16.0f;
+    if (maxMotion > 96.0f) maxMotion = 96.0f;
+
     self.quartzUpscaleEnabled = active;
     self.quartzRenderScale = active ? scale : 1.0;
     self.quartzSharpness = sharp;
     self.quartzFrameGenEnabled = fg;
     self.quartzFrameGenMinFps = minFps;
     self.quartzOverlayEnabled = overlay;
+    self.quartzColorProcessingMode = colorMode;
+    self.quartzRcasDenoise = rcasDenoise;
+    self.quartzFgAntiJelly = antiJelly;
+    self.quartzFgFlowSmoothness = flowSmooth;
+    self.quartzFgDisoccThreshold = disoccTh;
+    self.quartzFgHudProtection = hudProt;
+    self.quartzFgMaxMotionPx = maxMotion;
 
     if ([self quartzNeedsProxy]) {
         [super setFramebufferOnly:NO];
@@ -1225,7 +1345,8 @@ static UIWindow *quartz_find_key_window(void) {
             CGSizeEqualToSize(_scalerInSize, inSz) &&
             CGSizeEqualToSize(_scalerOutSize, outSz) &&
             _scalerInFormat == inFmt &&
-            _scalerOutFormat == outFmt) {
+            _scalerOutFormat == outFmt &&
+            _scalerColorMode == self.quartzColorProcessingMode) {
             return;
         }
         _spatialScaler = nil;
@@ -1239,12 +1360,19 @@ static UIWindow *quartz_find_key_window(void) {
         d.outputHeight = (NSUInteger)outSz.height;
         d.colorTextureFormat = inFmt;
         d.outputTextureFormat = outFmt;
-        d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+        if (self.quartzColorProcessingMode == 1) {
+            d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModeLinear;
+        } else if (self.quartzColorProcessingMode == 2) {
+            d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModeHDR;
+        } else {
+            d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+        }
         _spatialScaler = [d newSpatialScalerWithDevice:device];
         _scalerInSize = inSz;
         _scalerOutSize = outSz;
         _scalerInFormat = inFmt;
         _scalerOutFormat = outFmt;
+        _scalerColorMode = self.quartzColorProcessingMode;
         if (_spatialScaler) {
             quartz_mfx_log([NSString stringWithFormat:@"[QuartzMetalFX] MTLFXSpatialScaler ready %lux%lu -> %lux%lu",
                             (unsigned long)d.inputWidth, (unsigned long)d.inputHeight,
@@ -1323,6 +1451,7 @@ static UIWindow *quartz_find_key_window(void) {
     fsDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     fsDesc.storageMode = MTLStorageModePrivate;
     _flowSmoothTex = [device newTextureWithDescriptor:fsDesc];
+    _flowFwdSmoothTex = [device newTextureWithDescriptor:fsDesc];
 
     if (!_fgCmdQueue) {
         _fgCmdQueue = [device newCommandQueue];
@@ -1673,7 +1802,7 @@ static UIWindow *quartz_find_key_window(void) {
     if (shouldInterp && prevTex && _pyrBasePipe && _pyrDownPipe && _matchFlowPipe &&
         _filterFlowPipe && _warpPipe && _pyrL1Ring.count == 3 && _pyrL2Ring.count == 3 &&
         _pyrL3Ring.count == 3 && _flowL3Bwd && _flowL3Fwd && _flowL2Bwd && _flowL2Fwd &&
-        _flowL1Bwd && _flowL1Fwd && _flowSmoothTex && _fgCmdQueue) {
+        _flowL1Bwd && _flowL1Fwd && _flowSmoothTex && _flowFwdSmoothTex && _fgCmdQueue) {
         atomic_fetch_add(&_statInterpFrames, 1);
 
         // 按需构建特征金字塔（上一帧命中缓存则零开销）
@@ -1694,12 +1823,16 @@ static UIWindow *quartz_find_key_window(void) {
             .outputSize = { (float)dst.width, (float)dst.height },
             .sharpness = self.quartzSharpness,
             .alpha = 0.5f,
-            .disoccThreshold = 0.20f,
+            .disoccThreshold = self.quartzFgDisoccThreshold,
             .searchRadius = 5,
             .hasPrior = 0,
             .priorScale = 1.0f,
             .flowScale = 1.0f,
-            ._pad = 0.0f,
+            .antiJelly = self.quartzFgAntiJelly,
+            .flowSmoothness = self.quartzFgFlowSmoothness,
+            .hudProtection = self.quartzFgHudProtection,
+            .maxMotionPx = self.quartzFgMaxMotionPx,
+            .rcasDenoise = self.quartzRcasDenoise ? 1 : 0,
         };
         QuartzScaleParams pL2 = pL3;
         pL2.searchRadius = 2;
@@ -1723,7 +1856,7 @@ static UIWindow *quartz_find_key_window(void) {
         [self quartzEncodeFlowMatchFrom:currL1 to:prevL1 prior:_flowL2Bwd out:_flowL1Bwd params:pL1 onCommandBuffer:cmdBuf];
         [self quartzEncodeFlowMatchFrom:prevL1 to:currL1 prior:_flowL2Fwd out:_flowL1Fwd params:pL1 onCommandBuffer:cmdBuf];
 
-        // Pass B: 3x3 向量中值 + 联合双边保边滤波 + 前后向一致性遮挡掩码
+        // Pass B1 (后向光流) + Pass B2 (前向光流): 13-tap 5x5 中值+联合双边滤波 + 防果冻一致性掩码
         id<MTLComputeCommandEncoder> encFilter = [cmdBuf computeCommandEncoder];
         [encFilter setComputePipelineState:_filterFlowPipe];
         [encFilter setTexture:prevL1 atIndex:0];
@@ -1736,7 +1869,19 @@ static UIWindow *quartz_find_key_window(void) {
                   threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         [encFilter endEncoding];
 
-        // Pass C: 中点重投影光流上采样 + 双向 Warp + 双向一致性单侧遮挡优选
+        id<MTLComputeCommandEncoder> encFilterFwd = [cmdBuf computeCommandEncoder];
+        [encFilterFwd setComputePipelineState:_filterFlowPipe];
+        [encFilterFwd setTexture:currL1 atIndex:0];
+        [encFilterFwd setTexture:prevL1 atIndex:1];
+        [encFilterFwd setTexture:_flowL1Fwd atIndex:2];
+        [encFilterFwd setTexture:_flowL1Bwd atIndex:3];
+        [encFilterFwd setTexture:_flowFwdSmoothTex atIndex:4];
+        [encFilterFwd setBytes:&pL1 length:sizeof(pL1) atIndex:0];
+        [encFilterFwd dispatchThreadgroups:MTLSizeMake((_flowFwdSmoothTex.width + 7) / 8, (_flowFwdSmoothTex.height + 7) / 8, 1)
+                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [encFilterFwd endEncoding];
+
+        // Pass C: 中点重投影光流上采样 + 防果冻阻尼 + 双向 Warp + 邻域包络钳制
         id<MTLComputeCommandEncoder> encWarp = [cmdBuf computeCommandEncoder];
         [encWarp setComputePipelineState:_warpPipe];
         [encWarp setTexture:prevTex atIndex:0];
@@ -1744,7 +1889,7 @@ static UIWindow *quartz_find_key_window(void) {
         [encWarp setTexture:currL1 atIndex:2];
         [encWarp setTexture:_flowSmoothTex atIndex:3];
         [encWarp setTexture:dst atIndex:4];
-        [encWarp setTexture:_flowL1Fwd atIndex:5];
+        [encWarp setTexture:_flowFwdSmoothTex atIndex:5];
         [encWarp setBytes:&pL1 length:sizeof(pL1) atIndex:0];
         [encWarp dispatchThreadgroups:MTLSizeMake((dst.width + 7) / 8, (dst.height + 7) / 8, 1)
                 threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];

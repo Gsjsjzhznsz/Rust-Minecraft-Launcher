@@ -116,6 +116,9 @@ pub struct RuntimeFsr31Config {
     pub sharpness: f32,
     pub frame_gen: bool,
     pub frame_gen_min_fps: u32,
+    pub rcas_denoise: bool,
+    pub fg_anti_jelly: f32,
+    pub fg_disocc_threshold: f32,
 }
 
 impl RuntimeFsr31Config {
@@ -142,13 +145,29 @@ impl RuntimeFsr31Config {
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(35)
-            .clamp(20, 120);
+            .clamp(15, 120);
+        let rcas_denoise = std::env::var("QUARTZ_FSR_RCAS_DENOISE")
+            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
+        let fg_anti_jelly = std::env::var("QUARTZ_FG_ANTI_JELLY")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.70)
+            .clamp(0.0, 1.0);
+        let fg_disocc_threshold = std::env::var("QUARTZ_FG_DISOCC_THRESHOLD")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.18)
+            .clamp(0.08, 0.40);
         Self {
             enabled,
             render_scale: if enabled { render_scale } else { 1.0 },
             sharpness,
             frame_gen,
             frame_gen_min_fps,
+            rcas_denoise,
+            fg_anti_jelly,
+            fg_disocc_threshold,
         }
     }
 

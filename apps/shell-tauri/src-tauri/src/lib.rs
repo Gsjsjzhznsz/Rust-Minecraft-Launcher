@@ -3516,10 +3516,10 @@ pub(crate) fn apply_upscale_env_current_process() {
             unsafe {
                 quartz_ios_configure_upscale(
                     c_backend.as_ptr(),
-                    cfg.quality.render_scale(),
+                    cfg.effective_render_scale(),
                     cfg.sharpness.clamp(0.0, 1.0),
                     if cfg.frame_gen { 1 } else { 0 },
-                    cfg.frame_gen_min_fps.clamp(20, 120) as std::os::raw::c_int,
+                    cfg.frame_gen_min_fps.clamp(15, 120) as std::os::raw::c_int,
                 );
             }
         }
