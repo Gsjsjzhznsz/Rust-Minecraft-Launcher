@@ -419,9 +419,15 @@ fn engine_main_inner(args: Vec<OsString>, target: RawTarget, kind: c_int, width:
         }
     }
     log::info!("sunrise-embed: game exited; finishing (closing save)");
-    let _ = game.finish();
+    let finish_res = game.finish();
     GRABBED.store(false, Ordering::Relaxed);
-    set_phase(Phase::Exited, None);
+    match finish_res {
+        Ok(()) => set_phase(Phase::Exited, None),
+        Err(err) => {
+            log::error!("sunrise-embed: game exited with error: {err}");
+            set_phase(Phase::Failed, Some(err));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
