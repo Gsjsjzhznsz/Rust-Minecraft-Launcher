@@ -1182,7 +1182,7 @@ fn settings_file() -> PathBuf {
 
 /// 按当前设备硬件与平台安全余量（含 iOS Jetsam 上限）计算的推荐堆内存。
 fn recommended_memory_mb_inner() -> u32 {
-    let hw = quartz_core::jvm_tuner::HardwareProfile::detect();
+    let hw = quartz_core::jvm_tuner::detect_hardware();
     quartz_core::jvm_tuner::recommended_memory_mb(&hw).clamp(512, 8192)
 }
 
