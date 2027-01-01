@@ -278,6 +278,12 @@ pub fn build_args(cfg: &MpConfig) -> Vec<String> {
 
 /// 启动内核（stdout/stderr 落日志；watcher 线程记录退出码并清句柄）。
 pub fn start(cfg: &MpConfig) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (&cfg,);
+        return Err("iOS 受系统沙盒与 NetworkExtension 限制，暂不支持内置 EasyTier 虚拟网卡联机。".into());
+    }
+
     validate(cfg)?;
     if running_child().is_some() {
         return Err("联机内核已在运行".into());
@@ -369,6 +375,11 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
 
 /// 停止内核（SIGKILL，与 stop_game 同语义）。
 pub fn stop() -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        return Err("iOS 暂不支持内置 EasyTier 联机。".into());
+    }
+
     let taken = MP_CHILD.lock().map_err(|_| "联机状态锁中毒")?.take();
     match taken {
         Some(c) if pid_alive(c.pid) => {
@@ -391,6 +402,12 @@ pub fn stop() -> Result<(), String> {
 /// 下载内核 zip（流式落盘 + 进度事件 `mp://progress`）→ 解出 easytier-core。
 /// 官方发布包内路径 `easytier-linux-<arch>/easytier-core`（实测目录名按包名）。
 pub async fn download_core(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = &app;
+        return Err("iOS 受系统沙盒与 NetworkExtension 限制，暂不支持下载或运行 EasyTier 联机核心。".into());
+    }
+
     if MP_BUSY.swap(true, Ordering::SeqCst) {
         return Err("已有联机内核下载任务正在进行".to_string());
     }

@@ -6753,7 +6753,18 @@ fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::pat
 /// 资产/库仍全局共享，与 FCL 的版本隔离语义一致）。
 /// iOS 内置 LWJGL pack 根目录（Xcode folder reference 复制到 .app/ios-lwjgl）。
 /// 桌面/Android 不会调用；保留函数便于单元/条件编译。
+/// iOS 外部下载的游戏核心运行库目录（LWJGL3 / SDL3 / OpenAL / FreeType / Shaderc / SPIRV-Cross）。
+/// 若沙盒中已下载则优先使用外部目录，否则回落到 .app/ios-lwjgl（兼容本地开发态）。
 fn ios_lwjgl_root() -> PathBuf {
+    let ext = lwjgl::ios_core_dir();
+    if ext.join("lwjgl-ios.jar").is_file() {
+        return ext;
+    }
+    ios_bundle_glue_root()
+}
+
+/// iOS .app 内置轻量胶水目录（仅含 JNA ABI 5/6/7、Caciocavallo、Compat Agent 与 SPIRV-Tools 桩）。
+fn ios_bundle_glue_root() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -6848,110 +6859,20 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
         );
     }
 
-    // Prisma 的渲染器和 LWJGL 同处 Frameworks/；Quartz 的 iOS 桥按
-    // <game_root>/renderers/<pack_id>/ 找 dylib。把整包目录软链到该
-    // 约定路径，等价于 Prisma 的“同一 Frameworks 目录”。
-    //
-    // 不能只判断 `!exists()`：升级/重装后 app container UUID 改变，
-    // 旧绝对软链会变成 broken symlink（exists=false），直接 symlink 又
-    // EEXIST；旧版本还会留下空目录。按 symlink_metadata 清理旧链接/目录，
-    // 并优先使用相对 target（跨 container 仍有效）。
+    // 所有渲染器均由用户自行在线下载并手动选择；不再内置或默认软链 MobileGL 等渲染器。
     let game_root = paths::game_root();
-    let renderer_dir = game_root
-        .join("renderers")
-        .join("ios-mobilegl-moltenvk");
-    if let Some(parent) = renderer_dir.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let rel_target = match dst.strip_prefix(&game_root) {
-        Ok(suffix) => PathBuf::from("../..").join(suffix),
-        Err(_) => dst.clone(),
-    };
-    let mut stale = false;
-    if let Ok(meta) = std::fs::symlink_metadata(&renderer_dir) {
-        if meta.file_type().is_symlink() {
-            let correct = std::fs::read_link(&renderer_dir).ok().as_deref()
-                == Some(rel_target.as_path())
-                && renderer_dir.join("libMobileGL.dylib").exists();
-            if !correct {
-                stale = true;
-            }
-        } else {
-            stale = true;
-        }
-    }
-    if stale {
-        if std::fs::symlink_metadata(&renderer_dir)
-            .map(|m| m.is_dir())
-            .unwrap_or(false)
-        {
-            let _ = std::fs::remove_dir_all(&renderer_dir);
-        } else {
-            let _ = std::fs::remove_file(&renderer_dir);
-        }
-    }
-    if std::fs::symlink_metadata(&renderer_dir).is_err() {
-        #[cfg(unix)]
-        {
-            match std::os::unix::fs::symlink(&rel_target, &renderer_dir) {
-                Ok(()) => eprintln!(
-                    "[quartz] iOS 渲染器目录软链：{} -> {}（relative）",
-                    renderer_dir.display(),
-                    rel_target.display()
-                ),
-                Err(e) => eprintln!(
-                    "[quartz] iOS 渲染器目录软链失败（{}）：{}；继续用直连 native 兜底",
-                    renderer_dir.display(),
-                    e
-                ),
-            }
-        }
-    }
-    // 软链失败/被文件系统拒绝时，至少把 renderer 主库复制到约定目录，
-    // 避免 pojavInit 再次“渲染器 dylib 未装载”。
-    if !renderer_dir.join("libMobileGL.dylib").exists() {
-        let _ = std::fs::create_dir_all(&renderer_dir);
-        let _ = std::fs::copy(src.join("libMobileGL.dylib"), renderer_dir.join("libMobileGL.dylib"));
-    }
-    // 同步把全部内置 iOS 渲染器（对齐 Prisma2：NGGL4ES / ANGLE / Zink / Mithril / Metallum / MoltenVK）
-    // 软链到同一可写 native 目录，确保用户切换任意渲染器均可直接命中 dylib。
-    let bundled_ios_anchors: &[(&str, &str)] = &[
-        ("ios-nggl4es", "libgl4eszl2.dylib"),
-        ("ios-angle", "libtinygl4angle.dylib"),
-        ("ios-zink", "libOSMesa.8.dylib"),
-        ("ios-mithril", "libmithril.dylib"),
-        ("ios-metallum", "libmetallum.dylib"),
-        ("ios-moltenvk", "libMoltenVK.dylib"),
-    ];
-    for &(pack_id, anchor_dylib) in bundled_ios_anchors {
-        if !src.join(anchor_dylib).is_file() {
-            continue;
-        }
-        let pack_dir = game_root.join("renderers").join(pack_id);
-        if let Ok(meta) = std::fs::symlink_metadata(&pack_dir) {
-            let ok = meta.file_type().is_symlink()
-                && std::fs::read_link(&pack_dir).ok().as_deref() == Some(rel_target.as_path())
-                && pack_dir.join(anchor_dylib).exists();
-            if !ok {
-                if meta.is_dir() {
-                    let _ = std::fs::remove_dir_all(&pack_dir);
-                } else {
-                    let _ = std::fs::remove_file(&pack_dir);
-                }
-            }
-        }
-        if std::fs::symlink_metadata(&pack_dir).is_err() {
-            #[cfg(unix)]
-            {
-                let _ = std::os::unix::fs::symlink(&rel_target, &pack_dir);
-            }
-        }
-    }
+    let _ = &game_root;
     // 将用户在线下载的当前选中 iOS 渲染器（含 Prisma2 插件包 dylib / metallum_agent.jar）
     // 同步覆写到可写 natives 目录，确保 LWJGL 与 QuartzIosBridge 均可直接加载。
     let active_ios_pack = renderers::active();
+    if active_ios_pack.is_empty() {
+        return Err("尚未选择渲染器。请先前往「设置 → 渲染层」下载并选择一个渲染器后再启动游戏。".into());
+    }
     let downloaded_dir = renderers::install_dir(&active_ios_pack);
-    if downloaded_dir.is_dir() {
+    if !downloaded_dir.is_dir() {
+        return Err(format!("渲染器「{active_ios_pack}」尚未下载。请先前往「设置 → 渲染层」下载该渲染器后再启动游戏。"));
+    }
+    {
         if let Ok(rd) = std::fs::read_dir(&downloaded_dir) {
             for entry in rd.flatten() {
                 let p = entry.path();
@@ -6970,7 +6891,6 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
     Ok(root)
 }
 
-/// iOS：MC 26.2 默认 OpenGL backend 会走 MacosUtil → ca.weblite.objc
 /// → JNA；iOS 没有 macOS JNA，直接 ClassNotFound/UnsatisfiedLink。Quartz
 /// 先走 Prisma 的 iOS 主推 Vulkan/MoltenVK 后端，绕开 MacosUtil；
 /// options.txt 明确指定 preferredGraphicsBackend:"vulkan"。
@@ -7147,7 +7067,7 @@ fn build_plan_for(
         // 直接指向 .app 只读 bundle 内已签名的 ios-lwjgl/jna/<6|7>/（JNA 只读不写
         // boot path；临时目录显式指到可写 {nd}/jna），并禁 jar 解包。
         let jna_abi = jvmops::jna_native_abi_from_classpath(&plan.classpath);
-        let bundle_jna_dir = ios_lwjgl_root().join("jna").join(jna_abi);
+        let bundle_jna_dir = ios_bundle_glue_root().join("jna").join(jna_abi);
         if bundle_jna_dir.join("libjnidispatch.dylib").is_file() {
             plan.jvm_args
                 .push(format!("-Djna.boot.library.path={}", bundle_jna_dir.display()));
@@ -7158,7 +7078,7 @@ fn build_plan_for(
         plan.jvm_args.push(format!("-Djna.tmpdir={nd}/jna"));
         // iOS 兼容 Agent：屏蔽 MC 26.3+ MacosUtil 对 AppKit / macOS libjcocoa.dylib 的调用，
         // 避免 JNA 就绪后在 Window.<init> -> MacosUtil.disableCloseWindowMenuItem 处二次崩溃。
-        let compat_agent = ios_lwjgl_root().join("quartz-ios-compat-agent.jar");
+        let compat_agent = ios_bundle_glue_root().join("quartz-ios-compat-agent.jar");
         if compat_agent.is_file() {
             plan.jvm_args
                 .push(format!("-javaagent:{}", compat_agent.display()));
@@ -7197,7 +7117,7 @@ enabled=false
             }
             plan.jvm_args.push("-Dforge.forceNoStencil=true".into());
             plan.jvm_args.push("-Dforge.splash.enabled=false".into());
-            let cacio_dir = ios_lwjgl_root().join("caciocavallo");
+            let cacio_dir = ios_bundle_glue_root().join("caciocavallo");
             let cacio_jars: Vec<String> = [
                 "ResConfHack.jar",
                 "cacio-shared-1.10-SNAPSHOT.jar",
@@ -7263,9 +7183,11 @@ enabled=false
         for (k, v) in renderers::launch_env(&ios_pack) {
             std::env::set_var(k, v);
         }
-        let ios_spec = renderers::spec_for_ios_renderer(&ios_pack);
-        let ios_egl = ios_spec.map(|s| s.egl_lib).unwrap_or("libMobileGL.dylib");
-        let ios_gl = ios_spec.map(|s| s.gl_lib).unwrap_or("libMobileGL.dylib");
+        let ios_spec = renderers::spec_for_ios_renderer(&ios_pack).ok_or_else(|| {
+            format!("未找到已选择的渲染器「{ios_pack}」，请前往「设置 → 渲染层」重新下载并选择。")
+        })?;
+        let ios_egl = ios_spec.egl_lib;
+        let ios_gl = ios_spec.gl_lib;
         std::env::set_var("QUARTZ_IOS_GL_LIB", format!("{nd}/{ios_gl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/{ios_egl}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/{ios_gl}"));
@@ -7283,7 +7205,7 @@ enabled=false
         plan.jvm_args.push(format!("-Dorg.lwjgl.spvc.libname={nd}/{spvc_lib}"));
         // MC 26.4 RenderPearl PipelineValidator.validateSPIRV 调用 LWJGL SPV（SPIRV-Tools C API），
         // 而内置 libshaderc_impl.dylib 仅导出 shaderc_*；指向随包签名的 iOS SPIRV-Tools 桩库。
-        let spv_stub = ios_lwjgl_root().join("libquartz_spirv_tools_stub.dylib");
+        let spv_stub = ios_bundle_glue_root().join("libquartz_spirv_tools_stub.dylib");
         if spv_stub.is_file() {
             let spv_path = spv_stub.display().to_string();
             plan.jvm_args
@@ -7332,8 +7254,7 @@ enabled=false
         plan.jvm_args.push(format!("-Dorg.lwjgl.version.report={detected_lwjgl_ver}"));
         plan.jvm_args.push("-Dpojav.lwjgl.version=341".into());
     }
-    #[cfg(target_os = "ios")]
-    ensure_ios_vulkan_option(&plan.working_dir);
+    // 尊重用户所选渲染器与游戏内 options.txt 设置，不再强制改写 preferredGraphicsBackend:"vulkan"。
     Ok((version, plan, major))
 }
 
@@ -8000,61 +7921,67 @@ async fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Android 启动前置：当前渲染层缺失时阻塞在线下载。
-/// v0.2.56：async 化（同 ensure_lwjgl_pack，block_on 卡死根因消除）。
+/// 启动前置渲染器校验：严格尊重用户选择，绝不自动下载或默认预设渲染器。
+/// 若尚未选择或尚未下载，直接返回明确提示，引导用户前往「设置 → 渲染层」下载并选择。
 #[cfg(target_os = "android")]
-async fn ensure_renderer(app: &AppHandle) -> Result<(), String> {
+async fn ensure_renderer(_app: &AppHandle) -> Result<(), String> {
     let active = renderers::active();
-    if renderers::is_installed(&active) {
-        return Ok(());
+    if active.is_empty() {
+        return Err("尚未选择渲染器。请先前往「设置 → 渲染层」下载并选择一个渲染器后再启动游戏。".into());
     }
-    let has_source = renderers::spec_for(&active)
-        .map(|s| s.source.is_some())
-        .unwrap_or(false);
-    if !has_source {
-        return Err(format!("所选渲染层 {active} 暂无下载源，请在设置页更换"));
+    if !renderers::is_installed(&active) {
+        return Err(format!(
+            "渲染器「{active}」尚未下载。请先前往「设置 → 渲染层」下载该渲染器后再启动游戏。"
+        ));
+    }
+    Ok(())
+}
+
+/// iOS 启动前置：校验用户已下载并选择渲染器，然后按需在线下载外部游戏核心运行库
+/// （LWJGL3 / SDL3 / OpenAL / FreeType / Shaderc / SPIRV-Cross）。
+#[cfg(target_os = "ios")]
+async fn ensure_ios_runtime_and_renderer(app: &AppHandle) -> Result<(), String> {
+    let active = renderers::active();
+    if active.is_empty() {
+        return Err("尚未选择渲染器。请先前往「设置 → 渲染层」下载并选择一个渲染器后再启动游戏。".into());
+    }
+    if !renderers::ios_renderer_available(&active) {
+        return Err(format!(
+            "渲染器「{active}」尚未下载。请先前往「设置 → 渲染层」下载该渲染器后再启动游戏。"
+        ));
+    }
+    if lwjgl::is_ios_core_installed() {
+        return Ok(());
     }
     let _ = app.emit(
         "launch://log",
         &LaunchLog {
             source: "quartz".into(),
-            line: format!("[quartz] 首次使用渲染层 {active}：在线获取…"),
+            line: "[quartz] 首次启动：正在从发行版下载 iOS 游戏核心运行库（LWJGL / SDL3 / OpenAL）…".into(),
         },
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
     let app2 = app.clone();
     let forwarder = tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
-            // v0.2.43：结构化阶段事件同步发。
             if ev.stage == "error" {
                 emit_launch_phase(
                     &app2,
                     "error",
-                    "渲染层下载失败",
+                    "iOS 运行库下载失败",
                     100.0,
                     &ev.error.clone().unwrap_or_default(),
                 );
             } else {
-                emit_launch_phase(&app2, "renderer", "获取渲染层", ev.percent, "");
+                emit_launch_phase(&app2, "lwjgl", "下载游戏核心运行库", ev.percent, "");
             }
-            let line = if ev.stage == "error" {
-                format!("[quartz] 渲染层下载错误：{}", ev.error.unwrap_or_default())
-            } else {
-                format!("[quartz] 渲染层下载 {}%", ev.percent as u32)
-            };
-            let _ = app2.emit(
-                "launch://log",
-                &LaunchLog {
-                    source: "quartz".into(),
-                    line,
-                },
-            );
+            let _ = app2.emit("lwjgl://progress", &ev);
         }
     });
     let client = meta::http_client();
-    renderers::download_and_install(&client, &renderers::active(), tx)
+    lwjgl::download_and_install_ios_core(&client, tx)
         .await
-        .map_err(|e| format!("渲染层下载失败：{e}"))?;
+        .map_err(|e| format!("iOS 游戏核心运行库下载失败：{e}"))?;
     let _ = forwarder.await;
     Ok(())
 }
@@ -8328,6 +8255,10 @@ async fn launch_game(
         // 新包，先删后装再装配，杜绝「计划里的 jar 已被删」竞态。
         let _ = lwjgl::upgrade_in_place();
         ensure_lwjgl_pack(&app).await?;
+    }
+    #[cfg(target_os = "ios")]
+    {
+        ensure_ios_runtime_and_renderer(&app).await?;
     }
     let skip_integrity = settings::skip_integrity_check();
     if skip_integrity {
@@ -8651,6 +8582,47 @@ async fn quartz_dispatch(
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+
+/// 导出实例为 Modrinth 标准 `.mrpack` 整合包，默认落盘到 `<game_root>/exports/<name>.mrpack`。
+#[tauri::command]
+fn export_modpack_cmd(
+    version_id: String,
+    instance_id: Option<String>,
+    pack_name: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let inst_dir = match instance_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => paths::instances_dir().join(id),
+        None => paths::mc_dir().join("versions").join(&version_id),
+    };
+    let name = pack_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&version_id)
+        .to_string();
+    let safe_name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    let out_path = paths::game_root()
+        .join("exports")
+        .join(format!("{safe_name}.mrpack"));
+    let summary = quartz_core::game::modpack::export_mrpack(
+        &inst_dir,
+        &version_id,
+        None,
+        None,
+        &name,
+        &out_path,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "outputPath": summary.output_path,
+        "fileCount": summary.file_count,
+        "totalBytes": summary.total_bytes,
+    }))
+}
+
 pub fn run() {
     // v0.2.66：启动器事件日志最先就位（此后每个事件都落 launcher-YYYYMMDD.log），
     // 崩溃证据落盘次之（panic hook 也会经事件日志留痕）。
@@ -8744,6 +8716,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            export_modpack_cmd,
             quartz_dispatch,
             app_meta,
             renderer_advice,

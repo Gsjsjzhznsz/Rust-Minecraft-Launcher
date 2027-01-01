@@ -113,7 +113,7 @@
       void setInstanceMemory(inst.id, 0);
     } else {
       memCustomOpen[inst.id] = true;
-      const fallback = inst.memoryMb > 0 ? inst.memoryMb : (settingsState.memoryMb || 2048);
+      const fallback = inst.memoryMb > 0 ? inst.memoryMb : (settingsState.memory || 2048);
       memDraft[inst.id] = fallback;
     }
   }
@@ -148,7 +148,7 @@
       expandedId = inst.id;
       vTab = "overview";
       memCustomOpen[inst.id] = inst.memoryMb > 0;
-      memDraft[inst.id] = inst.memoryMb > 0 ? inst.memoryMb : (settingsState.memoryMb || 2048);
+      memDraft[inst.id] = inst.memoryMb > 0 ? inst.memoryMb : (settingsState.memory || 2048);
     }
   }
 
@@ -492,10 +492,24 @@
     if (i >= 0) exportState.files.splice(i, 1);
     else exportState.files.push(f);
   }
-  function finishExport() {
+  async function finishExport() {
     if (!exportState || !exportState.instanceId) return;
-    toast(`导出清单已生成：${exportState.format} · ${exportState.files.length} 类文件`, "ok");
+    const req = exportState;
+    const inst = instancesState.list.find((x) => x.id === req.instanceId);
     exportState = null;
+    try {
+      const res = await invoke<{ outputPath: string; fileCount: number; totalBytes: number }>(
+        "export_modpack_cmd",
+        {
+          versionId: inst?.mcVersion ?? req.instanceId,
+          instanceId: req.instanceId,
+          packName: req.name || inst?.name || req.instanceId,
+        },
+      );
+      toast(`已导出 .mrpack 整合包（${res.fileCount} 个文件）：${res.outputPath}`, "ok");
+    } catch (e) {
+      toast(`导出整合包失败：${String(e)}`, "err");
+    }
   }
 </script>
 
@@ -798,7 +812,7 @@
                         onchange={(e) => onMemoryModeChange(inst, (e.target as HTMLSelectElement).value)}
                       >
                         <option value="global">
-                          跟随全局（当前 {settingsState.autoMemory ? "自动 " : ""}{settingsState.memoryMb} MB）
+                          跟随全局（当前 {settingsState.autoMemory ? "自动 " : ""}{settingsState.memory} MB）
                         </option>
                         <option value="custom">独立指定内存</option>
                       </select>
@@ -806,20 +820,20 @@
                     {#if isCustomMemory(inst)}
                       <div class="kv" style="margin-top:8px">
                         <span class="kv-key">独立内存上限</span>
-                        <span class="kv-val">{memDraft[inst.id] ?? (inst.memoryMb || settingsState.memoryMb)} MB</span>
+                        <span class="kv-val">{memDraft[inst.id] ?? (inst.memoryMb || settingsState.memory)} MB</span>
                       </div>
                       <input
                         type="range"
                         min="512"
                         max="8192"
                         step="256"
-                        value={memDraft[inst.id] ?? (inst.memoryMb || settingsState.memoryMb)}
+                        value={memDraft[inst.id] ?? (inst.memoryMb || settingsState.memory)}
                         oninput={(e) => (memDraft[inst.id] = Number((e.target as HTMLInputElement).value))}
                       />
                       <button
                         class="btn btn-sm btn-primary"
                         style="margin-top:8px;align-self:flex-start"
-                        onclick={() => setInstanceMemory(inst.id, memDraft[inst.id] ?? (inst.memoryMb || settingsState.memoryMb))}
+                        onclick={() => setInstanceMemory(inst.id, memDraft[inst.id] ?? (inst.memoryMb || settingsState.memory))}
                       >
                         保存独立内存
                       </button>

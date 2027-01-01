@@ -37,6 +37,7 @@ impl Drop for LaunchInFlightGuard {
 extern "C" {
     fn quartz_ios_set_log_file(path: *const c_char);
     fn quartz_ios_probe_environment(out_buf: *mut c_char, out_len: c_int) -> c_int;
+    fn quartz_ios_stop_game() -> std::os::raw::c_int;
     fn quartz_ios_launch_game(plan_json: *const c_char, jre_root: *const c_char) -> c_int;
     fn quartz_ios_last_error(out_buf: *mut c_char, out_len: c_int) -> c_int;
     // v0.2.53 JIT 门禁 + 内存解除（参考 Prisma PLJITGate/ame141/ame173）
@@ -542,7 +543,7 @@ pub fn launch_in_process(
     let ios_pack = std::env::var("POJAV_RENDERER")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "ios-mobilegl-moltenvk".to_string());
+        .ok_or_else(|| "尚未选择渲染器。请先前往「设置 → 渲染层」下载并选择一个渲染器后再启动游戏。".to_string())?;
     let mut env_map = std::collections::BTreeMap::<String, String>::new();
     for (k, v) in quartz_app::ios::build_ios_launch_env(&quartz_app::ios::load(), &ios_pack) {
         env_map.insert(k, v);
@@ -744,7 +745,8 @@ pub fn jre_root_for(java_major: u32) -> std::path::PathBuf {
 /// iOS 端停止游戏：同进程 JVM 无法 SIGKILL（会带走启动器），M-i0 返回未支持；
 /// M-i1 接 exit 抑制 + MC 优雅退出通道后实现真停止。
 pub fn stop_game() -> Result<bool, String> {
-    Ok(false)
+    let rc = unsafe { quartz_ios_stop_game() };
+    Ok(rc != 0)
 }
 
 // ---------------------------------------------------------------------------

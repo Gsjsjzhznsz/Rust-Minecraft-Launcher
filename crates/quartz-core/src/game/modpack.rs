@@ -362,6 +362,132 @@ pub fn plan_install(mrpack_path: &Path) -> Result<(PackMeta, String)> {
     }
 }
 
+
+/// 导出 `.mrpack`（Modrinth 整合包标准格式）结果摘要。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ExportMrpackSummary {
+    pub output_path: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+/// 将指定实例目录打包为标准 Modrinth `.mrpack` 整合包（`modrinth.index.json` + `overrides/`）。
+pub fn export_mrpack(
+    instance_dir: &Path,
+    mc_version: &str,
+    loader_kind: Option<&str>,
+    loader_version: Option<&str>,
+    pack_name: &str,
+    out_path: &Path,
+) -> Result<ExportMrpackSummary> {
+    if !instance_dir.is_dir() {
+        return Err(Error::Other(format!(
+            "实例目录不存在：{}",
+            instance_dir.display()
+        )));
+    }
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let mut deps = serde_json::Map::new();
+    deps.insert(
+        "minecraft".to_string(),
+        serde_json::Value::String(mc_version.to_string()),
+    );
+    if let (Some(lk), Some(lv)) = (loader_kind, loader_version) {
+        let key = match lk.to_ascii_lowercase().as_str() {
+            "fabric" => Some("fabric-loader"),
+            "quilt" => Some("quilt-loader"),
+            "forge" => Some("forge"),
+            "neoforge" => Some("neoforge"),
+            _ => None,
+        };
+        if let Some(k) = key {
+            if !lv.trim().is_empty() {
+                deps.insert(k.to_string(), serde_json::Value::String(lv.trim().to_string()));
+            }
+        }
+    }
+
+    let index_json = serde_json::json!({
+        "formatVersion": 1,
+        "game": "minecraft",
+        "versionId": "1.0.0",
+        "name": pack_name,
+        "summary": format!("Exported from Quartz Launcher ({mc_version})"),
+        "files": [],
+        "dependencies": deps,
+    });
+
+    let file = std::fs::File::create(out_path)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    zip.start_file("modrinth.index.json", opts)
+        .map_err(|e| Error::Other(format!("写入 modrinth.index.json 失败：{e}")))?;
+    let index_bytes = serde_json::to_vec_pretty(&index_json)?;
+    std::io::Write::write_all(&mut zip, &index_bytes)?;
+
+    let mut file_count = 0usize;
+    let mut total_bytes = index_bytes.len() as u64;
+
+    // 打包核心目录与配置到 overrides/
+    let include_dirs = ["mods", "config", "resourcepacks", "shaderpacks", "datapacks"];
+    for dir_name in include_dirs {
+        let dir_path = instance_dir.join(dir_name);
+        if !dir_path.is_dir() {
+            continue;
+        }
+        let mut stack = vec![dir_path];
+        while let Some(cur) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.is_file() {
+                    if let Ok(rel) = path.strip_prefix(instance_dir) {
+                        let rel_str = rel.to_string_lossy().replace('\\', "/");
+                        let arc_name = format!("overrides/{rel_str}");
+                        zip.start_file(&arc_name, opts)
+                            .map_err(|e| Error::Other(format!("写入 {arc_name} 失败：{e}")))?;
+                        let mut f = std::fs::File::open(&path)?;
+                        let n = std::io::copy(&mut f, &mut zip)?;
+                        file_count += 1;
+                        total_bytes += n;
+                    }
+                }
+            }
+        }
+    }
+
+    for single in ["options.txt", "servers.dat"] {
+        let path = instance_dir.join(single);
+        if path.is_file() {
+            let arc_name = format!("overrides/{single}");
+            zip.start_file(&arc_name, opts)
+                .map_err(|e| Error::Other(format!("写入 {arc_name} 失败：{e}")))?;
+            let mut f = std::fs::File::open(&path)?;
+            let n = std::io::copy(&mut f, &mut zip)?;
+            file_count += 1;
+            total_bytes += n;
+        }
+    }
+
+    zip.finish()
+        .map_err(|e| Error::Other(format!("封包 .mrpack 失败：{e}")))?;
+
+    Ok(ExportMrpackSummary {
+        output_path: out_path.to_string_lossy().into_owned(),
+        file_count,
+        total_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,4 +615,27 @@ mod tests {
         assert_eq!(parse_cf_modloader("bogus-1.0"), None);
         assert_eq!(parse_cf_modloader("forge-"), None);
     }
+
+    #[test]
+    fn export_mrpack_roundtrip_detects_modrinth_format() {
+        let root = std::env::temp_dir().join(format!("qz-mrpack-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let inst = root.join("inst");
+        std::fs::create_dir_all(inst.join("mods")).unwrap();
+        std::fs::create_dir_all(inst.join("config")).unwrap();
+        std::fs::write(inst.join("mods/sodium.jar"), b"fake-jar").unwrap();
+        std::fs::write(inst.join("config/sodium.json"), b"{}").unwrap();
+        std::fs::write(inst.join("options.txt"), b"fov:0.0
+").unwrap();
+
+        let out = root.join("demo.mrpack");
+        let summary = export_mrpack(&inst, "1.21.1", Some("fabric"), Some("0.16.5"), "DemoPack", &out).unwrap();
+        assert_eq!(summary.file_count, 3);
+        let meta = detect_format(&out).unwrap();
+        assert_eq!(meta.format, PackFormat::Modrinth);
+        assert_eq!(meta.name, "DemoPack");
+        assert_eq!(meta.mc_version, "1.21.1");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }

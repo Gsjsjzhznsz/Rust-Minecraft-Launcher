@@ -61,7 +61,8 @@ export async function instantiatePluginWasm(
     },
   };
 
-  const { instance } = await WebAssembly.instantiate(bytes, imports);
+  const instantiated = (await WebAssembly.instantiate(bytes, imports)) as unknown as { instance: WebAssembly.Instance };
+  const { instance } = instantiated;
   const exportsObj = instance.exports as Record<string, any>;
   if (exportsObj.memory instanceof WebAssembly.Memory) {
     exportedMemory = exportsObj.memory;

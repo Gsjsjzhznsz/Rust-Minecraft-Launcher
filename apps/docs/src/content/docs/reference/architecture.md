@@ -1,70 +1,23 @@
 ---
 title: 架构设计
-description: Quartz 的分层、五端矩阵与三条设计铁律
+description: Quartz Launcher v0.2.109 Rust 核心、Tauri 2 + Svelte 5 统一壳层与全外置运行库架构说明。
 ---
 
-> 一句话：把 Pojav/FCL/参照实现/Prism/Amethyst 五家十年踩出来的 C/C++ 资产当作可插拔积木，
-> 用 Rust 重写恰好被每家重复写了三遍的「启动器大脑」，五端只写壳。
+## 核心理念
 
-## 分层
+Quartz Launcher 将启动器的核心业务（版本解析、并发下载、账号认证、实例管理、JVM 自动调优、崩溃诊断、整合包导入导出）统一沉淀在纯 Rust 工作区中，UI 与跨平台壳层统一收敛至 **Tauri 2 + Svelte 5**（历史上的实验性 UIKit 壳已于 v0.2.109 彻底移除），并通过 **全外置按需下载** 模式分发游戏运行库与图形渲染器。
 
-```text
-┌────────────── 一套 UI（五端同构，Svelte 5 + 系统 WebView）──────────────┐
-│  Android WebView │ iOS WKWebView │ macOS/Win WebView │ 鸿蒙 ArkWeb      │
-│  ▲ ui-pack：版本化、签名、灰度、热更、秒级回滚                            │
-├──────────────────────────────────────────────────────────────────────┤
-│  绑定层：Tauri 2（Android/iOS/桌面进程内）│ 鸿蒙：ArkTS + NAPI-RS        │
-├──────────── Quartz Core（Rust，纯逻辑，零平台依赖）─────────────────────┤
-│  model/rules   元数据模型 + Mojang 规则引擎                             │
-│  meta          版本清单 → 下载计划                                     │
-│  download      并发下载（SHA1/256/512 校验、断点跳过、进度事件）          │
-│  instance      实例体系（隔离目录 + 共享 assets/libraries 仓库）         │
-│  jvmops        LaunchPlan 装配（五端统一契约）                          │
-│  auth          离线 UUID / 微软设备码 + XBL / authlib                   │
-│  modkit        .mrpack 整合包 / Fabric-Quilt-NeoForge 元数据            │
-│  renderbus     渲染路由（gl4es/ANGLE/Zink/MetalANGLE/Dozen 矩阵）      │
-│  inputbus      输入协议（触摸→虚拟指针/视角状态机）                     │
-│  uipack        manifest 校验/灰度（FNV-1a）/回滚指针/staging            │
-├──────────── 平台 HAL（Rust，按 target 编译）───────────────────────────┤
-│  desktop: 子进程 java │ android/ios/harmony: 进程内 JVM（JNI_CreateJavaVM）│
-├──── C/C++ 运行时资产（不重写！可插拔 pack 随包/在线分发）────────────────┤
-│  JVM pack（OpenJDK 8/17/21）│ 渲染 pack │ LWJGL3 移植 / GLFW-shim       │
-└────────────────────────── 游戏进程：MC Java ───────────────────────────┘
-```
+## 仓库分层
 
-## 三条设计铁律
+- `crates/quartz-core`：核心引擎（版本清单、并发下载与镜像回退、账号认证、渲染器目录与外置下载、LWJGL/JRE 外置下载、`.mrpack` 整合包、JVM 调优、崩溃分析）。
+- `crates/quartz-app`：应用编排层与跨平台配置管理。
+- `crates/quartz-bridge`：Android 侧 Rust 显示桥（`libpojavexec.so`）与全渲染器通用 GLES 3.0 FSR 3.1 呈现代理。
+- `crates/quartz-ios-host`：iOS 侧 Rust 宿主核心与 `pojav` 契约层。
+- `crates/quartz-upscale`：跨平台超分与帧生成 Pacer / 着色器核心。
+- `apps/shell-tauri`：唯一正式前端与移动端壳层（Svelte 5 UI + Tauri 2 Rust 后端 + iOS ObjC 桥接 + Android Gradle 工程）。
+- `apps/docs`：Astro + Starlight MD3 官方文档与在线演示站点。
 
-1. **不重写 C/C++ 组件**。gl4es、ANGLE、Zink、LWJGL 移植是十年社区积累，Rust 只做编排；
-   运行时资产以 pack 形式复用（Pojav/Amethyst/AMCL 已验证其许可与可用性）。
-2. **移动端进程内 JVM，桌面端子进程**。Android/iOS/鸿蒙沿用 `JNI_CreateJavaVM`
-   进程内模型（Amethyst 已验证）；macOS ARM 与 Windows ARM 用子进程，崩溃隔离、实现简单。
-3. **核心与壳的契约只有一份**。UI 允许热更（Web 资源），command 契约向后兼容；
-   核心能力先在 quartz-core 实现，再由壳层暴露。
+## 外置按需分发与 CI 门禁
 
-## 五端矩阵（JVM）
-
-| 平台 | JVM 来源 | 进程模型 | 风险 |
-| --- | --- | --- | --- |
-| Android 8+ | Pojav 系 OpenJDK 8/17/21 | 进程内 | 低 |
-| iOS 14+ | 静态链接 OpenJDK（Amethyst 路线） | 进程内 | 高（政策） |
-| macOS ARM64 | Azul Zulu aarch64 | 子进程 | 低 |
-| Windows ARM64 | OpenJDK 主线 windows-aarch64 | 子进程 | 中 |
-| 鸿蒙 NEXT | musl 交叉构建 OpenJDK 17/21 | 进程内 | 中 |
-
-## 竞品对照（调研摘要）
-
-| 项目 | 现状 | 对 Quartz 的输入 |
-| --- | --- | --- |
-| PojavLauncher | Android 主仓 2025-09 归档 → Amethyst-Android 接棒 | JVM 移植、渲染 pack、进程内模型 |
-| FCL | Pojav 二开，Modrinth/CurseForge 原生集成 | 内容层范式 |
-| 参照启动器 | Compose UI 重写，核心仍用 Pojav | 证明「壳易换、核心是壁垒」 |
-| Prism Launcher | 桌面 C++/Qt 标杆 | 实例体系 / 内容 API 范式 |
-| Theseus (Modrinth App) | Tauri 2 + Rust 核心生产级（桌面） | Rust 核心可行性先例 |
-| Amethyst-iOS | Pojav_iOS 继任 | iOS 静态 JVM + JIT entitlement 路线 |
-| AMCL / HomoLauncher | 鸿蒙 NEXT 原生启动器（GPL-3.0） | 鸿蒙 musl OpenJDK 打包可行性 |
-
-## 许可边界
-
-- 复用 Pojav 系核心代码 → 本项目必须 GPL-3.0（当前 workspace 选择）；
-- 只复用其**构建产物**（JRE / 渲染器 pack，各自许可）则核心许可待社区定案；
-- 不分发游戏本体；微软认证使用项目自有 Azure client_id。
+- **瘦身分发**：所有图形渲染器与大型游戏运行库（LWJGL3、SDL3、OpenAL、FreeType、Shaderc、SPIRV-Cross、JRE）均托管于 `runtime-assets` 发行版按需下载；主安装包仅保留轻量无 JIT 资产。
+- **三路 CI 质量门禁**：每次 PR 与 `main` 提交自动并行运行 `cargo test --workspace --lib`、前端 `svelte-check + vite build`、以及 macOS runner 上的 iOS Objective-C 编译检查。

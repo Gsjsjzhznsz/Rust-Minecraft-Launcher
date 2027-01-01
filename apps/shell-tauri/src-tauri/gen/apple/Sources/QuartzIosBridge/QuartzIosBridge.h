@@ -50,6 +50,7 @@ int quartz_ios_probe_environment(char *out_buf, int out_len);
 // 阻塞语义：在调用线程完成 env 装配 + dlopen + argv 装配，JLI_Launch 在
 // 独立线程跑（HACK_IGNORE_START_ON_FIRST_THREAD=1）；返回值=JLI 启动结果。
 int quartz_ios_launch_game(const char *plan_json, const char *jre_root);
+int quartz_ios_stop_game(void);
 
 // 最近一次失败的 dlerror / 诊断原文（UTF-8，空串安全）。
 int quartz_ios_last_error(char *out_buf, int out_len);

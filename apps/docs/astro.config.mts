@@ -4,7 +4,7 @@ import md3Theme from "starlight-theme-md3";
 
 export default defineConfig({
   // GitHub Pages 项目站点：https://gsjsjzhznsz.github.io/Rust-Minecraft-Launcher/
-  // UI 在线演示部署在 <base>/demo/（由 .github/workflows/pages.yml 每日自动重建）
+  // UI 在线演示部署在 <base>/demo/（由 .github/workflows/pages.yml 自动重建）
   site: "https://gsjsjzhznsz.github.io",
   base: "/Rust-Minecraft-Launcher",
   output: "static",
@@ -12,15 +12,12 @@ export default defineConfig({
     starlight({
       title: "Quartz Launcher",
       description:
-        "业界第一个 Rust 核心 + 五端同构的 Minecraft: Java Edition 启动器。Rust 大脑 · 系统 WebView 壳 · ui-pack 实时热更。",
+        "Apache-2.0 开源 · Rust 核心 + Tauri 2 + Svelte 5 跨端 Minecraft: Java Edition 启动器。全外置按需渲染器与运行库、MetalFX / FSR 3.1 超分与帧生成、完整键鼠手柄支持。",
       locales: {
         root: { label: "简体中文", lang: "zh-CN" },
       },
       head: [
         {
-          // starlight-theme-md3 引用了旧版 Starlight 的全局 StarlightThemeProvider
-          // （0.43 已移除）。这里提前注入空实现兜底，避免 ReferenceError；
-          // 主题切换器自身的同步逻辑由主题的 custom element 完成，不受影响。
           tag: "script",
           attrs: {},
           content:
@@ -35,7 +32,6 @@ export default defineConfig({
           href: "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher",
         },
       ],
-      // Material Design 3 主题：种子色取自 Quartz 品牌绿 #3ddc97
       plugins: [
         md3Theme({
           seed: "#3ddc97",
@@ -49,23 +45,36 @@ export default defineConfig({
       ],
       sidebar: [
         {
-          label: "指南",
+          label: "开始使用",
           items: [
-            { label: "安装", link: "/guides/install/" },
+            { label: "安装与 JIT 指南", link: "/guides/install/" },
             { label: "快速上手", link: "/guides/quickstart/" },
-            { label: "渲染层选择", link: "/guides/renderers/" },
-            { label: "实例与整合包", link: "/guides/instances/" },
-            { label: "账号与登录", link: "/guides/account/" },
+            { label: "账号与外置登录", link: "/guides/account/" },
           ],
         },
         {
-          label: "参考",
+          label: "核心功能与调优",
+          items: [
+            { label: "渲染器与外置运行库", link: "/guides/renderers/" },
+            { label: "超分、帧生成与外设", link: "/guides/upscaling-and-peripherals/" },
+            { label: "实例与整合包（.mrpack）", link: "/guides/instances/" },
+          ],
+        },
+        {
+          label: "技术参考与许可",
           items: [
             { label: "架构设计", link: "/reference/architecture/" },
+            { label: "外部资源与许可证（Apache-2.0）", link: "/reference/licenses/" },
             { label: "UI 实时更新（ui-pack）", link: "/reference/uipack/" },
             { label: "网页演示版", link: "/reference/demo/" },
             { label: "路线图", link: "/reference/roadmap/" },
             { label: "常见问题", link: "/reference/faq/" },
+          ],
+        },
+        {
+          label: "社区与支持",
+          items: [
+            { label: "联系我们与捐赠支持", link: "/community/" },
           ],
         },
       ],

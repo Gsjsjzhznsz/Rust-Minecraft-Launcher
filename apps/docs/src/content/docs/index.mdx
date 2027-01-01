@@ -1,47 +1,67 @@
 ---
 title: Quartz Launcher
-description: "业界第一个 Rust 核心 + 五端同构的 Minecraft Java 版启动器"
+description: Apache-2.0 开源 · Rust 核心 + Tauri 2 + Svelte 5 跨端 Minecraft Java 启动器，全外置按需渲染器与运行库，支持 MetalFX / FSR 3.1 与完整外设。
 template: splash
 hero:
-  title: "Quartz Launcher"
-  tagline: "Rust 大脑 · 系统 WebView 壳 · ui-pack 实时热更 —— 给移动端与五端一台真正现代化的 Minecraft: Java Edition 启动器"
+  title: Quartz Launcher
+  tagline: Rust 核心 · 跨端同构 · 全外置按需渲染器与运行库 · Apache-2.0 开源的新一代 Minecraft: Java Edition 移动启动器
+  image:
+    file: ../../assets/icon.svg
   actions:
-    - text: 快速上手
-      link: /Rust-Minecraft-Launcher/guides/quickstart/
+    - text: 安装与 JIT 指南
+      link: /Rust-Minecraft-Launcher/guides/install/
       icon: right-arrow
-      variant: primary
-    - text: 在线演示 UI
-      link: /Rust-Minecraft-Launcher/reference/demo/
-      icon: external
+    - text: 在线网页演示
+      link: /Rust-Minecraft-Launcher/demo/
+      icon: laptop
+      variant: secondary
+    - text: 社区与捐赠支持
+      link: /Rust-Minecraft-Launcher/community/
+      icon: heart
+      variant: minimal
 ---
 
-import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+import { Card, CardGrid } from "@astrojs/starlight/components";
 
-把 Pojav / FCL / ZL2 / Prism / Amethyst 五家十年踩出来的 C/C++ 资产当作可插拔积木，
-用 Rust 重写恰好被每家重复写了三遍的「启动器大脑」，五端只写薄壳。
+## 为什么选择 Quartz Launcher？
 
 <CardGrid stagger>
-  <Card title="Rust 核心（quartz-core）">
-    元数据 / 规则引擎 / 并发下载（SHA-1 校验、断点跳过）/ 实例体系 / JVM 装配 / 认证 / 整合包 / 渲染路由 / 输入协议，全部纯逻辑、零平台依赖，clippy 零告警。
+  <Card title="全外置按需架构 · 轻装上阵" icon="rocket">
+    所有图形渲染器（MoltenVK、MobileGL、Zink、ANGLE、NG-GL4ES 等）与游戏运行库（LWJGL3、SDL3、OpenAL、JRE 等）均托管于发行版按需下载，不随安装包臃肿捆绑；仅保留轻量辅助组件。
   </Card>
-  <Card title="五端同构 UI">
-    一套 Svelte 5 + Tauri 2 系统 WebView 界面，跑在 Android / iOS / macOS (ARM) / Windows (ARM) / 鸿蒙 NEXT。40 个 command、12 类事件的一份契约。
+  <Card title="严格尊重用户选择 · 绝不乱切" icon="setting">
+    不默认预设 MobileGL，不静默自动下载；SDL3 / MC 26.x+ 绝不强切 Vulkan 或改写 <code>options.txt</code>。新用户先下载并选择自己需要的渲染器，完全透明可控。
   </Card>
-  <Card title="ui-pack 实时热更">
-    UI 是版本化、签名校验、可灰度、可秒级回滚的 Web 资源包 —— 改界面不发版，崩溃超阈值自动回滚上一版。
+  <Card title="MetalFX & FSR 3.1 超分与帧生成" icon="star">
+    iOS 内置 Apple MetalFX 空间/时域超分与光流插帧（支持 HUD 保护与防果冻）；Android 内置全渲染器通用 AMD FSR 3.1 (RCAS + 光流帧生成) 呈现代理。
   </Card>
-  <Card title="渲染路由矩阵">
-    gl4es / ANGLE / Zink / MetalANGLE / Mesa Dozen 按版本与平台自动选档：1.17+ 走 Vulkan 档，旧版本走 GLES2 兜底，性能红线不妥协。
+  <Card title="完整外设、智能内存与防崩保护" icon="laptop">
+    iOS 原生支持 <code>GCMouse</code> 指针锁定/滚轮/侧键、<code>GCKeyboard</code>、MFi/Xbox/DualSense 手柄及局内触控编辑；配备设备自动内存调优与前后台 GPU 挂起保护。
+  </Card>
+  <Card title="生态完备 · .mrpack 导入与导出" icon="document">
+    支持微软正版、外置登录（authlib-injector）与 3D 皮肤/披风预览；内置 Modrinth / CurseForge 搜索、全主流加载器自动安装与标准 <code>.mrpack</code> 整合包导入导出。
+  </Card>
+  <Card title="Apache-2.0 开源 · 清晰合规" icon="approve-check">
+    启动器主体采用 Apache License 2.0 开源，所有外部动态下载的运行库与渲染器各自保留原始开源许可证，完整对照表与上游来源公开透明。
   </Card>
 </CardGrid>
 
-## 当前状态
+---
 
-- **v0.2.8**：Android 壳可用 —— 下载 / 实例 / 装载器 / 账号 / 设置 / 日志诊断全链路打通，
-  Svelte 5 组件化 UI 已随包发布；UI 现支持 21 种设计语言实时切换
-  （五组：玻璃与光 / 产品语言 / 极简理性 / 质感趣味 / 极客霓虹，主打玻璃拟态）。
-- 核心与壳的契约只有一份：command 向后兼容，UI 允许热更。
+## 平台能力一览
 
-<LinkCard title="在线演示（网页版 UI，模拟数据）" href="/Rust-Minecraft-Launcher/reference/demo/" description="浏览器里直接体验完整启动器界面 —— 每日自动跟随 main 分支重建" />
+| 特性维度 | iOS（iPad / iPhone） | Android（arm64-v8a） |
+|---|---|---|
+| **核心与界面** | Rust 核心 + Tauri 2 + Svelte 5 | Rust 核心 + Tauri 2 + Svelte 5 |
+| **渲染器与运行库** | 全外置按需下载（MoltenVK / MobileGL / MobileGlues / Zink / Metallum / Mithril / ANGLE / NG-GL4ES） | 全外置按需下载（MobileGL / MobileGlues / Zink / Turnip / NG-GL4ES / ANGLE / GL4ES） |
+| **超分与帧生成** | Apple MetalFX + 光流 2x 帧生成 | AMD FSR 3.1 RCAS + 光流 2x 帧生成 |
+| **外设与操控** | 物理鼠标（指针锁定/滚轮）、物理键盘、MFi/Xbox/DualSense 手柄、局内触控编辑 | 虚拟键鼠、触控布局编辑与导入导出 |
+| **联机能力** | 局域网直连（受 iOS 沙盒限制不支持虚拟网卡） | 内置轻量 EasyTier P2P 虚拟局域网联机 |
+| **原生实验引擎** | Sunrise / Horizon 26.3 双核支持 | Sunrise / Horizon 26.3 双核支持 |
 
-<LinkCard title="下载 Android APK" href="https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases" description="GitHub Releases · arm64-v8a · CI 自动构建" />
+---
+
+## 社区交流与捐赠支持
+
+- **官方交流 QQ 群**：**`1126547426`**（问题反馈、版本发布通知、玩家交流，也可在 App「设置 → 关于」内一键复制）
+- **捐赠支持**：欢迎通过 **[爱发电](https://afdian.com/a/yiqiu4178)** 或前往 **[社区与捐赠页](/Rust-Minecraft-Launcher/community/)** 扫描微信赞赏码支持开发。

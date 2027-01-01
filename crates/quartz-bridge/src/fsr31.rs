@@ -708,6 +708,9 @@ mod tests {
             sharpness: 0.5,
             frame_gen: true,
             frame_gen_min_fps: 35,
+            rcas_denoise: true,
+            fg_anti_jelly: 0.35,
+            fg_disocc_threshold: 0.14,
         };
         assert!(!cfg.needs_proxy());
         assert_eq!(cfg.scaled_dimensions(1920, 1080), (1920, 1080));
@@ -721,6 +724,9 @@ mod tests {
             sharpness: 0.5,
             frame_gen: false,
             frame_gen_min_fps: 35,
+            rcas_denoise: true,
+            fg_anti_jelly: 0.35,
+            fg_disocc_threshold: 0.14,
         };
         assert!(cfg.needs_proxy());
         let (w, h) = cfg.scaled_dimensions(2400, 1080);

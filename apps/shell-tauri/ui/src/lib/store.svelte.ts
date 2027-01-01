@@ -8,6 +8,7 @@ import {
   STAGE_LABELS,
   type Account,
   type AccountEntry,
+  type UpscaleConfig,
   type AddonInstallPlan,
   type AddonPlatform,
   type AppMeta,
@@ -53,7 +54,7 @@ import { IS_DEMO } from "./demo";
 import { bytes, fmtBytes } from "./format";
 
 /* ============ Toast ============ */
-export type Toast = { id: number; msg: string; kind: "ok" | "err" | "" };
+export type Toast = { id: number; msg: string; kind: "ok" | "err" | "info" | "" };
 export const toasts = $state<{ list: Toast[] }>({ list: [] });
 let toastSeq = 0;
 export function dismissToast(id: number) {
@@ -61,7 +62,7 @@ export function dismissToast(id: number) {
   if (i >= 0) toasts.list.splice(i, 1);
 }
 
-export function toast(msg: string, kind: "ok" | "err" | "" = "") {
+export function toast(msg: string, kind: "ok" | "err" | "info" | "" = "") {
   const id = ++toastSeq;
   if (toasts.list.length >= 4) {
     toasts.list.shift();
@@ -501,7 +502,7 @@ async function refreshRenderers() {
   const active = infos.find((r) => r.active);
   envState.rendererBadge = active
     ? { text: active.name, cls: active.installed ? "ok" : "warn" }
-    : { text: "-", cls: "dim" };
+    : { text: "未选择（请下载）", cls: "warn" };
 }
 
 export async function downloadRenderer(id: string) {

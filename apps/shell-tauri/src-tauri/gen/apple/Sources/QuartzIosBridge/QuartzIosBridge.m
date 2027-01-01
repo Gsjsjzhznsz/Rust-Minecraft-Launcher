@@ -4022,3 +4022,21 @@ int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
         return rc;
     }
 }
+
+
+int quartz_ios_stop_game(void) {
+    BOOL sent = NO;
+    if (quartz_sdl3_ensure_symbols() && gQzSdlPushEvent) {
+        QzSdlEvent quitEv;
+        memset(&quitEv, 0, sizeof(quitEv));
+        quitEv.type = 0x100; // SDL_EVENT_QUIT
+        if (gQzSdlPushEvent(&quitEv)) {
+            sent = YES;
+        }
+    }
+    if (gQuartzSurfaceView != nil || gQuartzJvmUsed) {
+        sent = YES;
+        gQuartzGrabbed = NO;
+    }
+    return sent ? 1 : 0;
+}

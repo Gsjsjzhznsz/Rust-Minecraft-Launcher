@@ -211,7 +211,17 @@
     swapCmdCtrl: false,
     enableSideButtons: true,
     gamepadEnabled: true,
+    sdlDirectInput: true,
   });
+  let showDonateQr = $state(false);
+  async function copyQqGroup() {
+    try {
+      await navigator.clipboard.writeText("1126547426");
+      toast("已复制 QQ 群号：1126547426", "ok");
+    } catch {
+      toast("QQ 群号：1126547426", "info");
+    }
+  }
   let unifiedLoaded = $state(false);
 
   $effect(() => {
@@ -1267,7 +1277,39 @@
           <div class="kv"><span class="kv-key">平台</span><span class="kv-val">{envState.meta ? `${envState.meta.os} · ${envState.meta.arch}` : "-"}</span></div>
           <div class="kv"><span class="kv-key">下载源</span><span class="kv-val">piston-meta.mojang.com（官方）+ BMCLAPI 镜像自适应</span></div>
           <div class="kv"><span class="kv-key">内容源</span><span class="kv-val">Modrinth + CurseForge (MCIM)</span></div>
-          <div class="kv"><span class="kv-key">开源许可</span><span class="kv-val">GPL-3.0</span></div>
+          <div class="kv"><span class="kv-key">开源许可</span><span class="kv-val">Apache-2.0（所有渲染器与游戏运行库均为外部按需下载，各自保留原许可证）</span></div>
+          <div class="kv"><span class="kv-key">官方文档</span><span class="kv-val"><a href="https://gsjsjzhznsz.github.io/Rust-Minecraft-Launcher/" target="_blank" rel="noreferrer">gsjsjzhznsz.github.io/Rust-Minecraft-Launcher</a></span></div>
+          <div class="kv"><span class="kv-key">开源仓库</span><span class="kv-val"><a href="https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher" target="_blank" rel="noreferrer">GitHub · Rust-Minecraft-Launcher</a></span></div>
+        </div>
+
+        <div class="card panel rise" style="--i:1.5">
+          <div class="card-title-row">
+            <Icon name="user" />
+            <h3>社区联系与捐赠支持</h3>
+          </div>
+          <div class="kv">
+            <span class="kv-key">交流 QQ 群</span>
+            <span class="kv-val" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <code>1126547426</code>
+              <button class="btn btn-sm btn-ghost" onclick={copyQqGroup}>一键复制群号</button>
+              <span class="muted">用户交流、问题反馈与构建发布通知</span>
+            </span>
+          </div>
+          <div class="kv">
+            <span class="kv-key">捐赠支持</span>
+            <span class="kv-val" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <a class="btn btn-sm btn-primary" href="https://afdian.com/a/yiqiu4178" target="_blank" rel="noreferrer">前往爱发电赞助</a>
+              <button class="btn btn-sm btn-ghost" onclick={() => (showDonateQr = !showDonateQr)}>
+                {showDonateQr ? "收起微信赞赏码" : "查看微信赞赏码"}
+              </button>
+            </span>
+          </div>
+          {#if showDonateQr}
+            <div style="margin-top:12px;text-align:center;">
+              <img src="donate.png" alt="微信赞赏码" style="max-width:220px;width:100%;border-radius:12px;border:1px solid var(--border-subtle);" />
+              <p class="page-sub" style="margin-top:6px;">感谢您对 Quartz Launcher 开发的赞助与支持！</p>
+            </div>
+          {/if}
         </div>
 
         <div class="card panel rise" style="--i:2">
