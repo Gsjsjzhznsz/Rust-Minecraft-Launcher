@@ -6,18 +6,61 @@ extern void quartz_ios_resume_game_from_launcher(void);
 
 static NSString *const kQuartzGameActivityType = @"com.quartz.launcher.game";
 static const NSInteger kQuartzGameWindowTag = 0x51474D57; // "QGMW"
+static __weak UIWindow *gPrimaryLauncherWindow = nil;
 
 static UIColor *quartz_app_bg_color(void) {
     return [UIColor colorWithRed:14.0/255.0 green:16.0/255.0 blue:26.0/255.0 alpha:1.0];
+}
+
+static BOOL quartz_view_contains_webview(UIView *view) {
+    if (!view) return NO;
+    if ([view isKindOfClass:[WKWebView class]]) return YES;
+    for (UIView *sub in view.subviews) {
+        if (quartz_view_contains_webview(sub)) return YES;
+    }
+    return NO;
+}
+
+/// Never touch UIKit system overlay windows (UITextEffectsWindow, UIRemoteKeyboardWindow,
+/// UIEditingOverlayWindow, etc.). Painting an opaque background on UITextEffectsWindow
+/// (windowLevel 10+) covers the entire app with a solid dark curtain on iPadOS.
+static BOOL quartz_is_system_window(UIWindow *win) {
+    if (!win) return YES;
+    if (win.tag == kQuartzGameWindowTag) return YES;
+    if (win.windowLevel != UIWindowLevelNormal) return YES;
+    NSString *clsName = NSStringFromClass([win class]);
+    if (!clsName || [clsName hasPrefix:@"_"]) return YES;
+    if ([clsName containsString:@"TextEffects"] ||
+        [clsName containsString:@"Keyboard"] ||
+        [clsName containsString:@"StatusBar"] ||
+        [clsName containsString:@"EditingOverlay"] ||
+        [clsName containsString:@"AutoRotating"] ||
+        [clsName containsString:@"SystemEffects"] ||
+        [clsName containsString:@"Alert"] ||
+        [clsName containsString:@"Snapshot"]) {
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL quartz_is_launcher_window(UIWindow *win) {
+    if (quartz_is_system_window(win)) return NO;
+    if (gPrimaryLauncherWindow && win == gPrimaryLauncherWindow) return YES;
+    return quartz_view_contains_webview(win);
 }
 
 static CGRect quartz_full_screen_bounds_for_window(UIWindow *win, UIWindowScene *windowScene) {
     CGRect best = CGRectZero;
     if (windowScene) {
         best = windowScene.coordinateSpace.bounds;
-        CGRect sb = windowScene.screen.bounds;
-        if (sb.size.height > best.size.height || sb.size.width > best.size.width) {
-            best = sb;
+        // On iPhone (especially iOS 15 compatibility/safe-area quirks), ensure we don't
+        // stay smaller than the physical screen bounds. On iPad, always trust
+        // windowScene.coordinateSpace.bounds so landscape / Split View / Stage Manager work.
+        if ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+            CGRect sb = windowScene.screen.bounds;
+            if (sb.size.height > best.size.height || sb.size.width > best.size.width) {
+                best = sb;
+            }
         }
     } else if (win && win.screen) {
         best = win.screen.bounds;
@@ -75,12 +118,18 @@ static void quartz_force_view_fill_superview(UIView *view, UIColor *bg) {
 /// iOS 15 WebKit / Tauri (tao+wry) fullscreen fix:
 /// 1. Forces UIScrollViewContentInsetAdjustmentNever so WKWebView does not shrink the
 ///    layout viewport by safeAreaInsets.top + safeAreaInsets.bottom.
-/// 2. Walks the entire ancestor chain from WKWebView up to UIWindow, detaching any
-///    Auto Layout constraints that pin to safeAreaLayoutGuide or shrink below full bounds.
-/// 3. Ensures UIWindow, rootViewController.view, intermediate containers, and WKWebView
-///    all fill the full screen bounds and never fall back to pure black.
+/// 2. Walks the entire ancestor chain from WKWebView up to the launcher UIWindow, detaching
+///    any Auto Layout constraints that pin to safeAreaLayoutGuide or shrink below full bounds.
+/// 3. Ensures only the primary launcher UIWindow (never system overlay windows) fills its
+///    scene bounds and never falls back to pure black.
 static void quartz_enforce_webview_fullscreen(WKWebView *webView) {
     if (!webView) return;
+    UIWindow *win = webView.window;
+    if (win && quartz_is_system_window(win)) return;
+    if (win && !gPrimaryLauncherWindow) {
+        gPrimaryLauncherWindow = win;
+    }
+
     UIColor *bg = quartz_app_bg_color();
 
     UIScrollView *sv = webView.scrollView;
@@ -105,8 +154,7 @@ static void quartz_enforce_webview_fullscreen(WKWebView *webView) {
     webView.opaque = YES;
     webView.backgroundColor = bg;
 
-    UIWindow *win = webView.window;
-    if (win && win.tag != kQuartzGameWindowTag) {
+    if (win && quartz_is_launcher_window(win)) {
         win.backgroundColor = bg;
         CGRect full = quartz_full_screen_bounds_for_window(win, win.windowScene);
         if (full.size.width > 0.0 && full.size.height > 0.0 &&
@@ -176,7 +224,7 @@ static BOOL quartz_configure_webview_in_view(UIView *view) {
 }
 
 static void quartz_sync_primary_window_layout(UIWindow *win, UIWindowScene *windowScene) {
-    if (!win || win.tag == kQuartzGameWindowTag) return;
+    if (!quartz_is_launcher_window(win)) return;
     UIColor *bg = quartz_app_bg_color();
     win.backgroundColor = bg;
     CGRect full = quartz_full_screen_bounds_for_window(win, windowScene ?: win.windowScene);
@@ -202,14 +250,20 @@ static void quartz_sync_primary_window_layout(UIWindow *win, UIWindowScene *wind
 }
 
 static void quartz_sync_all_primary_windows(void) {
+    UIWindow *primary = gPrimaryLauncherWindow;
+    if (primary && quartz_is_launcher_window(primary)) {
+        quartz_sync_primary_window_layout(primary, primary.windowScene);
+        return;
+    }
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     NSArray<UIWindow *> *allWindows = [UIApplication sharedApplication].windows;
     #pragma clang diagnostic pop
     for (UIWindow *w in allWindows) {
-        if (w.tag == kQuartzGameWindowTag) continue;
-        if (w.rootViewController != nil) {
+        if (quartz_is_launcher_window(w)) {
+            gPrimaryLauncherWindow = w;
             quartz_sync_primary_window_layout(w, w.windowScene);
+            break;
         }
     }
 }
@@ -239,12 +293,17 @@ static void quartz_wk_didMoveToWindow(WKWebView *self, SEL _cmd) {
     if (gOrigWKDidMoveToWindow) {
         gOrigWKDidMoveToWindow(self, _cmd);
     }
-    if (self.window && self.window.tag != kQuartzGameWindowTag) {
-        quartz_enforce_webview_fullscreen(self);
-        __weak WKWebView *weakWv = self;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            quartz_enforce_webview_fullscreen(weakWv);
-        });
+    if (self.window && !quartz_is_system_window(self.window)) {
+        if (!gPrimaryLauncherWindow) {
+            gPrimaryLauncherWindow = self.window;
+        }
+        if (quartz_is_launcher_window(self.window)) {
+            quartz_enforce_webview_fullscreen(self);
+            __weak WKWebView *weakWv = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                quartz_enforce_webview_fullscreen(weakWv);
+            });
+        }
     }
 }
 
@@ -252,14 +311,14 @@ static void quartz_wk_layoutSubviews(WKWebView *self, SEL _cmd) {
     if (gOrigWKLayoutSubviews) {
         gOrigWKLayoutSubviews(self, _cmd);
     }
-    if (self.window && self.window.tag != kQuartzGameWindowTag) {
+    if (self.window && quartz_is_launcher_window(self.window)) {
         quartz_enforce_webview_fullscreen(self);
     }
 }
 
 static void quartz_wk_setFrame(WKWebView *self, SEL _cmd, CGRect frame) {
     CGRect adjusted = frame;
-    if (!gInQuartzWKSetFrame && self.window && self.window.tag != kQuartzGameWindowTag) {
+    if (!gInQuartzWKSetFrame && self.window && quartz_is_launcher_window(self.window)) {
         CGRect target = self.superview ? self.superview.bounds : self.window.bounds;
         if (target.size.width > 0.0 && target.size.height > 0.0 &&
             (fabs(frame.size.height - target.size.height) > 1.0 ||
@@ -297,7 +356,7 @@ static void quartz_install_webview_layout_swizzle(void) {
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *note) {
             UIWindow *win = [note.object isKindOfClass:[UIWindow class]] ? (UIWindow *)note.object : nil;
-            if (win && win.tag != kQuartzGameWindowTag) {
+            if (quartz_is_launcher_window(win)) {
                 quartz_sync_primary_window_layout(win, win.windowScene);
             }
         }];
@@ -321,14 +380,25 @@ static void quartz_install_webview_layout_swizzle(void) {
     NSArray<UIWindow *> *allWindows = [UIApplication sharedApplication].windows;
     #pragma clang diagnostic pop
     UIWindow *found = nil;
+    // Prefer a normal-level non-system window that already hosts WKWebView.
     for (UIWindow *w in allWindows) {
-        if (w.tag == kQuartzGameWindowTag) continue; // skip dedicated game window
-        if (w.rootViewController != nil) {
+        if (quartz_is_system_window(w)) continue;
+        if (quartz_view_contains_webview(w)) {
             found = w;
             break;
         }
     }
+    if (!found) {
+        for (UIWindow *w in allWindows) {
+            if (quartz_is_system_window(w)) continue;
+            if (w.rootViewController != nil) {
+                found = w;
+                break;
+            }
+        }
+    }
     if (found) {
+        gPrimaryLauncherWindow = found;
         if (found.windowScene != windowScene) {
             found.windowScene = windowScene;
         }
