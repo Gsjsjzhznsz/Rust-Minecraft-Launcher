@@ -144,6 +144,7 @@ const settings = {
   selectedInstance: "survival-pack" as string | null,
 };
 let memoryMb = 2048;
+let autoMemory = true;
 
 interface DemoRenderer {
   id: string;
@@ -1065,7 +1066,14 @@ const commands: Record<string, Cmd> = {
   get_memory_mb: () => memoryMb,
   set_memory_mb: (a) => {
     memoryMb = Number(a?.mb ?? memoryMb);
+    autoMemory = false;
     return null;
+  },
+  get_auto_memory: () => autoMemory,
+  set_auto_memory: (a) => {
+    autoMemory = Boolean(a?.enabled ?? true);
+    if (autoMemory) memoryMb = 2048;
+    return memoryMb;
   },
   get_settings: () => ({
     extraJvmArgs: settings.extraJvmArgs,

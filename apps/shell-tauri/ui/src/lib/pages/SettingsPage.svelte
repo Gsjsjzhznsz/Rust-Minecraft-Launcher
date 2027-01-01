@@ -23,6 +23,7 @@
     rtState,
     saveJvmArgs,
     saveJvmAutoTune,
+    saveAutoMemory,
     saveMemorySetting,
     saveDownloadThreads,
     saveVersionIsolation,
@@ -85,6 +86,11 @@
       jvmInput = settingsState.jvmArgs;
       memSlider = settingsState.memory;
       jvmInit = true;
+    }
+  });
+  $effect(() => {
+    if (settingsState.autoMemory && settingsState.memory > 0) {
+      memSlider = settingsState.memory;
     }
   });
 
@@ -289,13 +295,22 @@
           <div class="card-title-row">
             <Icon name="bars" />
             <h3>游戏内存分配</h3>
-            <span class="badge badge-{memDirty ? 'warn' : 'ok'}">{memSlider} MB</span>
+            <span class="badge badge-{memDirty ? 'warn' : 'ok'}">
+              {settingsState.autoMemory && !memDirty ? `自动 · ${settingsState.memory} MB` : `${memSlider} MB`}
+            </span>
           </div>
           <div class="chip-row" style="margin-bottom:12px">
+            <button
+              class="chip"
+              class:active={settingsState.autoMemory && !memDirty}
+              onclick={() => void saveAutoMemory(true)}
+            >
+              自动调整
+            </button>
             {#each MEM_PRESETS as mb (mb)}
               <button
                 class="chip"
-                class:active={memSlider === mb}
+                class:active={!settingsState.autoMemory && memSlider === mb}
                 onclick={() => pickMemPreset(mb)}
               >
                 {mb / 1024} GB
@@ -311,13 +326,23 @@
             style="--mem-p: {memPercent}%"
             oninput={onMemInput}
           />
-          <p class="hint">建议：原版 1–2 GB，大型整合包 3–4 GB 以上（范围 512–8192 MB）。</p>
+          <p class="hint">
+            {#if settingsState.autoMemory && !memDirty}
+              已开启自动调整：按设备物理内存与 iOS/Android 安全余量动态分配（当前 {settingsState.memory} MB）；拖动滑块或点击具体档位可切回手动。
+            {:else}
+              建议：原版 1–2 GB，大型整合包 3–4 GB 以上（范围 512–8192 MB），或点击「自动调整」按设备自动分配。
+            {/if}
+          </p>
           <div style="margin-top:10px">
             <button
               class="btn btn-sm btn-primary"
               onclick={() => saveMemorySetting(memSlider)}
             >
-              {memDirty ? `保存内存设置 (${memSlider} MB)` : "保存内存设置"}
+              {memDirty
+                ? `保存手动内存 (${memSlider} MB)`
+                : settingsState.autoMemory
+                  ? "锁定当前值为手动"
+                  : "保存内存设置"}
             </button>
           </div>
         </div>

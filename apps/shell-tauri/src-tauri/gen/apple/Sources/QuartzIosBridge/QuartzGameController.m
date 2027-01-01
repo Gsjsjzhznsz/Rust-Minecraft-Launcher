@@ -108,6 +108,19 @@ static QuartzPointerLockHookEntry gPointerLockHooks[12];
 static int gPointerLockHookCount = 0;
 static BOOL (*gOrigPrefersPointerLocked)(id, SEL) = NULL;
 
+static CFTimeInterval gQuartzLastGCMouseScrollTs = 0.0;
+static float gQuartzScrollSpeedCache = 1.0f;
+static BOOL gQuartzInvertScrollCache = NO;
+
+CFTimeInterval quartz_ios_last_gcmouse_scroll_ts(void) {
+    return gQuartzLastGCMouseScrollTs;
+}
+
+void quartz_ios_get_scroll_config(float *outSpeed, BOOL *outInvert) {
+    if (outSpeed) *outSpeed = (gQuartzScrollSpeedCache > 0.1f) ? gQuartzScrollSpeedCache : 1.0f;
+    if (outInvert) *outInvert = gQuartzInvertScrollCache;
+}
+
 BOOL quartz_ios_has_hardware_mouse(void) {
     if (@available(iOS 14.0, *)) {
         return [GCMouse mice].count > 0;
@@ -400,6 +413,8 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
         _scrollSpeed = fminf(fmaxf(v, 0.2f), 4.0f);
     }
     if (cfg[@"invertScroll"])          _invertScroll          = [cfg[@"invertScroll"] boolValue];
+    gQuartzScrollSpeedCache = _scrollSpeed;
+    gQuartzInvertScrollCache = _invertScroll;
     if (cfg[@"swapCmdCtrl"])           _swapCmdCtrl           = [cfg[@"swapCmdCtrl"] boolValue];
     if (cfg[@"gamepadEnabled"])        _gamepadEnabled        = [cfg[@"gamepadEnabled"] boolValue];
     if (cfg[@"sdlDirectInput"])        _sdlDirectInput        = [cfg[@"sdlDirectInput"] boolValue];
@@ -1112,13 +1127,19 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         (void)dpad;
         if (quartz_ios_is_in_background()) return;
         if (fabsf(xValue) < 0.01f && fabsf(yValue) < 0.01f) return;
+        gQuartzLastGCMouseScrollTs = CACurrentMediaTime();
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
             if (!ov || !strongSelf->_keyboardMouseEnabled || [strongSelf isSdlDirectPassthroughActive]) return;
             double mult = (double)(strongSelf->_scrollSpeed > 0.1f ? strongSelf->_scrollSpeed : 1.0f);
             if (strongSelf->_invertScroll) mult = -mult;
-            quartz_ios_input_send_scroll(ov.sunriseMode, (double)xValue * mult, (double)yValue * mult);
+            // iPadOS GCMouse.scroll 常返回 [-0.5, 0.5] 小浮点；放大到至少 ±1.0 离散滚轮刻度，避免被 MC/SDL 截断为 0。
+            double sx = (double)xValue;
+            double sy = (double)yValue;
+            if (fabs(sx) >= 0.05 && fabs(sx) < 1.0) sx = (sx > 0.0) ? 1.0 : -1.0;
+            if (fabs(sy) >= 0.05 && fabs(sy) < 1.0) sy = (sy > 0.0) ? 1.0 : -1.0;
+            quartz_ios_input_send_scroll(ov.sunriseMode, sx * mult, sy * mult);
         });
     };
 }

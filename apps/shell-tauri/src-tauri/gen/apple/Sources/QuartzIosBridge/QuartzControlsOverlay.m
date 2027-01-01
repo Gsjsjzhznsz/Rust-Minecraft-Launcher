@@ -9,6 +9,8 @@ extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
 extern void quartz_bridge_send_key(int key, int scancode, int action, int mods);
 extern void quartz_bridge_send_char(int codepoint, int mods);
 extern void quartz_bridge_send_scroll(double dx, double dy);
+extern CFTimeInterval quartz_ios_last_gcmouse_scroll_ts(void);
+extern void quartz_ios_get_scroll_config(float *outSpeed, BOOL *outInvert);
 extern void *quartz_sunrise_ui_sym(const char *name);
 static void q_ios_sunrise_send_key_dyn(const char *name, int pressed) {
     typedef void (*fn_t)(const char *, int);
@@ -858,6 +860,10 @@ static NSDictionary *q_ios_default_layout(void) {
     BOOL _ballLocked;
     CGFloat _controlsOpacity;
     BOOL _holdLeft;
+    CGFloat _lastScrollTx;
+    CGFloat _lastScrollTy;
+    double _scrollAccumX;
+    double _scrollAccumY;
     UILabel *_menuModeBadge;
     UIButton *_menuHideBtn;
     UIButton *_menuVmBtn;
@@ -904,6 +910,17 @@ static NSDictionary *q_ios_default_layout(void) {
             UIHoverGestureRecognizer *hover =
                 [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(quartzOnPointerHover:)];
             [self addGestureRecognizer:hover];
+
+            // iPadOS 13.4+ 实体鼠标滚轮与触控板双指滚动由 UIPanGestureRecognizer (allowedScrollTypesMask) 派发；
+            // allowedTouchTypes = @[] 确保只响应滚轮/触控板滚动，绝不拦截手指触摸。
+            UIPanGestureRecognizer *scrollPan =
+                [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(quartzOnPointerScroll:)];
+            scrollPan.allowedScrollTypesMask = UIScrollTypeMaskAll;
+            scrollPan.allowedTouchTypes = @[];
+            scrollPan.minimumNumberOfTouches = 0;
+            scrollPan.maximumNumberOfTouches = 0;
+            scrollPan.cancelsTouchesInView = NO;
+            [self addGestureRecognizer:scrollPan];
         }
     }
     return self;
@@ -920,6 +937,67 @@ static NSDictionary *q_ios_default_layout(void) {
     }
 }
 
+- (void)quartzOnPointerScroll:(UIPanGestureRecognizer *)gr API_AVAILABLE(ios(13.4)) {
+    if (_editMode) return;
+    if (quartz_ios_is_sdl3_expected() && quartz_ios_is_sdl_direct_input_enabled()) return;
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        _lastScrollTx = 0.0;
+        _lastScrollTy = 0.0;
+        _scrollAccumX = 0.0;
+        _scrollAccumY = 0.0;
+        return;
+    }
+    if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed) {
+        _lastScrollTx = 0.0;
+        _lastScrollTy = 0.0;
+        _scrollAccumX = 0.0;
+        _scrollAccumY = 0.0;
+        return;
+    }
+    if (gr.state != UIGestureRecognizerStateChanged) return;
+
+    // 若 GCMouse.scroll 刚在 60ms 内已派发，则跳过以避免同一只鼠标重复滚动两格
+    if ((CACurrentMediaTime() - quartz_ios_last_gcmouse_scroll_ts()) < 0.06) {
+        CGPoint trSkip = [gr translationInView:self];
+        _lastScrollTx = trSkip.x;
+        _lastScrollTy = trSkip.y;
+        return;
+    }
+
+    CGPoint tr = [gr translationInView:self];
+    double dpx = (double)(tr.x - _lastScrollTx);
+    double dpy = (double)(tr.y - _lastScrollTy);
+    _lastScrollTx = tr.x;
+    _lastScrollTy = tr.y;
+    if (fabs(dpx) < 0.1 && fabs(dpy) < 0.1) return;
+
+    float speed = 1.0f;
+    BOOL invert = NO;
+    quartz_ios_get_scroll_config(&speed, &invert);
+    double sign = invert ? -1.0 : 1.0;
+
+    // UIKit 滚轮向上滚动 translation.y > 0，GLFW/SDL 向上滚动 y > 0（同号）。
+    // 每 14pt 触发一格滚轮，单次离散鼠标滚轮（通常 15~40pt）立即触发 ±1 格。
+    const double stepPt = 14.0 / (double)MAX(0.25f, speed);
+    _scrollAccumX += dpx;
+    _scrollAccumY += dpy;
+
+    double emitX = 0.0, emitY = 0.0;
+    if (fabs(_scrollAccumX) >= stepPt) {
+        double ticks = trunc(_scrollAccumX / stepPt);
+        _scrollAccumX -= ticks * stepPt;
+        emitX = ticks * sign;
+    }
+    if (fabs(_scrollAccumY) >= stepPt) {
+        double ticks = trunc(_scrollAccumY / stepPt);
+        _scrollAccumY -= ticks * stepPt;
+        emitY = ticks * sign;
+    }
+    if (emitX != 0.0 || emitY != 0.0) {
+        q_ios_send_scroll(_sunriseMode, emitX, emitY);
+    }
+}
+
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.window) {
@@ -933,6 +1011,13 @@ static NSDictionary *q_ios_default_layout(void) {
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit == self) {
+        // iPadOS 13.4+ 实体鼠标滚轮 / 触控板双指滚动：LWJGL 与 SDL3 代理模式下均由本层 scrollPan 接收
+        if (@available(iOS 13.4, *)) {
+            if (event && event.type == UIEventTypeScroll &&
+                !(quartz_ios_sdl3_is_active() && quartz_ios_is_sdl_direct_input_enabled())) {
+                return self;
+            }
+        }
         // SDL3 模式下 overlay 挂在 SDL UIWindow 顶层：
         // - 开启「SDL 键鼠与手柄直通」时，空白区触摸与指针悬停完全透传给底层 SDL_uikitview；
         // - 否则拦截空白区触摸并交给 QuartzGameSurfaceView 统一处理虚拟鼠标与视角滑动。

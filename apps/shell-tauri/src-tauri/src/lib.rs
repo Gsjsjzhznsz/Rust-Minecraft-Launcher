@@ -1180,19 +1180,42 @@ fn settings_file() -> PathBuf {
     paths::game_root().join("quartz-settings.json")
 }
 
-/// 读取内存分配（默认 1024MB；越界值回退默认）。
-fn get_memory_mb_inner() -> u32 {
+/// 按当前设备硬件与平台安全余量（含 iOS Jetsam 上限）计算的推荐堆内存。
+fn recommended_memory_mb_inner() -> u32 {
+    let hw = quartz_core::jvm_tuner::HardwareProfile::detect();
+    quartz_core::jvm_tuner::recommended_memory_mb(&hw).clamp(512, 8192)
+}
+
+/// 是否启用「内存自动调整」：新装默认开启，已有手动 memoryMb 且未显式开启时保持手动。
+fn is_auto_memory_enabled_inner() -> bool {
     let Ok(text) = std::fs::read_to_string(settings_file()) else {
-        return 1024;
+        return true;
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return 1024;
+        return true;
     };
-    let mb = v["memoryMb"].as_u64().unwrap_or(1024) as u32;
+    if let Some(enabled) = v["autoMemory"].as_bool() {
+        return enabled;
+    }
+    v.get("memoryMb").and_then(|x| x.as_u64()).is_none()
+}
+
+/// 读取内存分配（自动模式按设备推荐；手动模式读取保存值，越界回退推荐值）。
+fn get_memory_mb_inner() -> u32 {
+    if is_auto_memory_enabled_inner() {
+        return recommended_memory_mb_inner();
+    }
+    let Ok(text) = std::fs::read_to_string(settings_file()) else {
+        return recommended_memory_mb_inner();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return recommended_memory_mb_inner();
+    };
+    let mb = v["memoryMb"].as_u64().unwrap_or(0) as u32;
     if (512..=8192).contains(&mb) {
         mb
     } else {
-        1024
+        recommended_memory_mb_inner()
     }
 }
 
@@ -1202,7 +1225,44 @@ fn get_memory_mb() -> u32 {
     get_memory_mb_inner()
 }
 
-/// 保存内存分配（512–8192MB，256MB 步进由 UI 控制；越界拒绝）。
+/// 读取是否开启内存自动调整（UI 设置页）。
+#[tauri::command]
+fn get_auto_memory() -> bool {
+    is_auto_memory_enabled_inner()
+}
+
+/// 切换内存自动调整；开启时立即按当前设备计算推荐堆内存并返回生效值。
+#[tauri::command]
+fn set_auto_memory(enabled: bool) -> Result<u32, String> {
+    let path = settings_file();
+    let mut v = serde_json::from_str::<serde_json::Value>(
+        &std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into()),
+    )
+    .unwrap_or_else(|_| serde_json::json!({}));
+    v["autoMemory"] = serde_json::json!(enabled);
+    let resolved = if enabled {
+        let rec = recommended_memory_mb_inner();
+        v["memoryMb"] = serde_json::json!(rec);
+        rec
+    } else {
+        let saved = v["memoryMb"].as_u64().unwrap_or(0) as u32;
+        if (512..=8192).contains(&saved) {
+            saved
+        } else {
+            let rec = recommended_memory_mb_inner();
+            v["memoryMb"] = serde_json::json!(rec);
+            rec
+        }
+    };
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(resolved)
+}
+
+/// 保存手动内存分配（512–8192MB，256MB 步进由 UI 控制；越界拒绝，并关闭自动调整）。
 #[tauri::command]
 fn set_memory_mb(mb: u32) -> Result<(), String> {
     if !(512..=8192).contains(&mb) {
@@ -1214,6 +1274,7 @@ fn set_memory_mb(mb: u32) -> Result<(), String> {
     )
     .unwrap_or_else(|_| serde_json::json!({}));
     v["memoryMb"] = serde_json::json!(mb);
+    v["autoMemory"] = serde_json::json!(false);
     std::fs::write(
         &path,
         serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?,
@@ -7053,7 +7114,14 @@ fn build_plan_for(
         client_jar_path: Some(jar_path),
         instance_dir: &instance_dir,
         account: &account,
-        memory_mb: instance_memory.unwrap_or_else(get_memory_mb_inner),
+        memory_mb: if is_auto_memory_enabled_inner() {
+            match instance_memory {
+                Some(mb) if mb != 1024 => mb,
+                _ => get_memory_mb_inner(),
+            }
+        } else {
+            instance_memory.unwrap_or_else(get_memory_mb_inner)
+        },
         java_major: major,
         java_path: None,
         window: None,
@@ -8704,6 +8772,8 @@ pub fn run() {
             download_lwjgl,
             get_memory_mb,
             set_memory_mb,
+            get_auto_memory,
+            set_auto_memory,
             assets_status,
             repair_assets,
             list_logs,
