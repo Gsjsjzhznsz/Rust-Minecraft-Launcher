@@ -2142,7 +2142,9 @@ fn remap_indy_cp_index(
     };
 
     let mut new_bsm_args = Vec::with_capacity(bsm_args.len());
-    if bsm_owner == "java/lang/runtime/ObjectMethods" && bsm_name == "bootstrap" && bsm_args.len() >= 2 {
+    // FART 0.1.x (fresh_cp=false, ASM 9.2 ClassWriter(cr, 0)) 不重映射 ObjectMethods.bootstrap 的字段名字符串参数；
+    // FART 1.x / NeoForge AutoRenamingTool (fresh_cp=true, !asm6_mode) 才重映射 bsm_args[1]。
+    if sym.fresh_cp && !sym.asm6_mode && bsm_owner == "java/lang/runtime/ObjectMethods" && bsm_name == "bootstrap" && bsm_args.len() >= 2 {
         // Record ObjectMethods.bootstrap(Lookup, String, TypeDescriptor, Class recordClass, String fieldNames, MethodHandle... getters)
         let record_obf = sym
             .get_class_name(bsm_args[0])
@@ -3358,5 +3360,61 @@ mod tests {
             remap_signature("La<Lb;>.c;", &m),
             "Lcom/example/Foo<Lcom/example/Bar;>.Inner;"
         );
+    }
+
+    #[test]
+    fn record_object_methods_bsm_respects_fresh_cp_mode() {
+        let mut m = MappingSet::default();
+        m.classes.insert("eie$a".into(), "com/mojang/blaze3d/vertex/BufferBuilder$DrawState".into());
+        m.fields
+            .entry("eie$a".into())
+            .or_default()
+            .insert("a".into(), "f_85733_".into());
+
+        // 构造包含 ObjectMethods.bootstrap 与 GETFIELD MethodHandle 的最小常量池
+        let orig_cp = vec![
+            CpEntry::Empty,                                  // #0
+            CpEntry::Utf8("eie$a".into()),                         // #1
+            CpEntry::Class(1),                                     // #2
+            CpEntry::Utf8("format".into()),                        // #3
+            CpEntry::String(3),                                    // #4 (bsm_args[1])
+            CpEntry::Utf8("a".into()),                             // #5
+            CpEntry::Utf8("I".into()),                             // #6
+            CpEntry::NameAndType(5, 6),                            // #7
+            CpEntry::Fieldref(2, 7),                               // #8
+            CpEntry::MethodHandle(1, 8),                           // #9 (REF_getField)
+            CpEntry::Utf8("java/lang/runtime/ObjectMethods".into()), // #10
+            CpEntry::Class(10),                                    // #11
+            CpEntry::Utf8("bootstrap".into()),                     // #12
+            CpEntry::Utf8("(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;".into()), // #13
+            CpEntry::NameAndType(12, 13),                          // #14
+            CpEntry::Methodref(11, 14),                            // #15
+            CpEntry::MethodHandle(6, 15),                          // #16 (REF_invokeStatic)
+            CpEntry::Utf8("toString".into()),                      // #17
+            CpEntry::Utf8("(Leie$a;)Ljava/lang/String;".into()),   // #18
+            CpEntry::NameAndType(17, 18),                          // #19
+            CpEntry::InvokeDynamic(0, 19),                         // #20
+        ];
+        let orig_bsms = vec![(16u16, vec![2u16, 4u16, 9u16])];
+        let hierarchy = ClassHierarchy::default();
+
+        // FART 0.1.x (fresh_cp = false): 保留原始 bsm_args[1] ("format")，不追加新的字段名字符串
+        let mut sym_v0 = SymbolTable::from_parsed(orig_cp.clone(), orig_bsms.clone(), false, false);
+        remap_indy_cp_index(20, &mut sym_v0, &m, &hierarchy);
+        assert_eq!(sym_v0.bsms.len(), 2);
+        assert_eq!(sym_v0.bsms[1].1[1], 4); // 复用原始 #4 String("format")
+
+        // FART 1.x / NeoForge (fresh_cp = true, asm6_mode = false): 重映射 bsm_args[1] 为 "f_85733_"
+        let mut sym_v1 = SymbolTable::from_parsed(orig_cp, orig_bsms, true, false);
+        remap_indy_cp_index(20, &mut sym_v1, &m, &hierarchy);
+        assert_eq!(sym_v1.bsms.len(), 1);
+        let mapped_str_idx = sym_v1.bsms[0].1[1];
+        match sym_v1.entries.get(mapped_str_idx as usize) {
+            Some(CpEntry::String(ui)) => match sym_v1.entries.get(*ui as usize) {
+                Some(CpEntry::Utf8(val)) => assert_eq!(val, "f_85733_"),
+                other => panic!("unexpected utf8 entry: {other:?}"),
+            },
+            other => panic!("unexpected string entry: {other:?}"),
+        }
     }
 }
