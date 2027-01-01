@@ -3564,9 +3564,9 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
             }
             gQuartzPrimaryTouchIsIndirect = isIndirectPtr;
             if (isIndirectPtr) {
-                gQuartzNativePointerHovering = YES;
+                gQuartzLastNativeHoverTs = CACurrentMediaTime();
             } else {
-                gQuartzNativePointerHovering = NO;
+                gQuartzLastNativeHoverTs = 0.0;
             }
             if (gQuartzVirtualMouseEnabled && !isIndirectPtr) {
                 // 虚拟鼠标开启（手指触控）：相对拖动模式，按下不跳光标、不立即按左键；双击按住拖动 = 左键拖拽
