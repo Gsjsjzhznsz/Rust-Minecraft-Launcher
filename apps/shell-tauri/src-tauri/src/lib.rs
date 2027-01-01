@@ -3062,7 +3062,7 @@ async fn install_loader_cmd(
                             mc_version: mc.clone(),
                             loader: Some(spec.clone()),
                             java_major,
-                            memory_mb: get_memory_mb_inner(),
+                            memory_mb: 0,
                         });
                     }
                 }
@@ -3184,7 +3184,7 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
                 mc_version: mc_version.clone(),
                 loader,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: 0,
             };
             match store.create(input) {
                 Ok(inst) => imported.push(inst),
@@ -3675,7 +3675,7 @@ fn create_instance_cmd(
         mc_version: mc_version.clone(),
         loader: spec,
         java_major,
-        memory_mb: get_memory_mb_inner(),
+        memory_mb: 0,
     };
     let inst = instances_store().create(input).map_err(|e| e.to_string())?;
     settings::save(&settings::Settings {
@@ -3789,9 +3789,12 @@ fn select_instance(id: Option<String>) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// 修改实例内存分配。
+/// 修改实例内存分配（0 = 跟随全局设置，512–8192 = 独立覆盖）。
 #[tauri::command]
 fn set_instance_memory(id: String, memory_mb: u32) -> Result<(), String> {
+    if memory_mb != 0 && !(512..=8192).contains(&memory_mb) {
+        return Err("实例内存应为 0（跟随全局）或 512–8192 MB".into());
+    }
     instances_store()
         .update(&id, |i| i.memory_mb = memory_mb)
         .map_err(|e| e.to_string())?;
@@ -4952,7 +4955,7 @@ async fn import_mrpack(
                 mc_version: mc,
                 loader: spec,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: 0,
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
             spawn_modpack_install(app, state.downloading.clone(), inst, index);
@@ -4973,7 +4976,7 @@ async fn import_mrpack(
                 mc_version: meta.mc_version.clone(),
                 loader: spec,
                 java_major,
-                memory_mb: get_memory_mb_inner(),
+                memory_mb: 0,
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
             let inst_dir = instances_store().instance_dir(&inst.id);
@@ -5859,7 +5862,7 @@ async fn spawn_modpack_install_from_file(
         mc_version: mc,
         loader: spec,
         java_major,
-        memory_mb: get_memory_mb_inner(),
+        memory_mb: 0,
     };
     let inst = instances_store().create(input).map_err(|e| e.to_string())?;
     let app2 = app.clone();
@@ -7050,7 +7053,7 @@ fn build_plan_for(
             let store = instance::InstanceStore::new(mc_dir.join("instances"));
             match store.get(id) {
                 Ok(Some(found)) => {
-                    instance_memory = Some(found.memory_mb);
+                    instance_memory = if found.memory_mb > 0 { Some(found.memory_mb) } else { None };
                     store.instance_dir(id)
                 }
                 Ok(None) => {

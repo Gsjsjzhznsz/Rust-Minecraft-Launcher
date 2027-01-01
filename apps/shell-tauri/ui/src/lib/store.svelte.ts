@@ -3409,7 +3409,7 @@ export async function toggleContent(name: string) {
 export async function setInstanceMemory(id: string, mb: number) {
   try {
     await invoke("set_instance_memory", { id, memoryMb: mb });
-    toast(`实例内存已保存为 ${mb} MB`, "ok");
+    toast(mb === 0 ? "已恢复跟随全局内存" : `实例内存已单独指定为 ${mb} MB`, "ok");
     await refreshInstances();
   } catch (e) {
     toast(String(e), "err");

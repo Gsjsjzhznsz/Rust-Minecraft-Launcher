@@ -2,14 +2,36 @@
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #include <stdatomic.h>
+#include <pthread.h>
 
 NSNotificationName const QuartzIosDidEnterBackgroundNotification = @"QuartzIosDidEnterBackgroundNotification";
 NSNotificationName const QuartzIosDidReturnToForegroundNotification = @"QuartzIosDidReturnToForegroundNotification";
 
 static atomic_int gQuartzIosInBackground = 0;
+static pthread_mutex_t gQuartzBgMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gQuartzBgCond = PTHREAD_COND_INITIALIZER;
+
+static void quartz_ios_set_background_state(int inBg) {
+    pthread_mutex_lock(&gQuartzBgMutex);
+    atomic_store_explicit(&gQuartzIosInBackground, inBg, memory_order_release);
+    if (!inBg) {
+        pthread_cond_broadcast(&gQuartzBgCond);
+    }
+    pthread_mutex_unlock(&gQuartzBgMutex);
+}
 
 int quartz_ios_is_in_background(void) {
     return atomic_load_explicit(&gQuartzIosInBackground, memory_order_acquire);
+}
+
+void quartz_ios_wait_for_foreground(void) {
+    if (atomic_load_explicit(&gQuartzIosInBackground, memory_order_acquire) == 0) return;
+    if ([NSThread isMainThread]) return;
+    pthread_mutex_lock(&gQuartzBgMutex);
+    while (atomic_load_explicit(&gQuartzIosInBackground, memory_order_acquire) != 0) {
+        pthread_cond_wait(&gQuartzBgCond, &gQuartzBgMutex);
+    }
+    pthread_mutex_unlock(&gQuartzBgMutex);
 }
 
 void quartz_ios_audio_session_configure(void) {
@@ -93,7 +115,7 @@ void quartz_ios_audio_session_configure(void) {
 
 - (void)onDidFinishLaunching:(NSNotification *)note {
     (void)note;
-    atomic_store_explicit(&gQuartzIosInBackground, 0, memory_order_release);
+    quartz_ios_set_background_state(0);
     quartz_ios_audio_session_configure();
 }
 
@@ -101,12 +123,12 @@ void quartz_ios_audio_session_configure(void) {
     (void)note;
     // Mark backgrounded early on resign-active so MetalFX / FrameGen stops
     // scheduling new async interpolation command buffers before suspension.
-    atomic_store_explicit(&gQuartzIosInBackground, 1, memory_order_release);
+    quartz_ios_set_background_state(1);
 }
 
 - (void)onDidEnterBackground:(NSNotification *)note {
     (void)note;
-    atomic_store_explicit(&gQuartzIosInBackground, 1, memory_order_release);
+    quartz_ios_set_background_state(1);
     [[NSNotificationCenter defaultCenter] postNotificationName:QuartzIosDidEnterBackgroundNotification
                                                         object:nil];
     NSLog(@"[QuartzLifecycle] App entered background — GPU presentation suspended");
@@ -114,7 +136,7 @@ void quartz_ios_audio_session_configure(void) {
 
 - (void)onWillEnterForeground:(NSNotification *)note {
     (void)note;
-    atomic_store_explicit(&gQuartzIosInBackground, 0, memory_order_release);
+    quartz_ios_set_background_state(0);
     quartz_ios_audio_session_configure();
     [[NSNotificationCenter defaultCenter] postNotificationName:QuartzIosDidReturnToForegroundNotification
                                                         object:nil];
@@ -123,7 +145,7 @@ void quartz_ios_audio_session_configure(void) {
 
 - (void)onDidBecomeActive:(NSNotification *)note {
     (void)note;
-    atomic_store_explicit(&gQuartzIosInBackground, 0, memory_order_release);
+    quartz_ios_set_background_state(0);
     quartz_ios_audio_session_configure();
 }
 

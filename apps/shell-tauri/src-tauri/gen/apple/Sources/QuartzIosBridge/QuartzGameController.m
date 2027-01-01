@@ -95,6 +95,7 @@ typedef struct {
 } QuartzPadState;
 
 extern BOOL quartz_ios_is_sdl_relative_mouse_mode(void);
+extern void quartz_ios_reset_native_pointer_hover(void);
 
 // Swizzle UIViewController.prefersPointerLocked AND any subclass overriding it
 // (such as SDL_uikitviewcontroller loaded dynamically via dlopen) so iPadOS 14+
@@ -681,6 +682,11 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
 - (void)updatePointerLock {
     if (@available(iOS 14.0, *)) {
         dispatch_block_t work = ^{
+            if ([self shouldLockPointer]) {
+                // Pointer lock suppresses UIHoverGestureRecognizer; clear stale hover timestamp
+                // so GCMouse relative deltas immediately drive the cursor without freezing.
+                quartz_ios_reset_native_pointer_hover();
+            }
             for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
                 if (![scene isKindOfClass:[UIWindowScene class]]) continue;
                 UIWindowScene *ws = (UIWindowScene *)scene;
@@ -1078,7 +1084,7 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
             // 处于菜单界面且（未开指针捕获 或 系统原生光标仍在悬停未锁定）时，
             // 由 UIHoverGestureRecognizer 1:1 同步系统原生光标，不再叠加 GCMouse 相对增量以免出现双光标和点击错位；
             // 3D 视角锁定态仍使用相对增量。
-            if (!ov.isGrabbed && (!strongSelf->_pointerCapture || quartz_ios_is_native_pointer_hovering())) return;
+            if (!ov.isGrabbed && !quartz_ios_is_sdl_relative_mouse_mode() && (!strongSelf->_pointerCapture || quartz_ios_is_native_pointer_hovering())) return;
             float sens = strongSelf->_mouseSensitivity > 0.05f ? strongSelf->_mouseSensitivity : 1.0f;
             // GCMouse deltaY is upward-positive; UIKit/GLFW deltaY is downward-positive.
             [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:(CGFloat)(dx * sens)

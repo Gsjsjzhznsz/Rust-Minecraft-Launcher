@@ -749,6 +749,7 @@ typedef struct {
     void (*origPresent)(id, SEL, id<MTLDrawable>);
     void (*origPresentAtTime)(id, SEL, id<MTLDrawable>, CFTimeInterval);
     void (*origPresentAfterMin)(id, SEL, id<MTLDrawable>, CFTimeInterval);
+    void (*origCommit)(id, SEL);
 } QuartzCmdBufHookEntry;
 
 static QuartzCmdBufHookEntry gCmdBufHooks[8];
@@ -819,6 +820,19 @@ static void quartz_swizzled_presentDrawableAfterMin(id self, SEL _cmd, id<MTLDra
     }
 }
 
+static void quartz_swizzled_commit(id self, SEL _cmd) {
+    // iOS forbids submitting any Metal command buffer while backgrounded
+    // (kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted -> MoltenVK VK_ERROR_DEVICE_LOST).
+    // Park non-main render threads cleanly until foreground return before committing.
+    if (quartz_ios_is_in_background() && ![NSThread isMainThread]) {
+        quartz_ios_wait_for_foreground();
+    }
+    const QuartzCmdBufHookEntry *e = quartz_find_hook_entry(self);
+    if (e && e->origCommit) {
+        e->origCommit(self, _cmd);
+    }
+}
+
 static void quartz_hook_cmdbuf_class(Class cls) {
     if (!cls || gCmdBufHookCount >= 8) return;
     for (int i = 0; i < gCmdBufHookCount; ++i) {
@@ -848,7 +862,14 @@ static void quartz_hook_cmdbuf_class(Class cls) {
             entry.origPresentAfterMin = (void (*)(id, SEL, id<MTLDrawable>, CFTimeInterval))method_setImplementation(m3, (IMP)quartz_swizzled_presentDrawableAfterMin);
         }
     }
-    if (entry.origPresent || entry.origPresentAtTime || entry.origPresentAfterMin) {
+    Method m4 = class_getInstanceMethod(cls, @selector(commit));
+    if (m4) {
+        IMP cur = method_getImplementation(m4);
+        if (cur != (IMP)quartz_swizzled_commit) {
+            entry.origCommit = (void (*)(id, SEL))method_setImplementation(m4, (IMP)quartz_swizzled_commit);
+        }
+    }
+    if (entry.origPresent || entry.origPresentAtTime || entry.origPresentAfterMin || entry.origCommit) {
         gCmdBufHooks[gCmdBufHookCount++] = entry;
         quartz_mfx_log([NSString stringWithFormat:@"[QuartzMetalFX] MTLCommandBuffer present hooks installed on %@", NSStringFromClass(cls)]);
     }
@@ -1501,11 +1522,13 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
 
 - (nullable id<CAMetalDrawable>)nextDrawable {
     BOOL inBg = quartz_ios_is_in_background() != 0;
+    if (inBg && ![NSThread isMainThread]) {
+        // Park render thread cleanly while backgrounded so MoltenVK/GL4ES does not
+        // submit forbidden background Metal work (prevents VK_ERROR_DEVICE_LOST).
+        quartz_ios_wait_for_foreground();
+        inBg = quartz_ios_is_in_background() != 0;
+    }
     if (inBg) {
-        // Never return nil in background/resign-active: MoltenVK retries 3x and fails
-        // with VK_ERROR_OUT_OF_POOL_MEMORY, which crashes MC 26.4's VulkanUtils.
-        // Throttle gently (~30fps) and hand back an offscreen proxy drawable whose
-        // present is skipped safely inside quartzEncodePresentForProxy:.
         usleep(33000);
     } else if (![self quartzNeedsProxy]) {
         return [super nextDrawable];
