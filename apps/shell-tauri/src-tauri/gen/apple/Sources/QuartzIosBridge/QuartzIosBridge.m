@@ -16,6 +16,7 @@
 #import "QuartzDyldLVBypass.h"
 #define QLOG(fmt, ...) quartz_ios_log_line([NSString stringWithFormat:(fmt), ##__VA_ARGS__])
 #import "QuartzControlsOverlay.h"
+#import "QuartzGameController.h"
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
