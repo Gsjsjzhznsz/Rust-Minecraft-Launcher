@@ -8581,8 +8581,6 @@ async fn quartz_dispatch(
     quartz_app::dispatch(&cmd, args.unwrap_or(serde_json::Value::Null), &sink).await
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-
 /// 导出实例为 Modrinth 标准 `.mrpack` 整合包，默认落盘到 `<game_root>/exports/<name>.mrpack`。
 #[tauri::command]
 fn export_modpack_cmd(
@@ -8591,8 +8589,8 @@ fn export_modpack_cmd(
     pack_name: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let inst_dir = match instance_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(id) => paths::instances_dir().join(id),
-        None => paths::mc_dir().join("versions").join(&version_id),
+        Some(id) => paths::game_root().join("instances").join(id),
+        None => paths::version_dir(&version_id),
     };
     let name = pack_name
         .as_deref()
@@ -8623,6 +8621,7 @@ fn export_modpack_cmd(
     }))
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // v0.2.66：启动器事件日志最先就位（此后每个事件都落 launcher-YYYYMMDD.log），
     // 崩溃证据落盘次之（panic hook 也会经事件日志留痕）。
