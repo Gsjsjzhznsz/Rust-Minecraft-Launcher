@@ -19,4 +19,9 @@ FOUNDATION_EXTERN void quartz_ios_audio_session_configure(void);
 /// Lock-free check (safe on render/Metal threads): returns 1 while app is in background.
 FOUNDATION_EXTERN int quartz_ios_is_in_background(void);
 
+/// Blocks non-main render threads until the app returns to foreground so
+/// Metal/MoltenVK never submits forbidden background GPU command buffers.
+/// Always returns immediately on the main thread.
+FOUNDATION_EXTERN void quartz_ios_wait_for_foreground(void);
+
 NS_ASSUME_NONNULL_END

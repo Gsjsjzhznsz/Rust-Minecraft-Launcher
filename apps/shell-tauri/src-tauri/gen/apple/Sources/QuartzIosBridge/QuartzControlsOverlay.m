@@ -831,7 +831,7 @@ static NSDictionary *q_ios_default_layout(void) {
 // QuartzControlsOverlay 主容器
 // ---------------------------------------------------------------------------
 
-@interface QuartzControlsOverlay () <QuartzButtonTouchDelegate, UITextFieldDelegate>
+@interface QuartzControlsOverlay () <QuartzButtonTouchDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate>
 @end
 
 @implementation QuartzControlsOverlay {
@@ -920,10 +920,18 @@ static NSDictionary *q_ios_default_layout(void) {
             scrollPan.minimumNumberOfTouches = 0;
             scrollPan.maximumNumberOfTouches = 0;
             scrollPan.cancelsTouchesInView = NO;
+            scrollPan.delegate = self;
             [self addGestureRecognizer:scrollPan];
         }
     }
     return self;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    (void)gestureRecognizer;
+    (void)otherGestureRecognizer;
+    return YES;
 }
 
 - (void)quartzOnPointerHover:(UIHoverGestureRecognizer *)gr API_AVAILABLE(ios(13.4)) {

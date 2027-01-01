@@ -22,6 +22,7 @@
     toggleContent,
     showPage,
     envState,
+    settingsState,
     confirmAction,
   } from "../store.svelte";
   import { bytes } from "../format";
@@ -99,6 +100,23 @@
     setSubTitle(expandedId ? vTabNames[vTab] : "");
   });
   let memDraft = $state<Record<string, number>>({});
+  let memCustomOpen = $state<Record<string, boolean>>({});
+
+  function isCustomMemory(inst: { id: string; memoryMb: number }): boolean {
+    if (memCustomOpen[inst.id] !== undefined) return memCustomOpen[inst.id];
+    return inst.memoryMb > 0;
+  }
+
+  function onMemoryModeChange(inst: { id: string; memoryMb: number }, mode: string) {
+    if (mode === "global") {
+      memCustomOpen[inst.id] = false;
+      void setInstanceMemory(inst.id, 0);
+    } else {
+      memCustomOpen[inst.id] = true;
+      const fallback = inst.memoryMb > 0 ? inst.memoryMb : (settingsState.memoryMb || 2048);
+      memDraft[inst.id] = fallback;
+    }
+  }
   let renamingId = $state<string | null>(null);
   let renameDraft = $state("");
 
@@ -129,7 +147,8 @@
     } else {
       expandedId = inst.id;
       vTab = "overview";
-      memDraft[inst.id] = inst.memoryMb;
+      memCustomOpen[inst.id] = inst.memoryMb > 0;
+      memDraft[inst.id] = inst.memoryMb > 0 ? inst.memoryMb : (settingsState.memoryMb || 2048);
     }
   }
 
@@ -480,9 +499,7 @@
   }
 </script>
 
-{#if openMenuId}
-  <button class="menu-scrim" aria-label="关闭菜单" onclick={closeMenus}></button>
-{/if}
+<svelte:window onclick={closeMenus} />
 
 <section class="page page-wide">
   <div class="page-head rise" style="--i:0">
@@ -649,7 +666,7 @@
       {:else}
         <div class="account-list">
           {#each filteredInstances as inst (inst.id)}
-            <div class="card panel account-card" class:selected={inst.selected}>
+            <div class="card panel account-card" class:selected={inst.selected} class:menu-open={openMenuId === inst.id}>
               {#if renamingId === inst.id}
                 <div class="vm-rename-row">
                   <span class="avatar">{inst.name.slice(0, 1).toUpperCase()}</span>
@@ -675,7 +692,7 @@
                       {#if inst.renderer}<span class="badge badge-dim">{inst.renderer}</span>{/if}
                     </div>
                     <div class="account-sub">
-                      {inst.mcVersion} · {inst.loaderDesc} · Java {inst.javaMajor} · {inst.memoryMb} MB
+                      {inst.mcVersion} · {inst.loaderDesc} · Java {inst.javaMajor} · {inst.memoryMb > 0 ? `${inst.memoryMb} MB（独立）` : '跟随全局内存'}
                     </div>
                   </div>
                 </button>
@@ -705,13 +722,22 @@
                     class="btn btn-sm btn-ghost vm-more-btn"
                     aria-label="更多操作"
                     aria-expanded={openMenuId === inst.id}
-                    onclick={() => toggleMoreMenu(inst.id)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      toggleMoreMenu(inst.id);
+                    }}
                   >
                     <Icon name="more" />
                   </button>
 
                   {#if openMenuId === inst.id}
-                    <div class="vm-more-menu card panel" transition:fade={{ duration: 110 }}>
+                    <div
+                      class="vm-more-menu card panel"
+                      role="menu"
+                      tabindex="-1"
+                      transition:fade={{ duration: 110 }}
+                      onclick={(e) => e.stopPropagation()}
+                    >
                       <button class="vm-menu-item" onclick={() => armRename(inst)}>
                         <Icon name="edit" />
                         <span>重命名</span>
@@ -765,24 +791,39 @@
 
                   {#if vTab === "overview"}
                     <div class="kv">
-                      <span class="kv-key">内存分配</span>
-                      <span class="kv-val">{memDraft[inst.id] ?? inst.memoryMb} MB</span>
+                      <span class="kv-key">内存分配（按版本覆盖）</span>
+                      <select
+                        style="flex:1"
+                        value={isCustomMemory(inst) ? "custom" : "global"}
+                        onchange={(e) => onMemoryModeChange(inst, (e.target as HTMLSelectElement).value)}
+                      >
+                        <option value="global">
+                          跟随全局（当前 {settingsState.autoMemory ? "自动 " : ""}{settingsState.memoryMb} MB）
+                        </option>
+                        <option value="custom">独立指定内存</option>
+                      </select>
                     </div>
-                    <input
-                      type="range"
-                      min="512"
-                      max="4096"
-                      step="256"
-                      value={memDraft[inst.id] ?? inst.memoryMb}
-                      oninput={(e) => (memDraft[inst.id] = Number((e.target as HTMLInputElement).value))}
-                    />
-                    <button
-                      class="btn btn-sm btn-primary"
-                      style="margin-top:8px;align-self:flex-start"
-                      onclick={() => setInstanceMemory(inst.id, memDraft[inst.id] ?? inst.memoryMb)}
-                    >
-                      保存内存
-                    </button>
+                    {#if isCustomMemory(inst)}
+                      <div class="kv" style="margin-top:8px">
+                        <span class="kv-key">独立内存上限</span>
+                        <span class="kv-val">{memDraft[inst.id] ?? (inst.memoryMb || settingsState.memoryMb)} MB</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="512"
+                        max="8192"
+                        step="256"
+                        value={memDraft[inst.id] ?? (inst.memoryMb || settingsState.memoryMb)}
+                        oninput={(e) => (memDraft[inst.id] = Number((e.target as HTMLInputElement).value))}
+                      />
+                      <button
+                        class="btn btn-sm btn-primary"
+                        style="margin-top:8px;align-self:flex-start"
+                        onclick={() => setInstanceMemory(inst.id, memDraft[inst.id] ?? (inst.memoryMb || settingsState.memoryMb))}
+                      >
+                        保存独立内存
+                      </button>
+                    {/if}
                     <div class="kv" style="margin-top:10px">
                       <span class="kv-key">渲染层（按版本覆盖）</span>
                       <select
@@ -1059,12 +1100,9 @@
 </section>
 
 <style>
-  .menu-scrim {
-    position: fixed;
-    inset: 0;
-    background: transparent;
-    border: 0;
-    z-index: 45;
+  .account-card.menu-open {
+    position: relative;
+    z-index: 40;
   }
 
   .shot-root {

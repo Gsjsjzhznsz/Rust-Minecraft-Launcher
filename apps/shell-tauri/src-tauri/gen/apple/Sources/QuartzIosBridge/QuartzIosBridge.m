@@ -1375,6 +1375,7 @@ static void quartz_load_touch_settings(void) {
 @property (nonatomic, strong) CADisplayLink *displayLink;
 @property (nonatomic, strong) QuartzControlsOverlay *controlsOverlay;
 - (void)quartzEnsureControlsOverlayAttached;
+- (void)quartzUpdateCursorVisual;
 - (void)quartzWindowDidChange:(NSNotification *)note;
 - (void)quartzStartDisplayLink;
 - (void)quartzStopDisplayLink;
@@ -1853,9 +1854,21 @@ BOOL quartz_ios_is_sdl_relative_mouse_mode(void) {
 
 // iOS UIKit 的原生 SDL_SetWindowRelativeMouseMode 在未锁指针时会返回 false ("That operation is not supported")，
 // 导致 MC 26.4 MouseHandler 反复报错且视角抓取异常；同步更新 iPadOS prefersPointerLocked。
+extern void quartz_ios_reset_native_pointer_hover(void);
+
 static bool qz_hook_SDL_SetWindowRelativeMouseMode(void *window, bool enabled) {
     gQzSdlRelativeMouseMode = enabled ? YES : NO;
-    [[QuartzGameControllerManager shared] updatePointerLock];
+    if (enabled) {
+        quartz_ios_reset_native_pointer_hover();
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gQuartzSurfaceView) {
+            gQuartzGrabbed = enabled ? YES : NO;
+            [gQuartzSurfaceView.controlsOverlay setGrabbed:gQuartzGrabbed];
+            [gQuartzSurfaceView quartzUpdateCursorVisual];
+        }
+        [[QuartzGameControllerManager shared] updatePointerLock];
+    });
     if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlSetRelMode) {
         bool ok = gQzRealSdlSetRelMode(window, enabled);
         return ok || !enabled || quartz_ios_has_hardware_mouse();
@@ -2805,8 +2818,12 @@ static BOOL quartz_sdl3_push_event(QzSdlEvent *ev) {
     return gQzSdlPushEvent(ev) ? YES : NO;
 }
 
-static BOOL gQuartzNativePointerHovering = NO;
+static CFTimeInterval gQuartzLastNativeHoverTs = 0.0;
 static BOOL gQuartzPrimaryTouchIsIndirect = NO;
+
+void quartz_ios_reset_native_pointer_hover(void) {
+    gQuartzLastNativeHoverTs = 0.0;
+}
 
 BOOL quartz_ios_sdl3_is_active(void) {
     return (gQzSdlCapturedWindow != NULL) || (quartz_find_sdl_window() != nil);
@@ -2819,7 +2836,8 @@ BOOL quartz_ios_is_sdl3_expected(void) {
 }
 
 BOOL quartz_ios_is_native_pointer_hovering(void) {
-    return gQuartzNativePointerHovering;
+    if (gQuartzGrabbed || gQuartzLastNativeHoverTs <= 0.0) return NO;
+    return (CACurrentMediaTime() - gQuartzLastNativeHoverTs) < 0.15;
 }
 
 static BOOL quartz_sdl3_is_relative_mouse_mode(void) {
@@ -3429,10 +3447,10 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 
 - (void)quartzUpdateNativePointerPoint:(CGPoint)pt {
     if (gQuartzGrabbed) {
-        gQuartzNativePointerHovering = NO;
+        gQuartzLastNativeHoverTs = 0.0;
         return;
     }
-    gQuartzNativePointerHovering = YES;
+    gQuartzLastNativeHoverTs = CACurrentMediaTime();
     gQuartzCursorPt = pt;
     gQuartzCursorInit = YES;
     gQuartzHwPointerActive = NO;
@@ -3443,11 +3461,12 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 - (void)quartzUpdateCursorVisual {
     CAShapeLayer *cursor = [self quartzEnsureCursorLayer];
     if (gQuartzGrabbed) {
-        gQuartzNativePointerHovering = NO;
+        gQuartzLastNativeHoverTs = 0.0;
     }
     BOOL directSdl = quartz_ios_is_sdl3_expected() && quartz_ios_is_sdl_direct_input_enabled();
     BOOL nativeHwPointer = quartz_ios_has_hardware_mouse() && !quartz_ios_is_pointer_capture_enabled();
-    cursor.hidden = gQuartzGrabbed || directSdl || nativeHwPointer || gQuartzNativePointerHovering || (!gQuartzVirtualMouseEnabled && !gQuartzHwPointerActive);
+    BOOL nativeHoverActive = quartz_ios_is_native_pointer_hovering();
+    cursor.hidden = gQuartzGrabbed || directSdl || nativeHwPointer || nativeHoverActive || (!gQuartzVirtualMouseEnabled && !gQuartzHwPointerActive);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     cursor.position = gQuartzCursorPt;
