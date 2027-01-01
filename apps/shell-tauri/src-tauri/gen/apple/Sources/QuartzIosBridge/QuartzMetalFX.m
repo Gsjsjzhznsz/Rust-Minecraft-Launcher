@@ -8,6 +8,7 @@
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
+#include <unistd.h>
 
 #if __has_include(<MetalFX/MetalFX.h>)
 #import <MetalFX/MetalFX.h>
@@ -728,7 +729,6 @@ typedef NS_ENUM(int32_t, QuartzFgReason) {
     _Atomic uint32_t _statDstH;
     _Atomic int32_t _statUsingMetalFx;
 
-    UILabel *_overlayLabel;
     dispatch_source_t _overlayTimer;
     uint64_t _lastOverlayNative;
     uint64_t _lastOverlayInterp;
@@ -903,6 +903,12 @@ static UIWindow *quartz_find_key_window(void) {
     return nil;
 }
 
+// Global single shared HUD label & active layer owner: prevents two overlapping
+// MetalFX status bars when both the pre-JLI QuartzGameView and SDL_uikitmetalview
+// instantiate a QuartzMetalFXLayer simultaneously.
+static UILabel *gQuartzSharedOverlayLabel = nil;
+static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
+
 @implementation QuartzMetalFXLayer
 
 - (instancetype)init {
@@ -958,13 +964,19 @@ static UIWindow *quartz_find_key_window(void) {
         dispatch_source_cancel(_overlayTimer);
         _overlayTimer = nil;
     }
-    UILabel *lbl = _overlayLabel;
-    _overlayLabel = nil;
-    if (lbl) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [lbl removeFromSuperview];
-        });
-    }
+    __weak QuartzMetalFXLayer *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        QuartzMetalFXLayer *strongSelf = weakSelf;
+        if (gQuartzActiveOverlayLayer == nil || gQuartzActiveOverlayLayer == strongSelf) {
+            if (gQuartzSharedOverlayLabel) {
+                [gQuartzSharedOverlayLabel removeFromSuperview];
+                gQuartzSharedOverlayLabel = nil;
+            }
+            if (gQuartzActiveOverlayLayer == strongSelf) {
+                gQuartzActiveOverlayLayer = nil;
+            }
+        }
+    });
 }
 
 - (void)quartzStartOrUpdateOverlay {
@@ -996,13 +1008,22 @@ static UIWindow *quartz_find_key_window(void) {
         [self quartzStopOverlay];
         return;
     }
+    // Only the actively presenting layer owns the shared HUD label; idle/pre-JLI
+    // layers must never spawn or overwrite a second status bar.
+    QuartzMetalFXLayer *owner = gQuartzActiveOverlayLayer;
+    if (owner != nil && owner != self) {
+        return;
+    }
+    if (owner == nil && atomic_load(&_statNativeFrames) == 0) {
+        return;
+    }
     NSInteger hz = [UIScreen mainScreen].maximumFramesPerSecond;
     if (hz >= 60) _displayMaxHz = hz;
 
     UIWindow *win = quartz_find_key_window();
     if (!win) return;
 
-    if (!_overlayLabel) {
+    if (!gQuartzSharedOverlayLabel) {
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
         lbl.numberOfLines = 2;
         lbl.textAlignment = NSTextAlignmentLeft;
@@ -1015,11 +1036,12 @@ static UIWindow *quartz_find_key_window(void) {
         lbl.layer.borderColor = [UIColor colorWithRed:0.35 green:0.88 blue:0.65 alpha:0.45].CGColor;
         lbl.layer.zPosition = 9999.0;
         lbl.userInteractionEnabled = NO;
-        _overlayLabel = lbl;
+        gQuartzSharedOverlayLabel = lbl;
     }
-    if (_overlayLabel.superview != win) {
-        [_overlayLabel removeFromSuperview];
-        [win addSubview:_overlayLabel];
+    UILabel *overlayLabel = gQuartzSharedOverlayLabel;
+    if (overlayLabel.superview != win) {
+        [overlayLabel removeFromSuperview];
+        [win addSubview:overlayLabel];
     }
 
     CFTimeInterval now = CACurrentMediaTime();
@@ -1063,17 +1085,17 @@ static UIWindow *quartz_find_key_window(void) {
                        (double)self.quartzRenderScale * 100.0,
                        (long)_displayMaxHz];
     NSString *line2 = [NSString stringWithFormat:@"FPS %.0f→%.0f · %@", nativeFps, outFps, fgStatus];
-    _overlayLabel.text = [NSString stringWithFormat:@"%@\n%@", line1, line2];
+    overlayLabel.text = [NSString stringWithFormat:@"%@\n%@", line1, line2];
 
-    CGSize fit = [_overlayLabel sizeThatFits:CGSizeMake(win.bounds.size.width - 32.0, 60.0)];
+    CGSize fit = [overlayLabel sizeThatFits:CGSizeMake(win.bounds.size.width - 32.0, 60.0)];
     CGFloat w = ceil(fit.width) + 20.0;
     CGFloat h = ceil(fit.height) + 10.0;
     CGFloat topInset = win.safeAreaInsets.top;
     CGFloat leftInset = win.safeAreaInsets.left;
     CGFloat x = MAX(leftInset + 12.0, 14.0);
     CGFloat y = MAX(topInset + 56.0, 60.0);
-    _overlayLabel.frame = CGRectMake(x, y, w, h);
-    [win bringSubviewToFront:_overlayLabel];
+    overlayLabel.frame = CGRectMake(x, y, w, h);
+    [win bringSubviewToFront:overlayLabel];
 }
 
 - (void)quartzReloadUpscaleConfigFromEnv {
@@ -1474,26 +1496,32 @@ static UIWindow *quartz_find_key_window(void) {
 }
 
 - (nullable id<CAMetalDrawable>)nextDrawable {
-    if (quartz_ios_is_in_background()) {
-        return nil;
-    }
-    if (![self quartzNeedsProxy]) {
+    BOOL inBg = quartz_ios_is_in_background() != 0;
+    if (inBg) {
+        // Never return nil in background/resign-active: MoltenVK retries 3x and fails
+        // with VK_ERROR_OUT_OF_POOL_MEMORY, which crashes MC 26.4's VulkanUtils.
+        // Throttle gently (~30fps) and hand back an offscreen proxy drawable whose
+        // present is skipped safely inside quartzEncodePresentForProxy:.
+        usleep(33000);
+    } else if (![self quartzNeedsProxy]) {
         return [super nextDrawable];
     }
     id<MTLDevice> device = self.device ?: MTLCreateSystemDefaultDevice();
     if (!device) {
-        return [super nextDrawable];
+        return inBg ? nil : [super nextDrawable];
     }
     CGSize scaled = [self drawableSize];
     if (scaled.width < 64 || scaled.height < 64) {
-        return [super nextDrawable];
+        if (!inBg) return [super nextDrawable];
+        scaled = CGSizeMake(MAX(scaled.width, 64.0), MAX(scaled.height, 64.0));
     }
     if (self.framebufferOnly) {
         [super setFramebufferOnly:NO];
     }
-    [self quartzEnsureOffscreenPool:device size:scaled format:self.pixelFormat];
+    MTLPixelFormat fmt = self.pixelFormat != MTLPixelFormatInvalid ? self.pixelFormat : MTLPixelFormatBGRA8Unorm;
+    [self quartzEnsureOffscreenPool:device size:scaled format:fmt];
     if (_offscreenPool.count == 0) {
-        return [super nextDrawable];
+        return inBg ? nil : [super nextDrawable];
     }
     id<MTLTexture> tex = _offscreenPool[_poolCursor % _offscreenPool.count];
     _poolCursor++;
@@ -1674,6 +1702,7 @@ static UIWindow *quartz_find_key_window(void) {
         return;
     }
 
+    gQuartzActiveOverlayLayer = self;
     atomic_fetch_add(&_statNativeFrames, 1);
     atomic_store(&_statSrcW, (uint32_t)src.width);
     atomic_store(&_statSrcH, (uint32_t)src.height);

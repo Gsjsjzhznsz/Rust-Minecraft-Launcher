@@ -5,6 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <math.h>
+#include <stdlib.h>
 
 // Shared input dispatch helpers exported from QuartzControlsOverlay.m
 extern void quartz_ios_input_send_key(BOOL sunriseMode, int glfwKey, int action);
@@ -92,8 +93,18 @@ typedef struct {
     BOOL dUp, dDown, dLeft, dRight;
 } QuartzPadState;
 
-// Swizzle UIViewController.prefersPointerLocked so iPadOS 14+ delivers raw GCMouse deltas
-// and right/middle clicks while a game surface is active with a connected physical mouse.
+extern BOOL quartz_ios_is_sdl_relative_mouse_mode(void);
+
+// Swizzle UIViewController.prefersPointerLocked AND any subclass overriding it
+// (such as SDL_uikitviewcontroller loaded dynamically via dlopen) so iPadOS 14+
+// reliably locks the hardware pointer in both proxy and SDL direct modes.
+typedef struct {
+    Class cls;
+    BOOL (*orig)(id, SEL);
+} QuartzPointerLockHookEntry;
+
+static QuartzPointerLockHookEntry gPointerLockHooks[12];
+static int gPointerLockHookCount = 0;
 static BOOL (*gOrigPrefersPointerLocked)(id, SEL) = NULL;
 
 BOOL quartz_ios_has_hardware_mouse(void) {
@@ -115,10 +126,48 @@ static BOOL quartz_vc_prefersPointerLocked(UIViewController *self, SEL _cmd) {
     if ([[QuartzGameControllerManager shared] shouldLockPointer]) {
         return YES;
     }
+    Class c = object_getClass(self);
+    for (int i = 0; i < gPointerLockHookCount; i++) {
+        if (gPointerLockHooks[i].cls == c && gPointerLockHooks[i].orig) {
+            return gPointerLockHooks[i].orig(self, _cmd);
+        }
+    }
     if (gOrigPrefersPointerLocked) {
         return gOrigPrefersPointerLocked(self, _cmd);
     }
     return NO;
+}
+
+static void quartz_ensure_vc_class_pointer_lock_swizzle(Class cls) {
+    if (!cls) return;
+    if (@available(iOS 14.0, *)) {
+        SEL sel = @selector(prefersPointerLocked);
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) return;
+        IMP cur = method_getImplementation(m);
+        if (cur == (IMP)quartz_vc_prefersPointerLocked) return;
+
+        // Only patch if `cls` itself declares prefersPointerLocked (not inherited from UIViewController).
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(cls, &count);
+        BOOL declaredOnClass = NO;
+        for (unsigned int i = 0; i < count; i++) {
+            if (method_getName(methods[i]) == sel) {
+                declaredOnClass = YES;
+                break;
+            }
+        }
+        if (methods) free(methods);
+        if (!declaredOnClass) return;
+
+        if (gPointerLockHookCount < 12) {
+            gPointerLockHooks[gPointerLockHookCount].cls = cls;
+            gPointerLockHooks[gPointerLockHookCount].orig = (BOOL (*)(id, SEL))cur;
+            gPointerLockHookCount++;
+            method_setImplementation(m, (IMP)quartz_vc_prefersPointerLocked);
+            NSLog(@"[QuartzGameController] swizzled prefersPointerLocked on %@", NSStringFromClass(cls));
+        }
+    }
 }
 
 static void quartz_install_pointer_lock_swizzle(void) {
@@ -263,6 +312,7 @@ static NSDictionary *q_gc_read_input_settings(void) {
 
 static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(ios(14.0)) {
     if (!vc) return;
+    quartz_ensure_vc_class_pointer_lock_swizzle(object_getClass(vc));
     [vc setNeedsUpdateOfPrefersPointerLocked];
     for (UIViewController *child in vc.childViewControllers) {
         quartz_request_pointer_lock_vc(child);
@@ -596,11 +646,15 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
 }
 
 - (BOOL)shouldLockPointer {
-    if ([self isSdlDirectPassthroughActive]) return NO;
-    if (!_keyboardMouseEnabled || !_pointerCapture) return NO;
+    if (![self hasConnectedMouse]) return NO;
+    BOOL sdlRel = quartz_ios_is_sdl_relative_mouse_mode();
+    if ([self isSdlDirectPassthroughActive]) {
+        return sdlRel;
+    }
+    if (!_keyboardMouseEnabled) return NO;
     QuartzControlsOverlay *ov = _overlay;
     if (!ov || !ov.window || ov.hidden) return NO;
-    return [self hasConnectedMouse];
+    return _pointerCapture || ov.isGrabbed || sdlRel;
 }
 
 - (void)updatePointerLock {
