@@ -458,6 +458,32 @@
     border-color: var(--accent, #4aa3ff);
   }
   .skin3d-tool.on :global(.icon) { color: var(--accent, #4aa3ff); }
+
+  @media (max-width: 400px) {
+    .skin3d-tools { gap: 5px; }
+    .skin3d-tool {
+      position: relative;
+      width: 36px;
+      height: 36px;
+    }
+    .skin3d-tool::after {
+      content: "";
+      position: absolute;
+      inset: -4px;
+      border-radius: inherit;
+    }
+    .skin3d-tool :global(.icon) {
+      width: 17px;
+      height: 17px;
+    }
+  }
+
+  @media (max-height: 680px) and (orientation: portrait) {
+    .skin3d-root { gap: 6px; }
+    .skin3d-wrap { min-height: 148px; }
+    .skin3d-anims { padding: 1px 2px 2px; }
+    .skin3d-chip { min-height: 28px; padding: 4px 10px; font-size: 11.5px; }
+  }
   /* 行 2：动画/视角预设 chips —— overflow-x 横向滑动（禁 wrap，永远单行），
      滚动条隐藏、两端渐隐提示可滑。 */
   .skin3d-anims {

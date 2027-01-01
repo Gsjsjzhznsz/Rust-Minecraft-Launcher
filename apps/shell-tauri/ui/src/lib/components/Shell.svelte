@@ -463,7 +463,7 @@
     overflow: hidden;
   }
   .content {
-    padding-bottom: calc(82px + var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)));
+    padding-bottom: calc(96px + var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .bn-item {
     flex: 1;
@@ -522,8 +522,11 @@
     transform: scale(0.94);
   }
 
-  @media (max-height: 480px) and (orientation: portrait) {
-    .bottom-nav { height: 52px; }
+  @media (max-height: 620px) and (orientation: portrait) {
+    .bottom-nav {
+      height: 54px;
+      bottom: calc(var(--qz-safe-bottom, env(safe-area-inset-bottom, 0px)) + 6px);
+    }
     .bn-indicator { width: 34px; height: 22px; }
     .bn-item { font-size: 9.5px; }
     .bn-item :global(.icon) { width: 17px; height: 17px; }

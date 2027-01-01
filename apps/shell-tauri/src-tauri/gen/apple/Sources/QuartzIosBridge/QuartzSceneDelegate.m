@@ -27,14 +27,58 @@ static CGRect quartz_full_screen_bounds_for_window(UIWindow *win, UIWindowScene 
     return best;
 }
 
+static void quartz_force_view_fill_superview(UIView *view, UIColor *bg) {
+    if (!view || !view.superview) return;
+    UIView *parent = view.superview;
+    CGRect target = parent.bounds;
+    if (target.size.width <= 0.0 || target.size.height <= 0.0) return;
+
+    if (bg) {
+        view.backgroundColor = bg;
+    }
+
+    BOOL frameShort = (fabs(view.frame.size.height - target.size.height) > 1.0 ||
+                       fabs(view.frame.size.width - target.size.width) > 1.0 ||
+                       fabs(view.frame.origin.x) > 0.5 ||
+                       fabs(view.frame.origin.y) > 0.5);
+
+    if (!view.translatesAutoresizingMaskIntoConstraints && frameShort) {
+        NSMutableArray<NSLayoutConstraint *> *toRemove = [NSMutableArray array];
+        for (NSLayoutConstraint *c in parent.constraints) {
+            if (c.firstItem == view || c.secondItem == view) {
+                [toRemove addObject:c];
+            }
+        }
+        if (toRemove.count > 0) {
+            [NSLayoutConstraint deactivateConstraints:toRemove];
+        }
+        NSMutableArray<NSLayoutConstraint *> *selfRemove = [NSMutableArray array];
+        for (NSLayoutConstraint *c in view.constraints) {
+            if (c.firstAttribute == NSLayoutAttributeHeight || c.firstAttribute == NSLayoutAttributeWidth) {
+                [selfRemove addObject:c];
+            }
+        }
+        if (selfRemove.count > 0) {
+            [NSLayoutConstraint deactivateConstraints:selfRemove];
+        }
+        view.translatesAutoresizingMaskIntoConstraints = YES;
+    }
+
+    if (view.translatesAutoresizingMaskIntoConstraints) {
+        view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        if (frameShort) {
+            view.frame = target;
+        }
+    }
+}
+
 /// iOS 15 WebKit / Tauri (tao+wry) fullscreen fix:
 /// 1. Forces UIScrollViewContentInsetAdjustmentNever so WKWebView does not shrink the
 ///    layout viewport by safeAreaInsets.top + safeAreaInsets.bottom.
-/// 2. If wry attached WKWebView with Auto Layout constraints (e.g. pinned to
-///    safeAreaLayoutGuide or a fixed 900x600 frame) that leave a black gap at the bottom,
-///    detaches conflicting constraints and switches to full-bounds autoresizing.
-/// 3. Ensures UIWindow, rootViewController.view, and WKWebView all fill the full screen
-///    bounds and never fall back to pure black.
+/// 2. Walks the entire ancestor chain from WKWebView up to UIWindow, detaching any
+///    Auto Layout constraints that pin to safeAreaLayoutGuide or shrink below full bounds.
+/// 3. Ensures UIWindow, rootViewController.view, intermediate containers, and WKWebView
+///    all fill the full screen bounds and never fall back to pure black.
 static void quartz_enforce_webview_fullscreen(WKWebView *webView) {
     if (!webView) return;
     UIColor *bg = quartz_app_bg_color();
@@ -58,6 +102,7 @@ static void quartz_enforce_webview_fullscreen(WKWebView *webView) {
         sv.bounces = NO;
         sv.backgroundColor = bg;
     }
+    webView.opaque = YES;
     webView.backgroundColor = bg;
 
     UIWindow *win = webView.window;
@@ -81,47 +126,23 @@ static void quartz_enforce_webview_fullscreen(WKWebView *webView) {
                 }
             }
         }
+
+        // Walk intermediate superviews from window down to webView's parent so no
+        // safe-area-inset wrapper view can keep webView smaller than win.bounds.
+        NSMutableArray<UIView *> *chain = [NSMutableArray array];
+        UIView *cur = webView.superview;
+        while (cur && cur != win) {
+            [chain addObject:cur];
+            cur = cur.superview;
+        }
+        for (NSInteger i = (NSInteger)chain.count - 1; i >= 0; i--) {
+            quartz_force_view_fill_superview(chain[(NSUInteger)i], bg);
+        }
     }
 
     UIView *parent = webView.superview;
     if (!parent) return;
-    CGRect target = parent.bounds;
-    if (target.size.width <= 0.0 || target.size.height <= 0.0) return;
-
-    BOOL frameShort = (fabs(webView.frame.size.height - target.size.height) > 1.0 ||
-                       fabs(webView.frame.size.width - target.size.width) > 1.0 ||
-                       fabs(webView.frame.origin.x) > 0.5 ||
-                       fabs(webView.frame.origin.y) > 0.5);
-
-    if (!webView.translatesAutoresizingMaskIntoConstraints && frameShort) {
-        // Deactivate constraints on parent/webView that constrain webView smaller than parent.
-        NSMutableArray<NSLayoutConstraint *> *toRemove = [NSMutableArray array];
-        for (NSLayoutConstraint *c in parent.constraints) {
-            if (c.firstItem == webView || c.secondItem == webView) {
-                [toRemove addObject:c];
-            }
-        }
-        if (toRemove.count > 0) {
-            [NSLayoutConstraint deactivateConstraints:toRemove];
-        }
-        NSMutableArray<NSLayoutConstraint *> *selfRemove = [NSMutableArray array];
-        for (NSLayoutConstraint *c in webView.constraints) {
-            if (c.firstAttribute == NSLayoutAttributeHeight || c.firstAttribute == NSLayoutAttributeWidth) {
-                [selfRemove addObject:c];
-            }
-        }
-        if (selfRemove.count > 0) {
-            [NSLayoutConstraint deactivateConstraints:selfRemove];
-        }
-        webView.translatesAutoresizingMaskIntoConstraints = YES;
-    }
-
-    if (webView.translatesAutoresizingMaskIntoConstraints) {
-        webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        if (frameShort) {
-            webView.frame = target;
-        }
-    }
+    quartz_force_view_fill_superview(webView, bg);
 
     static dispatch_once_t logOnce;
     dispatch_once(&logOnce, ^{
@@ -180,17 +201,45 @@ static void quartz_sync_primary_window_layout(UIWindow *win, UIWindowScene *wind
     }
 }
 
-// Swizzle WKWebView.didMoveToWindow & layoutSubviews so even if wry creates or resizes
-// the WKWebView asynchronously (> 500ms on iOS 15), full-screen edge-to-edge layout is
-// always enforced immediately without any bottom black bar.
+static void quartz_sync_all_primary_windows(void) {
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSArray<UIWindow *> *allWindows = [UIApplication sharedApplication].windows;
+    #pragma clang diagnostic pop
+    for (UIWindow *w in allWindows) {
+        if (w.tag == kQuartzGameWindowTag) continue;
+        if (w.rootViewController != nil) {
+            quartz_sync_primary_window_layout(w, w.windowScene);
+        }
+    }
+}
+
+// Safely swizzle a method on `cls` without mutating superclass IMPs when `cls`
+// inherits the selector (e.g. WKWebView inheriting setFrame: from UIView).
+static void quartz_swizzle_class_method(Class cls, SEL sel, IMP newImp, IMP *origImpOut) {
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    const char *types = method_getTypeEncoding(m);
+    if (class_addMethod(cls, sel, newImp, types)) {
+        *origImpOut = method_getImplementation(m);
+    } else {
+        *origImpOut = method_setImplementation(m, newImp);
+    }
+}
+
+// Swizzle WKWebView.didMoveToWindow, layoutSubviews & setFrame: so even if wry/tao
+// creates or shrinks WKWebView asynchronously via safeAreaInsets on iOS 15, full-screen
+// edge-to-edge layout is always enforced without any bottom black bar.
 static void (*gOrigWKDidMoveToWindow)(id, SEL) = NULL;
 static void (*gOrigWKLayoutSubviews)(id, SEL) = NULL;
+static void (*gOrigWKSetFrame)(id, SEL, CGRect) = NULL;
+static BOOL gInQuartzWKSetFrame = NO;
 
 static void quartz_wk_didMoveToWindow(WKWebView *self, SEL _cmd) {
     if (gOrigWKDidMoveToWindow) {
         gOrigWKDidMoveToWindow(self, _cmd);
     }
-    if (self.window) {
+    if (self.window && self.window.tag != kQuartzGameWindowTag) {
         quartz_enforce_webview_fullscreen(self);
         __weak WKWebView *weakWv = self;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -203,8 +252,28 @@ static void quartz_wk_layoutSubviews(WKWebView *self, SEL _cmd) {
     if (gOrigWKLayoutSubviews) {
         gOrigWKLayoutSubviews(self, _cmd);
     }
-    if (self.window) {
+    if (self.window && self.window.tag != kQuartzGameWindowTag) {
         quartz_enforce_webview_fullscreen(self);
+    }
+}
+
+static void quartz_wk_setFrame(WKWebView *self, SEL _cmd, CGRect frame) {
+    CGRect adjusted = frame;
+    if (!gInQuartzWKSetFrame && self.window && self.window.tag != kQuartzGameWindowTag) {
+        CGRect target = self.superview ? self.superview.bounds : self.window.bounds;
+        if (target.size.width > 0.0 && target.size.height > 0.0 &&
+            (fabs(frame.size.height - target.size.height) > 1.0 ||
+             fabs(frame.size.width - target.size.width) > 1.0 ||
+             fabs(frame.origin.x) > 0.5 ||
+             fabs(frame.origin.y) > 0.5)) {
+            adjusted = target;
+        }
+    }
+    if (gOrigWKSetFrame) {
+        BOOL prev = gInQuartzWKSetFrame;
+        gInQuartzWKSetFrame = YES;
+        gOrigWKSetFrame(self, _cmd, adjusted);
+        gInQuartzWKSetFrame = prev;
     }
 }
 
@@ -212,16 +281,26 @@ static void quartz_install_webview_layout_swizzle(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         Class cls = [WKWebView class];
-        Method m1 = class_getInstanceMethod(cls, @selector(didMoveToWindow));
-        if (m1) {
-            gOrigWKDidMoveToWindow = (void (*)(id, SEL))method_getImplementation(m1);
-            method_setImplementation(m1, (IMP)quartz_wk_didMoveToWindow);
-        }
-        Method m2 = class_getInstanceMethod(cls, @selector(layoutSubviews));
-        if (m2) {
-            gOrigWKLayoutSubviews = (void (*)(id, SEL))method_getImplementation(m2);
-            method_setImplementation(m2, (IMP)quartz_wk_layoutSubviews);
-        }
+        quartz_swizzle_class_method(cls, @selector(didMoveToWindow), (IMP)quartz_wk_didMoveToWindow, (IMP *)&gOrigWKDidMoveToWindow);
+        quartz_swizzle_class_method(cls, @selector(layoutSubviews), (IMP)quartz_wk_layoutSubviews, (IMP *)&gOrigWKLayoutSubviews);
+        quartz_swizzle_class_method(cls, @selector(setFrame:), (IMP)quartz_wk_setFrame, (IMP *)&gOrigWKSetFrame);
+
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *note) {
+            quartz_sync_all_primary_windows();
+        }];
+        [nc addObserverForName:UIWindowDidBecomeVisibleNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            UIWindow *win = [note.object isKindOfClass:[UIWindow class]] ? (UIWindow *)note.object : nil;
+            if (win && win.tag != kQuartzGameWindowTag) {
+                quartz_sync_primary_window_layout(win, win.windowScene);
+            }
+        }];
     });
 }
 
