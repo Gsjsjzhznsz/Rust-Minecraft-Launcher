@@ -1636,6 +1636,7 @@ typedef bool (*qz_fn_SDL_PollEvent)(QzSdlEvent *);
 typedef bool (*qz_fn_SDL_WaitEvent)(QzSdlEvent *);
 
 static void *gQzSdlCapturedWindow = NULL;
+static BOOL gQzSdlSubSystemInited = NO;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
 static volatile BOOL gQzSdlMouseGrab = NO;
 static volatile BOOL gQzSdlKeyboardGrab = NO;
@@ -1992,6 +1993,7 @@ static bool qz_hook_SDL_TextInputActive(void *window) {
 }
 
 static bool qz_hook_SDL_InitSubSystem(uint32_t flags) {
+    gQzSdlSubSystemInited = YES;
     if (!quartz_ios_is_sdl_direct_input_enabled()) {
         qz_fn_SDL_SetHint setHint = (qz_fn_SDL_SetHint)gQzOrigDlsym(RTLD_DEFAULT, "SDL_SetHint");
         if (setHint) {
