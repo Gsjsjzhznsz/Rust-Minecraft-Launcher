@@ -1071,6 +1071,13 @@
     .acc-skin-btn-text { display: none; }
   }
 
+  @media (max-height: 680px) and (orientation: portrait) {
+    .acc-preview { gap: 8px; padding: 10px 12px; }
+    .acc-pv-head { gap: 8px; }
+    .acc-pv-stage { padding: 6px; --skin3d-h: 164px; }
+    .acc-pv-loading { top: 6px; left: 6px; }
+  }
+
   /* 登录方式弹窗（参照实现 LoginMenuOperation 位置语义） */
   .dlg-scrim {
     position: fixed;
