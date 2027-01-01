@@ -230,11 +230,14 @@ pub fn build_ios_launch_env(cfg: &IosSettings, resolved_renderer: &str) -> Vec<(
         env.push(("TOUCH_CONTROLLER_PROXY_PORT".into(), "12450".into()));
     }
 
-    // MoltenVK / Metal 调优（仅 MobileGL/Zink Vulkan 路径）
-    if resolved_renderer == "ios-mobilegl-moltenvk" || resolved_renderer == "ios-zink" {
-        env.push(("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS".into(), "1".into()));
-        env.push(("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS".into(), "0".into()));
-    }
+    // MoltenVK / Metal 极致性能调优（覆盖 MC 26.4+ 原生 Vulkan 以及 MobileGL/Zink 路径）
+    let _ = resolved_renderer;
+    env.push(("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS".into(), "1".into()));
+    env.push(("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS".into(), "0".into()));
+    env.push(("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS".into(), "2".into()));
+    env.push(("MVK_CONFIG_MAX_ACTIVE_METAL_COMMAND_BUFFERS_PER_QUEUE".into(), "64".into()));
+    env.push(("MVK_CONFIG_FAST_MATH_ENABLED".into(), "1".into()));
+    env.push(("MVK_CONFIG_LOG_LEVEL".into(), "1".into()));
 
     env
 }

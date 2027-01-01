@@ -1228,9 +1228,13 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
 
 - (void)quartzSetNativeDrawableSize:(CGSize)nativeSize {
     if (nativeSize.width >= 64 && nativeSize.height >= 64) {
+        BOOL changed = (fabs(_quartzNativeDrawableSize.width - nativeSize.width) > 1.0 ||
+                        fabs(_quartzNativeDrawableSize.height - nativeSize.height) > 1.0);
         _quartzNativeDrawableSize = nativeSize;
         [super setDrawableSize:nativeSize];
-        [self quartzResetUpscaleHistory];
+        if (changed) {
+            [self quartzResetUpscaleHistory];
+        }
     }
 }
 
@@ -1627,36 +1631,32 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
 
 - (void)quartzEncodeBuildPyramidForSlot:(NSUInteger)slot
                                 fromTex:(id<MTLTexture>)srcTex
-                        onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf {
+                              onEncoder:(id<MTLComputeCommandEncoder>)enc {
     if (slot >= 3 || _pyrL1Ring.count < 3 || _pyrL2Ring.count < 3 || _pyrL3Ring.count < 3) return;
-    if (!_pyrBasePipe || !_pyrDownPipe || !srcTex) return;
+    if (!_pyrBasePipe || !_pyrDownPipe || !srcTex || !enc) return;
     id<MTLTexture> l1 = _pyrL1Ring[slot];
     id<MTLTexture> l2 = _pyrL2Ring[slot];
     id<MTLTexture> l3 = _pyrL3Ring[slot];
+    MTLSize tg = MTLSizeMake(8, 8, 1);
 
-    id<MTLComputeCommandEncoder> e1 = [cmdBuf computeCommandEncoder];
-    [e1 setComputePipelineState:_pyrBasePipe];
-    [e1 setTexture:srcTex atIndex:0];
-    [e1 setTexture:l1 atIndex:1];
-    [e1 dispatchThreadgroups:MTLSizeMake((l1.width + 7) / 8, (l1.height + 7) / 8, 1)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [e1 endEncoding];
+    [enc setComputePipelineState:_pyrBasePipe];
+    [enc setTexture:srcTex atIndex:0];
+    [enc setTexture:l1 atIndex:1];
+    [enc dispatchThreadgroups:MTLSizeMake((l1.width + 7) / 8, (l1.height + 7) / 8, 1)
+        threadsPerThreadgroup:tg];
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
 
-    id<MTLComputeCommandEncoder> e2 = [cmdBuf computeCommandEncoder];
-    [e2 setComputePipelineState:_pyrDownPipe];
-    [e2 setTexture:l1 atIndex:0];
-    [e2 setTexture:l2 atIndex:1];
-    [e2 dispatchThreadgroups:MTLSizeMake((l2.width + 7) / 8, (l2.height + 7) / 8, 1)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [e2 endEncoding];
+    [enc setComputePipelineState:_pyrDownPipe];
+    [enc setTexture:l1 atIndex:0];
+    [enc setTexture:l2 atIndex:1];
+    [enc dispatchThreadgroups:MTLSizeMake((l2.width + 7) / 8, (l2.height + 7) / 8, 1)
+        threadsPerThreadgroup:tg];
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
 
-    id<MTLComputeCommandEncoder> e3 = [cmdBuf computeCommandEncoder];
-    [e3 setComputePipelineState:_pyrDownPipe];
-    [e3 setTexture:l2 atIndex:0];
-    [e3 setTexture:l3 atIndex:1];
-    [e3 dispatchThreadgroups:MTLSizeMake((l3.width + 7) / 8, (l3.height + 7) / 8, 1)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [e3 endEncoding];
+    [enc setTexture:l2 atIndex:0];
+    [enc setTexture:l3 atIndex:1];
+    [enc dispatchThreadgroups:MTLSizeMake((l3.width + 7) / 8, (l3.height + 7) / 8, 1)
+        threadsPerThreadgroup:tg];
 
     _pyrValid[slot] = YES;
 }
@@ -1665,18 +1665,15 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
                                to:(id<MTLTexture>)tgtPyr
                             prior:(id<MTLTexture>)priorFlow
                               out:(id<MTLTexture>)outFlow
-                           params:(QuartzScaleParams)params
-                  onCommandBuffer:(id<MTLCommandBuffer>)cmdBuf {
-    id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
-    [enc setComputePipelineState:_matchFlowPipe];
+                           params:(const QuartzScaleParams *)params
+                        onEncoder:(id<MTLComputeCommandEncoder>)enc {
     [enc setTexture:refPyr atIndex:0];
     [enc setTexture:tgtPyr atIndex:1];
     [enc setTexture:priorFlow atIndex:2];
     [enc setTexture:outFlow atIndex:3];
-    [enc setBytes:&params length:sizeof(params) atIndex:0];
+    [enc setBytes:params length:sizeof(QuartzScaleParams) atIndex:0];
     [enc dispatchThreadgroups:MTLSizeMake((outFlow.width + 7) / 8, (outFlow.height + 7) / 8, 1)
         threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [enc endEncoding];
 }
 
 - (void)quartzEncodePresentForProxy:(QuartzMetalFXProxyDrawable *)proxy
@@ -1744,21 +1741,15 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
         return;
     }
 
-    NSUInteger currIdx = _nativeRingCursor % _nativeRing.count;
-    _nativeRingCursor++;
-    id<MTLTexture> currTex = _nativeRing[currIdx];
-    id<MTLTexture> prevTex = (_hasHistory && _prevRingIdx >= 0 && (NSUInteger)_prevRingIdx < _nativeRing.count)
-                                 ? _nativeRing[(NSUInteger)_prevRingIdx]
-                                 : nil;
-
-    // 1) 将当前低分帧超分写入环形槽 currTex
-    [self quartzEncodeUpscaleFrom:src to:currTex onCommandBuffer:cmdBuf device:device];
-
     CFTimeInterval now = CACurrentMediaTime();
     BOOL shouldInterp = NO;
     int32_t fgReason = QuartzFgReasonWarmup;
     double halfFrameDelay = 0.00833;
-    if (_hasHistory && prevTex && _lastPresentTs > 0.0) {
+    id<MTLTexture> prevTex = (_hasHistory && _prevRingIdx >= 0 && (NSUInteger)_prevRingIdx < _nativeRing.count)
+                                 ? _nativeRing[(NSUInteger)_prevRingIdx]
+                                 : nil;
+
+    if (_lastPresentTs > 0.0) {
         double dt = now - _lastPresentTs;
         if (dt < 0.001) dt = 0.001;
         if (dt > 1.0) dt = 1.0;
@@ -1766,12 +1757,9 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
         _emaDtSecs = prevEma * 0.82 + dt * 0.18;
 
         BOOL isHitch = (dt >= 0.120) || (dt > prevEma * 2.6 && dt > 0.048);
-        // 允许低至 15fps 仍触发补帧（Sunrise + 光影常见 20~35fps），避免 60Hz 下 [35,48] 窗口过窄
         double effectiveMinFps = (double)MAX(MIN(self.quartzFrameGenMinFps, (NSUInteger)25), (NSUInteger)15);
         double maxAllowedDt = 1.0 / effectiveMinFps;
         double displayHz = (double)MAX(_displayMaxHz, (NSInteger)60);
-        // 2x 补帧物理上限：仅当原生帧率低于刷新率 60%（迟滞 65%，即 60Hz 下 ≤36~39fps、120Hz 下 ≤72~78fps）
-        // 时才存在真实 vsync 空位；高于此阈值强行 2x 补帧会向 60Hz 屏幕塞入 80~110fps 导致跨队列乱序抽搐。
         double upperRatio = _fgWasActive ? 0.65 : 0.60;
         double minInterpDt = 1.0 / (displayHz * upperRatio);
         uint64_t nowNs = (uint64_t)(now * 1e9);
@@ -1792,10 +1780,9 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
             _fgWasActive = NO;
             fgReason = QuartzFgReasonHiFps;
         } else if (cb2StillPresenting) {
-            // 上一帧的真实帧 cb2 尚未完成上屏，本帧直出真实帧，杜绝 interp(N,N+1) 抢在 real(N) 前上屏导致抽搐
             fgReason = QuartzFgReasonActive;
             shouldInterp = NO;
-        } else {
+        } else if (_hasHistory && prevTex) {
             _goodFrames++;
             if (_goodFrames >= 2) {
                 shouldInterp = YES;
@@ -1813,32 +1800,44 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
     }
     atomic_store(&_statFgReason, fgReason);
     _lastPresentTs = now;
+
+    // 极速零拷贝路径：原生帧率已接近屏幕刷新率（无需补帧）时，直接 src -> dst 超分上屏，
+    // 省去整帧 2360x1640 离屏写入 + 全屏 Blit（每帧省 ~31MB 显存带宽）。
+    if (!shouldInterp && fgReason == QuartzFgReasonHiFps) {
+        _hasHistory = NO;
+        uint64_t pendingRealEv = atomic_exchange(&_fgRealDoneEvVal, 0);
+        if (pendingRealEv > 0 && _fgEvent) {
+            [cmdBuf encodeWaitForEvent:_fgEvent value:pendingRealEv];
+        }
+        [self quartzEncodeUpscaleFrom:src to:dst onCommandBuffer:cmdBuf device:device];
+        [self quartzCallOrigPresent:realDrawable onCommandBuffer:cmdBuf origSelector:origSel timeArg:timeArg];
+        return;
+    }
+
+    NSUInteger currIdx = _nativeRingCursor % _nativeRing.count;
+    _nativeRingCursor++;
+    id<MTLTexture> currTex = _nativeRing[currIdx];
+
+    // 1) 将当前低分帧超分写入环形槽 currTex
+    [self quartzEncodeUpscaleFrom:src to:currTex onCommandBuffer:cmdBuf device:device];
+
     NSInteger prevSlotSaved = _prevRingIdx;
     _prevRingIdx = (NSInteger)currIdx;
     _hasHistory = YES;
     _pyrValid[currIdx] = NO;
 
     uint64_t myGen = atomic_fetch_add(&_fgGeneration, 1) + 1;
-    // 若上一帧的异步真实帧 cb2 已提交到 _fgCmdQueue，则让当前 cmdBuf 等待其完成，
-    // 彻底杜绝跨队列乱序呈现（real(N) 落在 interp(N,N+1) 之后导致画面来回抽搐）。
     uint64_t pendingRealEv = atomic_exchange(&_fgRealDoneEvVal, 0);
     if (pendingRealEv > 0 && _fgEvent) {
         [cmdBuf encodeWaitForEvent:_fgEvent value:pendingRealEv];
     }
 
-    // 记住上一帧槽位用于取历史金字塔（_prevRingIdx 已在上方更新为 currIdx）
     NSInteger prevSlotForFg = (prevSlotSaved >= 0 && prevSlotSaved < 3) ? prevSlotSaved : (NSInteger)((currIdx + 2) % 3);
     if (shouldInterp && prevTex && _pyrBasePipe && _pyrDownPipe && _matchFlowPipe &&
         _filterFlowPipe && _warpPipe && _pyrL1Ring.count == 3 && _pyrL2Ring.count == 3 &&
         _pyrL3Ring.count == 3 && _flowL3Bwd && _flowL3Fwd && _flowL2Bwd && _flowL2Fwd &&
         _flowL1Bwd && _flowL1Fwd && _flowSmoothTex && _flowFwdSmoothTex && _fgCmdQueue) {
         atomic_fetch_add(&_statInterpFrames, 1);
-
-        // 按需构建特征金字塔（上一帧命中缓存则零开销）
-        if (!_pyrValid[prevSlotForFg]) {
-            [self quartzEncodeBuildPyramidForSlot:(NSUInteger)prevSlotForFg fromTex:prevTex onCommandBuffer:cmdBuf];
-        }
-        [self quartzEncodeBuildPyramidForSlot:currIdx fromTex:currTex onCommandBuffer:cmdBuf];
 
         id<MTLTexture> prevL1 = _pyrL1Ring[(NSUInteger)prevSlotForFg];
         id<MTLTexture> prevL2 = _pyrL2Ring[(NSUInteger)prevSlotForFg];
@@ -1873,58 +1872,68 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
         pL1.searchRadius = 2;
         pL1.hasPrior = 1;
         pL1.priorScale = 2.0f;
-        pL1.flowScale = 4.0f; // 输出全分辨率像素位移 + 抛物线亚像素细化
+        pL1.flowScale = 4.0f;
 
-        // Pass A: 3 级金字塔双向光流 (L3 ±64px -> L2 -> L1)
-        [self quartzEncodeFlowMatchFrom:currL3 to:prevL3 prior:_flowL3Fwd out:_flowL3Bwd params:pL3 onCommandBuffer:cmdBuf];
-        [self quartzEncodeFlowMatchFrom:prevL3 to:currL3 prior:_flowL3Bwd out:_flowL3Fwd params:pL3 onCommandBuffer:cmdBuf];
+        // 单 ComputeCommandEncoder 合并全部 12 路光流/滤波/Warp 调度，消除 11 次 Encoder 切换与管线冲刷
+        id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
+        if (enc) {
+            MTLSize tg = MTLSizeMake(8, 8, 1);
 
-        [self quartzEncodeFlowMatchFrom:currL2 to:prevL2 prior:_flowL3Bwd out:_flowL2Bwd params:pL2 onCommandBuffer:cmdBuf];
-        [self quartzEncodeFlowMatchFrom:prevL2 to:currL2 prior:_flowL3Fwd out:_flowL2Fwd params:pL2 onCommandBuffer:cmdBuf];
+            if (!_pyrValid[prevSlotForFg]) {
+                [self quartzEncodeBuildPyramidForSlot:(NSUInteger)prevSlotForFg fromTex:prevTex onEncoder:enc];
+            }
+            [self quartzEncodeBuildPyramidForSlot:currIdx fromTex:currTex onEncoder:enc];
+            [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
 
-        [self quartzEncodeFlowMatchFrom:currL1 to:prevL1 prior:_flowL2Bwd out:_flowL1Bwd params:pL1 onCommandBuffer:cmdBuf];
-        [self quartzEncodeFlowMatchFrom:prevL1 to:currL1 prior:_flowL2Fwd out:_flowL1Fwd params:pL1 onCommandBuffer:cmdBuf];
+            // Pass A: 3 级金字塔双向光流 (L3 -> L2 -> L1)
+            [enc setComputePipelineState:_matchFlowPipe];
+            [self quartzEncodeFlowMatchFrom:currL3 to:prevL3 prior:_flowL3Fwd out:_flowL3Bwd params:&pL3 onEncoder:enc];
+            [self quartzEncodeFlowMatchFrom:prevL3 to:currL3 prior:_flowL3Bwd out:_flowL3Fwd params:&pL3 onEncoder:enc];
+            [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
 
-        // Pass B1 (后向光流) + Pass B2 (前向光流): 13-tap 5x5 中值+联合双边滤波 + 防果冻一致性掩码
-        id<MTLComputeCommandEncoder> encFilter = [cmdBuf computeCommandEncoder];
-        [encFilter setComputePipelineState:_filterFlowPipe];
-        [encFilter setTexture:prevL1 atIndex:0];
-        [encFilter setTexture:currL1 atIndex:1];
-        [encFilter setTexture:_flowL1Bwd atIndex:2];
-        [encFilter setTexture:_flowL1Fwd atIndex:3];
-        [encFilter setTexture:_flowSmoothTex atIndex:4];
-        [encFilter setBytes:&pL1 length:sizeof(pL1) atIndex:0];
-        [encFilter dispatchThreadgroups:MTLSizeMake((_flowSmoothTex.width + 7) / 8, (_flowSmoothTex.height + 7) / 8, 1)
-                  threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-        [encFilter endEncoding];
+            [self quartzEncodeFlowMatchFrom:currL2 to:prevL2 prior:_flowL3Bwd out:_flowL2Bwd params:&pL2 onEncoder:enc];
+            [self quartzEncodeFlowMatchFrom:prevL2 to:currL2 prior:_flowL3Fwd out:_flowL2Fwd params:&pL2 onEncoder:enc];
+            [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
 
-        id<MTLComputeCommandEncoder> encFilterFwd = [cmdBuf computeCommandEncoder];
-        [encFilterFwd setComputePipelineState:_filterFlowPipe];
-        [encFilterFwd setTexture:currL1 atIndex:0];
-        [encFilterFwd setTexture:prevL1 atIndex:1];
-        [encFilterFwd setTexture:_flowL1Fwd atIndex:2];
-        [encFilterFwd setTexture:_flowL1Bwd atIndex:3];
-        [encFilterFwd setTexture:_flowFwdSmoothTex atIndex:4];
-        [encFilterFwd setBytes:&pL1 length:sizeof(pL1) atIndex:0];
-        [encFilterFwd dispatchThreadgroups:MTLSizeMake((_flowFwdSmoothTex.width + 7) / 8, (_flowFwdSmoothTex.height + 7) / 8, 1)
-                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-        [encFilterFwd endEncoding];
+            [self quartzEncodeFlowMatchFrom:currL1 to:prevL1 prior:_flowL2Bwd out:_flowL1Bwd params:&pL1 onEncoder:enc];
+            [self quartzEncodeFlowMatchFrom:prevL1 to:currL1 prior:_flowL2Fwd out:_flowL1Fwd params:&pL1 onEncoder:enc];
+            [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
 
-        // Pass C: 中点重投影光流上采样 + 防果冻阻尼 + 双向 Warp + 邻域包络钳制
-        id<MTLComputeCommandEncoder> encWarp = [cmdBuf computeCommandEncoder];
-        [encWarp setComputePipelineState:_warpPipe];
-        [encWarp setTexture:prevTex atIndex:0];
-        [encWarp setTexture:currTex atIndex:1];
-        [encWarp setTexture:currL1 atIndex:2];
-        [encWarp setTexture:_flowSmoothTex atIndex:3];
-        [encWarp setTexture:dst atIndex:4];
-        [encWarp setTexture:_flowFwdSmoothTex atIndex:5];
-        [encWarp setBytes:&pL1 length:sizeof(pL1) atIndex:0];
-        [encWarp dispatchThreadgroups:MTLSizeMake((dst.width + 7) / 8, (dst.height + 7) / 8, 1)
-                threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-        [encWarp endEncoding];
+            // Pass B: 双向光流中值 + 联合双边滤波 + 防果冻掩码
+            [enc setComputePipelineState:_filterFlowPipe];
+            [enc setBytes:&pL1 length:sizeof(pL1) atIndex:0];
+            [enc setTexture:prevL1 atIndex:0];
+            [enc setTexture:currL1 atIndex:1];
+            [enc setTexture:_flowL1Bwd atIndex:2];
+            [enc setTexture:_flowL1Fwd atIndex:3];
+            [enc setTexture:_flowSmoothTex atIndex:4];
+            [enc dispatchThreadgroups:MTLSizeMake((_flowSmoothTex.width + 7) / 8, (_flowSmoothTex.height + 7) / 8, 1)
+                threadsPerThreadgroup:tg];
 
-        // 跨队列 GPU 同步：evVal 供 cb2 等待 currTex 写入完成；realDoneEv 供下一帧 cmdBuf 等待 cb2 完成
+            [enc setTexture:currL1 atIndex:0];
+            [enc setTexture:prevL1 atIndex:1];
+            [enc setTexture:_flowL1Fwd atIndex:2];
+            [enc setTexture:_flowL1Bwd atIndex:3];
+            [enc setTexture:_flowFwdSmoothTex atIndex:4];
+            [enc dispatchThreadgroups:MTLSizeMake((_flowFwdSmoothTex.width + 7) / 8, (_flowFwdSmoothTex.height + 7) / 8, 1)
+                threadsPerThreadgroup:tg];
+            [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+
+            // Pass C: 全分辨率双向 Warp + 邻域包络钳制
+            [enc setComputePipelineState:_warpPipe];
+            [enc setTexture:prevTex atIndex:0];
+            [enc setTexture:currTex atIndex:1];
+            [enc setTexture:currL1 atIndex:2];
+            [enc setTexture:_flowSmoothTex atIndex:3];
+            [enc setTexture:dst atIndex:4];
+            [enc setTexture:_flowFwdSmoothTex atIndex:5];
+            [enc setBytes:&pL1 length:sizeof(pL1) atIndex:0];
+            [enc dispatchThreadgroups:MTLSizeMake((dst.width + 7) / 8, (dst.height + 7) / 8, 1)
+                threadsPerThreadgroup:tg];
+            [enc endEncoding];
+        }
+
+        // 跨队列 GPU 同步：evVal 供 cb2 在 GPU 侧直接等待 currTex 写入完成；realDoneEv 供下一帧等待 cb2 完成
         uint64_t evVal = ++_fgEventVal;
         uint64_t realDoneEv = ++_fgEventVal;
         id<MTLEvent> fgEv = _fgEvent;
@@ -1935,61 +1944,56 @@ static __weak QuartzMetalFXLayer *gQuartzActiveOverlayLayer = nil;
         // 先呈插值帧
         [self quartzCallOrigPresent:realDrawable onCommandBuffer:cmdBuf origSelector:origSel timeArg:timeArg];
 
-        // 独立队列异步补呈真实帧 currTex
+        // 立即向 _fgPresentQueue 投递真实帧 cb2（由 GPU MTLEvent 保证严格有序，消除 addScheduledHandler
+        // 的 4~12ms CPU 往返抖动与跨帧丢弃导致的前后抽搐）
         __weak QuartzMetalFXLayer *weakSelf = self;
         id<MTLCommandQueue> fgQueue = _fgCmdQueue;
         dispatch_queue_t presentQ = _fgPresentQueue;
         double delaySecs = halfFrameDelay;
-        [cmdBuf addScheduledHandler:^(id<MTLCommandBuffer> _Nonnull scheduledBuf) {
-            (void)scheduledBuf;
-            dispatch_async(presentQ, ^{
-                QuartzMetalFXLayer *strongSelf = weakSelf;
-                if (!strongSelf || !strongSelf.quartzFrameGenEnabled || !strongSelf.superlayer) return;
-                if (atomic_load(&strongSelf->_fgGeneration) != myGen) return;
+        dispatch_async(presentQ, ^{
+            QuartzMetalFXLayer *strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.quartzFrameGenEnabled || !strongSelf.superlayer) return;
+            if (atomic_load(&strongSelf->_fgGeneration) != myGen) return;
 
-                id<CAMetalDrawable> d2 = [strongSelf quartzNextRealDrawable];
-                if (!d2) return;
-                if (atomic_load(&strongSelf->_fgGeneration) != myGen) return;
+            id<CAMetalDrawable> d2 = [strongSelf quartzNextRealDrawable];
+            if (!d2) return;
+            id<MTLTexture> d2Tex = d2.texture;
+            if (!d2Tex || d2Tex.width != currTex.width || d2Tex.height != currTex.height) return;
 
-                id<MTLTexture> d2Tex = d2.texture;
-                if (!d2Tex || d2Tex.width != currTex.width || d2Tex.height != currTex.height) return;
-
-                id<MTLCommandBuffer> cb2 = [fgQueue commandBuffer];
-                if (!cb2) return;
-                if (fgEv) {
-                    [cb2 encodeWaitForEvent:fgEv value:evVal];
-                }
-                id<MTLBlitCommandEncoder> blit2 = [cb2 blitCommandEncoder];
-                [blit2 copyFromTexture:currTex
-                           sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                            sourceSize:MTLSizeMake(currTex.width, currTex.height, 1)
-                             toTexture:d2Tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-                [blit2 endEncoding];
-                if (fgEv) {
-                    [cb2 encodeSignalEvent:fgEv value:realDoneEv];
-                }
-                const QuartzCmdBufHookEntry *e2 = quartz_find_hook_entry(cb2);
-                if (e2 && e2->origPresentAfterMin) {
-                    e2->origPresentAfterMin(cb2, @selector(presentDrawable:afterMinimumDuration:), d2, delaySecs);
-                } else if (e2 && e2->origPresent) {
-                    e2->origPresent(cb2, @selector(presentDrawable:), d2);
-                }
-                if (atomic_load(&strongSelf->_fgGeneration) != myGen) return;
-                if (fgEv) {
-                    atomic_store(&strongSelf->_fgRealDoneEvVal, realDoneEv);
-                }
-                uint64_t flightStamp = (uint64_t)(CACurrentMediaTime() * 1e9);
-                atomic_store(&strongSelf->_fgCb2InFlightSinceNs, flightStamp);
-                [d2 addPresentedHandler:^(id<MTLDrawable> _Nonnull presented) {
-                    (void)presented;
-                    QuartzMetalFXLayer *s = weakSelf;
-                    if (!s) return;
-                    uint64_t expected = flightStamp;
-                    atomic_compare_exchange_strong(&s->_fgCb2InFlightSinceNs, &expected, 0);
-                }];
-                [cb2 commit];
-            });
-        }];
+            id<MTLCommandBuffer> cb2 = [fgQueue commandBuffer];
+            if (!cb2) return;
+            if (fgEv) {
+                [cb2 encodeWaitForEvent:fgEv value:evVal];
+            }
+            id<MTLBlitCommandEncoder> blit2 = [cb2 blitCommandEncoder];
+            [blit2 copyFromTexture:currTex
+                       sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                        sourceSize:MTLSizeMake(currTex.width, currTex.height, 1)
+                         toTexture:d2Tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit2 endEncoding];
+            if (fgEv) {
+                [cb2 encodeSignalEvent:fgEv value:realDoneEv];
+            }
+            const QuartzCmdBufHookEntry *e2 = quartz_find_hook_entry(cb2);
+            if (e2 && e2->origPresentAfterMin) {
+                e2->origPresentAfterMin(cb2, @selector(presentDrawable:afterMinimumDuration:), d2, delaySecs);
+            } else if (e2 && e2->origPresent) {
+                e2->origPresent(cb2, @selector(presentDrawable:), d2);
+            }
+            if (fgEv) {
+                atomic_store(&strongSelf->_fgRealDoneEvVal, realDoneEv);
+            }
+            uint64_t flightStamp = (uint64_t)(CACurrentMediaTime() * 1e9);
+            atomic_store(&strongSelf->_fgCb2InFlightSinceNs, flightStamp);
+            [d2 addPresentedHandler:^(id<MTLDrawable> _Nonnull presented) {
+                (void)presented;
+                QuartzMetalFXLayer *s = weakSelf;
+                if (!s) return;
+                uint64_t expected = flightStamp;
+                atomic_compare_exchange_strong(&s->_fgCb2InFlightSinceNs, &expected, 0);
+            }];
+            [cb2 commit];
+        });
         return;
     }
 
