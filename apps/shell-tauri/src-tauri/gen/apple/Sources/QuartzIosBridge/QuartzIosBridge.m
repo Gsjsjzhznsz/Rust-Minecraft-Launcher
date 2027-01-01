@@ -1836,27 +1836,35 @@ static uint64_t qz_hook_SDL_GetWindowFlags(void *window) {
     return (f | 0x200ull) & ~0x40ull & ~0x4ull;
 }
 
-// iOS UIKit 的原生 SDL_SetWindowRelativeMouseMode 会返回 false ("That operation is not supported")，
-// 导致 MC 26.4 MouseHandler 反复报错且视角抓取异常；由 Quartz 触摸层接管相对鼠标模式并直接返回 true。
+BOOL quartz_ios_is_sdl_relative_mouse_mode(void) {
+    return gQzSdlRelativeMouseMode;
+}
+
+// iOS UIKit 的原生 SDL_SetWindowRelativeMouseMode 在未锁指针时会返回 false ("That operation is not supported")，
+// 导致 MC 26.4 MouseHandler 反复报错且视角抓取异常；同步更新 iPadOS prefersPointerLocked。
 static bool qz_hook_SDL_SetWindowRelativeMouseMode(void *window, bool enabled) {
     gQzSdlRelativeMouseMode = enabled ? YES : NO;
+    [[QuartzGameControllerManager shared] updatePointerLock];
     if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlSetRelMode) {
-        return gQzRealSdlSetRelMode(window, enabled);
+        bool ok = gQzRealSdlSetRelMode(window, enabled);
+        return ok || !enabled || quartz_ios_has_hardware_mouse();
     }
     return true;
 }
 
 static bool qz_hook_SDL_GetWindowRelativeMouseMode(void *window) {
     if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlGetRelMode) {
-        return gQzRealSdlGetRelMode(window);
+        return gQzRealSdlGetRelMode(window) || gQzSdlRelativeMouseMode;
     }
     return gQzSdlRelativeMouseMode ? true : false;
 }
 
 static bool qz_hook_SDL_SetWindowMouseGrab(void *window, bool grabbed) {
     gQzSdlMouseGrab = grabbed ? YES : NO;
+    [[QuartzGameControllerManager shared] updatePointerLock];
     if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlSetMouseGrab) {
-        return gQzRealSdlSetMouseGrab(window, grabbed);
+        bool ok = gQzRealSdlSetMouseGrab(window, grabbed);
+        return ok || !grabbed || quartz_ios_has_hardware_mouse();
     }
     return true;
 }
