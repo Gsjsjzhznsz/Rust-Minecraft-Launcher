@@ -1188,6 +1188,7 @@ export const settingsState = $state({
   jvmArgs: "",
   azureId: "",
   azureState: "-",
+  autoMemory: true,
   memory: 1024,
   memoryLabel: "1024 MB",
   assetsBadge: { text: "-", cls: "dim" as string },
@@ -1284,9 +1285,13 @@ export async function saveJvmAutoTune(enabled: boolean, profile?: JvmTuneProfile
 
 async function refreshMemorySetting() {
   try {
-    const mb = await invoke<number>("get_memory_mb");
+    const [mb, auto] = await Promise.all([
+      invoke<number>("get_memory_mb"),
+      invoke<boolean>("get_auto_memory").catch(() => false),
+    ]);
+    settingsState.autoMemory = auto;
     settingsState.memory = mb;
-    settingsState.memoryLabel = `${mb} MB`;
+    settingsState.memoryLabel = auto ? `自动 (${mb} MB)` : `${mb} MB`;
   } catch {
     /* 桌面/异常时静默 */
   }
@@ -1295,10 +1300,29 @@ async function refreshMemorySetting() {
 export async function saveMemorySetting(mb: number) {
   try {
     await invoke("set_memory_mb", { mb });
+    settingsState.autoMemory = false;
     settingsState.memory = mb;
     settingsState.memoryLabel = `${mb} MB`;
     void refreshJvmTunePreview(mb);
     toast(`内存分配已保存为 ${mb} MB（下次启动生效）`, "ok");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function saveAutoMemory(enabled: boolean) {
+  try {
+    const mb = await invoke<number>("set_auto_memory", { enabled });
+    settingsState.autoMemory = enabled;
+    settingsState.memory = mb;
+    settingsState.memoryLabel = enabled ? `自动 (${mb} MB)` : `${mb} MB`;
+    void refreshJvmTunePreview(mb);
+    toast(
+      enabled
+        ? `已开启内存自动调整：当前设备推荐 ${mb} MB（下次启动生效）`
+        : `已切换为手动内存分配：${mb} MB`,
+      "ok",
+    );
   } catch (e) {
     toast(String(e), "err");
   }

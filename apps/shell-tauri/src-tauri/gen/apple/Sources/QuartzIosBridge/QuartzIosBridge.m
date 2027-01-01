@@ -1692,7 +1692,7 @@ static void *quartz_sdl3_primary_window(void) {
     return win;
 }
 
-static const uint32_t kQzSdlSynthMouseID = 0x515A0001u; // "QZ " — distinguishes Quartz proxy events from SDL3 native UIKit/GCMouse events
+static const uint32_t kQzSdlSynthMouseID = 0x515A0001u; // "QZ01" — distinguishes Quartz proxy events from SDL3 native UIKit/GCMouse events
 
 static double quartz_sdl3_upscale_scale(void) {
     static double sCachedScale = -1.0;
@@ -3047,13 +3047,15 @@ void quartz_ios_sdl3_send_scroll(double dx, double dy) {
     ev.wheel.type = 0x403u; // SDL_EVENT_MOUSE_WHEEL
     ev.wheel.windowID = quartz_sdl3_primary_window_id();
     ev.wheel.which = kQzSdlSynthMouseID;
+    int32_t ix = (dx > 0.05) ? (int32_t)ceil(dx) : ((dx < -0.05) ? (int32_t)floor(dx) : 0);
+    int32_t iy = (dy > 0.05) ? (int32_t)ceil(dy) : ((dy < -0.05) ? (int32_t)floor(dy) : 0);
     ev.wheel.x = (float)dx;
     ev.wheel.y = (float)dy;
     ev.wheel.direction = 0;
     ev.wheel.mouse_x = mx;
     ev.wheel.mouse_y = my;
-    ev.wheel.integer_x = (int32_t)dx;
-    ev.wheel.integer_y = (int32_t)dy;
+    ev.wheel.integer_x = ix;
+    ev.wheel.integer_y = iy;
     quartz_sdl3_push_event(&ev);
 }
 
