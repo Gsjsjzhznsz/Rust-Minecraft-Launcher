@@ -7232,9 +7232,11 @@ enabled=false
         // 启动 Main（不经 PojavLauncher 包装），必须自己补，否则 GLFW 类
         // 初始化时 NPE（launch-1796963133：String.split on null）。
         plan.jvm_args.push("-Dglfw.windowSize=1280x720".into());
-        plan.jvm_args.push("-DUIScreen.maximumFramesPerSecond=60".into());
+        plan.jvm_args.push("-DUIScreen.maximumFramesPerSecond=120".into());
         plan.jvm_args.push("-Dorg.lwjgl.glfw.checkThread0=false".into());
-        plan.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
+        if std::env::var("QUARTZ_LWJGL_DEBUG").as_deref() == Ok("1") {
+            plan.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
+        }
         let detected_lwjgl_ver = version
             .libraries
             .iter()

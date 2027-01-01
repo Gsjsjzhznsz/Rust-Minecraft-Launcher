@@ -322,10 +322,12 @@ pub unsafe extern "C" fn quartz_ios_host_launch(
         }
     };
     if plan_verbose {
-        spec.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
-        spec.jvm_args
-            .push("-Dorg.lwjgl.util.DebugLoader=true".into());
         spec.jvm_args.push("-Dquartz.verbose=true".into());
+        if std::env::var("QUARTZ_LWJGL_DEBUG").as_deref() == Ok("1") {
+            spec.jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
+            spec.jvm_args
+                .push("-Dorg.lwjgl.util.DebugLoader=true".into());
+        }
     }
     let launcher = match JliLauncher::open(&spec.jli_path) {
         Ok(l) => l,

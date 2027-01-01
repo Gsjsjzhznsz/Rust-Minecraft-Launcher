@@ -3,6 +3,7 @@
 #import "QuartzLifecycle.h"
 #import <GameController/GameController.h>
 #import <QuartzCore/QuartzCore.h>
+#import <os/lock.h>
 #import <objc/runtime.h>
 #include <math.h>
 #include <stdlib.h>
@@ -344,6 +345,10 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
     // Track installed handlers so the watchdog can detect if SDL3 / UIKit overwrote them.
     id _installedKbHandler;
     id _installedMouseMovedHandler;
+    os_unfair_lock _mouseDeltaLock;
+    float _pendingMouseDx;
+    float _pendingMouseDy;
+    BOOL _mouseDrainScheduled;
 }
 
 + (void)load {
@@ -365,6 +370,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
 - (instancetype)init {
     if (self = [super init]) {
         _heldKbKeys = [NSMutableSet set];
+        _mouseDeltaLock = OS_UNFAIR_LOCK_INIT;
         _keyboardMouseEnabled = YES;
         _autoHideTouchControls = YES;
         _pointerCapture = YES;
@@ -1027,9 +1033,31 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     GCMouseMoved moveHandler = ^(GCMouseInput * _Nonnull input, float deltaX, float deltaY) {
         (void)input;
         if (quartz_ios_is_in_background()) return;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        BOOL shouldDispatch = NO;
+        os_unfair_lock_lock(&s->_mouseDeltaLock);
+        s->_pendingMouseDx += deltaX;
+        s->_pendingMouseDy += deltaY;
+        if (!s->_mouseDrainScheduled) {
+            s->_mouseDrainScheduled = YES;
+            shouldDispatch = YES;
+        }
+        os_unfair_lock_unlock(&s->_mouseDeltaLock);
+        if (!shouldDispatch) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
-            QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
+            if (!strongSelf) return;
+            os_unfair_lock_lock(&strongSelf->_mouseDeltaLock);
+            float dx = strongSelf->_pendingMouseDx;
+            float dy = strongSelf->_pendingMouseDy;
+            strongSelf->_pendingMouseDx = 0.0f;
+            strongSelf->_pendingMouseDy = 0.0f;
+            strongSelf->_mouseDrainScheduled = NO;
+            os_unfair_lock_unlock(&strongSelf->_mouseDeltaLock);
+
+            if (dx == 0.0f && dy == 0.0f) return;
+            QuartzControlsOverlay *ov = strongSelf->_overlay;
             if (!ov || !ov.surfaceDelegate || !strongSelf->_keyboardMouseEnabled) return;
             if ([strongSelf isSdlDirectPassthroughActive]) return;
             // 处于菜单界面且（未开指针捕获 或 系统原生光标仍在悬停未锁定）时，
@@ -1038,8 +1066,8 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
             if (!ov.isGrabbed && (!strongSelf->_pointerCapture || quartz_ios_is_native_pointer_hovering())) return;
             float sens = strongSelf->_mouseSensitivity > 0.05f ? strongSelf->_mouseSensitivity : 1.0f;
             // GCMouse deltaY is upward-positive; UIKit/GLFW deltaY is downward-positive.
-            [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:(CGFloat)(deltaX * sens)
-                                                         deltaY:(CGFloat)(-deltaY * sens)];
+            [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:(CGFloat)(dx * sens)
+                                                         deltaY:(CGFloat)(-dy * sens)];
         });
     };
     _installedMouseMovedHandler = [moveHandler copy];

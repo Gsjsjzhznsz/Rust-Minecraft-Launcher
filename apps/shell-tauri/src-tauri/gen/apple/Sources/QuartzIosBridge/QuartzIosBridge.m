@@ -1692,14 +1692,25 @@ static void *quartz_sdl3_primary_window(void) {
     return win;
 }
 
+static const uint32_t kQzSdlSynthMouseID = 0x515A0001u; // "QZ " — distinguishes Quartz proxy events from SDL3 native UIKit/GCMouse events
+
 static double quartz_sdl3_upscale_scale(void) {
+    static double sCachedScale = -1.0;
+    static uint32_t sRefreshTick = 0;
+    if (sCachedScale > 0.0 && ((++sRefreshTick) & 0xFFu) != 0) {
+        return sCachedScale;
+    }
     const char *backend = getenv("QUARTZ_UPSCALE_BACKEND");
     BOOL active = (backend != NULL && (strcmp(backend, "metalfx") == 0 || strcmp(backend, "auto") == 0));
-    if (!active) return 1.0;
+    if (!active) {
+        sCachedScale = 1.0;
+        return 1.0;
+    }
     const char *scaleStr = getenv("QUARTZ_UPSCALE_SCALE");
     double scale = (scaleStr && scaleStr[0]) ? strtod(scaleStr, NULL) : 0.67;
     if (scale < 0.50) scale = 0.50;
     if (scale > 1.00) scale = 1.00;
+    sCachedScale = scale;
     return scale;
 }
 
@@ -2124,20 +2135,45 @@ static float qz_hook_SDL_GetWindowDisplayScale(void *window) {
     return ds > 0.0f ? ds : 1.0f;
 }
 
+static BOOL quartz_sdl3_should_drop_native_input(const QzSdlEvent *ev) {
+    if (!ev || quartz_ios_is_sdl_direct_input_enabled()) return NO;
+    uint32_t t = ev->type;
+    // In launcher proxy mode, QuartzControlsOverlay / QuartzGameController owns all pointer & touch input
+    // and tags synthetic SDL events with kQzSdlSynthMouseID. Drop SDL3's own UIKit/GCMouse mouse & finger
+    // events so they never collide with Quartz deltas (eliminates SDL camera twitching/jitter).
+    if (t == 0x400u) return ev->motion.which != kQzSdlSynthMouseID;
+    if (t == 0x401u || t == 0x402u) return ev->button.which != kQzSdlSynthMouseID;
+    if (t == 0x403u) return ev->wheel.which != kQzSdlSynthMouseID;
+    if (t == 0x700u || t == 0x701u || t == 0x702u) return YES; // SDL_EVENT_FINGER_DOWN / UP / MOTION
+    return NO;
+}
+
 static bool qz_hook_SDL_PollEvent(QzSdlEvent *event) {
-    bool ok = gQzRealSdlPollEvent ? gQzRealSdlPollEvent(event) : false;
-    if (ok && event) {
-        quartz_sdl3_rewrite_window_event(event);
+    if (!gQzRealSdlPollEvent) return false;
+    while (gQzRealSdlPollEvent(event)) {
+        if (event && quartz_sdl3_should_drop_native_input(event)) {
+            continue;
+        }
+        if (event) {
+            quartz_sdl3_rewrite_window_event(event);
+        }
+        return true;
     }
-    return ok;
+    return false;
 }
 
 static bool qz_hook_SDL_WaitEvent(QzSdlEvent *event) {
-    bool ok = gQzRealSdlWaitEvent ? gQzRealSdlWaitEvent(event) : false;
-    if (ok && event) {
-        quartz_sdl3_rewrite_window_event(event);
+    if (!gQzRealSdlWaitEvent) return false;
+    while (gQzRealSdlWaitEvent(event)) {
+        if (event && quartz_sdl3_should_drop_native_input(event)) {
+            continue;
+        }
+        if (event) {
+            quartz_sdl3_rewrite_window_event(event);
+        }
+        return true;
     }
-    return ok;
+    return false;
 }
 
 static void *qz_hook_SDL_LoadFunction(void *handle, const char *name) {
@@ -2951,7 +2987,7 @@ static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat
     memset(&ev, 0, sizeof(ev));
     ev.motion.type = 0x400u; // SDL_EVENT_MOUSE_MOTION
     ev.motion.windowID = quartz_sdl3_primary_window_id();
-    ev.motion.which = 1;
+    ev.motion.which = kQzSdlSynthMouseID;
     ev.motion.state = gQzSdlMouseButtonMask;
     ev.motion.x = x;
     ev.motion.y = y;
@@ -2968,7 +3004,7 @@ static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
     memset(&ev, 0, sizeof(ev));
     ev.motion.type = 0x400u; // SDL_EVENT_MOUSE_MOTION
     ev.motion.windowID = quartz_sdl3_primary_window_id();
-    ev.motion.which = 1;
+    ev.motion.which = kQzSdlSynthMouseID;
     ev.motion.state = gQzSdlMouseButtonMask;
     ev.motion.x = x;
     ev.motion.y = y;
@@ -2993,7 +3029,7 @@ void quartz_ios_sdl3_send_mouse_button(int glfwButton, int action) {
     memset(&ev, 0, sizeof(ev));
     ev.button.type = down ? 0x401u : 0x402u; // SDL_EVENT_MOUSE_BUTTON_DOWN / UP
     ev.button.windowID = quartz_sdl3_primary_window_id();
-    ev.button.which = 1;
+    ev.button.which = kQzSdlSynthMouseID;
     ev.button.button = sdlBtn;
     ev.button.down = down;
     ev.button.clicks = 1;
@@ -3010,7 +3046,7 @@ void quartz_ios_sdl3_send_scroll(double dx, double dy) {
     memset(&ev, 0, sizeof(ev));
     ev.wheel.type = 0x403u; // SDL_EVENT_MOUSE_WHEEL
     ev.wheel.windowID = quartz_sdl3_primary_window_id();
-    ev.wheel.which = 1;
+    ev.wheel.which = kQzSdlSynthMouseID;
     ev.wheel.x = (float)dx;
     ev.wheel.y = (float)dy;
     ev.wheel.direction = 0;
@@ -3242,13 +3278,18 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
 - (void)quartzOnFrameTick:(CADisplayLink *)link {
     if (link.paused) return;
     static BOOL sFirstTickLogged = NO;
+    static uint32_t sAttachCheckTick = 0;
     if (!sFirstTickLogged) {
         sFirstTickLogged = YES;
         QLOG(@"[QuartzIosBridge] first displayLink tick (main thread alive, bounds=%.0fx%.0f hidden=%d)",
              self.bounds.size.width, self.bounds.size.height, self.hidden ? 1 : 0);
+        [self quartzEnsureControlsOverlayAttached];
+    } else if (((++sAttachCheckTick) & 0x1Fu) == 0) {
+        // Re-verify overlay attachment only every ~32 frames (window notifications handle immediate changes),
+        // keeping the 60/120Hz main-thread displayLink tick near zero-overhead.
+        [self quartzEnsureControlsOverlayAttached];
     }
-    [self quartzEnsureControlsOverlayAttached];
-    BOOL sdlActive = quartz_ios_sdl3_is_active();
+    BOOL sdlActive = (gQzSdlCapturedWindow != NULL);
     BOOL grabbed = sdlActive ? quartz_sdl3_is_relative_mouse_mode() : (quartz_bridge_is_grabbed() != 0);
     if (grabbed != gQuartzGrabbed) {
         gQuartzGrabbed = grabbed;

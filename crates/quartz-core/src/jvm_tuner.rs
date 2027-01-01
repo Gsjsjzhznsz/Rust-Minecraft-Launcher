@@ -316,44 +316,47 @@ pub fn build_tuned_args(
     args.push("-XX:+UnlockExperimentalVMOptions".into());
     args.push("-XX:+UseG1GC".into());
 
+    args.push("-XX:+DisableExplicitGC".into());
     match resolved_profile {
         "low_mem" => {
-            let region = if memory_mb <= 1536 { "8M" } else { "16M" };
-            args.push("-XX:MaxGCPauseMillis=50".into());
+            let region = if memory_mb <= 1536 { "4M" } else { "8M" };
+            args.push("-XX:MaxGCPauseMillis=25".into());
             args.push("-XX:G1NewSizePercent=20".into());
             args.push("-XX:G1MaxNewSizePercent=30".into());
             args.push("-XX:G1ReservePercent=15".into());
             args.push(format!("-XX:G1HeapRegionSize={region}"));
             args.push("-XX:InitiatingHeapOccupancyPercent=25".into());
             args.push("-XX:+ParallelRefProcEnabled".into());
-            args.push("-XX:+UseStringDeduplication".into());
+            if !hw.is_mobile() {
+                args.push("-XX:+UseStringDeduplication".into());
+            }
         }
         "high_fps" => {
             let region = if hw.is_mobile() || memory_mb <= 3072 {
-                "16M"
+                "8M"
             } else {
                 "32M"
             };
-            args.push("-XX:MaxGCPauseMillis=30".into());
+            args.push("-XX:MaxGCPauseMillis=20".into());
             args.push("-XX:G1NewSizePercent=30".into());
             args.push("-XX:G1MaxNewSizePercent=40".into());
             args.push("-XX:G1ReservePercent=20".into());
             args.push(format!("-XX:G1HeapRegionSize={region}"));
             args.push("-XX:InitiatingHeapOccupancyPercent=15".into());
             args.push("-XX:+ParallelRefProcEnabled".into());
-            args.push("-XX:+UseStringDeduplication".into());
             if !hw.is_mobile() {
+                args.push("-XX:+UseStringDeduplication".into());
                 args.push("-XX:+AlwaysPreTouch".into());
             }
         }
         _ => {
             // balanced
             let region = if hw.is_mobile() || memory_mb <= 3072 {
-                "16M"
+                "8M"
             } else {
                 "32M"
             };
-            args.push("-XX:MaxGCPauseMillis=40".into());
+            args.push("-XX:MaxGCPauseMillis=25".into());
             args.push("-XX:G1NewSizePercent=25".into());
             args.push("-XX:G1MaxNewSizePercent=35".into());
             args.push("-XX:G1ReservePercent=20".into());
