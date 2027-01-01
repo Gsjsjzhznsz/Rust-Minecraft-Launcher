@@ -1,123 +1,55 @@
-# Quartz 架构设计 v0.1
+# Quartz Launcher 架构设计（v0.2.109）
 
-> 一句话：把 Pojav/FCL/参照实现/Prism/Amethyst 五家十年踩出来的 C/C++ 资产当作可插拔积木，
-> 用 Rust 重写恰好被每家重复写了三遍的「启动器大脑」，五端只写壳。
-> UI 路线为方案 A：Tauri 2 / 系统 WebView，支持 ui-pack 实时更新（见 UI-PACK.md）。
+> 以 **Rust 核心**统一跨端逻辑（版本解析、并发下载、账号认证、实例与整合包管理、JVM 自动调优、崩溃诊断），以 **Tauri 2 + Svelte 5** 构建单仓统一前端壳层，并以 **全外置按需下载** 模式分发游戏运行库与图形渲染器。
 
-## 1. 分层
+## 1. 工作区结构
 
-```
-┌────────────────── 一套 UI（五端同构，Web 技术栈）──────────────────┐
-│  Android WebView │ iOS WKWebView │ macOS/Win WebView │ 鸿蒙 ArkWeb │
-│  ▲ ui-pack：版本化、签名、CDN 分发、热更、灰度、秒级回滚             │
-├────────────────────────────────────────────────────────────────────┤
-│  绑定层：                                                           │
-│  Android/iOS：Tauri 2（进程内，系统 WebView）                        │
-│  鸿蒙：ArkTS 薄壳 + ArkWeb + NAPI-RS 调 Rust                        │
-│  桌面：Tauri 2（macOS ARM / Windows ARM / Linux）                   │
-├──────────────── Quartz Core（Rust，纯逻辑，零平台依赖）─────────────┤
-│  model/rules    元数据模型 + 规则引擎                                │
-│  meta           版本清单 → 下载计划                                  │
-│  download       并发下载（SHA1 校验 / 断点跳过 / 进度事件）          │
-│  instance       实例体系（隔离目录 + 共享 assets/libraries 仓库）    │
-│  jvmops         JVM 启动计划装配（五端统一契约 LaunchPlan）          │
-│  auth           离线 UUID / 微软设备码 + XBL 链路                    │
-│  modkit         .mrpack 整合包 / Fabric-Quilt-NeoForge 元数据       │
-│  renderbus      渲染路由（gl4es/ANGLE/Zink/MetalANGLE/Dozen 矩阵）  │
-│  inputbus       输入协议（触摸→虚拟指针/视角状态机）                 │
-│  uipack         ui-pack 清单/校验/灰度/回滚（L2 热更核心侧）         │
-├──────────────── 平台 HAL（Rust，按 target 编译）────────────────────┤
-│  desktop: 子进程 java │ android/ios/harmony: 进程内 JVM（宿主壳启动）│
-├──────── C/C++ 运行时资产（不重写！可插拔 pack 随包/在线分发）────────┤
-│  JVM pack    OpenJDK 8/17/21 移植版（复用 Pojav 系构建产物）         │
-│  渲染 pack   gl4es / ANGLE / Zink / MetalANGLE / MoltenVK / Mesa    │
-│  桥接        移植版 LWJGL3 / GLFW-shim / Caciocavallo                │
-└────────────────────────── 游戏进程：MC Java ────────────────────────┘
+```text
+Rust-Minecraft-Launcher/
+├── crates/
+│   ├── quartz-core/      # 启动器大脑：版本清单、下载器、账号、渲染器目录、LWJGL/JRE 外置下载、整合包、JVM 调优、崩溃分析
+│   ├── quartz-app/       # 应用服务层与 iOS/Android 统一配置编排
+│   ├── quartz-cli/       # 命令行工具与无头回归测试入口
+│   ├── quartz-ffi/       # 通用 C ABI 绑定层
+│   ├── quartz-bridge/    # Android 侧显示桥（libpojavexec.so）与 GLES 3.0 FSR 3.1 呈现代理
+│   ├── quartz-ios-host/  # iOS 侧 Rust 宿主核心（pojav 契约、EGL/Metal 上下文桥接）
+│   └── quartz-upscale/   # 跨平台超分与帧生成策略核心（MetalFX / FSR 3.1 Pacer & Shaders）
+├── apps/
+│   ├── shell-tauri/      # 唯一正式前端与移动端壳层（Tauri 2 + Svelte 5 + iOS ObjC 桥 + Android Gradle 工程）
+│   └── docs/             # 官方文档与交互演示站点（Astro + Starlight MD3 → GitHub Pages）
+└── scripts/              # Android/iOS 构建辅助脚本与轻量兼容胶水源码
 ```
 
-三条设计铁律（每条来自竞品教训）：
+> 注：历史上的 `apps/shell-uikit` 与 `crates/quartz-uikit-ffi` 实验壳已于 v0.2.109 彻底移除，全端统一收敛至 `apps/shell-tauri`。
 
-1. **不重写 C/C++ 组件**。gl4es、ANGLE、Zink、LWJGL 移植是十年社区积累，
-   Rust 只做编排；运行时资产以 pack 形式复用（Pojav/Amethyst/AMCL 已验证其许可与可用性）。
-2. **移动端进程内 JVM，桌面端子进程**。Android/iOS/鸿蒙沿用 `JNI_CreateJavaVM`
-   进程内模型（Amethyst 已验证）；macOS ARM 与 Windows ARM 用子进程，崩溃隔离、实现简单。
-3. **核心与壳的契约只有一份**。UI 允许热更（Web 资源），command 契约向后兼容；
-   核心能力先在 quartz-core 实现，再由壳层暴露。
+## 2. 外置运行库与渲染器分发模型
 
-## 2. 五端矩阵（调研结论冻结）
+为保持仓库整洁、减小安装包体积并保持主项目 **Apache-2.0** 许可证清晰：
 
-### JVM
+1. **所有图形渲染器外置**：`BUNDLED_RENDERER_IDS_IOS` 与 `BUNDLED_RENDERER_IDS_ANDROID` 均为空集合；安装包不预装任何渲染器。
+2. **所有游戏运行期大体积原生库外置**：iOS 的 `lwjgl-ios.jar`、`libSDL3.dylib`、`libopenal_impl.dylib`、`libfreetype.dylib`、`libshaderc_impl.dylib`、`libspirv-cross*.dylib` 等统一打包为 `quartz-ios-runtime-core-arm64.zip` 托管于 `runtime-assets` 发行版，首次启动时按需下载至沙盒可写目录；Android 端同样走 `quartz-lwjgl3-android-arm64.zip` 按需下载。
+3. **仅保留极轻量无 JIT 资产**：如 Android 端 EasyTier 联机模块、iOS 端 `<500 KB` 的 `libquartzjlihook.dylib`、JNA 胶水与 Caciocavallo 兼容桩。
+4. **严格尊重用户渲染器选择**：
+   - 默认激活渲染器 ID 为空（不预设 `MobileGL`）。
+   - 启动前若未选择或未下载渲染器，直接阻止启动并提示用户前往「设置 → 渲染层」下载选择（不静默自动下载）。
+   - `resolve_effective_renderer()` 始终原样透传用户选择的渲染器；iOS 端不再强制改写 `options.txt` 的 `preferredGraphicsBackend:"vulkan"`。
 
-| 平台 | JVM 来源 | 进程模型 | JIT | 风险 |
-| --- | --- | --- | --- | --- |
-| Android 8+ | Pojav 系 OpenJDK 8/17/21 | 进程内 | 有 | 低 |
-| iOS 14+ | 静态链接 OpenJDK（Amethyst 路线） | 进程内 | 侧载 entitlement（TrollStore/AltStore） | 高（政策） |
-| macOS ARM64 | Azul Zulu aarch64 | 子进程 | 有 | 低 |
-| Windows ARM64 | OpenJDK 主线 windows-aarch64 移植（JDK16+），发行版供货核实中，退路 x64 仿真 | 子进程 | 有 | 中 |
-| 鸿蒙 NEXT | musl 交叉构建 OpenJDK 17/21（AMCL 已验证） | 进程内 | 有 | 中 |
+## 3. 平台宿主层
 
-### 渲染
+- **iOS (`apps/shell-tauri/src-tauri/gen/apple/Sources/QuartzIosBridge/`)**：
+  - 同进程 `JLI_Launch` 宿主，配合 `libquartzjlihook.dylib` 解决 dyld4 `_main` 导出问题。
+  - `QuartzGameController` 统一接入 `GCController`、`GCMouse`（指针锁定 + 滚轮 + 侧键）与 `GCKeyboard`。
+  - `QuartzLifecycle` 负责 `AVAudioSession` 音频管理与前后台 GPU 挂起保护，避免切后台触发 `VK_ERROR_DEVICE_LOST`。
+  - `QuartzMetalFXUpscaler` 提供单编码器 MetalFX 超分与光流帧生成。
+  - `quartz_ios_stop_game()` 向 SDL3 推送 `SDL_EVENT_QUIT` 并释放指针捕获，实现优雅退出。
+- **Android (`apps/shell-tauri/src-tauri/src/game_bridge.rs` + `crates/quartz-bridge/`)**：
+  - 独立 `:game` 子进程运行 JVM，与启动器 UI 进程隔离，支持安全停止与重拉。
+  - 集成 `quartz-bridge` Rust 显示桥与全渲染器通用 GLES 3.0 FSR 3.1 代理。
+  - 支持内置 EasyTier 虚拟局域网联机。
 
-| pack | 原理 | 适用 | 对应 core 类型 |
-| --- | --- | --- | --- |
-| gl4es | GL2.1→GLES2 | ≤1.16 / 低配兜底 | `Profile20 + Gles2` |
-| ANGLE | GLES3→Vulkan/Metal/D3D | 1.17+ 基础档 | `Profile32 + Gles3` |
-| Zink | GL4.6→Vulkan | 1.17++ / Sodium / 光影 | `Profile46 + Vulkan` |
-| MetalANGLE | GL→Metal | iOS 主力 | `Profile32 + Metal` |
-| Mesa Dozen | GL→D3D12 | Windows on ARM 主力 | `Profile46 + D3d12` |
-| native-gl | 桌面驱动 GL | macOS ARM / Linux | `Profile46 + NativeGl` |
+## 4. CI 质量门禁
 
-选择矩阵已实现于 `crates/quartz-core/src/renderbus.rs` 并有单测覆盖；
-`1.17+ 需 GL3.2` 的版本路由（含快照/远古版本命名）由 `required_profile()` 决定。
-
-## 3. 关键流程
-
-### 3.1 启动一次游戏
-
-```
-UI: 选择实例 → invoke("plan_offline"/未来 plan)
-core: 实例配置 + 版本 JSON + 规则过滤 → LaunchPlan
-      （JVM 参数以版本 JSON arguments.jvm 为准，启动器只补缺 -Xmx/-cp）
-HAL: 桌面 → Command(java, jvm_args…, main_class, game_args)
-      移动 → LaunchPlan 交宿主壳的 JNI_CreateJavaVM 封装层
-renderbus: 所需 GL 档位（required_profile）→ pack 选择 → 注入 natives/渲染 so
-```
-
-### 3.2 实时更新（方案 A 的核心优势）
-
-三层解耦：
-- **L1 内容实时**：公告/整合包榜单/服务器列表走 server-driven JSON，五端同步刷新；
-- **L2 UI 热更**：ui-pack（版本化 Web 资源）从 CDN 拉取，校验后原子替换，改界面不发版；
-- **L3 核心**：Rust core 与 JVM/渲染 pack 走常规发版，仅 pack 支持在线更新。
-
-iOS 合规边界：上架包内嵌完整可用 UI，热更只改界面与内容（Apple 3.3.2 红线内）。
-
-## 4. 目录结构
-
-```
-crates/quartz-core     启动器大脑（本仓库核心，37 项单测）
-crates/quartz-cli      离线可跑的 CLI（qz plan / renderers / instances / mrpack / uuid / uipack-check）
-crates/quartz-ffi      C-ABI 稳定边界样例（生产绑定走 UniFFI / NAPI-RS）
-apps/shell-tauri       Tauri 2 壳 + Web UI（桌面可运行；移动端 M1 启用）
-docs/                  架构 / 路线图 / ui-pack 协议
-LICENSE                GPL-3.0-or-later
-```
-
-## 5. 许可边界
-
-- 若复用 Pojav 系核心代码 → 本项目必须 GPL-3.0（当前 workspace 选择）；
-- 只复用其**构建产物**（JRE/渲染器 pack，各自许可）则核心可保持宽松许可，待社区定案；
-- 微软认证必须用项目自有 Azure client_id（`auth::microsoft::DEFAULT_CLIENT_ID` 留空即拒绝登录）；
-- 不分发游戏本体；离线模式标注灰色地带。
-
-## 6. 竞品对照（调研摘要）
-
-| 项目 | 现状 | 对 Quartz 的输入 |
-| --- | --- | --- |
-| PojavLauncher | Android 主仓 2025-09 归档 → Amethyst-Android 接棒 | JVM 移植、渲染 pack、进程内模型 |
-| FCL | Pojav 二开，Modrinth/CurseForge 原生集成 | 内容层范式 |
-| 参照启动器 | Compose UI 重写，核心仍用 Pojav | 证明「壳易换、核心是壁垒」 |
-| Prism Launcher | 桌面 C++/Qt 标杆 | 实例体系 / 内容 API 范式 |
-| Theseus (Modrinth App) | Tauri 2 + Rust 核心生产级（桌面） | Rust 核心可行性先例 |
-| Amethyst-iOS | Pojav_iOS 继任 | iOS 静态 JVM + JIT entitlement 路线 |
-| AMCL / HomoLauncher | 鸿蒙 NEXT 原生启动器（GPL-3.0） | 鸿蒙 musl OpenJDK 打包可行性 |
+- `.github/workflows/ci-test.yml` 在每次 PR 与 `main` 推送时并行执行三道门禁：
+  1. `cargo test --workspace --lib`（全工作区 Rust 单元测试）
+  2. `svelte-check` + `vite build`（前端全量类型检查与生产构建）
+  3. `xcrun clang -fsyntax-only`（macOS runner 上对所有 iOS Objective-C 源码做编译检查）

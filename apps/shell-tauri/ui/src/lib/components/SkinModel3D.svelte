@@ -130,7 +130,8 @@
     const rect = wrapEl.getBoundingClientRect();
     const w = Math.round(rect.width || wrapEl.clientWidth);
     const h = Math.round(rect.height || wrapEl.clientHeight || height);
-    if (w > 0 && h > 0 && (w !== viewer.width || h !== viewer.height)) {
+    const vAny = viewer as any;
+    if (w > 0 && h > 0 && (w !== vAny.width || h !== vAny.height)) {
       viewer.setSize(w, h);
     }
   }
@@ -160,13 +161,15 @@
       // viewport 2x 错位/顶底裁切 bug；Apple WebKit 改为直接 renderer.render，
       // 像素风皮肤更清晰且完全避免离屏 FBO 视口错位。
       if (isAppleWebKit()) {
-        const v = viewer;
+        const v = viewer as any;
         // EffectComposer 渲染到离屏 RenderTarget 时 Three.js r156 使用 srgb-linear 直通；
         // 绕过 EffectComposer 直出屏幕时若保持默认 outputColorSpace="srgb"，会对本已是
         // sRGB 的皮肤纹理做二次伽马提亮导致整体发白，显式切回 srgb-linear 即可还原原色。
-        (v.renderer as unknown as { outputColorSpace: string }).outputColorSpace = "srgb-linear";
+        if (v.renderer) {
+          v.renderer.outputColorSpace = "srgb-linear";
+        }
         v.render = () => {
-          v.renderer.render(v.scene, v.camera);
+          v.renderer?.render(v.scene, v.camera);
         };
       }
       viewer.animation = new mod.IdleAnimation(); // 站立摆手（皮肤站同款 idle）

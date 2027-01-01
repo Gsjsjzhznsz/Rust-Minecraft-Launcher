@@ -937,18 +937,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quartz-uikit-ffi"
-version = "0.1.0"
-dependencies = [
- "quartz-app",
- "quartz-bridge",
- "quartz-core",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "quartz-upscale"
 version = "0.1.0"
 dependencies = [

@@ -1,40 +1,51 @@
 ---
-title: 安装
-description: 下载并安装 Quartz Launcher Android APK
+title: 安装与 JIT 指南
+description: 在 iOS（TrollStore / AltStore / SideStore / StikDebug）与 Android 设备上安装并配置 Quartz Launcher。
 ---
 
-Quartz Launcher 目前提供 **Android（arm64-v8a）** 安装包，由 CI 从源码云端构建并发布到 GitHub Releases。
+## iOS 安装与侧载
 
-## 系统要求
+### 1. 侧载工具准备
 
-| 项目 | 要求 |
-| --- | --- |
-| 系统 | Android 8.0（Oreo）及以上 |
-| 架构 | arm64-v8a |
-| 存储 | 建议 4GB 以上剩余空间（游戏本体 + 资源约 1–2GB，另有 JVM / 渲染层 pack） |
-| 网络 | 下载游戏文件需要访问 Mojang / 镜像源 |
+优先选择支持「永久签名 + 自动 JIT」的工具：
 
-## 下载 APK
+1. **TrollStore（推荐）**：永久签名、自动启用 JIT、提升内存上限，兼容对应 iOS 版本。可从 [TrollStore 官方仓库](https://github.com/opa334/TrollStore) 获取。
+2. **AltStore / SideStore（替代方案）**：需定期重签，首次设置需要电脑和 Wi-Fi。仅兼容**开发证书**（必须包含 `com.apple.security.get-task-allow` 权限才能启用 JIT），不支持分发证书签名服务。
 
-从 [GitHub Releases](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases) 获取最新版：
+:::caution
+仅从官方或可信来源下载侧载工具和 IPA / TIPA 文件。因使用非官方软件导致的设备问题，作者不承担责任。
+:::
 
-- 每个版本都经过 CI 全新构建（Rust 桥 + hook jar + Tauri Android 壳 + 签名收尾），
-  Release 资产名形如 `Quartz-v0.2.8.apk`。
-- 也可以在仓库的 Actions 页面下载任意一次构建的 `Quartz-debug-apk` Artifact（30 天保留期）。
+### 2. 下载安装包
 
-## 安装步骤
+- **正式版**：前往 [GitHub Releases](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases) 下载对应平台的 `.ipa` / `.tipa`。
+- **最新开发构建**：前往 [GitHub Actions](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions) 的 `iOS IPA CI` 下载最新 `ios-ipa` 产物。
 
-1. 下载 APK 后，系统可能提示「未知来源应用」—— 允许本次安装即可。
-2. **从旧版本升级前，请先卸载旧版**：构建密钥变更会导致安装失败（提示签名不一致）。
-3. 首次启动后，建议在应用内完成**存储授权**（见下节），否则游戏数据保存在应用私有目录，卸载即丢失。
+### 3. 启用 JIT（即时编译）
 
-## 存储授权（重要）
+JIT 是流畅运行 Java 版 Minecraft 的前提（也正是 Quartz 将游戏运行库与渲染器全部外置下载的技术基础）。请根据设备环境选择方案：
 
-Quartz 提供两种存储模式：
+| 工具 | 需外部设备 | 需 Wi-Fi | 自动启用 | 备注 |
+|---|:---:|:---:|:---:|---|
+| **TrollStore** | 否 | 否 | 是 | 首选方案，无需额外操作 |
+| **StikDebug** | 仅首次 | 仅首次 | 是 | 初始设置后无需电脑/网络 |
+| **SideStore** | 仅首次 | 仅首次 | 否 | 初始设置后无需电脑/网络 |
+| **AltStore** | 是 | 是 | 是 | 需本地网络运行 AltServer |
+| **Jitterbug** | 是（无 VPN 时） | 是 | 否 | 需手动触发 |
+| **已越狱设备** | 否 | 否 | 是 | 系统级自动支持 |
 
-- **应用私有目录**（默认）：无需任何授权，但卸载应用会连带丢失全部游戏数据。
-- **公共目录**（推荐）：授予完整文件权限后，游戏根目录切换到
-  `/storage/emulated/0/Quartz/files`，可用文件管理器直接浏览，卸载应用不丢数据；
-  切换时旧数据会自动后台迁移。
+---
 
-路径与剩余空间可在「设置」页随时确认；资产布局异常时可用「重建存储」一键修复。
+## Android 安装
+
+1. 前往 [GitHub Releases](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases) 或 [GitHub Actions](https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/actions) 的 `Android APK CI` 下载 `Quartz.apk`（`arm64-v8a`）。
+2. 在 Android 设备上直接安装 APK，无需 Root 或额外 JIT 工具。
+3. Android 端内置轻量级 **EasyTier** 联机核心，开箱即可进行 P2P 虚拟局域网联机。
+
+---
+
+## 首次启动必做步骤
+
+1. 打开 Quartz Launcher，前往 **设置 → 渲染层**。
+2. **手动下载并选择一个渲染器**（启动器不会默认选中 `MobileGL`，也不会静默自动下载）。
+3. 前往 **下载** 页面安装 Minecraft 版本与加载器；首次点击启动时，启动器会自动拉取对应版本的 JRE 与轻量游戏核心运行库（LWJGL / SDL3 / OpenAL）。

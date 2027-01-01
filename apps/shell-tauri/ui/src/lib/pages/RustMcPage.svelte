@@ -115,7 +115,7 @@
 
   /* ---- 当前活动账号 ---- */
   const activeAccount = $derived(
-    accountsState.list.find((a) => a.active) ?? accountsState.list[0] ?? null,
+    accountsState.list.find((a) => a.selected) ?? accountsState.list[0] ?? null,
   );
 
   /* ---- 双引擎核心选择（Horizon 26.3 / Sunrise 26.3） ---- */
@@ -621,7 +621,7 @@
 
     {#if activeAccount}
       <div class="acct-pill">
-        <span class="acct-name">玩家：{activeAccount.name}</span>
+        <span class="acct-name">玩家：{activeAccount.username}</span>
         <span class="badge">
           {activeAccount.kind === "authlib"
             ? "外置登录"

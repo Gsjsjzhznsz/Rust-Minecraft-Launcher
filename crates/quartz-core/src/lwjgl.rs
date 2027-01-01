@@ -360,6 +360,150 @@ fn log_debug(msg: &str) {
     eprintln!("[quartz-lwjgl] {msg}");
 }
 
+
+// ---------------------------------------------------------------------------
+// iOS 游戏核心运行库外置包（LWJGL3 / SDL3 / OpenAL / FreeType / Shaderc / SPIRV-Cross）
+// 默认不随 IPA 内置，启动前按需从 runtime-assets 发行版在线下载到沙盒可写目录。
+// ---------------------------------------------------------------------------
+
+pub const IOS_CORE_PACK_URL: &str = "https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/releases/download/runtime-assets/quartz-ios-runtime-core-arm64.zip";
+pub const IOS_CORE_PACK_REV: u32 = 1;
+
+const IOS_CORE_ANCHORS: &[&str] = &[
+    "lwjgl-ios.jar",
+    "natives/26.2/liblwjgl.dylib",
+    "natives/26.2/libSDL3.dylib",
+    "natives/26.2/libopenal_impl.dylib",
+    "natives/26.2/libfreetype.dylib",
+];
+
+/// iOS 外部游戏核心运行库落盘目录：`runtime_dir()/ios-lwjgl/`。
+pub fn ios_core_dir() -> PathBuf {
+    paths::runtime_dir().join("ios-lwjgl")
+}
+
+/// 判断 iOS 外部核心运行库是否已完整下载。
+pub fn is_ios_core_installed() -> bool {
+    let dir = ios_core_dir();
+    let rev_ok = std::fs::read_to_string(dir.join(".pack-rev"))
+        .map(|t| t.trim() == IOS_CORE_PACK_REV.to_string())
+        .unwrap_or(false);
+    rev_ok && IOS_CORE_ANCHORS.iter().all(|rel| dir.join(rel).is_file())
+}
+
+/// 下载并解压 iOS 游戏核心运行库（LWJGL / SDL3 / OpenAL 等）到沙盒可写目录。
+pub async fn download_and_install_ios_core(
+    client: &reqwest::Client,
+    progress: tokio::sync::mpsc::Sender<DownloadProgress>,
+) -> Result<PathBuf> {
+    let dir = ios_core_dir();
+    let staging = paths::runtime_dir().join(".ios-lwjgl.staging");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+
+    crate::space::ensure_free(&dir, 96 * 1024 * 1024, "下载 iOS 游戏运行库（LWJGL / SDL3 / OpenAL）")
+        .map_err(Error::Other)?;
+
+    let part = paths::runtime_dir().join(".ios-lwjgl.part");
+    let resp = crate::mirror::get_stream(client, IOS_CORE_PACK_URL).await?;
+    let total = resp.content_length().unwrap_or(0);
+    let mut cur: u64 = 0;
+    let mut stream = resp;
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut out = tokio::io::BufWriter::new(
+            tokio::fs::File::create(&part)
+                .await
+                .map_err(|e| Error::Other(crate::error::io_context(&e, &part)))?,
+        );
+        let mut last = tokio::time::Instant::now() - tokio::time::Duration::from_secs(1);
+        while let Some(chunk) = crate::mirror::next_chunk(&mut stream).await? {
+            out.write_all(&chunk)
+                .await
+                .map_err(|e| Error::Other(crate::error::io_context(&e, &part)))?;
+            cur += chunk.len() as u64;
+            let now = tokio::time::Instant::now();
+            if now.duration_since(last) >= tokio::time::Duration::from_millis(120) {
+                last = now;
+                let percent = if total > 0 {
+                    ((cur as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                let _ = progress.try_send(DownloadProgress {
+                    stage: "lwjgl-download".into(),
+                    current: cur,
+                    total,
+                    percent,
+                    file: "iOS 游戏核心运行库（LWJGL / SDL3 / OpenAL）".into(),
+                    done: false,
+                    error: None,
+                });
+            }
+        }
+        out.flush().await?;
+    }
+    if total > 0 && cur != total {
+        let _ = std::fs::remove_file(&part);
+        return Err(Error::Other(format!(
+            "iOS 游戏运行库下载不完整（{cur}/{total} 字节），请重试"
+        )));
+    }
+
+    let part2 = part.clone();
+    let staging2 = staging.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let file = std::fs::File::open(&part2)?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| Error::Other(format!("解析 iOS 游戏运行库 ZIP 失败：{e}")))?;
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| Error::Other(format!("读取 ZIP 条目失败：{e}")))?;
+            let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            let out_path = staging2.join(rel);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut dst = std::fs::File::create(&out_path)?;
+                std::io::copy(&mut entry, &mut dst)?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| Error::Other(format!("解压 iOS 游戏运行库线程崩溃：{e}")))??;
+    let _ = std::fs::remove_file(&part);
+
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::rename(&staging, &dir)?;
+    let _ = std::fs::write(dir.join(".pack-rev"), IOS_CORE_PACK_REV.to_string());
+    if !is_ios_core_installed() {
+        return Err(Error::Other(
+            "iOS 游戏核心运行库安装不完整（缺少 lwjgl-ios.jar 或核心 dylib）".into(),
+        ));
+    }
+    let _ = progress
+        .send(DownloadProgress {
+            stage: "done".into(),
+            current: 1,
+            total: 1,
+            percent: 100.0,
+            file: "iOS 游戏核心运行库（LWJGL / SDL3 / OpenAL）".into(),
+            done: true,
+            error: None,
+        })
+        .await;
+    Ok(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

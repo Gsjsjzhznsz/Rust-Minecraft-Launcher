@@ -1,10 +1,12 @@
-name: Rust Unit Tests
+name: CI Quality Gates
 
 on:
   push:
     branches: [main]
     paths:
       - 'crates/**'
+      - 'apps/shell-tauri/ui/**'
+      - 'apps/shell-tauri/src-tauri/gen/apple/Sources/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/ci-test.yml'
@@ -12,20 +14,22 @@ on:
     branches: [main]
     paths:
       - 'crates/**'
+      - 'apps/shell-tauri/ui/**'
+      - 'apps/shell-tauri/src-tauri/gen/apple/Sources/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/ci-test.yml'
   workflow_dispatch:
 
 concurrency:
-  group: rust-unit-tests-${{ github.ref }}
+  group: ci-quality-gates-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  quartz-core-tests:
-    name: cargo test (quartz-core)
+  rust-workspace-tests:
+    name: cargo test --workspace --lib
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,15 +40,61 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
-      - name: Run quartz-core unit tests
+      - name: Run full workspace unit tests
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
           SCCACHE_IDLE_TIMEOUT: "0"
           CARGO_INCREMENTAL: "0"
         run: |
-          cargo test -p quartz-core --lib -- --test-threads=1
+          cargo test --workspace --lib -- --test-threads=1
 
       - name: Print sccache stats
         if: always()
         run: sccache --show-stats || true
+
+  ui-typecheck-and-build:
+    name: Svelte Check & Vite Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/shell-tauri/ui/package-lock.json
+
+      - name: Typecheck & Build UI
+        working-directory: apps/shell-tauri/ui
+        run: |
+          npm ci
+          npx svelte-check --tsconfig ./tsconfig.json
+          npm run build
+
+  ios-objc-compile-check:
+    name: iOS ObjC Compile Check
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Syntax-check all iOS Objective-C sources
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SRC_ROOT="apps/shell-tauri/src-tauri/gen/apple/Sources"
+          for f in $(find "$SRC_ROOT" -name "*.m" | sort); do
+            echo "Checking $f ..."
+            xcrun clang -fsyntax-only -fobjc-arc -fmodules \
+              -arch arm64 -target arm64-apple-ios14.0 \
+              -isysroot "$SDK" \
+              -I"$SRC_ROOT" \
+              -I"$SRC_ROOT/QuartzIosBridge" \
+              "$f"
+          done
+          echo "All iOS Objective-C files passed compile check."

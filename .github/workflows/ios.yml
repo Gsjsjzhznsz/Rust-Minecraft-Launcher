@@ -27,7 +27,6 @@ on:
       - 'crates/quartz-core/**'
       - 'crates/quartz-app/**'
       - 'crates/quartz-ios-host/**'
-      - 'crates/quartz-uikit-ffi/**'
       - 'native/hzr-cpp/**'
       - 'apps/shell-tauri/**'
       - '!apps/shell-tauri/src-tauri/gen/android/**'
@@ -122,8 +121,12 @@ jobs:
           # 本仓内置官方 xcodegen.zip（universal）直接安装，省掉这段。
           if ! command -v xcodegen >/dev/null; then
             rm -rf /tmp/xcodegen-install
-            mkdir -p /tmp/xcodegen-install
-            unzip -q scripts/ios-tools/xcodegen.zip -d /tmp/xcodegen-install
+            mkdir -p /tmp/xcodegen-install ~/.local/xcodegen-cache
+            if [ ! -f ~/.local/xcodegen-cache/xcodegen-universal.zip ]; then
+              XG_URL="https://github.com/${{ github.repository }}/releases/download/runtime-assets/xcodegen-universal.zip"
+              curl -sSfL --retry 4 --retry-delay 3 -o ~/.local/xcodegen-cache/xcodegen-universal.zip "$XG_URL"                 || curl -sSfL --retry 4 --retry-delay 3 -o ~/.local/xcodegen-cache/xcodegen-universal.zip "https://ghfast.top/$XG_URL"
+            fi
+            unzip -q ~/.local/xcodegen-cache/xcodegen-universal.zip -d /tmp/xcodegen-install
             bash /tmp/xcodegen-install/xcodegen/install.sh /usr/local
           fi
           # ldid 用官方预编译（3.2MB），避免 brew 在 Intel runner 上
@@ -347,45 +350,10 @@ jobs:
           EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPDIR/Info.plist")
           test -f "$APPDIR/$EXEC" || { echo "主二进制不存在：$APPDIR/$EXEC"; exit 1; }
 
-          # iOS 专用 LWJGL pack（Prisma/Amethyst 同源）。不放进 XcodeGen 资源
-          # 阶段：80MB dylib 由打包步骤直接复制，避免 Xcode 对 dylib 做普通
-          # resource copy 后漏签/错签名；随后统一 ldid。
-          test -d apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl || {
-            echo "::error::缺少 ios-lwjgl pack"; exit 1;
-          }
+          # 所有游戏运行库（LWJGL/SDL3/OpenAL）与渲染器均已外置至 runtime-assets 发行版按需下载；
+          # IPA 仅携带极轻量的胶水层（JNA ABI 5/6/7、Compat Agent、Caciocavallo、SPIRV-Tools 桩与 jlihook）。
           rm -rf "$APPDIR/ios-lwjgl"
-          cp -R apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl "$APPDIR/ios-lwjgl"
-          # ANGLE libEGL.dylib 运行期固定 dlopen("<app>/Frameworks/libGLESv2.framework/libGLESv2")，
-          # 且 libgl4eszl2 / libtinygl4angle / libMoltenVK 依赖 @rpath/*.framework/*；
-          # 随包写入标准 .framework（含 Info.plist）并 ldid -S 伪签，消除 eglGetDisplay 崩溃。
-          bundle_ios_framework() {
-            local FW_NAME="$1"
-            local SRC_DYLIB="$2"
-            local FW_ID="$3"
-            local FW_DIR="$APPDIR/Frameworks/${FW_NAME}.framework"
-            test -f "$SRC_DYLIB" || { echo "::error::缺少 framework 源库：$SRC_DYLIB"; exit 1; }
-            mkdir -p "$FW_DIR"
-            cp "$SRC_DYLIB" "$FW_DIR/$FW_NAME"
-            printf '%s\n' \
-              '<?xml version="1.0" encoding="UTF-8"?>' \
-              '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
-              '<plist version="1.0"><dict>' \
-              "  <key>CFBundleExecutable</key><string>${FW_NAME}</string>" \
-              "  <key>CFBundleIdentifier</key><string>${FW_ID}</string>" \
-              '  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>' \
-              "  <key>CFBundleName</key><string>${FW_NAME}</string>" \
-              '  <key>CFBundlePackageType</key><string>FMWK</string>' \
-              '  <key>CFBundleShortVersionString</key><string>1.0</string>' \
-              '  <key>CFBundleVersion</key><string>1</string>' \
-              '  <key>MinimumOSVersion</key><string>14.0</string>' \
-              '  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>' \
-              '</dict></plist>' > "$FW_DIR/Info.plist"
-            ldid -S "$FW_DIR/$FW_NAME"
-          }
-          bundle_ios_framework "libGLESv2" "apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libGLESv2.dylib" "com.quartz.framework.libGLESv2"
-          bundle_ios_framework "libEGL" "apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libEGL.dylib" "com.quartz.framework.libEGL"
-          bundle_ios_framework "MoltenVK" "apps/shell-tauri/src-tauri/gen/apple/ios-lwjgl/natives/26.2/libMoltenVK.dylib" "com.quartz.framework.MoltenVK"
-          test -f "$APPDIR/Frameworks/libGLESv2.framework/libGLESv2" || { echo "::error::libGLESv2.framework 未生成"; exit 1; }
+          mkdir -p "$APPDIR/ios-lwjgl"
           # 注入 iOS arm64 libjnidispatch.dylib（ABI 6 / ABI 7）与 MacosUtil 兼容 Agent，
           # 随后随下方循环一并完成 ldid -S 伪签（AltStore/SideStore 导入重签会自动覆盖）。
           test -f .ios-jna-stage/jna/5/libjnidispatch.dylib || { echo "::error::缺少 iOS JNA ABI 5 libjnidispatch.dylib"; exit 1; }
@@ -478,18 +446,7 @@ jobs:
           # ---- JRE stage：下载/解包/伪签只在缓存未命中时做一次（v0.2.68）----
           # stage 目录 .jres-stage 由上方缓存步跨 run 复用；命中时本段只剩
           # 本地 cp 进 Payload（秒级）。四包文件名钉死，产物确定可缓存。
-          # 随包内置主力三渲染器（MobileGL + NGGL4ES 已在 ios-lwjgl/natives/26.2；若 runtime-assets 已有 ios-zink 则一并内置并 ldid 伪签）
-          if curl -sSfL --connect-timeout 10 -o /tmp/renderer-ios-zink-arm64.zip               "https://github.com/${{ github.repository }}/releases/download/runtime-assets/renderer-ios-zink-arm64.zip" 2>/dev/null; then
-            mkdir -p "$APPDIR/renderers/ios-zink"
-            unzip -qo /tmp/renderer-ios-zink-arm64.zip -d "$APPDIR/renderers/ios-zink"
-            find "$APPDIR/renderers/ios-zink" -type f -print0               | while IFS= read -r -d '' f; do
-                  if file -b "$f" | grep -q 'Mach-O'; then ldid -S "$f"; fi
-                done
-            rm -f /tmp/renderer-ios-zink-arm64.zip
-            echo "已随包内置 ios-zink 渲染器"
-          else
-            echo "提示：MobileGL 与 NGGL4ES 已随 ios-lwjgl 内置；ios-zink 包待上传 runtime-assets 后自动内置"
-          fi
+          echo "所有渲染器均已外置至 runtime-assets 发行版，默认不随 IPA 内置"
           if [ "$BUNDLE_JRES" = "true" ]; then
             export XZ_OPT="-T0"   # 并行 xz（压缩吃满多核；对解压无害）
             STAGE="$PWD/.jres-stage"
