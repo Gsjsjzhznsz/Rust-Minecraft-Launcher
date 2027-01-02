@@ -30,31 +30,6 @@ export interface ModernControlPreset {
   recommendedStyle: string;
 }
 
-export interface AutoMultiplayerSession {
-  role: "host" | "guest";
-  inviteCode: string;
-  roomName: string;
-  localPort: number;
-  relayEndpoint: string;
-  joinAddress: string;
-  autoDetectedPort: boolean;
-  createdAt: number;
-}
-
-export interface AutoMultiplayerStatus {
-  active: boolean;
-  mode: string;
-  session: AutoMultiplayerSession | null;
-}
-
-export interface LanPortProbe {
-  detected: boolean;
-  port: number | null;
-  reachable: boolean;
-  sourceLog?: string;
-  hint?: string;
-}
-
 export interface InputSettings {
   keyboardMouseEnabled: boolean;
   autoHideTouchControls: boolean;

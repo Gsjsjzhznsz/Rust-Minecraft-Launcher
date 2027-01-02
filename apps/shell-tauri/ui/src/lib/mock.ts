@@ -167,8 +167,8 @@ let renderers: DemoRenderer[] = [
 let authlibInstalled = false;
 let gameRunning = false;
 /* 联机内核模拟态（demo 走查用） */
-let mpCoreInstalled = false;
 let mpRunning = false;
+let mpSession: Record<string, unknown> | null = null;
 let mockGameSource = "auto";
 let mockAddonSource = "auto";
 
@@ -878,62 +878,132 @@ const commands: Record<string, Cmd> = {
   read_screenshot_data: () =>
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
 
-  /* --- 多人联机（EasyTier 内核模拟：下载/启停/状态/日志） --- */
+  /* --- 多人联机（进程内纯 Rust EasyTier 用户态核心模拟） --- */
   multiplayer_status: () => ({
-    coreInstalled: mpCoreInstalled,
-    coreVersion: mpCoreInstalled ? "2.6.4" : null,
-    corePath: "/files/multiplayer/easytier-core",
+    coreInstalled: true,
+    coreVersion: "2.6.4 (Rust 用户态内置)",
+    corePath: "builtin://easytier-rust-userspace",
     running: mpRunning,
     pid: mpRunning ? 4321 : null,
-    peers: mpRunning ? 2 : 0,
+    peers: mpRunning ? 1 : 0,
     forwarded: mpRunning,
+    session: mpRunning ? (mpSession as Record<string, unknown> | null) : null,
     error: null,
     logTail: mpRunning
       ? [
-          "2026-11-29T12:00:00Z  INFO CORE: Starting easytier from cli with config:",
-          "2026-11-29T12:00:01Z  INFO CORE::INSTANCE: port forward added local=127.0.0.1:25565 remote=10.144.144.1:25565 proto=TCP",
-          "2026-11-29T12:00:02Z  INFO CORE::INSTANCE::CONNECTION: new peer added peer_id=311088272",
-          "2026-11-29T12:00:03Z  INFO CORE::INSTANCE::CONNECTION: new peer added peer_id=2580093286",
+          "[quartz] 启动内置 EasyTier Rust 用户态核心 (2.6.4)",
+          "[quartz] EasyTier 用户态核心已就绪（no-tun + smoltcp）",
         ]
       : [],
   }),
-  multiplayer_download_core: async () => {
-    /* 真实 APK 中该命令 await 下载完成后才返回 —— mock 同语义（阻塞至 simProgress 结束），
-       保证 mpToggle「下载完成→启动」链路时序一致 */
-    await simProgress(
-      "mp://progress",
-      [
-        { stage: "download", weight: 80, file: "easytier-core（2.6.4）" },
-        { stage: "unpack", weight: 20, file: "/multiplayer/easytier-core" },
-      ],
-      2600,
-    );
-    mpCoreInstalled = true;
-    return null;
+  multiplayer_detect_lan_port: () => ({
+    detected: true,
+    port: 54321,
+    logPath: "logs/latest.log",
+    hint: "已自动检测到局域网端口 54321",
+  }),
+  multiplayer_create_room: (args?: Record<string, unknown>) => {
+    const port = Number(args?.port ?? 54321) || 25565;
+    const relay = String(args?.relayPeer ?? "tcp://public.easytier.top:11010");
+    const session = {
+      role: "host",
+      inviteCode: "QZ-HEZ3-QFRS",
+      hostPort: port,
+      localPort: port,
+      joinAddress: `127.0.0.1:${port}`,
+      relayPeer: relay,
+      networkName: "quartz-lan-7b3e1",
+    };
+    mpSession = session;
+    mpRunning = true;
+    return {
+      session,
+      status: {
+        coreInstalled: true,
+        coreVersion: "2.6.4 (Rust 用户态内置)",
+        corePath: "builtin://easytier-rust-userspace",
+        running: true,
+        pid: 4321,
+        peers: 1,
+        forwarded: true,
+        session,
+        error: null,
+        logTail: ["[quartz] 房主模式 EasyTier 用户态核心已就绪"],
+      },
+    };
+  },
+  multiplayer_join_room: (args?: Record<string, unknown>) => {
+    const code = String(args?.inviteCode ?? "").trim().toUpperCase();
+    if (!code || code.length < 8) throw new Error("联机码格式错误，应为 QZ-XXXX-XXXX");
+    const localPort = Number(args?.localPort ?? 25565) || 25565;
+    const relay = String(args?.relayPeer ?? "tcp://public.easytier.top:11010");
+    const session = {
+      role: "guest",
+      inviteCode: code.startsWith("QZ-") ? code : `QZ-${code.slice(0, 4)}-${code.slice(4, 8)}`,
+      hostPort: 54321,
+      localPort,
+      joinAddress: `127.0.0.1:${localPort}`,
+      relayPeer: relay,
+      networkName: "quartz-lan-7b3e1",
+    };
+    mpSession = session;
+    mpRunning = true;
+    return {
+      session,
+      status: {
+        coreInstalled: true,
+        coreVersion: "2.6.4 (Rust 用户态内置)",
+        corePath: "builtin://easytier-rust-userspace",
+        running: true,
+        pid: 4321,
+        peers: 1,
+        forwarded: true,
+        session,
+        error: null,
+        logTail: ["[quartz] 访客模式 EasyTier 用户态核心已就绪"],
+      },
+    };
+  },
+  multiplayer_leave_room: () => {
+    mpSession = null;
+    mpRunning = false;
+    return {
+      coreInstalled: true,
+      coreVersion: "2.6.4 (Rust 用户态内置)",
+      corePath: "builtin://easytier-rust-userspace",
+      running: false,
+      pid: null,
+      peers: 0,
+      forwarded: false,
+      session: null,
+      error: null,
+      logTail: [],
+    };
   },
   multiplayer_start: () => {
-    if (!mpCoreInstalled) throw new Error("请先下载联机内核");
+    mpSession = null;
     mpRunning = true;
     return {
       coreInstalled: true,
-      coreVersion: "2.6.4",
-      corePath: "/files/multiplayer/easytier-core",
+      coreVersion: "2.6.4 (Rust 用户态内置)",
+      corePath: "builtin://easytier-rust-userspace",
       running: true,
       pid: 4321,
-      peers: 0,
+      peers: 1,
       forwarded: true,
+      session: null,
       error: null,
       logTail: [],
     };
   },
   multiplayer_stop: () => {
+    mpSession = null;
     mpRunning = false;
     return null;
   },
   multiplayer_log_tail: () => [
-    "2026-11-29T12:00:00Z  INFO CORE: Starting easytier from cli with config:",
-    "2026-11-29T12:00:01Z  INFO CORE::INSTANCE: new listener added listener=tcp://0.0.0.0:11010",
-    "2026-11-29T12:00:02Z  INFO CORE::INSTANCE::CONNECTION: new peer added peer_id=311088272",
+    "[quartz] 启动内置 EasyTier Rust 用户态核心 (2.6.4)",
+    "[quartz] EasyTier 用户态核心已就绪（no-tun + smoltcp）",
   ],
 
   /* --- 启动 --- */
@@ -1366,45 +1436,6 @@ const commands: Record<string, Cmd> = {
     if (cmd === "input.settings_update") {
       m.input = { ...(m.input as Record<string, unknown>), ...args };
       return { ...(m.input as Record<string, unknown>) };
-    }
-    if (cmd === "multiplayer.status") return { active: m.mpSession !== null, mode: "auto", session: m.mpSession };
-    if (cmd === "multiplayer.detect_lan_port") {
-      return { detected: true, port: 54321, reachable: true, sourceLog: "latest.log" };
-    }
-    if (cmd === "multiplayer.create_room") {
-      const port = Number(args.port ?? 54321);
-      const sess = {
-        role: "host",
-        inviteCode: "QZ-7K4M-9P2X",
-        roomName: String(args.roomName ?? "Quartz 联机房间"),
-        localPort: port,
-        relayEndpoint: "auto://quartz-relay",
-        joinAddress: `127.0.0.1:${port}`,
-        autoDetectedPort: true,
-        createdAt: Math.floor(Date.now() / 1000),
-      };
-      m.mpSession = sess;
-      return { created: true, shareLink: `quartz://join/${sess.inviteCode}`, session: sess };
-    }
-    if (cmd === "multiplayer.join_room") {
-      const code = String(args.inviteCode ?? "").trim().toUpperCase();
-      if (!code.startsWith("QZ-")) throw new Error("邀请码格式无效，应为 QZ-XXXX-XXXX");
-      const sess = {
-        role: "guest",
-        inviteCode: code,
-        roomName: `房间 #${code.slice(-4)}`,
-        localPort: 54321,
-        relayEndpoint: "auto://quartz-relay",
-        joinAddress: "127.0.0.1:54321",
-        autoDetectedPort: true,
-        createdAt: Math.floor(Date.now() / 1000),
-      };
-      m.mpSession = sess;
-      return { joined: true, quickPlayAddress: sess.joinAddress, session: sess };
-    }
-    if (cmd === "multiplayer.leave_room") {
-      m.mpSession = null;
-      return { left: true };
     }
     return {};
   },

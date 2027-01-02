@@ -17,7 +17,7 @@ members = [
 # rust-version 1.95、[patch.crates-io] 四 fork）。路径依赖会被自动吸进本
 # workspace 当成员，继承会漂移到本根（rust-version 缺失即报错）——必须
 # exclude，让 sunrise-game 等继续归属上游自己的 workspace。
-exclude = ["third_party"]
+exclude = ["third_party", "vendor"]
 
 [workspace.package]
 version = "0.1.0"
