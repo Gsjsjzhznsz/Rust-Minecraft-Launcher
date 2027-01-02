@@ -1680,7 +1680,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     q_ios_update_settings(^(NSMutableDictionary *d) {
         d[@"scrollSpeed"] = @(round(v * 100.0) / 100.0);
     });
-    [[QuartzGameControllerManager shared] reloadConfig];
+    [[QuartzGameControllerManager shared] reloadInputSettings];
 }
 
 - (void)setSunriseMode:(BOOL)sunriseMode {
