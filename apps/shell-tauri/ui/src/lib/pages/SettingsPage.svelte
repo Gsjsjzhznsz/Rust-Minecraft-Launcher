@@ -202,11 +202,17 @@
     { id: "gles", label: "DirectGLES" },
     { id: "opengl40", label: "OpenGL 4.0" },
   ] as const;
+  const MC26_BACKENDS = [
+    { id: "auto", label: "自动（随渲染器）" },
+    { id: "opengl", label: "OpenGL (GL)" },
+    { id: "vulkan", label: "Vulkan (VK)" },
+  ] as const;
   const FPS_CAPS = [0, 60, 90, 120, 144] as const;
 
   let gfx = $state<GraphicsSettings>({
     resolutionScale: 1.0,
     mobileglBackend: "vulkan",
+    mc26GraphicsBackend: "auto",
     vsync: true,
     maxFps: 0,
     nativeRetina: true,
@@ -903,6 +909,19 @@
                 class="chip"
                 class:active={gfx.mobileglBackend === b.id}
                 onclick={() => void patchGfx({ mobileglBackend: b.id })}
+              >{b.label}</button>
+            {/each}
+          </div>
+          <div class="kv kv-row" style="margin-top:10px">
+            <span class="kv-key">26.2+ 渲染后端</span>
+            <span class="kv-val">自动模式下 MobileGL 走 GL，MoltenVK 走 VK</span>
+          </div>
+          <div class="chip-row">
+            {#each MC26_BACKENDS as b (b.id)}
+              <button
+                class="chip"
+                class:active={gfx.mc26GraphicsBackend === b.id}
+                onclick={() => void patchGfx({ mc26GraphicsBackend: b.id })}
               >{b.label}</button>
             {/each}
           </div>

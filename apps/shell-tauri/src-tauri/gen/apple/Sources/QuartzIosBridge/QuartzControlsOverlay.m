@@ -1646,11 +1646,16 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     UIViewController *vc = self.window.rootViewController;
     if (!vc) return;
     NSString *mpPath = [q_ios_game_root() stringByAppendingPathComponent:@"multiplayer-status.json"];
-    NSDictionary *status = q_ios_read_json_file(mpPath) ?: @{};
-    BOOL running = [status[@"running"] boolValue];
-    int peers = [status[@"peers"] intValue];
-    BOOL forwarded = [status[@"forwarded"] boolValue];
-    int port = [status[@"localPort"] intValue];
+    NSDictionary *status = q_ios_read_json_file(mpPath);
+    if (![status isKindOfClass:[NSDictionary class]]) status = @{};
+    id runningVal = status[@"running"];
+    id peersVal = status[@"peers"];
+    id forwardedVal = status[@"forwarded"];
+    id portVal = status[@"localPort"];
+    BOOL running = [runningVal isKindOfClass:[NSNumber class]] ? [runningVal boolValue] : NO;
+    int peers = [peersVal isKindOfClass:[NSNumber class]] ? [peersVal intValue] : 0;
+    BOOL forwarded = [forwardedVal isKindOfClass:[NSNumber class]] ? [forwardedVal boolValue] : NO;
+    int port = [portVal isKindOfClass:[NSNumber class]] ? [portVal intValue] : 0;
     NSString *addr = (port >= 1 && port <= 65535) ? [NSString stringWithFormat:@"127.0.0.1:%d", port] : @"未配置";
     NSString *msg = [NSString stringWithFormat:@"联机内核：%@\n组网对端：%d 个\n端口转发：%@\n直连地址：%@",
         running ? @"运行中" : @"已停止", peers, forwarded ? @"已就位" : @"未就位", addr];

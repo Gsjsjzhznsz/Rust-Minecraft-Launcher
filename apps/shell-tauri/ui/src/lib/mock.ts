@@ -1427,6 +1427,7 @@ const commands: Record<string, Cmd> = {
         gfx: {
           resolutionScale: 1.0,
           mobileglBackend: "vulkan",
+          mc26GraphicsBackend: "auto",
           vsync: true,
           maxFps: 0,
           nativeRetina: true,

@@ -2498,6 +2498,7 @@ function cfHitToSearchHit(proj: CfProject): SearchHit {
     downloads: proj.downloadCount,
     author: proj.authors[0]?.name ?? "",
     date_modified: proj.dateModified,
+    source_platform: "curseforge",
   };
 }
 function cfFileToVersion(f: CfFile): ProjectVersion {
