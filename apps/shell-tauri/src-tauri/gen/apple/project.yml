@@ -191,6 +191,8 @@ targets:
       - sdk: SystemConfiguration.framework
       # MFi 手柄（ControllerInput 对标 Prisma GameController）
       - sdk: GameController.framework
+      - sdk: CoreHaptics.framework
+      - sdk: CoreMotion.framework
       - sdk: AVFoundation.framework
     preBuildScripts:
       - script: |

@@ -2,6 +2,8 @@
 #import "QuartzControlsOverlay.h"
 #import "QuartzLifecycle.h"
 #import <GameController/GameController.h>
+#import <CoreHaptics/CoreHaptics.h>
+#import <CoreMotion/CoreMotion.h>
 #import <QuartzCore/QuartzCore.h>
 #import <os/lock.h>
 #import <objc/runtime.h>
@@ -363,6 +365,17 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
     float _pendingMouseDx;
     float _pendingMouseDy;
     BOOL _mouseDrainScheduled;
+    // Haptics (CoreHaptics on GCController.haptics), custom bindings, and gyroscope aim
+    BOOL _gamepadHapticsEnabled;
+    id _hapticEngine;
+    __weak GCController *_hapticController;
+    NSMutableDictionary<NSString *, NSNumber *> *_gamepadBindings;
+    BOOL _gyroEnabled;
+    float _gyroSensitivity;
+    BOOL _gyroInvertX;
+    BOOL _gyroInvertY;
+    CMMotionManager *_motionManager;
+    BOOL _r3Pressed;
 }
 
 + (void)load {
@@ -394,6 +407,12 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
         _swapCmdCtrl = YES;
         _gamepadEnabled = YES;
         _sdlDirectInput = NO;
+        _gamepadHapticsEnabled = YES;
+        _gamepadBindings = [NSMutableDictionary dictionary];
+        _gyroEnabled = NO;
+        _gyroSensitivity = 1.0f;
+        _gyroInvertX = NO;
+        _gyroInvertY = NO;
         [self reloadInputSettings];
     }
     return self;
@@ -419,6 +438,25 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
     if (cfg[@"swapCmdCtrl"])           _swapCmdCtrl           = [cfg[@"swapCmdCtrl"] boolValue];
     if (cfg[@"gamepadEnabled"])        _gamepadEnabled        = [cfg[@"gamepadEnabled"] boolValue];
     if (cfg[@"sdlDirectInput"])        _sdlDirectInput        = [cfg[@"sdlDirectInput"] boolValue];
+    if (cfg[@"gamepadHaptics"])        _gamepadHapticsEnabled = [cfg[@"gamepadHaptics"] boolValue];
+    if (cfg[@"gyroEnabled"])           _gyroEnabled           = [cfg[@"gyroEnabled"] boolValue];
+    if (cfg[@"gyroSensitivity"]) {
+        float gv = [cfg[@"gyroSensitivity"] floatValue];
+        _gyroSensitivity = fminf(fmaxf(gv, 0.1f), 5.0f);
+    }
+    if (cfg[@"gyroInvertX"])           _gyroInvertX           = [cfg[@"gyroInvertX"] boolValue];
+    if (cfg[@"gyroInvertY"])           _gyroInvertY           = [cfg[@"gyroInvertY"] boolValue];
+    if ([cfg[@"gamepadBindings"] isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *rawMap = (NSDictionary *)cfg[@"gamepadBindings"];
+        [_gamepadBindings removeAllObjects];
+        for (id k in rawMap) {
+            id v = rawMap[k];
+            if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSNumber class]]) {
+                _gamepadBindings[(NSString *)k] = (NSNumber *)v;
+            }
+        }
+    }
+    [self syncGyroMotionManager];
 }
 
 - (BOOL)isPointerCaptureEnabled {
@@ -605,6 +643,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
         // keyboard and pointer lock to the game surface without background/foreground cycling.
         [overlay.window endEditing:YES];
 
+        [self syncGyroMotionManager];
         [self resyncAllPeripheralsForOverlay:overlay];
         [self startRebindWatchdog];
 
@@ -644,6 +683,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
             self->_overlay = nil;
             [self stopPollLoop];
             [self stopRebindWatchdog];
+            [self syncGyroMotionManager];
             [self updatePointerLock];
         }
     });
@@ -815,6 +855,153 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     }
 }
 
+static inline void q_sync_binding(BOOL sunriseMode, BOOL *state, BOOL now, int targetCode) {
+    if (targetCode == 0) return;
+    if (targetCode == -10) {
+        if (!(*state) && now) quartz_ios_input_send_scroll(sunriseMode, 0.0, 1.0);
+        *state = now;
+        return;
+    }
+    if (targetCode == -11) {
+        if (!(*state) && now) quartz_ios_input_send_scroll(sunriseMode, 0.0, -1.0);
+        *state = now;
+        return;
+    }
+    if (targetCode < 0) {
+        int mouseBtn = (-targetCode) - 1; // -1 -> 0 (LMB), -2 -> 1 (RMB), -3 -> 2 (MMB)
+        q_sync_mouse(sunriseMode, state, now, mouseBtn);
+    } else {
+        q_sync_key(sunriseMode, state, now, targetCode);
+    }
+}
+
+- (int)bindingForButton:(NSString *)buttonName defaultCode:(int)defaultCode {
+    NSNumber *custom = _gamepadBindings[buttonName];
+    return custom ? custom.intValue : defaultCode;
+}
+
+- (void)setGamepadBinding:(NSString *)buttonName targetCode:(int)targetCode {
+    if (!buttonName.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (targetCode == 0) {
+            [self->_gamepadBindings removeObjectForKey:buttonName];
+        } else {
+            self->_gamepadBindings[buttonName] = @(targetCode);
+        }
+    });
+}
+
+- (void)resetGamepadBindings {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_gamepadBindings removeAllObjects];
+    });
+}
+
+- (void)syncGyroMotionManager {
+    if (_gyroEnabled && _overlay != nil) {
+        if (!_motionManager) {
+            _motionManager = [[CMMotionManager alloc] init];
+        }
+        if (_motionManager.isGyroAvailable && !_motionManager.isGyroActive) {
+            _motionManager.gyroUpdateInterval = 1.0 / 60.0;
+            [_motionManager startGyroUpdates];
+        }
+    } else if (_motionManager && _motionManager.isGyroActive) {
+        [_motionManager stopGyroUpdates];
+    }
+}
+
+- (void)setGyroEnabled:(BOOL)enabled sensitivity:(float)sensitivity {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_gyroEnabled = enabled;
+        if (sensitivity > 0.0f) {
+            self->_gyroSensitivity = fminf(fmaxf(sensitivity, 0.1f), 5.0f);
+        }
+        [self syncGyroMotionManager];
+        [self updatePollLoopState];
+    });
+}
+
+- (void)triggerRumbleLow:(float)low high:(float)high durationMs:(uint32_t)durationMs {
+    if (!_gamepadHapticsEnabled) return;
+    if (@available(iOS 14.0, *)) {
+        float clampedLow = fminf(fmaxf(low, 0.0f), 1.0f);
+        float clampedHigh = fminf(fmaxf(high, 0.0f), 1.0f);
+        float intensity = fmaxf(clampedLow, clampedHigh);
+        if (intensity < 0.01f || durationMs == 0) return;
+        float sharpness = (clampedLow + clampedHigh > 0.01f)
+            ? (clampedHigh / (clampedLow + clampedHigh))
+            : 0.5f;
+        NSTimeInterval dur = fmin((double)durationMs / 1000.0, 2.0);
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GCController *ctrl = GCController.current ?: [GCController controllers].firstObject;
+            if (!ctrl || !ctrl.haptics) return;
+            CHHapticEngine *engine = (CHHapticEngine *)self->_hapticEngine;
+            if (!engine || self->_hapticController != ctrl) {
+                engine = [ctrl.haptics createEngineWithLocality:GCHapticsLocalityDefault];
+                if (!engine) {
+                    engine = [ctrl.haptics createEngineWithLocality:GCHapticsLocalityHandles];
+                }
+                if (!engine) return;
+                self->_hapticEngine = engine;
+                self->_hapticController = ctrl;
+                [engine startAndReturnError:nil];
+            } else {
+                [engine startAndReturnError:nil];
+            }
+
+            CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc]
+                initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity];
+            CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc]
+                initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness];
+            CHHapticEvent *ev = [[CHHapticEvent alloc]
+                initWithEventType:CHHapticEventTypeHapticContinuous
+                parameters:@[pInt, pSharp]
+                relativeTime:0.0
+                duration:dur];
+            NSError *err = nil;
+            CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&err];
+            if (!pat || err) return;
+            id<CHHapticPatternPlayer> player = [engine createPlayerWithPattern:pat error:&err];
+            if (player && !err) {
+                [player startAtTime:CHHapticTimeImmediate error:nil];
+            }
+        });
+    }
+}
+
+- (void)pollGyroForOverlay:(QuartzControlsOverlay *)ov controller:(GCController * _Nullable)ctrl {
+    if (!_gyroEnabled || !ov || !ov.isGrabbed || !ov.surfaceDelegate) return;
+    double gx = 0.0, gy = 0.0;
+    BOOL hasSample = NO;
+
+    // Prefer DualSense / controller built-in GCMotion gyro when available
+    if (ctrl && ctrl.motion && ctrl.motion.hasRotationRate) {
+        GCRotationRate rr = ctrl.motion.rotationRate;
+        gx = -rr.y;
+        gy = -rr.x;
+        hasSample = YES;
+    } else if (_motionManager && _motionManager.isGyroActive && _motionManager.gyroData) {
+        CMRotationRate rr = _motionManager.gyroData.rotationRate;
+        gx = -rr.y;
+        gy = -rr.x;
+        hasSample = YES;
+    }
+    if (!hasSample) return;
+
+    // Deadzone to suppress sensor drift
+    if (fabs(gx) < 0.035) gx = 0.0;
+    if (fabs(gy) < 0.035) gy = 0.0;
+    if (gx == 0.0 && gy == 0.0) return;
+
+    float sens = 7.5f * (_gyroSensitivity > 0.05f ? _gyroSensitivity : 1.0f);
+    sens *= [ov.surfaceDelegate quartzLookSensitivity];
+    CGFloat dx = (CGFloat)(gx * sens * (_gyroInvertX ? -1.0 : 1.0));
+    CGFloat dy = (CGFloat)(gy * sens * (_gyroInvertY ? -1.0 : 1.0));
+    [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:dx deltaY:dy];
+}
+
 - (void)onPadTick:(CADisplayLink *)link {
     (void)link;
     if (quartz_ios_is_in_background()) return;
@@ -830,8 +1017,9 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
     } else {
         ctrl = [GCController controllers].firstObject;
     }
+    [self pollGyroForOverlay:ov controller:ctrl];
     GCExtendedGamepad *gp = ctrl.extendedGamepad;
-    if (!gp) return;
+    if (!gp || !_gamepadEnabled || [self isSdlDirectPassthroughActive]) return;
 
     BOOL sr = ov.sunriseMode;
     BOOL grabbed = ov.isGrabbed;
@@ -875,56 +1063,64 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
         [ov.surfaceDelegate quartzDispatchPassThroughDeltaX:dx deltaY:dy];
     }
 
-    // Face buttons: in menus A clicks left mouse and B presses ESC; in-game A jumps and B sneaks.
+    // Face buttons (customizable via gamepadBindings; in menus A clicks left mouse and B presses ESC)
+    int bindA = [self bindingForButton:@"buttonA" defaultCode:Q_KEY_SPACE];
+    int bindB = [self bindingForButton:@"buttonB" defaultCode:Q_KEY_LSHIFT];
+    int bindX = [self bindingForButton:@"buttonX" defaultCode:Q_KEY_E];
+    int bindY = [self bindingForButton:@"buttonY" defaultCode:Q_KEY_Q];
     if (grabbed) {
         q_sync_mouse(sr, &_padState.aMenuClick, NO, 0);
         q_sync_key(sr, &_padState.bMenuEsc, NO, Q_KEY_ESC);
-        q_sync_key(sr, &_padState.jump, gp.buttonA.isPressed, Q_KEY_SPACE);
-        q_sync_key(sr, &_padState.sneak, gp.buttonB.isPressed, Q_KEY_LSHIFT);
+        q_sync_binding(sr, &_padState.jump, gp.buttonA.isPressed, bindA);
+        q_sync_binding(sr, &_padState.sneak, gp.buttonB.isPressed, bindB);
     } else {
-        q_sync_key(sr, &_padState.jump, NO, Q_KEY_SPACE);
-        q_sync_key(sr, &_padState.sneak, NO, Q_KEY_LSHIFT);
+        q_sync_binding(sr, &_padState.jump, NO, bindA);
+        q_sync_binding(sr, &_padState.sneak, NO, bindB);
         q_sync_mouse(sr, &_padState.aMenuClick, gp.buttonA.isPressed, 0);
         q_sync_key(sr, &_padState.bMenuEsc, gp.buttonB.isPressed, Q_KEY_ESC);
     }
-    q_sync_key(sr, &_padState.inv, gp.buttonX.isPressed, Q_KEY_E);
-    q_sync_key(sr, &_padState.drop, gp.buttonY.isPressed, Q_KEY_Q);
+    q_sync_binding(sr, &_padState.inv, gp.buttonX.isPressed, bindX);
+    q_sync_binding(sr, &_padState.drop, gp.buttonY.isPressed, bindY);
 
-    // Triggers -> Attack (RT) / Use (LT)
-    if (grabbed) {
-        q_sync_mouse(sr, &_padState.lmb, gp.rightTrigger.value > 0.35f, 0);
-    } else {
-        q_sync_mouse(sr, &_padState.lmb, NO, 0);
+    // Triggers -> Attack (RT) / Use (LT), with optional subtle CoreHaptics feedback on press edge
+    int bindRT = [self bindingForButton:@"rightTrigger" defaultCode:-1];
+    int bindLT = [self bindingForButton:@"leftTrigger" defaultCode:-2];
+    BOOL rtNow = grabbed && (gp.rightTrigger.value > 0.35f);
+    BOOL ltNow = gp.leftTrigger.value > 0.35f;
+    if (!_padState.lmb && rtNow && _gamepadHapticsEnabled) {
+        [self triggerRumbleLow:0.25f high:0.45f durationMs:35];
     }
-    q_sync_mouse(sr, &_padState.rmb, gp.leftTrigger.value > 0.35f, 1);
-
-    // Bumpers -> Hotbar scroll (edge-triggered)
-    BOOL lbNow = gp.leftShoulder.isPressed;
-    if (!_padState.lb && lbNow) {
-        quartz_ios_input_send_scroll(sr, 0.0, 1.0);
+    if (!_padState.rmb && ltNow && grabbed && _gamepadHapticsEnabled) {
+        [self triggerRumbleLow:0.18f high:0.30f durationMs:25];
     }
-    _padState.lb = lbNow;
+    q_sync_binding(sr, &_padState.lmb, rtNow, bindRT);
+    q_sync_binding(sr, &_padState.rmb, ltNow, bindLT);
 
-    BOOL rbNow = gp.rightShoulder.isPressed;
-    if (!_padState.rb && rbNow) {
-        quartz_ios_input_send_scroll(sr, 0.0, -1.0);
-    }
-    _padState.rb = rbNow;
+    // Bumpers -> Hotbar scroll (or custom binding)
+    int bindLB = [self bindingForButton:@"leftShoulder" defaultCode:-10];
+    int bindRB = [self bindingForButton:@"rightShoulder" defaultCode:-11];
+    q_sync_binding(sr, &_padState.lb, gp.leftShoulder.isPressed, bindLB);
+    q_sync_binding(sr, &_padState.rb, gp.rightShoulder.isPressed, bindRB);
 
-    // L3 -> Sprint, Menu -> ESC, Options -> F5
+    // L3 -> Sprint, R3 -> customizable (default 0 / unbound), Menu -> ESC, Options -> F5
     if (@available(iOS 12.1, *)) {
-        q_sync_key(sr, &_padState.sprint, gp.leftThumbstickButton.isPressed, Q_KEY_LCTRL);
+        int bindL3 = [self bindingForButton:@"leftThumbstickButton" defaultCode:Q_KEY_LCTRL];
+        int bindR3 = [self bindingForButton:@"rightThumbstickButton" defaultCode:0];
+        q_sync_binding(sr, &_padState.sprint, gp.leftThumbstickButton.isPressed, bindL3);
+        q_sync_binding(sr, &_r3Pressed, gp.rightThumbstickButton.isPressed, bindR3);
     }
     if (@available(iOS 13.0, *)) {
-        q_sync_key(sr, &_padState.pause, gp.buttonMenu.isPressed, Q_KEY_ESC);
-        q_sync_key(sr, &_padState.perspective, gp.buttonOptions.isPressed, Q_KEY_F5);
+        int bindMenu = [self bindingForButton:@"buttonMenu" defaultCode:Q_KEY_ESC];
+        int bindOpt  = [self bindingForButton:@"buttonOptions" defaultCode:Q_KEY_F5];
+        q_sync_binding(sr, &_padState.pause, gp.buttonMenu.isPressed, bindMenu);
+        q_sync_binding(sr, &_padState.perspective, gp.buttonOptions.isPressed, bindOpt);
     }
 
-    // D-pad -> F3 / F1 / T / Tab
-    q_sync_key(sr, &_padState.dUp,    gp.dpad.up.isPressed,    Q_KEY_F3);
-    q_sync_key(sr, &_padState.dDown,  gp.dpad.down.isPressed,  Q_KEY_F1);
-    q_sync_key(sr, &_padState.dLeft,  gp.dpad.left.isPressed,  Q_KEY_T);
-    q_sync_key(sr, &_padState.dRight, gp.dpad.right.isPressed, Q_KEY_TAB);
+    // D-pad -> F3 / F1 / T / Tab (customizable)
+    q_sync_binding(sr, &_padState.dUp,    gp.dpad.up.isPressed,    [self bindingForButton:@"dpadUp" defaultCode:Q_KEY_F3]);
+    q_sync_binding(sr, &_padState.dDown,  gp.dpad.down.isPressed,  [self bindingForButton:@"dpadDown" defaultCode:Q_KEY_F1]);
+    q_sync_binding(sr, &_padState.dLeft,  gp.dpad.left.isPressed,  [self bindingForButton:@"dpadLeft" defaultCode:Q_KEY_T]);
+    q_sync_binding(sr, &_padState.dRight, gp.dpad.right.isPressed, [self bindingForButton:@"dpadRight" defaultCode:Q_KEY_TAB]);
 }
 
 #pragma mark - GCKeyboard (Physical Keyboard, iOS 14+)
@@ -1151,3 +1347,23 @@ static inline void q_sync_mouse(BOOL sunriseMode, BOOL *state, BOOL now, int glf
 }
 
 @end
+
+void quartz_ios_controller_rumble(float low, float high, uint32_t duration_ms) {
+    [[QuartzGameControllerManager shared] triggerRumbleLow:low high:high durationMs:duration_ms];
+}
+
+void quartz_ios_controller_set_binding(const char *button_name, int target_code) {
+    if (!button_name) return;
+    NSString *name = [NSString stringWithUTF8String:button_name];
+    if (name.length > 0) {
+        [[QuartzGameControllerManager shared] setGamepadBinding:name targetCode:target_code];
+    }
+}
+
+void quartz_ios_controller_reset_bindings(void) {
+    [[QuartzGameControllerManager shared] resetGamepadBindings];
+}
+
+void quartz_ios_gyro_set_enabled(BOOL enabled, float sensitivity) {
+    [[QuartzGameControllerManager shared] setGyroEnabled:enabled sensitivity:sensitivity];
+}
