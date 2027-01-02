@@ -24,6 +24,7 @@ export interface PluginManifest {
   entry?: string | null;
   style?: string | null;
   wasm?: string | null;
+  minQuartzVersion?: string | null;
   permissions: string[];
   hooks: string[];
 }
@@ -37,6 +38,8 @@ export interface BuiltinPluginCatalogItem {
   description: string;
   tags: string[];
   hasWasm: boolean;
+  minQuartzVersion?: string | null;
+  permissions?: string[];
   hooks: string[];
   downloadUrl?: string | null;
   source?: string;

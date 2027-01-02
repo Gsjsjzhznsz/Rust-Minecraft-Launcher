@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { fade, fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import { motionMs } from "../motion";
@@ -218,6 +219,111 @@
     if (autoLaunch) void launch();
   }
 
+  type PlaytimeRecord = {
+    totalSecs: number;
+    sessions: number;
+    lastPlayedSecs: number;
+  };
+  type ServerEntry = {
+    name: string;
+    ip: string;
+    acceptTextures?: boolean | null;
+    icon?: string | null;
+  };
+  type ServerPingResult = {
+    ip: string;
+    online: boolean;
+    latencyMs: number | null;
+    motd: string;
+    onlinePlayers: number | null;
+    maxPlayers: number | null;
+    versionName: string | null;
+    favicon: string | null;
+    error: string | null;
+  };
+
+  let playtimeMap = $state<Record<string, PlaytimeRecord>>({});
+  let savedServers = $state<ServerEntry[]>([]);
+  let serverPings = $state<Record<string, ServerPingResult>>({});
+  let serverAddOpen = $state(false);
+  let newServerName = $state("");
+  let newServerIp = $state("");
+  let serverBusy = $state(false);
+
+  function formatPlaytime(secs: number | undefined): string {
+    if (!secs || secs < 60) return "";
+    if (secs < 3600) return `已玩 ${Math.round(secs / 60)} 分钟`;
+    return `已玩 ${(secs / 3600).toFixed(1)} 小时`;
+  }
+
+  async function loadPlaytimeAndServers() {
+    try {
+      playtimeMap = await invoke<Record<string, PlaytimeRecord>>("get_playtime_map_cmd");
+    } catch {
+      playtimeMap = {};
+    }
+    try {
+      const list = await invoke<ServerEntry[]>("list_servers_cmd", {
+        instanceId: curInst?.id ?? null,
+        versionId: selected || null,
+      });
+      savedServers = list;
+      for (const s of list.slice(0, 6)) {
+        void pingOneServer(s.ip);
+      }
+    } catch {
+      savedServers = [];
+    }
+  }
+
+  async function pingOneServer(ip: string) {
+    try {
+      const res = await invoke<ServerPingResult>("ping_server_cmd", { ip });
+      serverPings = { ...serverPings, [ip]: res };
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function handleAddServer() {
+    if (!newServerIp.trim() || serverBusy) return;
+    serverBusy = true;
+    try {
+      savedServers = await invoke<ServerEntry[]>("add_server_cmd", {
+        instanceId: curInst?.id ?? null,
+        versionId: selected || null,
+        name: newServerName.trim() || newServerIp.trim(),
+        ip: newServerIp.trim(),
+      });
+      const addedIp = newServerIp.trim();
+      newServerName = "";
+      newServerIp = "";
+      serverAddOpen = false;
+      void pingOneServer(addedIp);
+    } finally {
+      serverBusy = false;
+    }
+  }
+
+  async function handleRemoveServer(ip: string) {
+    serverBusy = true;
+    try {
+      savedServers = await invoke<ServerEntry[]>("remove_server_cmd", {
+        instanceId: curInst?.id ?? null,
+        versionId: selected || null,
+        ip,
+      });
+    } finally {
+      serverBusy = false;
+    }
+  }
+
+  $effect(() => {
+    const _k = curInst?.id ?? selected;
+    void _k;
+    void loadPlaytimeAndServers();
+  });
+
   function accountKindText(kind: string): string {
     return kind === "offline" ? "离线账号" : kind === "microsoft" ? "微软正版" : "外置登录";
   }
@@ -337,6 +443,9 @@
                 {:else}
                   版本隔离实例
                 {/if}
+                {#if formatPlaytime(playtimeMap[inst.id]?.totalSecs)}
+                  · {formatPlaytime(playtimeMap[inst.id]?.totalSecs)}
+                {/if}
               </p>
               <div class="home-card-actions">
                 <button class="btn btn-sm btn-ghost" onclick={(e) => { e.stopPropagation(); void openInstanceSettings(inst.id); }}><Icon name="sliders" size="sm" /><span>设置</span></button>
@@ -397,6 +506,85 @@
         {/if}
       {/each}
     </div>
+
+    <!-- Wave 3：servers.dat 快捷服务器直连卡片（实时 MOTD / 人数 / 延迟） -->
+    <div class="home-section-head" style="margin-top:14px">
+      <div class="home-section-title">
+        <span class="icon-chip"><Icon name="server" size="sm" /></span>
+        <span>快捷服务器直连</span>
+        <span class="badge badge-dim">{savedServers.length}</span>
+      </div>
+      <div class="home-section-actions">
+        <button class="btn btn-sm btn-ghost" onclick={() => void loadPlaytimeAndServers()}>
+          <Icon name="refresh" size="sm" /><span>刷新状态</span>
+        </button>
+        <button class="btn btn-sm btn-ghost" onclick={() => (serverAddOpen = !serverAddOpen)}>
+          <Icon name="plus" /><span>添加服务器</span>
+        </button>
+      </div>
+    </div>
+
+    {#if serverAddOpen}
+      <div class="card panel srv-add-bar">
+        <input placeholder="服务器名称（可选）" bind:value={newServerName} />
+        <input placeholder="服务器地址（如 mc.hypixel.net）" bind:value={newServerIp} />
+        <button class="btn btn-sm btn-primary" disabled={serverBusy || !newServerIp.trim()} onclick={handleAddServer}>
+          保存至 servers.dat
+        </button>
+      </div>
+    {/if}
+
+    {#if savedServers.length > 0}
+      <div class="home-grid srv-grid">
+        {#each savedServers as srv (srv.ip)}
+          {@const ping = serverPings[srv.ip]}
+          <div class="card panel home-card card-decorated">
+            <button
+              class="home-card-close"
+              aria-label="移除服务器"
+              title="从 servers.dat 移除"
+              onclick={() => void handleRemoveServer(srv.ip)}
+            >×</button>
+            <div class="home-card-head">
+              <span class="home-card-icon server"><Icon name="server" /></span>
+              <div class="home-card-title">
+                <div class="home-card-name-row">
+                  <span class="home-card-name">{srv.name}</span>
+                  {#if ping}
+                    <span class="badge {ping.online ? 'badge-ok' : 'badge-dim'}">
+                      {ping.online
+                        ? `${ping.onlinePlayers ?? 0}/${ping.maxPlayers ?? "?"} · ${ping.latencyMs ?? "-"}ms`
+                        : "离线"}
+                    </span>
+                  {:else}
+                    <span class="badge badge-dim">探测中…</span>
+                  {/if}
+                </div>
+                <span class="home-card-info">{srv.ip}</span>
+              </div>
+            </div>
+            <p class="home-card-desc">
+              {ping?.online && ping.motd
+                ? ping.motd
+                : ping?.error
+                  ? ping.error
+                  : "读取自当前实例 servers.dat，支持 1.20+ 一键直连"}
+            </p>
+            <div class="home-card-actions">
+              <button class="btn btn-sm btn-ghost" onclick={() => void pingOneServer(srv.ip)}>
+                刷新 Ping
+              </button>
+              <button
+                class="btn btn-sm btn-primary home-card-play"
+                onclick={() => openServerCardQuickPlay(srv.ip)}
+              >
+                <Icon name="play" /><span>直连进入</span>
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   <!-- 核心启动操作栏（主流启动器布局：账号卡 → 版本选择器 → 主启动大按钮 → 快捷入口） -->
@@ -1238,5 +1426,16 @@
     .home-launch-sub { font-size: 10.5px; }
     .shortcut-btn { padding: 5px 2px; font-size: 10px; }
     .shortcut-btn :global(.icon) { width: 15px; height: 15px; }
+  }
+  .srv-add-bar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .srv-add-bar input {
+    flex: 1;
+    min-width: 140px;
   }
 </style>
