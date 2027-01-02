@@ -38,6 +38,7 @@ pub(crate) async fn launch_game(
         ));
     }
     quartz_core::crash::mark_session_start("java", &version_id);
+    quartz_core::playtime::record_session_start(instance_id.as_deref().unwrap_or(&version_id));
     // v0.2.77：启动请求落盘 —— 此前 Java 链只有 launch-*.log（:game 进程
     // stdout 重定向，spawn 成功才存在），「点了启动但没走到 spawn」的失败
     // （预检 / 下载 / 门控 / 快速启动版本不支持）在日志页无据可查。
@@ -510,6 +511,7 @@ pub(crate) async fn launch_game(
 /// （会带走启动器自身），M-i0 返回未终止 + 提示（M-i1 接优雅退出通道）。
 #[tauri::command]
 pub(crate) fn stop_game(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String> {
+    let _ = quartz_core::playtime::record_session_end();
     #[cfg(target_os = "android")]
     {
         let _ = &state;
@@ -774,4 +776,56 @@ pub(crate) async fn toggle_save_datapack_cmd(
     .await
     .map_err(|e| format!("切换数据包线程异常：{e}"))?
     .map_err(|e| e.to_string())
+}
+
+// ---- Wave 3：servers.dat NBT 读写、真实 Server List Ping 与实例游玩时长 ----
+
+#[tauri::command]
+pub(crate) async fn list_servers_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+) -> Result<Vec<quartz_core::servers::ServerEntry>, String> {
+    let dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref());
+    tokio::task::spawn_blocking(move || quartz_core::servers::list_servers(&dir))
+        .await
+        .map_err(|e| format!("读取服务器列表异常：{e}"))
+}
+
+#[tauri::command]
+pub(crate) async fn add_server_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+    name: String,
+    ip: String,
+) -> Result<Vec<quartz_core::servers::ServerEntry>, String> {
+    let dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref());
+    tokio::task::spawn_blocking(move || quartz_core::servers::add_server(&dir, &name, &ip))
+        .await
+        .map_err(|e| format!("保存服务器异常：{e}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn remove_server_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+    ip: String,
+) -> Result<Vec<quartz_core::servers::ServerEntry>, String> {
+    let dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref());
+    tokio::task::spawn_blocking(move || quartz_core::servers::remove_server(&dir, &ip))
+        .await
+        .map_err(|e| format!("移除服务器异常：{e}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn ping_server_cmd(
+    ip: String,
+) -> Result<quartz_core::servers::ServerPingResult, String> {
+    tokio::task::spawn_blocking(move || quartz_core::servers::ping_server(&ip))
+        .await
+        .map_err(|e| format!("服务器状态探测异常：{e}"))
+}
+
+#[tauri::command]
+pub(crate) fn get_playtime_map_cmd() -> std::collections::BTreeMap<String, quartz_core::playtime::PlaytimeRecord> {
+    quartz_core::playtime::get_all_playtime()
 }

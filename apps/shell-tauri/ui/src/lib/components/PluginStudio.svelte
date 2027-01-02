@@ -121,17 +121,49 @@
 
   const installedIds = $derived(new Set(pluginState.list.map((p) => p.id)));
 
-  async function handleInstallRepo(item: BuiltinPluginCatalogItem) {
+  let pendingInstall = $state<BuiltinPluginCatalogItem | null>(null);
+  const PERM_LABELS: Record<string, string> = {
+    ui: "界面扩展（注入首页小组件、自定义页面或样式）",
+    storage: "本地存储（读写插件独立配置与缓存）",
+    network: "网络与请求（改写下载源或发起外部请求）",
+    wasm: "WebAssembly 沙盒计算模块",
+    env: "运行环境与渲染器配置",
+  };
+
+  function requestInstallRepo(item: BuiltinPluginCatalogItem) {
+    pendingInstall = item;
+  }
+
+  async function confirmInstallRepo() {
+    if (!pendingInstall) return;
+    const item = pendingInstall;
+    pendingInstall = null;
     installingRepoId = item.id;
     try {
       await installRepoPlugin(item.id, item.downloadUrl);
       await loadBackendHooks();
-      toast(`已安装并启用插件：${item.name}`, "ok");
+      toast(`已授权并安装插件：${item.name}`, "ok");
     } catch (e) {
       toast(`安装失败：${String(e)}`, "err");
     } finally {
       installingRepoId = null;
     }
+  }
+
+  function hasNewerCatalogVersion(installedId: string, installedVer: string): BuiltinPluginCatalogItem | null {
+    const cat = repoItems.find((r) => r.id === installedId);
+    if (!cat || cat.version === installedVer) return null;
+    return cat;
+  }
+
+  async function checkPluginUpdates() {
+    await loadRepoCatalog();
+    let count = 0;
+    for (const p of pluginState.list) {
+      if (hasNewerCatalogVersion(p.id, p.version)) count += 1;
+    }
+    if (count > 0) toast(`发现 ${count} 个已安装插件有新版本可升级`, "ok");
+    else toast("全部已安装插件均为最新版本", "ok");
   }
 
   async function loadBackendHooks() {
@@ -688,7 +720,7 @@
                   <button
                     class="btn btn-sm {installed ? 'btn-ghost' : 'btn-primary'}"
                     disabled={installingRepoId === item.id}
-                    onclick={() => void handleInstallRepo(item)}
+                    onclick={() => requestInstallRepo(item)}
                   >
                     {installingRepoId === item.id ? "安装中…" : installed ? "更新" : "安装"}
                   </button>
@@ -1008,6 +1040,50 @@
   {/if}
 </div>
 
+
+{#if pendingInstall}
+  <button
+    type="button"
+    class="ps-perm-scrim"
+    aria-label="关闭插件授权弹窗"
+    onclick={() => (pendingInstall = null)}
+  ></button>
+  <div class="ps-perm-dlg card panel" role="dialog" aria-modal="true" tabindex="-1">
+    <div class="card-title-row">
+      <Icon name="shield" />
+      <h3>安装插件权限确认 · {pendingInstall.name}</h3>
+    </div>
+    <p class="page-sub">
+      版本 v{pendingInstall.version} · 作者 {pendingInstall.author}
+      {#if pendingInstall.minQuartzVersion}
+        · 要求 Quartz ≥ v{pendingInstall.minQuartzVersion}
+      {/if}
+    </p>
+    <p class="hint">{pendingInstall.description}</p>
+    <div class="ps-perm-list">
+      <div class="ps-perm-title">该插件申请以下权限：</div>
+      {#each (pendingInstall.permissions?.length ? pendingInstall.permissions : (pendingInstall.hasWasm ? ["ui", "wasm"] : ["ui", "storage"])) as perm (perm)}
+        <div class="ps-perm-row">
+          <span class="badge">{perm}</span>
+          <span>{PERM_LABELS[perm] ?? "扩展能力权限"}</span>
+        </div>
+      {/each}
+      {#if pendingInstall.hasWasm}
+        <div class="ps-perm-row">
+          <span class="badge badge-warn">wasm</span>
+          <span>包含 WebAssembly 二进制模块（将在沙盒内运行）</span>
+        </div>
+      {/if}
+    </div>
+    <div class="ps-perm-actions">
+      <button class="btn btn-sm btn-ghost" onclick={() => (pendingInstall = null)}>取消</button>
+      <button class="btn btn-sm btn-primary" onclick={() => void confirmInstallRepo()}>
+        确认授权并安装
+      </button>
+    </div>
+  </div>
+{/if}
+
 <style>
   .ps-dl-bar {
     display: flex;
@@ -1068,4 +1144,46 @@
   .ps-trace-row.lv-warn { color: #fde68a; }
   .badge.ok { background: rgba(34, 197, 94, 0.2); color: #86efac; }
   .danger { color: #fca5a5; }
+  .ps-perm-scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    border: 0;
+    z-index: 90;
+  }
+  .ps-perm-dlg {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: min(460px, calc(100vw - 32px));
+    z-index: 91;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ps-perm-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface-2) 75%, transparent);
+    font-size: 12.5px;
+  }
+  .ps-perm-title {
+    font-weight: 600;
+  }
+  .ps-perm-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ps-perm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
+  }
 </style>

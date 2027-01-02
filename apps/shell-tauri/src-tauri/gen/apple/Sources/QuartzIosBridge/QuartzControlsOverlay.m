@@ -1,3 +1,4 @@
+#import <mach/mach.h>
 #import "QuartzControlsOverlay.h"
 #import "QuartzIosBridge.h"
 #import "QuartzGameController.h"
@@ -835,6 +836,16 @@ static NSDictionary *q_ios_default_layout(void) {
 @end
 
 @implementation QuartzControlsOverlay {
+    // Wave 3: 局内实时性能监控 HUD（FPS + 内存折线图）
+    UIView *_perfHudView;
+    UILabel *_perfHudLabel;
+    CAShapeLayer *_perfGraphLayer;
+    CADisplayLink *_perfDisplayLink;
+    CFTimeInterval _perfLastTimestamp;
+    NSInteger _perfFrameCount;
+    CGFloat _perfFpsHistory[24];
+    NSInteger _perfHistoryCount;
+    BOOL _perfHudVisible;
     NSDictionary *_layout;
     CGFloat _canvasW;
     CGFloat _canvasH;
@@ -1257,6 +1268,10 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     _menuHoldBtn = [self makeMenuPillWithTitle:@"持续攻击" action:@selector(toggleHoldLeftFromMenu) danger:NO];
     UIButton *layoutBtn = [self makeMenuPillWithTitle:@"切换布局" action:@selector(openLayoutPicker) danger:NO];
     layoutRow(@[_menuSprintBtn, _menuHoldBtn, layoutBtn], 34.0);
+    UIButton *perfHudBtn = [self makeMenuPillWithTitle:@"性能 HUD" action:@selector(togglePerfHud) danger:NO];
+    UIButton *quickCmdBtn = [self makeMenuPillWithTitle:@"快捷指令" action:@selector(openQuickCommandsSheet) danger:NO];
+    UIButton *snapBtn = [self makeMenuPillWithTitle:@"一键截屏" action:@selector(captureOverlayScreenshot) danger:NO];
+    layoutRow(@[perfHudBtn, quickCmdBtn, snapBtn], 34.0);
 
     // 3. 实时参数滑块
     y += 4.0;
@@ -1680,6 +1695,161 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 - (void)screenshot {
     [self quickKeyTap:291];
+}
+
+// ---- Wave 3: 局内 FPS / 内存折线图 HUD、快捷聊天指令与一键截屏 ----
+
+static double q_ios_memory_footprint_mb(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+    if (kr == KERN_SUCCESS) {
+        return (double)info.phys_footprint / (1024.0 * 1024.0);
+    }
+    return 0.0;
+}
+
+- (void)togglePerfHud {
+    [self closeMenu];
+    _perfHudVisible = !_perfHudVisible;
+    if (_perfHudVisible) {
+        if (!_perfHudView) {
+            CGFloat w = 148.0;
+            CGFloat h = 48.0;
+            CGFloat x = MAX(12.0, self.bounds.size.width - w - 16.0);
+            _perfHudView = [[UIView alloc] initWithFrame:CGRectMake(x, 14.0, w, h)];
+            _perfHudView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+            _perfHudView.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.72];
+            _perfHudView.layer.cornerRadius = 10.0;
+            _perfHudView.layer.borderWidth = 0.5;
+            _perfHudView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+            _perfHudView.userInteractionEnabled = NO;
+
+            _perfHudLabel = [[UILabel alloc] initWithFrame:CGRectMake(8.0, 4.0, w - 16.0, 16.0)];
+            _perfHudLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightSemibold];
+            _perfHudLabel.textColor = [UIColor colorWithRed:0.35 green:0.92 blue:0.65 alpha:1.0];
+            _perfHudLabel.text = @"FPS -- · RAM -- MB";
+            [_perfHudView addSubview:_perfHudLabel];
+
+            _perfGraphLayer = [CAShapeLayer layer];
+            _perfGraphLayer.frame = CGRectMake(8.0, 22.0, w - 16.0, 20.0);
+            _perfGraphLayer.strokeColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0].CGColor;
+            _perfGraphLayer.fillColor = [UIColor clearColor].CGColor;
+            _perfGraphLayer.lineWidth = 1.5;
+            [_perfHudView.layer addSublayer:_perfGraphLayer];
+            [self addSubview:_perfHudView];
+        }
+        _perfHudView.hidden = NO;
+        _perfLastTimestamp = 0;
+        _perfFrameCount = 0;
+        _perfHistoryCount = 0;
+        if (!_perfDisplayLink) {
+            _perfDisplayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onPerfDisplayLink:)];
+            [_perfDisplayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+        }
+    } else {
+        _perfHudView.hidden = YES;
+        [_perfDisplayLink invalidate];
+        _perfDisplayLink = nil;
+    }
+}
+
+- (void)onPerfDisplayLink:(CADisplayLink *)link {
+    if (_perfLastTimestamp <= 0) {
+        _perfLastTimestamp = link.timestamp;
+        _perfFrameCount = 0;
+        return;
+    }
+    _perfFrameCount += 1;
+    CFTimeInterval dt = link.timestamp - _perfLastTimestamp;
+    if (dt < 0.5) return;
+
+    CGFloat fps = (CGFloat)_perfFrameCount / (CGFloat)dt;
+    _perfLastTimestamp = link.timestamp;
+    _perfFrameCount = 0;
+
+    if (_perfHistoryCount < 24) {
+        _perfFpsHistory[_perfHistoryCount++] = fps;
+    } else {
+        memmove(&_perfFpsHistory[0], &_perfFpsHistory[1], sizeof(CGFloat) * 23);
+        _perfFpsHistory[23] = fps;
+    }
+
+    double ramMb = q_ios_memory_footprint_mb();
+    _perfHudLabel.text = [NSString stringWithFormat:@"%.0f FPS · %.0f MB", fps, ramMb];
+
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    CGFloat gw = _perfGraphLayer.bounds.size.width;
+    CGFloat gh = _perfGraphLayer.bounds.size.height;
+    for (NSInteger i = 0; i < _perfHistoryCount; i++) {
+        CGFloat px = (_perfHistoryCount > 1) ? ((CGFloat)i / 23.0) * gw : 0.0;
+        CGFloat norm = MIN(1.0, MAX(0.0, _perfFpsHistory[i] / 60.0));
+        CGFloat py = gh - norm * gh;
+        if (i == 0) [path moveToPoint:CGPointMake(px, py)];
+        else [path addLineToPoint:CGPointMake(px, py)];
+    }
+    _perfGraphLayer.path = path.CGPath;
+}
+
+- (void)sendQuickChatCommand:(NSString *)cmd {
+    if (cmd.length == 0) return;
+    // 打开聊天框 (T = GLFW 84)，延迟注入文本并按 Enter (GLFW 257)
+    [self quickKeyTap:84];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        q_ios_send_text(self->_sunriseMode, cmd);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(50 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            [self quickKeyTap:257];
+        });
+    });
+}
+
+- (void)openQuickCommandsSheet {
+    [self closeMenu];
+    UIViewController *vc = self.window.rootViewController;
+    if (!vc) return;
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"快捷聊天指令"
+                                                                   message:@"点击即可自动向游戏内聊天框发送指令"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSString *> *cmds = @[
+        @"/home",
+        @"/gamemode creative",
+        @"/gamemode survival",
+        @"/time set day",
+        @"/weather clear",
+        @"/tp ~ ~10 ~"
+    ];
+    for (NSString *cmd in cmds) {
+        [sheet addAction:[UIAlertAction actionWithTitle:cmd style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            (void)action;
+            [self sendQuickChatCommand:cmd];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds), 1, 1);
+    }
+    [vc presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)captureOverlayScreenshot {
+    [self closeMenu];
+    // 先触发游戏内原生 F2 截图，同时将当前画面 PNG 落盘到 Documents/quartz-game/screenshots/
+    [self quickKeyTap:291];
+    UIWindow *win = self.window;
+    if (!win) return;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:win.bounds];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext * _Nonnull ctx) {
+        (void)ctx;
+        [win drawViewHierarchyInRect:win.bounds afterScreenUpdates:NO];
+    }];
+    NSData *png = UIImagePNGRepresentation(img);
+    if (png.length > 0) {
+        NSString *dir = [q_ios_game_root() stringByAppendingPathComponent:@"screenshots"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *fname = [NSString stringWithFormat:@"quartz-ios-%ld.png", (long)[[NSDate date] timeIntervalSince1970]];
+        [png writeToFile:[dir stringByAppendingPathComponent:fname] atomically:YES];
+    }
 }
 
 - (void)minimizeToLauncher {

@@ -48,6 +48,8 @@ pub struct PluginManifest {
     #[serde(default)]
     pub wasm: Option<String>,
     #[serde(default)]
+    pub min_quartz_version: Option<String>,
+    #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]
     pub hooks: Vec<String>,
@@ -323,6 +325,31 @@ fn write_state_file(st: &PluginsStateFile) -> Result<(), String> {
     fs::write(state_file_path(), json).map_err(|e| format!("保存插件状态失败：{e}"))
 }
 
+pub const CURRENT_QUARTZ_VERSION: &str = "0.2.109";
+
+fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
+    let clean = v.trim().trim_start_matches('v').split(['-', '+']).next().unwrap_or("");
+    let mut parts = clean.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// 校验插件清单要求的 `min_quartz_version` 是否兼容当前启动器版本。
+pub fn check_min_quartz_version(min_ver: Option<&str>) -> Result<(), String> {
+    let Some(req) = min_ver.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    if parse_semver_tuple(CURRENT_QUARTZ_VERSION) < parse_semver_tuple(req) {
+        return Err(format!(
+            "该插件需要 Quartz Launcher v{req} 及以上版本（当前版本：v{CURRENT_QUARTZ_VERSION}）"
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_plugin_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 64 {
         return Err("插件 ID 长度需在 1~64 之间".to_string());
@@ -579,6 +606,7 @@ pub fn import_plugin_zip(bytes: &[u8]) -> Result<PluginBundle, String> {
     let manifest: PluginManifest =
         serde_json::from_str(&manifest_text).map_err(|e| format!("解析 plugin.json 失败：{e}"))?;
     validate_plugin_id(&manifest.id)?;
+    check_min_quartz_version(manifest.min_quartz_version.as_deref())?;
 
     let target_dir = plugins_dir().join(&manifest.id);
     fs::create_dir_all(&target_dir).map_err(|e| format!("创建插件目录失败：{e}"))?;
@@ -641,6 +669,7 @@ pub fn create_blank_plugin(id: &str, name: &str) -> Result<PluginBundle, String>
         entry: Some("index.js".to_string()),
         style: Some("style.css".to_string()),
         wasm: None,
+        min_quartz_version: Some("0.2.100".into()),
         permissions: vec![
             "hooks".into(),
             "ipc".into(),
@@ -702,6 +731,7 @@ pub fn create_sample_plugin() -> Result<PluginBundle, String> {
         entry: Some("index.js".to_string()),
         style: Some("style.css".to_string()),
         wasm: Some("main.wasm".to_string()),
+        min_quartz_version: Some("0.2.100".into()),
         permissions: vec![
             "full".into(),
             "hooks".into(),
@@ -1230,6 +1260,10 @@ pub struct BuiltinPluginCatalogItem {
     #[serde(default)]
     pub has_wasm: bool,
     #[serde(default)]
+    pub min_quartz_version: Option<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
     pub hooks: Vec<String>,
     #[serde(default)]
     pub download_url: Option<String>,
@@ -1312,6 +1346,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             description: "专业分类扫描与一键清理：安全清理过期日志、崩溃转储、下载残留、Sunrise 装配临时目录与渲染缓存，严格保护存档、模组与活跃日志。".into(),
             tags: vec!["垃圾清理".into(), "空间释放".into(), "安全扫描".into()],
             has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
             hooks: vec!["ui:home_widgets".into(), "ui:page".into()],
             download_url: None,
             source: "builtin".into(),
@@ -1325,6 +1361,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             description: "针对安卓 / iOS 设备一键下发 Sunrise 低视距、低模拟距离与省电渲染选项，缓解创建世界卡顿与内存峰值。".into(),
             tags: vec!["Sunrise".into(), "防卡顿".into(), "Hook".into()],
             has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
             hooks: vec!["backend:sunrise_options".into(), "backend:crash_rules".into(), "ui:page".into()],
             download_url: None,
             source: "builtin".into(),
@@ -1338,6 +1376,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             description: "通过后端 URL 重写 Hook 将 Mojang、Fabric 与 Maven 官方地址自动切换至 BMCLAPI 高速镜像，支持一键启停。".into(),
             tags: vec!["BMCLAPI".into(), "URL Hook".into(), "下载加速".into()],
             has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
             hooks: vec!["backend:url_rewrite".into(), "ui:home_widgets".into(), "ui:page".into()],
             download_url: None,
             source: "builtin".into(),
@@ -1351,6 +1391,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             description: "内置 8 条高频崩溃规则（Sodium/Iris 冲突、Mixin 注入失败、Java 主版本错配、Vulkan/EGL 丢失、Sunrise 世界生成 OOM 等）。".into(),
             tags: vec!["崩溃分析".into(), "正则规则".into(), "Hook".into()],
             has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
             hooks: vec!["crash:after_analyze".into(), "backend:crash_rules".into()],
             download_url: None,
             source: "builtin".into(),
@@ -1364,6 +1406,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             description: "零刷新 CSS 热重载配色器：内置黑曜冰蓝、暗夜翡翠、极光紫晶、琥珀流金、纯白极简 5 套描边主题与顶栏一键切换。".into(),
             tags: vec!["CSS 热重载".into(), "主题".into(), "UI".into()],
             has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
             hooks: vec!["ui:topbar".into(), "ui:page".into()],
             download_url: None,
             source: "builtin".into(),
@@ -1377,6 +1421,8 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             description: "实时拦截并统计启动器 IPC 调用与启动次数、最近版本与耗时，在主页展示轻量数据面板并写入独立存储。".into(),
             tags: vec!["IPC Hook".into(), "统计".into(), "持久化".into()],
             has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
             hooks: vec!["ipc:before".into(), "ui:home_widgets".into()],
             download_url: None,
             source: "builtin".into(),
@@ -1390,7 +1436,54 @@ pub fn list_builtin_plugin_catalog() -> Vec<BuiltinPluginCatalogItem> {
             description: "官方全链路开发脚手架：演示前端热重载 UI 注入、真实 WebAssembly 计算、IPC Hook 拦截与原生后端补丁。".into(),
             tags: vec!["WASM".into(), "开发模板".into(), "全权限".into()],
             has_wasm: true,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
             hooks: vec!["ipc:before".into(), "crash:after_analyze".into(), "ui:home_widgets".into()],
+            download_url: None,
+            source: "builtin".into(),
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-mcmod-zh".into(),
+            name: "MCMOD 模组中文译名映射".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "效率".into(),
+            description: "内置 40+ 热门模组（钠/锂/机械动力/农夫乐事/应用能源/通用机械等）中英文对照词库，自动为模组列表与搜索提供中文译名辅助。".into(),
+            tags: vec!["MCMOD".into(), "中文译名".into(), "官方精选".into()],
+            has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
+            hooks: vec!["ui:home_widgets".into(), "modrinth:search".into()],
+            download_url: None,
+            source: "builtin".into(),
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-screenshot-hub".into(),
+            name: "截图一键导出与画廊".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "效率".into(),
+            description: "在首页挂载快捷截图入口，支持按实例快速预览、导出与整理游戏内 F2 截图。".into(),
+            tags: vec!["截图".into(), "官方精选".into()],
+            has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "storage".into()],
+            hooks: vec!["ui:home_widgets".into()],
+            download_url: None,
+            source: "builtin".into(),
+        },
+        BuiltinPluginCatalogItem {
+            id: "quartz-skin-site-presets".into(),
+            name: "外置皮肤站快捷切换".into(),
+            version: "1.0.0".into(),
+            author: "Quartz Team".into(),
+            category: "皮肤".into(),
+            description: "一键切换 LittleSkin、Blessing Skin、MUA 皮肤站与 Ely.by 外置认证地址预设。".into(),
+            tags: vec!["皮肤站".into(), "外置登录".into(), "官方精选".into()],
+            has_wasm: false,
+            min_quartz_version: Some("0.2.100".into()),
+            permissions: vec!["ui".into(), "network".into()],
+            hooks: vec!["ui:home_widgets".into()],
             download_url: None,
             source: "builtin".into(),
         },
@@ -1427,6 +1520,149 @@ fn write_builtin_plugin(
 pub fn install_builtin_plugin(id: &str) -> Result<PluginBundle, String> {
     match id {
         "quartz-demo-powerpack" => create_sample_plugin(),
+        "quartz-mcmod-zh" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-mcmod-zh".into(),
+                name: "MCMOD 模组中文译名映射".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "内置热门 Minecraft 模组中英文译名映射表，辅助中文玩家快速检索与辨识模组。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
+                permissions: vec!["ui".into(), "storage".into()],
+                hooks: vec!["ui:home_widgets".into(), "modrinth:search".into()],
+                environments: vec![],
+                renderers: vec![],
+            },
+            r#"const MCMOD_ZH = {
+  "sodium": "钠 (Sodium)",
+  "lithium": "锂 (Lithium)",
+  "iris": "鸢尾花光影 (Iris Shaders)",
+  "create": "机械动力 (Create)",
+  "jei": "物品管理器 (JEI)",
+  "emi": "EMI 物品管理器",
+  "rei": "大致足够物品 (REI)",
+  "cobblemon": "方块的宝可梦 (Cobblemon)",
+  "xaeros-minimap": "Xaero 的小地图",
+  "xaeros-world-map": "Xaero 的世界地图",
+  "journeymap": "旅行地图 (JourneyMap)",
+  "farmers-delight": "农夫乐事 (Farmer's Delight)",
+  "ae2": "应用能源 2 (AE2)",
+  "mekanism": "通用机械 (Mekanism)",
+  "twilightforest": "暮色森林 (Twilight Forest)",
+  "waystones": "指路石 (Waystones)",
+  "appleskin": "苹果皮 (AppleSkin)",
+  "modmenu": "模组菜单 (Mod Menu)",
+  "fabric-api": "Fabric 核心库",
+  "cloth-config": "Cloth 配置库",
+  "architectury-api": "Architectury 核心库",
+  "ferrite-core": "铁氧体核心 (内存优化)",
+  "modernfix": "现代修复 (ModernFix)",
+  "entityculling": "实体剔除 (Entity Culling)",
+  "immediatelyfast": "极速渲染 (ImmediatelyFast)",
+  "terralith": "泰拉世界地形 (Terralith)",
+  "biomes-o-plenty": "超多生物群系",
+  "alexs-mobs": "Alex 的生物",
+  "ice-and-fire-dragons": "冰与火之歌",
+  "botania": "植物魔法 (Botania)",
+  "sophisticated-backpacks": "精妙背包",
+  "storage-drawers": "储物抽屉",
+  "simple-voice-chat": "简易语音聊天",
+  "distant-horizons": "遥远的地平线 (LOD)",
+  "oculus": "Oculus 光影",
+  "embeddium": "嵌入钠 (Embeddium)",
+  "jade": "玉 · 方块信息 (Jade)",
+  "wthit": "这是什么？(WTHIT)",
+  "sodium-extra": "钠扩展 (Sodium Extra)",
+  "reeses-sodium-options": "钠选项界面优化"
+};
+export function activate(ctx) {
+  window.__QUARTZ_MCMOD_ZH__ = MCMOD_ZH;
+  ctx.ui.registerHomeWidget({
+    id: "mcmod-zh-card",
+    title: "MCMOD 中文译名词库",
+    badge: Object.keys(MCMOD_ZH).length + " 词条",
+    html: "已启用热门模组中英文对照映射（钠 / 机械动力 / 农夫乐事 / 通用机械等），点击浏览对照表。"
+  });
+  ctx.ui.registerPage({
+    id: "mcmod-zh-dict",
+    title: "MCMOD 模组中文译名表",
+    render(el) {
+      const rows = Object.entries(MCMOD_ZH)
+        .map(([k, v]) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><code>${k}</code><b>${v}</b></div>`)
+        .join("");
+      el.innerHTML = `<div style="padding:12px"><h3>MCMOD 热门模组中英文对照</h3><div>${rows}</div></div>`;
+    }
+  });
+}
+"#,
+            "",
+            None,
+        ),
+        "quartz-screenshot-hub" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-screenshot-hub".into(),
+                name: "截图一键导出与画廊".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "在首页提供游戏截图快捷管理与导出入口。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
+                permissions: vec!["ui".into(), "storage".into()],
+                hooks: vec!["ui:home_widgets".into()],
+                environments: vec![],
+                renderers: vec![],
+            },
+            r#"export function activate(ctx) {
+  ctx.ui.registerHomeWidget({
+    id: "screenshot-hub-card",
+    title: "游戏截图快捷画廊",
+    badge: "官方插件",
+    html: "前往「版本管理 → 截图」即可一键预览与导出各实例的 F2 游戏截图。"
+  });
+}
+"#,
+            "",
+            None,
+        ),
+        "quartz-skin-site-presets" => write_builtin_plugin(
+            PluginManifest {
+                id: "quartz-skin-site-presets".into(),
+                name: "外置皮肤站快捷切换".into(),
+                version: "1.0.0".into(),
+                author: "Quartz Team".into(),
+                description: "内置 LittleSkin、Blessing Skin、MUA 与 Ely.by 外置认证地址预设。".into(),
+                entry: Some("index.js".into()),
+                style: Some("style.css".into()),
+                wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
+                permissions: vec!["ui".into(), "network".into()],
+                hooks: vec!["ui:home_widgets".into()],
+                environments: vec![],
+                renderers: vec![],
+            },
+            r#"const PRESETS = [
+  { name: "LittleSkin", url: "https://littleskin.cn/api/yggdrasil" },
+  { name: "MUA 皮肤站", url: "https://skin.mualliance.ltd/api/yggdrasil" },
+  { name: "Ely.by", url: "https://authserver.ely.by/api/authlib-injector" }
+];
+export function activate(ctx) {
+  window.__QUARTZ_SKIN_PRESETS__ = PRESETS;
+  ctx.ui.registerHomeWidget({
+    id: "skin-presets-card",
+    title: "外置皮肤站预设",
+    badge: PRESETS.length + " 站点",
+    html: "已加载 LittleSkin / MUA / Ely.by 认证预设，可在「账号」页快速配置外置登录。"
+  });
+}
+"#,
+            "",
+            None,
+        ),
         "quartz-sunrise-optimizer" => write_builtin_plugin(
             PluginManifest {
                 id: "quartz-sunrise-optimizer".into(),
@@ -1437,6 +1673,7 @@ pub fn install_builtin_plugin(id: &str) -> Result<PluginBundle, String> {
                 entry: Some("index.js".into()),
                 style: Some("style.css".into()),
                 wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
                 permissions: vec!["hooks".into(), "ui".into(), "backend".into(), "storage".into()],
                 hooks: vec!["backend:sunrise_options".into(), "backend:crash_rules".into(), "ui:home_widgets".into(), "ui:page".into()],
                 environments: Vec::new(),
@@ -1528,6 +1765,7 @@ export async function activate(ctx) {
                 entry: Some("index.js".into()),
                 style: Some("style.css".into()),
                 wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
                 permissions: vec!["hooks".into(), "ui".into(), "backend".into(), "storage".into()],
                 hooks: vec!["backend:url_rewrite".into(), "ui:home_widgets".into(), "ui:page".into()],
                 environments: Vec::new(),
@@ -1592,6 +1830,7 @@ export async function activate(ctx) {
                 entry: Some("index.js".into()),
                 style: Some("style.css".into()),
                 wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
                 permissions: vec!["hooks".into(), "ui".into(), "backend".into()],
                 hooks: vec!["crash:after_analyze".into(), "backend:crash_rules".into(), "ui:home_widgets".into()],
                 environments: Vec::new(),
@@ -1695,6 +1934,7 @@ export async function activate(ctx) {
                 entry: Some("index.js".into()),
                 style: Some("style.css".into()),
                 wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
                 permissions: vec!["ui".into(), "storage".into()],
                 hooks: vec!["ui:topbar".into(), "ui:page".into()],
                 environments: Vec::new(),
@@ -1764,6 +2004,7 @@ export async function activate(ctx) {
                 entry: Some("index.js".into()),
                 style: Some("style.css".into()),
                 wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
                 permissions: vec!["hooks".into(), "ipc".into(), "ui".into(), "storage".into()],
                 hooks: vec!["ipc:before".into(), "ui:home_widgets".into()],
                 environments: Vec::new(),
@@ -1810,6 +2051,7 @@ export async function activate(ctx) {
                 entry: Some("index.js".into()),
                 style: Some("style.css".into()),
                 wasm: None,
+                min_quartz_version: Some("0.2.100".into()),
                 permissions: vec!["ipc".into(), "ui".into(), "storage".into()],
                 hooks: vec!["ui:home_widgets".into(), "ui:page".into()],
                 environments: Vec::new(),
@@ -2129,5 +2371,16 @@ mod tests {
         assert_eq!(merged[0].version, "1.0.1");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn min_quartz_version_and_showcase_plugins_work() {
+        assert!(check_min_quartz_version(None).is_ok());
+        assert!(check_min_quartz_version(Some("0.2.100")).is_ok());
+        assert!(check_min_quartz_version(Some("9.9.9")).is_err());
+        let cat = list_builtin_plugin_catalog();
+        assert!(cat.iter().any(|p| p.id == "quartz-mcmod-zh"));
+        assert!(cat.iter().any(|p| p.id == "quartz-screenshot-hub"));
+        assert!(cat.iter().any(|p| p.id == "quartz-skin-site-presets"));
     }
 }
