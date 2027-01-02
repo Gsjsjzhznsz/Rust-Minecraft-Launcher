@@ -972,9 +972,7 @@ pub(crate) fn build_plan_for(
     let resolved =
         meta::resolve_version_chain(version_id).map_err(|e| format!("版本解析失败：{e}"))?;
     let version = resolved.version;
-    let jar_path = paths::versions_dir()
-        .join(&resolved.jar_version)
-        .join(format!("{}.jar", resolved.jar_version));
+    let jar_path = paths::version_jar_resolved(&resolved.jar_version);
     if !jar_path.exists() {
         return Err(format!(
             "版本 {} 的 client jar 缺失，请重新下载",

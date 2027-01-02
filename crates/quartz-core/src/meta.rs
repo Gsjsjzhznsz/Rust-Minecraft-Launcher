@@ -452,21 +452,21 @@ pub fn resolve_version_chain(version_id: &str) -> Result<ResolvedVersion> {
             })
         })
         .unwrap_or_else(|| base_id.clone());
-    if !crate::paths::version_jar(&jar_version).exists() {
+    if !crate::paths::version_jar_resolved(&jar_version).exists() {
         if let Some(game_ver) = chain[0]
             .patches
             .iter()
             .find(|p| p.id.eq_ignore_ascii_case("game"))
             .and_then(|p| p.version.as_deref())
         {
-            if !game_ver.is_empty() && crate::paths::version_jar(game_ver).exists() {
+            if !game_ver.is_empty() && crate::paths::version_jar_resolved(game_ver).exists() {
                 jar_version = game_ver.to_string();
             }
         }
     }
-    if !crate::paths::version_jar(&jar_version).exists() {
+    if !crate::paths::version_jar_resolved(&jar_version).exists() {
         if let Some((prefix, _)) = jar_version.split_once('-') {
-            if !prefix.is_empty() && crate::paths::version_jar(prefix).exists() {
+            if !prefix.is_empty() && crate::paths::version_jar_resolved(prefix).exists() {
                 jar_version = prefix.to_string();
             }
         }

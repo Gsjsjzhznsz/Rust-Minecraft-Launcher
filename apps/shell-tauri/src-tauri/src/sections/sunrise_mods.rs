@@ -128,31 +128,114 @@ pub(crate) async fn import_mrpack(
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
             let _ = paths::write_version_isolation_mode(&inst.id, paths::VersionIsolationMode::On);
-            if !meta.mc_version.trim().is_empty() {
-                write_modpack_inherits_json(&inst.id, meta.mc_version.trim());
-            }
             let inst_dir = instances_store().instance_dir(&inst.id);
             let file = std::fs::File::open(&src).map_err(|e| format!("整合包打开失败：{e}"))?;
             let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
                 .map_err(|e| format!("整合包打开失败：{e}"))?;
             let n = quartz_core::game::modpack::extract_overrides(&mut zip, &inst_dir)
                 .map_err(|e| format!("overrides 解压失败：{e}"))?;
-            let _ = app.emit(
-                "mrpack://progress",
-                &DownloadProgress {
-                    stage: "done".to_string(),
-                    current: 1,
-                    total: 1,
-                    percent: 100.0,
-                    file: format!(
-                        "{}（overrides {n} 个文件，{}）",
-                        inst.id,
-                        meta.format.label()
-                    ),
-                    done: true,
-                    error: None,
-                },
-            );
+
+            // 若整合包声明了加载器（CurseForge / MultiMC / MCBBS），优先绑定已装加载器或自动安装加载器，
+            // 并以实际安装后的 parent_vid 覆写 <pack_id>.json 的 inheritsFrom（绝不误指纯原版）。
+            if let Some(loader_spec) = inst.loader.clone() {
+                if let Some(existing_loader_vid) =
+                    find_installed_loader_version(&inst.mc_version, &loader_spec)
+                {
+                    write_modpack_inherits_json(&inst.id, &existing_loader_vid);
+                    let _ = app.emit(
+                        "mrpack://progress",
+                        &DownloadProgress {
+                            stage: "done".to_string(),
+                            current: 1,
+                            total: 1,
+                            percent: 100.0,
+                            file: format!(
+                                "{}（overrides {n} 个文件，{}）",
+                                inst.id,
+                                meta.format.label()
+                            ),
+                            done: true,
+                            error: None,
+                        },
+                    );
+                } else {
+                    let busy = state.downloading.clone();
+                    if let Ok(mut b) = busy.lock() {
+                        *b = true;
+                    }
+                    let mc_ver = inst.mc_version.clone();
+                    let pack_id_owned = inst.id.clone();
+                    let fmt_label = meta.format.label().to_string();
+                    tauri::async_runtime::spawn(async move {
+                        let (tx, mut rx) =
+                            tokio::sync::mpsc::channel::<instance::DownloadProgress>(128);
+                        let forwarder_app = app.clone();
+                        let forwarder = tokio::spawn(async move {
+                            while let Some(ev) = rx.recv().await {
+                                let _ = forwarder_app.emit("mrpack://progress", &ev);
+                            }
+                        });
+                        let client = meta::http_client();
+                        match instance::install_loader(&client, &mc_ver, &loader_spec, tx).await {
+                            Ok(parent_vid) => {
+                                write_modpack_inherits_json(&pack_id_owned, &parent_vid);
+                                let _ = app.emit(
+                                    "mrpack://progress",
+                                    &DownloadProgress {
+                                        stage: "done".to_string(),
+                                        current: 1,
+                                        total: 1,
+                                        percent: 100.0,
+                                        file: format!(
+                                            "{pack_id_owned}（overrides {n} 个文件，{fmt_label}）"
+                                        ),
+                                        done: true,
+                                        error: None,
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                let _ = app.emit(
+                                    "mrpack://progress",
+                                    &DownloadProgress {
+                                        stage: "error".to_string(),
+                                        current: 0,
+                                        total: 0,
+                                        percent: 0.0,
+                                        file: String::new(),
+                                        done: false,
+                                        error: Some(format!("整合包加载器安装失败：{e}")),
+                                    },
+                                );
+                            }
+                        }
+                        if let Ok(mut b) = busy.lock() {
+                            *b = false;
+                        }
+                        let _ = forwarder.await;
+                    });
+                }
+            } else {
+                if !meta.mc_version.trim().is_empty() {
+                    write_modpack_inherits_json(&inst.id, meta.mc_version.trim());
+                }
+                let _ = app.emit(
+                    "mrpack://progress",
+                    &DownloadProgress {
+                        stage: "done".to_string(),
+                        current: 1,
+                        total: 1,
+                        percent: 100.0,
+                        file: format!(
+                            "{}（overrides {n} 个文件，{}）",
+                            inst.id,
+                            meta.format.label()
+                        ),
+                        done: true,
+                        error: None,
+                    },
+                );
+            }
             Ok(())
         }
     }
@@ -1182,9 +1265,6 @@ fn write_modpack_inherits_json(pack_id: &str, parent_version_id: &str) {
     let vdir = paths::version_dir(pack_id);
     let _ = std::fs::create_dir_all(&vdir);
     let json_path = paths::version_json(pack_id);
-    if json_path.is_file() {
-        return;
-    }
     let payload = serde_json::json!({
         "id": pack_id,
         "inheritsFrom": parent_version_id,

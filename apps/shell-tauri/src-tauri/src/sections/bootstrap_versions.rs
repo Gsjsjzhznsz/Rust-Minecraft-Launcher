@@ -1379,11 +1379,11 @@ pub(crate) fn find_hs_err_logs() -> Vec<std::path::PathBuf> {
     for dir in [paths::game_root().join("logs"), paths::logs_dir()] {
         collect_hs_err_in_dir(&dir, 1, &mut found);
     }
-    collect_hs_err_in_dir(&paths::minecraft_dir().join("instances"), 4, &mut found);
-    let legacy_instances = paths::game_root().join(".minecraft").join("instances");
-    if legacy_instances != paths::minecraft_dir().join("instances") {
-        collect_hs_err_in_dir(&legacy_instances, 4, &mut found);
-    }
+    // 扫描标准版本隔离目录（.minecraft/versions/<v>/）以及全局 .minecraft/ 根目录
+    collect_hs_err_in_dir(&paths::versions_dir(), 3, &mut found);
+    collect_hs_err_in_dir(&paths::minecraft_dir(), 1, &mut found);
+    // 兼容旧版残留目录兜底
+    collect_hs_err_in_dir(&paths::minecraft_dir().join("instances"), 3, &mut found);
     found.sort_by(|a, b| b.0.cmp(&a.0));
     found.into_iter().map(|(_, p)| p).collect()
 }

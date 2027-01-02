@@ -18,6 +18,7 @@
     refreshInstances,
     renameInstance,
     setInstanceMemory,
+    setVersionIsolation,
     setInstanceRenderer,
     toggleContent,
     showPage,
@@ -1102,6 +1103,24 @@
                   </div>
 
                   {#if vTab === "overview"}
+                    <div class="kv" style="margin-bottom:8px">
+                      <span class="kv-key">版本隔离（按版本覆盖）</span>
+                      <select
+                        style="flex:1"
+                        value={inst.isolationMode ?? "global"}
+                        onchange={(e) =>
+                          void setVersionIsolation(
+                            inst.id,
+                            (e.target as HTMLSelectElement).value as "global" | "on" | "off",
+                          )}
+                      >
+                        <option value="global">
+                          跟随全局（当前 {inst.isolationEffective ? "已隔离" : "共享 .minecraft"}）
+                        </option>
+                        <option value="on">强制隔离（独立 versions/{inst.id}）</option>
+                        <option value="off">强制共享（共用 .minecraft）</option>
+                      </select>
+                    </div>
                     <div class="kv">
                       <span class="kv-key">内存分配（按版本覆盖）</span>
                       <select

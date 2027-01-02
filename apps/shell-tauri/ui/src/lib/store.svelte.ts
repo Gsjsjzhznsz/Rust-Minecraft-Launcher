@@ -3175,6 +3175,36 @@ export async function setInstanceMemory(id: string, mb: number) {
   }
 }
 
+export async function getVersionIsolation(versionId: string): Promise<{
+  versionId: string;
+  mode: "global" | "on" | "off";
+  effective: boolean;
+  detectedExternal: boolean | null;
+  gameDir: string;
+} | null> {
+  try {
+    return await invoke("get_version_isolation_cmd", { versionId });
+  } catch {
+    return null;
+  }
+}
+
+export async function setVersionIsolation(versionId: string, mode: "global" | "on" | "off") {
+  try {
+    await invoke("set_version_isolation_cmd", { versionId, mode });
+    const label =
+      mode === "on"
+        ? "强制隔离（独立版本目录）"
+        : mode === "off"
+          ? "强制共享（共用 .minecraft）"
+          : "跟随全局设置";
+    toast(`版本隔离已设为：${label}`, "ok");
+    await refreshInstances();
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
 export async function setInstanceRenderer(id: string, renderer: string | null) {
   try {
     await invoke("set_instance_renderer", { id, renderer });

@@ -152,18 +152,10 @@ impl InstanceStore {
                 input.id
             )));
         }
+        // 按需建目录（与 FCL / ZL2 / PCL2 / 官方启动器保持一致）：
+        // 仅确保 versions/<id>/ 根目录存在，不在未隔离时预建 7 个空文件夹污染版本目录。
         let dir = self.instance_dir(&input.id);
-        for sub in [
-            "saves",
-            "mods",
-            "resourcepacks",
-            "shaderpacks",
-            "config",
-            "logs",
-            "crash-reports",
-        ] {
-            std::fs::create_dir_all(dir.join(sub))?;
-        }
+        std::fs::create_dir_all(&dir)?;
         let inst = Instance {
             id: input.id,
             name: input.name,
@@ -180,8 +172,9 @@ impl InstanceStore {
         Ok(inst)
     }
 
-    /// 删除实例目录与登记。
-    pub fn delete(&self, id: &str) -> Result<bool> {
+    /// 仅删除 `quartz-instances.json` 中的实例登记记录，不触碰磁盘版本目录。
+    /// 供带 `inheritsFrom` 基版本保护的删除流程先删记录、再按引用计数决定是否物理清理目录。
+    pub fn delete_record_only(&self, id: &str) -> Result<bool> {
         let mut instances = self.load()?;
         let before = instances.len();
         instances.retain(|i| i.id != id);
@@ -189,6 +182,14 @@ impl InstanceStore {
             return Ok(false);
         }
         self.save(&instances)?;
+        Ok(true)
+    }
+
+    /// 删除实例目录与登记。
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        if !self.delete_record_only(id)? {
+            return Ok(false);
+        }
         let dir = self.instance_dir(id);
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
@@ -1732,8 +1733,10 @@ mod tests {
             })
             .unwrap();
 
-        assert!(store.instance_dir("dev-1").join("saves").exists());
-        assert!(store.instance_dir("dev-1").join("shaderpacks").exists());
+        assert!(store.instance_dir("dev-1").is_dir());
+        // 关闭隔离时保持 versions/<id>/ 干净，不预建 7 个空文件夹
+        assert!(!store.instance_dir("dev-1").join("mods").exists());
+        assert!(!store.instance_dir("dev-1").join("saves").exists());
 
         let loaded = store.load().unwrap();
         assert_eq!(loaded.len(), 1);
@@ -1751,6 +1754,24 @@ mod tests {
             })
             .is_err());
 
+        // delete_record_only 必须仅移除索引记录、保留磁盘版本目录（保护被 inheritsFrom 引用的基版本）
+        let base_jar = store.instance_dir("dev-1").join("dev-1.jar");
+        std::fs::write(&base_jar, b"fake-jar").unwrap();
+        assert!(store.delete_record_only("dev-1").unwrap());
+        assert!(store.load().unwrap().is_empty());
+        assert!(base_jar.is_file());
+
+        // 重新登记后调用 delete 应一并删除目录
+        store
+            .create(CreateInstance {
+                id: "dev-1".into(),
+                name: "dev-1".into(),
+                mc_version: "1.20.4".into(),
+                loader: None,
+                java_major: 17,
+                memory_mb: 2048,
+            })
+            .unwrap();
         assert!(store.delete("dev-1").unwrap());
         assert!(!store.instance_dir("dev-1").exists());
         assert!(store.load().unwrap().is_empty());
