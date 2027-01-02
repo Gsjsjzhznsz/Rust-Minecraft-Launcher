@@ -132,6 +132,11 @@ jobs:
           restore-keys: gradle-v2-
       # 幂等安装 rust(aarch64-linux-android) / tauri-cli / SDK(platform36+build-tools36) / NDK27 / JDK21
       # 与本地 scripts/ensure-toolchain.sh 完全一致；缓存命中时全部跳过安装
+      - name: 安装 protoc（EasyTier Rust 用户态核心构建依赖）
+        run: |
+          command -v protoc >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler)
+          protoc --version
+
       - name: 构建工具链
         run: sh scripts/ensure-toolchain.sh
 

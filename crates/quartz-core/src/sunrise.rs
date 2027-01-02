@@ -576,7 +576,7 @@ fn has_valid_qzt_file(path: &Path) -> bool {
 
 fn decompress_qzt_xz_to_file(xz_bytes: &[u8], dst_part: &Path) -> Result<()> {
     use std::io::{Cursor, Read, Write};
-    let mut dec = xz2::read::XzDecoder::new(Cursor::new(xz_bytes));
+    let mut dec = liblzma::read::XzDecoder::new(Cursor::new(xz_bytes));
     let mut head = [0u8; 16];
     dec.read_exact(&mut head).map_err(|e| {
         Error::Other(format!("sunrise: 解压派生表包头部失败：{e}"))
