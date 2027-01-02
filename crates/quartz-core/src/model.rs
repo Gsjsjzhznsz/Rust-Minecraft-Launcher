@@ -80,6 +80,39 @@ pub struct VersionJson {
     pub downloads: BTreeMap<String, VersionArtifact>,
     #[serde(default)]
     pub release_time: String,
+    /// HMCL / FCL / PCL2 / MultiMC 合并版本 JSON 的补丁层列表（按 priority 升序合并）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<VersionPatch>,
+}
+
+/// 合并型版本 JSON（HMCL / FCL / PCL2）中的单个补丁层（如 `game` / `fabric` / `forge` / `neoforge` / `optifine`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionPatch {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Arguments>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minecraft_arguments: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<Library>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_index: Option<AssetIndexMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java_version: Option<JavaVersion>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub downloads: BTreeMap<String, VersionArtifact>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

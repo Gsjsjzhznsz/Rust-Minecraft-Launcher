@@ -1010,16 +1010,53 @@ pub(crate) async fn install_loader_cmd(
 // ---- 实例体系（FCL 版本隔离语义） ----
 
 pub(crate) fn instances_store() -> instance::InstanceStore {
-    instance::InstanceStore::new(paths::minecraft_dir().join("instances"))
+    instance::InstanceStore::new(paths::minecraft_dir())
 }
 
 /// v0.2.42 版本自动识别：扫描 versions/ 目录（含手拷/外部启动器遗留的版本），
 /// 把「有 <v>/<v>.json + <v>/<v>.jar 但不在实例登记表」的版本自动注册为实例
 ///（FCL/ZL2/Pojav 同款「自动识别游戏目录」语义），幂等可重复调用。
 pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
+    // ① 一次性无损自愈迁移旧版嵌套 instances/ 目录 -> .minecraft/versions/<id>/
+    let migrated = paths::migrate_legacy_instance_dirs();
+    if migrated > 0 {
+        eprintln!("[quartz] 已自动无损迁移 {migrated} 个旧实例目录至 .minecraft/versions/");
+    }
+
     let store = instances_store();
     let existing: Vec<instance::Instance> = store.load().map_err(|e| e.to_string())?;
-    let have: std::collections::HashSet<String> = existing.iter().map(|i| i.id.clone()).collect();
+
+    // ② R6：以文件系统 .minecraft/versions/ 为准，自动清理磁盘已不存在的幽灵实例记录
+    let mut active_existing: Vec<instance::Instance> = Vec::with_capacity(existing.len());
+    let mut pruned_ids: Vec<String> = Vec::new();
+    for inst in existing {
+        if paths::version_dir(&inst.id).is_dir() {
+            active_existing.push(inst);
+        } else {
+            pruned_ids.push(inst.id);
+        }
+    }
+    if !pruned_ids.is_empty() {
+        for ghost_id in &pruned_ids {
+            let _ = store.delete(ghost_id);
+        }
+        let mut s = settings::load();
+        if s.selected_instance
+            .as_deref()
+            .map(|sel| pruned_ids.iter().any(|g| g == sel))
+            .unwrap_or(false)
+        {
+            s.selected_instance = None;
+            let _ = settings::save(&s);
+        }
+        eprintln!(
+            "[quartz] 已清理 {} 个磁盘目录缺失的幽灵实例（{}）",
+            pruned_ids.len(),
+            pruned_ids.join(", ")
+        );
+    }
+
+    let have: std::collections::HashSet<String> = active_existing.iter().map(|i| i.id.clone()).collect();
     let dismissed: std::collections::HashSet<String> = settings::load()
         .dismissed_versions
         .into_iter()
@@ -1033,12 +1070,18 @@ pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, Strin
                 continue;
             }
             let dir = entry.path();
-            let json_path = dir.join(format!("{name}.json"));
-            let jar_path = dir.join(format!("{name}.jar"));
-            if !json_path.is_file() || have.contains(&name) || dismissed.contains(&name) {
+            if !dir.is_dir() {
                 continue;
             }
-            // 支持 Fabric/Quilt/Forge 等继承型与旧版 Forge 版本（含无自身 .jar 但可回退基版本 jar）。
+            // ③ R5：兼容目录名与 .json 文件名不一致的场景（重命名版本文件夹后仍可识别）
+            let Some(json_path) = paths::find_version_json(&dir) else {
+                continue;
+            };
+            let jar_path = dir.join(format!("{name}.jar"));
+            if have.contains(&name) || dismissed.contains(&name) {
+                continue;
+            }
+            // 支持 Fabric/Quilt/Forge/NeoForge/OptiFine 继承型、patches[] 合并型与旧版 Forge
             let inherits_ready = if jar_path.is_file() {
                 true
             } else {
@@ -1062,8 +1105,6 @@ pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, Strin
                                     .and_then(|r| r.version.java_version.map(|j| j.major_version))
                             })
                         .unwrap_or_else(|| {
-                            // 无 javaVersion 字段的旧版本：1.17+ = Java 17，其余 = 8。
-                            // Mojang 26.x 年份版本号起要求 Java 25。
                             let yearly_modern =
                                 v.id.split('.')
                                     .next()
@@ -1088,7 +1129,13 @@ pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, Strin
                         }),
                     );
                     let loader = detect_loader_from_json(&v);
-                    let base_mc = v.inherits_from.clone().unwrap_or_else(|| v.id.clone());
+                    let base_mc = v
+                        .patches
+                        .iter()
+                        .find(|p| p.id.eq_ignore_ascii_case("game"))
+                        .and_then(|p| p.version.clone())
+                        .or_else(|| v.inherits_from.clone())
+                        .unwrap_or_else(|| v.id.clone());
                     (base_mc, major, loader)
                 })
                 .unwrap_or((name.clone(), 17, None));
@@ -1121,46 +1168,92 @@ pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, Strin
     list_instances()
 }
 
-/// 从版本 JSON 推断 loader（fabric/forge/quilt/neoforge 的 library 特征）。
+/// 从版本 JSON（含 `patches[]` 合并格式与标准 `libraries` / `arguments`）精确推断 loader 及其真实版本号。
 pub(crate) fn detect_loader_from_json(v: &model::VersionJson) -> Option<instance::LoaderSpec> {
-    let hay = v
+    // ① 优先识别 HMCL / FCL / PCL2 合并 JSON 的 patches[] 声明
+    for patch in &v.patches {
+        let pid = patch.id.trim().to_ascii_lowercase();
+        let pver = patch
+            .version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown")
+            .to_string();
+        match pid.as_str() {
+            "fabric" => return Some(instance::LoaderSpec::Fabric { loader_version: pver }),
+            "quilt" => return Some(instance::LoaderSpec::Quilt { loader_version: pver }),
+            "neoforge" => return Some(instance::LoaderSpec::NeoForge { version: pver }),
+            "forge" => return Some(instance::LoaderSpec::Forge { version: pver }),
+            "optifine" => return Some(instance::LoaderSpec::OptiFine { version: pver }),
+            _ => {}
+        }
+    }
+
+    // ② 合并顶层与 patches[] 中的全部 libraries 进行精确坐标匹配
+    let all_libs: Vec<&str> = v
         .libraries
         .iter()
-        .map(|l| l.name.clone())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if hay.contains("net.fabricmc:fabric-loader") {
-        // loader 版本无法从基版本 JSON 精确还原 → 宽泛匹配 library 名。
-        let ver = v
-            .libraries
+        .map(|l| l.name.as_str())
+        .chain(
+            v.patches
+                .iter()
+                .flat_map(|p| p.libraries.iter().map(|l| l.name.as_str())),
+        )
+        .collect();
+
+    let extract_maven_ver = |prefixes: &[&str]| -> Option<String> {
+        all_libs
             .iter()
-            .find(|l| l.name.contains("net.fabricmc:fabric-loader"))
-            .and_then(|l| l.name.split(':').nth(2).map(String::from));
-        return Some(instance::LoaderSpec::Fabric {
-            loader_version: ver.unwrap_or_else(|| "unknown".into()),
-        });
+            .find(|name| prefixes.iter().any(|p| name.starts_with(p)))
+            .and_then(|name| name.split(':').nth(2))
+            .map(|ver| ver.split('@').next().unwrap_or(ver).to_string())
+            .filter(|s| !s.is_empty())
+    };
+
+    if let Some(ver) = extract_maven_ver(&["net.fabricmc:fabric-loader:"]) {
+        return Some(instance::LoaderSpec::Fabric { loader_version: ver });
     }
-    if hay.contains("org.quiltmc:quilt-loader") {
-        return Some(instance::LoaderSpec::Quilt {
-            loader_version: "unknown".into(),
-        });
+    if let Some(ver) = extract_maven_ver(&["org.quiltmc:quilt-loader:"]) {
+        return Some(instance::LoaderSpec::Quilt { loader_version: ver });
     }
-    if hay.contains("net.neoforged:forge") {
-        return Some(instance::LoaderSpec::NeoForge {
-            version: "unknown".into(),
-        });
+    // R2 + R4：同时匹配现代 NeoForge 1.20.2+ (`net.neoforged:neoforge:`) 与早期 1.20.1 (`net.neoforged:forge:`)
+    if let Some(ver) = extract_maven_ver(&[
+        "net.neoforged:neoforge:",
+        "net.neoforged:forge:",
+        "net.neoforged.fancymodloader:loader:",
+    ]) {
+        return Some(instance::LoaderSpec::NeoForge { version: ver });
     }
-    if hay.contains("net.minecraftforge:forge") || hay.contains("net.minecraftforge:minecraftforge") {
-        let ver = v
-            .libraries
-            .iter()
-            .find(|l| {
-                l.name.starts_with("net.minecraftforge:forge:")
-                    || l.name.starts_with("net.minecraftforge:minecraftforge:")
-            })
-            .and_then(|l| l.name.split(':').nth(2).map(String::from))
-            .unwrap_or_else(|| "unknown".into());
+    if let Some(ver) = extract_maven_ver(&[
+        "net.minecraftforge:forge:",
+        "net.minecraftforge:minecraftforge:",
+        "net.minecraftforge:fmlloader:",
+    ]) {
         return Some(instance::LoaderSpec::Forge { version: ver });
+    }
+    // R3 + R4：OptiFine 库坐标或 OptiFineTweaker 启动参数检测
+    if let Some(ver) = extract_maven_ver(&["optifine:OptiFine:", "optifine:launchwrapper-of:"]) {
+        return Some(instance::LoaderSpec::OptiFine { version: ver });
+    }
+    let has_optifine_tweaker = v.main_class.contains("OptiFine")
+        || v.minecraft_arguments
+            .as_deref()
+            .map(|a| a.contains("OptiFineTweaker"))
+            .unwrap_or(false)
+        || v.arguments
+            .as_ref()
+            .map(|args| {
+                args.game.iter().any(|e| match e {
+                    model::ArgEntry::Str(s) => s.contains("OptiFineTweaker"),
+                    _ => false,
+                })
+            })
+            .unwrap_or(false);
+    if has_optifine_tweaker {
+        return Some(instance::LoaderSpec::OptiFine {
+            version: v.id.clone(),
+        });
     }
     None
 }

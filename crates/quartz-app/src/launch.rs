@@ -199,12 +199,14 @@ fn resolve_runtime_context(
         .filter(|s| !s.is_empty())
         .or(cfg.selected_instance.as_deref());
 
+    let global_iso = cfg.version_isolation.unwrap_or(false);
     if let Some(id) = inst_id {
         let store = crate::instances::store();
         if let Some(inst) = store.get(id).map_err(|e| e.to_string())? {
             let renderer = inst.renderer.unwrap_or_else(renderers::active);
+            let dir = paths::resolve_game_dir(Some(id), global_iso);
             return Ok((
-                store.instance_dir(id),
+                dir,
                 inst.memory_mb.clamp(512, 8192),
                 renderer,
             ));
@@ -215,11 +217,7 @@ fn resolve_runtime_context(
         }
     }
 
-    let dir = if cfg.version_isolation.unwrap_or(false) {
-        paths::versions_dir().join(version_id)
-    } else {
-        paths::minecraft_dir()
-    };
+    let dir = paths::resolve_game_dir(Some(version_id), global_iso);
     let memory = cfg.memory_mb.unwrap_or(2048).clamp(512, 8192);
     let renderer = renderers::active();
     Ok((dir, memory, renderer))

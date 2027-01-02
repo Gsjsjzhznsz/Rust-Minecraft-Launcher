@@ -6,16 +6,17 @@ use quartz_core::instance::{CreateInstance, InstanceStore, LoaderSpec};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-/// 全平台统一的实例仓库定位：`.minecraft/instances`。
+/// 全平台统一的实例仓库定位：`.minecraft`（Version = Instance，目录在 `.minecraft/versions/<id>/`）。
 pub fn store() -> InstanceStore {
-    InstanceStore::new(quartz_core::paths::minecraft_dir().join("instances"))
+    InstanceStore::new(quartz_core::paths::minecraft_dir())
 }
 
 fn resolve_instance_dir(instance_id: Option<&str>) -> Option<PathBuf> {
-    instance_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|id| store().instance_dir(id))
+    let id = instance_id.map(str::trim).filter(|s| !s.is_empty())?;
+    let global_iso = quartz_core::settings::load()
+        .version_isolation
+        .unwrap_or(false);
+    Some(quartz_core::paths::resolve_game_dir(Some(id), global_iso))
 }
 
 fn gen_instance_id(mc_version: &str) -> String {

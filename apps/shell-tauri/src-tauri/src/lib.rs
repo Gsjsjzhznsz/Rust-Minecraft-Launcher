@@ -554,6 +554,8 @@ pub fn run() {
             list_instances,
             proxy_icon,
             save_version_isolation,
+            get_version_isolation_cmd,
+            set_version_isolation_cmd,
             save_skip_integrity_check,
             save_game_lang_sync,
             save_telemetry_enabled,

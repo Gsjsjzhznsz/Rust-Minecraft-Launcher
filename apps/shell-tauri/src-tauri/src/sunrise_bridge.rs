@@ -203,6 +203,10 @@ pub async fn sunrise_embed_launch(
     if let Some(name) = quartz_core::sunrise::sync_active_account(&game_dir) {
         crate::launcher_log(&format!("[SUNRISE-iOS] synced active player name: {name}"));
     }
+    if let Some(locale) = crate::ios_bridge::preferred_locale() {
+        let mode = quartz_core::settings::effective_game_lang_sync();
+        let _ = quartz_core::lang::ensure_options_lang_for_version(&game_dir, "26.3", &locale, &mode);
+    }
     if let Some(session_path) = quartz_core::sunrise::write_sunrise_session_file(&home) {
         std::env::set_var("HORIZON_SESSION_FILE", &session_path);
         std::env::set_var("SUNRISE_SESSION_FILE", &session_path);

@@ -146,6 +146,31 @@ pub(crate) fn save_version_isolation(on: bool) -> Result<(), String> {
     settings::save(&s).map_err(|e| e.to_string())
 }
 
+/// 查询指定版本的单版本三态隔离配置与实际生效状态（兼容 HMCL / ZL2 / PCL2）。
+#[tauri::command]
+pub(crate) fn get_version_isolation_cmd(version_id: String) -> Result<serde_json::Value, String> {
+    let global_iso = settings::load().version_isolation.unwrap_or(false);
+    let mode = paths::read_version_isolation_mode(&version_id);
+    let detected = paths::detect_external_isolation(&paths::version_dir(&version_id));
+    let effective = paths::effective_version_isolation(&version_id, global_iso);
+    Ok(json!({
+        "versionId": version_id,
+        "mode": mode.as_str(),
+        "effective": effective,
+        "detectedExternal": detected,
+        "gameDir": paths::resolve_game_dir(Some(&version_id), global_iso).to_string_lossy(),
+    }))
+}
+
+/// 设置指定版本的单版本三态隔离模式（"global" | "on" | "off"），持久化到 `versions/<v>/quartz_version.json`。
+#[tauri::command]
+pub(crate) fn set_version_isolation_cmd(version_id: String, mode: String) -> Result<serde_json::Value, String> {
+    let parsed = paths::VersionIsolationMode::parse(&mode)
+        .ok_or_else(|| format!("不支持的隔离模式：{mode}（仅支持 global / on / off）"))?;
+    paths::write_version_isolation_mode(&version_id, parsed).map_err(|e| e.to_string())?;
+    get_version_isolation_cmd(version_id)
+}
+
 #[tauri::command]
 pub(crate) fn save_skip_integrity_check(on: bool) -> Result<(), String> {
     settings::set_skip_integrity_check(on)

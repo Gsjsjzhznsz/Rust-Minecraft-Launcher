@@ -745,16 +745,12 @@ pub(crate) async fn export_modpack_cmd(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn resolve_instance_game_dir(instance_id: Option<&str>, version_id: Option<&str>) -> PathBuf {
-    if let Some(id) = instance_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if id == "__sunrise__" {
-            return paths::game_root().join("sunrise").join("game");
-        }
-        return paths::game_root().join("instances").join(id);
-    }
-    if let Some(v) = version_id.map(str::trim).filter(|s| !s.is_empty()) {
-        return paths::version_dir(v);
-    }
-    paths::game_root()
+    let target = instance_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| version_id.map(str::trim).filter(|s| !s.is_empty()));
+    let global_iso = settings::load().version_isolation.unwrap_or(false);
+    paths::resolve_game_dir(target, global_iso)
 }
 
 /// 批量调用 Modrinth API 检查实例 `mods/` 下所有 `.jar` 的可升级版本。
