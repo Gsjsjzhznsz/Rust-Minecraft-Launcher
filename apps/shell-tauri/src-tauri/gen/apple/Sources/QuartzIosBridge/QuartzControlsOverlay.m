@@ -3,6 +3,7 @@
 #import "QuartzIosBridge.h"
 #import "QuartzGameController.h"
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #include <dlfcn.h>
 
 extern void quartz_bridge_send_cursor_pos(float x, float y);
@@ -701,6 +702,44 @@ static NSDictionary *q_ios_default_layout(void) {
 @property (nonatomic, assign) BOOL controlsHidden;
 @end
 
+static UIVisualEffectView *q_ios_make_glass_view(CGRect frame, CGFloat cornerRadius, CGFloat fallbackTintAlpha) {
+    UIVisualEffect *effect = nil;
+    if (@available(iOS 26.0, *)) {
+        Class glassCls = NSClassFromString(@"UIGlassEffect");
+        if (glassCls) {
+            SEL sel = NSSelectorFromString(@"effectWithStyle:");
+            if ([glassCls respondsToSelector:sel]) {
+                // UIGlassEffectStyleRegular == 0
+                id (*msgSendStyle)(id, SEL, NSInteger) = (id (*)(id, SEL, NSInteger))objc_msgSend;
+                effect = msgSendStyle(glassCls, sel, 0);
+            }
+            if (!effect) {
+                effect = [[glassCls alloc] init];
+            }
+            if (effect) {
+                SEL interactiveSel = NSSelectorFromString(@"setInteractive:");
+                if ([effect respondsToSelector:interactiveSel]) {
+                    void (*msgSendBool)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))objc_msgSend;
+                    msgSendBool(effect, interactiveSel, YES);
+                }
+            }
+        }
+    }
+    if (!effect) {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+    }
+    UIVisualEffectView *v = [[UIVisualEffectView alloc] initWithEffect:effect];
+    v.frame = frame;
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    v.userInteractionEnabled = NO;
+    v.layer.cornerRadius = cornerRadius;
+    v.clipsToBounds = YES;
+    if (fallbackTintAlpha > 0.0) {
+        v.contentView.backgroundColor = [UIColor colorWithRed:0.055 green:0.063 blue:0.086 alpha:fallbackTintAlpha];
+    }
+    return v;
+}
+
 @implementation QuartzFloatingBallView {
     CAShapeLayer *_ringLayer;
     CAShapeLayer *_iconLayer;
@@ -711,9 +750,11 @@ static NSDictionary *q_ios_default_layout(void) {
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor colorWithRed:0.063 green:0.067 blue:0.086 alpha:0.86];
+        self.backgroundColor = [UIColor clearColor];
         self.layer.cornerRadius = frame.size.width * 0.5;
         self.clipsToBounds = NO;
+        UIVisualEffectView *ballGlass = q_ios_make_glass_view(self.bounds, frame.size.width * 0.5, 0.22);
+        [self insertSubview:ballGlass atIndex:0];
 
         _ringLayer = [CAShapeLayer layer];
         _ringLayer.fillColor = [UIColor clearColor].CGColor;
@@ -1166,7 +1207,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         b.layer.borderColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.80].CGColor;
         [b setTitleColor:[UIColor colorWithRed:0.88 green:0.95 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
     } else {
-        b.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.133 alpha:0.86];
+        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
         b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
         [b setTitleColor:[UIColor colorWithRed:0.89 green:0.91 blue:0.94 alpha:1.0] forState:UIControlStateNormal];
     }
@@ -1183,11 +1224,9 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     CGFloat panelW = 400.0;
     CGFloat innerW = panelW - 24.0;
     _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, panelW, 360.0)];
-    _menuPanel.backgroundColor = [UIColor colorWithRed:0.055 green:0.063 blue:0.086 alpha:0.88];
+    _menuPanel.backgroundColor = [UIColor clearColor];
     _menuPanel.clipsToBounds = YES;
-    UIVisualEffectView *blurBg = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-    blurBg.frame = _menuPanel.bounds;
-    blurBg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UIVisualEffectView *blurBg = q_ios_make_glass_view(_menuPanel.bounds, 16.0, 0.28);
     [_menuPanel addSubview:blurBg];
     _menuPanel.layer.cornerRadius = 16.0;
     _menuPanel.layer.borderWidth = 1.1;
@@ -2630,8 +2669,11 @@ static NSString *const kQuartzCustomOffsetsKey = @"quartz.overlay.customOffsets.
 
 - (void)setupEditBanner {
     _editBanner = [[UIView alloc] initWithFrame:CGRectZero];
-    _editBanner.backgroundColor = [UIColor colorWithRed:0.06 green:0.10 blue:0.16 alpha:0.92];
+    _editBanner.backgroundColor = [UIColor clearColor];
     _editBanner.layer.cornerRadius = 14.0;
+    _editBanner.clipsToBounds = YES;
+    UIVisualEffectView *bannerGlass = q_ios_make_glass_view(_editBanner.bounds, 14.0, 0.30);
+    [_editBanner insertSubview:bannerGlass atIndex:0];
     _editBanner.layer.borderWidth = 1.0;
     _editBanner.layer.borderColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.85].CGColor;
     _editBanner.hidden = YES;
