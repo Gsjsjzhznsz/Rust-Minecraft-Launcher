@@ -15,6 +15,7 @@ pub(crate) async fn multiplayer_start_auto_scan(
     relay_peer: Option<String>,
     instance_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let _ = multiplayer::refresh_remote_relay_nodes().await;
     multiplayer::start_host_auto_scan(relay_peer, instance_id)?;
     Ok(json!(multiplayer::status_async().await))
 }
@@ -39,6 +40,7 @@ pub(crate) async fn multiplayer_create_room(
     relay_peer: Option<String>,
     instance_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let _ = multiplayer::refresh_remote_relay_nodes().await;
     let session = multiplayer::create_room(port, relay_peer, instance_id.as_deref())?;
     let status = multiplayer::status_async().await;
     Ok(json!({ "session": session, "status": status }))
@@ -51,6 +53,7 @@ pub(crate) async fn multiplayer_join_room(
     local_port: Option<u16>,
     relay_peer: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let _ = multiplayer::refresh_remote_relay_nodes().await;
     let session = multiplayer::join_room(&invite_code, local_port, relay_peer)?;
     let status = multiplayer::status_async().await;
     Ok(json!({ "session": session, "status": status }))

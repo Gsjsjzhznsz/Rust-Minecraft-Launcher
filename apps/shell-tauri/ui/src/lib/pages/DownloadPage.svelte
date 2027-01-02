@@ -56,10 +56,39 @@
   const kinds = [
     { kind: "release", label: "正式版" },
     { kind: "snapshot", label: "快照" },
+    { kind: "april_fools", label: "愚人节" },
     { kind: "all", label: "全部" },
     { kind: "old_beta", label: "旧测试版" },
     { kind: "old_alpha", label: "旧经典版" },
   ];
+  /* Mojang 官方愚人节版本清单（在 version_manifest_v2.json 中标记为 snapshot，单独归类便于查找） */
+  const APRIL_FOOLS_NOTES: Record<string, string> = {
+    "26w14a": "2026 愚人节特别版",
+    "25w14craftmine": "2025 愚人节 · Craftmine",
+    "24w14potato": "2024 愚人节 · 毒马铃薯更新",
+    "23w13a_or_b": "2023 愚人节 · 投票更新",
+    "22w13oneblockatatime": "2022 愚人节 · 一次一个方块",
+    "20w14infinite": "2020 愚人节 · 无限维度",
+    "3D Shareware v1.34": "2019 愚人节 · Minecraft 3D",
+    "1.RV-Pre1": "2016 愚人节 · 潮流更新",
+    "15w14a": "2015 愚人节 · 爱与拥抱更新",
+  };
+  function isAprilFoolsVersion(id: string): boolean {
+    if (id in APRIL_FOOLS_NOTES) return true;
+    const low = id.toLowerCase();
+    return (
+      low.includes("craftmine") ||
+      low.includes("potato") ||
+      low.includes("infinite") ||
+      low.includes("shareware") ||
+      low.includes("oneblock") ||
+      low.includes("a_or_b") ||
+      low.includes("1.rv")
+    );
+  }
+  function effectiveVersionKind(v: { id: string; type: string }): string {
+    return isAprilFoolsVersion(v.id) ? "april_fools" : v.type;
+  }
   const gameLoaders = [
     { id: "", label: "原版", desc: "纯净官方客户端" },
     { id: "fabric", label: "Fabric", desc: "轻量现代模组加载器" },
@@ -79,17 +108,22 @@
   );
 
   const filtered = $derived(
-    (versionsState.list ?? []).filter(
-      (v) =>
-        (versionsState.kindFilter === "all" || v.type === versionsState.kindFilter) &&
-        (!versionsState.search.trim() ||
-          v.id.toLowerCase().includes(versionsState.search.trim().toLowerCase())),
-    ),
+    (versionsState.list ?? []).filter((v) => {
+      const af = isAprilFoolsVersion(v.id);
+      const kindMatch =
+        versionsState.kindFilter === "all" ||
+        (versionsState.kindFilter === "april_fools" ? af : v.type === versionsState.kindFilter);
+      if (!kindMatch) return false;
+      const q = versionsState.search.trim().toLowerCase();
+      if (!q) return true;
+      const note = (APRIL_FOOLS_NOTES[v.id] ?? "").toLowerCase();
+      return v.id.toLowerCase().includes(q) || (af && (note.includes(q) || "愚人节".includes(q) || "april".includes(q)));
+    }),
   );
   const shown = $derived(filtered.slice(0, versionsState.shown));
 
   const typeBadgeCls = (kind: string): string =>
-    ({ release: "ok", snapshot: "warn", old_beta: "purple", old_alpha: "dim" })[kind] ?? "dim";
+    ({ release: "ok", snapshot: "warn", april_fools: "purple", old_beta: "purple", old_alpha: "dim" })[kind] ?? "dim";
 
   function onSearch(e: Event) {
     versionsState.search = (e.target as HTMLInputElement).value;
@@ -266,10 +300,17 @@
               <div class="list-note">没有匹配的版本</div>
             {:else}
               {#each shown as v (v.id)}
+                {@const effKind = effectiveVersionKind(v)}
+                {@const afNote = APRIL_FOOLS_NOTES[v.id]}
                 <button class="v-row v-row-click" onclick={() => pickGameVersion(v.id)}>
-                  <span class="v-name">{v.id}</span>
+                  <span class="v-name">
+                    {v.id}
+                    {#if afNote}
+                      <span style="margin-left:8px;font-size:12px;font-weight:400;opacity:0.72">{afNote}</span>
+                    {/if}
+                  </span>
                   <span class="v-badges">
-                    <span class="badge badge-{typeBadgeCls(v.type)}">{KIND_LABELS[v.type] ?? v.type}</span>
+                    <span class="badge badge-{typeBadgeCls(effKind)}">{KIND_LABELS[effKind] ?? effKind}</span>
                     {#if versionsState.installed.includes(v.id)}
                       <span class="badge badge-ok">已安装</span>
                     {/if}

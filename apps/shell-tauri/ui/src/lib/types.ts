@@ -276,6 +276,7 @@ export type Page = "home" | "versions" | "download" | "accounts" | "settings" | 
 export const KIND_LABELS: Record<string, string> = {
   release: "正式版",
   snapshot: "快照",
+  april_fools: "愚人节",
   old_beta: "Beta",
   old_alpha: "Alpha",
 };

@@ -351,37 +351,92 @@
   let dialogVersion = $state<ProjectVersion | null>(null);
   /* 依赖项目元数据懒解析（参照实现 cachedDependencyProject 同款：标题/图标展示；
      CF 依赖同时解析其最新文件 id，供勾选安装） */
-  const depMeta = $state<Record<string, { title: string; icon: string | null; fileId?: string }>>({});
+  const depMeta = $state<
+    Record<string, { title: string; icon: string | null; fileId?: string; versionName?: string; loading?: boolean }>
+  >({});
   function resolveDepMeta(v: ProjectVersion) {
+    const plat = modrinthState.detail?.platform;
+    const gv = v.game_versions[0] || undefined;
+    const loader = v.loaders[0] || undefined;
     for (const d of v.dependencies) {
+      if (d.dependency_type === "embedded") continue;
       const pid = d.project_id;
-      if (!pid || depMeta[pid]) continue;
-      depMeta[pid] = { title: pid, icon: null };
-      if (modrinthState.detail?.platform === "curseforge") {
-        void invokeQuiet("curseforge_versions", { projectId: Number(pid) }, pid, true);
+      if (!pid) continue;
+      const cur = depMeta[pid];
+      if (cur && (cur.loading || (cur.title && cur.title !== pid))) continue;
+      depMeta[pid] = { title: "", icon: null, loading: true };
+      if (plat === "curseforge") {
+        void resolveCfDep(pid, gv, loader);
       } else {
-        void invokeQuiet("modrinth_project", { project: pid }, pid, false);
+        void resolveMrDep(pid);
       }
     }
   }
-  async function invokeQuiet(cmd: string, args: Record<string, unknown>, pid: string, pickFile: boolean) {
+  async function resolveMrDep(pid: string) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const r = (await invoke(cmd, args)) as
-        | { title?: string; name?: string; slug?: string }
-        | Array<{ displayName?: string; name?: string; id?: number | string; releaseType?: number }>;
-      if (pickFile && Array.isArray(r) && r.length > 0) {
-        const stable = r.find((f) => f.releaseType === 1) ?? r[0];
-        depMeta[pid] = {
-          title: stable.displayName ?? stable.name ?? pid,
-          icon: null,
-          fileId: String(stable.id ?? ""),
-        };
-      } else if (!Array.isArray(r)) {
-        depMeta[pid] = { title: r.title ?? r.name ?? pid, icon: null };
+      const r = (await invoke("modrinth_project", { project: pid })) as {
+        title?: string;
+        name?: string;
+        slug?: string;
+        icon_url?: string | null;
+      };
+      const title = (r?.title ?? r?.name ?? r?.slug ?? "").trim();
+      if (title) {
+        depMeta[pid] = { title, icon: r?.icon_url ?? null, loading: false };
+      } else {
+        delete depMeta[pid];
       }
     } catch {
-      /* 解析失败保持 id 展示 */
+      /* 解析失败移除占位，下次打开可自动重试 */
+      delete depMeta[pid];
+    }
+  }
+  async function resolveCfDep(pid: string, gameVersion?: string, loader?: string) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const numId = Number(pid);
+      const [projRes, filesRes] = await Promise.allSettled([
+        invoke("curseforge_project", { projectId: numId }) as Promise<{
+          name?: string;
+          logo?: { thumbnailUrl?: string; url?: string } | null;
+        }>,
+        invoke("curseforge_versions", {
+          projectId: numId,
+          gameVersion: gameVersion ?? null,
+          loader: loader ?? null,
+        }) as Promise<Array<{ displayName?: string; fileName?: string; id?: number | string; releaseType?: number }>>,
+      ]);
+      let files = filesRes.status === "fulfilled" && Array.isArray(filesRes.value) ? filesRes.value : [];
+      if (files.length === 0 && (gameVersion || loader)) {
+        try {
+          const all = (await invoke("curseforge_versions", { projectId: numId })) as Array<{
+            displayName?: string;
+            fileName?: string;
+            id?: number | string;
+            releaseType?: number;
+          }>;
+          if (Array.isArray(all)) files = all;
+        } catch {
+          /* ignore */
+        }
+      }
+      const stable = files.find((f) => f.releaseType === 1) ?? files[0];
+      const proj = projRes.status === "fulfilled" ? projRes.value : null;
+      const title = (proj?.name ?? stable?.displayName ?? stable?.fileName ?? "").trim();
+      if (title || stable?.id) {
+        depMeta[pid] = {
+          title: title || pid,
+          icon: proj?.logo?.thumbnailUrl ?? proj?.logo?.url ?? null,
+          fileId: stable?.id != null ? String(stable.id) : undefined,
+          versionName: stable?.displayName ?? stable?.fileName ?? undefined,
+          loading: false,
+        };
+      } else {
+        delete depMeta[pid];
+      }
+    } catch {
+      delete depMeta[pid];
     }
   }
   function openDialog(v: ProjectVersion) {
