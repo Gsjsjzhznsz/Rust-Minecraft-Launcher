@@ -125,4 +125,8 @@ int quartz_ios_renderer_load(const char *base_dir, const char *pack_id);
 // 在系统浏览器（Safari）中打开外部 http/https 链接（微软一键登录验证页）。返回 1 = 已派发。
 int quartz_ios_open_url(const char *url);
 
+// 获取 iOS 系统首选语言标签（[NSLocale preferredLanguages].firstObject，如 zh-Hans-CN / zh-Hant-HK）。
+// 返回 0 = 成功；-1 = 失败。
+int quartz_ios_preferred_locale(char *out_buf, int out_len);
+
 NS_ASSUME_NONNULL_END

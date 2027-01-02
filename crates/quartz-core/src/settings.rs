@@ -74,6 +74,12 @@ pub struct Settings {
     /// v0.2.96：JVM 自动调优档位（"auto" | "low_mem" | "balanced" | "high_fps"，None = "auto"）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jvm_tune_profile: Option<String>,
+    /// 启动时自动同步游戏语言模式（"launcher" | "system" | "off"，None = "launcher"）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_lang_sync: Option<String>,
+    /// 匿名使用数据统计开关（None = 默认开启，可在设置随时关闭）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry_enabled: Option<bool>,
 }
 
 /// 生效的下载并发数：设置 > 自动（数百并发量级，v0.2.66 对齐主流启动器）。
@@ -302,6 +308,39 @@ pub fn set_sensitivity(look: Option<f32>, cursor: Option<f32>) -> Result<Setting
     if let Some(v) = cursor {
         s.cursor_sensitivity = Some(v.clamp(0.2, 3.0));
     }
+    save(&s)?;
+    Ok(s)
+}
+
+/// 生效的游戏语言自动同步模式（"launcher" | "system" | "off"，默认 "launcher"）。
+pub fn effective_game_lang_sync() -> String {
+    match load().game_lang_sync.as_deref() {
+        Some("system") => "system".to_string(),
+        Some("off") => "off".to_string(),
+        _ => "launcher".to_string(),
+    }
+}
+
+pub fn set_game_lang_sync(mode: &str) -> Result<Settings> {
+    let mut s = load();
+    let norm = match mode.trim().to_ascii_lowercase().as_str() {
+        "system" => "system",
+        "off" => "off",
+        _ => "launcher",
+    };
+    s.game_lang_sync = Some(norm.to_string());
+    save(&s)?;
+    Ok(s)
+}
+
+/// 匿名使用数据统计是否开启（默认 true，可在设置关闭）。
+pub fn effective_telemetry_enabled() -> bool {
+    load().telemetry_enabled.unwrap_or(true)
+}
+
+pub fn set_telemetry_enabled(enabled: bool) -> Result<Settings> {
+    let mut s = load();
+    s.telemetry_enabled = Some(enabled);
     save(&s)?;
     Ok(s)
 }

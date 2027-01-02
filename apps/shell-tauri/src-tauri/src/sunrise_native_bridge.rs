@@ -141,8 +141,14 @@ fn android_launch(resources: &str, home: &str, game_dir: &str) -> Result<(), Str
                 .ok()?;
             env.get_string((&tag).into()).ok().map(|s| s.into())
         })();
+        let lang_mode = quartz_core::settings::effective_game_lang_sync();
         if let Some(tag) = locale_tag {
-            quartz_core::lang::ensure_options_lang(game_dir, &quartz_core::lang::mc_lang_code(&tag));
+            let _ = quartz_core::lang::ensure_options_lang_for_version(
+                game_dir,
+                &tag,
+                "26.1",
+                &lang_mode,
+            );
         }
 
         // ② 应用自有类经 context ClassLoader 装载（新 attach 线程的

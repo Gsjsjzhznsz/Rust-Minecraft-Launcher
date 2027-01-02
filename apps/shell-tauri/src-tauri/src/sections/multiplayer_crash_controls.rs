@@ -107,6 +107,8 @@ pub(crate) fn get_settings() -> serde_json::Value {
         "jvmTuneProfile": quartz_core::jvm_tuner::normalize_profile(
             s.jvm_tune_profile.as_deref().unwrap_or("auto"),
         ),
+        "gameLangSync": s.game_lang_sync.clone().unwrap_or_else(|| "launcher".into()),
+        "telemetryEnabled": s.telemetry_enabled.unwrap_or(true),
     })
 }
 

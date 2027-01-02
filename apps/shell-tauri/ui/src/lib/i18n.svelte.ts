@@ -51,6 +51,7 @@ export function detectSystemLang(): ResolvedLang {
     const tag = (raw || "").toLowerCase();
     if (!tag) continue;
     if (tag.startsWith("zh")) {
+      if (tag.includes("hans")) return "zh-CN";
       if (tag.includes("hant") || tag.includes("tw") || tag.includes("hk") || tag.includes("mo")) {
         return "zh-TW";
       }
@@ -94,6 +95,14 @@ export function getLang(): LangPref {
 
 export function getResolvedLang(): ResolvedLang {
   return i18nState.lang;
+}
+
+export function getSystemLocaleTag(): string {
+  if (typeof navigator === "undefined") return "zh-CN";
+  if (Array.isArray(navigator.languages) && navigator.languages.length && navigator.languages[0]) {
+    return navigator.languages[0];
+  }
+  return navigator.language || "zh-CN";
 }
 
 export function getLangLabel(lang: ResolvedLang): string {

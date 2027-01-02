@@ -9,6 +9,8 @@ pub(crate) async fn launch_game(
     version_id: String,
     instance_id: Option<String>,
     quick_play_server: Option<String>,
+    ui_lang: Option<String>,
+    system_lang: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -290,6 +292,110 @@ pub(crate) async fn launch_game(
     }
     std::fs::create_dir_all(&plan.working_dir).ok();
     std::fs::create_dir_all(&plan.natives_dir).ok();
+    // 启动前自动同步游戏语言（覆盖 Android/iOS/桌面端所有 Java 启动链，写入实际 --gameDir 的 options.txt）
+    {
+        let lang_mode = settings::effective_game_lang_sync();
+        if lang_mode != "off" {
+            let native_locale: Option<String> = {
+                #[cfg(target_os = "ios")]
+                {
+                    ios_bridge::preferred_locale()
+                }
+                #[cfg(not(target_os = "ios"))]
+                {
+                    std::env::var("LC_ALL")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty())
+                        .or_else(|| std::env::var("LANG").ok().filter(|v| !v.trim().is_empty()))
+                }
+            };
+            let chosen_tag = if lang_mode == "system" {
+                native_locale
+                    .or_else(|| system_lang.clone())
+                    .or_else(|| ui_lang.clone())
+            } else {
+                ui_lang
+                    .clone()
+                    .or_else(|| system_lang.clone())
+                    .or(native_locale)
+            };
+            if let Some(tag) = chosen_tag {
+                let gdir = plan.working_dir.to_string_lossy().into_owned();
+                if let Some(code) = quartz_core::lang::ensure_options_lang_for_version(
+                    &gdir,
+                    &tag,
+                    &version_id,
+                    &lang_mode,
+                ) {
+                    let msg = format!(
+                        "[quartz] 游戏语言自动同步: {code}（模式: {lang_mode}，版本: {version_id}）"
+                    );
+                    launcher_log(&msg);
+                    let _ = app.emit(
+                        "launch://log",
+                        &LaunchLog {
+                            source: "quartz".into(),
+                            line: msg,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    // 启动前自动执行 Mod 依赖与 MC 版本冲突预检（日志预警，不阻断用户显式启动）
+    {
+        let mods_dir = plan.working_dir.join("mods");
+        if mods_dir.is_dir() {
+            let vid_for_check = version_id.clone();
+            if let Ok(report) = tokio::task::spawn_blocking(move || {
+                quartz_core::mod_manager::preflight_mods(&mods_dir, &vid_for_check)
+            })
+            .await
+            {
+                if !report.ok {
+                    let total_issues = report.missing_dependencies.len()
+                        + report.version_conflicts.len()
+                        + report.duplicate_mod_ids.len();
+                    let summary = format!(
+                        "[quartz] Mod 预检发现 {} 项潜在问题（缺前置 {} / 版本冲突 {} / 重复 ID {}）：",
+                        total_issues,
+                        report.missing_dependencies.len(),
+                        report.version_conflicts.len(),
+                        report.duplicate_mod_ids.len()
+                    );
+                    launcher_log(&summary);
+                    let _ = app.emit(
+                        "launch://log",
+                        &LaunchLog {
+                            source: "quartz".into(),
+                            line: summary,
+                        },
+                    );
+                    for dep in report.missing_dependencies.iter().take(3) {
+                        let line = format!(
+                            "[quartz][mod-preflight] 缺少前置：{} 需要 {} ({})",
+                            dep.mod_name, dep.required_mod_id, dep.version_range
+                        );
+                        launcher_log(&line);
+                        let _ = app.emit("launch://log", &LaunchLog { source: "quartz".into(), line });
+                    }
+                    for vc in report.version_conflicts.iter().take(3) {
+                        let line = format!(
+                            "[quartz][mod-preflight] 版本冲突：{} 要求 MC {}（当前 {}）",
+                            vc.mod_name, vc.expected_mc, vc.actual_mc
+                        );
+                        launcher_log(&line);
+                        let _ = app.emit("launch://log", &LaunchLog { source: "quartz".into(), line });
+                    }
+                    for dup in report.duplicate_mod_ids.iter().take(2) {
+                        let line = format!("[quartz][mod-preflight] 重复 Mod ID：{dup}");
+                        launcher_log(&line);
+                        let _ = app.emit("launch://log", &LaunchLog { source: "quartz".into(), line });
+                    }
+                }
+            }
+        }
+    }
     // 启动前自动备份最近游玩的世界存档（最多最近 3 个世界、每个保留最近 3 份，超大世界自动跳过）
     {
         let saves_dir = plan.working_dir.join("saves");

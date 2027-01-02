@@ -555,6 +555,8 @@ pub fn run() {
             proxy_icon,
             save_version_isolation,
             save_skip_integrity_check,
+            save_game_lang_sync,
+            save_telemetry_enabled,
             save_upscale_settings,
             save_download_threads,
             get_default_skins,

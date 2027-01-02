@@ -152,7 +152,93 @@ struct MrUpdateVersion {
     files: Vec<MrUpdateFile>,
 }
 
-/// 批量调用 Modrinth `POST /v2/version_files/update` 检查可升级模组。
+/// 计算 CurseForge 标准 MurmurHash2 Fingerprint（跳过 0x09/0x0a/0x0d/0x20 空白字节，seed = 1）。
+pub fn cf_murmur2_hash(bytes: &[u8]) -> u32 {
+    const M: u32 = 0x5bd1e995;
+    const R: u32 = 24;
+    let filtered: Vec<u8> = bytes
+        .iter()
+        .copied()
+        .filter(|b| !matches!(b, 0x09 | 0x0a | 0x0d | 0x20))
+        .collect();
+    let len = filtered.len();
+    let mut h: u32 = 1 ^ (len as u32);
+    let mut i = 0;
+    while i + 4 <= len {
+        let mut k = u32::from_le_bytes([
+            filtered[i],
+            filtered[i + 1],
+            filtered[i + 2],
+            filtered[i + 3],
+        ]);
+        k = k.wrapping_mul(M);
+        k ^= k >> R;
+        k = k.wrapping_mul(M);
+        h = h.wrapping_mul(M);
+        h ^= k;
+        i += 4;
+    }
+    let rem = len - i;
+    if rem == 3 {
+        h ^= (filtered[i + 2] as u32) << 16;
+    }
+    if rem >= 2 {
+        h ^= (filtered[i + 1] as u32) << 8;
+    }
+    if rem >= 1 {
+        h ^= filtered[i] as u32;
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    h
+}
+
+#[derive(Deserialize)]
+struct CfFpResp {
+    data: Option<CfFpData>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFpData {
+    #[serde(default)]
+    exact_matches: Vec<CfFpMatch>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFpMatch {
+    id: u64,
+    file: CfFpFile,
+    #[serde(default)]
+    latest_files: Vec<CfFpFile>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFpFile {
+    id: u64,
+    #[serde(default)]
+    file_name: String,
+    #[serde(default)]
+    file_length: u64,
+    #[serde(default)]
+    download_url: Option<String>,
+    #[serde(default)]
+    file_date: Option<String>,
+    #[serde(default)]
+    file_fingerprint: u32,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    hashes: Vec<CfFpHash>,
+}
+#[derive(Deserialize)]
+struct CfFpHash {
+    algo: u8,
+    value: String,
+}
+
+/// 批量调用 Modrinth `POST /v2/version_files/update` 检查可升级模组，未命中项自动回退 CurseForge Fingerprint 查新。
 pub async fn check_mod_updates(
     mods_dir: &Path,
     mc_version: &str,
@@ -222,11 +308,13 @@ pub async fn check_mod_updates(
         .await
         .map_err(|e| Error::Other(format!("解析 Modrinth 查新响应失败：{e}")))?;
 
+    let mut matched_files: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut updates = Vec::new();
     for (old_sha1, ver) in map {
         let Some(old_name) = hash_to_file.get(&old_sha1) else {
             continue;
         };
+        matched_files.insert(old_name.clone());
         let primary = ver
             .files
             .iter()
@@ -258,6 +346,79 @@ pub async fn check_mod_updates(
             date_published: ver.date_published.unwrap_or_default(),
         });
     }
+    // 对 Modrinth 未命中的 Mod，走 CurseForge MurmurHash2 Fingerprint（MCIM 镜像免 key，有官方 key 时优先官方）
+    let mut fp_to_info: HashMap<u32, (String, String)> = HashMap::new();
+    let mut fps: Vec<u32> = Vec::new();
+    for jar in &jars {
+        let Some(name) = jar.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if matched_files.contains(name) {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(jar) {
+            let fp = cf_murmur2_hash(&bytes);
+            let sha1 = sha1_file_hex(jar).unwrap_or_default();
+            fp_to_info.insert(fp, (name.to_string(), sha1));
+            fps.push(fp);
+        }
+    }
+    if !fps.is_empty() {
+        let api_key = crate::settings::load().curseforge_api_key;
+        let (cf_url, use_key) = match api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            Some(k) => ("https://api.curseforge.com/v1/fingerprints/432", Some(k)),
+            None => ("https://mod.mcimirror.top/curseforge/v1/fingerprints/432", None),
+        };
+        let mut req = client.post(cf_url).json(&serde_json::json!({ "fingerprints": fps }));
+        if let Some(k) = use_key {
+            req = req.header("x-api-key", k);
+        }
+        if let Ok(cf_resp) = req.send().await {
+            if cf_resp.status().is_success() {
+                if let Ok(parsed) = cf_resp.json::<CfFpResp>().await {
+                    if let Some(data) = parsed.data {
+                        for m in data.exact_matches {
+                            let Some((old_name, old_sha1)) = fp_to_info.get(&m.file.file_fingerprint) else {
+                                continue;
+                            };
+                            let candidate = m
+                                .latest_files
+                                .iter()
+                                .filter(|f| {
+                                    f.id != m.file.id
+                                        && f.download_url.as_deref().map(|u| !u.is_empty()).unwrap_or(false)
+                                        && (mc_version.is_empty()
+                                            || f.game_versions.iter().any(|gv| gv == mc_version))
+                                })
+                                .max_by_key(|f| f.id);
+                            if let Some(latest) = candidate {
+                                let latest_sha1 = latest
+                                    .hashes
+                                    .iter()
+                                    .find(|h| h.algo == 1)
+                                    .map(|h| h.value.clone())
+                                    .unwrap_or_default();
+                                updates.push(ModUpdateItem {
+                                    file_name: old_name.clone(),
+                                    current_sha1: old_sha1.clone(),
+                                    project_id: format!("cf:{}", m.id),
+                                    latest_version_id: latest.id.to_string(),
+                                    latest_version_number: latest.file_name.clone(),
+                                    latest_file_name: latest.file_name.clone(),
+                                    download_url: latest.download_url.clone().unwrap_or_default(),
+                                    latest_sha1,
+                                    file_size: latest.file_length,
+                                    changelog: "CurseForge 更新".into(),
+                                    date_published: latest.file_date.clone().unwrap_or_default(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     updates.sort_by(|a, b| a.file_name.cmp(&b.file_name));
     Ok(updates)
 }
@@ -915,6 +1076,41 @@ versionRange="[1.0,)"
             .any(|d| d.mod_id == "create" && d.required_mod_id == "flywheel"));
         assert_eq!(report.version_conflicts.len(), 1);
         assert_eq!(report.version_conflicts[0].mod_id, "iris");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cf_murmur2_hash_ignores_whitespace_and_is_deterministic() {
+        let a = cf_murmur2_hash(b"hello world\r\n\t");
+        let b = cf_murmur2_hash(b"helloworld");
+        assert_eq!(a, b);
+        assert_ne!(a, 0);
+    }
+
+    #[test]
+    fn preflight_detects_duplicate_ids_and_forge_mods_toml_conflict() {
+        let dir = std::env::temp_dir().join(format!("qz-mod-pf-dup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let toml_v1 = r#"
+[[mods]]
+modId="jei"
+displayName="JEI"
+version="15.0.0"
+
+[[dependencies.jei]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.20.2)"
+"#;
+        make_jar(&dir.join("jei-a.jar"), "META-INF/mods.toml", toml_v1);
+        make_jar(&dir.join("jei-b.jar"), "META-INF/mods.toml", toml_v1);
+
+        let report = preflight_mods(&dir, "1.21.4");
+        assert!(!report.ok);
+        assert!(report.duplicate_mod_ids.contains(&"jei".to_string()));
+        assert!(!report.version_conflicts.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

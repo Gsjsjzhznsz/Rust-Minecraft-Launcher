@@ -50,6 +50,21 @@ extern "C" {
     // v0.2.55：连续 VA 预检（Prisma validateVirtualMemorySpace 同款，ObjC 侧实现）
     fn quartz_ios_validate_va_space(mb: c_int) -> c_int;
     fn quartz_ios_needs_mirrored_codecache() -> c_int;
+    fn quartz_ios_preferred_locale(out_buf: *mut c_char, out_len: c_int) -> c_int;
+}
+
+/// 读取 iOS 系统首选语言标签（如 `zh-Hans-CN` / `zh-Hant-HK` / `en-US`）。
+pub fn preferred_locale() -> Option<String> {
+    let mut buf = vec![0i8; 128];
+    let rc = unsafe { quartz_ios_preferred_locale(buf.as_mut_ptr() as *mut c_char, 128) };
+    if rc != 0 {
+        return None;
+    }
+    let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr() as *const c_char) }
+        .to_string_lossy()
+        .trim()
+        .to_string();
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// ObjC 桥探测结果（quartz_ios_probe_environment 的 JSON）。

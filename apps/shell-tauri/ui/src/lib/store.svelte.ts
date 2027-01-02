@@ -1,3 +1,4 @@
+import { getResolvedLang, getSystemLocaleTag } from "./i18n.svelte";
 /* Quartz 全局状态与动作 —— Svelte 5 runes 版（自旧 main.ts 1:1 移植全部逻辑） */
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -1251,6 +1252,8 @@ export const settingsState = $state({
   jvmAutoTune: true as boolean,
   jvmTuneProfile: "auto" as JvmTuneProfile,
   jvmTunePreview: null as JvmTunePreview | null,
+  gameLangSync: "launcher" as "launcher" | "system" | "off",
+  telemetryEnabled: true as boolean,
 });
 
 async function loadSettings() {
@@ -1269,6 +1272,8 @@ async function loadSettings() {
     }
     settingsState.jvmAutoTune = s.jvmAutoTune ?? true;
     settingsState.jvmTuneProfile = s.jvmTuneProfile ?? "auto";
+    settingsState.gameLangSync = s.gameLangSync ?? "launcher";
+    settingsState.telemetryEnabled = s.telemetryEnabled ?? true;
     void refreshJvmTunePreview();
   } catch (e) {
     toast(String(e), "err");
@@ -1374,6 +1379,33 @@ export async function saveVersionIsolation(on: boolean) {
       on
         ? "版本隔离已开启：每个版本的存档/模组/配置独立（下次启动生效）"
         : "版本隔离已关闭：各版本共用 .minecraft 存档/模组",
+      "ok",
+    );
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function saveGameLangSync(mode: "launcher" | "system" | "off") {
+  try {
+    await invoke("save_game_lang_sync", { mode });
+    settingsState.gameLangSync = mode;
+    const label =
+      mode === "launcher" ? "跟随启动器语言" : mode === "system" ? "跟随系统语言" : "关闭";
+    toast(`游戏语言自动同步已设为：${label}`, "ok");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+export async function saveTelemetryEnabled(on: boolean) {
+  try {
+    await invoke("save_telemetry_enabled", { on });
+    settingsState.telemetryEnabled = on;
+    toast(
+      on
+        ? "已开启匿名使用数据统计（不含任何账号或隐私信息）"
+        : "已关闭匿名使用数据统计",
       "ok",
     );
   } catch (e) {
@@ -1560,6 +1592,8 @@ async function doLaunch(versionId: string, quickPlayServer?: string) {
       versionId,
       instanceId: instancesState.selectedId || null,
       quickPlayServer: quickPlayServer ?? null,
+      uiLang: getResolvedLang(),
+      systemLang: getSystemLocaleTag(),
     });
     setLaunchBadge("运行中", "ok");
     launchState.stopVisible = true;

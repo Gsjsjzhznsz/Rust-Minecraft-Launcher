@@ -128,6 +128,8 @@ export type SettingsInfo = {
   upscale?: UpscaleConfig;
   jvmAutoTune?: boolean;
   jvmTuneProfile?: JvmTuneProfile;
+  gameLangSync?: "launcher" | "system" | "off";
+  telemetryEnabled?: boolean;
 };
 export type AssetsStatus = {
   indexPresent: boolean;
