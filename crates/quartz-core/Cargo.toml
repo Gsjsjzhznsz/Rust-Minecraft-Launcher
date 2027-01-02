@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+uipack = []
+
 [dependencies]
 quartz-upscale = { path = "../quartz-upscale" }
 serde.workspace = true

@@ -10,7 +10,7 @@ name = "qz"
 path = "src/main.rs"
 
 [dependencies]
-quartz-core = { path = "../quartz-core" }
+quartz-core = { path = "../quartz-core", features = ["uipack"] }
 clap.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

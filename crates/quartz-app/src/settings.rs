@@ -261,25 +261,3 @@ pub async fn lwjgl_download(sink: &dyn EventSink) -> Result<Value, String> {
     }))
 }
 
-pub fn horizon_status() -> Value {
-    let st = quartz_core::horizon::status();
-    serde_json::to_value(st).unwrap_or_else(|_| json!({ "installed": false }))
-}
-
-pub async fn horizon_download(sink: &dyn EventSink) -> Result<Value, String> {
-    let client = quartz_core::meta::http_client();
-    quartz_core::horizon::download_bundle(&client, |done, total| {
-        let percent = if total > 0 {
-            (done as f64 / total as f64) * 100.0
-        } else {
-            0.0
-        };
-        sink.emit(
-            "horizon://progress",
-            json!({ "downloaded": done, "total": total, "percent": percent }),
-        );
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(horizon_status())
-}
