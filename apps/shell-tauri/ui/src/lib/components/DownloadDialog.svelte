@@ -26,7 +26,7 @@
     platform: AddonPlatform;
     hit: SearchHit;
     version: ProjectVersion;
-    depMeta?: Record<string, { title: string; icon: string | null; fileId?: string }>;
+    depMeta?: Record<string, { title: string; icon: string | null; fileId?: string; versionName?: string; loading?: boolean }>;
     onClose: () => void;
     onConfirm: (plan: AddonInstallPlan) => void;
   } = $props();
@@ -34,7 +34,34 @@
   const isCf = $derived(platform === "curseforge");
   const isModpack = $derived(kind === "modpack");
   /* 整合包内置模组由 .mrpack/manifest 自行管理，不在对话框展示 Modrinth 原始依赖 ID 列表 */
-  const hasDeps = $derived(!isModpack && version.dependencies.length > 0);
+  /* 规范化并去重依赖：严格区分 required / optional / incompatible，过滤已内置的 embedded */
+  const normalizedDeps = $derived.by(() => {
+    const rank: Record<string, number> = { required: 3, optional: 2, incompatible: 1 };
+    const map = new Map<string, ProjectVersion["dependencies"][number]>();
+    for (const d of version.dependencies) {
+      if (d.dependency_type === "embedded") continue;
+      if (
+        d.dependency_type !== "required" &&
+        d.dependency_type !== "optional" &&
+        d.dependency_type !== "incompatible"
+      ) {
+        continue;
+      }
+      const k = d.project_id ? `p:${d.project_id}` : d.version_id ? `v:${d.version_id}` : "";
+      if (!k) continue;
+      const prev = map.get(k);
+      if (!prev || (rank[d.dependency_type] ?? 0) > (rank[prev.dependency_type] ?? 0)) {
+        map.set(k, d);
+      }
+    }
+    return [...map.values()];
+  });
+  const requiredDeps = $derived(normalizedDeps.filter((d) => d.dependency_type === "required"));
+  const optionalDeps = $derived(normalizedDeps.filter((d) => d.dependency_type === "optional"));
+  const incompatibleDeps = $derived(normalizedDeps.filter((d) => d.dependency_type === "incompatible"));
+  const hasDeps = $derived(
+    !isModpack && (requiredDeps.length > 0 || optionalDeps.length > 0 || incompatibleDeps.length > 0),
+  );
   const PLATFORM_NAMES: Record<AddonPlatform, string> = {
     java_aggregate: "Java 聚合",
     rust_aggregate: "Rust MC 聚合",
@@ -127,7 +154,8 @@
     if (depsSeeded.v !== key) {
       depsSeeded.v = key;
       for (const k of Object.keys(depChecked)) delete depChecked[k];
-      for (const d of version.dependencies) {
+      for (const d of normalizedDeps) {
+        if (d.dependency_type === "incompatible") continue;
         const pid = d.project_id ?? "";
         const installed = pid ? isAddonInstalled(platform, pid) : false;
         depChecked[d.version_id ?? `p:${pid}`] =
@@ -136,8 +164,6 @@
     }
   });
 
-  const requiredDeps = $derived(version.dependencies.filter((d) => d.dependency_type === "required"));
-  const optionalDeps = $derived(version.dependencies.filter((d) => d.dependency_type !== "required"));
   const checkedDepCount = $derived(Object.values(depChecked).filter(Boolean).length);
 
   function submit() {
@@ -159,8 +185,9 @@
     /* MR：勾选依赖的 version_id 列表；CF：勾选依赖的 {projectId,fileId} 列表 */
     const depVersionIds: string[] = [];
     const depFiles: { projectId: string; fileId: string }[] = [];
+    const selectableDeps = [...requiredDeps, ...optionalDeps];
     if (isCf) {
-      for (const d of version.dependencies) {
+      for (const d of selectableDeps) {
         const key = d.version_id ?? `p:${d.project_id}`;
         if (depChecked[key] && d.project_id) {
           /* CF 依赖 = 其项目下解析到的最新文件（ModrinthPanel resolveDepMeta
@@ -170,7 +197,7 @@
         }
       }
     } else {
-      for (const d of version.dependencies) {
+      for (const d of selectableDeps) {
         const key = d.version_id ?? `p:${d.project_id}`;
         if (depChecked[key] && d.version_id) depVersionIds.push(d.version_id);
       }
@@ -190,7 +217,16 @@
 
   function depTitle(pid: string | null): string {
     if (!pid) return "未知依赖";
-    return depMeta[pid]?.title ?? pid;
+    const meta = depMeta[pid];
+    if (meta?.loading) return "正在解析依赖名称…";
+    if (meta?.title) return meta.title;
+    return `项目 #${pid}`;
+  }
+  function depSub(d: ProjectVersion["dependencies"][number], label: string): string {
+    const meta = d.project_id ? depMeta[d.project_id] : undefined;
+    if (meta?.versionName) return `${label} · ${meta.versionName}`;
+    if (d.file_name) return `${label} · ${d.file_name}`;
+    return `${label} · 自动匹配版本`;
   }
   function depInstalled(pid: string | null): boolean {
     return !!pid && isAddonInstalled(platform, pid);
@@ -323,7 +359,7 @@
                   <span class="dlg-check" aria-hidden="true">{depChecked[key] ? "✓" : ""}</span>
                   <span class="dlg-item-main">
                     <span class="dlg-item-name">{depTitle(d.project_id)}</span>
-                    <span class="dlg-item-sub">必选 · {d.version_id ? `版本 ${d.version_id}` : "由平台解析"}</span>
+                    <span class="dlg-item-sub">{depSub(d, "必选")}</span>
                   </span>
                   {#if depInstalled(d.project_id)}<span class="badge badge-ok">已安装</span>{/if}
                 </button>
@@ -341,10 +377,23 @@
                   <span class="dlg-check" aria-hidden="true">{depChecked[key] ? "✓" : ""}</span>
                   <span class="dlg-item-main">
                     <span class="dlg-item-name">{depTitle(d.project_id)}</span>
-                    <span class="dlg-item-sub">可选</span>
+                    <span class="dlg-item-sub">{depSub(d, "可选")}</span>
                   </span>
                   {#if depInstalled(d.project_id)}<span class="badge badge-ok">已安装</span>{/if}
                 </button>
+              {/each}
+            {/if}
+            {#if incompatibleDeps.length > 0}
+              <div class="dlg-group">不兼容模组（注意避开冲突）</div>
+              {#each incompatibleDeps as d (d.version_id ?? d.project_id)}
+                <div class="dlg-item" style="opacity:0.78;cursor:default">
+                  <span class="dlg-check" aria-hidden="true">!</span>
+                  <span class="dlg-item-main">
+                    <span class="dlg-item-name">{depTitle(d.project_id)}</span>
+                    <span class="dlg-item-sub">冲突 · 请勿同时启用</span>
+                  </span>
+                  {#if depInstalled(d.project_id)}<span class="badge badge-warn">本地已装</span>{/if}
+                </div>
               {/each}
             {/if}
           </div>

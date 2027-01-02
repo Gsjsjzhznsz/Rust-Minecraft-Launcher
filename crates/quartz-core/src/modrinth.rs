@@ -272,6 +272,7 @@ pub struct GalleryItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ProjectDetail {
+    #[serde(alias = "id")]
     pub project_id: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub slug: String,
@@ -625,6 +626,24 @@ pub async fn download_mrpack(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_detail_deserializes_modrinth_v2_id_field() {
+        let json = r###"{
+            "id": "AANobbMI",
+            "slug": "sodium",
+            "title": "Sodium",
+            "description": "The fastest and most compatible rendering optimization mod for Minecraft.",
+            "body": "## Sodium",
+            "icon_url": "https://cdn.modrinth.com/data/AANobbMI/icon.png",
+            "gallery": [{"url": "https://cdn.modrinth.com/data/AANobbMI/1.webp", "title": null, "description": null}],
+            "downloads": 123456
+        }"###;
+        let detail: super::ProjectDetail = serde_json::from_str(json).expect("deserialize ProjectDetail");
+        assert_eq!(detail.project_id, "AANobbMI");
+        assert_eq!(detail.title, "Sodium");
+        assert_eq!(detail.gallery.len(), 1);
+    }
+
     use super::*;
 
     #[test]
