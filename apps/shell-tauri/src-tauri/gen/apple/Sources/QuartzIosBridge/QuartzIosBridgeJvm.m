@@ -240,6 +240,8 @@ typedef void *(*qz_fn_SDL_CreateWindow)(const char *, int, int, uint64_t);
 typedef void *(*qz_fn_SDL_CreateWindowWithProperties)(uint32_t);
 typedef bool (*qz_fn_SDL_GL_SetAttribute)(int, int);
 typedef void *(*qz_fn_SDL_GL_CreateContext)(void *);
+typedef bool (*qz_fn_SDL_GL_MakeCurrent)(void *, void *);
+typedef bool (*qz_fn_SDL_GL_DestroyContext)(void *);
 typedef const char *(*qz_fn_SDL_GetError)(void);
 typedef void (*qz_fn_SDL_DestroyWindow)(void *);
 typedef void *(*qz_fn_SDL_GetWindowFromEvent)(const void *);
@@ -295,6 +297,8 @@ static qz_fn_SDL_CreateWindow gQzRealSdlCreateWindow = NULL;
 static qz_fn_SDL_CreateWindowWithProperties gQzRealSdlCreateWindowWithProps = NULL;
 static qz_fn_SDL_GL_SetAttribute gQzRealSdlGLSetAttribute = NULL;
 static qz_fn_SDL_GL_CreateContext gQzRealSdlGLCreateContext = NULL;
+static qz_fn_SDL_GL_MakeCurrent gQzRealSdlGLMakeCurrent = NULL;
+static qz_fn_SDL_GL_DestroyContext gQzRealSdlGLDestroyContext = NULL;
 static qz_fn_SDL_GetError gQzRealSdlGetError = NULL;
 static int gQzSdlGlMajor = 0;
 static int gQzSdlGlMinor = 0;
@@ -474,34 +478,92 @@ static bool qz_hook_SDL_GL_SetAttribute(int attr, int value) {
     return gQzRealSdlGLSetAttribute ? gQzRealSdlGLSetAttribute(attr, value) : false;
 }
 
+static void *qz_sdl_gl_create_context_try(void *window) {
+    @try {
+        return gQzRealSdlGLCreateContext(window);
+    } @catch (NSException *ex) {
+        QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext NSException: %@ - %@", ex.name, ex.reason);
+        return NULL;
+    }
+}
+
 static void *qz_hook_SDL_GL_CreateContext(void *window) {
     if (!gQzRealSdlGLCreateContext) return NULL;
-    void *ctx = gQzRealSdlGLCreateContext(window);
-    if (!ctx && gQzRealSdlGLSetAttribute) {
-        const char *err = gQzRealSdlGetError ? gQzRealSdlGetError() : "unknown";
-        QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext failed (%d.%d profile=%d): %s; retrying ES 3.2 -> ES 3.0",
-             gQzSdlGlMajor, gQzSdlGlMinor, gQzSdlGlProfile, err ? err : "unknown");
-        // Retry ES 3.2
-        gQzRealSdlGLSetAttribute(21, 4);
-        gQzRealSdlGLSetAttribute(17, 3);
-        gQzRealSdlGLSetAttribute(18, 2);
-        ctx = gQzRealSdlGLCreateContext(window);
-        if (!ctx) {
-            // Retry ES 3.0
-            gQzRealSdlGLSetAttribute(18, 0);
-            ctx = gQzRealSdlGLCreateContext(window);
+    if (!gQzRealSdlGetError) {
+        void *h = gQzSdlHandle ? gQzSdlHandle : RTLD_DEFAULT;
+        gQzRealSdlGetError = (qz_fn_SDL_GetError)dlsym(h, "SDL_GetError");
+    }
+    if (!gQzRealSdlGLMakeCurrent) {
+        void *h = gQzSdlHandle ? gQzSdlHandle : RTLD_DEFAULT;
+        gQzRealSdlGLMakeCurrent = (qz_fn_SDL_GL_MakeCurrent)dlsym(h, "SDL_GL_MakeCurrent");
+    }
+
+    // SDL3 UIKit_GL_CreateContext creates/attaches SDL_uikitopenglview (UIView/CAEAGLLayer),
+    // which throws NSInternalInconsistencyException ("Call must be made on main thread")
+    // when invoked from Java's Render thread on iOS 26/27. Run creation on main thread,
+    // unbind from main thread, and bind to the calling Render thread immediately after.
+    BOOL callerIsMain = [NSThread isMainThread];
+    __block void *ctx = NULL;
+    void (^createBlock)(void) = ^{
+        ctx = qz_sdl_gl_create_context_try(window);
+        if (!ctx && gQzRealSdlGLSetAttribute) {
+            const char *err = gQzRealSdlGetError ? gQzRealSdlGetError() : "unknown";
+            QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext failed (%d.%d profile=%d): %s; retrying ES 3.2 -> ES 3.0",
+                 gQzSdlGlMajor, gQzSdlGlMinor, gQzSdlGlProfile, err ? err : "unknown");
+            // Retry ES 3.2
+            gQzRealSdlGLSetAttribute(21, 4);
+            gQzRealSdlGLSetAttribute(17, 3);
+            gQzRealSdlGLSetAttribute(18, 2);
+            ctx = qz_sdl_gl_create_context_try(window);
+            if (!ctx) {
+                // Retry ES 3.0 (native iOS EAGL3 max minor is 0)
+                gQzRealSdlGLSetAttribute(18, 0);
+                ctx = qz_sdl_gl_create_context_try(window);
+            }
+            if (ctx) {
+                QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext retry SUCCEEDED (ctx=%p)", ctx);
+            } else {
+                const char *err2 = gQzRealSdlGetError ? gQzRealSdlGetError() : "unknown";
+                QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext retry FAILED: %s", err2 ? err2 : "unknown");
+            }
+        } else if (ctx) {
+            QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext OK (ctx=%p, %d.%d profile=%d)",
+                 ctx, gQzSdlGlMajor, gQzSdlGlMinor, gQzSdlGlProfile);
         }
-        if (ctx) {
-            QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext retry SUCCEEDED (ctx=%p)", ctx);
-        } else {
-            const char *err2 = gQzRealSdlGetError ? gQzRealSdlGetError() : "unknown";
-            QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext retry FAILED: %s", err2 ? err2 : "unknown");
+        if (ctx && !callerIsMain && gQzRealSdlGLMakeCurrent) {
+            gQzRealSdlGLMakeCurrent(window, NULL);
         }
-    } else if (ctx) {
-        QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext OK (ctx=%p, %d.%d profile=%d)",
-             ctx, gQzSdlGlMajor, gQzSdlGlMinor, gQzSdlGlProfile);
+    };
+
+    if (callerIsMain) {
+        createBlock();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), createBlock);
+        if (ctx && gQzRealSdlGLMakeCurrent) {
+            bool ok = gQzRealSdlGLMakeCurrent(window, ctx);
+            QLOG(@"[QuartzSdlHook] SDL_GL_MakeCurrent(caller thread) -> %s", ok ? "OK" : "FAILED");
+        }
     }
     return ctx;
+}
+
+static bool qz_hook_SDL_GL_DestroyContext(void *context) {
+    if (!gQzRealSdlGLDestroyContext) return false;
+    __block bool ok = false;
+    void (^destroyBlock)(void) = ^{
+        @try {
+            ok = gQzRealSdlGLDestroyContext(context);
+        } @catch (NSException *ex) {
+            QLOG(@"[QuartzSdlHook] SDL_GL_DestroyContext NSException: %@ - %@", ex.name, ex.reason);
+            ok = false;
+        }
+    };
+    if ([NSThread isMainThread]) {
+        destroyBlock();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), destroyBlock);
+    }
+    return ok;
 }
 
 static void *qz_hook_SDL_CreateWindow(const char *title, int w, int h, uint64_t flags) {
@@ -952,7 +1014,12 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     if (strcmp(name, "SDL_GL_CreateContext") == 0) {
         if (!gQzRealSdlGLCreateContext) gQzRealSdlGLCreateContext = (qz_fn_SDL_GL_CreateContext)real;
         if (!gQzRealSdlGetError && gQzSdlHandle) gQzRealSdlGetError = (qz_fn_SDL_GetError)dlsym(gQzSdlHandle, "SDL_GetError");
+        if (!gQzRealSdlGLMakeCurrent && gQzSdlHandle) gQzRealSdlGLMakeCurrent = (qz_fn_SDL_GL_MakeCurrent)dlsym(gQzSdlHandle, "SDL_GL_MakeCurrent");
         return (void *)qz_hook_SDL_GL_CreateContext;
+    }
+    if (strcmp(name, "SDL_GL_DestroyContext") == 0) {
+        if (!gQzRealSdlGLDestroyContext) gQzRealSdlGLDestroyContext = (qz_fn_SDL_GL_DestroyContext)real;
+        return (void *)qz_hook_SDL_GL_DestroyContext;
     }
     if (strcmp(name, "SDL_CreateWindow") == 0) {
         if (!gQzRealSdlCreateWindow) gQzRealSdlCreateWindow = (qz_fn_SDL_CreateWindow)real;
