@@ -3,7 +3,7 @@ name = "quartz-ios-host"
 description = "Quartz iOS Rust-first MCJE host: Prisma2 glue contracts in Rust"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0"
 
 [lib]
 name = "quartz_ios_host"

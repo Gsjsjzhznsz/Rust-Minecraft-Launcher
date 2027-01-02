@@ -3,7 +3,7 @@ name = "quartz-bridge"
 description = "Quartz 游戏显示桥（Rust 重构 Pojav C 桥）：GLFW 函数表 + 输入事件队列 + EGL/ANativeWindow 接线"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0"
 
 [lib]
 name = "quartz_bridge"

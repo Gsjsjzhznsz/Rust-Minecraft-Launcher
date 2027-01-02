@@ -11,7 +11,7 @@ members = ["."]
 name = "sunrise-embed"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0"
 description = "Sunrise 26.3 引擎进程内宿主（阶段二）：无窗口、无 winit 循环，外部 SurfaceTarget（iOS CAMetalLayer / Android Surface）+ 触屏合成输入。引擎代码为 PolyForm Shield + Sunrise Additional Terms 的上游 submodule（third_party/sunrise，补丁公开保持自由），本 crate 为宿主胶水。"
 
 [lib]
