@@ -682,30 +682,56 @@ pub fn launch_in_process(
             ];
             let extra_refs: Vec<(&str, &str)> =
                 extra.iter().map(|(a, b)| (*a, b.as_str())).collect();
-            let analysis = quartz_core::crash::analyze(
-                rc,
+            let user_stopped = IOS_STOP_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst);
+            let analysis = quartz_core::crash::analyze_with_options(
+                if user_stopped { 0 } else { rc },
                 &version_id,
                 &game_log,
                 &format!("[quartz] quartz_ios_launch_game rc={rc} diag={diag}"),
                 &extra_refs,
                 log_file_name.as_deref(),
+                user_stopped,
             );
             analysis_headline = Some(analysis.headline.clone());
             analysis_severity = Some(quartz_core::crash::severity_tag(&analysis.severity));
-            match quartz_core::crash::write_report(&analysis) {
-                Ok(id) => analysis_id = Some(id),
-                Err(e) => {
-                    let _ = app.emit(
-                        "launch://log",
-                        &LaunchLog {
-                            source: "quartz".into(),
-                            line: format!("[quartz] 崩溃报告落盘失败：{e}"),
-                        },
-                    );
-                }
-            }
             quartz_core::crash::mark_session_clean_exit();
-            let _ = app.emit("crash://report", &analysis);
+            let is_real_crash = !user_stopped
+                && matches!(
+                    analysis.severity,
+                    quartz_core::crash::Severity::Fatal | quartz_core::crash::Severity::Error
+                );
+            if is_real_crash {
+                match quartz_core::crash::write_report(&analysis) {
+                    Ok(id) => analysis_id = Some(id),
+                    Err(e) => {
+                        let _ = app.emit(
+                            "launch://log",
+                            &LaunchLog {
+                                source: "quartz".into(),
+                                line: format!("[quartz] 崩溃报告落盘失败：{e}"),
+                            },
+                        );
+                    }
+                }
+                let _ = app.emit("crash://report", &analysis);
+                let rule_id = analysis
+                    .findings
+                    .iter()
+                    .find(|f| f.severity >= quartz_core::crash::Severity::Error)
+                    .map(|f| f.rule_id.clone())
+                    .unwrap_or_else(|| format!("ios_rc_{rc}"));
+                let sev_str = quartz_core::crash::severity_tag(&analysis.severity);
+                let mc_ver = version_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = quartz_core::telemetry::report_crash(
+                        "ios_java_crash",
+                        &rule_id,
+                        &sev_str,
+                        &mc_ver,
+                    )
+                    .await;
+                });
+            }
         }
         let _ = app.emit(
             "launch://exit",
@@ -759,7 +785,10 @@ pub fn jre_root_for(java_major: u32) -> std::path::PathBuf {
 
 /// iOS 端停止游戏：同进程 JVM 无法 SIGKILL（会带走启动器），M-i0 返回未支持；
 /// M-i1 接 exit 抑制 + MC 优雅退出通道后实现真停止。
+static IOS_STOP_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn stop_game() -> Result<bool, String> {
+    IOS_STOP_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
     let rc = unsafe { quartz_ios_stop_game() };
     Ok(rc != 0)
 }

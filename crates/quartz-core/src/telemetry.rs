@@ -14,7 +14,14 @@ use std::path::PathBuf;
 pub const ENDPOINT: &str = "https://feedback.mysv.dpdns.org/ingest";
 
 /// 客户端匿名写入令牌（非账户密钥，仅限 `/ingest` 写入）。
-const INGEST_TOKEN: &str = "ift_f77e964eb0a93b85ed84c3c88a295f3fcf8bc66fe88c0fd8";
+/// 支持通过编译期环境变量 `QUARTZ_TELEMETRY_TOKEN` 覆盖为 IndieFeedback 后台为 `quartz` 项目签发的专用令牌。
+const DEFAULT_INGEST_TOKEN: &str = "ift_f77e964eb0a93b85ed84c3c88a295f3fcf8bc66fe88c0fd8";
+
+fn ingest_token() -> &'static str {
+    option_env!("QUARTZ_TELEMETRY_TOKEN")
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(DEFAULT_INGEST_TOKEN)
+}
 
 /// 离线队列容量上限（先进先出，超出裁剪最旧）。
 const MAX_QUEUE_FILES: usize = 20;
@@ -105,6 +112,7 @@ fn common_fields() -> serde_json::Map<String, Value> {
     let arch = std::env::consts::ARCH;
     let mut m = serde_json::Map::new();
     m.insert("app".into(), json!("quartz"));
+    m.insert("project".into(), json!("quartz"));
     m.insert("appVersion".into(), json!(ver));
     m.insert("appBuild".into(), json!(ver));
     m.insert("buildTag".into(), json!(format!("quartz-{os}-{arch}")));
@@ -225,8 +233,8 @@ async fn post_json(client: &reqwest::Client, payload: &Value, queue_on_failure: 
     let resp = client
         .post(ENDPOINT)
         .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {INGEST_TOKEN}"))
-        .header("X-IndieFeedback-Token", INGEST_TOKEN)
+        .header("Authorization", format!("Bearer {}", ingest_token()))
+        .header("X-IndieFeedback-Token", ingest_token())
         .body(body.clone())
         .send()
         .await;
