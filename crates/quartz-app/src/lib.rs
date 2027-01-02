@@ -17,7 +17,6 @@ pub mod instances;
 pub mod ios;
 pub mod launch;
 pub mod modpacks;
-pub mod multiplayer;
 pub mod servers;
 pub mod settings;
 
@@ -145,12 +144,6 @@ pub const CAPABILITIES: &[&str] = &[
     "controls.import",
     "controls.repo_list",
     "controls.repo_download",
-    // 零手动配置自动联机
-    "multiplayer.status",
-    "multiplayer.detect_lan_port",
-    "multiplayer.create_room",
-    "multiplayer.join_room",
-    "multiplayer.leave_room",
     // 实体键盘与鼠标外设支持
     "input.settings_get",
     "input.settings_update",
@@ -568,16 +561,6 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
             .await?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
-
-        // ---- 零手动配置自动联机 ----
-        "multiplayer.status" => Ok(multiplayer::status()),
-        "multiplayer.detect_lan_port" => {
-            let inst = args.get("instanceId").and_then(Value::as_str);
-            Ok(multiplayer::detect_lan_port(inst))
-        }
-        "multiplayer.create_room" => multiplayer::create_room(&args),
-        "multiplayer.join_room" => multiplayer::join_room(req_str(&args, "inviteCode")?),
-        "multiplayer.leave_room" => Ok(multiplayer::leave_room()),
 
         // ---- 实体键鼠外设支持 ----
         "input.settings_get" => Ok(input::get()),
@@ -1002,34 +985,6 @@ inactivityFpsLimit:30
         .await
         .unwrap();
         assert_eq!(imported["imported"], true);
-
-        // 3. 零手动配置自动联机（日志端口自动解析 + 邀请码一键开房/加入）
-        let port = multiplayer::extract_lan_port_from_log(
-            "[12:00:01] [Render thread/INFO]: 本地游戏已在端口 54321 上开启\n",
-        );
-        assert_eq!(port, Some(54321));
-        let room = dispatch(
-            "multiplayer.create_room",
-            json!({ "port": 54321, "roomName": "好友生存" }),
-            &NoopSink,
-        )
-        .await
-        .unwrap();
-        let code = room["session"]["inviteCode"].as_str().unwrap().to_string();
-        assert!(code.starts_with("QZ-"));
-        let joined = dispatch(
-            "multiplayer.join_room",
-            json!({ "inviteCode": code }),
-            &NoopSink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(joined["joined"], true);
-        assert_eq!(joined["session"]["localPort"], 54321);
-        let left = dispatch("multiplayer.leave_room", json!({}), &NoopSink)
-            .await
-            .unwrap();
-        assert_eq!(left["left"], true);
 
         // 4. 实体键鼠设置与 HID / Android 键码映射
         let inp = dispatch(

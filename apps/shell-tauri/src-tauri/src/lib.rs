@@ -6044,30 +6044,57 @@ fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> 
     })
 }
 
-// ---- 多人联机（EasyTier 内核：下载 / 启动 / 停止 / 状态 / 日志） ----
-// 架构见 multiplayer.rs 模块头（--no-tun + port-forward 直连，实测 E2E PASS）。
+// ---- 多人联机（进程内纯 Rust EasyTier 用户态核心：联机码开房 / 加入 / 手动组网 / 状态 / 日志） ----
+// 架构见 multiplayer.rs 模块头（no-tun + smoltcp + proxy_network / port_forward，实测双节点 E2E PASS）。
 
-/// 联机状态（内核安装态 + 运行态 + 组网对端数 + 日志尾）。
+/// 联机状态（进程内 EasyTier 运行态 + 组网对端数 + 当前房间会话 + 日志尾）。
 #[tauri::command]
-fn multiplayer_status() -> serde_json::Value {
-    // v0.2.43：同步落盘状态快照（game_root/multiplayer-status.json，
-    // 游戏内悬浮球联机菜单的数据源）。
-    multiplayer::write_status_snapshot();
-    json!(multiplayer::status())
+async fn multiplayer_status() -> serde_json::Value {
+    json!(multiplayer::status_async().await)
 }
 
-/// 后台下载联机内核（EasyTier 官方静态二进制），进度经 `mp://progress` 上报。
+/// 自动探测游戏最新日志中的局域网开放端口。
 #[tauri::command]
-async fn multiplayer_download_core(app: AppHandle) -> Result<(), String> {
-    check_download_floor(&paths::game_root().join("multiplayer"))?;
-    multiplayer::download_core(app).await
+fn multiplayer_detect_lan_port(instance_id: Option<String>) -> serde_json::Value {
+    json!(multiplayer::detect_lan_port(instance_id.as_deref()))
 }
 
-/// 启动联机内核（--no-tun + port-forward），返回启动后即时状态。
+/// 房主一键开房：生成 `QZ-XXXX-XXXX` 联机码并启动进程内 EasyTier 用户态 Host 节点。
 #[tauri::command]
-fn multiplayer_start(cfg: multiplayer::MpConfig) -> Result<serde_json::Value, String> {
-    multiplayer::start(&cfg).map_err(|e| e)?;
-    Ok(json!(multiplayer::status()))
+async fn multiplayer_create_room(
+    port: Option<u16>,
+    relay_peer: Option<String>,
+    instance_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let session = multiplayer::create_room(port, relay_peer, instance_id.as_deref())?;
+    let status = multiplayer::status_async().await;
+    Ok(json!({ "session": session, "status": status }))
+}
+
+/// 访客输入联机码一键加入：解析 `QZ-XXXX-XXXX` 并启动进程内 EasyTier 用户态 Guest 节点。
+#[tauri::command]
+async fn multiplayer_join_room(
+    invite_code: String,
+    local_port: Option<u16>,
+    relay_peer: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let session = multiplayer::join_room(&invite_code, local_port, relay_peer)?;
+    let status = multiplayer::status_async().await;
+    Ok(json!({ "session": session, "status": status }))
+}
+
+/// 退出当前联机房间并停止进程内 EasyTier 用户态实例。
+#[tauri::command]
+async fn multiplayer_leave_room() -> Result<serde_json::Value, String> {
+    multiplayer::stop()?;
+    Ok(json!(multiplayer::status_async().await))
+}
+
+/// 高级手动模式启动联机内核（no-tun + smoltcp + port_forward），返回启动后即时状态。
+#[tauri::command]
+async fn multiplayer_start(cfg: multiplayer::MpConfig) -> Result<serde_json::Value, String> {
+    multiplayer::start(&cfg)?;
+    Ok(json!(multiplayer::status_async().await))
 }
 
 /// 停止联机内核。
@@ -8871,7 +8898,10 @@ pub fn run() {
             import_content_bytes_cmd,
             read_screenshot_data,
             multiplayer_status,
-            multiplayer_download_core,
+            multiplayer_detect_lan_port,
+            multiplayer_create_room,
+            multiplayer_join_room,
+            multiplayer_leave_room,
             multiplayer_start,
             multiplayer_stop,
             multiplayer_log_tail,

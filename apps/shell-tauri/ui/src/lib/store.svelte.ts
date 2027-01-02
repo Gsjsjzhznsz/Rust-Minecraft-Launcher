@@ -1635,9 +1635,10 @@ export async function launch(quickPlayServer?: string) {
     pendingQuickPlayServer = quickPlayServer;
     // v0.2.43：联机组网运行中且未指定服务器 → 自动注入游戏内直连地址
     //（房客零配置：开启联机后点启动直接进房主世界，对标 FCL/ZL2 联机菜单）
-    if (!quickPlayServer && mpState.status?.running && mpState.cfg.localPort > 0) {
-      quickPlayServer = `127.0.0.1:${mpState.cfg.localPort}`;
-      appendLog("quartz", `[quartz] 联机组网中：自动连接 127.0.0.1:${mpState.cfg.localPort}`);
+    const mpPort = mpState.status?.session?.localPort ?? mpState.cfg.localPort;
+    if (!quickPlayServer && mpState.status?.running && mpPort > 0 && mpState.status?.session?.role !== "host") {
+      quickPlayServer = `127.0.0.1:${mpPort}`;
+      appendLog("quartz", `[quartz] 联机组网中：自动连接 127.0.0.1:${mpPort}`);
     }
     // 参照实现 GameLaunchFlow 1:1 编排（后端驱动）：账号凭据校验→模组扫描→完整性修复
     // 每步经 task://update 上报任务菜单；步骤报告打进启动控制台
@@ -2247,24 +2248,6 @@ export async function initEvents() {
     else taskState.list.unshift(ev.payload);
   });
   await listen<DownloadProgress>("modrinth://progress", (ev) => onModrinthProgress(ev.payload));
-  /* 联机内核下载进度（mp://progress）：页面状态行内联展示
-     （完成 toast 由 mpDownloadCore 统一发，避免双份） */
-  await listen<DownloadProgress>("mp://progress", (ev) => {
-    const p = ev.payload;
-    updateRichTaskFromProgress("mp-core-download", p, {
-      kind: "download",
-      fallbackLabel: "下载联机内核",
-      forceUnit: "bytes",
-      doneText: "下载完成",
-    });
-    if (p.stage === "error") {
-      toast(p.error ?? "联机内核下载失败", "err");
-      mpState.downloadPercent = 0;
-      return;
-    }
-    mpState.downloadPercent = p.percent;
-    if (p.done) void refreshMultiplayer();
-  });
   /* CurseForge 安装进度复用同一进度卡（事件源不同、UI 相同，参照实现 双平台同款） */
   await listen<DownloadProgress>("curseforge://progress", (ev) => onModrinthProgress(ev.payload));
   await listen<MsPrompt>("ms://prompt", (ev) => onMsPrompt(ev.payload));
@@ -3142,9 +3125,26 @@ export async function importJavaRuntimePack(source?: string) {
   }
 }
 
-/* ============ 多人联机（EasyTier 内核真实后端，2026-11-29 落地） ============
-   内核 = EasyTier 官方静态二进制（运行时下载），--no-tun + port-forward
-   直连模式：平板侧免 VPN 权限，游戏内直连 127.0.0.1:<本地端口> 进虚拟网络。 */
+/* ============ 多人联机（进程内纯 Rust EasyTier 用户态核心） ============
+   全平台（iOS / Android / 桌面）统一内置 EasyTier v2.6.4 用户态核心，
+   采用 no-tun + smoltcp + proxy_network / port_forward，免下载外部二进制、免 VPN 权限。 */
+export type RoomSession = {
+  role: "host" | "guest";
+  inviteCode: string;
+  hostPort: number;
+  localPort: number;
+  joinAddress: string;
+  relayPeer: string;
+  networkName: string;
+};
+
+export type LanPortProbe = {
+  detected: boolean;
+  port: number | null;
+  logPath: string | null;
+  hint: string;
+};
+
 export type MpStatus = {
   coreInstalled: boolean;
   coreVersion: string | null;
@@ -3153,6 +3153,7 @@ export type MpStatus = {
   pid: number | null;
   peers: number;
   forwarded: boolean;
+  session: RoomSession | null;
   error: string | null;
   logTail: string[];
 };
@@ -3210,38 +3211,99 @@ export const mpState = $state({
   status: null as MpStatus | null,
   cfg: loadMpConfig(),
   enabled: false,
-  downloading: false,
-  downloadPercent: 0,
   busy: false,
+  lanProbe: null as LanPortProbe | null,
 });
 
 export async function refreshMultiplayer() {
   try {
     mpState.status = await invoke<MpStatus>("multiplayer_status");
-    // 内核未安装或未运行时开关复位为关（真实状态优先于本地记忆）
-    if (!mpState.status.running) mpState.enabled = false;
+    mpState.enabled = mpState.status.running;
   } catch {
     /* 演示外环境缺失时静默 */
   }
 }
 
-export async function mpDownloadCore(): Promise<boolean> {
-  if (mpState.downloading) return false;
-  mpState.downloading = true;
-  mpState.downloadPercent = 0;
-  let ok = false;
+export async function mpDetectLanPort(): Promise<LanPortProbe | null> {
+  mpState.busy = true;
   try {
-    /* 真实 APK：命令 await 下载完成后才返回（mock 同语义），进度经 mp://progress */
-    await invoke("multiplayer_download_core");
-    ok = true;
+    const probe = await invoke<LanPortProbe>("multiplayer_detect_lan_port", {
+      instanceId: instancesState.selectedId ?? null,
+    });
+    mpState.lanProbe = probe;
+    if (probe.detected && probe.port) {
+      toast(`已自动检测到局域网端口 ${probe.port}`, "ok");
+    } else {
+      toast(probe.hint, "");
+    }
+    return probe;
+  } catch (e) {
+    toast(`端口检测失败：${e}`, "err");
+    return null;
+  } finally {
+    mpState.busy = false;
+  }
+}
+
+export async function mpCreateRoom(port?: number): Promise<RoomSession | null> {
+  if (mpState.busy) return null;
+  mpState.busy = true;
+  try {
+    const res = await invoke<{ session: RoomSession; status: MpStatus }>("multiplayer_create_room", {
+      port: port ?? mpState.lanProbe?.port ?? null,
+      relayPeer: mpState.cfg.peer?.trim() || null,
+      instanceId: instancesState.selectedId ?? null,
+    });
+    mpState.status = res.status;
+    mpState.enabled = res.status.running;
+    toast(`房间已创建，联机码：${res.session.inviteCode}`, "ok");
+    return res.session;
+  } catch (e) {
+    toast(`创建房间失败：${e}`, "err");
+    return null;
+  } finally {
+    mpState.busy = false;
+  }
+}
+
+export async function mpJoinRoom(inviteCode: string, localPort?: number): Promise<RoomSession | null> {
+  const code = inviteCode.trim();
+  if (!code) {
+    toast("请先输入好友分享的联机码（如 QZ-XXXX-XXXX）", "err");
+    return null;
+  }
+  if (mpState.busy) return null;
+  mpState.busy = true;
+  try {
+    const res = await invoke<{ session: RoomSession; status: MpStatus }>("multiplayer_join_room", {
+      inviteCode: code,
+      localPort: localPort ?? mpState.cfg.localPort ?? 25565,
+      relayPeer: mpState.cfg.peer?.trim() || null,
+    });
+    mpState.status = res.status;
+    mpState.enabled = res.status.running;
+    toast(`已加入房间，游戏内直连 ${res.session.joinAddress}`, "ok");
+    return res.session;
+  } catch (e) {
+    toast(`加入房间失败：${e}`, "err");
+    return null;
+  } finally {
+    mpState.busy = false;
+  }
+}
+
+export async function mpLeaveRoom(): Promise<void> {
+  if (mpState.busy) return;
+  mpState.busy = true;
+  try {
+    mpState.status = await invoke<MpStatus>("multiplayer_leave_room");
+    mpState.enabled = false;
+    toast("已退出当前联机房间", "ok");
   } catch (e) {
     toast(String(e), "err");
   } finally {
-    mpState.downloading = false;
-    await refreshMultiplayer();
+    mpState.busy = false;
   }
-  if (ok) toast("联机内核就绪", "ok");
-  return mpState.status?.coreInstalled ?? false;
 }
 
 export async function mpStart(): Promise<boolean> {
@@ -3255,7 +3317,7 @@ export async function mpStart(): Promise<boolean> {
   try {
     saveMpConfig(cfg);
     mpState.status = await invoke<MpStatus>("multiplayer_start", { cfg });
-    mpState.enabled = true;
+    mpState.enabled = mpState.status.running;
     toast(
       mpState.status.running
         ? `联机已启用：游戏内直连 127.0.0.1:${cfg.localPort}`
@@ -3287,10 +3349,6 @@ export async function mpToggle(): Promise<void> {
   if (mpState.enabled) {
     await mpStop();
     return;
-  }
-  if (!mpState.status?.coreInstalled) {
-    const ok = await mpDownloadCore();
-    if (!ok) return;
   }
   await mpStart();
 }
