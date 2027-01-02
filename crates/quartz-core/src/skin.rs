@@ -435,6 +435,422 @@ fn write_http(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) {
     let _ = stream.flush();
 }
 
+
+// ---------------------------------------------------------------------------
+// 多皮肤衣柜（Wardrobe）、正版微软账号直传换肤/披风切换、离线按正版 ID 拉皮肤
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WardrobeMeta {
+    pub id: String,
+    pub name: String,
+    pub model: String, // "classic" | "slim"
+    pub created_at_secs: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WardrobeItem {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub created_at_secs: u64,
+    pub data_url: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MojangCape {
+    pub id: String,
+    pub state: String,
+    pub url: String,
+    pub alias: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FetchedMojangSkin {
+    pub username: String,
+    pub uuid: String,
+    pub model: String,
+    pub png_bytes: Vec<u8>,
+    pub cape_bytes: Option<Vec<u8>>,
+}
+
+pub fn wardrobe_dir() -> PathBuf {
+    skins_dir().join("wardrobe")
+}
+
+fn wardrobe_index_path() -> PathBuf {
+    wardrobe_dir().join("index.json")
+}
+
+fn read_wardrobe_index() -> Vec<WardrobeMeta> {
+    let path = wardrobe_index_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn write_wardrobe_index(items: &[WardrobeMeta]) -> Result<()> {
+    let dir = wardrobe_dir();
+    std::fs::create_dir_all(&dir)?;
+    let text = serde_json::to_string_pretty(items)
+        .map_err(|e| Error::Other(format!("序列化衣柜索引失败：{e}")))?;
+    std::fs::write(wardrobe_index_path(), text)?;
+    Ok(())
+}
+
+/// 列出本地多皮肤衣柜（附带 dataUrl 供前端缩略图与 3D 预览直接渲染）。
+pub fn list_wardrobe() -> Vec<WardrobeItem> {
+    let dir = wardrobe_dir();
+    read_wardrobe_index()
+        .into_iter()
+        .filter_map(|m| {
+            let bytes = std::fs::read(dir.join(format!("{}.png", m.id))).ok()?;
+            if !is_png(&bytes) {
+                return None;
+            }
+            Some(WardrobeItem {
+                id: m.id,
+                name: m.name,
+                model: m.model,
+                created_at_secs: m.created_at_secs,
+                data_url: format!("data:image/png;base64,{}", b64(&bytes)),
+            })
+        })
+        .collect()
+}
+
+/// 保存一套皮肤到本地衣柜。
+pub fn save_to_wardrobe(name: &str, model: &str, bytes: &[u8]) -> Result<WardrobeItem> {
+    if !is_png(bytes) {
+        return Err(Error::Other("皮肤文件必须是 PNG 格式".into()));
+    }
+    let clean_name = name.trim();
+    let display_name = if clean_name.is_empty() {
+        "未命名皮肤".to_string()
+    } else {
+        clean_name.chars().take(48).collect()
+    };
+    let clean_model = if model == "slim" { "slim" } else { "classic" }.to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let seq = GEN.fetch_add(1, Ordering::Relaxed);
+    let id = format!("skin-{now}-{seq}");
+
+    let dir = wardrobe_dir();
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(format!("{id}.png")), bytes)?;
+
+    let mut index = read_wardrobe_index();
+    let meta = WardrobeMeta {
+        id: id.clone(),
+        name: display_name.clone(),
+        model: clean_model.clone(),
+        created_at_secs: now,
+    };
+    index.insert(0, meta);
+    write_wardrobe_index(&index)?;
+
+    Ok(WardrobeItem {
+        id,
+        name: display_name,
+        model: clean_model,
+        created_at_secs: now,
+        data_url: format!("data:image/png;base64,{}", b64(bytes)),
+    })
+}
+
+/// 从本地衣柜删除一套皮肤。
+pub fn delete_from_wardrobe(id: &str) -> Result<()> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err(Error::Other("非法的衣柜皮肤 ID".into()));
+    }
+    let mut index = read_wardrobe_index();
+    index.retain(|m| m.id != id);
+    write_wardrobe_index(&index)?;
+    let _ = std::fs::remove_file(wardrobe_dir().join(format!("{id}.png")));
+    Ok(())
+}
+
+/// 读取衣柜中指定皮肤的 PNG 字节与模型类型，并写入目标账号本地皮肤。
+pub fn apply_wardrobe_skin(uuid: &str, wardrobe_id: &str) -> Result<(PathBuf, String, Vec<u8>)> {
+    if wardrobe_id.is_empty()
+        || wardrobe_id.contains('/')
+        || wardrobe_id.contains('\\')
+        || wardrobe_id.contains("..")
+    {
+        return Err(Error::Other("非法的衣柜皮肤 ID".into()));
+    }
+    let index = read_wardrobe_index();
+    let meta = index
+        .into_iter()
+        .find(|m| m.id == wardrobe_id)
+        .ok_or_else(|| Error::Other(format!("衣柜中未找到皮肤：{wardrobe_id}")))?;
+    let bytes = std::fs::read(wardrobe_dir().join(format!("{wardrobe_id}.png")))
+        .map_err(|e| Error::Other(format!("读取衣柜皮肤失败：{e}")))?;
+    let path = save_skin(uuid, &bytes)?;
+    Ok((path, meta.model, bytes))
+}
+
+fn decode_b64_standard(s: &str) -> Vec<u8> {
+    fn val(c: u8) -> u8 {
+        match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => 0,
+        }
+    }
+    let b: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(b.len() * 3 / 4);
+    for ch in b.chunks(4) {
+        if ch.len() < 4 {
+            break;
+        }
+        let n = (u32::from(val(ch[0])) << 18)
+            | (u32::from(val(ch[1])) << 12)
+            | (u32::from(val(ch[2])) << 6)
+            | u32::from(val(ch[3]));
+        out.push((n >> 16) as u8);
+        if ch[2] != b'=' {
+            out.push((n >> 8) as u8);
+        }
+        if ch[3] != b'=' {
+            out.push(n as u8);
+        }
+    }
+    out
+}
+
+/// 离线账号按正版用户名从 Mojang 公开纹理接口一键抓取皮肤（及可选披风）。
+pub async fn fetch_mojang_skin_by_name(username: &str) -> Result<FetchedMojangSkin> {
+    let clean = username.trim();
+    if clean.is_empty()
+        || clean.len() > 16
+        || !clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(Error::Other("请输入合法的 Minecraft 正版用户名（1-16 位字母/数字/下划线）".into()));
+    }
+    let client = crate::meta::http_client();
+    let lookup_url = format!("https://api.mojang.com/users/profiles/minecraft/{clean}");
+    let resp = client
+        .get(&lookup_url)
+        .send()
+        .await
+        .map_err(|e| Error::Other(format!("查询 Mojang 用户名失败：{e}")))?;
+    if !resp.status().is_success() {
+        return Err(Error::Other(format!(
+            "未找到正版用户「{clean}」（HTTP {}）",
+            resp.status()
+        )));
+    }
+    let user_json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| Error::Other(format!("解析 Mojang 用户信息失败：{e}")))?;
+    let uuid = user_json["id"]
+        .as_str()
+        .ok_or_else(|| Error::Other("Mojang 返回缺少 UUID".into()))?
+        .to_string();
+    let canonical_name = user_json["name"].as_str().unwrap_or(clean).to_string();
+
+    let prof_url = format!("https://sessionserver.mojang.com/session/minecraft/profile/{uuid}");
+    let prof_resp = client
+        .get(&prof_url)
+        .send()
+        .await
+        .map_err(|e| Error::Other(format!("获取 Mojang 纹理档案失败：{e}")))?;
+    if !prof_resp.status().is_success() {
+        return Err(Error::Other(format!(
+            "读取正版纹理档案失败（HTTP {}）",
+            prof_resp.status()
+        )));
+    }
+    let prof_json: serde_json::Value = prof_resp
+        .json()
+        .await
+        .map_err(|e| Error::Other(format!("解析纹理档案 JSON 失败：{e}")))?;
+    let tex_b64 = prof_json["properties"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p["name"].as_str() == Some("textures"))
+                .and_then(|p| p["value"].as_str())
+        })
+        .ok_or_else(|| Error::Other("该正版账号未公开皮肤纹理属性".into()))?;
+    let decoded = decode_b64_standard(tex_b64);
+    let tex_json: serde_json::Value = serde_json::from_slice(&decoded)
+        .map_err(|e| Error::Other(format!("解码皮肤纹理属性失败：{e}")))?;
+    let skin_obj = &tex_json["textures"]["SKIN"];
+    let skin_url = skin_obj["url"]
+        .as_str()
+        .ok_or_else(|| Error::Other("该正版账号当前使用默认皮肤，未配置自定义皮肤".into()))?;
+    let model = if skin_obj["metadata"]["model"].as_str() == Some("slim") {
+        "slim".to_string()
+    } else {
+        "classic".to_string()
+    };
+
+    let png_bytes = client
+        .get(skin_url)
+        .send()
+        .await
+        .map_err(|e| Error::Other(format!("下载正版皮肤 PNG 失败：{e}")))?
+        .bytes()
+        .await
+        .map_err(|e| Error::Other(format!("读取皮肤字节失败：{e}")))?
+        .to_vec();
+    if !is_png(&png_bytes) {
+        return Err(Error::Other("下载到的皮肤文件不是有效 PNG".into()));
+    }
+
+    let mut cape_bytes = None;
+    if let Some(cape_url) = tex_json["textures"]["CAPE"]["url"].as_str() {
+        if let Ok(r) = client.get(cape_url).send().await {
+            if let Ok(b) = r.bytes().await {
+                if is_png(&b) {
+                    cape_bytes = Some(b.to_vec());
+                }
+            }
+        }
+    }
+
+    Ok(FetchedMojangSkin {
+        username: canonical_name,
+        uuid,
+        model,
+        png_bytes,
+        cape_bytes,
+    })
+}
+
+/// 构造 `POST https://api.minecraftservices.com/minecraft/profile/skins` 所需的 multipart/form-data 请求体。
+fn build_mojang_skin_multipart(boundary: &str, variant: &str, png_bytes: &[u8]) -> Vec<u8> {
+    let clean_variant = if variant == "slim" { "slim" } else { "classic" };
+    let mut body = Vec::with_capacity(png_bytes.len() + 256);
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(b"Content-Disposition: form-data; name=\"variant\"\r\n\r\n");
+    body.extend_from_slice(clean_variant.as_bytes());
+    body.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"file\"; filename=\"skin.png\"\r\nContent-Type: image/png\r\n\r\n",
+    );
+    body.extend_from_slice(png_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// 正版微软账号直接上传皮肤至 Mojang 官方服务。
+pub async fn upload_mojang_skin(access_token: &str, variant: &str, png_bytes: &[u8]) -> Result<()> {
+    if access_token.trim().is_empty() {
+        return Err(Error::Other("正版访问令牌为空，请重新登录微软账号".into()));
+    }
+    if !is_png(png_bytes) {
+        return Err(Error::Other("皮肤文件必须是 PNG 格式".into()));
+    }
+    let boundary = "----QuartzMojangSkinBoundary7MA4YWxkTrZu0gW";
+    let body = build_mojang_skin_multipart(boundary, variant, png_bytes);
+    let client = crate::meta::http_client();
+    let resp = client
+        .post("https://api.minecraftservices.com/minecraft/profile/skins")
+        .header("Authorization", format!("Bearer {access_token}"))
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| Error::Other(format!("上传正版皮肤请求失败：{e}")))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let msg = resp.text().await.unwrap_or_default();
+        return Err(Error::Other(format!(
+            "Mojang 拒绝了皮肤上传（HTTP {code}）：{msg}"
+        )));
+    }
+    Ok(())
+}
+
+/// 查询正版微软账号拥有的官方披风列表。
+pub async fn list_mojang_capes(access_token: &str) -> Result<Vec<MojangCape>> {
+    if access_token.trim().is_empty() {
+        return Err(Error::Other("正版访问令牌为空，请重新登录微软账号".into()));
+    }
+    let client = crate::meta::http_client();
+    let resp = client
+        .get("https://api.minecraftservices.com/minecraft/profile")
+        .header("Authorization", format!("Bearer {access_token}"))
+        .send()
+        .await
+        .map_err(|e| Error::Other(format!("查询官方披风列表失败：{e}")))?;
+    if !resp.status().is_success() {
+        return Err(Error::Other(format!(
+            "查询正版档案失败（HTTP {}），令牌可能已过期",
+            resp.status()
+        )));
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| Error::Other(format!("解析正版档案失败：{e}")))?;
+    let capes = val["capes"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    Some(MojangCape {
+                        id: c["id"].as_str()?.to_string(),
+                        state: c["state"].as_str().unwrap_or("INACTIVE").to_string(),
+                        url: c["url"].as_str().unwrap_or("").to_string(),
+                        alias: c["alias"].as_str().unwrap_or("官方披风").to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(capes)
+}
+
+/// 切换或隐藏正版微软账号的官方披风（`None` = 隐藏披风）。
+pub async fn set_mojang_cape(access_token: &str, cape_id: Option<&str>) -> Result<()> {
+    if access_token.trim().is_empty() {
+        return Err(Error::Other("正版访问令牌为空，请重新登录微软账号".into()));
+    }
+    let client = crate::meta::http_client();
+    let url = "https://api.minecraftservices.com/minecraft/profile/capes/active";
+    let resp = match cape_id {
+        Some(id) if !id.trim().is_empty() => client
+            .put(url)
+            .header("Authorization", format!("Bearer {access_token}"))
+            .json(&json!({ "capeId": id }))
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("切换官方披风失败：{e}")))?,
+        _ => client
+            .delete(url)
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("隐藏官方披风失败：{e}")))?,
+    };
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let msg = resp.text().await.unwrap_or_default();
+        return Err(Error::Other(format!(
+            "官方披风设置失败（HTTP {code}）：{msg}"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,5 +1091,37 @@ mod tests {
         );
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(got.as_deref(), Some(png.as_slice()));
+    }
+
+    #[test]
+    fn wardrobe_save_list_apply_delete_and_multipart_work() {
+        let prev = std::env::var_os("QUARTZ_HOME").map(PathBuf::from);
+        let root = with_temp_root("wardrobe");
+
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 9, 8, 7, 6];
+        let item = save_to_wardrobe("测试皮肤", "slim", &png).unwrap();
+        assert_eq!(item.name, "测试皮肤");
+        assert_eq!(item.model, "slim");
+        assert!(item.data_url.starts_with("data:image/png;base64,"));
+
+        let list = list_wardrobe();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, item.id);
+
+        let (applied_path, model, bytes) = apply_wardrobe_skin("test-uuid-1", &item.id).unwrap();
+        assert!(applied_path.is_file());
+        assert_eq!(model, "slim");
+        assert_eq!(bytes, png);
+
+        delete_from_wardrobe(&item.id).unwrap();
+        assert!(list_wardrobe().is_empty());
+
+        let mp = build_mojang_skin_multipart("BOUND", "slim", &png);
+        let mp_str = String::from_utf8_lossy(&mp);
+        assert!(mp_str.contains("name=\"variant\"\r\n\r\nslim"));
+        assert!(mp_str.contains("filename=\"skin.png\""));
+
+        restore_root(prev);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

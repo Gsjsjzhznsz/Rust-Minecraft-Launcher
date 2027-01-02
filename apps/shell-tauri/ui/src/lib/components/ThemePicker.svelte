@@ -1,13 +1,26 @@
 <script lang="ts">
-  import { THEMES, setTheme, setThemeMode, themeState, toggleMotion, type ThemeMode } from "../theme.svelte";
+  import {
+    CURATED_THEME_IDS,
+    THEMES,
+    setTheme,
+    setThemeMode,
+    setWallpaper,
+    setWallpaperBlur,
+    setWallpaperDim,
+    themeState,
+    toggleMotion,
+    type ThemeMode,
+  } from "../theme.svelte";
   import { toast } from "../store.svelte";
   import Icon from "./Icon.svelte";
 
-  /* 图鉴卡片：悬停只高亮，点击才应用全站主题（对齐 Style Atlas 交互约定）。
-     28 种设计语言按组展示；预览小窗用 scoped data-theme。默认组「玻璃与光」。 */
-  const groups = [...new Set(THEMES.map((t) => t.group))];
+  const curatedThemes = THEMES.filter((t) => CURATED_THEME_IDS.includes(t.id));
+  const extraThemes = THEMES.filter((t) => !CURATED_THEME_IDS.includes(t.id));
+  const extraGroups = [...new Set(extraThemes.map((t) => t.group))];
 
-  /* 深色模式三态：跟随系统/浅色/深色（仅经典预设组双模式主题生效） */
+  let showExtraThemes = $state(!CURATED_THEME_IDS.includes(themeState.id));
+  let wpInputEl = $state<HTMLInputElement | null>(null);
+
   const modeOptions: { id: ThemeMode; label: string }[] = [
     { id: "system", label: "跟随系统" },
     { id: "light", label: "浅色" },
@@ -15,49 +28,104 @@
   ];
   const activeTheme = () => THEMES.find((t) => t.id === themeState.id);
 
-  /* 动效四档节奏（对齐 Atlas motion-lab 实测区间） */
-  const tempos = [
-    { name: "fast", desc: "按钮、收藏、开关", time: "120–160ms" },
-    { name: "nav", desc: "选项卡、筛选、选中态", time: "180–240ms" },
-    { name: "surface", desc: "抽屉、弹窗、内容面板", time: "240–320ms" },
-    { name: "status", desc: "成功反馈、通知、保存", time: "160–220ms" },
-  ];
+  function onPickWallpaper(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 6 * 1024 * 1024) {
+      toast("壁纸图片请小于 6 MB", "err");
+      input.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setWallpaper(reader.result);
+        toast("已应用自定义壁纸", "ok");
+      }
+    };
+    reader.readAsDataURL(file);
+    input.value = "";
+  }
 </script>
 
-{#each groups as g (g)}
-  <div class="tp-group">{g}</div>
-  <div class="tp-grid">
-    {#each THEMES.filter((t) => t.group === g) as t (t.id)}
-      <button
-        class="tp-card"
-        class:active={themeState.id === t.id}
-        onclick={() => setTheme(t.id)}
-        aria-pressed={themeState.id === t.id}
-      >
-        {#if themeState.id === t.id}
-          <span class="badge badge-ok">使用中</span>
-        {/if}
-        <!-- 预览小窗：scoped data-theme，主题 Token 在子树内生效 -->
-        <div class="tp-preview" data-theme={t.id}>
-          <div class="tp-bar"><i></i><i></i><i></i></div>
-          <div class="tp-title">Quartz</div>
-          <div class="tp-line"></div>
-          <div class="tp-line short"></div>
-          <span class="tp-btn">启动</span>
-        </div>
-        <div class="tp-info">
-          <span class="tp-name">{t.name}<span class="tp-en">{t.en}</span></span>
-          <span class="tp-tagline">{t.tagline}</span>
-          <span class="tp-tags">
-            {#each t.tags as tag (tag)}
-              <span class="tp-tag">{tag}</span>
-            {/each}
-          </span>
-        </div>
-      </button>
-    {/each}
-  </div>
-{/each}
+<div class="tp-group">精选默认主题</div>
+<div class="tp-grid">
+  {#each curatedThemes as t (t.id)}
+    <button
+      class="tp-card"
+      class:active={themeState.id === t.id}
+      onclick={() => setTheme(t.id)}
+      aria-pressed={themeState.id === t.id}
+    >
+      {#if themeState.id === t.id}
+        <span class="badge badge-ok">使用中</span>
+      {/if}
+      <div class="tp-preview" data-theme={t.id}>
+        <div class="tp-bar"><i></i><i></i><i></i></div>
+        <div class="tp-title">Quartz</div>
+        <div class="tp-line"></div>
+        <div class="tp-line short"></div>
+        <span class="tp-btn">启动</span>
+      </div>
+      <div class="tp-info">
+        <span class="tp-name">{t.name}<span class="tp-en">{t.en}</span></span>
+        <span class="tp-tagline">{t.tagline}</span>
+        <span class="tp-tags">
+          {#each t.tags as tag (tag)}
+            <span class="tp-tag">{tag}</span>
+          {/each}
+        </span>
+      </div>
+    </button>
+  {/each}
+</div>
+
+<div class="extra-toggle-row">
+  <button
+    class="btn btn-sm btn-ghost"
+    onclick={() => (showExtraThemes = !showExtraThemes)}
+    aria-expanded={showExtraThemes}
+  >
+    {showExtraThemes ? "收起扩展风格包" : `展开更多风格扩展包（+${extraThemes.length} 套）`}
+  </button>
+</div>
+
+{#if showExtraThemes}
+  {#each extraGroups as g (g)}
+    <div class="tp-group">{g}</div>
+    <div class="tp-grid">
+      {#each extraThemes.filter((t) => t.group === g) as t (t.id)}
+        <button
+          class="tp-card"
+          class:active={themeState.id === t.id}
+          onclick={() => setTheme(t.id)}
+          aria-pressed={themeState.id === t.id}
+        >
+          {#if themeState.id === t.id}
+            <span class="badge badge-ok">使用中</span>
+          {/if}
+          <div class="tp-preview" data-theme={t.id}>
+            <div class="tp-bar"><i></i><i></i><i></i></div>
+            <div class="tp-title">Quartz</div>
+            <div class="tp-line"></div>
+            <div class="tp-line short"></div>
+            <span class="tp-btn">启动</span>
+          </div>
+          <div class="tp-info">
+            <span class="tp-name">{t.name}<span class="tp-en">{t.en}</span></span>
+            <span class="tp-tagline">{t.tagline}</span>
+            <span class="tp-tags">
+              {#each t.tags as tag (tag)}
+                <span class="tp-tag">{tag}</span>
+              {/each}
+            </span>
+          </div>
+        </button>
+      {/each}
+    </div>
+  {/each}
+{/if}
 
 {#if activeTheme()?.dualMode}
   <div class="mode-row" data-mode-row>
@@ -76,7 +144,61 @@
   </div>
 {/if}
 
-<!-- 动效实验室：四档节奏 + 总开关 + 即时体验 -->
+<div class="wp-section">
+  <div class="wp-head">
+    <span class="mode-label">自定义壁纸</span>
+    <div class="wp-actions">
+      <input
+        bind:this={wpInputEl}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        style="display:none"
+        onchange={onPickWallpaper}
+      />
+      <button class="btn btn-sm btn-primary" onclick={() => wpInputEl?.click()}>
+        {themeState.wallpaper ? "更换壁纸" : "导入本地图片"}
+      </button>
+      {#if themeState.wallpaper}
+        <button
+          class="btn btn-sm btn-danger"
+          onclick={() => {
+            setWallpaper(null);
+            toast("已恢复主题默认背景", "ok");
+          }}
+        >
+          清除壁纸
+        </button>
+      {/if}
+    </div>
+  </div>
+  {#if themeState.wallpaper}
+    <div class="wp-sliders">
+      <label class="wp-slider-row">
+        <span>背景模糊：{themeState.wallpaperBlur}px</span>
+        <input
+          type="range"
+          min="0"
+          max="24"
+          step="1"
+          value={themeState.wallpaperBlur}
+          oninput={(e) => setWallpaperBlur(Number((e.target as HTMLInputElement).value))}
+        />
+      </label>
+      <label class="wp-slider-row">
+        <span>暗角遮罩：{themeState.wallpaperDim}%</span>
+        <input
+          type="range"
+          min="0"
+          max="80"
+          step="5"
+          value={themeState.wallpaperDim}
+          oninput={(e) => setWallpaperDim(Number((e.target as HTMLInputElement).value))}
+        />
+      </label>
+    </div>
+  {/if}
+</div>
+
 <div class="motion-row">
   <button
     class="motion-switch"
@@ -92,20 +214,11 @@
     体验反馈动效
   </button>
 </div>
-<div class="motion-tempo">
-  {#each tempos as tp (tp.name)}
-    <span class="mt-name">{tp.name}</span>
-    <span class="mt-desc">{tp.desc}</span>
-    <span class="mt-time">{tp.time}</span>
-  {/each}
-</div>
-<p class="motion-note">
-  轻量化过渡动效，
-  系统级 prefers-reduced-motion 与上面的开关相互独立、任一生效即全关。
-</p>
 
 <style>
-  /* 深色模式三态行（外观卡内，随当前主题走 Token） */
+  .extra-toggle-row {
+    margin: 12px 0 6px;
+  }
   .mode-row {
     display: flex;
     align-items: center;
@@ -122,5 +235,37 @@
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .wp-section {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .wp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .wp-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .wp-sliders {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+  }
+  .wp-slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12.5px;
+    color: var(--text-dim);
   }
 </style>

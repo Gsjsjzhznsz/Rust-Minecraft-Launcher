@@ -79,6 +79,174 @@
   let skinBusy = $state(false);
   let skinInput = $state<HTMLInputElement | null>(null);
   let capeInput = $state<HTMLInputElement | null>(null);
+  type WardrobeItem = {
+    id: string;
+    name: string;
+    model: string;
+    createdAtSecs: number;
+    dataUrl: string;
+  };
+  type MojangCape = {
+    id: string;
+    state: string;
+    url: string;
+    alias: string;
+  };
+  let wardrobe = $state<WardrobeItem[]>([]);
+  let wardrobeInput = $state<HTMLInputElement | null>(null);
+  let wardrobeName = $state("");
+  let mojangFetchName = $state("");
+  let msCapes = $state<MojangCape[]>([]);
+  let msCapesLoading = $state(false);
+  let uploadOfficialSkin = $state(true);
+
+  const skinTargetAccount = $derived(
+    skinTarget ? accountsState.list.find((a) => a.uuid === skinTarget!.uuid) ?? null : null,
+  );
+  const skinTargetIsMicrosoft = $derived(skinTargetAccount?.kind === "microsoft");
+
+  async function refreshWardrobe() {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      wardrobe = await invoke<WardrobeItem[]>("list_skin_wardrobe_cmd");
+    } catch {
+      wardrobe = [];
+    }
+  }
+
+  async function loadMsCapes(uuid: string) {
+    msCapesLoading = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      msCapes = await invoke<MojangCape[]>("list_microsoft_capes_cmd", { uuid });
+    } catch {
+      msCapes = [];
+    } finally {
+      msCapesLoading = false;
+    }
+  }
+
+  async function onWardrobePicked(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    skinBusy = true;
+    try {
+      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+      const { invoke } = await import("@tauri-apps/api/core");
+      const name = wardrobeName.trim() || file.name.replace(/\.png$/i, "");
+      await invoke("save_skin_wardrobe_cmd", { name, model: skinModel, bytes });
+      wardrobeName = "";
+      toast(`已收藏皮肤「${name}」到衣柜`, "ok");
+      await refreshWardrobe();
+    } catch (err) {
+      toast(`保存到衣柜失败：${String(err)}`, "err");
+    } finally {
+      skinBusy = false;
+    }
+  }
+
+  async function applyWardrobeItem(item: WardrobeItem) {
+    if (!skinTarget || skinBusy) return;
+    skinBusy = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ model: string; dataUrl: string; uploadedOfficial: boolean }>(
+        "apply_skin_wardrobe_cmd",
+        {
+          uuid: skinTarget.uuid,
+          wardrobeId: item.id,
+          uploadOfficial: skinTargetIsMicrosoft && uploadOfficialSkin,
+        },
+      );
+      skinInfo = { ...skinInfo, model: res.model, dataUrl: res.dataUrl };
+      skinModel = res.model === "slim" ? "slim" : "classic";
+      toast(
+        res.uploadedOfficial
+          ? `已应用「${item.name}」并同步上传至 Mojang 正版`
+          : `已应用衣柜皮肤「${item.name}」`,
+        "ok",
+      );
+      refreshPreviewIfCurrent(skinTarget.uuid);
+    } catch (err) {
+      toast(`应用衣柜皮肤失败：${String(err)}`, "err");
+    } finally {
+      skinBusy = false;
+    }
+  }
+
+  async function removeWardrobeItem(id: string) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("delete_skin_wardrobe_cmd", { id });
+      await refreshWardrobe();
+      toast("已从衣柜移除皮肤", "ok");
+    } catch (err) {
+      toast(String(err), "err");
+    }
+  }
+
+  async function fetchMojangSkin() {
+    if (!skinTarget || !mojangFetchName.trim() || skinBusy) return;
+    skinBusy = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{
+        username: string;
+        model: string;
+        dataUrl: string;
+        capeUrl: string | null;
+      }>("fetch_mojang_skin_for_account_cmd", {
+        uuid: skinTarget.uuid,
+        mojangUsername: mojangFetchName.trim(),
+      });
+      skinInfo = {
+        model: res.model,
+        dataUrl: res.dataUrl,
+        capeUrl: res.capeUrl ?? skinInfo.capeUrl,
+      };
+      skinModel = res.model === "slim" ? "slim" : "classic";
+      toast(`已拉取正版玩家「${res.username}」的皮肤`, "ok");
+      refreshPreviewIfCurrent(skinTarget.uuid);
+    } catch (err) {
+      toast(`拉取正版皮肤失败：${String(err)}`, "err");
+    } finally {
+      skinBusy = false;
+    }
+  }
+
+  async function uploadSkinToMojang(file: File) {
+    if (!skinTarget) return;
+    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("upload_microsoft_skin_cmd", {
+      uuid: skinTarget.uuid,
+      model: skinModel,
+      bytes,
+    });
+    let bin = "";
+    for (const b of bytes) bin += String.fromCharCode(b);
+    skinInfo = { ...skinInfo, model: skinModel, dataUrl: `data:image/png;base64,${btoa(bin)}` };
+    toast("已上传皮肤至 Mojang 正版档案", "ok");
+    refreshPreviewIfCurrent(skinTarget.uuid);
+  }
+
+  async function selectMsCape(capeId: string | null) {
+    if (!skinTarget || skinBusy) return;
+    skinBusy = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("set_microsoft_cape_cmd", { uuid: skinTarget.uuid, capeId });
+      toast(capeId ? "已切换 Mojang 官方披风" : "已隐藏官方披风", "ok");
+      await loadMsCapes(skinTarget.uuid);
+    } catch (err) {
+      toast(`切换官方披风失败：${String(err)}`, "err");
+    } finally {
+      skinBusy = false;
+    }
+  }
+
 
   /** v0.2.55 authlib 外置登录账号皮肤补全：get_account_skin 只读本地落盘皮肤
    *  （离线/微软上传通道），authlib 账号从未上传 → dataUrl 恒空 = 预览无模型。
@@ -98,6 +266,11 @@
   async function openSkin(uuid: string, username: string) {
     skinTarget = { uuid, username };
     skinOpen = true;
+    mojangFetchName = username;
+    msCapes = [];
+    void refreshWardrobe();
+    const accObj = accountsState.list.find((a) => a.uuid === uuid);
+    if (accObj?.kind === "microsoft") void loadMsCapes(uuid);
     skinBusy = true;
     skinInfo = { model: null, dataUrl: null, capeUrl: null };
     try {
@@ -129,7 +302,11 @@
       }
       const bytes = Array.from(buf);
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("set_account_skin", { uuid: skinTarget.uuid, model: skinModel, bytes });
+      if (skinTargetIsMicrosoft && uploadOfficialSkin) {
+        await invoke("upload_microsoft_skin_cmd", { uuid: skinTarget.uuid, model: skinModel, bytes });
+      } else {
+        await invoke("set_account_skin", { uuid: skinTarget.uuid, model: skinModel, bytes });
+      }
       skinInfo = { ...skinInfo, model: skinModel, dataUrl: `data:image/png;base64,${btoa(bin)}` };
       toast("皮肤已保存（下次启动生效）", "ok");
       // v0.2.57：操作对象是当前预览账号时回读刷新预览卡（纯前端状态同步）。
@@ -784,6 +961,102 @@
         {/if}
         <button class="btn btn-sm btn-ghost" onclick={() => (skinOpen = false)}>关闭</button>
       </div>
+
+      {#if skinTargetIsMicrosoft}
+        <div class="skin-ext-box">
+          <div class="skin-ext-head">
+            <span>正版微软账号直传与官方披风</span>
+            <label class="skin-ext-chk">
+              <input type="checkbox" bind:checked={uploadOfficialSkin} />
+              <span>上传皮肤时同步到 Mojang 官方</span>
+            </label>
+          </div>
+          <div class="skin-capes-row">
+            {#if msCapesLoading}
+              <span class="hint">正在读取官方披风列表…</span>
+            {:else if msCapes.length === 0}
+              <span class="hint">暂无可用官方披风（或需刷新正版登录）</span>
+            {:else}
+              <button class="chip" onclick={() => selectMsCape(null)}>隐藏披风</button>
+              {#each msCapes as c (c.id)}
+                <button
+                  class="chip"
+                  class:active={c.state === "ACTIVE"}
+                  onclick={() => selectMsCape(c.id)}
+                >
+                  {c.alias}{c.state === "ACTIVE" ? " · 使用中" : ""}
+                </button>
+              {/each}
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <div class="skin-ext-box">
+          <div class="skin-ext-head">
+            <span>按正版用户名一键拉取皮肤（离线适用）</span>
+          </div>
+          <div class="add-row">
+            <input
+              placeholder="输入 Minecraft 正版玩家 ID（如 Notch）"
+              bind:value={mojangFetchName}
+              maxlength="16"
+            />
+            <button
+              class="btn btn-sm btn-primary"
+              disabled={skinBusy || !mojangFetchName.trim()}
+              onclick={fetchMojangSkin}
+            >
+              拉取皮肤
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      <div class="skin-ext-box">
+        <div class="skin-ext-head">
+          <span>多皮肤衣柜（{wardrobe.length} 套）</span>
+          <input
+            bind:this={wardrobeInput}
+            type="file"
+            accept="image/png,.png"
+            style="display:none"
+            onchange={onWardrobePicked}
+          />
+          <div style="display:flex;gap:6px;align-items:center">
+            <input
+              placeholder="皮肤备注名（可选）"
+              bind:value={wardrobeName}
+              style="width:130px;padding:4px 8px;font-size:12px"
+            />
+            <button class="btn btn-sm" disabled={skinBusy} onclick={() => wardrobeInput?.click()}>
+              + 收藏 PNG
+            </button>
+          </div>
+        </div>
+        {#if wardrobe.length === 0}
+          <span class="hint">衣柜为空，可收藏多套皮肤随时一键切换。</span>
+        {:else}
+          <div class="wardrobe-grid">
+            {#each wardrobe as item (item.id)}
+              <div class="wardrobe-card">
+                <img src={item.dataUrl} alt={item.name} class="wardrobe-thumb" />
+                <div class="wardrobe-meta">
+                  <span class="wardrobe-name">{item.name}</span>
+                  <span class="badge badge-dim">{item.model === "slim" ? "纤细" : "经典"}</span>
+                </div>
+                <div class="wardrobe-acts">
+                  <button class="btn btn-sm btn-primary" disabled={skinBusy} onclick={() => applyWardrobeItem(item)}>
+                    应用
+                  </button>
+                  <button class="btn btn-sm btn-danger" disabled={skinBusy} onclick={() => removeWardrobeItem(item.id)}>
+                    删除
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
     </div>
   {/if}
 </section>
@@ -1130,5 +1403,76 @@
     flex-wrap: wrap;
     gap: 6px;
     justify-content: center;
+  }
+  .skin-ext-box {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .skin-ext-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .skin-ext-chk {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-dim);
+  }
+  .skin-capes-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .wardrobe-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+    max-height: 190px;
+    overflow-y: auto;
+  }
+  .wardrobe-card {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+  }
+  .wardrobe-thumb {
+    width: 100%;
+    height: 54px;
+    object-fit: contain;
+    image-rendering: pixelated;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.14);
+  }
+  .wardrobe-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .wardrobe-name {
+    font-size: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wardrobe-acts {
+    display: flex;
+    gap: 6px;
   }
 </style>

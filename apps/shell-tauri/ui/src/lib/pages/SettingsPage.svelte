@@ -53,6 +53,8 @@
     | "plugins"
     | "about";
   let sec = $state<Sec>("game");
+  let showAdvancedGame = $state(false);
+  let showAdvancedRender = $state(false);
 
   const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
     { id: "game", label: "游戏", icon: "play" },
@@ -412,6 +414,17 @@
           </div>
         </div>
 
+        <div class="adv-disclosure-bar">
+          <button
+            class="btn btn-sm btn-ghost adv-disclosure-btn"
+            onclick={() => (showAdvancedGame = !showAdvancedGame)}
+            aria-expanded={showAdvancedGame}
+          >
+            <span>{showAdvancedGame ? "▾ 收起高级与开发者选项" : "▸ 展开高级与开发者选项（JVM 调优 / 自定义参数 / 文件完整性）"}</span>
+          </button>
+        </div>
+
+        {#if showAdvancedGame}
         <div class="card panel rise" style="--i:3">
           <div class="card-title-row">
             <Icon name="spark" />
@@ -559,6 +572,7 @@
             修复资源文件
           </button>
         </div>
+        {/if}
 
       <!-- 渲染器分区（仅展示已在「资源」页下载的渲染器） -->
       {:else if sec === "renderer"}
@@ -610,6 +624,17 @@
           <p class="hint">单版本覆盖请在「版本管理」中设置。</p>
         </div>
 
+        <div class="adv-disclosure-bar">
+          <button
+            class="btn btn-sm btn-ghost adv-disclosure-btn"
+            onclick={() => (showAdvancedRender = !showAdvancedRender)}
+            aria-expanded={showAdvancedRender}
+          >
+            <span>{showAdvancedRender ? "▾ 收起高级图形与实验性选项" : "▸ 展开高级图形与实验性选项（MetalFX / FSR 3.1 超分与帧生成）"}</span>
+          </button>
+        </div>
+
+        {#if showAdvancedRender}
         <div class="card panel rise" style="--i:2">
           <div class="card-title-row">
             <Icon name="spark" />
@@ -844,6 +869,8 @@
           {/if}
           <p class="hint">修改后将在下次启动游戏或 Sunrise 引擎时生效；关闭状态下完全零开销透传。</p>
         </div>
+
+        {/if}
 
         <div class="card panel rise" style="--i:3">
           <div class="card-title-row">
@@ -1167,7 +1194,7 @@
             <span class="badge badge-dim">实时生效</span>
           </div>
           <p class="page-sub">
-            28 套明暗主题，点选即时生效。
+            4 套精选默认主题 + 可展开风格扩展包与自定义壁纸，点选即时生效。
           </p>
           <ThemePicker />
         </div>
@@ -1681,5 +1708,14 @@
     font-size: 12.5px;
     opacity: 0.78;
     line-height: 1.55;
+  }
+  .adv-disclosure-bar {
+    margin: 4px 0 6px;
+  }
+  .adv-disclosure-btn {
+    width: 100%;
+    justify-content: flex-start;
+    font-size: 13px;
+    color: var(--text-dim);
   }
 </style>

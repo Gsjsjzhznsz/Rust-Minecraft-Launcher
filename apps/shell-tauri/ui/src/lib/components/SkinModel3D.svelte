@@ -66,6 +66,7 @@
   let paused = $state(false);
   let autoRotate = $state(true);
   let outerLayer = $state(true);
+  let backEquip = $state<"cape" | "elytra">("cape");
   let viewerReady = $state(false);
 
   // 渲染器（非响应式；skinview3d 按需动态加载，避免拖慢启动器首屏解析）
@@ -104,15 +105,23 @@
     }
   }
 
-  function applyCape(url: string | null): void {
+  function applyCape(url: string | null, equip: "cape" | "elytra" = backEquip): void {
     if (!viewer) return;
     try {
-      Promise.resolve(viewer.loadCape(url ?? null)).catch((e) =>
-        console.error("[skin3d] 披风装载失败", e),
+      const p = url
+        ? viewer.loadCape(url, { backEquipment: equip })
+        : viewer.loadCape(null);
+      Promise.resolve(p).catch((e) =>
+        console.error("[skin3d] 披风/鞘翅装载失败", e),
       );
     } catch (e) {
-      console.error("[skin3d] 披风装载失败", e);
+      console.error("[skin3d] 披风/鞘翅装载失败", e);
     }
+  }
+
+  function toggleBackEquip(): void {
+    backEquip = backEquip === "cape" ? "elytra" : "cape";
+    if (capeUrl) applyCape(capeUrl, backEquip);
   }
 
   function isAppleWebKit(): boolean {
@@ -200,10 +209,11 @@
     const mdl = model;
     const cape = capeUrl ?? null;
     const showOuter = outerLayer;
+    const equip = backEquip;
     if (!viewerReady || !viewer) return;
     viewer.playerObject.skin.setOuterLayerVisible(showOuter);
     applySkin(url, mdl);
-    applyCape(cape);
+    applyCape(cape, equip);
   });
 
   function toggleOuterLayer(): void {
@@ -372,6 +382,14 @@
           aria-pressed={outerLayer}
           title={outerLayer ? "隐藏 3D 外层（帽子/外套/袖套）" : "显示 3D 外层（帽子/外套/袖套）"}
           onclick={toggleOuterLayer}>3D 图层</button>
+        {#if capeUrl}
+          <button
+            class="skin3d-chip"
+            class:on={backEquip === "elytra"}
+            aria-pressed={backEquip === "elytra"}
+            title={backEquip === "elytra" ? "切回披风形态" : "切换为鞘翅形态预览"}
+            onclick={toggleBackEquip}>{backEquip === "elytra" ? "鞘翅" : "披风"}</button>
+        {/if}
         <button class="skin3d-chip" onclick={() => faceView(false)}>正面</button>
         <button class="skin3d-chip" onclick={() => faceView(true)}>背面</button>
       </div>
