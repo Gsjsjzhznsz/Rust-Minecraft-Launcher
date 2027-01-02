@@ -93,6 +93,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("qz-playtime-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::env::set_var("QUARTZ_HOME", &tmp);
+        crate::paths::set_runtime_root(tmp.clone());
 
         record_session_start("inst-1.21.4");
         let after_start = get_all_playtime();

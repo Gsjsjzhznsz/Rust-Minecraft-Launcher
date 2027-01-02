@@ -27,7 +27,7 @@ pub struct ManifestLatest {
 #[serde(rename_all = "camelCase")]
 pub struct ManifestVersion {
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type")]
     pub kind: String,
     pub url: String,
     pub sha1: String,
@@ -50,7 +50,7 @@ impl VersionManifest {
 #[serde(rename_all = "camelCase")]
 pub struct VersionJson {
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type")]
     pub kind: String,
     #[serde(default)]
     pub main_class: String,

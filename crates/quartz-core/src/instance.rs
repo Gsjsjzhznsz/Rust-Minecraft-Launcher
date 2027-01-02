@@ -236,6 +236,40 @@ impl InstanceStore {
         let dst_dir = self.instance_dir(new_id);
         if src_dir.exists() {
             copy_dir_recursive(&src_dir, &dst_dir)?;
+            if new_id != id {
+                // FCL / HMCL / PCL2 / ZL2 规范：副本目录内的 <id>.jar / <id>.json / <id>-natives
+                // 必须同步重命名为 <new_id>.*，并把版本 JSON 顶层 "id" 改写为 new_id，避免撞 ID。
+                let old_jar = dst_dir.join(format!("{id}.jar"));
+                let new_jar = dst_dir.join(format!("{new_id}.jar"));
+                if old_jar.is_file() && !new_jar.exists() {
+                    std::fs::rename(&old_jar, &new_jar)?;
+                }
+                let old_natives = dst_dir.join(format!("{id}-natives"));
+                let new_natives = dst_dir.join(format!("{new_id}-natives"));
+                if old_natives.is_dir() && !new_natives.exists() {
+                    std::fs::rename(&old_natives, &new_natives)?;
+                }
+                let old_json = dst_dir.join(format!("{id}.json"));
+                let new_json = dst_dir.join(format!("{new_id}.json"));
+                if old_json.is_file() {
+                    if let Ok(raw) = std::fs::read_to_string(&old_json) {
+                        if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            if let Some(obj) = v.as_object_mut() {
+                                obj.insert(
+                                    "id".to_string(),
+                                    serde_json::Value::String(new_id.to_string()),
+                                );
+                            }
+                            if let Ok(out) = serde_json::to_string_pretty(&v) {
+                                std::fs::write(&new_json, out)?;
+                                let _ = std::fs::remove_file(&old_json);
+                            }
+                        } else if !new_json.exists() {
+                            std::fs::rename(&old_json, &new_json)?;
+                        }
+                    }
+                }
+            }
         }
         Ok(inst)
     }
@@ -1776,6 +1810,45 @@ mod tests {
         assert!(!store.instance_dir("dev-1").exists());
         assert!(store.load().unwrap().is_empty());
         assert_eq!(inst.java_major, 17);
+    }
+
+    #[test]
+    fn duplicate_renames_version_files_and_rewrites_json_id() {
+        let root = test_root("dup-rename");
+        let store = InstanceStore::new(root);
+        store
+            .create(CreateInstance {
+                id: "1.20.4".into(),
+                name: "1.20.4".into(),
+                mc_version: "1.20.4".into(),
+                loader: None,
+                java_major: 17,
+                memory_mb: 2048,
+            })
+            .unwrap();
+        let src_dir = store.instance_dir("1.20.4");
+        std::fs::write(
+            src_dir.join("1.20.4.json"),
+            r#"{"id":"1.20.4","type":"release","mainClass":"net.minecraft.client.main.Main"}"#,
+        )
+        .unwrap();
+        std::fs::write(src_dir.join("1.20.4.jar"), b"fake-client-jar").unwrap();
+        std::fs::create_dir_all(src_dir.join("1.20.4-natives")).unwrap();
+        std::fs::write(src_dir.join("1.20.4-natives/libfoo.so"), b"so").unwrap();
+
+        store
+            .duplicate("1.20.4", "1.20.4-copy", "1.20.4 副本")
+            .unwrap();
+        let dst_dir = store.instance_dir("1.20.4-copy");
+        assert!(!dst_dir.join("1.20.4.json").exists());
+        assert!(!dst_dir.join("1.20.4.jar").exists());
+        assert!(!dst_dir.join("1.20.4-natives").exists());
+        assert!(dst_dir.join("1.20.4-copy.jar").is_file());
+        assert!(dst_dir.join("1.20.4-copy-natives/libfoo.so").is_file());
+        let raw = std::fs::read_to_string(dst_dir.join("1.20.4-copy.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v.get("id").and_then(|x| x.as_str()), Some("1.20.4-copy"));
+        assert_eq!(v.get("type").and_then(|x| x.as_str()), Some("release"));
     }
 
     #[test]

@@ -797,4 +797,26 @@ mod tests {
         assert!(lib_names.contains(&"com.mojang:brigadier:1.3.10"));
         assert!(flat.patches.is_empty());
     }
+
+    #[test]
+    fn parse_merged_version_json_without_top_level_type() {
+        let ver: VersionJson = serde_json::from_str(
+            r#"{
+                "id": "1.20.4-HMCL-Merged",
+                "patches": [
+                    {
+                        "id": "game",
+                        "version": "1.20.4",
+                        "priority": 0,
+                        "mainClass": "net.minecraft.client.main.Main"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(ver.id, "1.20.4-HMCL-Merged");
+        assert_eq!(ver.kind, "");
+        let flat = flatten_version_patches(&ver).unwrap();
+        assert_eq!(flat.main_class, "net.minecraft.client.main.Main");
+    }
 }

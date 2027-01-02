@@ -154,9 +154,23 @@ fn is_crash_file_name(lower: &str) -> bool {
         || lower.starts_with("crash-")
 }
 
+fn iter_version_dirs() -> Vec<PathBuf> {
+    let versions_dir = paths::versions_dir();
+    let Ok(rd) = fs::read_dir(&versions_dir) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
 fn collect_old_logs() -> Vec<CleanTarget> {
     let mut targets = Vec::new();
-    let log_dirs = [paths::logs_dir(), paths::minecraft_dir().join("logs")];
+    let mut log_dirs = vec![paths::logs_dir(), paths::minecraft_dir().join("logs")];
+    for vdir in iter_version_dirs() {
+        log_dirs.push(vdir.join("logs"));
+    }
     let mut seen_dirs = HashSet::new();
 
     for dir in log_dirs {
@@ -230,6 +244,10 @@ fn collect_crash_dumps() -> Vec<CleanTarget> {
     if let Some(rt) = paths::runtime_root() {
         crash_dirs.push(rt.join("crash-reports"));
     }
+    let version_dirs = iter_version_dirs();
+    for vdir in &version_dirs {
+        crash_dirs.push(vdir.join("crash-reports"));
+    }
     let mut seen = HashSet::new();
 
     for dir in crash_dirs {
@@ -255,8 +273,12 @@ fn collect_crash_dumps() -> Vec<CleanTarget> {
         }
     }
 
-    // 扫描 logs 目录和 game_root 下的 hs_err / signal-crash / objc-crash 转储
-    let extra_scan_dirs = [paths::logs_dir(), paths::game_root(), paths::minecraft_dir()];
+    // 扫描 logs 目录、game_root 以及各隔离版本目录下的 hs_err / signal-crash / objc-crash 转储
+    let mut extra_scan_dirs = vec![paths::logs_dir(), paths::game_root(), paths::minecraft_dir()];
+    for vdir in &version_dirs {
+        extra_scan_dirs.push(vdir.clone());
+        extra_scan_dirs.push(vdir.join("logs"));
+    }
     let mut seen_extra = HashSet::new();
     for dir in extra_scan_dirs {
         if !dir.is_dir() || !seen_extra.insert(dir.clone()) {
@@ -681,6 +703,19 @@ mod tests {
         fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
         fs::write(&cache_file, vec![b'e'; 3000]).unwrap();
 
+        // 3.5 隔离版本目录下的旧日志、crash-reports 与 hs_err 转储
+        let iso_ver = paths::version_dir("1.20.4-Isolated");
+        fs::create_dir_all(iso_ver.join("logs")).unwrap();
+        fs::create_dir_all(iso_ver.join("crash-reports")).unwrap();
+        let iso_old_log = iso_ver.join("logs/2026-12-01-1.log.gz");
+        fs::write(&iso_old_log, vec![b'x'; 512]).unwrap();
+        let iso_latest_log = iso_ver.join("logs/latest.log");
+        fs::write(&iso_latest_log, b"keep-me").unwrap();
+        let iso_crash = iso_ver.join("crash-reports/crash-2026-12-01-client.txt");
+        fs::write(&iso_crash, vec![b'y'; 512]).unwrap();
+        let iso_hs_err = iso_ver.join("hs_err_pid4242.log");
+        fs::write(&iso_hs_err, vec![b'z'; 512]).unwrap();
+
         // 4. Sunrise 临时装配目录
         let asm_dir = sunrise::dir()
             .join(".local/sunrise-client")
@@ -712,6 +747,10 @@ mod tests {
         assert!(!asm_dir.exists(), ".assembling 临时目录应已删除");
         assert!(save_file.exists(), "存档绝不能被删除");
         assert!(mod_file.exists(), "模组绝不能被删除");
+        assert!(!iso_old_log.exists(), "隔离版本旧归档日志应已删除");
+        assert!(iso_latest_log.exists(), "隔离版本 latest.log 必须保留");
+        assert!(!iso_crash.exists(), "隔离版本 crash-reports 应已删除");
+        assert!(!iso_hs_err.exists(), "隔离版本 hs_err 转储应已删除");
 
         let _ = fs::remove_dir_all(&tmp);
     }
