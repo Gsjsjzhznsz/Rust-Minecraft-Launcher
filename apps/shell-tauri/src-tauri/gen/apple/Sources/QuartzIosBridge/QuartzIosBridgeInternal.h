@@ -23,7 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 // ---------------------------------------------------------------------------
 // Rust 桥接外部符号（由 crates/quartz-bridge 导出）
 // ---------------------------------------------------------------------------
-extern void quartz_bridge_ios_set_surface(void *layer, int width, int height);
+extern int quartz_bridge_ios_set_surface(void *layer, void * _Nullable iosurface, int width, int height);
 extern void quartz_bridge_ios_clear_surface(void);
 extern void quartz_bridge_send_cursor_pos(float x, float y);
 extern void quartz_bridge_send_mouse_button(int button, int action, int mods);
