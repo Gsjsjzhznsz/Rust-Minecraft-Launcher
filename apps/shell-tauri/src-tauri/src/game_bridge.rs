@@ -1205,6 +1205,7 @@ static GAME_RUNNING: AtomicBool = AtomicBool::new(false);
 static EXIT_EMITTED: AtomicBool = AtomicBool::new(false);
 /// 用户主动停止标记（区分崩溃 134 与停止 137）。
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SESSION_START_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 日志 tail 线程活跃标记。
 static TAIL_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// 主进程 AppHandle（GameHost 回调 emit 事件用；launch 时注入）。
@@ -1347,6 +1348,9 @@ pub fn finish_game_exit(code: i32) {
         // 证据 → 规则库 + 栈摘要 + 启动时间线 → 落盘 game_root/crash-reports/
         // + crash://report 事件；headline/severity/id 随 launch://exit 直达退出卡。
         // 开关：设置→诊断（默认开）。
+        let user_stopped = STOP_REQUESTED.swap(false, Ordering::SeqCst);
+        let effective_code = if user_stopped { 0 } else { code };
+        let session_start = SESSION_START_EPOCH.load(Ordering::SeqCst);
         let mut analysis_headline: Option<String> = None;
         let mut analysis_severity: Option<String> = None;
         let mut analysis_id: Option<String> = None;
@@ -1364,32 +1368,60 @@ pub fn finish_game_exit(code: i32) {
                 .ok()
                 .and_then(|g| g.clone())
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-            let evidence = collect_crash_evidence();
+            let evidence = if user_stopped || effective_code == 0 {
+                Vec::new()
+            } else {
+                collect_crash_evidence(session_start)
+            };
             let extra: Vec<(&str, &str)> = evidence
                 .iter()
                 .map(|(a, b)| (a.as_str(), b.as_str()))
                 .collect();
-            let analysis = quartz_core::crash::analyze(
-                code,
+            let analysis = quartz_core::crash::analyze_with_options(
+                effective_code,
                 &version,
                 &game_log,
                 main_tail.as_deref().unwrap_or(""),
                 &extra,
                 game_log_file.as_deref(),
+                user_stopped,
             );
             analysis_headline = Some(analysis.headline.clone());
             analysis_severity = Some(quartz_core::crash::severity_tag(&analysis.severity));
-            match quartz_core::crash::write_report(&analysis) {
-                Ok(id) => analysis_id = Some(id),
-                Err(e) => append_state_log(&format!("[quartz] 崩溃报告落盘失败：{e}")),
-            }
             quartz_core::crash::mark_session_clean_exit();
-            let _ = app.emit("crash://report", &analysis);
-            if code != 0 {
+            let is_real_crash = !user_stopped
+                && matches!(
+                    analysis.severity,
+                    quartz_core::crash::Severity::Fatal | quartz_core::crash::Severity::Error
+                );
+            if is_real_crash {
+                match quartz_core::crash::write_report(&analysis) {
+                    Ok(id) => analysis_id = Some(id),
+                    Err(e) => append_state_log(&format!("[quartz] 崩溃报告落盘失败：{e}")),
+                }
+                let _ = app.emit("crash://report", &analysis);
                 append_state_log(&format!(
                     "[quartz] 崩溃分析完成：{}（详情见日志页「崩溃分析」卡）",
                     analysis.headline
                 ));
+                // 真实崩溃异步上报匿名遥测摘要（仅规则 ID + 严重度 + MC 版本，受遥测总开关门控）
+                let rule_id = analysis
+                    .findings
+                    .iter()
+                    .find(|f| f.severity >= quartz_core::crash::Severity::Error)
+                    .map(|f| f.rule_id.clone())
+                    .unwrap_or_else(|| format!("exit_{effective_code}"));
+                let sev_str = quartz_core::crash::severity_tag(&analysis.severity);
+                let mc_ver = version.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = quartz_core::telemetry::report_crash(
+                        "java_crash",
+                        &rule_id,
+                        &sev_str,
+                        &mc_ver,
+                    )
+                    .await;
+                });
             }
         }
         let mut tail = String::new();
@@ -1403,7 +1435,7 @@ pub fn finish_game_exit(code: i32) {
         let _ = app.emit(
             "launch://exit",
             &LaunchExit {
-                code,
+                code: effective_code,
                 version,
                 log_file: None,
                 log_tail: if tail.is_empty() { None } else { Some(tail) },
@@ -1418,7 +1450,7 @@ pub fn finish_game_exit(code: i32) {
 /// v0.2.41 崩溃证据采集（同步轻量，仅退出时一次）：
 /// logcat crash 缓冲尾 40 行 + 最近一份 JVM hs_err 头 40 行。
 /// 失败静默（证据缺失只影响分析置信度，不影响退出流程）。
-fn collect_crash_evidence() -> Vec<(String, String)> {
+fn collect_crash_evidence(session_start_epoch: u64) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Ok(o) = std::process::Command::new("logcat")
         .args(["-d", "-b", "crash", "-t", "40"])
@@ -1429,15 +1461,16 @@ fn collect_crash_evidence() -> Vec<(String, String)> {
             out.push(("logcat-crash".into(), text));
         }
     }
-    if let Some(hs) = latest_hs_err(40) {
+    if let Some(hs) = latest_hs_err(40, session_start_epoch) {
         out.push(("hs_err".into(), hs));
     }
     out
 }
 
-/// game_root/logs/ 下最近修改的 hs_err_*.log 头部（JVM 致命错误现场）。
-fn latest_hs_err(head_lines: usize) -> Option<String> {
+/// game_root/logs/ 下本次会话启动之后新产生的 hs_err_*.log 头部（防止历史旧崩溃串台误报）。
+fn latest_hs_err(head_lines: usize, session_start_epoch: u64) -> Option<String> {
     let dir = quartz_core::paths::game_root().join("logs");
+    let min_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(session_start_epoch.saturating_sub(2));
     let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
     for e in std::fs::read_dir(&dir).ok()?.flatten() {
         let p = e.path();
@@ -1452,6 +1485,9 @@ fn latest_hs_err(head_lines: usize) -> Option<String> {
         let Ok(mt) = e.metadata().and_then(|m| m.modified()) else {
             continue;
         };
+        if session_start_epoch > 0 && mt < min_time {
+            continue;
+        }
         if best.as_ref().map_or(true, |(t, _)| mt > *t) {
             best = Some((mt, p));
         }
@@ -1730,6 +1766,13 @@ pub fn launch_via_game_process(
     let _ = APP_HANDLE.set(app.clone());
     EXIT_EMITTED.store(false, Ordering::SeqCst);
     STOP_REQUESTED.store(false, Ordering::SeqCst);
+    SESSION_START_EPOCH.store(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        Ordering::SeqCst,
+    );
     TAIL_ACTIVE.store(true, Ordering::SeqCst);
     GAME_RUNNING.store(true, Ordering::SeqCst);
     if let Ok(mut g) = STATE_VERSION.lock() {

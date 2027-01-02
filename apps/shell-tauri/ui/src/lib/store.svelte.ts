@@ -2248,7 +2248,10 @@ export async function initEvents() {
   await listen<CrashAnalysis>("crash://report", (ev) => {
     crashState.latest = ev.payload;
     crashState.seen = true;
-    if (ev.payload.severity === "fatal" || ev.payload.severity === "error") {
+    const isRealCrash =
+      (ev.payload.severity === "fatal" || ev.payload.severity === "error") &&
+      (ev.payload.exitCode !== 0 || Boolean(ev.payload.officialReportFile) || Boolean(ev.payload.recoveredFromPrevious));
+    if (isRealCrash) {
       openCrashModal(ev.payload);
       void loadCrashHistory();
       toast(`崩溃分析：${ev.payload.headline}`, "err");

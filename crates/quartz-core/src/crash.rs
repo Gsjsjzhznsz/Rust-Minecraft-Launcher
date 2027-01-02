@@ -365,7 +365,7 @@ const RULES: &[CrashRule] = &[
         title: "JVM 堆外内存分配失败（hs_err: Failed to allocate）",
         category: Category::Memory,
         severity: Severity::Error,
-        needles: &["failed to allocate", "outofmemory pthread_create", "unable to create native thread"],
+        needles: &["failed to allocate memory", "failed to allocate direct", "outofmemory pthread_create", "unable to create native thread"],
         detail: "hs_err 原生分配段报错——多为 -Xmx 偏大挤占 native 或线程数过多，系统总内存吃紧。",
         suggestion: "调低 内存 设置项（或实例内存）后再试；高端设备仍报错则关闭后台应用。",
         confidence: 85,
@@ -649,7 +649,7 @@ const RULES: &[CrashRule] = &[
             "shader compilation failed",
             "failed to compile shader",
             "gl_out_of_memory",
-            "gl_invalid_operation",
+            "spirv-cross failed",
             "spvc_context_create failed",
             "spirv-cross error",
             "spirv_cross_error",
@@ -665,7 +665,7 @@ const RULES: &[CrashRule] = &[
         category: Category::Network,
         severity: Severity::Error,
         needles: &[
-            "authlibinjector",
+            "authlib-injector failed",
             "failed to fetch yggdrasil",
             "sslhandshakeexception",
             "pkix path building failed",
@@ -832,6 +832,30 @@ pub fn analyze(
     extra: &[(&str, &str)],
     game_log_file: Option<&str>,
 ) -> CrashAnalysis {
+    analyze_with_options(
+        exit_code,
+        version_id,
+        game_log,
+        launch_tail,
+        extra,
+        game_log_file,
+        false,
+    )
+}
+
+/// 带用户主动停止标记的崩溃分析入口：
+/// - `user_stopped == true` 时一律判为 `Severity::Ok`（用户主动停止游戏），绝不误报崩溃；
+/// - 过滤移动端已知良性噪声行（flite 旁白 / oshi cpuVendor / udev / Realms / auth 401）及普通 `[INFO]`/`[DEBUG]` 探针日志；
+/// - `exit_code == 0` 正常退出时，仅在存在确凿致命证据（官方 Crash Report / JVM hs_err / EGL 预检失败 / 启动器显式失败）时才升级严重度。
+pub fn analyze_with_options(
+    exit_code: i32,
+    version_id: &str,
+    game_log: &str,
+    launch_tail: &str,
+    extra: &[(&str, &str)],
+    game_log_file: Option<&str>,
+    user_stopped: bool,
+) -> CrashAnalysis {
     let mut findings: Vec<CrashFinding> = Vec::new();
     let mut evidence_files: Vec<String> = Vec::new();
 
@@ -850,7 +874,43 @@ pub fn analyze(
             || t.starts_with("natives_dir: ")
     }
 
+    // 已知良性移动端/离线噪声行：允许 Info 噪声规则识别，但严禁触发 Error/Fatal 崩溃规则（如 flite 触发 java-unsatisfied-link）
+    fn is_known_benign_noise_line(lower: &str) -> bool {
+        lower.contains("library 'flite'")
+            || lower.contains("libflite.so")
+            || lower.contains("text2speech")
+            || lower.contains("error while loading the narrator")
+            || lower.contains("narrator") && lower.contains("unsatisfiedlinkerror")
+            || lower.contains("oshi.hardware")
+            || lower.contains("this.cpuvendor")
+            || lower.contains("did not find udev library")
+            || lower.contains("failed to fetch user properties")
+            || lower.contains("could not authorize you against realms")
+            || lower.contains("failed to parse into signedjwt")
+            || lower.contains("missing sound for event")
+            || (lower.contains("authlib-injector") && !lower.contains("failed") && !lower.contains("error") && !lower.contains("exception"))
+    }
+
+    // 普通 [INFO] / [DEBUG] / [WARN] 探针行不触发 Error/Fatal 规则（除非包含明确致命标记）
+    fn is_non_fatal_log_level_line(line: &str, lower: &str) -> bool {
+        let has_explicit_fatal_marker = lower.contains("quartz_renderer_egl_fail")
+            || lower.contains("游戏启动失败")
+            || lower.contains("a fatal error has been detected")
+            || lower.contains("minecraft crash report")
+            || lower.contains("crash report ----")
+            || lower.contains("incompatible mod set")
+            || lower.contains("modresolutionexception");
+        if has_explicit_fatal_marker {
+            return false;
+        }
+        line.contains("/INFO]:")
+            || line.contains("/DEBUG]:")
+            || line.contains("[INFO]")
+            || line.contains("[DEBUG]")
+    }
+
     for rule in RULES {
+        let is_info_rule = rule.severity == Severity::Info;
         let mut hit_line: Option<String> = None;
         for (source, text) in [("game", game_log), ("launch", launch_tail)] {
             for line in text.lines() {
@@ -858,6 +918,12 @@ pub fn analyze(
                     continue;
                 }
                 let lower = line.to_lowercase();
+                if !is_info_rule && is_known_benign_noise_line(&lower) {
+                    continue;
+                }
+                if !is_info_rule && is_non_fatal_log_level_line(line, &lower) {
+                    continue;
+                }
                 if rule
                     .needles
                     .iter()
@@ -874,6 +940,9 @@ pub fn analyze(
         for (name, text) in extra {
             for line in text.lines() {
                 let lower = line.to_lowercase();
+                if !is_info_rule && is_known_benign_noise_line(&lower) {
+                    continue;
+                }
                 if rule
                     .needles
                     .iter()
@@ -907,27 +976,43 @@ pub fn analyze(
         .map(|e| e.stage.to_string())
         .unwrap_or_else(|| "（无日志输出）".into());
 
-    // 结论：最高严重度（高置信度优先）的 finding；无命中按退出码语义。
-    let (headline, severity, category) = findings
-        .iter()
-        .filter(|f| f.confidence >= 70)
-        .max_by_key(|f| (f.severity.rank(), f.confidence))
-        .map(|f| (f.title.clone(), f.severity, f.category))
-        .unwrap_or_else(|| {
-            if exit_code == 0 && stack.is_none() {
-                ("正常退出".to_string(), Severity::Ok, Category::Unknown)
-            } else {
+    // 用户主动停止：强制归类为正常停止，绝不弹窗误报。
+    let (headline, severity, category) = if user_stopped {
+        ("用户主动停止游戏".to_string(), Severity::Ok, Category::Unknown)
+    } else if exit_code == 0 {
+        // 退出码 0（玩家从游戏菜单正常退出）：仅当出现确凿致命证据时才报告崩溃，
+        // 否则一律视为正常退出，彻底杜绝运行期偶发异常/告警触发误报弹窗。
+        const HARD_CRASH_RULES: &[&str] = &[
+            "mc-crash-report",
+            "java-hs-err-native-frame",
+            "renderer-egl-fail",
+            "ios-launch-diag",
+            "launch-fail-verbatim",
+        ];
+        let hard_hit = findings
+            .iter()
+            .filter(|f| f.confidence >= 85 && HARD_CRASH_RULES.contains(&f.rule_id.as_str()))
+            .max_by_key(|f| (f.severity.rank(), f.confidence));
+        if let Some(f) = hard_hit {
+            (f.title.clone(), f.severity, f.category)
+        } else {
+            ("正常退出".to_string(), Severity::Ok, Category::Unknown)
+        }
+    } else {
+        // 非 0 异常退出：按最高严重度（高置信度优先）的 finding 定性；无命中按退出码语义。
+        findings
+            .iter()
+            .filter(|f| f.confidence >= 70 && f.severity >= Severity::Warn)
+            .max_by_key(|f| (f.severity.rank(), f.confidence))
+            .map(|f| (f.title.clone(), f.severity, f.category))
+            .unwrap_or_else(|| {
                 (
                     format!("未知错误：{}", exit_kind(exit_code)),
-                    if exit_code == 0 {
-                        Severity::Warn
-                    } else {
-                        Severity::Error
-                    },
+                    Severity::Error,
                     Category::Unknown,
                 )
-            }
-        });
+            })
+    };
 
     // v0.2.44：launch-fail-verbatim 顶位（252 且无更具体规则命中）时，
     // headline 直接携带「[quartz] 游戏启动失败：<原因>」的原因原文 ——
@@ -1742,7 +1827,21 @@ fn read_tail_limited(path: &PathBuf, max_bytes: usize) -> Option<String> {
     Some(String::from_utf8_lossy(slice).into_owned())
 }
 
-fn newest_file_matching(dir: &PathBuf, prefix: &str, suffix: &str) -> Option<(String, PathBuf, u64)> {
+fn file_mtime_secs(path: &PathBuf) -> u64 {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn newest_file_matching_since(
+    dir: &PathBuf,
+    prefix: &str,
+    suffix: &str,
+    min_mtime: Option<u64>,
+) -> Option<(String, PathBuf, u64)> {
     let mut best: Option<(String, PathBuf, u64)> = None;
     let rd = std::fs::read_dir(dir).ok()?;
     for entry in rd.flatten() {
@@ -1754,18 +1853,21 @@ fn newest_file_matching(dir: &PathBuf, prefix: &str, suffix: &str) -> Option<(St
         if !name.starts_with(prefix) || !name.ends_with(suffix) {
             continue;
         }
-        let mtime = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let mtime = file_mtime_secs(&path);
+        if let Some(floor) = min_mtime {
+            if mtime < floor {
+                continue;
+            }
+        }
         if best.as_ref().map(|b| mtime > b.2).unwrap_or(true) {
             best = Some((name, path, mtime));
         }
     }
     best
+}
+
+fn newest_file_matching(dir: &PathBuf, prefix: &str, suffix: &str) -> Option<(String, PathBuf, u64)> {
+    newest_file_matching_since(dir, prefix, suffix, None)
 }
 
 /// 手动或自动分析磁盘上最新的 Java 或 Sunrise 崩溃日志与官方崩溃报告。
@@ -1774,16 +1876,30 @@ pub fn analyze_latest_from_disk(
     version_hint: Option<&str>,
     recovered_from_previous: bool,
 ) -> Result<CrashAnalysis, String> {
+    analyze_latest_from_disk_since(engine_hint, version_hint, recovered_from_previous, None)
+}
+
+fn analyze_latest_from_disk_since(
+    engine_hint: Option<&str>,
+    version_hint: Option<&str>,
+    recovered_from_previous: bool,
+    min_mtime: Option<u64>,
+) -> Result<CrashAnalysis, String> {
     let logs = paths::logs_dir();
     let engine = engine_hint.unwrap_or("java");
-    let signal_log = read_tail_limited(&logs.join("signal-crash.log"), 64 * 1024);
-    let launcher_log = newest_file_matching(&logs, "launcher-", ".log")
+    let sig_path = logs.join("signal-crash.log");
+    let signal_log = if min_mtime.map_or(true, |floor| file_mtime_secs(&sig_path) >= floor) {
+        read_tail_limited(&sig_path, 64 * 1024)
+    } else {
+        None
+    };
+    let launcher_log = newest_file_matching_since(&logs, "launcher-", ".log", min_mtime)
         .and_then(|(_, p, _)| read_tail_limited(&p, 64 * 1024))
         .unwrap_or_default();
 
     if engine == "sunrise" {
         let sunrise_crash_dir = crate::sunrise::dir().join("game").join("crash-reports");
-        let official = newest_file_matching(&sunrise_crash_dir, "crash-", ".txt")
+        let official = newest_file_matching_since(&sunrise_crash_dir, "crash-", ".txt", min_mtime)
             .and_then(|(n, p, _)| read_tail_limited(&p, 128 * 1024).map(|t| (n, t)));
         let engine_log = read_tail_limited(&logs.join("sunrise-engine.log"), 256 * 1024)
             .unwrap_or_default();
@@ -1808,16 +1924,16 @@ pub fn analyze_latest_from_disk(
         return Ok(analysis);
     }
 
-    // Java 引擎日志收集（launch-*.log + hs_err_*.log + signal-crash.log + 官方 crash-reports）
-    let launch_entry = newest_file_matching(&logs, "launch-", ".log");
+    // Java 引擎日志收集（仅采集本次会话开始之后修改的日志与崩溃证据，防止历史旧崩溃文件串台误报）
+    let launch_entry = newest_file_matching_since(&logs, "launch-", ".log", min_mtime);
     let (launch_name, game_log) = match launch_entry {
         Some((n, p, _)) => (Some(n), read_tail_limited(&p, MAX_LOG_BYTES as usize).unwrap_or_default()),
         None => (None, String::new()),
     };
-    let hs_err = newest_file_matching(&logs, "hs_err", ".log")
+    let hs_err = newest_file_matching_since(&logs, "hs_err", ".log", min_mtime)
         .and_then(|(n, p, _)| read_tail_limited(&p, 128 * 1024).map(|t| (n, t)));
     let mc_crash_dir = paths::minecraft_dir().join("crash-reports");
-    let mc_official = newest_file_matching(&mc_crash_dir, "crash-", ".txt")
+    let mc_official = newest_file_matching_since(&mc_crash_dir, "crash-", ".txt", min_mtime)
         .and_then(|(n, p, _)| read_tail_limited(&p, 128 * 1024).map(|t| (n, t)));
 
     let mut extra: Vec<(&str, &str)> = Vec::new();
@@ -1846,7 +1962,8 @@ pub fn analyze_latest_from_disk(
 }
 
 /// 冷启动检查：如果上次游戏会话未干净退出（例如 iOS 同进程崩溃/Jetsam 或 Android 突然闪退），
-/// 自动从磁盘收集官方崩溃报告与日志完成诊断，写入 crash-reports 并标记已确认。
+/// 仅在本次会话之后确实存在崩溃证据（signal-crash / hs_err / 官方 crash-report / 明确异常日志）时
+/// 才弹出诊断，避免用户正常划掉后台卡片被误报为崩溃。
 pub fn check_unhandled_crash() -> Option<CrashAnalysis> {
     let path = session_marker_path();
     let text = std::fs::read_to_string(&path).ok()?;
@@ -1859,8 +1976,24 @@ pub fn check_unhandled_crash() -> Option<CrashAnalysis> {
     if let Ok(json) = serde_json::to_string_pretty(&marker) {
         let _ = std::fs::write(&path, json);
     }
-    let analysis =
-        analyze_latest_from_disk(Some(&marker.engine), Some(&marker.version_id), true).ok()?;
+    let floor = marker.started_at.saturating_sub(2);
+    let analysis = analyze_latest_from_disk_since(
+        Some(&marker.engine),
+        Some(&marker.version_id),
+        true,
+        Some(floor),
+    )
+    .ok()?;
+    // 若无任何高置信度崩溃证据（既无官方报告、无 hs_err/signal，也无高置信度 Error/Fatal 规则），
+    // 说明用户大概率是从多任务正常划掉了应用，不弹出误报弹窗。
+    let has_strong_evidence = analysis.official_report_file.is_some()
+        || analysis
+            .findings
+            .iter()
+            .any(|f| f.severity >= Severity::Error && f.confidence >= 80);
+    if !has_strong_evidence {
+        return None;
+    }
     let _ = write_report(&analysis);
     Some(analysis)
 }
@@ -2018,6 +2151,40 @@ com.mojang.authlib.exceptions.InvalidCredentialsException: Status: 401
                 .map(|f| f.rule_id.clone())
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn clean_exit_with_benign_mobile_noise_is_ok() {
+        const CLEAN_LOG: &str = r#"
+==== Quartz launch 1.21.4 (java 21, :game process) ====
+[authlib-injector] Logging file: /data/user/0/com.quartz.launcher/authlib-injector.log
+[09:51:59] [main/WARN]: Did not find udev library in operating system. Some features may not work.
+java.lang.NullPointerException: Cannot invoke "String.toUpperCase()" because "this.cpuVendor" is null
+        at oshi.hardware.CentralProcessor$ProcessorIdentifier.queryMicroarchitecture(CentralProcessor.java:825)
+[09:52:08] [Render thread/ERROR]: Error while loading the narrator
+java.lang.UnsatisfiedLinkError: Unable to load library 'flite':
+dlopen failed: library "libflite.so" not found
+[09:52:12] [Render thread/INFO]: Sound engine started
+[09:53:01] [Render thread/INFO]: Stopping!
+"#;
+        let a = analyze(0, "1.21.4", CLEAN_LOG, "", &[], None);
+        assert_eq!(a.severity, Severity::Ok, "正常退出不应误报，实际 headline={} findings={:?}", a.headline, a.findings);
+        assert_eq!(a.headline, "正常退出");
+        assert!(
+            !a.findings.iter().any(|f| f.rule_id == "java-unsatisfied-link"),
+            "flite 旁白缺失绝不能触发 java-unsatisfied-link Fatal 规则"
+        );
+        assert!(
+            !a.findings.iter().any(|f| f.rule_id == "java-authlib-yggdrasil"),
+            "正常 authlib-injector 启动日志绝不能触发 Yggdrasil 报错规则"
+        );
+    }
+
+    #[test]
+    fn user_stopped_with_sigkill_137_is_ok() {
+        let a = analyze_with_options(137, "1.21.4", "[09:52:12] [Render thread/INFO]: Sound engine started", "", &[], None, true);
+        assert_eq!(a.severity, Severity::Ok);
+        assert_eq!(a.headline, "用户主动停止游戏");
     }
 
     #[test]
