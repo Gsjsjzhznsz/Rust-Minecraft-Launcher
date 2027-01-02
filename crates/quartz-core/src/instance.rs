@@ -73,16 +73,19 @@ impl InstanceStore {
         &self.root
     }
 
+    /// 行业标准 Version = Instance：实例目录即 `<mc_dir>/versions/`。
     pub fn instances_dir(&self) -> PathBuf {
-        self.root.join("instances")
+        self.versions_root()
     }
 
+    /// 实例元数据索引文件：`<mc_dir>/quartz-instances.json`（不污染 `versions/` 且消除 `instances/instances/` 嵌套）。
     pub fn index_file(&self) -> PathBuf {
-        self.instances_dir().join("instances.json")
+        self.root.join("quartz-instances.json")
     }
 
+    /// 单个实例目录：`<mc_dir>/versions/<id>/`（与 FCL / ZL2 / PCL2 / HMCL 完全一致）。
     pub fn instance_dir(&self, id: &str) -> PathBuf {
-        self.instances_dir().join(id)
+        self.versions_root().join(id)
     }
 
     pub fn assets_root(&self) -> PathBuf {
@@ -105,18 +108,34 @@ impl InstanceStore {
         self.root.join("renderpacks")
     }
 
-    /// 读取实例列表；文件不存在视为空列表。
+    /// 读取实例列表；新索引不存在时自动回退读取旧路径 `instances/instances.json` 与双层嵌套路径。
     pub fn load(&self) -> Result<Vec<Instance>> {
         let path = self.index_file();
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let text = std::fs::read_to_string(&path)?;
+        let read_path = if path.is_file() {
+            path
+        } else {
+            let legacy_single = self.root.join("instances").join("instances.json");
+            let legacy_double = self
+                .root
+                .join("instances")
+                .join("instances")
+                .join("instances.json");
+            if legacy_double.is_file() {
+                legacy_double
+            } else if legacy_single.is_file() {
+                legacy_single
+            } else {
+                return Ok(Vec::new());
+            }
+        };
+        let text = std::fs::read_to_string(&read_path)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     fn save(&self, instances: &[Instance]) -> Result<()> {
-        std::fs::create_dir_all(self.instances_dir())?;
+        if let Some(parent) = self.index_file().parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let text = serde_json::to_string_pretty(instances)?;
         let tmp = self.index_file().with_extension("json.tmp");
         std::fs::write(&tmp, text)?;

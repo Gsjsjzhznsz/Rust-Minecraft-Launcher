@@ -92,15 +92,18 @@ pub(crate) async fn import_mrpack(
                 ),
                 None => (None, modkit::loader_requires_jvm_major("", &mc)),
             };
+            let display_name = name.trim().to_string();
+            let pack_id = unique_pack_version_id(&display_name);
             let input = instance::CreateInstance {
-                id: format!("mrpack-{}", chrono_like_id()),
-                name: name.trim().to_string(),
+                id: pack_id.clone(),
+                name: display_name,
                 mc_version: mc,
                 loader: spec,
                 java_major,
                 memory_mb: 0,
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
+            let _ = paths::write_version_isolation_mode(&inst.id, paths::VersionIsolationMode::On);
             spawn_modpack_install(app, state.downloading.clone(), inst, index);
             Ok(())
         }
@@ -113,15 +116,21 @@ pub(crate) async fn import_mrpack(
                 ),
                 None => (None, modkit::loader_requires_jvm_major("", &meta.mc_version)),
             };
+            let display_name = instance_name.unwrap_or(meta.name).trim().to_string();
+            let pack_id = unique_pack_version_id(&display_name);
             let input = instance::CreateInstance {
-                id: format!("mrpack-{}", chrono_like_id()),
-                name: instance_name.unwrap_or(meta.name).trim().to_string(),
+                id: pack_id.clone(),
+                name: display_name,
                 mc_version: meta.mc_version.clone(),
                 loader: spec,
                 java_major,
                 memory_mb: 0,
             };
             let inst = instances_store().create(input).map_err(|e| e.to_string())?;
+            let _ = paths::write_version_isolation_mode(&inst.id, paths::VersionIsolationMode::On);
+            if !meta.mc_version.trim().is_empty() {
+                write_modpack_inherits_json(&inst.id, meta.mc_version.trim());
+            }
             let inst_dir = instances_store().instance_dir(&inst.id);
             let file = std::fs::File::open(&src).map_err(|e| format!("整合包打开失败：{e}"))?;
             let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
@@ -177,16 +186,19 @@ pub(crate) fn spawn_modpack_install(
         });
         let client = meta::http_client();
         let result: Result<(), String> = async {
-            // ③ loader 安装（链式先装基版本）
-            if let Some(spec) = &inst.loader {
+            // ③ loader 安装（链式先装基版本），并生成标准 <pack_id>.json 供 FCL / ZL2 / PCL2 / HMCL 原生互通
+            let parent_vid = if let Some(spec) = &inst.loader {
                 instance::install_loader(&client, &mc, spec, tx.clone())
                     .await
-                    .map_err(|e| format!("loader 安装失败：{e}"))?;
+                    .map_err(|e| format!("loader 安装失败：{e}"))?
             } else {
                 instance::install_standard(&client, &mc, tx.clone())
                     .await
                     .map_err(|e| format!("基版本安装失败：{e}"))?;
-            }
+                mc.clone()
+            };
+            write_modpack_inherits_json(&inst.id, &parent_vid);
+            let _ = paths::write_version_isolation_mode(&inst.id, paths::VersionIsolationMode::On);
             // ④ 内容文件（mods/shaderpacks/config 等，按 env.client 过滤）
             let tasks = modkit::mrpack::client_download_tasks(&index, &inst_dir);
             instance::execute_download_plan(tasks, &tx)
@@ -999,15 +1011,18 @@ pub(crate) async fn spawn_modpack_install_from_file(
         ),
         None => (None, modkit::loader_requires_jvm_major("", &mc)),
     };
+    let display_name = name.trim().to_string();
+    let pack_id = unique_pack_version_id(&display_name);
     let input = instance::CreateInstance {
-        id: format!("mrpack-{}", chrono_like_id()),
-        name: name.trim().to_string(),
+        id: pack_id,
+        name: display_name,
         mc_version: mc,
         loader: spec,
         java_major,
         memory_mb: 0,
     };
     let inst = instances_store().create(input).map_err(|e| e.to_string())?;
+    let _ = paths::write_version_isolation_mode(&inst.id, paths::VersionIsolationMode::On);
     let app2 = app.clone();
     let busy2 = busy.clone();
     // 交给 tauri 异步运行时：管线较长，避免阻塞当前 worker
@@ -1132,15 +1147,62 @@ pub(crate) fn import_content_bytes_cmd(
     content::import_content_bytes(k, &filename, &bytes, dir.as_deref()).map_err(|e| e.to_string())
 }
 
-/// 实例内容目录解析（None = 全局 .minecraft；"__sunrise__" = Sunrise 引擎 game 目录）。
+/// 为整合包生成安全、可读且不冲突的标准版本目录名（落于 `.minecraft/versions/<pack_id>/`）。
+fn unique_pack_version_id(name: &str) -> String {
+    let mut sanitized: String = name
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | ' ' => '_',
+            _ if c.is_control() => '_',
+            _ => c,
+        })
+        .collect();
+    sanitized = sanitized.trim_matches(|c| c == '.' || c == ' ' || c == '_').to_string();
+    if sanitized.is_empty() {
+        sanitized = format!("modpack-{}", chrono_like_id());
+    }
+    let store = instances_store();
+    let existing = store.load().unwrap_or_default();
+    let mut candidate = sanitized.clone();
+    let mut idx = 2u32;
+    while paths::version_dir(&candidate).exists() || existing.iter().any(|i| i.id == candidate) {
+        candidate = format!("{sanitized}-{idx}");
+        idx += 1;
+    }
+    candidate
+}
+
+/// 在 `.minecraft/versions/<pack_id>/<pack_id>.json` 写入标准 `inheritsFrom` 版本清单，
+/// 使 FCL / ZL2 / PCL2 / HMCL 无需任何转换即可直接识别并启动该整合包。
+fn write_modpack_inherits_json(pack_id: &str, parent_version_id: &str) {
+    if pack_id == parent_version_id || parent_version_id.trim().is_empty() {
+        return;
+    }
+    let vdir = paths::version_dir(pack_id);
+    let _ = std::fs::create_dir_all(&vdir);
+    let json_path = paths::version_json(pack_id);
+    if json_path.is_file() {
+        return;
+    }
+    let payload = serde_json::json!({
+        "id": pack_id,
+        "inheritsFrom": parent_version_id,
+        "type": "release"
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        let _ = std::fs::write(&json_path, text);
+    }
+}
+
+/// 实例内容目录解析（统一委托 `paths::resolve_game_dir`，遵循单版本三态隔离 + 外部配置 + 全局隔离）。
 pub(crate) fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> {
-    instance_id.as_ref().map(|id| {
-        if id == "__sunrise__" {
-            quartz_core::sunrise::dir().join("game")
-        } else {
-            instances_store().instance_dir(id)
-        }
-    })
+    let target = instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let global_iso = settings::load().version_isolation.unwrap_or(false);
+    Some(paths::resolve_game_dir(Some(target), global_iso))
 }
 
 // ---- 多人联机（进程内纯 Rust EasyTier 用户态核心：联机码开房 / 加入 / 手动组网 / 状态 / 日志） ----

@@ -292,6 +292,231 @@ pub fn version_jar(version: &str) -> PathBuf {
     version_dir(version).join(format!("{version}.jar"))
 }
 
+/// 每版本独立原生库目录：`versions/<v>/<v>-natives/`（与 HMCL / PCL2 / FCL / ZL2 一致）。
+pub fn version_natives_dir(version: &str) -> PathBuf {
+    version_dir(version).join(format!("{version}-natives"))
+}
+
+/// 查找版本目录内的主版本 JSON（兼容目录名与 `.json` 名不一致的场景）：
+/// 1. 优先 `<dir>/<dir_name>.json`；
+/// 2. 回退扫描目录内首个包含 `"id"` 且包含 `"mainClass"` / `"inheritsFrom"` / `"patches"`
+///    的 `.json` 文件（自动跳过 `quartz_version.json` 等启动器配置文件）。
+pub fn find_version_json(version_dir: &Path) -> Option<PathBuf> {
+    if let Some(dir_name) = version_dir.file_name().and_then(|n| n.to_str()) {
+        let exact = version_dir.join(format!("{dir_name}.json"));
+        if exact.is_file() {
+            return Some(exact);
+        }
+    }
+    let mut candidates: Vec<PathBuf> = fs::read_dir(version_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("json"))
+                    .unwrap_or(false)
+        })
+        .filter(|p| {
+            let fname = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            fname != "quartz_version.json" && fname != "instances.json"
+        })
+        .collect();
+    candidates.sort();
+    for path in candidates {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let has_id = val.get("id").and_then(|v| v.as_str()).is_some();
+        let has_marker = val.get("mainClass").is_some()
+            || val.get("inheritsFrom").is_some()
+            || val.get("patches").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+        if has_id && has_marker {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// 解析版本的实际 JSON 路径（支持目录名与 `.json` 不一致时自动回退）。
+pub fn version_json_resolved(version: &str) -> PathBuf {
+    find_version_json(&version_dir(version)).unwrap_or_else(|| version_json(version))
+}
+
+/// 单版本三态隔离模式（与 FCL / ZL2 / PCL2 / HMCL 对齐）：
+/// - `Global`：跟随全局设置（并兼容自动识别外部启动器隔离配置）；
+/// - `On`：强制隔离到 `.minecraft/versions/<v>/`；
+/// - `Off`：强制共享 `.minecraft/`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionIsolationMode {
+    #[default]
+    Global,
+    On,
+    Off,
+}
+
+impl VersionIsolationMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "global" | "follow_global" | "default" => Some(Self::Global),
+            "on" | "enable" | "enabled" | "true" | "1" => Some(Self::On),
+            "off" | "disable" | "disabled" | "false" | "0" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionIsolationConfig {
+    #[serde(default)]
+    pub isolation: VersionIsolationMode,
+}
+
+/// 单版本隔离配置文件路径：`versions/<v>/quartz_version.json`。
+pub fn version_config_path(version: &str) -> PathBuf {
+    version_dir(version).join("quartz_version.json")
+}
+
+/// 读取单版本三态隔离模式（缺省为 `Global`）。
+pub fn read_version_isolation_mode(version: &str) -> VersionIsolationMode {
+    let path = version_config_path(version);
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<VersionIsolationConfig>(&t).ok())
+        .map(|c| c.isolation)
+        .unwrap_or(VersionIsolationMode::Global)
+}
+
+/// 写入单版本三态隔离模式到 `versions/<v>/quartz_version.json`。
+pub fn write_version_isolation_mode(
+    version: &str,
+    mode: VersionIsolationMode,
+) -> std::io::Result<()> {
+    let dir = version_dir(version);
+    fs::create_dir_all(&dir)?;
+    let cfg = VersionIsolationConfig { isolation: mode };
+    let text = serde_json::to_string_pretty(&cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    fs::write(version_config_path(version), text)
+}
+
+fn dir_has_entries(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .ok()
+        .and_then(|mut rd| rd.next())
+        .is_some()
+}
+
+/// 自动识别外部启动器（HMCL / Zalith Launcher 2 / PCL2）的隔离标记或已有版本内游戏数据：
+/// 1. `hmclversion.cfg`：`gameDirType == 1 || 2` -> `Some(true)`，`0` -> `Some(false)`；
+/// 2. `zalith_version.cfg`：`isolationType == "ENABLE"` -> `Some(true)`，`"DISABLE"` -> `Some(false)`；
+/// 3. `PCL/Setup.ini`：`VersionArgumentIndieV2:1` / `VersionArgumentIndie:1` -> `Some(true)`，`:2` -> `Some(false)`；
+/// 4. 启发式检测：版本目录内存在非空 `mods/`、`saves/`、`config/` 或存在 `options.txt` -> `Some(true)`。
+pub fn detect_external_isolation(vdir: &Path) -> Option<bool> {
+    // 1. HMCL: hmclversion.cfg
+    let hmcl_cfg = vdir.join("hmclversion.cfg");
+    if let Ok(text) = fs::read_to_string(&hmcl_cfg) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(t) = val.get("gameDirType").and_then(|v| v.as_i64()) {
+                return match t {
+                    1 | 2 => Some(true),
+                    0 => Some(false),
+                    _ => None,
+                };
+            }
+        }
+    }
+
+    // 2. Zalith Launcher 2: zalith_version.cfg
+    let zl2_cfg = vdir.join("zalith_version.cfg");
+    if let Ok(text) = fs::read_to_string(&zl2_cfg) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(t) = val.get("isolationType").and_then(|v| v.as_str()) {
+                match t.trim().to_ascii_uppercase().as_str() {
+                    "ENABLE" | "ON" | "TRUE" => return Some(true),
+                    "DISABLE" | "OFF" | "FALSE" => return Some(false),
+                    _ => {} // FOLLOW_GLOBAL -> 继续走启发式或全局设置
+                }
+            }
+        }
+    }
+
+    // 3. PCL2: PCL/Setup.ini
+    let pcl_ini = vdir.join("PCL").join("Setup.ini");
+    if let Ok(text) = fs::read_to_string(&pcl_ini) {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed
+                .strip_prefix("VersionArgumentIndieV2:")
+                .or_else(|| trimmed.strip_prefix("VersionArgumentIndie:"))
+            {
+                match val.trim() {
+                    "1" => return Some(true),
+                    "2" | "0" => return Some(false),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // 4. 启发式检测：版本目录下已存在实际游玩内容（避免空目录误判）
+    if vdir.join("options.txt").is_file()
+        || dir_has_entries(&vdir.join("mods"))
+        || dir_has_entries(&vdir.join("saves"))
+        || dir_has_entries(&vdir.join("config"))
+    {
+        return Some(true);
+    }
+
+    None
+}
+
+/// 计算指定版本最终是否启用版本隔离。
+pub fn effective_version_isolation(version: &str, global_isolation: bool) -> bool {
+    match read_version_isolation_mode(version) {
+        VersionIsolationMode::On => true,
+        VersionIsolationMode::Off => false,
+        VersionIsolationMode::Global => {
+            detect_external_isolation(&version_dir(version)).unwrap_or(global_isolation)
+        }
+    }
+}
+
+/// 全仓唯一权威的 `gameDir` 解析器（Version = Instance 语义，与 FCL / ZL2 / PCL2 / HMCL 完全对齐）：
+/// - `version_id == Some("__sunrise__")` -> Sunrise 引擎独立 `game/` 目录；
+/// - `version_id == Some(v)` 且 `effective_version_isolation(v, global_isolation)` 为 true -> `.minecraft/versions/<v>/`；
+/// - 其余场景 -> `.minecraft/`。
+pub fn resolve_game_dir(version_id: Option<&str>, global_isolation: bool) -> PathBuf {
+    if let Some(v) = version_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if v == "__sunrise__" {
+            return crate::sunrise::dir().join("game");
+        }
+        if effective_version_isolation(v, global_isolation) {
+            return version_dir(v);
+        }
+    }
+    minecraft_dir()
+}
+
 /// libraries/
 pub fn libraries_dir() -> PathBuf {
     minecraft_dir().join("libraries")
@@ -364,8 +589,7 @@ pub fn jres_dir() -> PathBuf {
     game_root().join("jres")
 }
 
-/// 首次运行：创建全部标准目录并放置空 options.txt（幂等）。
-#[cfg(target_os = "ios")]
+/// 无损递归合并迁移目录（目标不存在才移动，避免覆盖已有数据；全平台复用）。
 fn merge_dir_move(src: &std::path::Path, dst: &std::path::Path) {
     let Ok(rd) = fs::read_dir(src) else {
         return;
@@ -407,9 +631,91 @@ fn migrate_ios_hidden_minecraft_dir() {
     merge_dir_move(&legacy, &target);
 }
 
+/// 启动时一次性无损自愈迁移：
+/// 将旧版本双层嵌套目录（`.minecraft/instances/instances/<id>/`）、
+/// 旧实例目录（`.minecraft/instances/<id>/`）以及 Wave 1/3 误落盘目录（`<game_root>/instances/<id>/`）
+/// 中的非空游戏数据合并迁移至标准 `.minecraft/versions/<id>/`，并自动为迁移版本写入 `isolation: "on"`。
+/// 同时将旧索引 `instances.json` 迁移至 `.minecraft/quartz-instances.json`。
+pub fn migrate_legacy_instance_dirs() -> usize {
+    let mc = minecraft_dir();
+    let root = game_root();
+    let mut migrated = 0usize;
+
+    // ① 迁移旧索引文件 -> .minecraft/quartz-instances.json
+    let target_index = mc.join("quartz-instances.json");
+    if !target_index.exists() {
+        for legacy_idx in [
+            mc.join("instances").join("instances").join("instances.json"),
+            mc.join("instances").join("instances.json"),
+            root.join("instances").join("instances.json"),
+        ] {
+            if legacy_idx.is_file() {
+                let _ = fs::create_dir_all(&mc);
+                if fs::copy(&legacy_idx, &target_index).is_ok() {
+                    break;
+                }
+            }
+        }
+    }
+
+    // ② 迁移旧实例数据目录 -> .minecraft/versions/<id>/
+    let legacy_roots = [
+        mc.join("instances").join("instances"),
+        root.join("instances"),
+        mc.join("instances"),
+    ];
+    for legacy_root in legacy_roots {
+        if !legacy_root.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&legacy_root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(String::from) else {
+                continue;
+            };
+            if name.starts_with('.') || name == "instances" {
+                continue;
+            }
+            // 仅迁移包含实际数据的目录（避免空壳目录污染 versions/）
+            let has_real_data = path.join("options.txt").is_file()
+                || ["mods", "saves", "config", "resourcepacks", "shaderpacks", "screenshots", "logs", "crash-reports"]
+                    .iter()
+                    .any(|sub| dir_has_entries(&path.join(sub)))
+                || fs::read_dir(&path)
+                    .ok()
+                    .map(|rd| {
+                        rd.flatten().any(|e| {
+                            let p = e.path();
+                            p.is_file()
+                        })
+                    })
+                    .unwrap_or(false);
+            if !has_real_data {
+                continue;
+            }
+            let dst = version_dir(&name);
+            merge_dir_move(&path, &dst);
+            if read_version_isolation_mode(&name) == VersionIsolationMode::Global {
+                let _ = write_version_isolation_mode(&name, VersionIsolationMode::On);
+            }
+            migrated += 1;
+        }
+        // 若旧根已清空则顺手移除
+        let _ = fs::remove_dir(&legacy_root);
+    }
+    migrated
+}
+
 pub fn ensure_layout() -> std::io::Result<()> {
     #[cfg(target_os = "ios")]
     migrate_ios_hidden_minecraft_dir();
+    let _ = migrate_legacy_instance_dirs();
     let dirs = [
         minecraft_dir(),
         versions_dir(),
@@ -489,5 +795,99 @@ mod tests {
         assert_eq!(runtime_dir(), jres_root);
         // 恢复中性状态，避免影响其他测试
         set_runtime_jres_root(exec_root.clone());
+    }
+
+    #[test]
+    fn isolation_modes_external_compat_and_migration() {
+        let _guard = crate::runtime::tests::TEST_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_root = runtime_root();
+        let root = std::env::temp_dir().join(format!("quartz-iso-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        assert!(set_runtime_root(root.clone()));
+
+        // 1. version_natives_dir
+        assert_eq!(
+            version_natives_dir("1.21.4"),
+            version_dir("1.21.4").join("1.21.4-natives")
+        );
+
+        // 2. find_version_json fallback when dir name != json name (skips quartz_version.json)
+        let renamed = version_dir("MyCustomPack");
+        fs::create_dir_all(&renamed).unwrap();
+        write_version_isolation_mode("MyCustomPack", VersionIsolationMode::Global).unwrap();
+        fs::write(
+            renamed.join("fabric-1.21.1.json"),
+            r#"{"id":"fabric-1.21.1","type":"release","inheritsFrom":"1.21.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            find_version_json(&renamed).unwrap(),
+            renamed.join("fabric-1.21.1.json")
+        );
+
+        // 3. Empty mods/ must NOT falsely trigger isolation heuristic
+        let empty_v = version_dir("1.20.4-clean");
+        fs::create_dir_all(empty_v.join("mods")).unwrap();
+        assert_eq!(detect_external_isolation(&empty_v), None);
+        assert!(!effective_version_isolation("1.20.4-clean", false));
+        assert!(effective_version_isolation("1.20.4-clean", true));
+
+        // 4. Non-empty mods/ triggers heuristic isolation
+        fs::write(empty_v.join("mods").join("sodium.jar"), b"jar").unwrap();
+        assert_eq!(detect_external_isolation(&empty_v), Some(true));
+        assert!(effective_version_isolation("1.20.4-clean", false));
+
+        // 5. Explicit Off overrides heuristic
+        write_version_isolation_mode("1.20.4-clean", VersionIsolationMode::Off).unwrap();
+        assert!(!effective_version_isolation("1.20.4-clean", true));
+        assert_eq!(resolve_game_dir(Some("1.20.4-clean"), true), minecraft_dir());
+
+        // 6. HMCL / ZL2 / PCL2 external configs
+        let hmcl_v = version_dir("hmcl-ver");
+        fs::create_dir_all(&hmcl_v).unwrap();
+        fs::write(hmcl_v.join("hmclversion.cfg"), r#"{"gameDirType": 1}"#).unwrap();
+        assert_eq!(detect_external_isolation(&hmcl_v), Some(true));
+        assert_eq!(resolve_game_dir(Some("hmcl-ver"), false), hmcl_v);
+
+        let zl2_v = version_dir("zl2-ver");
+        fs::create_dir_all(&zl2_v).unwrap();
+        fs::write(zl2_v.join("zalith_version.cfg"), r#"{"isolationType": "DISABLE"}"#).unwrap();
+        assert_eq!(detect_external_isolation(&zl2_v), Some(false));
+        assert!(!effective_version_isolation("zl2-ver", true));
+
+        let pcl_v = version_dir("pcl-ver");
+        fs::create_dir_all(pcl_v.join("PCL")).unwrap();
+        fs::write(
+            pcl_v.join("PCL").join("Setup.ini"),
+            "VersionArgumentIndieV2:1
+",
+        )
+        .unwrap();
+        assert_eq!(detect_external_isolation(&pcl_v), Some(true));
+
+        // 7. Legacy double-nested & root/instances lossless migration
+        let double_nested = minecraft_dir().join("instances").join("instances").join("legacy-pack");
+        fs::create_dir_all(double_nested.join("mods")).unwrap();
+        fs::write(double_nested.join("mods").join("iris.jar"), b"iris-bytes").unwrap();
+        let root_inst = root.join("instances").join("wave1-pack");
+        fs::create_dir_all(root_inst.join("saves").join("world1")).unwrap();
+        fs::write(root_inst.join("saves").join("world1").join("level.dat"), b"nbt").unwrap();
+
+        let count = migrate_legacy_instance_dirs();
+        assert_eq!(count, 2);
+        assert!(version_dir("legacy-pack").join("mods").join("iris.jar").is_file());
+        assert_eq!(read_version_isolation_mode("legacy-pack"), VersionIsolationMode::On);
+        assert!(version_dir("wave1-pack").join("saves").join("world1").join("level.dat").is_file());
+        assert_eq!(read_version_isolation_mode("wave1-pack"), VersionIsolationMode::On);
+
+        let _ = fs::remove_dir_all(&root);
+        if let Some(prev) = prev_root {
+            let _ = set_runtime_root(prev);
+        } else {
+            *RUNTIME_ROOT.lock().expect("RUNTIME_ROOT 锁中毒") = None;
+        }
     }
 }

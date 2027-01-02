@@ -784,14 +784,13 @@ pub(crate) fn supports_quick_play(version_id: &str) -> bool {
 /// org.lwjgl.sdl 绑定（LWJGL 3.4.1，512 类）+ libSDL3.so + 启动器 SDL JNI
 /// v0.2.44：实例记录缺失时的启动目录回退（版本隔离开 → versions/<v>/，否则
 /// .minecraft 根）。与 build_plan_for 的 None 分支同语义。
-pub(crate) fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::path::PathBuf {
-    if settings::load().version_isolation.unwrap_or(false) {
-        let iso_dir = paths::versions_dir().join(version_id);
-        let _ = std::fs::create_dir_all(&iso_dir);
-        iso_dir
-    } else {
-        mc_dir.to_path_buf()
-    }
+pub(crate) fn fallback_instance_dir(version_id: &str, _mc_dir: &std::path::Path) -> std::path::PathBuf {
+    let dir = paths::resolve_game_dir(
+        Some(version_id),
+        settings::load().version_isolation.unwrap_or(false),
+    );
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// 解析版本 JSON（含 inheritsFrom 链）并装配 LaunchPlan。
@@ -1002,45 +1001,38 @@ pub(crate) fn build_plan_for(
     let natives_root = prepare_ios_lwjgl_natives(&mc_dir, version_id)
         .map_err(|e| format!("iOS LWJGL 原生目录准备失败：{e}"))?;
     #[cfg(not(target_os = "ios"))]
-    let natives_root = mc_dir.join("natives");
-    // v0.2.42 版本隔离（FCL/HMCL 同款语义）：设置开启且未选实例 → gameDir
-    // 落 versions/<v>/（saves/mods/config 按版本独立；assets/libraries 仍全局共享）。
-    // 实例优先：选了实例沿用 instances/<id>（实例本身即隔离）。
+    let natives_root = {
+        let dir = paths::version_natives_dir(version_id);
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    };
+    // 行业标准 Version = Instance（FCL / ZL2 / PCL2 / HMCL 统一语义）：
+    // 全仓唯一 gameDir 解析器 paths::resolve_game_dir，尊重单版本三态隔离 + 外部启动器配置 + 全局隔离。
     let version_isolation = settings::load().version_isolation.unwrap_or(false);
-    // v0.2.43：实例级内存优先（此前 `let _ = found;` 把实例记录丢弃，
-    // 实例内存设置恒被全局值覆盖 → 实例内存无法生效，用户实测报障）。
     let mut instance_memory: Option<u32> = None;
-    // v0.2.44：实例记录缺失不再硬失败整个启动（v0.2.43 改硬失败后，选中实例
-    // 的记录被删/损坏 = 直接「启动失败」，用户视角无路可走）。回退语义：
-    // 记录在 → 实例目录 + 实例内存；记录丢失 → 按版本隔离开关回退目录，
-    // 内存回全局值，日志留痕。实例目录本身有文件，回退不影响启动成功率。
-    let instance_dir = match instance_id {
-        Some(id) => {
-            let store = instance::InstanceStore::new(mc_dir.join("instances"));
-            match store.get(id) {
-                Ok(Some(found)) => {
-                    instance_memory = if found.memory_mb > 0 { Some(found.memory_mb) } else { None };
-                    store.instance_dir(id)
-                }
-                Ok(None) => {
-                    eprintln!(
-                        "[quartz] 实例 {id} 记录不存在（可能已被删除/存储损坏），回退默认目录启动"
-                    );
-                    fallback_instance_dir(version_id, &mc_dir)
-                }
-                Err(e) => {
-                    eprintln!("[quartz] 实例 {id} 读取失败（{e}），回退默认目录启动");
-                    fallback_instance_dir(version_id, &mc_dir)
-                }
+    let target_id = if let Some(id) = instance_id {
+        let store = instance::InstanceStore::new(mc_dir.clone());
+        match store.get(id) {
+            Ok(Some(found)) => {
+                instance_memory = if found.memory_mb > 0 { Some(found.memory_mb) } else { None };
+                id
+            }
+            Ok(None) => {
+                eprintln!(
+                    "[quartz] 实例 {id} 记录不存在（可能已被删除/存储损坏），回退版本 {version_id} 解析目录"
+                );
+                version_id
+            }
+            Err(e) => {
+                eprintln!("[quartz] 实例 {id} 读取失败（{e}），回退版本 {version_id} 解析目录");
+                version_id
             }
         }
-        None if version_isolation => {
-            let iso_dir = paths::versions_dir().join(version_id);
-            let _ = std::fs::create_dir_all(&iso_dir);
-            iso_dir
-        }
-        None => mc_dir.clone(),
+    } else {
+        version_id
     };
+    let instance_dir = paths::resolve_game_dir(Some(target_id), version_isolation);
+    let _ = std::fs::create_dir_all(&instance_dir);
     // Android：移植版 LWJGL 合并 jar 替换 Mojang org.lwjgl:*（glibc natives 不可用）
     // v0.2.51：旧版 pack（修订版<3，缺 GLFW 3.4 API）先清后判 —— 清理后
     // is_installed()==false 返回 None，启动链在装配前阻塞重下（见

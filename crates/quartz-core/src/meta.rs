@@ -402,9 +402,9 @@ pub struct ResolvedVersion {
 
 const MAX_CHAIN_DEPTH: usize = 10;
 
-/// 读单个版本 JSON（typed），未安装时报错。
+/// 读单个版本 JSON（typed），支持目录名与 `.json` 不一致时自动回退发现，未安装时报错。
 pub fn load_version(version_id: &str) -> Result<crate::model::VersionJson> {
-    let path = crate::paths::version_json(version_id);
+    let path = crate::paths::version_json_resolved(version_id);
     let text = std::fs::read_to_string(&path).map_err(|_| {
         Error::Other(format!(
             "版本 {version_id} 未安装（缺少 {}），请先在「下载游戏」页下载",
@@ -438,9 +438,32 @@ pub fn resolve_version_chain(version_id: &str) -> Result<ResolvedVersion> {
     let base_id = cur.clone();
 
     // ② jar 覆盖字段：任意层声明 "jar" 则采用（取最靠近 child 的声明）；
+    // 若存在 HMCL/FCL patches[] 且自身 jar 缺失，自动回退到 game patch 的 version；
     // 对已安装的旧版 Forge（如 1.5.2-Forge7.8.1.738，无 inheritsFrom / jar 且未复制自身 jar），
     // 若 <prefix>（如 1.5.2）的基版本 jar 存在，则自动回退到基版本 jar，避免被判不可启动而回退原版。
-    let mut jar_version = chain[0].jar.clone().unwrap_or_else(|| base_id.clone());
+    let mut jar_version = chain
+        .iter()
+        .find_map(|v| {
+            v.jar.clone().or_else(|| {
+                v.patches
+                    .iter()
+                    .rev()
+                    .find_map(|p| p.jar.clone())
+            })
+        })
+        .unwrap_or_else(|| base_id.clone());
+    if !crate::paths::version_jar(&jar_version).exists() {
+        if let Some(game_ver) = chain[0]
+            .patches
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case("game"))
+            .and_then(|p| p.version.as_deref())
+        {
+            if !game_ver.is_empty() && crate::paths::version_jar(game_ver).exists() {
+                jar_version = game_ver.to_string();
+            }
+        }
+    }
     if !crate::paths::version_jar(&jar_version).exists() {
         if let Some((prefix, _)) = jar_version.split_once('-') {
             if !prefix.is_empty() && crate::paths::version_jar(prefix).exists() {
@@ -449,11 +472,13 @@ pub fn resolve_version_chain(version_id: &str) -> Result<ResolvedVersion> {
         }
     }
 
-    // ③ 从 base 向 child 逐层合并
+    // ③ 从 base 向 child 逐层合并（每层先展平自身 patches[] 补丁层，兼容 HMCL / FCL / PCL2 合并 JSON）
     //    合并载体用 Value 以便无损处理参数数组（Str / Ruled 混合项）。
-    let mut merged: Value = serde_json::to_value(chain.last().unwrap())?;
+    let base_layer = flatten_version_patches(chain.last().unwrap())?;
+    let mut merged: Value = serde_json::to_value(&base_layer)?;
     for child in chain[..chain.len() - 1].iter().rev() {
-        merge_parent_child(&mut merged, child)?;
+        let flat_child = flatten_version_patches(child)?;
+        merge_parent_child(&mut merged, &flat_child)?;
     }
 
     // ④ child 的 id 必须保留（class 目录 / natives 目录都以它命名）
@@ -482,6 +507,40 @@ pub fn resolve_version_chain(version_id: &str) -> Result<ResolvedVersion> {
         jar_version,
         base_id,
     })
+}
+
+/// 展平单个 `VersionJson` 内的 `patches[]`（HMCL / FCL / PCL2 / MultiMC 合并格式）：
+/// 按 `priority` 升序将每个 patch 合并到顶层字段（高优先级 loader 补丁覆盖低优先级 `game` 基础补丁）。
+pub fn flatten_version_patches(v: &crate::model::VersionJson) -> Result<crate::model::VersionJson> {
+    if v.patches.is_empty() {
+        return Ok(v.clone());
+    }
+    let mut base = v.clone();
+    let mut patches = std::mem::take(&mut base.patches);
+    patches.sort_by_key(|p| p.priority.unwrap_or(0));
+
+    let mut acc: Value = serde_json::to_value(&base)?;
+    for patch in patches {
+        let patch_as_layer = crate::model::VersionJson {
+            id: v.id.clone(),
+            kind: v.kind.clone(),
+            main_class: patch.main_class.unwrap_or_default(),
+            inherits_from: None,
+            jar: patch.jar,
+            arguments: patch.arguments,
+            minecraft_arguments: patch.minecraft_arguments,
+            libraries: patch.libraries,
+            asset_index: patch.asset_index,
+            assets: patch.assets,
+            java_version: patch.java_version,
+            downloads: patch.downloads,
+            release_time: v.release_time.clone(),
+            patches: Vec::new(),
+        };
+        merge_parent_child(&mut acc, &patch_as_layer)?;
+    }
+    let flattened: crate::model::VersionJson = serde_json::from_value(acc)?;
+    Ok(flattened)
 }
 
 /// 把一层 child 合并进 accumulated（acc 语义上是「当前父版本」）。
@@ -689,5 +748,53 @@ mod tests {
         .unwrap();
         assert_eq!(library_jar_url(&lib), None);
         assert_eq!(library_jar_path(&lib), None);
+    }
+
+    #[test]
+    fn flatten_patches_merges_hmcl_fcl_style_version_json() {
+        let ver: VersionJson = serde_json::from_str(
+            r#"{
+                "id": "1.21.1-Fabric",
+                "type": "release",
+                "patches": [
+                    {
+                        "id": "fabric",
+                        "version": "0.16.9",
+                        "priority": 30000,
+                        "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                        "libraries": [
+                            { "name": "net.fabricmc:fabric-loader:0.16.9" }
+                        ],
+                        "arguments": {
+                            "jvm": ["-DFabricMcEmu=net.minecraft.client.main.Main"]
+                        }
+                    },
+                    {
+                        "id": "game",
+                        "version": "1.21.1",
+                        "priority": 0,
+                        "mainClass": "net.minecraft.client.main.Main",
+                        "javaVersion": { "majorVersion": 21 },
+                        "assets": "17",
+                        "libraries": [
+                            { "name": "com.mojang:brigadier:1.3.10" }
+                        ],
+                        "arguments": {
+                            "game": ["--username", "${auth_player_name}"]
+                        }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let flat = flatten_version_patches(&ver).unwrap();
+        assert_eq!(flat.main_class, "net.fabricmc.loader.impl.launch.knot.KnotClient");
+        assert_eq!(flat.java_version.unwrap().major_version, 21);
+        assert_eq!(flat.assets.as_deref(), Some("17"));
+        let lib_names: Vec<&str> = flat.libraries.iter().map(|l| l.name.as_str()).collect();
+        assert!(lib_names.contains(&"net.fabricmc:fabric-loader:0.16.9"));
+        assert!(lib_names.contains(&"com.mojang:brigadier:1.3.10"));
+        assert!(flat.patches.is_empty());
     }
 }

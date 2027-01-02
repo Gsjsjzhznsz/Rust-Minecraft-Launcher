@@ -192,10 +192,19 @@ pub fn extract_lan_port_from_log(log_text: &str) -> Option<u16> {
 
 pub(super) fn detect_lan_port_from_logs(instance_id: Option<&str>) -> Option<(u16, String)> {
     let mut candidates = Vec::new();
-    if let Some(id) = instance_id.map(str::trim).filter(|s| !s.is_empty()) {
-        candidates.push(paths::version_dir(id).join("logs").join("latest.log"));
+    let global_iso = quartz_core::settings::load()
+        .version_isolation
+        .unwrap_or(false);
+    let game_dir = paths::resolve_game_dir(instance_id, global_iso);
+    candidates.push(game_dir.join("logs").join("latest.log"));
+    let mc_log = paths::minecraft_dir().join("logs").join("latest.log");
+    if !candidates.contains(&mc_log) {
+        candidates.push(mc_log);
     }
-    candidates.push(paths::logs_dir().join("latest.log"));
+    let root_log = paths::logs_dir().join("latest.log");
+    if !candidates.contains(&root_log) {
+        candidates.push(root_log);
+    }
 
     for path in candidates {
         if let Ok(text) = std::fs::read_to_string(&path) {
