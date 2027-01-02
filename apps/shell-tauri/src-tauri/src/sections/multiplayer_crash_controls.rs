@@ -1288,7 +1288,7 @@ enabled=false
             cfg!(target_os = "ios"),
         );
         let backend = quartz_app::graphics::resolve_mc26_graphics_backend(&gfx_cfg, &eff_r);
-        ensure_mc26_graphics_backend_option(&plan.game_dir, backend);
+        ensure_mc26_graphics_backend_option(&plan.working_dir, backend);
         eprintln!(
             "[quartz] MC 26.2+ 图形后端：{backend}（设置={}，渲染器={eff_r}）",
             gfx_cfg.mc26_graphics_backend
