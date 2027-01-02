@@ -173,7 +173,10 @@ jobs:
           # External symbols provided by Rust staticlib (libapp.a / quartz-bridge / sunrise-embed)
           rust_ffi_prefixes = (
               "_quartz_bridge_",
+              "_quartz_controls_",
+              "_quartz_ios_host_",
               "_quartz_rustmc_",
+              "_quartz_shell_",
               "_sunrise_",
               "_qz_",
           )
