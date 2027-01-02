@@ -147,13 +147,286 @@
     } else {
       expandedId = inst.id;
       vTab = "overview";
+      modUpdates = null;
+      preflightReport = null;
+      detailedSaves = null;
+      expandedSaveFolder = null;
       memCustomOpen[inst.id] = inst.memoryMb > 0;
       memDraft[inst.id] = inst.memoryMb > 0 ? inst.memoryMb : (settingsState.memory || 2048);
     }
   }
 
+  type ModUpdateItem = {
+    fileName: string;
+    sha1: string;
+    projectId: string;
+    currentVersionId: string;
+    latestVersionId: string;
+    latestVersionNumber: string;
+    latestFileName: string;
+    downloadUrl: string;
+    latestSha1: string;
+    fileSize: number;
+    hasUpdate: boolean;
+  };
+  type ModPreflightIssue = {
+    severity: "error" | "warn";
+    code: string;
+    modId: string;
+    fileName: string;
+    message: string;
+  };
+  type ModPreflightReport = {
+    scannedJars: number;
+    issues: ModPreflightIssue[];
+  };
+  type SaveWorldInfo = {
+    folderName: string;
+    worldName: string;
+    gameMode: string;
+    hardcore: boolean;
+    allowCommands: boolean;
+    seed: number | null;
+    mcVersion: string | null;
+    lastPlayedMs: number;
+    sizeBytes: number;
+    backupCount: number;
+    datapackCount: number;
+  };
+  type SaveBackupInfo = {
+    fileName: string;
+    createdAtSecs: number;
+    sizeBytes: number;
+  };
+  type SaveDatapackEntry = {
+    name: string;
+    isDir: boolean;
+    sizeBytes: number;
+    disabled: boolean;
+  };
+
+  let modUpdates = $state<ModUpdateItem[] | null>(null);
+  let modChecking = $state(false);
+  let modUpdating = $state(false);
+  let preflightReport = $state<ModPreflightReport | null>(null);
+  let preflightLoading = $state(false);
+
+  let detailedSaves = $state<SaveWorldInfo[] | null>(null);
+  let savesLoading = $state(false);
+  let expandedSaveFolder = $state<string | null>(null);
+  let saveBackups = $state<SaveBackupInfo[]>([]);
+  let saveDatapacks = $state<SaveDatapackEntry[]>([]);
+  let saveBusy = $state(false);
+
+  function inferLoader(desc: string): string | null {
+    const d = desc.toLowerCase();
+    if (d.includes("neoforge")) return "neoforge";
+    if (d.includes("fabric")) return "fabric";
+    if (d.includes("quilt")) return "quilt";
+    if (d.includes("forge")) return "forge";
+    return null;
+  }
+
+  async function runCheckModUpdates(inst: { id: string; mcVersion: string; loaderDesc: string }) {
+    if (modChecking) return;
+    modChecking = true;
+    try {
+      const res = await invoke<ModUpdateItem[]>("check_mod_updates_cmd", {
+        instanceId: inst.id,
+        versionId: inst.mcVersion,
+        loader: inferLoader(inst.loaderDesc),
+      });
+      modUpdates = res;
+      const count = res.filter((x) => x.hasUpdate).length;
+      if (res.length === 0) toast("当前未匹配到 Modrinth 收录模组", "ok");
+      else if (count === 0) toast(`已检查 ${res.length} 个模组，均为最新版本`, "ok");
+      else toast(`发现 ${count} 个模组可更新`, "ok");
+    } catch (e) {
+      toast(`检查模组更新失败：${String(e)}`, "err");
+    } finally {
+      modChecking = false;
+    }
+  }
+
+  async function runApplyModUpdates(inst: { id: string; mcVersion: string; loaderDesc: string }) {
+    if (!modUpdates || modUpdating) return;
+    const updatable = modUpdates.filter((x) => x.hasUpdate);
+    if (updatable.length === 0) return;
+    modUpdating = true;
+    try {
+      const summary = await invoke<{
+        updatedCount: number;
+        backupDir: string | null;
+        failed: string[];
+      }>("apply_mod_updates_cmd", {
+        instanceId: inst.id,
+        versionId: inst.mcVersion,
+        items: updatable,
+      });
+      if (summary.failed.length > 0) {
+        toast(`已升级 ${summary.updatedCount} 个模组，${summary.failed.length} 个失败`, "err");
+      } else {
+        toast(`已升级 ${summary.updatedCount} 个模组（旧版已自动备份）`, "ok");
+      }
+      modUpdates = null;
+      await refreshContent();
+    } catch (e) {
+      toast(`应用模组更新失败：${String(e)}`, "err");
+    } finally {
+      modUpdating = false;
+    }
+  }
+
+  async function runPreflightMods(inst: { id: string; mcVersion: string }) {
+    if (preflightLoading) return;
+    preflightLoading = true;
+    try {
+      preflightReport = await invoke<ModPreflightReport>("preflight_mods_cmd", {
+        instanceId: inst.id,
+        versionId: inst.mcVersion,
+      });
+      if (preflightReport.issues.length === 0) {
+        toast(`预检通过：已扫描 ${preflightReport.scannedJars} 个模组，未发现冲突`, "ok");
+      } else {
+        toast(`预检发现 ${preflightReport.issues.length} 项依赖或版本提示`, "err");
+      }
+    } catch (e) {
+      toast(`模组依赖预检失败：${String(e)}`, "err");
+    } finally {
+      preflightLoading = false;
+    }
+  }
+
+  async function loadDetailedSaves(inst: { id: string; mcVersion: string }) {
+    savesLoading = true;
+    try {
+      detailedSaves = await invoke<SaveWorldInfo[]>("list_saves_detailed_cmd", {
+        instanceId: inst.id,
+        versionId: inst.mcVersion,
+      });
+    } catch (e) {
+      toast(`读取存档详情失败：${String(e)}`, "err");
+      detailedSaves = [];
+    } finally {
+      savesLoading = false;
+    }
+  }
+
+  async function toggleSaveDetail(inst: { id: string; mcVersion: string }, folder: string) {
+    if (expandedSaveFolder === folder) {
+      expandedSaveFolder = null;
+      return;
+    }
+    expandedSaveFolder = folder;
+    saveBusy = true;
+    try {
+      const [bks, dps] = await Promise.all([
+        invoke<SaveBackupInfo[]>("list_save_backups_cmd", {
+          instanceId: inst.id,
+          versionId: inst.mcVersion,
+          worldFolder: folder,
+        }),
+        invoke<SaveDatapackEntry[]>("list_save_datapacks_cmd", {
+          instanceId: inst.id,
+          versionId: inst.mcVersion,
+          worldFolder: folder,
+        }),
+      ]);
+      saveBackups = bks;
+      saveDatapacks = dps;
+    } catch (e) {
+      toast(`读取存档备份/数据包失败：${String(e)}`, "err");
+      saveBackups = [];
+      saveDatapacks = [];
+    } finally {
+      saveBusy = false;
+    }
+  }
+
+  async function runBackupSave(inst: { id: string; mcVersion: string }, folder: string) {
+    if (saveBusy) return;
+    saveBusy = true;
+    try {
+      const bk = await invoke<SaveBackupInfo>("backup_save_cmd", {
+        instanceId: inst.id,
+        versionId: inst.mcVersion,
+        worldFolder: folder,
+        maxKeep: 3,
+      });
+      toast(`已备份存档：${bk.fileName}`, "ok");
+      await loadDetailedSaves(inst);
+      if (expandedSaveFolder === folder) {
+        saveBackups = await invoke<SaveBackupInfo[]>("list_save_backups_cmd", {
+          instanceId: inst.id,
+          versionId: inst.mcVersion,
+          worldFolder: folder,
+        });
+      }
+    } catch (e) {
+      toast(`备份存档失败：${String(e)}`, "err");
+    } finally {
+      saveBusy = false;
+    }
+  }
+
+  async function runRestoreSave(
+    inst: { id: string; mcVersion: string },
+    folder: string,
+    backupFile: string,
+  ) {
+    const ok = await confirmAction({
+      title: "回滚存档",
+      message: "将使用该备份覆盖当前世界存档目录，确认继续？",
+      detail: `${folder} ← ${backupFile}`,
+    });
+    if (!ok) return;
+    saveBusy = true;
+    try {
+      await invoke("restore_save_backup_cmd", {
+        instanceId: inst.id,
+        versionId: inst.mcVersion,
+        worldFolder: folder,
+        backupFile,
+      });
+      toast(`已回滚存档：${folder}`, "ok");
+      await loadDetailedSaves(inst);
+    } catch (e) {
+      toast(`回滚失败：${String(e)}`, "err");
+    } finally {
+      saveBusy = false;
+    }
+  }
+
+  async function runToggleDatapack(
+    inst: { id: string; mcVersion: string },
+    folder: string,
+    datapackName: string,
+  ) {
+    saveBusy = true;
+    try {
+      await invoke("toggle_save_datapack_cmd", {
+        instanceId: inst.id,
+        versionId: inst.mcVersion,
+        worldFolder: folder,
+        datapackName,
+      });
+      saveDatapacks = await invoke<SaveDatapackEntry[]>("list_save_datapacks_cmd", {
+        instanceId: inst.id,
+        versionId: inst.mcVersion,
+        worldFolder: folder,
+      });
+    } catch (e) {
+      toast(`切换数据包失败：${String(e)}`, "err");
+    } finally {
+      saveBusy = false;
+    }
+  }
+
   function switchVTab(t: VTab) {
     vTab = t;
+    modUpdates = null;
+    preflightReport = null;
+    expandedSaveFolder = null;
     if (
       t === "mods" ||
       t === "resourcepacks" ||
@@ -163,6 +436,10 @@
     ) {
       contentState.kind = t;
       void refreshContent();
+      if (t === "saves" && expandedId) {
+        const inst = (instancesState.list ?? []).find((x) => x.id === expandedId);
+        if (inst) void loadDetailedSaves(inst);
+      }
     }
   }
 
@@ -948,6 +1225,164 @@
                         {contentImporting ? "导入中…" : "+ 导入本地文件"}
                       </button>
                     </div>
+                    {#if vTab === "mods"}
+                      <div class="mod-tools-bar">
+                        <button
+                          class="btn btn-sm"
+                          disabled={modChecking}
+                          onclick={() => runCheckModUpdates(inst)}
+                        >
+                          {modChecking ? "检查更新中…" : "检查模组更新"}
+                        </button>
+                        {#if modUpdates && modUpdates.some((x) => x.hasUpdate)}
+                          <button
+                            class="btn btn-sm btn-primary"
+                            disabled={modUpdating}
+                            onclick={() => runApplyModUpdates(inst)}
+                          >
+                            {modUpdating
+                              ? "升级中…"
+                              : `一键升级 (${modUpdates.filter((x) => x.hasUpdate).length})`}
+                          </button>
+                        {/if}
+                        <button
+                          class="btn btn-sm"
+                          disabled={preflightLoading}
+                          onclick={() => runPreflightMods(inst)}
+                        >
+                          {preflightLoading ? "预检中…" : "依赖与版本预检"}
+                        </button>
+                      </div>
+                      {#if modUpdates && modUpdates.some((x) => x.hasUpdate)}
+                        <div class="mod-diagnostic-box">
+                          <div class="mod-diag-title">可更新模组（升级前自动备份至 mods/.backup/）</div>
+                          {#each modUpdates.filter((x) => x.hasUpdate) as up (up.sha1)}
+                            <div class="mod-diag-row">
+                              <span class="mod-diag-name">{up.fileName}</span>
+                              <span class="badge badge-ok">→ {up.latestVersionNumber}</span>
+                            </div>
+                          {/each}
+                        </div>
+                      {/if}
+                      {#if preflightReport}
+                        <div class="mod-diagnostic-box">
+                          <div class="mod-diag-title">
+                            预检结果（已扫描 {preflightReport.scannedJars} 个模组 · {preflightReport.issues.length} 项提示）
+                          </div>
+                          {#if preflightReport.issues.length === 0}
+                            <div class="mod-diag-row">全部模组前置依赖与 MC 版本校验通过。</div>
+                          {:else}
+                            {#each preflightReport.issues as iss, idx (idx)}
+                              <div class="mod-diag-row">
+                                <span class="badge" class:badge-danger={iss.severity === "error"} class:badge-warn={iss.severity === "warn"}>
+                                  {iss.severity === "error" ? "冲突" : "提示"}
+                                </span>
+                                <span>{iss.message}</span>
+                              </div>
+                            {/each}
+                          {/if}
+                        </div>
+                      {/if}
+                    {/if}
+                    {#if vTab === "saves"}
+                      <div class="version-list">
+                        {#if savesLoading && detailedSaves === null}
+                          <div class="list-note">正在解析存档 level.dat…</div>
+                        {:else if !detailedSaves || detailedSaves.length === 0}
+                          <div class="list-note">暂无世界存档，进入单人游戏创建世界后将自动显示</div>
+                        {:else}
+                          {#each detailedSaves as world (world.folderName)}
+                            <div class="v-row save-row">
+                              <div class="save-main">
+                                <div class="save-title-line">
+                                  <span class="v-name" style="min-width:auto">{world.worldName}</span>
+                                  <span class="badge">{world.gameMode}</span>
+                                  {#if world.hardcore}
+                                    <span class="badge badge-danger">极限</span>
+                                  {/if}
+                                  {#if world.mcVersion}
+                                    <span class="badge badge-dim">{world.mcVersion}</span>
+                                  {/if}
+                                </div>
+                                <div class="v-badges">
+                                  {bytes(world.sizeBytes)}
+                                  {#if world.seed !== null}
+                                    · 种子 {world.seed}
+                                  {/if}
+                                  · 备份 {world.backupCount} · 数据包 {world.datapackCount}
+                                </div>
+                              </div>
+                              <span class="v-actions">
+                                <button
+                                  class="btn btn-sm"
+                                  disabled={saveBusy}
+                                  onclick={() => runBackupSave(inst, world.folderName)}
+                                >
+                                  备份
+                                </button>
+                                <button
+                                  class="btn btn-sm"
+                                  onclick={() => toggleSaveDetail(inst, world.folderName)}
+                                >
+                                  {expandedSaveFolder === world.folderName ? "收起" : "备份/数据包"}
+                                </button>
+                                <button
+                                  class="btn btn-sm btn-danger"
+                                  onclick={async () => {
+                                    await handleDeleteContentClick(world.folderName);
+                                    await loadDetailedSaves(inst);
+                                  }}
+                                >
+                                  删除
+                                </button>
+                              </span>
+                            </div>
+                            {#if expandedSaveFolder === world.folderName}
+                              <div class="mod-diagnostic-box">
+                                <div class="mod-diag-title">历史备份（启动前自动轮转保留最近 3 份）</div>
+                                {#if saveBackups.length === 0}
+                                  <div class="mod-diag-row">暂无备份，点击「备份」可立即创建。</div>
+                                {:else}
+                                  {#each saveBackups as bk (bk.fileName)}
+                                    <div class="mod-diag-row">
+                                      <span class="mod-diag-name">{bk.fileName}</span>
+                                      <span class="v-badges">{bytes(bk.sizeBytes)}</span>
+                                      <button
+                                        class="btn btn-sm"
+                                        disabled={saveBusy}
+                                        onclick={() => runRestoreSave(inst, world.folderName, bk.fileName)}
+                                      >
+                                        回滚
+                                      </button>
+                                    </div>
+                                  {/each}
+                                {/if}
+                                <div class="mod-diag-title" style="margin-top:8px">世界数据包 (datapacks/)</div>
+                                {#if saveDatapacks.length === 0}
+                                  <div class="mod-diag-row">该世界尚未安装数据包。</div>
+                                {:else}
+                                  {#each saveDatapacks as dp (dp.name)}
+                                    <div class="mod-diag-row">
+                                      <span class="mod-diag-name" class:disabled-item={dp.disabled}>{dp.name}</span>
+                                      {#if dp.disabled}
+                                        <span class="badge badge-warn">已禁用</span>
+                                      {/if}
+                                      <button
+                                        class="btn btn-sm"
+                                        disabled={saveBusy}
+                                        onclick={() => runToggleDatapack(inst, world.folderName, dp.name)}
+                                      >
+                                        {dp.disabled ? "启用" : "禁用"}
+                                      </button>
+                                    </div>
+                                  {/each}
+                                {/if}
+                              </div>
+                            {/if}
+                          {/each}
+                        {/if}
+                      </div>
+                    {:else}
                     <div class="version-list">
                       {#if contentState.error}
                         <div class="list-note">加载失败：{contentState.error}</div>
@@ -996,6 +1431,7 @@
                         {/each}
                       {/if}
                     </div>
+                    {/if}
                     {#if vTab === "mods" || vTab === "resourcepacks" || vTab === "shaderpacks"}
                       <p class="hint">禁用仅重命名为 .disabled，随时可恢复；可直接导入本地 .jar / .zip 文件。</p>
                     {/if}
@@ -1426,5 +1862,55 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .mod-tools-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 8px 0;
+  }
+  .mod-diagnostic-box {
+    background: color-mix(in srgb, var(--surface-2) 85%, transparent);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin: 6px 0 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+  .mod-diag-title {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .mod-diag-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    color: var(--ink-muted);
+  }
+  .mod-diag-name {
+    color: var(--ink);
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
+    word-break: break-all;
+  }
+  .save-row {
+    align-items: flex-start;
+  }
+  .save-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  .save-title-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
   }
 </style>

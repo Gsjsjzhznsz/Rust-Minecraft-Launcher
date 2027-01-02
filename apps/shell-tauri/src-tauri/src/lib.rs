@@ -493,6 +493,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             export_modpack_cmd,
+            check_mod_updates_cmd,
+            apply_mod_updates_cmd,
+            preflight_mods_cmd,
+            list_saves_detailed_cmd,
+            backup_save_cmd,
+            list_save_backups_cmd,
+            restore_save_backup_cmd,
+            list_save_datapacks_cmd,
+            toggle_save_datapack_cmd,
             quartz_dispatch,
             app_meta,
             renderer_advice,
