@@ -932,6 +932,12 @@ static UIVisualEffectView *q_ios_make_glass_view(CGRect frame, CGFloat cornerRad
     UISlider *_menuCursorSlider;
     UILabel *_menuOpacityLabel;
     UISlider *_menuOpacitySlider;
+    UILabel *_menuScrollLabel;
+    UISlider *_menuScrollSlider;
+    UISegmentedControl *_menuTabs;
+    NSArray<UIView *> *_menuTabPages;
+    NSInteger _menuActiveTab;
+    UILabel *_menuMpCardLabel;
     BOOL _viewportExact;
     BOOL _hasAttemptedResolve;
     CGSize _lastResolvedSize;
@@ -1215,37 +1221,38 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 - (void)setupMenuPanel {
     _menuBackdrop = [[UIView alloc] initWithFrame:self.bounds];
-    _menuBackdrop.backgroundColor = [UIColor colorWithRed:0.024 green:0.031 blue:0.051 alpha:0.42];
+    _menuBackdrop.backgroundColor = [UIColor colorWithRed:0.024 green:0.031 blue:0.051 alpha:0.36];
     _menuBackdrop.hidden = YES;
     UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeMenu)];
     [_menuBackdrop addGestureRecognizer:bgTap];
     [self addSubview:_menuBackdrop];
 
-    CGFloat panelW = 400.0;
+    CGFloat panelW = 420.0;
+    CGFloat panelH = 320.0;
     CGFloat innerW = panelW - 24.0;
-    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, panelW, 360.0)];
+    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, panelW, panelH)];
     _menuPanel.backgroundColor = [UIColor clearColor];
     _menuPanel.clipsToBounds = YES;
-    UIVisualEffectView *blurBg = q_ios_make_glass_view(_menuPanel.bounds, 16.0, 0.28);
+    UIVisualEffectView *blurBg = q_ios_make_glass_view(_menuPanel.bounds, 20.0, 0.24);
     [_menuPanel addSubview:blurBg];
-    _menuPanel.layer.cornerRadius = 16.0;
-    _menuPanel.layer.borderWidth = 1.1;
-    _menuPanel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+    _menuPanel.layer.cornerRadius = 20.0;
+    _menuPanel.layer.borderWidth = 1.0;
+    _menuPanel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
     _menuPanel.hidden = YES;
 
-    // 顶栏
-    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 160, 22)];
+    // 顶栏（标题 + 实时模式/后端徽标 + 关闭按钮）
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, 150, 24)];
     titleLbl.text = @"Quartz 悬浮菜单";
-    titleLbl.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    titleLbl.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
     titleLbl.textColor = [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
     [_menuPanel addSubview:titleLbl];
 
-    _menuModeBadge = [[UILabel alloc] initWithFrame:CGRectMake(panelW - 126, 13, 84, 20)];
+    _menuModeBadge = [[UILabel alloc] initWithFrame:CGRectMake(panelW - 156, 12, 114, 20)];
     _menuModeBadge.text = @"菜单光标";
     _menuModeBadge.textAlignment = NSTextAlignmentCenter;
     _menuModeBadge.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
     _menuModeBadge.textColor = [UIColor colorWithRed:0.49 green:0.83 blue:0.99 alpha:1.0];
-    _menuModeBadge.backgroundColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.16];
+    _menuModeBadge.backgroundColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.18];
     _menuModeBadge.layer.cornerRadius = 8.0;
     _menuModeBadge.layer.masksToBounds = YES;
     _menuModeBadge.layer.borderWidth = 0.8;
@@ -1254,146 +1261,206 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     [_menuPanel addSubview:_menuModeBadge];
 
     UIButton *closeX = [UIButton buttonWithType:UIButtonTypeSystem];
-    closeX.frame = CGRectMake(panelW - 36, 9, 28, 28);
+    closeX.frame = CGRectMake(panelW - 38, 8, 28, 28);
     closeX.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     closeX.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     [closeX setTitle:@"✕" forState:UIControlStateNormal];
-    [closeX setTitleColor:[UIColor colorWithRed:0.58 green:0.64 blue:0.72 alpha:1.0] forState:UIControlStateNormal];
+    [closeX setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.75] forState:UIControlStateNormal];
     [closeX addTarget:self action:@selector(closeMenu) forControlEvents:UIControlEventTouchUpInside];
     [_menuPanel addSubview:closeX];
 
-    _menuScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 44, innerW, 304)];
+    // FCL / ZL2 风格 5 分栏切换条
+    _menuTabs = [[UISegmentedControl alloc] initWithItems:@[@"常用", @"操控", @"按键", @"联机", @"设置"]];
+    _menuTabs.frame = CGRectMake(12, 40, innerW, 28);
+    _menuTabs.selectedSegmentIndex = 0;
+    _menuTabs.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    if (@available(iOS 13.0, *)) {
+        _menuTabs.selectedSegmentTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.42];
+        _menuTabs.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    }
+    [_menuTabs setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.76],
+                                        NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium]}
+                             forState:UIControlStateNormal];
+    [_menuTabs setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor],
+                                        NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold]}
+                             forState:UIControlStateSelected];
+    [_menuTabs addTarget:self action:@selector(onMenuTabChanged:) forControlEvents:UIControlEventValueChanged];
+    [_menuPanel addSubview:_menuTabs];
+
+    _menuScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 76, innerW, panelH - 88)];
     _menuScroll.showsVerticalScrollIndicator = NO;
     [_menuPanel addSubview:_menuScroll];
 
-    __block CGFloat y = 2.0;
-    void (^addSection)(NSString *) = ^(NSString *text) {
-        UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 18)];
-        sec.text = text;
-        sec.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
-        sec.textColor = [UIColor colorWithRed:0.55 green:0.59 blue:0.66 alpha:1.0];
-        [self->_menuScroll addSubview:sec];
-        y += 22.0;
+    UIView *(^makePage)(void) = ^UIView *{
+        UIView *p = [[UIView alloc] initWithFrame:CGRectMake(0, 0, innerW, panelH - 88)];
+        p.backgroundColor = [UIColor clearColor];
+        p.hidden = YES;
+        [self->_menuScroll addSubview:p];
+        return p;
     };
-    void (^layoutRow)(NSArray<UIButton *> *, CGFloat) = ^(NSArray<UIButton *> *btns, CGFloat h) {
+    void (^layoutRowIn)(UIView *, CGFloat *, NSArray<UIButton *> *, CGFloat) = ^(UIView *page, CGFloat *py, NSArray<UIButton *> *btns, CGFloat h) {
         CGFloat gap = 6.0;
         CGFloat bw = (innerW - gap * (btns.count - 1)) / (CGFloat)btns.count;
         for (NSUInteger i = 0; i < btns.count; i++) {
             UIButton *b = btns[i];
-            b.frame = CGRectMake(i * (bw + gap), y, bw, h);
-            [self->_menuScroll addSubview:b];
+            b.frame = CGRectMake(i * (bw + gap), *py, bw, h);
+            [page addSubview:b];
         }
-        y += h + 6.0;
+        *py += h + 7.0;
     };
 
-    // 0. 联机与会话（置顶直达，无需滚动）
-    addSection(@"联机与会话");
-    layoutRow(@[
+    // Tab 0: 常用
+    UIView *pQuick = makePage();
+    pQuick.hidden = NO;
+    CGFloat y0 = 4.0;
+    layoutRowIn(pQuick, &y0, @[
         [self makeMenuPillWithTitle:@"联机状态" action:@selector(showMpPanel) danger:NO],
-        [self makeMenuPillWithTitle:@"复制直连地址" action:@selector(copyDirectMpAddr) danger:NO],
+        [self makeMenuPillWithTitle:@"编辑布局" action:@selector(enterLayoutEditMode) danger:NO],
+        [self makeMenuPillWithTitle:@"切换布局" action:@selector(openLayoutPicker) danger:NO],
         [self makeMenuPillWithTitle:@"返回启动器" action:@selector(minimizeToLauncher) danger:NO]
-    ], 34.0);
-
-    // 1. 快捷按键（FCL / ZL2 常用 8 键）
-    y += 4.0;
-    addSection(@"快捷按键");
-    layoutRow(@[
+    ], 38.0);
+    layoutRowIn(pQuick, &y0, @[
         [self makeMenuPillWithTitle:@"Esc 暂停" action:@selector(quickKeyEsc) danger:NO],
         [self makeMenuPillWithTitle:@"F3 调试" action:@selector(quickKeyF3) danger:NO],
         [self makeMenuPillWithTitle:@"F5 视角" action:@selector(quickKeyF5) danger:NO],
         [self makeMenuPillWithTitle:@"Tab 列表" action:@selector(quickKeyTab) danger:NO]
-    ], 32.0);
-    layoutRow(@[
-        [self makeMenuPillWithTitle:@"F1 藏HUD" action:@selector(quickKeyF1) danger:NO],
-        [self makeMenuPillWithTitle:@"F2 截图" action:@selector(screenshot) danger:NO],
-        [self makeMenuPillWithTitle:@"聊天+键盘" action:@selector(quickChatAndIme) danger:NO],
-        [self makeMenuPillWithTitle:@"软键盘" action:@selector(openIme) danger:NO]
-    ], 32.0);
-
-    // 2. 操控与模式开关
-    y += 4.0;
-    addSection(@"操控与模式");
+    ], 38.0);
     _menuHideBtn = [self makeMenuPillWithTitle:@"按键·显示" action:@selector(toggleGuiHiddenFromMenu) danger:NO];
     _menuVmBtn = [self makeMenuPillWithTitle:@"虚拟鼠标" action:@selector(toggleMouse) danger:NO];
     _menuGrabBtn = [self makeMenuPillWithTitle:@"切换模式" action:@selector(toggleGrabMode) danger:NO];
-    layoutRow(@[_menuHideBtn, _menuVmBtn, _menuGrabBtn], 34.0);
+    layoutRowIn(pQuick, &y0, @[_menuHideBtn, _menuVmBtn, _menuGrabBtn], 38.0);
+    layoutRowIn(pQuick, &y0, @[
+        [self makeMenuPillWithTitle:@"聊天+键盘" action:@selector(quickChatAndIme) danger:NO],
+        [self makeMenuPillWithTitle:@"一键截屏" action:@selector(captureOverlayScreenshot) danger:NO],
+        [self makeMenuPillWithTitle:@"结束游戏" action:@selector(confirmStopGame) danger:YES]
+    ], 38.0);
 
+    // Tab 1: 操控
+    UIView *pCtrl = makePage();
+    CGFloat y1 = 4.0;
     _menuSprintBtn = [self makeMenuPillWithTitle:@"自动疾跑" action:@selector(toggleSprintFromMenu) danger:NO];
     _menuHoldBtn = [self makeMenuPillWithTitle:@"持续攻击" action:@selector(toggleHoldLeftFromMenu) danger:NO];
-    UIButton *layoutBtn = [self makeMenuPillWithTitle:@"切换布局" action:@selector(openLayoutPicker) danger:NO];
-    layoutRow(@[_menuSprintBtn, _menuHoldBtn, layoutBtn], 34.0);
-    UIButton *perfHudBtn = [self makeMenuPillWithTitle:@"性能 HUD" action:@selector(togglePerfHud) danger:NO];
-    UIButton *quickCmdBtn = [self makeMenuPillWithTitle:@"快捷指令" action:@selector(openQuickCommandsSheet) danger:NO];
-    UIButton *snapBtn = [self makeMenuPillWithTitle:@"一键截屏" action:@selector(captureOverlayScreenshot) danger:NO];
-    layoutRow(@[perfHudBtn, quickCmdBtn, snapBtn], 34.0);
+    layoutRowIn(pCtrl, &y1, @[_menuSprintBtn, _menuHoldBtn], 34.0);
 
-    // 3. 实时参数滑块
-    y += 4.0;
-    addSection(@"实时调节");
-    _menuLookLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 16)];
+    _menuLookLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y1, innerW - 4, 16)];
     _menuLookLabel.font = [UIFont systemFontOfSize:11.0];
-    _menuLookLabel.textColor = [UIColor colorWithRed:0.80 green:0.84 blue:0.88 alpha:1.0];
-    [_menuScroll addSubview:_menuLookLabel];
-    y += 18.0;
-    _menuLookSlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 28)];
+    _menuLookLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    [pCtrl addSubview:_menuLookLabel];
+    y1 += 16.0;
+    _menuLookSlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y1, innerW - 4, 24)];
     _menuLookSlider.minimumValue = 0.2f;
     _menuLookSlider.maximumValue = 3.0f;
     _menuLookSlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
     [_menuLookSlider addTarget:self action:@selector(onLookSliderChanged:) forControlEvents:UIControlEventValueChanged];
     [_menuLookSlider addTarget:self action:@selector(onSensSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
-    [_menuScroll addSubview:_menuLookSlider];
-    y += 32.0;
+    [pCtrl addSubview:_menuLookSlider];
+    y1 += 26.0;
 
-    _menuCursorLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 16)];
+    _menuCursorLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y1, innerW - 4, 16)];
     _menuCursorLabel.font = [UIFont systemFontOfSize:11.0];
-    _menuCursorLabel.textColor = [UIColor colorWithRed:0.80 green:0.84 blue:0.88 alpha:1.0];
-    [_menuScroll addSubview:_menuCursorLabel];
-    y += 18.0;
-    _menuCursorSlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 28)];
+    _menuCursorLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    [pCtrl addSubview:_menuCursorLabel];
+    y1 += 16.0;
+    _menuCursorSlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y1, innerW - 4, 24)];
     _menuCursorSlider.minimumValue = 0.2f;
     _menuCursorSlider.maximumValue = 3.0f;
     _menuCursorSlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
     [_menuCursorSlider addTarget:self action:@selector(onCursorSliderChanged:) forControlEvents:UIControlEventValueChanged];
     [_menuCursorSlider addTarget:self action:@selector(onSensSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
-    [_menuScroll addSubview:_menuCursorSlider];
-    y += 32.0;
+    [pCtrl addSubview:_menuCursorSlider];
+    y1 += 26.0;
 
-    _menuOpacityLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 16)];
+    _menuScrollLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y1, innerW - 4, 16)];
+    _menuScrollLabel.font = [UIFont systemFontOfSize:11.0];
+    _menuScrollLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    [pCtrl addSubview:_menuScrollLabel];
+    y1 += 16.0;
+    _menuScrollSlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y1, innerW - 4, 24)];
+    _menuScrollSlider.minimumValue = 0.2f;
+    _menuScrollSlider.maximumValue = 4.0f;
+    _menuScrollSlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
+    [_menuScrollSlider addTarget:self action:@selector(onScrollSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [_menuScrollSlider addTarget:self action:@selector(onScrollSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [pCtrl addSubview:_menuScrollSlider];
+    y1 += 26.0;
+
+    _menuOpacityLabel = [[UILabel alloc] initWithFrame:CGRectMake(2, y1, innerW - 4, 16)];
     _menuOpacityLabel.font = [UIFont systemFontOfSize:11.0];
-    _menuOpacityLabel.textColor = [UIColor colorWithRed:0.80 green:0.84 blue:0.88 alpha:1.0];
-    [_menuScroll addSubview:_menuOpacityLabel];
-    y += 18.0;
-    _menuOpacitySlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y, innerW - 4, 28)];
+    _menuOpacityLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    [pCtrl addSubview:_menuOpacityLabel];
+    y1 += 16.0;
+    _menuOpacitySlider = [[UISlider alloc] initWithFrame:CGRectMake(2, y1, innerW - 4, 24)];
     _menuOpacitySlider.minimumValue = 0.15f;
     _menuOpacitySlider.maximumValue = 1.0f;
     _menuOpacitySlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
     [_menuOpacitySlider addTarget:self action:@selector(onOpacitySliderChanged:) forControlEvents:UIControlEventValueChanged];
     [_menuOpacitySlider addTarget:self action:@selector(onOpacitySliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
-    [_menuScroll addSubview:_menuOpacitySlider];
-    y += 34.0;
+    [pCtrl addSubview:_menuOpacitySlider];
 
-    // 4. 悬浮球体验
-    addSection(@"悬浮球设置");
+    // Tab 2: 按键
+    UIView *pKeys = makePage();
+    CGFloat y2 = 4.0;
+    layoutRowIn(pKeys, &y2, @[
+        [self makeMenuPillWithTitle:@"Esc" action:@selector(quickKeyEsc) danger:NO],
+        [self makeMenuPillWithTitle:@"F1 藏HUD" action:@selector(quickKeyF1) danger:NO],
+        [self makeMenuPillWithTitle:@"F2 截图" action:@selector(screenshot) danger:NO],
+        [self makeMenuPillWithTitle:@"F3 调试" action:@selector(quickKeyF3) danger:NO]
+    ], 38.0);
+    layoutRowIn(pKeys, &y2, @[
+        [self makeMenuPillWithTitle:@"F5 视角" action:@selector(quickKeyF5) danger:NO],
+        [self makeMenuPillWithTitle:@"F11 全屏" action:@selector(quickKeyF11) danger:NO],
+        [self makeMenuPillWithTitle:@"Tab 列表" action:@selector(quickKeyTab) danger:NO],
+        [self makeMenuPillWithTitle:@"软键盘" action:@selector(openIme) danger:NO]
+    ], 38.0);
+    layoutRowIn(pKeys, &y2, @[
+        [self makeMenuPillWithTitle:@"聊天+键盘" action:@selector(quickChatAndIme) danger:NO],
+        [self makeMenuPillWithTitle:@"快捷指令" action:@selector(openQuickCommandsSheet) danger:NO],
+        [self makeMenuPillWithTitle:@"性能 HUD" action:@selector(togglePerfHud) danger:NO]
+    ], 38.0);
+
+    // Tab 3: 联机
+    UIView *pMp = makePage();
+    CGFloat y3 = 4.0;
+    _menuMpCardLabel = [[UILabel alloc] initWithFrame:CGRectMake(4, y3, innerW - 8, 96)];
+    _menuMpCardLabel.numberOfLines = 0;
+    _menuMpCardLabel.font = [UIFont monospacedSystemFontOfSize:12.0 weight:UIFontWeightRegular];
+    _menuMpCardLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+    _menuMpCardLabel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    _menuMpCardLabel.layer.cornerRadius = 12.0;
+    _menuMpCardLabel.layer.masksToBounds = YES;
+    _menuMpCardLabel.layer.borderWidth = 0.8;
+    _menuMpCardLabel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    _menuMpCardLabel.textAlignment = NSTextAlignmentCenter;
+    [pMp addSubview:_menuMpCardLabel];
+    y3 += 108.0;
+    layoutRowIn(pMp, &y3, @[
+        [self makeMenuPillWithTitle:@"弹窗详情" action:@selector(showMpPanel) danger:NO],
+        [self makeMenuPillWithTitle:@"复制直连地址" action:@selector(copyDirectMpAddr) danger:NO]
+    ], 38.0);
+    layoutRowIn(pMp, &y3, @[
+        [self makeMenuPillWithTitle:@"返回启动器管理联机" action:@selector(minimizeToLauncher) danger:NO]
+    ], 38.0);
+
+    // Tab 4: 设置
+    UIView *pSet = makePage();
+    CGFloat y4 = 4.0;
     _menuSnapBtn = [self makeMenuPillWithTitle:@"贴边吸附" action:@selector(toggleBallSnap) danger:NO];
     _menuAutoHideBtn = [self makeMenuPillWithTitle:@"闲置半隐" action:@selector(toggleBallAutoHide) danger:NO];
     _menuLockBtn = [self makeMenuPillWithTitle:@"锁定位置" action:@selector(toggleBallLock) danger:NO];
     UIButton *resetBallBtn = [self makeMenuPillWithTitle:@"归位" action:@selector(resetBallPosition) danger:NO];
-    layoutRow(@[_menuSnapBtn, _menuAutoHideBtn, _menuLockBtn, resetBallBtn], 32.0);
-
-    // 5. 会话与系统工具
-    y += 4.0;
-    addSection(@"会话与工具");
-    layoutRow(@[
+    layoutRowIn(pSet, &y4, @[_menuSnapBtn, _menuAutoHideBtn, _menuLockBtn, resetBallBtn], 38.0);
+    layoutRowIn(pSet, &y4, @[
         [self makeMenuPillWithTitle:@"编辑布局" action:@selector(enterLayoutEditMode) danger:NO],
-        [self makeMenuPillWithTitle:@"重置布局" action:@selector(resetCustomOffsets) danger:NO]
-    ], 34.0);
-    layoutRow(@[
-        [self makeMenuPillWithTitle:@"联机状态" action:@selector(showMpPanel) danger:NO],
-        [self makeMenuPillWithTitle:@"返回启动器" action:@selector(minimizeToLauncher) danger:NO],
-        [self makeMenuPillWithTitle:@"结束游戏" action:@selector(confirmStopGame) danger:YES]
-    ], 34.0);
+        [self makeMenuPillWithTitle:@"重置布局" action:@selector(resetCustomOffsets) danger:NO],
+        [self makeMenuPillWithTitle:@"切换布局" action:@selector(openLayoutPicker) danger:NO]
+    ], 38.0);
+    layoutRowIn(pSet, &y4, @[
+        [self makeMenuPillWithTitle:@"结束当前游戏" action:@selector(confirmStopGame) danger:YES]
+    ], 38.0);
 
-    _menuScroll.contentSize = CGSizeMake(innerW, y + 6.0);
+    _menuTabPages = @[pQuick, pCtrl, pKeys, pMp, pSet];
+    _menuActiveTab = 0;
+    _menuScroll.contentSize = CGSizeMake(innerW, panelH - 88);
     [self addSubview:_menuPanel];
 }
 
@@ -1509,14 +1576,18 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     _menuBackdrop.frame = self.bounds;
     CGFloat availW = MAX(240.0, self.bounds.size.width - safe.left - safe.right - 24.0);
     CGFloat availH = MAX(200.0, self.bounds.size.height - safe.top - safe.bottom - 24.0);
-    CGFloat panelW = MIN(340.0, availW);
-    CGFloat panelH = MIN(340.0, availH);
+    CGFloat panelW = MIN(420.0, availW);
+    CGFloat panelH = MIN(320.0, availH);
     _menuPanel.bounds = CGRectMake(0, 0, panelW, panelH);
     _menuPanel.center = CGPointMake(
         safe.left + (self.bounds.size.width - safe.left - safe.right) * 0.5,
         safe.top + (self.bounds.size.height - safe.top - safe.bottom) * 0.5
     );
-    _menuScroll.frame = CGRectMake(12, 42, panelW - 24.0, MAX(120.0, panelH - 54.0));
+    _menuTabs.frame = CGRectMake(12, 40, panelW - 24.0, 28);
+    _menuScroll.frame = CGRectMake(12, 76, panelW - 24.0, MAX(120.0, panelH - 88.0));
+    for (UIView *pg in _menuTabPages) {
+        pg.frame = CGRectMake(0, 0, panelW - 24.0, MAX(120.0, panelH - 88.0));
+    }
 }
 
 - (void)refreshMenuPanelState {
@@ -1540,6 +1611,48 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     _menuCursorSlider.value = MIN(MAX(0.2f, cur), 3.0f);
     _menuOpacityLabel.text = [NSString stringWithFormat:@"按键透明度：%d%%", (int)round(_controlsOpacity * 100.0)];
     _menuOpacitySlider.value = (float)_controlsOpacity;
+
+    float sp = 1.0f; BOOL inv = NO;
+    quartz_ios_get_scroll_config(&sp, &inv);
+    _menuScrollLabel.text = [NSString stringWithFormat:@"滚轮灵敏度：%.2fx", sp];
+    _menuScrollSlider.value = MIN(MAX(0.2f, sp), 4.0f);
+
+    if (_menuMpCardLabel) {
+        NSString *mpPath = [q_ios_game_root() stringByAppendingPathComponent:@"multiplayer-status.json"];
+        NSDictionary *status = q_ios_read_json_file(mpPath);
+        if (![status isKindOfClass:[NSDictionary class]]) status = @{};
+        BOOL running = [status[@"running"] isKindOfClass:[NSNumber class]] ? [status[@"running"] boolValue] : NO;
+        int peers = [status[@"peers"] isKindOfClass:[NSNumber class]] ? [status[@"peers"] intValue] : 0;
+        BOOL forwarded = [status[@"forwarded"] isKindOfClass:[NSNumber class]] ? [status[@"forwarded"] boolValue] : NO;
+        int port = [status[@"localPort"] isKindOfClass:[NSNumber class]] ? [status[@"localPort"] intValue] : 0;
+        NSString *addr = (port >= 1 && port <= 65535) ? [NSString stringWithFormat:@"127.0.0.1:%d", port] : @"未配置";
+        NSString *err = [status[@"error"] isKindOfClass:[NSString class]] ? status[@"error"] : @"";
+        NSString *base = [NSString stringWithFormat:@"内核：%@   对端：%d 个\n端口转发：%@   直连：%@",
+                          running ? @"运行中" : @"已停止", peers, forwarded ? @"已就位" : @"未就位", addr];
+        _menuMpCardLabel.text = err.length > 0 ? [NSString stringWithFormat:@"%@\n错误：%@", base, err] : base;
+    }
+}
+
+- (void)onMenuTabChanged:(UISegmentedControl *)seg {
+    _menuActiveTab = seg.selectedSegmentIndex;
+    for (NSUInteger i = 0; i < _menuTabPages.count; i++) {
+        _menuTabPages[i].hidden = ((NSInteger)i != _menuActiveTab);
+    }
+    [self refreshMenuPanelState];
+}
+
+- (void)quickKeyF11 { [self quickKeyTap:300]; }
+
+- (void)onScrollSliderChanged:(UISlider *)slider {
+    _menuScrollLabel.text = [NSString stringWithFormat:@"滚轮灵敏度：%.2fx", slider.value];
+}
+
+- (void)onScrollSliderFinished:(UISlider *)slider {
+    float v = slider.value;
+    q_ios_update_settings(^(NSMutableDictionary *d) {
+        d[@"scrollSpeed"] = @(round(v * 100.0) / 100.0);
+    });
+    [[QuartzGameControllerManager shared] reloadConfig];
 }
 
 - (void)setSunriseMode:(BOOL)sunriseMode {
