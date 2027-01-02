@@ -38,8 +38,8 @@ getrandom = "0.2"
 quartz-core = { path = "../../../crates/quartz-core" }
 quartz-app = { path = "../../../crates/quartz-app" }
 # 进程内纯 Rust EasyTier 用户态组网核心（no-tun + smoltcp + port_forward，iOS/Android/桌面通用，免子进程与 VPN 权限）
-# 注：开启 tun feature 仅满足 EasyTier v2.6.4 的 #[cfg(mobile)] 编译签名，运行时始终强制 no_tun = true。
-easytier = { git = "https://github.com/EasyTier/EasyTier.git", tag = "v2.6.4", default-features = false, features = ["smoltcp", "socks5", "websocket", "quic", "zstd", "tun"] }
+# 注：开启 tun + magic-dns 满足 EasyTier v2.6.4 的 #[cfg(mobile)] 编译签名（setup_nic_ctx_for_mobile 依赖 create_magic_dns_runner），运行时始终强制 no_tun = true。
+easytier = { git = "https://github.com/EasyTier/EasyTier.git", tag = "v2.6.4", default-features = false, features = ["smoltcp", "socks5", "websocket", "quic", "zstd", "tun", "magic-dns"] }
 
 # Android：JNI 解析真实可写存储目录（getExternalFilesDir / getFilesDir）
 [target.'cfg(target_os = "android")'.dependencies]
@@ -72,6 +72,7 @@ debug = 0
 
 [patch.crates-io]
 netdev = { path = "../../../vendor/netdev-0.31.0" }
+nix = { path = "../../../vendor/nix-0.29.0" }
 
 [profile.release]
 opt-level = "z"
