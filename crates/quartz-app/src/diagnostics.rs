@@ -211,10 +211,13 @@ pub fn read_screenshot_data(name: &str, instance_id: Option<&str>) -> Result<Val
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
         return Err("非法截图文件名".into());
     }
+    let global_iso = quartz_core::settings::load()
+        .version_isolation
+        .unwrap_or(false);
     let inst_dir = instance_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|id| crate::instances::store().instance_dir(id));
+        .map(|id| quartz_core::paths::resolve_game_dir(Some(id), global_iso));
     let dir = quartz_core::content::content_dir(
         quartz_core::content::ContentKind::Screenshots,
         inst_dir.as_deref(),

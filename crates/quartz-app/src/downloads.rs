@@ -193,10 +193,13 @@ fn str_vec(args: &Value, key: &str) -> Vec<String> {
 
 fn resolve_dest_dir(kind: &str, instance_id: Option<&str>) -> Result<PathBuf, String> {
     let ck = ContentKind::parse(kind).ok_or_else(|| format!("不支持的内容类型：{kind}"))?;
+    let global_iso = quartz_core::settings::load()
+        .version_isolation
+        .unwrap_or(false);
     let inst_dir = instance_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|id| crate::instances::store().instance_dir(id));
+        .map(|id| quartz_core::paths::resolve_game_dir(Some(id), global_iso));
     Ok(content::content_dir(ck, inst_dir.as_deref()))
 }
 

@@ -688,10 +688,15 @@ pub(crate) async fn export_modpack_cmd(
     loader_kind: Option<String>,
     loader_version: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let inst_dir = match instance_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(id) => paths::game_root().join("instances").join(id),
-        None => paths::version_dir(&version_id),
-    };
+    let target_id = instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(Some(version_id.as_str()));
+    let inst_dir = paths::resolve_game_dir(
+        target_id,
+        settings::load().version_isolation.unwrap_or(false),
+    );
     let fmt = quartz_core::game::modpack::ExportFormat::parse(format.as_deref());
     let name = pack_name
         .as_deref()

@@ -354,11 +354,17 @@ pub(crate) async fn launch_flow(
         return Err(s1.detail);
     }
 
-    // ② ScanMods（实例隔离目录优先，与启动时 mods 目录解析一致）
-    let mods_dir = match &instance_id {
-        Some(id) => instances_store().instance_dir(id).join("mods"),
-        None => paths::minecraft_dir().join("mods"),
-    };
+    // ② ScanMods（统一走 resolve_game_dir，与启动时版本隔离策略保持 100% 一致）
+    let target_id = instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(Some(version_id.as_str()));
+    let mods_dir = paths::resolve_game_dir(
+        target_id,
+        settings::load().version_isolation.unwrap_or(false),
+    )
+    .join("mods");
     let s2 = flow::scan_mods(&mods_dir);
     sys.update(&task_id, s2.step.label(), 100.0);
 
