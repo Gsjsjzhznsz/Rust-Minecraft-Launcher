@@ -1,9 +1,11 @@
+use crate::*;
+
 /// 真实启动：版本 JSON -> LaunchPlan -> 游戏运行（M0 已接入）。
 /// Android：进程内 JVM + 显示桥（SurfaceView + EGL，v0.1.5 游戏显示接入）；
 /// 桌面：JVM 子进程。JVM pack 缺失时返回 `RUNTIME_MISSING:<major>`，UI 自动触发下载。
 /// instance_id 有值时启动到实例隔离目录（FCL 版本隔离语义）。
 #[tauri::command]
-async fn launch_game(
+pub(crate) async fn launch_game(
     version_id: String,
     instance_id: Option<String>,
     quick_play_server: Option<String>,
@@ -481,7 +483,7 @@ async fn launch_game(
 /// death 回调恢复；桌面：SIGKILL 游戏子进程；iOS：同进程 JVM 无法 SIGKILL
 /// （会带走启动器自身），M-i0 返回未终止 + 提示（M-i1 接优雅退出通道）。
 #[tauri::command]
-fn stop_game(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String> {
+pub(crate) fn stop_game(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "android")]
     {
         let _ = &state;
@@ -516,7 +518,7 @@ fn stop_game(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String>
 }
 
 /// 桥接跨平台统一后端 `quartz-app` 到 Tauri 事件总线。
-struct TauriEventSink(tauri::AppHandle);
+pub(crate) struct TauriEventSink(tauri::AppHandle);
 
 impl quartz_app::EventSink for TauriEventSink {
     fn emit(&self, event: &str, payload: serde_json::Value) {
@@ -526,7 +528,7 @@ impl quartz_app::EventSink for TauriEventSink {
 
 /// 跨平台统一后端分发命令（与 iOS `qz_uikit_dispatch` 共享同一套 `quartz-app` 实现）。
 #[tauri::command]
-async fn quartz_dispatch(
+pub(crate) async fn quartz_dispatch(
     app: tauri::AppHandle,
     cmd: String,
     args: Option<serde_json::Value>,
@@ -535,17 +537,28 @@ async fn quartz_dispatch(
     quartz_app::dispatch(&cmd, args.unwrap_or(serde_json::Value::Null), &sink).await
 }
 
-/// 导出实例为 Modrinth 标准 `.mrpack` 整合包，默认落盘到 `<game_root>/exports/<name>.mrpack`。
+/// 导出实例为 Modrinth (`.mrpack`)、CurseForge (`manifest.json` + `overrides/`)
+/// 或 MultiMC/Prism (`instance.cfg` + `mmc-pack.json` + `.minecraft/`) 整合包，
+/// 默认落盘到 `<game_root>/exports/<name>.(mrpack|zip)`。
 #[tauri::command]
-async fn export_modpack_cmd(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn export_modpack_cmd(
     version_id: String,
     instance_id: Option<String>,
     pack_name: Option<String>,
+    format: Option<String>,
+    pack_version: Option<String>,
+    author: Option<String>,
+    summary: Option<String>,
+    files: Option<Vec<String>>,
+    loader_kind: Option<String>,
+    loader_version: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let inst_dir = match instance_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => paths::game_root().join("instances").join(id),
         None => paths::version_dir(&version_id),
     };
+    let fmt = quartz_core::game::modpack::ExportFormat::parse(format.as_deref());
     let name = pack_name
         .as_deref()
         .map(str::trim)
@@ -556,16 +569,27 @@ async fn export_modpack_cmd(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
         .collect();
+    let ext = fmt.extension();
     let out_path = paths::game_root()
         .join("exports")
-        .join(format!("{safe_name}.mrpack"));
-    let summary = tokio::task::spawn_blocking(move || {
-        quartz_core::game::modpack::export_mrpack(
+        .join(format!("{safe_name}.{ext}"));
+    let pack_version = pack_version.unwrap_or_else(|| "1.0.0".to_string());
+    let author = author.unwrap_or_default();
+    let summary_text = summary.unwrap_or_default();
+    let res = tokio::task::spawn_blocking(move || {
+        quartz_core::game::modpack::export_modpack(
             &inst_dir,
-            &version_id,
-            None,
-            None,
-            &name,
+            &quartz_core::game::modpack::ExportModpackOptions {
+                format: fmt,
+                mc_version: &version_id,
+                loader_kind: loader_kind.as_deref(),
+                loader_version: loader_version.as_deref(),
+                pack_name: &name,
+                pack_version: &pack_version,
+                author: &author,
+                summary: &summary_text,
+                include_entries: files.as_deref(),
+            },
             &out_path,
         )
         .map_err(|e| e.to_string())
@@ -573,9 +597,11 @@ async fn export_modpack_cmd(
     .await
     .map_err(|e| format!("整合包导出线程异常：{e}"))??;
     Ok(json!({
-        "outputPath": summary.output_path,
-        "fileCount": summary.file_count,
-        "totalBytes": summary.total_bytes,
+        "outputPath": res.output_path,
+        "format": res.format,
+        "formatLabel": res.format.label(),
+        "fileCount": res.file_count,
+        "totalBytes": res.total_bytes,
     }))
 }
 

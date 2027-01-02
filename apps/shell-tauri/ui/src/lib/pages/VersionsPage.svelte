@@ -450,6 +450,11 @@
   type ExportStep = "type" | "info" | "files";
   const EXPORT_FORMATS = [
     {
+      id: "mrpack",
+      label: "Modrinth（.mrpack）",
+      note: "modrinth.index.json + overrides，兼容 Modrinth / Prism / HMCL",
+    },
+    {
       id: "curseforge",
       label: "CurseForge（manifest.zip）",
       note: "manifest.json + overrides，兼容 CurseForge / PCL2 / HMCL",
@@ -457,13 +462,13 @@
     {
       id: "multimc",
       label: "MultiMC（mmc-pack.zip）",
-      note: "mmc-pack.json + instance.cfg，兼容 MultiMC / Prism",
+      note: "mmc-pack.json + instance.cfg + .minecraft，兼容 MultiMC / Prism",
     },
   ] as const;
   let exportState = $state<{
     instanceId: string | null;
     step: ExportStep;
-    format: "curseforge" | "multimc";
+    format: "mrpack" | "curseforge" | "multimc";
     name: string;
     version: string;
     author: string;
@@ -498,15 +503,31 @@
     const inst = instancesState.list.find((x) => x.id === req.instanceId);
     exportState = null;
     try {
-      const res = await invoke<{ outputPath: string; fileCount: number; totalBytes: number }>(
-        "export_modpack_cmd",
-        {
-          versionId: inst?.mcVersion ?? req.instanceId,
-          instanceId: req.instanceId,
-          packName: req.name || inst?.name || req.instanceId,
-        },
-      );
-      toast(`已导出 .mrpack 整合包（${res.fileCount} 个文件）：${res.outputPath}`, "ok");
+      const loaderParts = (inst?.loaderDesc ?? "").trim().split(/\s+/);
+      const loaderKind =
+        loaderParts[0] && !loaderParts[0].includes("原版")
+          ? loaderParts[0].toLowerCase()
+          : null;
+      const loaderVersion = loaderParts[1] ?? null;
+      const res = await invoke<{
+        outputPath: string;
+        formatLabel?: string;
+        fileCount: number;
+        totalBytes: number;
+      }>("export_modpack_cmd", {
+        versionId: inst?.mcVersion ?? req.instanceId,
+        instanceId: req.instanceId,
+        packName: req.name || inst?.name || req.instanceId,
+        format: req.format,
+        packVersion: req.version || "1.0.0",
+        author: req.author || "",
+        summary: req.summary || "",
+        files: req.files,
+        loaderKind,
+        loaderVersion,
+      });
+      const label = res.formatLabel ?? req.format;
+      toast(`已导出 ${label} 整合包（${res.fileCount} 个文件）：${res.outputPath}`, "ok");
     } catch (e) {
       toast(`导出整合包失败：${String(e)}`, "err");
     }

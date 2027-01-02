@@ -1,3 +1,19 @@
+// QuartzIosBridgeSurface.m — 独立编译单元：QuartzGameSurfaceView
+//
+// 包含 CAMetalLayer 表面呈现、触控/虚拟鼠标、TouchController UDP 代理、
+// iPadOS UIPointerInteraction 原生指针交互与硬件键盘 UIKeyCommand 快捷键。
+
+#import "QuartzIosBridgeInternal.h"
+#include <math.h>
+
+@interface QuartzGameSurfaceView ()
+@end
+
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130400
+@interface QuartzGameSurfaceView (QuartzPointerInteraction) <UIPointerInteractionDelegate>
+@end
+#endif
+
 @implementation QuartzGameSurfaceView
 
 // 层类指定 CAMetalLayer（UIView layerClass 约定，替代手动换层）
@@ -70,6 +86,8 @@
             UIHoverGestureRecognizer *hover =
                 [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(quartzOnSurfaceHover:)];
             [self addGestureRecognizer:hover];
+            UIPointerInteraction *ptrInteraction = [[UIPointerInteraction alloc] initWithDelegate:self];
+            [self addInteraction:ptrInteraction];
         }
 
         [self quartzStartDisplayLink];
@@ -277,6 +295,7 @@
 }
 
 - (void)quartzAppWillResignActive:(NSNotification *)note {
+    quartz_touch_controller_reset();
     (void)note;
     gQzAppBackgrounded = YES;
     self.displayLink.paused = YES;
@@ -412,6 +431,9 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     touches = quartz_bridge_filter_touches(touches);
+    if (touches.count > 0 && quartz_touch_controller_is_enabled()) {
+        [[QuartzTouchController sharedController] handleTouchesBegan:touches inView:[self quartzTouchHostView]];
+    }
     if (touches.count == 0) return;
     UIView *host = [self quartzTouchHostView];
     static BOOL sFirstTouchLogged = NO;
@@ -496,6 +518,9 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     touches = quartz_bridge_filter_touches(touches);
+    if (touches.count > 0 && quartz_touch_controller_is_enabled()) {
+        [[QuartzTouchController sharedController] handleTouchesMoved:touches inView:[self quartzTouchHostView]];
+    }
     if (touches.count == 0) return;
     UIView *host = [self quartzTouchHostView];
     CGSize bsz = host.bounds.size;
@@ -540,6 +565,9 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     touches = quartz_bridge_filter_touches(touches);
+    if (touches.count > 0 && quartz_touch_controller_is_enabled()) {
+        [[QuartzTouchController sharedController] handleTouchesEnded:touches inView:[self quartzTouchHostView]];
+    }
     if (touches.count == 0) return;
     for (UITouch *t in touches) {
         if ((__bridge void *)t == gQuartzSecondaryTouchId) {
@@ -595,6 +623,106 @@ static NSSet<UITouch *> *quartz_bridge_filter_touches(NSSet<UITouch *> *touches)
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     // 取消与结束同语义（来电/手势系统抢占）：抬起 + 清主指，防按下悬挂
     [self touchesEnded:touches withEvent:event];
+}
+
+
+#pragma mark - Hardware Keyboard UIKeyCommand
+
+- (BOOL)canBecomeFirstResponder {
+    return YES;
+}
+
+- (void)quartzDispatchHardwareGlfwKey:(int)glfwKey {
+    if (quartz_ios_sdl3_is_active()) {
+        quartz_ios_sdl3_send_key(glfwKey, 1);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            quartz_ios_sdl3_send_key(glfwKey, 0);
+        });
+    } else {
+        quartz_bridge_send_key(glfwKey, 0, 1, 0);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            quartz_bridge_send_key(glfwKey, 0, 0, 0);
+        });
+    }
+}
+
+- (void)quartzOnKeyCommandEscape:(UIKeyCommand *)cmd {
+    (void)cmd;
+    [self quartzDispatchHardwareGlfwKey:256]; // GLFW_KEY_ESCAPE
+}
+
+- (void)quartzOnKeyCommandTab:(UIKeyCommand *)cmd {
+    (void)cmd;
+    [self quartzDispatchHardwareGlfwKey:258]; // GLFW_KEY_TAB
+}
+
+- (void)quartzOnKeyCommandF3:(UIKeyCommand *)cmd {
+    (void)cmd;
+    [self quartzDispatchHardwareGlfwKey:292]; // GLFW_KEY_F3
+}
+
+- (void)quartzOnKeyCommandF5:(UIKeyCommand *)cmd {
+    (void)cmd;
+    [self quartzDispatchHardwareGlfwKey:294]; // GLFW_KEY_F5
+}
+
+- (void)quartzOnKeyCommandF11:(UIKeyCommand *)cmd {
+    (void)cmd;
+    [self quartzDispatchHardwareGlfwKey:300]; // GLFW_KEY_F11
+}
+
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    NSMutableArray<UIKeyCommand *> *cmds = [NSMutableArray array];
+    UIKeyCommand *esc = [UIKeyCommand keyCommandWithInput:UIKeyInputEscape
+                                            modifierFlags:0
+                                                   action:@selector(quartzOnKeyCommandEscape:)];
+    UIKeyCommand *tab = [UIKeyCommand keyCommandWithInput:@"\t"
+                                            modifierFlags:0
+                                                   action:@selector(quartzOnKeyCommandTab:)];
+    [cmds addObject:esc];
+    [cmds addObject:tab];
+    if (@available(iOS 13.4, *)) {
+        UIKeyCommand *f3 = [UIKeyCommand keyCommandWithInput:UIKeyInputF3
+                                               modifierFlags:0
+                                                      action:@selector(quartzOnKeyCommandF3:)];
+        UIKeyCommand *f5 = [UIKeyCommand keyCommandWithInput:UIKeyInputF5
+                                               modifierFlags:0
+                                                      action:@selector(quartzOnKeyCommandF5:)];
+        UIKeyCommand *f11 = [UIKeyCommand keyCommandWithInput:UIKeyInputF11
+                                                modifierFlags:0
+                                                       action:@selector(quartzOnKeyCommandF11:)];
+        [cmds addObject:f3];
+        [cmds addObject:f5];
+        [cmds addObject:f11];
+    }
+    if (@available(iOS 15.0, *)) {
+        for (UIKeyCommand *c in cmds) {
+            c.wantsPriorityOverSystemBehavior = YES;
+        }
+    }
+    return cmds;
+}
+
+#pragma mark - UIPointerInteractionDelegate (iPadOS 13.4+)
+
+- (nullable UIPointerRegion *)pointerInteraction:(UIPointerInteraction *)interaction
+                                regionForRequest:(UIPointerRegionRequest *)request
+                                   defaultRegion:(UIPointerRegion *)defaultRegion API_AVAILABLE(ios(13.4)) {
+    (void)interaction;
+    if (!gQuartzGrabbed && !(quartz_ios_is_sdl3_expected() && quartz_ios_is_sdl_direct_input_enabled())) {
+        [self quartzUpdateNativePointerPoint:request.location];
+    }
+    return defaultRegion;
+}
+
+- (nullable UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction
+                                 styleForRegion:(UIPointerRegion *)region API_AVAILABLE(ios(13.4)) {
+    (void)interaction;
+    (void)region;
+    if (gQuartzGrabbed) {
+        return [UIPointerStyle hiddenPointerStyle];
+    }
+    return nil;
 }
 
 @end

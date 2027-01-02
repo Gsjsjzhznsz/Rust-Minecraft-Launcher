@@ -320,7 +320,12 @@ pub fn extract_overrides<R: Read + std::io::Seek>(
         let Some(path) = entry.enclosed_name() else {
             continue;
         };
-        let Some(rel) = path.strip_prefix("overrides").ok() else {
+        let rel = path
+            .strip_prefix("overrides")
+            .or_else(|_| path.strip_prefix(".minecraft"))
+            .or_else(|_| path.strip_prefix("minecraft"))
+            .ok();
+        let Some(rel) = rel else {
             continue;
         };
         if rel.as_os_str().is_empty() {
@@ -363,21 +368,136 @@ pub fn plan_install(mrpack_path: &Path) -> Result<(PackMeta, String)> {
 }
 
 
-/// 导出 `.mrpack`（Modrinth 整合包标准格式）结果摘要。
+/// 支持导出的整合包格式（Modrinth `.mrpack` / CurseForge `manifest.json` / MultiMC `mmc-pack.json`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    Modrinth,
+    CurseForge,
+    MultiMc,
+}
+
+impl ExportFormat {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("curseforge") | Some("cf") => Self::CurseForge,
+            Some("multimc") | Some("mmc") | Some("prism") => Self::MultiMc,
+            _ => Self::Modrinth,
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Modrinth => "mrpack",
+            Self::CurseForge | Self::MultiMc => "zip",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modrinth => "Modrinth (.mrpack)",
+            Self::CurseForge => "CurseForge (.zip)",
+            Self::MultiMc => "MultiMC (.zip)",
+        }
+    }
+}
+
+/// 导出整合包结果摘要。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ExportMrpackSummary {
     pub output_path: String,
+    pub format: ExportFormat,
     pub file_count: usize,
     pub total_bytes: u64,
 }
 
-/// 将指定实例目录打包为标准 Modrinth `.mrpack` 整合包（`modrinth.index.json` + `overrides/`）。
-pub fn export_mrpack(
+/// 整合包导出配置（兼容 Modrinth / CurseForge / MultiMC 三格式）。
+pub struct ExportModpackOptions<'a> {
+    pub format: ExportFormat,
+    pub mc_version: &'a str,
+    pub loader_kind: Option<&'a str>,
+    pub loader_version: Option<&'a str>,
+    pub pack_name: &'a str,
+    pub pack_version: &'a str,
+    pub author: &'a str,
+    pub summary: &'a str,
+    /// 可选白名单条目（如 `["mods/", "config/", "options.txt"]`）；为 `None` 或空时使用默认集合。
+    pub include_entries: Option<&'a [String]>,
+}
+
+fn write_selected_files<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    opts: zip::write::SimpleFileOptions,
     instance_dir: &Path,
-    mc_version: &str,
-    loader_kind: Option<&str>,
-    loader_version: Option<&str>,
-    pack_name: &str,
+    prefix: &str,
+    include_entries: Option<&[String]>,
+) -> Result<(usize, u64)> {
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+
+    let default_entries: Vec<String> = vec![
+        "mods/".into(),
+        "config/".into(),
+        "resourcepacks/".into(),
+        "shaderpacks/".into(),
+        "datapacks/".into(),
+        "options.txt".into(),
+        "servers.dat".into(),
+    ];
+    let entries: &[String] = match include_entries {
+        Some(list) if !list.is_empty() => list,
+        _ => &default_entries,
+    };
+
+    for raw in entries {
+        let trimmed = raw.trim().trim_matches('/').replace('\\', "/");
+        if trimmed.is_empty() || trimmed.contains("..") {
+            continue;
+        }
+        let target = instance_dir.join(&trimmed);
+        if target.is_dir() {
+            let mut stack = vec![target];
+            while let Some(cur) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&cur) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.is_file() {
+                        if let Ok(rel) = path.strip_prefix(instance_dir) {
+                            let rel_str = rel.to_string_lossy().replace('\\', "/");
+                            let arc_name = format!("{prefix}/{rel_str}");
+                            zip.start_file(&arc_name, opts)
+                                .map_err(|e| Error::Other(format!("写入 {arc_name} 失败：{e}")))?;
+                            let mut f = std::fs::File::open(&path)?;
+                            let n = std::io::copy(&mut f, zip)?;
+                            file_count += 1;
+                            total_bytes += n;
+                        }
+                    }
+                }
+            }
+        } else if target.is_file() {
+            let arc_name = format!("{prefix}/{trimmed}");
+            zip.start_file(&arc_name, opts)
+                .map_err(|e| Error::Other(format!("写入 {arc_name} 失败：{e}")))?;
+            let mut f = std::fs::File::open(&target)?;
+            let n = std::io::copy(&mut f, zip)?;
+            file_count += 1;
+            total_bytes += n;
+        }
+    }
+
+    Ok((file_count, total_bytes))
+}
+
+/// 将指定实例目录打包为 Modrinth（`.mrpack`）、CurseForge（`manifest.json` + `overrides/`）
+/// 或 MultiMC/Prism（`instance.cfg` + `mmc-pack.json` + `.minecraft/`）整合包。
+pub fn export_modpack(
+    instance_dir: &Path,
+    cfg: &ExportModpackOptions<'_>,
     out_path: &Path,
 ) -> Result<ExportMrpackSummary> {
     if !instance_dir.is_dir() {
@@ -390,102 +510,200 @@ pub fn export_mrpack(
         std::fs::create_dir_all(parent)?;
     }
 
-    let mut deps = serde_json::Map::new();
-    deps.insert(
-        "minecraft".to_string(),
-        serde_json::Value::String(mc_version.to_string()),
-    );
-    if let (Some(lk), Some(lv)) = (loader_kind, loader_version) {
-        let key = match lk.to_ascii_lowercase().as_str() {
-            "fabric" => Some("fabric-loader"),
-            "quilt" => Some("quilt-loader"),
-            "forge" => Some("forge"),
-            "neoforge" => Some("neoforge"),
-            _ => None,
-        };
-        if let Some(k) = key {
-            if !lv.trim().is_empty() {
-                deps.insert(k.to_string(), serde_json::Value::String(lv.trim().to_string()));
-            }
-        }
-    }
-
-    let index_json = serde_json::json!({
-        "formatVersion": 1,
-        "game": "minecraft",
-        "versionId": "1.0.0",
-        "name": pack_name,
-        "summary": format!("Exported from Quartz Launcher ({mc_version})"),
-        "files": [],
-        "dependencies": deps,
-    });
-
     let file = std::fs::File::create(out_path)?;
     let mut zip = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
 
-    zip.start_file("modrinth.index.json", opts)
-        .map_err(|e| Error::Other(format!("写入 modrinth.index.json 失败：{e}")))?;
-    let index_bytes = serde_json::to_vec_pretty(&index_json)?;
-    std::io::Write::write_all(&mut zip, &index_bytes)?;
+    let pack_version = if cfg.pack_version.trim().is_empty() {
+        "1.0.0"
+    } else {
+        cfg.pack_version.trim()
+    };
+    let summary_text = if cfg.summary.trim().is_empty() {
+        format!("Exported from Quartz Launcher ({})", cfg.mc_version)
+    } else {
+        cfg.summary.trim().to_string()
+    };
+    let author = if cfg.author.trim().is_empty() {
+        "Quartz Launcher"
+    } else {
+        cfg.author.trim()
+    };
 
-    let mut file_count = 0usize;
-    let mut total_bytes = index_bytes.len() as u64;
+    let mut total_bytes = 0u64;
+    let payload_prefix: &str;
 
-    // 打包核心目录与配置到 overrides/
-    let include_dirs = ["mods", "config", "resourcepacks", "shaderpacks", "datapacks"];
-    for dir_name in include_dirs {
-        let dir_path = instance_dir.join(dir_name);
-        if !dir_path.is_dir() {
-            continue;
-        }
-        let mut stack = vec![dir_path];
-        while let Some(cur) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&cur) else {
-                continue;
-            };
-            for entry in rd.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.is_file() {
-                    if let Ok(rel) = path.strip_prefix(instance_dir) {
-                        let rel_str = rel.to_string_lossy().replace('\\', "/");
-                        let arc_name = format!("overrides/{rel_str}");
-                        zip.start_file(&arc_name, opts)
-                            .map_err(|e| Error::Other(format!("写入 {arc_name} 失败：{e}")))?;
-                        let mut f = std::fs::File::open(&path)?;
-                        let n = std::io::copy(&mut f, &mut zip)?;
-                        file_count += 1;
-                        total_bytes += n;
+    match cfg.format {
+        ExportFormat::Modrinth => {
+            let mut deps = serde_json::Map::new();
+            deps.insert(
+                "minecraft".to_string(),
+                serde_json::Value::String(cfg.mc_version.to_string()),
+            );
+            if let (Some(lk), Some(lv)) = (cfg.loader_kind, cfg.loader_version) {
+                let key = match lk.to_ascii_lowercase().as_str() {
+                    "fabric" => Some("fabric-loader"),
+                    "quilt" => Some("quilt-loader"),
+                    "forge" => Some("forge"),
+                    "neoforge" => Some("neoforge"),
+                    _ => None,
+                };
+                if let Some(k) = key {
+                    if !lv.trim().is_empty() {
+                        deps.insert(k.to_string(), serde_json::Value::String(lv.trim().to_string()));
                     }
                 }
             }
+            let index_json = serde_json::json!({
+                "formatVersion": 1,
+                "game": "minecraft",
+                "versionId": pack_version,
+                "name": cfg.pack_name,
+                "summary": summary_text,
+                "files": [],
+                "dependencies": deps,
+            });
+            zip.start_file("modrinth.index.json", opts)
+                .map_err(|e| Error::Other(format!("写入 modrinth.index.json 失败：{e}")))?;
+            let index_bytes = serde_json::to_vec_pretty(&index_json)?;
+            std::io::Write::write_all(&mut zip, &index_bytes)?;
+            total_bytes += index_bytes.len() as u64;
+            payload_prefix = "overrides";
+        }
+        ExportFormat::CurseForge => {
+            let mut mod_loaders = Vec::new();
+            if let (Some(lk), Some(lv)) = (cfg.loader_kind, cfg.loader_version) {
+                let prefix = match lk.to_ascii_lowercase().as_str() {
+                    "fabric" => Some("fabric"),
+                    "quilt" => Some("quilt"),
+                    "forge" => Some("forge"),
+                    "neoforge" => Some("neoforge"),
+                    _ => None,
+                };
+                if let Some(p) = prefix {
+                    if !lv.trim().is_empty() {
+                        mod_loaders.push(serde_json::json!({
+                            "id": format!("{p}-{}", lv.trim()),
+                            "primary": true,
+                        }));
+                    }
+                }
+            }
+            let manifest_json = serde_json::json!({
+                "minecraft": {
+                    "version": cfg.mc_version,
+                    "modLoaders": mod_loaders,
+                },
+                "manifestType": "minecraftModpack",
+                "manifestVersion": 1,
+                "name": cfg.pack_name,
+                "version": pack_version,
+                "author": author,
+                "files": [],
+                "overrides": "overrides",
+            });
+            zip.start_file("manifest.json", opts)
+                .map_err(|e| Error::Other(format!("写入 manifest.json 失败：{e}")))?;
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest_json)?;
+            std::io::Write::write_all(&mut zip, &manifest_bytes)?;
+            total_bytes += manifest_bytes.len() as u64;
+            payload_prefix = "overrides";
+        }
+        ExportFormat::MultiMc => {
+            let mut components = vec![serde_json::json!({
+                "uid": "net.minecraft",
+                "version": cfg.mc_version,
+                "important": true,
+            })];
+            if let (Some(lk), Some(lv)) = (cfg.loader_kind, cfg.loader_version) {
+                let uid = match lk.to_ascii_lowercase().as_str() {
+                    "fabric" => Some("net.fabricmc.fabric-loader"),
+                    "quilt" => Some("org.quiltmc.quilt-loader"),
+                    "forge" => Some("net.minecraftforge"),
+                    "neoforge" => Some("net.neoforged"),
+                    _ => None,
+                };
+                if let Some(u) = uid {
+                    if !lv.trim().is_empty() {
+                        components.push(serde_json::json!({
+                            "uid": u,
+                            "version": lv.trim(),
+                        }));
+                    }
+                }
+            }
+            let mmc_pack = serde_json::json!({
+                "formatVersion": 1,
+                "components": components,
+            });
+            let safe_notes = summary_text.replace(['\r', '\n'], " ");
+            let instance_cfg = format!(
+                "InstanceType=OneSix
+name={}
+notes={}
+",
+                cfg.pack_name.replace(['\r', '\n'], " "),
+                safe_notes,
+            );
+            zip.start_file("instance.cfg", opts)
+                .map_err(|e| Error::Other(format!("写入 instance.cfg 失败：{e}")))?;
+            std::io::Write::write_all(&mut zip, instance_cfg.as_bytes())?;
+            total_bytes += instance_cfg.len() as u64;
+
+            zip.start_file("mmc-pack.json", opts)
+                .map_err(|e| Error::Other(format!("写入 mmc-pack.json 失败：{e}")))?;
+            let mmc_bytes = serde_json::to_vec_pretty(&mmc_pack)?;
+            std::io::Write::write_all(&mut zip, &mmc_bytes)?;
+            total_bytes += mmc_bytes.len() as u64;
+            payload_prefix = ".minecraft";
         }
     }
 
-    for single in ["options.txt", "servers.dat"] {
-        let path = instance_dir.join(single);
-        if path.is_file() {
-            let arc_name = format!("overrides/{single}");
-            zip.start_file(&arc_name, opts)
-                .map_err(|e| Error::Other(format!("写入 {arc_name} 失败：{e}")))?;
-            let mut f = std::fs::File::open(&path)?;
-            let n = std::io::copy(&mut f, &mut zip)?;
-            file_count += 1;
-            total_bytes += n;
-        }
-    }
+    let (file_count, payload_bytes) = write_selected_files(
+        &mut zip,
+        opts,
+        instance_dir,
+        payload_prefix,
+        cfg.include_entries,
+    )?;
+    total_bytes += payload_bytes;
 
     zip.finish()
-        .map_err(|e| Error::Other(format!("封包 .mrpack 失败：{e}")))?;
+        .map_err(|e| Error::Other(format!("封包 {} 失败：{e}", cfg.format.label())))?;
 
     Ok(ExportMrpackSummary {
         output_path: out_path.to_string_lossy().into_owned(),
+        format: cfg.format,
         file_count,
         total_bytes,
     })
+}
+
+/// 将指定实例目录打包为标准 Modrinth `.mrpack` 整合包（`modrinth.index.json` + `overrides/`）。
+pub fn export_mrpack(
+    instance_dir: &Path,
+    mc_version: &str,
+    loader_kind: Option<&str>,
+    loader_version: Option<&str>,
+    pack_name: &str,
+    out_path: &Path,
+) -> Result<ExportMrpackSummary> {
+    export_modpack(
+        instance_dir,
+        &ExportModpackOptions {
+            format: ExportFormat::Modrinth,
+            mc_version,
+            loader_kind,
+            loader_version,
+            pack_name,
+            pack_version: "1.0.0",
+            author: "",
+            summary: "",
+            include_entries: None,
+        },
+        out_path,
+    )
 }
 
 #[cfg(test)]
@@ -635,6 +853,93 @@ mod tests {
         assert_eq!(meta.format, PackFormat::Modrinth);
         assert_eq!(meta.name, "DemoPack");
         assert_eq!(meta.mc_version, "1.21.1");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+
+    #[test]
+    fn export_curseforge_roundtrip_detects_curseforge_format() {
+        let root = std::env::temp_dir().join(format!("qz-cf-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let inst = root.join("inst");
+        std::fs::create_dir_all(inst.join("mods")).unwrap();
+        std::fs::create_dir_all(inst.join("config")).unwrap();
+        std::fs::create_dir_all(inst.join("saves")).unwrap();
+        std::fs::write(inst.join("mods/jei.jar"), b"fake-jar").unwrap();
+        std::fs::write(inst.join("config/jei.toml"), b"k=1").unwrap();
+        std::fs::write(inst.join("saves/world.dat"), b"world").unwrap();
+
+        let out = root.join("demo-cf.zip");
+        let files = vec!["mods/".to_string(), "config/".to_string()];
+        let summary = export_modpack(
+            &inst,
+            &ExportModpackOptions {
+                format: ExportFormat::CurseForge,
+                mc_version: "1.20.1",
+                loader_kind: Some("forge"),
+                loader_version: Some("47.2.0"),
+                pack_name: "CF Demo",
+                pack_version: "2.1.0",
+                author: "Tester",
+                summary: "CurseForge pack",
+                include_entries: Some(&files),
+            },
+            &out,
+        )
+        .unwrap();
+        assert_eq!(summary.format, ExportFormat::CurseForge);
+        assert_eq!(summary.file_count, 2); // saves/ excluded by include_entries
+        let meta = detect_format(&out).unwrap();
+        assert_eq!(meta.format, PackFormat::CurseForge);
+        assert_eq!(meta.name, "CF Demo");
+        assert_eq!(meta.mc_version, "1.20.1");
+        assert_eq!(meta.loader, Some(("forge".into(), "47.2.0".into())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn export_multimc_roundtrip_detects_multimc_and_extracts_dot_minecraft() {
+        let root = std::env::temp_dir().join(format!("qz-mmc-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let inst = root.join("inst");
+        std::fs::create_dir_all(inst.join("mods")).unwrap();
+        std::fs::write(inst.join("mods/lithium.jar"), b"fake-jar").unwrap();
+        std::fs::write(inst.join("options.txt"), b"gamma:1.0
+").unwrap();
+
+        let out = root.join("demo-mmc.zip");
+        let summary = export_modpack(
+            &inst,
+            &ExportModpackOptions {
+                format: ExportFormat::MultiMc,
+                mc_version: "1.21.4",
+                loader_kind: Some("fabric"),
+                loader_version: Some("0.16.10"),
+                pack_name: "MMC Demo",
+                pack_version: "1.0.0",
+                author: "Tester",
+                summary: "MultiMC pack",
+                include_entries: None,
+            },
+            &out,
+        )
+        .unwrap();
+        assert_eq!(summary.format, ExportFormat::MultiMc);
+        assert_eq!(summary.file_count, 2);
+        let meta = detect_format(&out).unwrap();
+        assert_eq!(meta.format, PackFormat::MultiMc);
+        assert_eq!(meta.name, "MMC Demo");
+        assert_eq!(meta.mc_version, "1.21.4");
+        assert_eq!(meta.loader, Some(("fabric".into(), "0.16.10".into())));
+
+        let dest = root.join("extracted");
+        std::fs::create_dir_all(&dest).unwrap();
+        let file = std::fs::File::open(&out).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).unwrap();
+        let n = extract_overrides(&mut zip, &dest).unwrap();
+        assert_eq!(n, 2);
+        assert!(dest.join("mods/lithium.jar").exists());
+        assert!(dest.join("options.txt").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

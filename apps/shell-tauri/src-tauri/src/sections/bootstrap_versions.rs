@@ -1,6 +1,8 @@
+use crate::*;
+
 /// 权限状态查询。
 #[tauri::command]
-fn get_permission_state() -> serde_json::Value {
+pub(crate) fn get_permission_state() -> serde_json::Value {
     json!({ "granted": storage_permission_granted() })
 }
 
@@ -8,7 +10,7 @@ fn get_permission_state() -> serde_json::Value {
 /// Android 10- 触发运行时弹窗。结果不通过本命令返回：UI 在 focus/visibilitychange
 /// 时重新查询状态（回到应用后自动重检）。
 #[tauri::command]
-fn request_storage_permission() -> Result<bool, String> {
+pub(crate) fn request_storage_permission() -> Result<bool, String> {
     #[cfg(target_os = "android")]
     {
         // MainActivity 伴生对象静态方法（GetStaticMethodID，不依赖接收对象类型）：
@@ -64,7 +66,7 @@ fn request_storage_permission() -> Result<bool, String> {
 /// v0.1.5：主链路改由 showGameSurfaceStatic/hideGameSurfaceStatic 承担，保留备用。
 #[cfg_attr(target_os = "android", allow(dead_code))]
 #[cfg(target_os = "android")]
-fn android_set_orientation(landscape: bool) {
+pub(crate) fn android_set_orientation(landscape: bool) {
     let ok = with_jni(|env, ctx| {
         use jni::objects::{JClass, JValue};
         let loader = env
@@ -111,10 +113,10 @@ pub struct StorageDiag {
     pub layout_error: Option<String>,
 }
 
-static STORAGE_DIAG: Mutex<Option<StorageDiag>> = Mutex::new(None);
+pub(crate) static STORAGE_DIAG: Mutex<Option<StorageDiag>> = Mutex::new(None);
 
 /// 迁移互斥：焦点/可见性事件可能连续触发多次 reinit_storage，防止并发重复拷贝。
-static MIGRATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static MIGRATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Android 平台解析真实可写目录；ndk-context 未初始化等异常一律回退硬编码路径。
 ///
@@ -123,7 +125,7 @@ static MIGRATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// 2. 应用外部私有目录（getExternalFilesDir，可浏览，卸载丢失）
 /// 3. 应用内部私有目录（getFilesDir，必定可写）
 #[cfg(target_os = "android")]
-fn resolve_android_root() -> (PathBuf, &'static str) {
+pub(crate) fn resolve_android_root() -> (PathBuf, &'static str) {
     if storage_permission_granted() {
         let public = PathBuf::from("/storage/emulated/0/Quartz/files");
         if std::fs::create_dir_all(&public).is_ok() {
@@ -152,12 +154,12 @@ fn resolve_android_root() -> (PathBuf, &'static str) {
 
 /// Android 内部私有目录（Context.getFilesDir()，任何设备必定可写；exec 可用）。
 #[cfg(target_os = "android")]
-fn resolve_android_internal() -> Option<PathBuf> {
+pub(crate) fn resolve_android_internal() -> Option<PathBuf> {
     with_jni(|env, context| jni_internal_files_dir(env, context))
 }
 
 /// 初始化游戏根目录与 JVM pack 目录并创建标准布局；返回诊断信息。
-fn init_storage() -> StorageDiag {
+pub(crate) fn init_storage() -> StorageDiag {
     #[cfg(target_os = "android")]
     let (root, mode) = resolve_android_root();
     // iOS：沙盒内标准根（paths::game_root 的 iOS 回退分支 = Documents/quartz-game；
@@ -404,7 +406,7 @@ fn init_storage() -> StorageDiag {
     diag
 }
 
-fn storage_json(diag: &StorageDiag) -> serde_json::Value {
+pub(crate) fn storage_json(diag: &StorageDiag) -> serde_json::Value {
     json!({
         "gameDir": diag.root.to_string_lossy(),
         "storageMode": diag.mode,
@@ -433,9 +435,9 @@ fn storage_json(diag: &StorageDiag) -> serde_json::Value {
 
 /// 崩溃日志唯一权威路径（run() 最早阶段解析；panic hook 与 get_diagnostics 共用）。
 /// Android 用内部私有目录（必定可写，无需任何权限）。
-static CRASH_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub(crate) static CRASH_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-fn crash_log_path() -> PathBuf {
+pub(crate) fn crash_log_path() -> PathBuf {
     #[cfg(target_os = "android")]
     {
         if let Some(p) = resolve_android_internal() {
@@ -452,7 +454,7 @@ fn crash_log_path() -> PathBuf {
 
 /// 追加一条崩溃标记。格式（Rust/Java 两端约定，QuartzApp.kt 同款解析）：
 /// `==== CRASH @<epoch秒> <KIND> ====` 换行正文。失败静默（panic hook 内不能报错）。
-fn append_crash_marker(kind: &str, body: &str) {
+pub(crate) fn append_crash_marker(kind: &str, body: &str) {
     let Some(path) = CRASH_LOG.get() else { return };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -492,7 +494,7 @@ fn append_crash_marker(kind: &str, body: &str) {
 
 /// 安装 panic hook：Rust panic（任意线程）先落盘再交回默认打印（logcat 保留）。
 /// 必须在 tauri::Builder 构建前调用 —— setup 钩子/主线程 panic 由此才有证据。
-fn install_panic_hook() {
+pub(crate) fn install_panic_hook() {
     let _ = CRASH_LOG.set(crash_log_path());
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -530,7 +532,7 @@ fn install_panic_hook() {
 
 /// 清理失败下载残留的临时文件（*.qz-part / *.part / *.tmp 与 .*.staging 目录）。
 /// 只动顶层明确的临时名，绝不碰正常数据。返回回收字节数（eprintln 汇报）。
-fn cleanup_stale_partials() {
+pub(crate) fn cleanup_stale_partials() {
     let roots = [paths::runtime_dir(), paths::game_root()];
     let mut reclaimed: u64 = 0;
     for root in roots {
@@ -570,10 +572,10 @@ fn cleanup_stale_partials() {
 }
 
 /// 下载类命令的可用空间下限（精确需求在 core 各下载函数内按实际字节数校验）。
-const DOWNLOAD_FLOOR: u64 = 200 * 1024 * 1024;
+pub(crate) const DOWNLOAD_FLOOR: u64 = 200 * 1024 * 1024;
 
 /// 下载前底线检查：可用空间 < 200MB 直接拦（ENOSPC 在 WebView/系统层面后果严重）。
-fn check_download_floor(target: &Path) -> Result<(), String> {
+pub(crate) fn check_download_floor(target: &Path) -> Result<(), String> {
     match quartz_core::space::free_space(target) {
         Some(free) if free < DOWNLOAD_FLOOR => Err(quartz_core::space::insufficient(
             DOWNLOAD_FLOOR,
@@ -585,7 +587,7 @@ fn check_download_floor(target: &Path) -> Result<(), String> {
 }
 
 /// 字符安全截断（按 char 而非字节，避免切断 UTF-8）。
-fn clamp_chars(s: &str, max: usize) -> String {
+pub(crate) fn clamp_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
@@ -593,7 +595,7 @@ fn clamp_chars(s: &str, max: usize) -> String {
 }
 
 /// 从崩溃日志提取最后一个标记块（含标记行，最多 60 行）。
-fn last_crash_summary() -> Option<String> {
+pub(crate) fn last_crash_summary() -> Option<String> {
     let path = CRASH_LOG.get()?;
     let text = std::fs::read_to_string(path).ok()?;
     let mut blocks: Vec<Vec<&str>> = Vec::new();
@@ -615,7 +617,7 @@ fn last_crash_summary() -> Option<String> {
 }
 
 /// 最近一次游戏启动日志尾部（SIGABRT/退出码诊断在 UI 上直达，无需文件管理器）。
-fn last_launch_tail() -> Option<String> {
+pub(crate) fn last_launch_tail() -> Option<String> {
     let dir = paths::game_root().join("logs");
     let mut best: Option<(PathBuf, std::time::SystemTime)> = None;
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -639,7 +641,7 @@ fn last_launch_tail() -> Option<String> {
 
 /// 启动诊断：上次崩溃原因 + 存储剩余 + 最近启动日志尾部（UI 开屏横幅展示）。
 #[tauri::command]
-fn get_diagnostics() -> serde_json::Value {
+pub(crate) fn get_diagnostics() -> serde_json::Value {
     json!({
         "lastCrash": last_crash_summary(),
         "lastLaunchTail": last_launch_tail(),
@@ -649,7 +651,7 @@ fn get_diagnostics() -> serde_json::Value {
 }
 
 /// 递归收集「源存在且目标缺失/不一致」的文件（不覆盖目标已有的同名同尺寸文件）。
-fn collect_migrate_files(src: &Path, dst: &Path, out: &mut Vec<(PathBuf, PathBuf, u64)>) {
+pub(crate) fn collect_migrate_files(src: &Path, dst: &Path, out: &mut Vec<(PathBuf, PathBuf, u64)>) {
     let Ok(entries) = std::fs::read_dir(src) else {
         return;
     };
@@ -670,7 +672,7 @@ fn collect_migrate_files(src: &Path, dst: &Path, out: &mut Vec<(PathBuf, PathBuf
 
 /// 后台迁移：把旧根（私有目录）的数据搬到新根（公共标准目录），
 /// 经 `quartz://migrate` 事件上报 {percent,done,error}。
-fn migrate_root(from: PathBuf, to: PathBuf, app: AppHandle) {
+pub(crate) fn migrate_root(from: PathBuf, to: PathBuf, app: AppHandle) {
     let mut plan: Vec<(PathBuf, PathBuf, u64)> = Vec::new();
     collect_migrate_files(&from.join(".minecraft"), &to.join(".minecraft"), &mut plan);
     let old_accounts = from.join("accounts.json");
@@ -737,7 +739,7 @@ fn migrate_root(from: PathBuf, to: PathBuf, app: AppHandle) {
 
 /// 权限变化后重解析存储根；根变化时后台迁移旧数据（幂等，跳过目标已有文件）。
 #[tauri::command]
-fn reinit_storage(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+pub(crate) fn reinit_storage(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let old_root = paths::game_root();
     let diag = init_storage();
     // v0.2.71：根可能变化（授权/回退切换）——事件日志句柄必须同步重定向，
@@ -779,18 +781,18 @@ fn reinit_storage(app: AppHandle, state: State<'_, AppState>) -> Result<serde_js
 // ---------------------------------------------------------------------------
 
 /// 设置文件路径（游戏根目录，不与 .minecraft 冲突）。
-fn settings_file() -> PathBuf {
+pub(crate) fn settings_file() -> PathBuf {
     paths::game_root().join("quartz-settings.json")
 }
 
 /// 按当前设备硬件与平台安全余量（含 iOS Jetsam 上限）计算的推荐堆内存。
-fn recommended_memory_mb_inner() -> u32 {
+pub(crate) fn recommended_memory_mb_inner() -> u32 {
     let hw = quartz_core::jvm_tuner::detect_hardware();
     quartz_core::jvm_tuner::recommended_memory_mb(&hw).clamp(512, 8192)
 }
 
 /// 是否启用「内存自动调整」：新装默认开启，已有手动 memoryMb 且未显式开启时保持手动。
-fn is_auto_memory_enabled_inner() -> bool {
+pub(crate) fn is_auto_memory_enabled_inner() -> bool {
     let Ok(text) = std::fs::read_to_string(settings_file()) else {
         return true;
     };
@@ -804,7 +806,7 @@ fn is_auto_memory_enabled_inner() -> bool {
 }
 
 /// 读取内存分配（自动模式按设备推荐；手动模式读取保存值，越界回退推荐值）。
-fn get_memory_mb_inner() -> u32 {
+pub(crate) fn get_memory_mb_inner() -> u32 {
     if is_auto_memory_enabled_inner() {
         return recommended_memory_mb_inner();
     }
@@ -824,19 +826,19 @@ fn get_memory_mb_inner() -> u32 {
 
 /// 读取内存分配（UI 设置页）。
 #[tauri::command]
-fn get_memory_mb() -> u32 {
+pub(crate) fn get_memory_mb() -> u32 {
     get_memory_mb_inner()
 }
 
 /// 读取是否开启内存自动调整（UI 设置页）。
 #[tauri::command]
-fn get_auto_memory() -> bool {
+pub(crate) fn get_auto_memory() -> bool {
     is_auto_memory_enabled_inner()
 }
 
 /// 切换内存自动调整；开启时立即按当前设备计算推荐堆内存并返回生效值。
 #[tauri::command]
-fn set_auto_memory(enabled: bool) -> Result<u32, String> {
+pub(crate) fn set_auto_memory(enabled: bool) -> Result<u32, String> {
     let path = settings_file();
     let mut v = serde_json::from_str::<serde_json::Value>(
         &std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into()),
@@ -867,7 +869,7 @@ fn set_auto_memory(enabled: bool) -> Result<u32, String> {
 
 /// 保存手动内存分配（512–8192MB，256MB 步进由 UI 控制；越界拒绝，并关闭自动调整）。
 #[tauri::command]
-fn set_memory_mb(mb: u32) -> Result<(), String> {
+pub(crate) fn set_memory_mb(mb: u32) -> Result<(), String> {
     if !(512..=8192).contains(&mb) {
         return Err("内存范围应为 512–8192 MB".into());
     }
@@ -891,7 +893,7 @@ fn set_memory_mb(mb: u32) -> Result<(), String> {
 
 /// 资产完整性状态（stat-only 秒级扫描；设置页展示）。
 #[tauri::command]
-fn assets_status(version_id: String) -> Result<serde_json::Value, String> {
+pub(crate) fn assets_status(version_id: String) -> Result<serde_json::Value, String> {
     match instance::count_missing_assets(&version_id) {
         Ok(s) => Ok(json!({
             "indexPresent": !s.index_id.is_empty(),
@@ -906,7 +908,7 @@ fn assets_status(version_id: String) -> Result<serde_json::Value, String> {
 
 /// 一键修复资产（只补缺失对象；进度走 download://progress 事件，与游戏下载同通道）。
 #[tauri::command]
-async fn repair_assets(
+pub(crate) async fn repair_assets(
     version_id: String,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -968,7 +970,7 @@ async fn repair_assets(
 /// 整个启动链表现为「卡死」（用户实测：直接启动卡住，手动点运行时管理页
 /// 的下载按钮 —— spawn 非阻塞路径 —— 反而可用）。同款修复：ensure_lwjgl_pack /
 /// ensure_renderer / ensure_turnip_pack 三处。
-async fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
     let status = instance::count_missing_assets_strict(version_id).map_err(|e| e.to_string())?;
     if status.index_id.is_empty() {
         return Err(format!(
@@ -1064,7 +1066,7 @@ async fn ensure_assets_ready(version_id: &str, app: &AppHandle) -> Result<(), St
 }
 
 /// 启动前客户端主 JAR 完整性校验（存在性 + 字节数 + SHA-1），缺失或损坏则自动重下。
-async fn ensure_client_jar_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_client_jar_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
     let status = instance::check_client_jar(version_id)
         .map_err(|e| format!("客户端主程序完整性检查失败：{e}"))?;
     if status.valid {
@@ -1145,7 +1147,7 @@ async fn ensure_client_jar_ready(version_id: &str, app: &AppHandle) -> Result<()
 /// 启动前依赖库完整性兜底：当版本是通过 Sunrise 共享仓库下载（只含 26.3.jar + assets，
 /// 不含 Java 版 libraries/）或历史安装中断导致 classpath 缺 jar 时，启动前自动补齐
 /// 全部缺失 Maven 库，避免 JVM 启动即报 NoClassDefFoundError。
-async fn ensure_libraries_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_libraries_ready(version_id: &str, app: &AppHandle) -> Result<(), String> {
     let skip_lwjgl = cfg!(any(target_os = "ios", target_os = "android"));
     let status = instance::count_missing_libraries(version_id, skip_lwjgl)
         .map_err(|e| format!("依赖库完整性检查失败：{e}"))?;
@@ -1323,7 +1325,7 @@ pub fn launcher_log(line: &str) {
 /// 事件由前端逐条交给本命令进 launcher-YYYYMMDD.log —— 用户裁定「就算
 /// 启动器启动什么都不干都必须要有日志」，事件日志不能只覆盖后端链路。
 #[tauri::command]
-fn log_event(cat: String, msg: String) {
+pub(crate) fn log_event(cat: String, msg: String) {
     quartz_core::eventlog::event(&cat, &msg);
 }
 
@@ -1331,7 +1333,7 @@ fn log_event(cat: String, msg: String) {
 /// 最近错误 —— 日志页自诊断卡数据源。「没有日志」从此可判：写入目标
 /// 不可写（看 last_error）还是读取端目录漂移（看 last_ok_dir）。
 #[tauri::command]
-fn log_diagnostics() -> serde_json::Value {
+pub(crate) fn log_diagnostics() -> serde_json::Value {
     quartz_core::eventlog::diagnostics()
 }
 
@@ -1348,7 +1350,7 @@ pub struct LogEntry {
 /// v0.2.66 热修：同时扫描两个日志目录 —— 游戏日志在 `<根>/logs`，
 /// 启动器事件日志（launcher-*.log）在 `<根>/.minecraft/logs`（paths::logs_dir），
 /// 此前只扫前者导致日志页面永远看不到启动器日志。
-fn collect_hs_err_in_dir(dir: &std::path::Path, depth: usize, out: &mut Vec<(std::time::SystemTime, std::path::PathBuf)>) {
+pub(crate) fn collect_hs_err_in_dir(dir: &std::path::Path, depth: usize, out: &mut Vec<(std::time::SystemTime, std::path::PathBuf)>) {
     if depth == 0 {
         return;
     }
@@ -1372,7 +1374,7 @@ fn collect_hs_err_in_dir(dir: &std::path::Path, depth: usize, out: &mut Vec<(std
     }
 }
 
-fn find_hs_err_logs() -> Vec<std::path::PathBuf> {
+pub(crate) fn find_hs_err_logs() -> Vec<std::path::PathBuf> {
     let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
     for dir in [paths::game_root().join("logs"), paths::logs_dir()] {
         collect_hs_err_in_dir(&dir, 1, &mut found);
@@ -1386,7 +1388,7 @@ fn find_hs_err_logs() -> Vec<std::path::PathBuf> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
-fn copy_if_newer(src: &std::path::Path, dst: &std::path::Path) {
+pub(crate) fn copy_if_newer(src: &std::path::Path, dst: &std::path::Path) {
     let Ok(s_meta) = std::fs::metadata(src) else {
         return;
     };
@@ -1408,7 +1410,7 @@ fn copy_if_newer(src: &std::path::Path, dst: &std::path::Path) {
 
 /// 将历史或外部模块分散落盘的日志（.minecraft/logs/launcher-*、sunrise/sunrise-engine.log、
 /// crash/*、.minecraft/instances/**/hs_err_*）自动集中同步到 `<game_root>/logs/`。
-fn centralize_scattered_logs() {
+pub(crate) fn centralize_scattered_logs() {
     let unified = paths::logs_dir();
     let _ = std::fs::create_dir_all(&unified);
 
@@ -1448,7 +1450,7 @@ fn centralize_scattered_logs() {
 }
 
 #[tauri::command]
-fn list_logs() -> Vec<LogEntry> {
+pub(crate) fn list_logs() -> Vec<LogEntry> {
     centralize_scattered_logs();
     let mut out: Vec<LogEntry> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1572,7 +1574,7 @@ fn list_logs() -> Vec<LogEntry> {
 /// 读取日志尾部（最多 300 行，单行截断 500 字符；读 quartz-crash.log 时取内部目录）。
 /// v0.2.66 热修：launcher-*.log 在 `<根>/.minecraft/logs`，与游戏日志分目录解析。
 #[tauri::command]
-fn read_log_tail(name: String) -> Result<String, String> {
+pub(crate) fn read_log_tail(name: String) -> Result<String, String> {
     if name.contains("..") || name.contains('/') || name.contains('\\') {
         return Err("非法日志名".into());
     }
@@ -1611,7 +1613,7 @@ fn read_log_tail(name: String) -> Result<String, String> {
     Ok(lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
 }
 
-fn read_tail_file(path: &std::path::Path, max_lines: usize) -> Option<String> {
+pub(crate) fn read_tail_file(path: &std::path::Path, max_lines: usize) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let lines: Vec<String> = text
         .lines()
@@ -1625,7 +1627,7 @@ fn read_tail_file(path: &std::path::Path, max_lines: usize) -> Option<String> {
     Some(lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
 }
 
-fn newest_file_matching(dir: &std::path::Path, prefix: &str, suffix: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn newest_file_matching(dir: &std::path::Path, prefix: &str, suffix: &str) -> Option<std::path::PathBuf> {
     let rd = std::fs::read_dir(dir).ok()?;
     let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
     for e in rd.flatten() {
@@ -1648,7 +1650,7 @@ fn newest_file_matching(dir: &std::path::Path, prefix: &str, suffix: &str) -> Op
 /// 一键汇总排障包：环境信息 + 最新 launch-*.log + 最新 launcher-*.log +
 /// sunrise-engine.log + 最新崩溃日志 + 前端控制台尾部，同时落盘到 logs/quartz-diag-latest.txt。
 #[tauri::command]
-fn export_diagnostic_bundle(console_tail: Option<String>) -> Result<String, String> {
+pub(crate) fn export_diagnostic_bundle(console_tail: Option<String>) -> Result<String, String> {
     let hal = platform::default_hal();
     let mut sections: Vec<String> = Vec::new();
     let mut header = format!(
