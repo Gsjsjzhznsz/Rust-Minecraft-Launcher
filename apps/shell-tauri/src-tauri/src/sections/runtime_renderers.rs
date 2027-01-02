@@ -359,8 +359,54 @@ pub(crate) fn track_task(id: &str, ev: &instance::DownloadProgress) {
 /// 后台启动完整下载管线（8 并发 + SHA-1 校验 + 3 次重试 + 原子落盘），
 /// 进度经 `download://progress` 事件上报 {stage,current,total,percent,file,done,error}。
 #[tauri::command]
+/// 当用户为重名原版/加载器版本指定自定义名称时，创建独立继承实例（versions/<new_id>/<new_id>.json）。
+fn create_named_child_instance(
+    parent_vid: &str,
+    mc_version: &str,
+    loader: Option<instance::LoaderSpec>,
+    custom_name: &str,
+) {
+    let display = custom_name.trim();
+    if display.is_empty() {
+        return;
+    }
+    let store = instances_store();
+    let new_id = unique_pack_version_id(display);
+    let java_major = runtime::normalize_java_major(
+        meta::resolve_version_chain(parent_vid)
+            .ok()
+            .and_then(|r| r.version.java_version.map(|j| j.major_version))
+            .unwrap_or(21),
+    );
+    if store
+        .create(instance::CreateInstance {
+            id: new_id.clone(),
+            name: display.to_string(),
+            mc_version: mc_version.to_string(),
+            loader,
+            java_major,
+            memory_mb: 0,
+        })
+        .is_ok()
+    {
+        let dir = paths::version_dir(&new_id);
+        let _ = std::fs::create_dir_all(&dir);
+        let child_json = serde_json::json!({
+            "id": new_id,
+            "inheritsFrom": parent_vid,
+            "type": "release"
+        });
+        let _ = std::fs::write(
+            dir.join(format!("{new_id}.json")),
+            serde_json::to_string_pretty(&child_json).unwrap_or_default(),
+        );
+        let _ = paths::write_version_isolation_mode(&new_id, paths::VersionIsolationMode::On);
+    }
+}
+
 pub(crate) async fn download_game(
     version_id: String,
+    instance_name: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -396,7 +442,16 @@ pub(crate) async fn download_game(
         let client = meta::http_client();
         let result = instance::install_standard(&client, &version_id, tx).await;
         match &result {
-            Ok(()) => quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成"),
+            Ok(()) => {
+                if let Some(custom) = instance_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != version_id)
+                {
+                    create_named_child_instance(&version_id, &version_id, None, custom);
+                }
+                quartz_core::game::TaskSystem::global().finish(&task_id, "安装完成");
+            }
             Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
         }
         if let Err(e) = &result {
@@ -896,6 +951,7 @@ pub(crate) async fn install_loader_cmd(
     loader: String,
     loader_version: String,
     installer_mode: Option<String>,
+    instance_name: Option<String>,
 ) -> Result<(), String> {
     if state
         .downloading
@@ -939,8 +995,18 @@ pub(crate) async fn install_loader_cmd(
             Ok(vid) => {
                 // 安装完成后立即登记为实例，避免 Fabric/Quilt 等继承型版本在「版本」页消失。
                 let store = instances_store();
+                let custom_name = instance_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 if let Ok(existing) = store.load() {
-                    if !existing.iter().any(|i| i.id == *vid) {
+                    let already_exists = existing.iter().any(|i| i.id == *vid);
+                    if already_exists {
+                        if let Some(custom) = custom_name.as_deref() {
+                            create_named_child_instance(vid, &mc, Some(spec.clone()), custom);
+                        }
+                    } else {
                         let loader_label = match &spec {
                             instance::LoaderSpec::Fabric { loader_version } => {
                                 format!("Fabric {loader_version}")
@@ -966,7 +1032,7 @@ pub(crate) async fn install_loader_cmd(
                         );
                         let _ = store.create(instance::CreateInstance {
                             id: vid.clone(),
-                            name: format!("{mc} · {loader_label}"),
+                            name: custom_name.unwrap_or_else(|| format!("{mc} · {loader_label}")),
                             mc_version: mc.clone(),
                             loader: Some(spec.clone()),
                             java_major,

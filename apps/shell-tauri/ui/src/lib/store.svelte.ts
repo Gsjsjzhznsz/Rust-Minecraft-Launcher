@@ -827,7 +827,7 @@ function updateDownloadTask(p: DownloadProgress, versionId: string) {
   });
 }
 
-export async function startDownload(versionId: string) {
+export async function startDownload(versionId: string, instanceName?: string) {
   if (!versionId) {
     toast("请先选择版本", "err");
     return;
@@ -848,7 +848,7 @@ export async function startDownload(versionId: string) {
   downloadState.total = 0;
   downloadState.visible = true;
   try {
-    await invoke("download_game", { versionId });
+    await invoke("download_game", { versionId, instanceName: instanceName?.trim() || null });
   } catch (e) {
     versionsState.busy = false;
     downloadState.status = { kind: "err", text: `下载启动失败：${String(e)}` };
@@ -1841,7 +1841,11 @@ export async function loadLoaderVersions() {
 
 export type ForgeInstallerMode = "rust" | "jvm";
 
-export async function installLoader(version: string, installerMode?: ForgeInstallerMode) {
+export async function installLoader(
+  version: string,
+  installerMode?: ForgeInstallerMode,
+  instanceName?: string,
+) {
   const mc = loaderState.mcInput.trim();
   if (!mc) {
     toast("请先输入 MC 版本", "err");
@@ -1864,6 +1868,7 @@ export async function installLoader(version: string, installerMode?: ForgeInstal
       loader: loaderState.kind,
       loaderVersion: version,
       installerMode: installerMode ?? null,
+      instanceName: instanceName?.trim() || null,
     });
     const modeHint =
       installerMode === "jvm"
