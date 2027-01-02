@@ -625,4 +625,26 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn restore_save_backup_rejects_zip_slip_traversal() {
+        let root = std::env::temp_dir().join(format!("qz-saves-zipslip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let saves = root.join("saves");
+        let backups = saves.join(".quartz_backups").join("EvilWorld");
+        std::fs::create_dir_all(&backups).unwrap();
+        let evil_zip = backups.join("evil.zip");
+        {
+            let f = std::fs::File::create(&evil_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts: zip::write::SimpleFileOptions = Default::default();
+            z.start_file("../escape.txt", opts).unwrap();
+            z.write_all(b"pwned").unwrap();
+            z.finish().unwrap();
+        }
+        let res = restore_save_backup(&saves, "EvilWorld", "evil.zip");
+        assert!(res.is_err(), "zip-slip path traversal must be rejected");
+        assert!(!saves.join("escape.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

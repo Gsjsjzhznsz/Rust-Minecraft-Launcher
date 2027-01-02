@@ -30,6 +30,8 @@
     saveDownloadThreads,
     saveVersionIsolation,
     saveSkipIntegrityCheck,
+    saveGameLangSync,
+    saveTelemetryEnabled,
     saveUpscaleSettings,
     saveVerboseLog,
     settingsState,
@@ -1220,6 +1222,56 @@
                 {l.label}
               </button>
             {/each}
+          </div>
+
+          <div class="kv" style="margin-top:14px">
+            <span class="kv-key">启动时自动同步游戏语言</span>
+            <span class="badge badge-dim">兼容 1.7–26.x · 不覆盖局内修改</span>
+          </div>
+          <div class="chip-row">
+            <button
+              class="chip"
+              class:active={settingsState.gameLangSync === "launcher"}
+              onclick={() => saveGameLangSync("launcher")}
+            >
+              跟随启动器语言
+            </button>
+            <button
+              class="chip"
+              class:active={settingsState.gameLangSync === "system"}
+              onclick={() => saveGameLangSync("system")}
+            >
+              跟随系统语言
+            </button>
+            <button
+              class="chip"
+              class:active={settingsState.gameLangSync === "off"}
+              onclick={() => saveGameLangSync("off")}
+            >
+              关闭
+            </button>
+          </div>
+
+          <div class="set-switch-row" style="margin-top:14px">
+            <div class="set-switch-info">
+              <div class="set-switch-title">匿名使用数据统计</div>
+              <div class="set-switch-sub">
+                {settingsState.telemetryEnabled
+                  ? "已开启（默认）：仅上报匿名启动器版本与平台统计，不含账号与个人隐私"
+                  : "已关闭：不会发送任何匿名统计数据"}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              class="qz-switch"
+              class:on={settingsState.telemetryEnabled}
+              aria-checked={settingsState.telemetryEnabled}
+              aria-label="切换匿名使用数据统计"
+              onclick={() => saveTelemetryEnabled(!settingsState.telemetryEnabled)}
+            >
+              <span class="qz-switch-knob"></span>
+            </button>
           </div>
         </div>
 

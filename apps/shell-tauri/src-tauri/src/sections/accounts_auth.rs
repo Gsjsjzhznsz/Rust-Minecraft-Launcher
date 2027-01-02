@@ -153,6 +153,20 @@ pub(crate) fn save_skip_integrity_check(on: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub(crate) fn save_game_lang_sync(mode: String) -> Result<(), String> {
+    settings::set_game_lang_sync(&mode)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn save_telemetry_enabled(on: bool) -> Result<(), String> {
+    settings::set_telemetry_enabled(on)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// 将当前超分与帧生成配置同步到进程环境变量（及 iOS MetalFX 代理层）。
 pub(crate) fn apply_upscale_env_current_process() {
     let cfg = settings::effective_upscale();

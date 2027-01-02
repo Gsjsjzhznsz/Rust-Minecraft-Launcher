@@ -1731,3 +1731,17 @@ int quartz_ios_stop_game(void) {
     }
     return sent ? 1 : 0;
 }
+
+int quartz_ios_preferred_locale(char *out_buf, int out_len) {
+    if (!out_buf || out_len <= 1) return -1;
+    NSString *lang = [[NSLocale preferredLanguages] firstObject];
+    if (!lang || lang.length == 0) {
+        lang = [[NSLocale currentLocale] localeIdentifier];
+    }
+    if (!lang || lang.length == 0) {
+        out_buf[0] = '\0';
+        return -1;
+    }
+    strlcpy(out_buf, lang.UTF8String, (size_t)out_len);
+    return 0;
+}
