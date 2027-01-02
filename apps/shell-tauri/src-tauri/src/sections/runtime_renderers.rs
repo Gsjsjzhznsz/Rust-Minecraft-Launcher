@@ -224,11 +224,11 @@ pub(crate) async fn list_versions() -> Result<Vec<VersionInfo>, String> {
 /// 本地已安装版本（versions/<v>/<v>.jar 存在即为已安装）。
 /// 检查单个版本 ID 是否可用（原版要求自身 jar；Fabric/Quilt/Forge/NeoForge 等继承版本要求 inheritsFrom 链可解析且基版本 jar 存在）。
 pub(crate) fn is_version_playable(name: &str) -> bool {
-    if paths::version_jar(name).exists() {
+    if paths::version_jar_resolved(name).exists() {
         return true;
     }
     meta::resolve_version_chain(name)
-        .map(|r| paths::version_jar(&r.jar_version).exists())
+        .map(|r| paths::version_jar_resolved(&r.jar_version).exists())
         .unwrap_or(false)
 }
 
@@ -1077,12 +1077,11 @@ pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, Strin
             let Some(json_path) = paths::find_version_json(&dir) else {
                 continue;
             };
-            let jar_path = dir.join(format!("{name}.jar"));
             if have.contains(&name) || dismissed.contains(&name) {
                 continue;
             }
-            // 支持 Fabric/Quilt/Forge/NeoForge/OptiFine 继承型、patches[] 合并型与旧版 Forge
-            let inherits_ready = if jar_path.is_file() {
+            // 支持 Fabric/Quilt/Forge/NeoForge/OptiFine 继承型、patches[] 合并型、重命名原版目录与旧版 Forge
+            let inherits_ready = if paths::find_version_jar(&dir).is_some() {
                 true
             } else {
                 is_version_playable(&name)
@@ -1279,7 +1278,9 @@ pub(crate) fn loader_desc_of(i: &instance::Instance) -> String {
 pub(crate) fn list_instances() -> Result<Vec<serde_json::Value>, String> {
     let store = instances_store();
     let list = store.load().map_err(|e| e.to_string())?;
-    let selected = settings::load().selected_instance;
+    let cfg = settings::load();
+    let selected = cfg.selected_instance;
+    let global_iso = cfg.version_isolation.unwrap_or(false);
     Ok(list
         .into_iter()
         .map(|i| {
@@ -1337,6 +1338,8 @@ pub(crate) fn list_instances() -> Result<Vec<serde_json::Value>, String> {
                 "renderer": i.renderer,
                 "createdAt": i.created_at,
                 "selected": selected.as_deref() == Some(i.id.as_str()),
+                "isolationMode": paths::read_version_isolation_mode(&i.id).as_str(),
+                "isolationEffective": paths::effective_version_isolation(&i.id, global_iso),
             })
         })
         .collect())

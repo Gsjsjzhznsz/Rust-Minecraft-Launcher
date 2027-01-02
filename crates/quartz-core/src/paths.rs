@@ -352,6 +352,39 @@ pub fn version_json_resolved(version: &str) -> PathBuf {
     find_version_json(&version_dir(version)).unwrap_or_else(|| version_json(version))
 }
 
+/// 查找版本目录内的主客户端 `.jar`（兼容重命名无 inheritsFrom 的原版目录）：
+/// 1. 优先 `<dir>/<dir_name>.jar`；
+/// 2. 回退扫描目录顶层唯一 `.jar` 文件。
+pub fn find_version_jar(version_dir: &Path) -> Option<PathBuf> {
+    if let Some(dir_name) = version_dir.file_name().and_then(|n| n.to_str()) {
+        let exact = version_dir.join(format!("{dir_name}.jar"));
+        if exact.is_file() {
+            return Some(exact);
+        }
+    }
+    let jars: Vec<PathBuf> = fs::read_dir(version_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("jar"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    if jars.len() == 1 {
+        return jars.into_iter().next();
+    }
+    None
+}
+
+/// 解析版本的实际客户端 `.jar` 路径（支持重命名目录时回退发现唯一 `.jar`）。
+pub fn version_jar_resolved(version: &str) -> PathBuf {
+    find_version_jar(&version_dir(version)).unwrap_or_else(|| version_jar(version))
+}
+
 /// 单版本三态隔离模式（与 FCL / ZL2 / PCL2 / HMCL 对齐）：
 /// - `Global`：跟随全局设置（并兼容自动识别外部启动器隔离配置）；
 /// - `On`：强制隔离到 `.minecraft/versions/<v>/`；
@@ -426,16 +459,23 @@ fn dir_has_entries(dir: &Path) -> bool {
         .is_some()
 }
 
-/// 自动识别外部启动器（HMCL / Zalith Launcher 2 / PCL2）的隔离标记或已有版本内游戏数据：
-/// 1. `hmclversion.cfg`：`gameDirType == 1 || 2` -> `Some(true)`，`0` -> `Some(false)`；
-/// 2. `zalith_version.cfg`：`isolationType == "ENABLE"` -> `Some(true)`，`"DISABLE"` -> `Some(false)`；
-/// 3. `PCL/Setup.ini`：`VersionArgumentIndieV2:1` / `VersionArgumentIndie:1` -> `Some(true)`，`:2` -> `Some(false)`；
-/// 4. 启发式检测：版本目录内存在非空 `mods/`、`saves/`、`config/` 或存在 `options.txt` -> `Some(true)`。
+/// 自动识别外部启动器（FCL / HMCL / Zalith Launcher 2 / PCL2）的隔离标记或已有版本内游戏数据：
+/// 1. `fclversion.cfg`（FCL）：`usesGlobal == true` -> `None`；否则按 `isolateGameDir` / `gameDirType`；
+/// 2. `hmclversion.cfg`（HMCL）：`usesGlobal == true` -> `None`；否则 `gameDirType == 1 || 2` -> `Some(true)`，`0` -> `Some(false)`；
+/// 3. `zalith_version.cfg`（ZL2）：`isolationType == "ENABLE"` -> `Some(true)`，`"DISABLE"` -> `Some(false)`；
+/// 4. `PCL/Setup.ini`（PCL2）：`VersionArgumentIndieV2` / `VersionArgumentIndie`：`1`/`True` -> `Some(true)`，`2`/`False` -> `Some(false)`，`0` -> `None`（跟随全局）；
+/// 5. 启发式检测：版本目录内存在非空 `mods/`、`saves/`、`config/` 或存在 `options.txt` -> `Some(true)`。
 pub fn detect_external_isolation(vdir: &Path) -> Option<bool> {
-    // 1. HMCL: hmclversion.cfg
-    let hmcl_cfg = vdir.join("hmclversion.cfg");
-    if let Ok(text) = fs::read_to_string(&hmcl_cfg) {
+    // 1. FoldCraftLauncher: fclversion.cfg
+    let fcl_cfg = vdir.join("fclversion.cfg");
+    if let Ok(text) = fs::read_to_string(&fcl_cfg) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if val.get("usesGlobal").and_then(|v| v.as_bool()) == Some(true) {
+                return None;
+            }
+            if let Some(b) = val.get("isolateGameDir").and_then(|v| v.as_bool()) {
+                return Some(b);
+            }
             if let Some(t) = val.get("gameDirType").and_then(|v| v.as_i64()) {
                 return match t {
                     1 | 2 => Some(true),
@@ -446,7 +486,24 @@ pub fn detect_external_isolation(vdir: &Path) -> Option<bool> {
         }
     }
 
-    // 2. Zalith Launcher 2: zalith_version.cfg
+    // 2. HMCL: hmclversion.cfg（先判 usesGlobal == true，避免把跟随全局的版本误判为独立覆盖）
+    let hmcl_cfg = vdir.join("hmclversion.cfg");
+    if let Ok(text) = fs::read_to_string(&hmcl_cfg) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if val.get("usesGlobal").and_then(|v| v.as_bool()) == Some(true) {
+                return None;
+            }
+            if let Some(t) = val.get("gameDirType").and_then(|v| v.as_i64()) {
+                return match t {
+                    1 | 2 => Some(true),
+                    0 => Some(false),
+                    _ => None,
+                };
+            }
+        }
+    }
+
+    // 3. Zalith Launcher 2: zalith_version.cfg
     let zl2_cfg = vdir.join("zalith_version.cfg");
     if let Ok(text) = fs::read_to_string(&zl2_cfg) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -460,7 +517,7 @@ pub fn detect_external_isolation(vdir: &Path) -> Option<bool> {
         }
     }
 
-    // 3. PCL2: PCL/Setup.ini
+    // 4. PCL2: PCL/Setup.ini（0 = 跟随全局，1/True = 开启隔离，2/False = 关闭隔离）
     let pcl_ini = vdir.join("PCL").join("Setup.ini");
     if let Ok(text) = fs::read_to_string(&pcl_ini) {
         for line in text.lines() {
@@ -469,9 +526,10 @@ pub fn detect_external_isolation(vdir: &Path) -> Option<bool> {
                 .strip_prefix("VersionArgumentIndieV2:")
                 .or_else(|| trimmed.strip_prefix("VersionArgumentIndie:"))
             {
-                match val.trim() {
-                    "1" => return Some(true),
-                    "2" | "0" => return Some(false),
+                match val.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" => return Some(true),
+                    "2" | "false" => return Some(false),
+                    "0" => return None,
                     _ => {}
                 }
             }
@@ -867,6 +925,58 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detect_external_isolation(&pcl_v), Some(true));
+
+        // HMCL usesGlobal: true 必须返回 None（跟随全局），不能误读残留 gameDirType
+        let hmcl_global = version_dir("hmcl-global");
+        fs::create_dir_all(&hmcl_global).unwrap();
+        fs::write(
+            hmcl_global.join("hmclversion.cfg"),
+            r#"{"usesGlobal": true, "gameDirType": 0}"#,
+        )
+        .unwrap();
+        assert_eq!(detect_external_isolation(&hmcl_global), None);
+        assert!(effective_version_isolation("hmcl-global", true));
+        assert!(!effective_version_isolation("hmcl-global", false));
+
+        // FCL fclversion.cfg
+        let fcl_v = version_dir("fcl-ver");
+        fs::create_dir_all(&fcl_v).unwrap();
+        fs::write(
+            fcl_v.join("fclversion.cfg"),
+            r#"{"usesGlobal": false, "isolateGameDir": true}"#,
+        )
+        .unwrap();
+        assert_eq!(detect_external_isolation(&fcl_v), Some(true));
+
+        // PCL2 Setup.ini: 0 -> None(跟随全局), True -> Some(true), False -> Some(false)
+        fs::write(
+            pcl_v.join("PCL").join("Setup.ini"),
+            "VersionArgumentIndieV2:0\n",
+        )
+        .unwrap();
+        assert_eq!(detect_external_isolation(&pcl_v), None);
+        assert!(effective_version_isolation("pcl-ver", true));
+        fs::write(
+            pcl_v.join("PCL").join("Setup.ini"),
+            "VersionArgumentIndieV2:True\n",
+        )
+        .unwrap();
+        assert_eq!(detect_external_isolation(&pcl_v), Some(true));
+        fs::write(
+            pcl_v.join("PCL").join("Setup.ini"),
+            "VersionArgumentIndieV2:False\n",
+        )
+        .unwrap();
+        assert_eq!(detect_external_isolation(&pcl_v), Some(false));
+
+        // 重命名原版目录 .jar 回退发现
+        let renamed_vanilla = version_dir("MyVanilla");
+        fs::create_dir_all(&renamed_vanilla).unwrap();
+        fs::write(renamed_vanilla.join("1.20.4.jar"), b"jar").unwrap();
+        assert_eq!(
+            find_version_jar(&renamed_vanilla).unwrap(),
+            renamed_vanilla.join("1.20.4.jar")
+        );
 
         // 7. Legacy double-nested & root/instances lossless migration
         let double_nested = minecraft_dir().join("instances").join("instances").join("legacy-pack");

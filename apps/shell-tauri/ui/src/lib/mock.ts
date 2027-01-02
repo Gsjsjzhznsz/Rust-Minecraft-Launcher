@@ -138,10 +138,12 @@ let instances: DemoInstance[] = [
   },
 ];
 
+const demoVersionIsolation: Record<string, "global" | "on" | "off"> = {};
 const settings = {
   extraJvmArgs: ["-XX:+UseG1GC"] as string[],
   azureClientId: null as string | null,
   selectedInstance: "survival-pack" as string | null,
+  versionIsolation: false,
 };
 let memoryMb = 2048;
 let autoMemory = true;
@@ -547,6 +549,31 @@ const commands: Record<string, Cmd> = {
   ],
 
   /* --- 实例扩展操作（对标 参照实现/FCL） --- */
+  get_version_isolation_cmd: (a) => {
+    const versionId = String(a?.versionId ?? "");
+    const mode = (demoVersionIsolation[versionId] ?? "global") as "global" | "on" | "off";
+    const effective = mode === "on" ? true : mode === "off" ? false : Boolean(settings.versionIsolation);
+    return {
+      versionId,
+      mode,
+      effective,
+      detectedExternal: null,
+      gameDir: effective ? `.minecraft/versions/${versionId}` : ".minecraft",
+    };
+  },
+  set_version_isolation_cmd: (a) => {
+    const versionId = String(a?.versionId ?? "");
+    const mode = String(a?.mode ?? "global") as "global" | "on" | "off";
+    demoVersionIsolation[versionId] = mode;
+    const effective = mode === "on" ? true : mode === "off" ? false : Boolean(settings.versionIsolation);
+    return {
+      versionId,
+      mode,
+      effective,
+      detectedExternal: null,
+      gameDir: effective ? `.minecraft/versions/${versionId}` : ".minecraft",
+    };
+  },
   rename_instance_cmd: (a) => {
     const inst = instances.find((x) => x.id === a?.id);
     if (inst) inst.name = String(a?.name ?? inst.name);

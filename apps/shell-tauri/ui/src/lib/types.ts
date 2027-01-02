@@ -77,6 +77,8 @@ export type InstanceEntry = {
   renderer: string | null;
   createdAt: string;
   selected: boolean;
+  isolationMode?: "global" | "on" | "off";
+  isolationEffective?: boolean;
 };
 export type ContentEntry = { name: string; kind: string; sizeBytes: number; isDir: boolean; modifiedAt: number; disabled: boolean };
 export type UpscaleBackend = "off" | "auto" | "metalFx" | "fsr31";

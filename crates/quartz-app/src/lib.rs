@@ -743,6 +743,7 @@ mod tests {
         assert_eq!(renamed["name"], "Fabric 1.21");
 
         let mods_dir = instances::store().instance_dir("inst-unit-1").join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
         std::fs::write(mods_dir.join("demo-mod.jar"), b"fake").unwrap();
 
         let mods = dispatch(

@@ -360,7 +360,8 @@ pub(crate) fn delete_instance_cmd(id: String) -> Result<bool, String> {
             .as_ref()
             .and_then(|l| find_installed_loader_version(&inst.mc_version, l))
     });
-    let ok = store.delete(&id).map_err(|e| e.to_string())?;
+    // P0 保护：仅先移除索引登记，物理目录必须经过下方 protected 引用检查后才允许删除
+    let ok = store.delete_record_only(&id).map_err(|e| e.to_string())?;
 
     // 收集仍存活实例所依赖的所有版本目录（自身 id、mc_version、加载器版本及 inheritsFrom 基版本），
     // 仅删除无任何剩余实例引用的 versions/<cand> 目录。
