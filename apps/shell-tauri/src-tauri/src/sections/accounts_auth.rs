@@ -1462,3 +1462,172 @@ pub(crate) fn sunrise_get_engine() -> String {
     quartz_core::sunrise::active_engine().as_str().to_string()
 }
 
+
+// ---- Wave 2：多皮肤衣柜、正版微软换肤/切披风、离线按正版 ID 一键拉肤 ----
+
+#[tauri::command]
+pub(crate) fn list_skin_wardrobe_cmd() -> Vec<quartz_core::skin::WardrobeItem> {
+    quartz_core::skin::list_wardrobe()
+}
+
+#[tauri::command]
+pub(crate) fn save_skin_wardrobe_cmd(
+    name: String,
+    model: String,
+    bytes: Vec<u8>,
+) -> Result<quartz_core::skin::WardrobeItem, String> {
+    quartz_core::skin::save_to_wardrobe(&name, &model, &bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn delete_skin_wardrobe_cmd(id: String) -> Result<(), String> {
+    quartz_core::skin::delete_from_wardrobe(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn apply_skin_wardrobe_cmd(
+    uuid: String,
+    wardrobe_id: String,
+    upload_official: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let (path, model, bytes) = quartz_core::skin::apply_wardrobe_skin(&uuid, &wardrobe_id)
+        .map_err(|e| e.to_string())?;
+    let mut store = auth::load_store().map_err(|e| e.to_string())?;
+    let acc = store
+        .accounts
+        .iter_mut()
+        .find(|a| a.uuid == uuid)
+        .ok_or_else(|| "账号不存在".to_string())?;
+    let is_ms = matches!(acc.kind, auth::AccountKind::Microsoft);
+    let token = acc.access_token.clone();
+    acc.skin = Some(auth::SkinSpec {
+        path,
+        model: model.clone(),
+    });
+    auth::save_store(&store).map_err(|e| e.to_string())?;
+
+    let mut uploaded_official = false;
+    if is_ms && upload_official.unwrap_or(true) && !token.trim().is_empty() {
+        quartz_core::skin::upload_mojang_skin(&token, &model, &bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+        uploaded_official = true;
+    }
+    let b64s = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(serde_json::json!({
+        "model": model,
+        "dataUrl": format!("data:image/png;base64,{b64s}"),
+        "uploadedOfficial": uploaded_official,
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn fetch_mojang_skin_for_account_cmd(
+    uuid: String,
+    mojang_username: String,
+) -> Result<serde_json::Value, String> {
+    let fetched = quartz_core::skin::fetch_mojang_skin_by_name(&mojang_username)
+        .await
+        .map_err(|e| e.to_string())?;
+    let path = quartz_core::skin::save_skin(&uuid, &fetched.png_bytes).map_err(|e| e.to_string())?;
+    let mut cape_url: Option<String> = None;
+    let mut cape_path_saved: Option<String> = None;
+    if let Some(cb) = &fetched.cape_bytes {
+        if let Ok(cp) = quartz_core::skin::save_cape(&uuid, cb) {
+            cape_path_saved = Some(cp.to_string_lossy().into_owned());
+            let cb64 = base64::engine::general_purpose::STANDARD.encode(cb);
+            cape_url = Some(format!("data:image/png;base64,{cb64}"));
+        }
+    }
+    let mut store = auth::load_store().map_err(|e| e.to_string())?;
+    let acc = store
+        .accounts
+        .iter_mut()
+        .find(|a| a.uuid == uuid)
+        .ok_or_else(|| "账号不存在".to_string())?;
+    acc.skin = Some(auth::SkinSpec {
+        path,
+        model: fetched.model.clone(),
+    });
+    if let Some(cp) = cape_path_saved {
+        acc.cape_path = Some(cp);
+    }
+    auth::save_store(&store).map_err(|e| e.to_string())?;
+
+    let b64s = base64::engine::general_purpose::STANDARD.encode(&fetched.png_bytes);
+    Ok(serde_json::json!({
+        "username": fetched.username,
+        "model": fetched.model,
+        "dataUrl": format!("data:image/png;base64,{b64s}"),
+        "capeUrl": cape_url,
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn upload_microsoft_skin_cmd(
+    uuid: String,
+    model: String,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    let clean_model = if model == "slim" { "slim" } else { "classic" }.to_string();
+    let store = auth::load_store().map_err(|e| e.to_string())?;
+    let acc = store
+        .accounts
+        .iter()
+        .find(|a| a.uuid == uuid)
+        .ok_or_else(|| "账号不存在".to_string())?;
+    if !matches!(acc.kind, auth::AccountKind::Microsoft) {
+        return Err("仅正版微软账号支持直传皮肤至 Mojang 官方".into());
+    }
+    quartz_core::skin::upload_mojang_skin(&acc.access_token, &clean_model, &bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    // 同步落盘到本地缓存，确保 3D 预览即时生效
+    let path = quartz_core::skin::save_skin(&uuid, &bytes).map_err(|e| e.to_string())?;
+    let mut store2 = auth::load_store().map_err(|e| e.to_string())?;
+    if let Some(a) = store2.accounts.iter_mut().find(|a| a.uuid == uuid) {
+        a.skin = Some(auth::SkinSpec {
+            path,
+            model: clean_model,
+        });
+        let _ = auth::save_store(&store2);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn list_microsoft_capes_cmd(
+    uuid: String,
+) -> Result<Vec<quartz_core::skin::MojangCape>, String> {
+    let store = auth::load_store().map_err(|e| e.to_string())?;
+    let acc = store
+        .accounts
+        .iter()
+        .find(|a| a.uuid == uuid)
+        .ok_or_else(|| "账号不存在".to_string())?;
+    if !matches!(acc.kind, auth::AccountKind::Microsoft) {
+        return Err("仅正版微软账号支持查询官方披风".into());
+    }
+    quartz_core::skin::list_mojang_capes(&acc.access_token)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn set_microsoft_cape_cmd(
+    uuid: String,
+    cape_id: Option<String>,
+) -> Result<(), String> {
+    let store = auth::load_store().map_err(|e| e.to_string())?;
+    let acc = store
+        .accounts
+        .iter()
+        .find(|a| a.uuid == uuid)
+        .ok_or_else(|| "账号不存在".to_string())?;
+    if !matches!(acc.kind, auth::AccountKind::Microsoft) {
+        return Err("仅正版微软账号支持切换官方披风".into());
+    }
+    quartz_core::skin::set_mojang_cape(&acc.access_token, cape_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}

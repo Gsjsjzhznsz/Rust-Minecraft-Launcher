@@ -398,16 +398,30 @@ export const THEMES: ThemeMeta[] = [
 
 /** 默认设计语言：玻璃拟态（Atlas 主打款） */
 const DEFAULT_THEME: ThemeId = "glass";
+export const CURATED_THEME_IDS: ThemeId[] = ["embermire", "swiss", "glass", "oled"];
 const THEME_KEY = "quartz.theme.v2";
 const MODE_KEY = "quartz.theme.mode";
+const WALLPAPER_KEY = "quartz.wallpaper";
+const WALLPAPER_BLUR_KEY = "quartz.wallpaper.blur";
+const WALLPAPER_DIM_KEY = "quartz.wallpaper.dim";
 const MOTION_KEY = "quartz.motion";
 
 export type ThemeMode = "system" | "light" | "dark";
 
-export const themeState = $state<{ id: ThemeId; motion: boolean; mode: ThemeMode }>({
+export const themeState = $state<{
+  id: ThemeId;
+  motion: boolean;
+  mode: ThemeMode;
+  wallpaper: string | null;
+  wallpaperBlur: number;
+  wallpaperDim: number;
+}>({
   id: DEFAULT_THEME,
   motion: true,
   mode: "system",
+  wallpaper: null,
+  wallpaperBlur: 6,
+  wallpaperDim: 30,
 });
 
 function isThemeId(v: string | null): v is ThemeId {
@@ -476,6 +490,14 @@ export function initTheme() {
   themeState.id = s.id;
   themeState.motion = s.motion;
   themeState.mode = s.mode;
+  try {
+    const wp = window.localStorage.getItem(WALLPAPER_KEY);
+    if (wp && wp.startsWith("data:image/")) themeState.wallpaper = wp;
+    const wb = Number(window.localStorage.getItem(WALLPAPER_BLUR_KEY));
+    if (Number.isFinite(wb) && wb >= 0 && wb <= 24) themeState.wallpaperBlur = wb;
+    const wd = Number(window.localStorage.getItem(WALLPAPER_DIM_KEY));
+    if (Number.isFinite(wd) && wd >= 0 && wd <= 80) themeState.wallpaperDim = wd;
+  } catch { /* ignore */ }
   applyDom();
   // 双模式主题「跟随系统」：系统深浅切换时实时跟随
   try {
@@ -514,4 +536,28 @@ export function toggleMotion() {
     window.localStorage.setItem(MOTION_KEY, themeState.motion ? "1" : "0");
   } catch { /* ignore */ }
   applyDom();
+}
+
+export function setWallpaper(dataUrl: string | null) {
+  themeState.wallpaper = dataUrl;
+  try {
+    if (dataUrl) window.localStorage.setItem(WALLPAPER_KEY, dataUrl);
+    else window.localStorage.removeItem(WALLPAPER_KEY);
+  } catch { /* ignore quota errors */ }
+}
+
+export function setWallpaperBlur(blur: number) {
+  const v = Math.max(0, Math.min(24, Math.round(blur)));
+  themeState.wallpaperBlur = v;
+  try {
+    window.localStorage.setItem(WALLPAPER_BLUR_KEY, String(v));
+  } catch { /* ignore */ }
+}
+
+export function setWallpaperDim(dim: number) {
+  const v = Math.max(0, Math.min(80, Math.round(dim)));
+  themeState.wallpaperDim = v;
+  try {
+    window.localStorage.setItem(WALLPAPER_DIM_KEY, String(v));
+  } catch { /* ignore */ }
 }
