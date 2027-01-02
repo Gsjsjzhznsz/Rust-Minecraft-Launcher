@@ -356,9 +356,6 @@ pub(crate) fn track_task(id: &str, ev: &instance::DownloadProgress) {
     }
 }
 
-/// 后台启动完整下载管线（8 并发 + SHA-1 校验 + 3 次重试 + 原子落盘），
-/// 进度经 `download://progress` 事件上报 {stage,current,total,percent,file,done,error}。
-#[tauri::command]
 /// 当用户为重名原版/加载器版本指定自定义名称时，创建独立继承实例（versions/<new_id>/<new_id>.json）。
 fn create_named_child_instance(
     parent_vid: &str,
@@ -371,7 +368,7 @@ fn create_named_child_instance(
         return;
     }
     let store = instances_store();
-    let new_id = unique_pack_version_id(display);
+    let new_id = crate::sunrise_mods::unique_pack_version_id(display);
     let java_major = runtime::normalize_java_major(
         meta::resolve_version_chain(parent_vid)
             .ok()
@@ -404,6 +401,9 @@ fn create_named_child_instance(
     }
 }
 
+/// 后台启动完整下载管线（8 并发 + SHA-1 校验 + 3 次重试 + 原子落盘），
+/// 进度经 `download://progress` 事件上报 {stage,current,total,percent,file,done,error}。
+#[tauri::command]
 pub(crate) async fn download_game(
     version_id: String,
     instance_name: Option<String>,
