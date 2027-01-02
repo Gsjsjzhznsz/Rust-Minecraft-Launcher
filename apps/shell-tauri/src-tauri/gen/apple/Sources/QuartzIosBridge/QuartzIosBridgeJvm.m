@@ -3,6 +3,8 @@
 #import "QuartzIosBridgeInternal.h"
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
 #include <math.h>
 #include <objc/runtime.h>
 #include <pthread.h>
