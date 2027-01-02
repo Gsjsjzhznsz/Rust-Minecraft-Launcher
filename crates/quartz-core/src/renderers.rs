@@ -1824,8 +1824,7 @@ mod tests {
                 let p = ent.path();
                 if p.extension().and_then(|e| e.to_str()) == Some("rs") {
                     if let Ok(txt) = std::fs::read_to_string(&p) {
-                        lib_raw.push('
-');
+                        lib_raw.push('\n');
                         lib_raw.push_str(&txt);
                     }
                 }
