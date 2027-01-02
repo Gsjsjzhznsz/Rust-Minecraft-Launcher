@@ -1269,7 +1269,7 @@ enabled=false
 /// 壳层，启动前写到 JVM pack 私有目录，经 LD_PRELOAD 注入 java 进程。
 #[cfg(target_os = "android")]
 pub(crate) fn ensure_tagfix_lib() -> Option<PathBuf> {
-    const SHIM: &[u8] = include_bytes!("../tagfix/libqztagfix.so");
+    const SHIM: &[u8] = include_bytes!("../../tagfix/libqztagfix.so");
     let dst = paths::runtime_dir().join("libqztagfix.so");
     // v0.2.27：新鲜度判定从「比长度」改为「比内容」（write_if_changed，
     // 事故实锤见其文档：v0.2.26 等长单字节修复因 size 判定漏刷未生效）。
