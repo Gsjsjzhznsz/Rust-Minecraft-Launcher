@@ -1241,7 +1241,7 @@ pub(crate) fn import_content_bytes_cmd(
 }
 
 /// 为整合包生成安全、可读且不冲突的标准版本目录名（落于 `.minecraft/versions/<pack_id>/`）。
-fn unique_pack_version_id(name: &str) -> String {
+pub(crate) fn unique_pack_version_id(name: &str) -> String {
     let mut sanitized: String = name
         .trim()
         .chars()

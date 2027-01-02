@@ -106,13 +106,31 @@
   const allowSunriseTarget = $derived(kind !== "modpack");
   const isRustSource = $derived(isRustPlatform(platform));
 
-  /* 整合包新建独立版本名称（类似 HMCL / PCL / Prism：默认「整合包名 版本号」，可自定义） */
+  /* 整合包新建独立版本名称（类似 HMCL / PCL / Prism：默认「整合包名 版本号」，可自定义；重名实时检测） */
   let modpackName = $state("");
+  let modpackNameTouched = $state(false);
   const modpackSeeded = $state({ v: "" });
+  function hasInstanceNameConflict(name: string): boolean {
+    const n = name.trim().toLowerCase();
+    if (!n) return false;
+    return (instancesState.list ?? []).some(
+      (i) => i.name.trim().toLowerCase() === n || i.id.trim().toLowerCase() === n,
+    );
+  }
+  function suggestUniqueModpackName(base: string): string {
+    const clean = base.trim() || hit.title;
+    if (!hasInstanceNameConflict(clean)) return clean;
+    let idx = 2;
+    while (hasInstanceNameConflict(`${clean} (${idx})`)) idx++;
+    return `${clean} (${idx})`;
+  }
+  const modpackNameConflict = $derived(isModpack && hasInstanceNameConflict(modpackName));
+  const modpackSuggestedName = $derived(suggestUniqueModpackName(modpackName));
   $effect(() => {
     const key = `${open}:${hit.project_id}:${version.id}:${kind}`;
     if (modpackSeeded.v !== key) {
       modpackSeeded.v = key;
+      modpackNameTouched = false;
       if (open && isModpack) {
         const ver = version.version_number?.trim() ?? "";
         modpackName = ver && !hit.title.includes(ver) ? `${hit.title} ${ver}` : hit.title;
@@ -168,6 +186,10 @@
 
   function submit() {
     if (isModpack) {
+      if (modpackNameConflict) {
+        modpackNameTouched = true;
+        return;
+      }
       onConfirm({
         platform,
         kind,
@@ -281,7 +303,25 @@
             type="text"
             bind:value={modpackName}
             placeholder="输入新版本名称"
+            style={modpackNameConflict ? "border-color:var(--warn, #e59e3e)" : ""}
           />
+          {#if modpackNameConflict}
+            <div class="alert alert-warn" style="margin-top:6px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span>
+                {modpackNameTouched ? "版本名称重复，请先重命名后再安装" : `已存在同名版本「${modpackName.trim()}」`}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                onclick={() => {
+                  modpackName = modpackSuggestedName;
+                  modpackNameTouched = false;
+                }}
+              >
+                改为「{modpackSuggestedName}」
+              </button>
+            </div>
+          {/if}
           <div class="dlg-mp-meta">
             <div class="dlg-mp-row">
               <span class="dlg-mp-k">游戏版本</span>

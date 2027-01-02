@@ -14,6 +14,7 @@
     retryLoadVersions,
     startDownload,
     versionsState,
+    instancesState,
     favoriteState,
     openById,
     modrinthOpen,
@@ -154,30 +155,112 @@
     }
   }
 
+  /* ---- 重名检测与重命名弹窗（原版游戏 & 加载器通用） ---- */
+  type PendingRenameInstall =
+    | { kind: "vanilla"; mc: string; baseName: string }
+    | { kind: "loader"; mc: string; loader: string; version: string; baseName: string };
+  let pendingRenameInstall = $state<PendingRenameInstall | null>(null);
+  let renameInput = $state("");
+
+  function hasDuplicateGameName(name: string): boolean {
+    const n = name.trim().toLowerCase();
+    if (!n) return false;
+    return (
+      (instancesState.list ?? []).some(
+        (i) => i.name.trim().toLowerCase() === n || i.id.trim().toLowerCase() === n,
+      ) || versionsState.installed.some((v) => v.trim().toLowerCase() === n)
+    );
+  }
+  function suggestUniqueGameName(base: string): string {
+    const clean = base.trim();
+    if (!hasDuplicateGameName(clean)) return clean;
+    let idx = 2;
+    while (hasDuplicateGameName(`${clean} (${idx})`)) idx++;
+    return `${clean} (${idx})`;
+  }
+  const renameConflict = $derived(
+    pendingRenameInstall !== null && hasDuplicateGameName(renameInput),
+  );
+
+  function onClickStartVanillaDownload(mc: string) {
+    if (hasDuplicateGameName(mc)) {
+      pendingRenameInstall = { kind: "vanilla", mc, baseName: mc };
+      renameInput = suggestUniqueGameName(mc);
+      return;
+    }
+    void startDownload(mc);
+  }
+
   /* ---- Forge / NeoForge 安装前方式选择弹窗 ---- */
   let pendingForgeInstall = $state<{
     loader: "forge" | "neoforge";
     version: string;
     mc: string;
+    instanceName?: string;
   } | null>(null);
 
-  function onClickInstallLoader(version: string) {
+  function proceedLoaderInstall(version: string, mc: string, instanceName?: string) {
     if (loaderState.kind === "forge" || loaderState.kind === "neoforge") {
       pendingForgeInstall = {
         loader: loaderState.kind,
         version,
-        mc: loaderState.mcInput.trim() || pickedVersion || "",
+        mc,
+        instanceName,
       };
       return;
     }
-    void installLoader(version);
+    void installLoader(version, undefined, instanceName);
+  }
+
+  function onClickInstallLoader(version: string) {
+    const mc = loaderState.mcInput.trim() || pickedVersion || "";
+    const loaderTitle =
+      gameLoaders.find((l) => l.id === loaderState.kind)?.label ?? loaderState.kind;
+    const defaultName = `${mc} · ${loaderTitle} ${version}`;
+    const hasSameLoaderInst =
+      hasDuplicateGameName(defaultName) ||
+      (instancesState.list ?? []).some(
+        (i) =>
+          i.mcVersion === mc &&
+          i.loaderDesc.toLowerCase().includes(loaderState.kind.toLowerCase()) &&
+          i.loaderDesc.includes(version),
+      );
+    if (hasSameLoaderInst) {
+      pendingRenameInstall = {
+        kind: "loader",
+        mc,
+        loader: loaderState.kind,
+        version,
+        baseName: defaultName,
+      };
+      renameInput = suggestUniqueGameName(defaultName);
+      return;
+    }
+    proceedLoaderInstall(version, mc);
+  }
+
+  function confirmRenameInstall(overwrite: boolean) {
+    const req = pendingRenameInstall;
+    if (!req) return;
+    const chosen = renameInput.trim();
+    if (!overwrite && (!chosen || hasDuplicateGameName(chosen))) return;
+    pendingRenameInstall = null;
+    if (req.kind === "vanilla") {
+      void startDownload(req.mc, overwrite ? undefined : chosen);
+    } else {
+      proceedLoaderInstall(req.version, req.mc, overwrite ? undefined : chosen);
+    }
+  }
+
+  function cancelRenameInstall() {
+    pendingRenameInstall = null;
   }
 
   function confirmForgeInstall(mode: ForgeInstallerMode) {
     const req = pendingForgeInstall;
     pendingForgeInstall = null;
     if (!req) return;
-    void installLoader(req.version, mode);
+    void installLoader(req.version, mode, req.instanceName);
   }
 
   function cancelForgeInstall() {
@@ -185,8 +268,9 @@
   }
 
   function onModalKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape" && pendingForgeInstall) {
-      cancelForgeInstall();
+    if (e.key === "Escape") {
+      if (pendingRenameInstall) cancelRenameInstall();
+      else if (pendingForgeInstall) cancelForgeInstall();
     }
   }
 
@@ -397,7 +481,7 @@
                 <button
                   class="btn btn-primary"
                   disabled={versionsState.busy}
-                  onclick={() => pickedVersion && startDownload(pickedVersion)}
+                  onclick={() => pickedVersion && onClickStartVanillaDownload(pickedVersion)}
                 >
                   <Icon name="download" />
                   <span>开始下载原版 {pickedVersion}</span>
@@ -482,6 +566,59 @@
 </section>
 
 <svelte:window onkeydown={onModalKeydown} />
+
+{#if pendingRenameInstall}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="forge-modal-backdrop" onclick={cancelRenameInstall}>
+    <div
+      class="forge-modal"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      aria-labelledby="rename-modal-title"
+      onclick={(e) => e.stopPropagation()}
+    >
+      <div class="forge-modal-head">
+        <div>
+          <h3 id="rename-modal-title" class="forge-modal-title">版本名称已存在</h3>
+          <div class="forge-modal-sub">
+            已存在同名版本「{pendingRenameInstall.baseName}」，可输入新名称另建独立版本，或直接覆盖修复原版本。
+          </div>
+        </div>
+        <button class="forge-modal-close" aria-label="关闭" onclick={cancelRenameInstall}>✕</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
+        <label for="dup-version-name" style="font-size:12.5px;font-weight:600;opacity:0.86">新版本名称</label>
+        <input
+          id="dup-version-name"
+          type="text"
+          bind:value={renameInput}
+          placeholder="输入不重复的版本名称"
+          style="width:100%;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-soft, rgba(255,255,255,0.04));color:inherit;font-size:13.5px"
+        />
+        {#if renameConflict}
+          <div class="alert alert-warn" style="font-size:12px;margin:0">
+            该名称仍与已有版本重复，请换一个名称。
+          </div>
+        {/if}
+      </div>
+
+      <div class="forge-modal-foot" style="gap:8px;justify-content:flex-end">
+        <button class="btn btn-ghost btn-sm" onclick={cancelRenameInstall}>取消</button>
+        <button class="btn btn-ghost btn-sm" onclick={() => confirmRenameInstall(true)}>直接覆盖修复</button>
+        <button
+          class="btn btn-primary btn-sm"
+          disabled={!renameInput.trim() || renameConflict}
+          onclick={() => confirmRenameInstall(false)}
+        >
+          使用新名称安装
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 {#if pendingForgeInstall}
   <!-- svelte-ignore a11y_click_events_have_key_events -->

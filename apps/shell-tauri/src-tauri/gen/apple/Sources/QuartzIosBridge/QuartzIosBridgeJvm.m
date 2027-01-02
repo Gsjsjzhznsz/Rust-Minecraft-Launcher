@@ -260,6 +260,11 @@ typedef bool (*qz_fn_SDL_SetTextInputArea)(void *, const void *, int);
 typedef bool (*qz_fn_SDL_ClearComposition)(void *);
 typedef bool (*qz_fn_SDL_TextInputActive)(void *);
 typedef bool (*qz_fn_SDL_InitSubSystem)(uint32_t);
+typedef void (*qz_fn_SDL_LogOutputFunction)(void *userdata, int category, int priority, const char *message);
+typedef void (*qz_fn_SDL_SetLogOutputFunction)(qz_fn_SDL_LogOutputFunction callback, void *userdata);
+typedef void (*qz_fn_SDL_GetLogOutputFunction)(qz_fn_SDL_LogOutputFunction *callback, void **userdata);
+typedef int (*qz_fn_SDL_AssertionHandler)(const void *data, void *userdata);
+typedef void (*qz_fn_SDL_SetAssertionHandler)(qz_fn_SDL_AssertionHandler handler, void *userdata);
 typedef bool (*qz_fn_SDL_SetHint)(const char *, const char *);
 typedef void *(*qz_fn_SDL_LoadFunction)(void *, const char *);
 typedef bool (*qz_fn_SDL_GetWindowSizeInPixels)(void *, int *, int *);
@@ -300,6 +305,11 @@ static qz_fn_SDL_StartTextInput gQzRealSdlStartTextInput = NULL;
 static qz_fn_SDL_StartTextInputWithProperties gQzRealSdlStartTextInputWithProps = NULL;
 static qz_fn_SDL_StopTextInput gQzRealSdlStopTextInput = NULL;
 static qz_fn_SDL_InitSubSystem gQzRealSdlInitSubSystem = NULL;
+static qz_fn_SDL_SetLogOutputFunction gQzRealSdlSetLogOutputFunction = NULL;
+static qz_fn_SDL_GetLogOutputFunction gQzRealSdlGetLogOutputFunction = NULL;
+static qz_fn_SDL_SetAssertionHandler gQzRealSdlSetAssertionHandler = NULL;
+static qz_fn_SDL_LogOutputFunction gQzJavaSdlLogCallback = NULL;
+static void *gQzJavaSdlLogUserdata = NULL;
 static qz_fn_SDL_LoadFunction gQzRealSdlLoadFunction = NULL;
 static qz_fn_SDL_GetWindowSizeInPixels gQzRealSdlGetWindowSizeInPixels = NULL;
 static qz_fn_SDL_GetWindowSize gQzRealSdlGetWindowSize = NULL;
@@ -655,6 +665,47 @@ static bool qz_hook_SDL_TextInputActive(void *window) {
     return gQzSdlTextInputActive ? true : false;
 }
 
+// iOS 26/27 TXM（含 LiveContainer）：OpenJDK JIT 运行在 TXM 双映射区域，但 LWJGL 的
+// libffi ffi_closure_alloc 分配的闭包跳板页不在 TXM RX 区域内，SDL_LogMessageV 一跳转
+// 到 Java 回调即刻触发 SIGBUS (BUS_ADRALN)。拦截 SDL_SetLogOutputFunction 改为原生 C
+// 日志函数输出到 stderr（保留 launch-*.log 诊断日志），彻底规避 libffi 闭包崩溃。
+static void qz_safe_sdl_log_output(void *userdata, int category, int priority, const char *message) {
+    (void)userdata;
+    if (!message) return;
+    fprintf(stderr, "[SDL3][cat=%d pri=%d] %s\n", category, priority, message);
+    fflush(stderr);
+}
+
+static void qz_hook_SDL_SetLogOutputFunction(qz_fn_SDL_LogOutputFunction callback, void *userdata) {
+    gQzJavaSdlLogCallback = callback;
+    gQzJavaSdlLogUserdata = userdata;
+    if (gQzRealSdlSetLogOutputFunction) {
+        gQzRealSdlSetLogOutputFunction(callback ? qz_safe_sdl_log_output : NULL, NULL);
+    }
+    fprintf(stderr, "[QuartzSdlHook] intercepted SDL_SetLogOutputFunction(%p) -> native log shim (TXM SIGBUS guard)\n",
+            (void *)callback);
+    fflush(stderr);
+}
+
+static void qz_hook_SDL_GetLogOutputFunction(qz_fn_SDL_LogOutputFunction *callback, void **userdata) {
+    if (gQzJavaSdlLogCallback) {
+        if (callback) *callback = gQzJavaSdlLogCallback;
+        if (userdata) *userdata = gQzJavaSdlLogUserdata;
+        return;
+    }
+    if (gQzRealSdlGetLogOutputFunction) {
+        gQzRealSdlGetLogOutputFunction(callback, userdata);
+    }
+}
+
+static void qz_hook_SDL_SetAssertionHandler(qz_fn_SDL_AssertionHandler handler, void *userdata) {
+    (void)handler;
+    (void)userdata;
+    if (gQzRealSdlSetAssertionHandler) {
+        gQzRealSdlSetAssertionHandler(NULL, NULL);
+    }
+}
+
 static bool qz_hook_SDL_InitSubSystem(uint32_t flags) {
     gQzSdlSubSystemInited = YES;
     if (!quartz_ios_is_sdl_direct_input_enabled()) {
@@ -911,6 +962,18 @@ static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     }
     if (strcmp(name, "SDL_TextInputActive") == 0) {
         return (void *)qz_hook_SDL_TextInputActive;
+    }
+    if (strcmp(name, "SDL_SetLogOutputFunction") == 0) {
+        if (!gQzRealSdlSetLogOutputFunction) gQzRealSdlSetLogOutputFunction = (qz_fn_SDL_SetLogOutputFunction)real;
+        return (void *)qz_hook_SDL_SetLogOutputFunction;
+    }
+    if (strcmp(name, "SDL_GetLogOutputFunction") == 0) {
+        if (!gQzRealSdlGetLogOutputFunction) gQzRealSdlGetLogOutputFunction = (qz_fn_SDL_GetLogOutputFunction)real;
+        return (void *)qz_hook_SDL_GetLogOutputFunction;
+    }
+    if (strcmp(name, "SDL_SetAssertionHandler") == 0) {
+        if (!gQzRealSdlSetAssertionHandler) gQzRealSdlSetAssertionHandler = (qz_fn_SDL_SetAssertionHandler)real;
+        return (void *)qz_hook_SDL_SetAssertionHandler;
     }
     if (strcmp(name, "SDL_InitSubSystem") == 0) {
         if (!gQzRealSdlInitSubSystem) gQzRealSdlInitSubSystem = (qz_fn_SDL_InitSubSystem)real;
