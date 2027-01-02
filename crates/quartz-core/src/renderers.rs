@@ -699,6 +699,28 @@ pub fn set_active(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// 清空当前选中的渲染器（例如删除正在使用的渲染器时调用）。
+pub fn clear_active() -> Result<()> {
+    *ACTIVE.lock().unwrap() = None;
+    let af = active_file();
+    if af.exists() {
+        let _ = std::fs::remove_file(&af);
+    }
+    Ok(())
+}
+
+/// 删除已下载的外置渲染器目录；若正在使用该渲染器则同步清空当前选择。
+pub fn delete_installed(id: &str) -> Result<()> {
+    let dir = install_dir(id);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    if active() == id {
+        clear_active()?;
+    }
+    Ok(())
+}
+
 /// 启动期环境变量（与 Pojav/FCL 行业默认一致）。
 /// 解析 Minecraft 版本号为 `(major, minor, patch)`：
 /// 支持 `1.5.2`、`1.20.4`、`1.21.11`、`26.1`、`26.3`、以及

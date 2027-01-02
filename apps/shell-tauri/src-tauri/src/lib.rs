@@ -2836,29 +2836,70 @@ fn set_active_renderer(id: String) -> Result<(), String> {
     renderers::set_active(&id).map_err(|e| e.to_string())
 }
 
-/// LWJGL 安卓 pack 状态。
+/// 删除已下载的外置渲染器。
 #[tauri::command]
-fn get_lwjgl_status() -> serde_json::Value {
-    json!({
-        "installed": lwjgl::is_installed(),
-        "path": lwjgl::install_dir().to_string_lossy(),
-    })
+fn delete_renderer(id: String) -> Result<(), String> {
+    renderers::delete_installed(&id).map_err(|e| e.to_string())
 }
 
-/// 后台下载 LWJGL 安卓 pack，进度经 `lwjgl://progress` 上报。
+/// 游戏核心运行库状态（iOS：LWJGL3/SDL3/OpenAL/FreeType/Shaderc/SPIRV-Cross；Android：LWJGL3 移植包）。
+#[tauri::command]
+fn get_lwjgl_status() -> serde_json::Value {
+    #[cfg(target_os = "ios")]
+    {
+        json!({
+            "installed": lwjgl::is_ios_core_installed(),
+            "path": lwjgl::ios_core_dir().to_string_lossy(),
+            "name": "iOS 游戏核心运行库",
+            "note": "含 LWJGL3 (lwjgl-ios.jar)、SDL3、OpenAL、FreeType、Shaderc、SPIRV-Cross 等核心动态库",
+            "sizeHint": "~19 MB",
+            "platform": "ios",
+        })
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        json!({
+            "installed": lwjgl::is_installed(),
+            "path": lwjgl::install_dir().to_string_lossy(),
+            "name": "LWJGL3 游戏核心运行库",
+            "note": "含 LWJGL 3.4.1 类库、OpenAL、FreeType、STB、TinyFD 与多版本 JNA 原生库",
+            "sizeHint": "~10 MB",
+            "platform": "android",
+        })
+    }
+}
+
+/// 删除已下载的游戏核心运行库（支持在「设置 → 资源」页手动清理与重下）。
+#[tauri::command]
+fn delete_lwjgl() -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        lwjgl::delete_ios_core().map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        lwjgl::delete_installed().map_err(|e| e.to_string())
+    }
+}
+
+/// 后台下载游戏核心运行库，进度经 `lwjgl://progress` 上报。
 #[tauri::command]
 async fn download_lwjgl(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if state
         .lwjgl_busy
         .swap(true, std::sync::atomic::Ordering::SeqCst)
     {
-        return Err("已有 LWJGL 下载任务正在进行".to_string());
+        return Err("已有运行库下载任务正在进行".to_string());
     }
     check_download_floor(&paths::runtime_dir())?;
     let busy = state.lwjgl_busy.clone();
     let app = app.clone();
     let task_id = "lwjgl".to_string();
-    quartz_core::game::TaskSystem::global().begin(&task_id, "runtime", "LWJGL 安卓包");
+    #[cfg(target_os = "ios")]
+    let task_label = "iOS 游戏核心运行库";
+    #[cfg(not(target_os = "ios"))]
+    let task_label = "LWJGL3 核心运行库";
+    quartz_core::game::TaskSystem::global().begin(&task_id, "runtime", task_label);
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<DownloadProgress>(64);
         let forwarder_app = app.clone();
@@ -2871,9 +2912,12 @@ async fn download_lwjgl(app: AppHandle, state: State<'_, AppState>) -> Result<()
         });
 
         let client = meta::http_client();
+        #[cfg(target_os = "ios")]
+        let result = lwjgl::download_and_install_ios_core(&client, tx).await;
+        #[cfg(not(target_os = "ios"))]
         let result = lwjgl::download_and_install(&client, tx).await;
         match &result {
-            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "LWJGL 就绪"),
+            Ok(_) => quartz_core::game::TaskSystem::global().finish(&task_id, "核心运行库就绪"),
             Err(e) => quartz_core::game::TaskSystem::global().fail(&task_id, &e.to_string()),
         }
         if let Err(e) = &result {
@@ -6866,11 +6910,11 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
     // 同步覆写到可写 natives 目录，确保 LWJGL 与 QuartzIosBridge 均可直接加载。
     let active_ios_pack = renderers::active();
     if active_ios_pack.is_empty() {
-        return Err("尚未选择渲染器。请先前往「设置 → 渲染层」下载并选择一个渲染器后再启动游戏。".into());
+        return Err("尚未选择渲染器。请先前往「设置 → 资源」下载渲染器，再到「设置 → 渲染器」中选择后再启动游戏。".into());
     }
     let downloaded_dir = renderers::install_dir(&active_ios_pack);
     if !downloaded_dir.is_dir() {
-        return Err(format!("渲染器「{active_ios_pack}」尚未下载。请先前往「设置 → 渲染层」下载该渲染器后再启动游戏。"));
+        return Err(format!("渲染器「{active_ios_pack}」尚未下载。请先前往「设置 → 资源」下载该渲染器后再启动游戏。"));
     }
     {
         if let Ok(rd) = std::fs::read_dir(&downloaded_dir) {
@@ -7927,11 +7971,11 @@ async fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
 async fn ensure_renderer(_app: &AppHandle) -> Result<(), String> {
     let active = renderers::active();
     if active.is_empty() {
-        return Err("尚未选择渲染器。请先前往「设置 → 渲染层」下载并选择一个渲染器后再启动游戏。".into());
+        return Err("尚未选择渲染器。请先前往「设置 → 资源」下载渲染器，再到「设置 → 渲染器」中选择后再启动游戏。".into());
     }
     if !renderers::is_installed(&active) {
         return Err(format!(
-            "渲染器「{active}」尚未下载。请先前往「设置 → 渲染层」下载该渲染器后再启动游戏。"
+            "渲染器「{active}」尚未下载。请先前往「设置 → 资源」下载该渲染器后再启动游戏。"
         ));
     }
     Ok(())
@@ -7943,11 +7987,11 @@ async fn ensure_renderer(_app: &AppHandle) -> Result<(), String> {
 async fn ensure_ios_runtime_and_renderer(app: &AppHandle) -> Result<(), String> {
     let active = renderers::active();
     if active.is_empty() {
-        return Err("尚未选择渲染器。请先前往「设置 → 渲染层」下载并选择一个渲染器后再启动游戏。".into());
+        return Err("尚未选择渲染器。请先前往「设置 → 资源」下载渲染器，再到「设置 → 渲染器」中选择后再启动游戏。".into());
     }
     if !renderers::ios_renderer_available(&active) {
         return Err(format!(
-            "渲染器「{active}」尚未下载。请先前往「设置 → 渲染层」下载该渲染器后再启动游戏。"
+            "渲染器「{active}」尚未下载。请先前往「设置 → 资源」下载该渲染器后再启动游戏。"
         ));
     }
     if lwjgl::is_ios_core_installed() {
@@ -8743,8 +8787,10 @@ pub fn run() {
             list_renderers,
             download_renderer,
             set_active_renderer,
+            delete_renderer,
             get_lwjgl_status,
             download_lwjgl,
+            delete_lwjgl,
             get_memory_mb,
             set_memory_mb,
             get_auto_memory,

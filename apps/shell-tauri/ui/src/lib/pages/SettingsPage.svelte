@@ -5,6 +5,8 @@
   import ProgressCard from "../components/ProgressCard.svelte";
   import {
     setSubTitle,
+    deleteLwjgl,
+    deleteRenderer,
     downloadLwjgl,
     downloadRenderer,
     downloadJavaRuntime,
@@ -42,6 +44,7 @@
 
   type Sec =
     | "renderer"
+    | "resources"
     | "game"
     | "gamepad"
     | "launcher"
@@ -54,6 +57,7 @@
   const sections: { id: Sec; label: string; icon: string; division?: boolean }[] = [
     { id: "game", label: "游戏", icon: "play" },
     { id: "renderer", label: "渲染器", icon: "gpu" },
+    { id: "resources", label: "资源", icon: "download" },
     { id: "java", label: "Java 管理", icon: "coffee" },
     { id: "launcher", label: "启动器", icon: "settings", division: true },
     { id: "controlmanage", label: "控制管理", icon: "sliders" },
@@ -63,6 +67,7 @@
   ];
   const secFullNames: Record<Sec, string> = {
     renderer: "渲染设置",
+    resources: "外部资源",
     game: "游戏设置",
     gamepad: "键鼠与手柄",
     launcher: "启动器设置",
@@ -71,6 +76,7 @@
     plugins: "插件系统",
     about: "关于",
   };
+  const installedRenderers = $derived(envState.renderers.filter((r) => r.installed));
   $effect(() => {
     setSubTitle(secFullNames[sec]);
   });
@@ -554,59 +560,53 @@
           </button>
         </div>
 
-      <!-- 渲染器分区 -->
+      <!-- 渲染器分区（仅展示已在「资源」页下载的渲染器） -->
       {:else if sec === "renderer"}
         <div class="card panel rise" style="--i:1">
           <div class="card-title-row">
             <Icon name="cube" />
-            <h3>渲染器管理</h3>
+            <h3>已下载渲染器</h3>
             <span class="badge badge-{envState.rendererBadge.cls}">{envState.rendererBadge.text}</span>
           </div>
-          <p class="page-sub">按需在线下载并切换 OpenGL / Vulkan 转译渲染层。</p>
-          <div>
-            {#each envState.renderers as r (r.id)}
-              <div class="renderer-row">
-                <div class="renderer-row-main">
-                  <span class="renderer-name">{r.name}</span>
-                  {#if r.active}
-                    <span class="badge badge-ok">使用中</span>
-                  {:else if r.installed}
-                    <span class="badge badge-dim">已安装</span>
-                  {:else if !r.specAvailable}
-                    <span class="badge badge-dim">暂无源</span>
+          <p class="page-sub">
+            仅显示你在「资源」页已下载的渲染器；启动器严格按你的选择加载，不自动下载、不默认预设、也不强制改写游戏图形后端。
+          </p>
+          {#if installedRenderers.length === 0}
+            <div class="res-empty">
+              <div class="res-empty-title">尚未下载任何渲染器</div>
+              <p class="res-empty-sub">
+                渲染器与游戏运行库均已外置至发行版按需获取。请先前往「资源」页手动下载需要的渲染器，下载后会自动出现在此处供你选用。
+              </p>
+              <button class="btn btn-sm btn-primary" onclick={() => (sec = "resources")}>
+                前往「资源」页下载
+              </button>
+            </div>
+          {:else}
+            <div>
+              {#each installedRenderers as r (r.id)}
+                <div class="renderer-row">
+                  <div class="renderer-row-main">
+                    <span class="renderer-name">{r.name}</span>
+                    {#if r.active}
+                      <span class="badge badge-ok">使用中</span>
+                    {:else}
+                      <span class="badge badge-dim">已就绪</span>
+                    {/if}
+                  </div>
+                  <div class="renderer-row-note">{r.note}</div>
+                  {#if !r.active}
+                    <button class="btn btn-sm btn-primary renderer-act" onclick={() => switchRenderer(r.id, r.name)}>
+                      切换使用
+                    </button>
                   {/if}
                 </div>
-                <div class="renderer-row-note">{r.note} · {r.sizeHint}</div>
-                {#if r.specAvailable && !r.installed}
-                  <button class="btn btn-sm btn-primary renderer-act" onclick={() => downloadRenderer(r.id)}>
-                    下载
-                  </button>
-                {/if}
-                {#if r.installed && !r.active}
-                  <button class="btn btn-sm btn-ghost renderer-act" onclick={() => switchRenderer(r.id, r.name)}>
-                    切换使用
-                  </button>
-                {/if}
-              </div>
-            {/each}
+              {/each}
+            </div>
+          {/if}
+          <div class="kv" style="margin-top:8px">
+            <span class="kv-key">需要更多渲染器？</span>
+            <button class="btn btn-sm btn-ghost" onclick={() => (sec = "resources")}>前往资源页管理</button>
           </div>
-          <div class="kv">
-            <span class="kv-key">LWJGL 运行库</span>
-            <span class="kv-val">{envState.lwjglState}</span>
-            {#if !envState.lwjglOk}
-              <button class="btn btn-sm btn-primary" onclick={downloadLwjgl}>下载</button>
-            {/if}
-          </div>
-          <ProgressCard
-            title="渲染层"
-            stage={rendererState.stage}
-            percent={rendererState.percent}
-            current={rendererState.current}
-            total={rendererState.total}
-            file={rendererState.file}
-            visible={rendererState.visible}
-            status={null}
-          />
           <p class="hint">单版本覆盖请在「版本管理」中设置。</p>
         </div>
 
@@ -898,6 +898,148 @@
               >{fps === 0 ? "不限" : `${fps} FPS`}</button>
             {/each}
           </div>
+        </div>
+
+      <!-- 外部资源手动下载分区 -->
+      {:else if sec === "resources"}
+        <div class="card panel rise" style="--i:1">
+          <div class="card-title-row">
+            <Icon name="download" />
+            <h3>游戏核心运行库（外部资源）</h3>
+            <span class="badge badge-{envState.lwjglOk ? 'ok' : 'warn'}">
+              {envState.lwjglOk ? "已就绪" : "未下载"}
+            </span>
+          </div>
+          <p class="page-sub">
+            游戏启动依赖的原生库（LWJGL3、SDL3、OpenAL、FreeType、Shaderc、SPIRV-Cross 等）托管于发行版按需下载，不随安装包静态捆绑。
+          </p>
+          <div class="renderer-row">
+            <div class="renderer-row-main">
+              <span class="renderer-name">{envState.lwjglName}</span>
+              {#if envState.lwjglOk}
+                <span class="badge badge-ok">已下载</span>
+              {:else}
+                <span class="badge badge-warn">未下载</span>
+              {/if}
+            </div>
+            <div class="renderer-row-note">{envState.lwjglNote} · {envState.lwjglSizeHint}</div>
+            <div class="res-actions">
+              <button class="btn btn-sm btn-primary" onclick={downloadLwjgl}>
+                {envState.lwjglOk ? "重新下载" : "下载"}
+              </button>
+              {#if envState.lwjglOk}
+                <button class="btn btn-sm btn-ghost" onclick={deleteLwjgl}>删除</button>
+              {/if}
+            </div>
+          </div>
+          <ProgressCard
+            title={rendererState.kind === "lwjgl" ? "核心运行库" : "外置渲染器"}
+            stage={rendererState.stage}
+            percent={rendererState.percent}
+            current={rendererState.current}
+            total={rendererState.total}
+            file={rendererState.file}
+            visible={rendererState.visible}
+            status={null}
+          />
+        </div>
+
+        <div class="card panel rise" style="--i:2">
+          <div class="card-title-row">
+            <Icon name="cube" />
+            <h3>外置图形渲染器</h3>
+            <span class="badge badge-dim">
+              已下载 {installedRenderers.length} / {envState.renderers.length}
+            </span>
+          </div>
+          <p class="page-sub">
+            所有渲染器默认不内置。在此手动下载后，会自动显示在「渲染器」页面供切换选用。
+          </p>
+          <div>
+            {#each envState.renderers as r (r.id)}
+              <div class="renderer-row">
+                <div class="renderer-row-main">
+                  <span class="renderer-name">{r.name}</span>
+                  {#if r.active && r.installed}
+                    <span class="badge badge-ok">使用中</span>
+                  {:else if r.installed}
+                    <span class="badge badge-ok">已下载</span>
+                  {:else if !r.specAvailable}
+                    <span class="badge badge-dim">暂无源</span>
+                  {:else}
+                    <span class="badge badge-dim">未下载</span>
+                  {/if}
+                </div>
+                <div class="renderer-row-note">{r.note} · {r.sizeHint}</div>
+                <div class="res-actions">
+                  {#if r.specAvailable}
+                    <button
+                      class="btn btn-sm {r.installed ? 'btn-ghost' : 'btn-primary'}"
+                      onclick={() => downloadRenderer(r.id)}
+                    >
+                      {r.installed ? "重新下载" : "下载"}
+                    </button>
+                  {/if}
+                  {#if r.installed}
+                    <button class="btn btn-sm btn-ghost" onclick={() => (sec = "renderer")}>
+                      去选用
+                    </button>
+                    <button class="btn btn-sm btn-ghost" onclick={() => deleteRenderer(r.id, r.name)}>
+                      删除
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+
+        <div class="card panel rise" style="--i:3">
+          <div class="card-title-row">
+            <Icon name="layers" />
+            <h3>Java 运行时（JRE）</h3>
+            <button class="btn btn-sm btn-ghost" style="margin-left:auto" onclick={() => (sec = "java")}>
+              更多 / 本地导入
+            </button>
+          </div>
+          <p class="page-sub">各版本 Minecraft 对应的外部 Java 运行时，可提前手动下载。</p>
+          {#if javaState.list === null}
+            <div class="list-note">检测中…</div>
+          {:else}
+            {#each javaState.list as j (j.major)}
+              <div class="kv" style="flex-direction:row;align-items:center;gap:12px">
+                <span class="kv-key" style="min-width:70px">Java {j.major}</span>
+                <span class="kv-val" style="flex:1">
+                  {#if j.installed}
+                    已就绪{j.version ? `（${j.version}）` : ""}
+                  {:else if j.specAvailable}
+                    未下载
+                  {:else}
+                    暂无下载源
+                  {/if}
+                </span>
+                {#if j.installed}
+                  <span class="badge badge-ok">已下载</span>
+                {:else if j.specAvailable}
+                  <button class="btn btn-sm btn-primary" onclick={() => downloadJavaRuntime(j.major)}>
+                    下载
+                  </button>
+                {:else}
+                  <span class="badge badge-dim">无源</span>
+                {/if}
+              </div>
+            {/each}
+          {/if}
+          <ProgressCard
+            title="Java 运行时"
+            stage={rtState.stage}
+            percent={rtState.percent}
+            current={rtState.current}
+            total={rtState.total}
+            file={rtState.file}
+            visible={rtState.visible}
+            status={null}
+          />
         </div>
 
       <!-- 键鼠与手柄外设分区 -->
@@ -1513,4 +1655,31 @@
     overflow-wrap: anywhere;
   }
   .renderer-act { align-self: flex-start; margin-top: 2px; }
+  .res-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .res-empty {
+    padding: 18px 16px;
+    border-radius: 12px;
+    border: 1px dashed var(--line, rgba(255, 255, 255, 0.14));
+    background: var(--surface-2, rgba(255, 255, 255, 0.03));
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 8px 0;
+  }
+  .res-empty-title {
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .res-empty-sub {
+    margin: 0;
+    font-size: 12.5px;
+    opacity: 0.78;
+    line-height: 1.55;
+  }
 </style>

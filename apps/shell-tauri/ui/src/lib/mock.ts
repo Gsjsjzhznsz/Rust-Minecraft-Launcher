@@ -1032,7 +1032,24 @@ const commands: Record<string, Cmd> = {
     for (const r of renderers) r.active = r.id === id && r.installed;
     return null;
   },
-  get_lwjgl_status: () => ({ installed: true, path: "/lwjgl" }),
+  delete_renderer: (a) => {
+    const id = String(a?.id ?? "");
+    for (const r of renderers) {
+      if (r.id === id) {
+        r.installed = false;
+        r.active = false;
+      }
+    }
+    return null;
+  },
+  get_lwjgl_status: () => ({
+    installed: true,
+    path: "/runtime/lwjgl3",
+    name: "游戏核心运行库（LWJGL3 / SDL3 / OpenAL）",
+    note: "含 LWJGL3、SDL3、OpenAL、FreeType、Shaderc、SPIRV-Cross 等外部核心库",
+    sizeHint: "~19 MB",
+  }),
+  delete_lwjgl: () => null,
   download_lwjgl: () => {
     void simProgress(
       "lwjgl://progress",
