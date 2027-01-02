@@ -54,12 +54,12 @@
 
   const hostSteps = [
     "点「自动等待开房」（推荐），或先在游戏内点击「对局域网开放」",
-    "Quartz 自动通过局域网组播与日志双轨捕获端口并生成联机码（QZ-XXXX-XXXX）",
+    "Quartz 自动通过局域网组播与日志双轨捕获端口并生成标准陶瓦联机码（U/XXXX-XXXX-XXXX-XXXX，与 HMCL / FCL / ZL2 / 陶瓦互通）",
     "内置多公共中继节点 + KCP/Zstd 加速自动就绪，无需 VPN 权限",
     "点击「复制联机码」发给好友即可等待加入",
   ];
   const guestSteps = [
-    "粘贴好友分享的联机码（QZ-XXXX-XXXX），点击「一键加入」",
+    "粘贴好友分享的陶瓦联机码（U/XXXX-XXXX-XXXX-XXXX，支持直接粘贴整段聊天消息，也兼容旧版 QZ- 码），点击「一键加入」",
     "自动优先复用同端口并同时转发 TCP + UDP（兼容语音等模组）",
     "系统自动向本机广播局域网房间：打开游戏「多人游戏」底部直接双击进入",
     "若 iOS/系统受组播权限限制未刷出列表，可在「直接连接」输入页面显示的 127.0.0.1 地址",
@@ -227,7 +227,7 @@
           <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
             <input
               style="flex:1"
-              placeholder="输入好友联机码（例如 QZ-7K4M-9P2X）"
+              placeholder="粘贴陶瓦/HMCL/FCL/ZL2 联机码（例如 U/XXXX-XXXX-XXXX-XXXX）"
               bind:value={joinCodeInput}
               autocomplete="off"
               spellcheck="false"
