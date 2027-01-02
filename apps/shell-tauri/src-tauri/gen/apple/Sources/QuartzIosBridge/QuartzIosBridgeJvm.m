@@ -238,6 +238,9 @@ BOOL quartz_sdl3_ensure_symbols(void) {
 
 typedef void *(*qz_fn_SDL_CreateWindow)(const char *, int, int, uint64_t);
 typedef void *(*qz_fn_SDL_CreateWindowWithProperties)(uint32_t);
+typedef bool (*qz_fn_SDL_GL_SetAttribute)(int, int);
+typedef void *(*qz_fn_SDL_GL_CreateContext)(void *);
+typedef const char *(*qz_fn_SDL_GetError)(void);
 typedef void (*qz_fn_SDL_DestroyWindow)(void *);
 typedef void *(*qz_fn_SDL_GetWindowFromEvent)(const void *);
 typedef uint64_t (*qz_fn_SDL_GetWindowFlags)(void *);
@@ -290,6 +293,12 @@ static BOOL gQzSdlSyncedAfterTouch = NO;
 
 static qz_fn_SDL_CreateWindow gQzRealSdlCreateWindow = NULL;
 static qz_fn_SDL_CreateWindowWithProperties gQzRealSdlCreateWindowWithProps = NULL;
+static qz_fn_SDL_GL_SetAttribute gQzRealSdlGLSetAttribute = NULL;
+static qz_fn_SDL_GL_CreateContext gQzRealSdlGLCreateContext = NULL;
+static qz_fn_SDL_GetError gQzRealSdlGetError = NULL;
+static int gQzSdlGlMajor = 0;
+static int gQzSdlGlMinor = 0;
+static int gQzSdlGlProfile = 0;
 static qz_fn_SDL_DestroyWindow gQzRealSdlDestroyWindow = NULL;
 static qz_fn_SDL_GetWindowFromEvent gQzRealSdlGetWindowFromEvent = NULL;
 static qz_fn_SDL_GetWindowFlags gQzRealSdlGetWindowFlags = NULL;
@@ -438,6 +447,61 @@ void quartz_sdl3_push_focus_events(void) {
         gQzSdlPushEvent(&ev);
     }
     quartz_sdl3_sync_window_size(NO);
+}
+
+static bool qz_hook_SDL_GL_SetAttribute(int attr, int value) {
+    // SDL3 constants: MAJOR=17, MINOR=18, PROFILE_MASK=21 (CORE=1, COMPAT=2, ES=4)
+    if (attr == 17) gQzSdlGlMajor = value;
+    else if (attr == 18) gQzSdlGlMinor = value;
+    else if (attr == 21) gQzSdlGlProfile = value;
+
+    // OpenGL ES has no 3.3 version (max is 3.2). MC 26.2+ RenderPearl asks SDL3 for
+    // OpenGL 3.3, and on iOS SDL3 defaults to ES profile -> "OpenGL ES 3.3 context could not be created"
+    // -> silent fallback to Vulkan (MoltenVK). Clamp ES 3.3+ -> ES 3.2 (or try Core 3.3 if requested).
+    if (attr == 18 && value >= 3 && gQzSdlGlMajor == 3 &&
+        (gQzSdlGlProfile == 0 || gQzSdlGlProfile == 4)) {
+        QLOG(@"[QuartzSdlHook] clamping impossible OpenGL ES %d.%d -> 3.2 (profile=%d)",
+             gQzSdlGlMajor, value, gQzSdlGlProfile);
+        value = 2;
+        gQzSdlGlMinor = 2;
+    } else if (attr == 21 && value == 4 && gQzSdlGlMajor == 3 && gQzSdlGlMinor >= 3) {
+        QLOG(@"[QuartzSdlHook] clamping minor %d -> 2 for OpenGL ES profile", gQzSdlGlMinor);
+        gQzSdlGlMinor = 2;
+        if (gQzRealSdlGLSetAttribute) {
+            gQzRealSdlGLSetAttribute(18, 2);
+        }
+    }
+    return gQzRealSdlGLSetAttribute ? gQzRealSdlGLSetAttribute(attr, value) : false;
+}
+
+static void *qz_hook_SDL_GL_CreateContext(void *window) {
+    if (!gQzRealSdlGLCreateContext) return NULL;
+    void *ctx = gQzRealSdlGLCreateContext(window);
+    if (!ctx && gQzRealSdlGLSetAttribute) {
+        const char *err = gQzRealSdlGetError ? gQzRealSdlGetError() : "unknown";
+        QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext failed (%d.%d profile=%d): %s; retrying ES 3.2 -> ES 3.0",
+             gQzSdlGlMajor, gQzSdlGlMinor, gQzSdlGlProfile, err ? err : "unknown");
+        // Retry ES 3.2
+        gQzRealSdlGLSetAttribute(21, 4);
+        gQzRealSdlGLSetAttribute(17, 3);
+        gQzRealSdlGLSetAttribute(18, 2);
+        ctx = gQzRealSdlGLCreateContext(window);
+        if (!ctx) {
+            // Retry ES 3.0
+            gQzRealSdlGLSetAttribute(18, 0);
+            ctx = gQzRealSdlGLCreateContext(window);
+        }
+        if (ctx) {
+            QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext retry SUCCEEDED (ctx=%p)", ctx);
+        } else {
+            const char *err2 = gQzRealSdlGetError ? gQzRealSdlGetError() : "unknown";
+            QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext retry FAILED: %s", err2 ? err2 : "unknown");
+        }
+    } else if (ctx) {
+        QLOG(@"[QuartzSdlHook] SDL_GL_CreateContext OK (ctx=%p, %d.%d profile=%d)",
+             ctx, gQzSdlGlMajor, gQzSdlGlMinor, gQzSdlGlProfile);
+    }
+    return ctx;
 }
 
 static void *qz_hook_SDL_CreateWindow(const char *title, int w, int h, uint64_t flags) {
@@ -881,6 +945,15 @@ static void *qz_hook_SDL_LoadFunction(void *handle, const char *name) {
 
 static void *quartz_sdl3_wrap_symbol(const char *name, void *real) {
     if (!name || !real) return real;
+    if (strcmp(name, "SDL_GL_SetAttribute") == 0) {
+        if (!gQzRealSdlGLSetAttribute) gQzRealSdlGLSetAttribute = (qz_fn_SDL_GL_SetAttribute)real;
+        return (void *)qz_hook_SDL_GL_SetAttribute;
+    }
+    if (strcmp(name, "SDL_GL_CreateContext") == 0) {
+        if (!gQzRealSdlGLCreateContext) gQzRealSdlGLCreateContext = (qz_fn_SDL_GL_CreateContext)real;
+        if (!gQzRealSdlGetError && gQzSdlHandle) gQzRealSdlGetError = (qz_fn_SDL_GetError)dlsym(gQzSdlHandle, "SDL_GetError");
+        return (void *)qz_hook_SDL_GL_CreateContext;
+    }
     if (strcmp(name, "SDL_CreateWindow") == 0) {
         if (!gQzRealSdlCreateWindow) gQzRealSdlCreateWindow = (qz_fn_SDL_CreateWindow)real;
         return (void *)qz_hook_SDL_CreateWindow;
