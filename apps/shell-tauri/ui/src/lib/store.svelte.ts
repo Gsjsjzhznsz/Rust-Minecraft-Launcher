@@ -276,6 +276,10 @@ export const envState = $state({
   runtimeText: "-",
   lwjglState: "-",
   lwjglOk: false,
+  lwjglName: "游戏核心运行库",
+  lwjglNote: "含 LWJGL3 / SDL3 / OpenAL / FreeType 等核心依赖库",
+  lwjglSizeHint: "~19 MB",
+  lwjglPath: "",
   renderers: [] as RendererInfo[],
   rendererBadge: { text: "-", cls: "dim" as string },
 });
@@ -499,10 +503,13 @@ async function refreshRenderers() {
     return;
   }
   envState.renderers = infos;
-  const active = infos.find((r) => r.active);
+  const active = infos.find((r) => r.active && r.installed);
+  const installedCount = infos.filter((r) => r.installed).length;
   envState.rendererBadge = active
-    ? { text: active.name, cls: active.installed ? "ok" : "warn" }
-    : { text: "未选择（请下载）", cls: "warn" };
+    ? { text: active.name, cls: "ok" }
+    : installedCount > 0
+      ? { text: "未选择", cls: "warn" }
+      : { text: "未下载（请前往资源页）", cls: "warn" };
 }
 
 export async function downloadRenderer(id: string) {
@@ -532,6 +539,16 @@ export async function switchRenderer(id: string, name: string) {
     await refreshRenderers();
   } catch (e) {
     toast(String(e), "err");
+  }
+}
+
+export async function deleteRenderer(id: string, name: string) {
+  try {
+    await invoke("delete_renderer", { id });
+    toast(`已删除渲染器 ${name}`, "ok");
+    await refreshRenderers();
+  } catch (e) {
+    toast(`删除失败：${String(e)}`, "err");
   }
 }
 
@@ -571,12 +588,22 @@ function onRendererProgress(p: DownloadProgress) {
   }
 }
 
-/* ============ LWJGL ============ */
+/* ============ 游戏核心运行库（LWJGL / SDL3 / OpenAL） ============ */
 async function refreshLwjglState() {
   try {
-    const st = await invoke<{ installed: boolean; path: string }>("get_lwjgl_status");
+    const st = await invoke<{
+      installed: boolean;
+      path: string;
+      name?: string;
+      note?: string;
+      sizeHint?: string;
+    }>("get_lwjgl_status");
     envState.lwjglOk = st.installed;
-    envState.lwjglState = st.installed ? "已就绪" : "未下载（启动时自动获取）";
+    envState.lwjglPath = st.path ?? "";
+    if (st.name) envState.lwjglName = st.name;
+    if (st.note) envState.lwjglNote = st.note;
+    if (st.sizeHint) envState.lwjglSizeHint = st.sizeHint;
+    envState.lwjglState = st.installed ? "已就绪" : "未下载（可在资源页手动下载，启动时也会按需获取）";
   } catch {
     envState.lwjglState = "检测失败";
     envState.lwjglOk = false;
@@ -585,15 +612,15 @@ async function refreshLwjglState() {
 
 export async function downloadLwjgl() {
   if (lwjglDownloading) {
-    toast("已有 LWJGL 下载任务", "");
+    toast("已有核心运行库下载任务", "");
     return;
   }
   lwjglDownloading = true;
   rendererState.kind = "lwjgl";
   rendererState.visible = true;
   rendererState.percent = 0;
-  rendererState.stage = "LWJGL";
-  beginRichTask("lwjgl-download", "runtime", "下载 LWJGL 运行库", "准备中");
+  rendererState.stage = "核心运行库";
+  beginRichTask("lwjgl-download", "runtime", `下载 ${envState.lwjglName}`, "准备中");
   try {
     await invoke("download_lwjgl");
   } catch (e) {
@@ -603,24 +630,34 @@ export async function downloadLwjgl() {
   }
 }
 
+export async function deleteLwjgl() {
+  try {
+    await invoke("delete_lwjgl");
+    toast(`已清理 ${envState.lwjglName}`, "ok");
+    await refreshLwjglState();
+  } catch (e) {
+    toast(`清理失败：${String(e)}`, "err");
+  }
+}
+
 function onLwjglProgress(p: DownloadProgress) {
   updateRichTaskFromProgress("lwjgl-download", p, {
     kind: "runtime",
-    fallbackLabel: "下载 LWJGL 运行库",
+    fallbackLabel: `下载 ${envState.lwjglName}`,
     forceUnit: "bytes",
     doneText: "已就绪",
   });
   if (p.stage === "error") {
     lwjglDownloading = false;
     rendererState.visible = false;
-    toast(`LWJGL 下载失败：${p.error ?? ""}`, "err");
+    toast(`核心运行库下载失败：${p.error ?? ""}`, "err");
     return;
   }
   if (p.stage === "done") {
     lwjglDownloading = false;
     rendererState.visible = false;
-    appendLog("quartz", `[quartz] LWJGL 安卓包就绪：${p.file}`);
-    toast("LWJGL 安卓包就绪", "ok");
+    appendLog("quartz", `[quartz] 核心运行库已就绪：${p.file}`);
+    toast("核心运行库已就绪", "ok");
     refreshLwjglState();
     return;
   }

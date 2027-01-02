@@ -504,6 +504,24 @@ pub async fn download_and_install_ios_core(
     Ok(dir)
 }
 
+/// 删除已安装的 Android LWJGL3 运行库目录。
+pub fn delete_installed() -> Result<()> {
+    let dir = install_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+/// 删除已安装的 iOS 游戏核心运行库目录。
+pub fn delete_ios_core() -> Result<()> {
+    let dir = ios_core_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
