@@ -345,11 +345,12 @@ async fn get_json<T: serde::de::DeserializeOwned>(
         if !single_candidate && !all_cooling && crate::mirror::is_host_cooling(&base) {
             continue;
         }
-        // 主源给 12s；MCIM 近期易 522/超时，作为备选时 6s 快速失败避免拖慢切换。
+        // 移动端/代理高延迟环境下给 CurseForge 更宽松超时（主源 25s，MCIM 备选 15s），
+        // 聚合搜索已在前端实现渐进式渲染（Modrinth 秒出，CurseForge 后台合并），无需为速度过早截断。
         let timeout_secs = if base == MCIM_API && !single_candidate {
-            6
+            15
         } else {
-            12
+            25
         };
         match fetch_once::<T>(client, &base, path, query, key.as_deref(), timeout_secs).await {
             Ok((parsed, rtt_ms)) => {

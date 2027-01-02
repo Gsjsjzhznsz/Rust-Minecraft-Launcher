@@ -53,5 +53,6 @@ void quartz_ios_log_line(NSString *msg);
 int quartz_dyldlv_prepare(void);
 int quartz_ios_needs_mirrored_codecache(void);
 BOOL DeviceHasTXM(void);
+BOOL quartz_dyld_prepare_rx_region_if_txm(void *addr, size_t len);
 
 NS_ASSUME_NONNULL_END

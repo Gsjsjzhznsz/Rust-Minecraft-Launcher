@@ -604,7 +604,13 @@ pub fn create_room(
         .unwrap_or(25565);
 
     let resolved_peers = resolve_relay_peers(relay_peer.as_deref(), true);
-    let (relay_peers, reachable_count) = precheck_relay_peers(&resolved_peers, Duration::from_secs(2))?;
+    let (relay_peers, reachable_count) = match precheck_relay_peers(&resolved_peers, Duration::from_secs(4)) {
+        Ok(res) => res,
+        Err(warn) => {
+            append_log(&format!("[quartz] 警告：{warn}；仍将使用全部 {} 个中继节点尝试后台建连", resolved_peers.len()));
+            (resolved_peers, 0)
+        }
+    };
     let primary_relay = relay_peers
         .first()
         .cloned()
@@ -670,13 +676,21 @@ fn spawn_terracotta_guest_handshake(
 
         // 1) 等待 EasyTier 路由表发现房主节点 `scaffolding-mc-server-<port>`
         let mut discovered: Option<(Ipv4Addr, u16)> = None;
-        for _ in 0..40 {
+        for attempt in 1..=40 {
             if !is_still_mine() {
                 return;
             }
             if let Some(found) = MP_RUNTIME.block_on(find_scaffolding_host(&inst)) {
                 discovered = Some(found);
                 break;
+            }
+            if attempt == 5 || attempt == 15 || attempt == 30 {
+                let (_, peers, err) = MP_RUNTIME.block_on(inspect_instance_async(inst.clone()));
+                if let Some(e) = err {
+                    append_log(&format!("[quartz] 等待房主路由中（{attempt}/40，当前对端={peers}，最近错误={e}）"));
+                } else {
+                    append_log(&format!("[quartz] 等待房主路由中（{attempt}/40，当前对端={peers}）…"));
+                }
             }
             std::thread::sleep(Duration::from_millis(1200));
         }
@@ -702,7 +716,7 @@ fn spawn_terracotta_guest_handshake(
         let scaff_added = MP_RUNTIME.block_on(patch_add_port_forwards(
             &inst,
             vec![(
-                SocketAddr::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, local_scaff_port)),
+                SocketAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, local_scaff_port)),
                 SocketAddr::from(SocketAddrV4::new(host_ip, remote_scaff_port)),
                 SocketType::Tcp,
             )],
@@ -743,16 +757,18 @@ fn spawn_terracotta_guest_handshake(
         let guest_local_port = pick_guest_local_port(preferred_local, remote_mc_port);
 
         // 4) 动态添加 MC TCP + UDP 端口转发
+        // 对齐官方 Terracotta（room.rs）：绑定 0.0.0.0 与 [::]，
+        // 确保 MC 通过局域网组播源 IP（如 192.168.x.x）或 127.0.0.1 / ::1 直连均可命中转发端口。
         let mc_added = MP_RUNTIME.block_on(patch_add_port_forwards(
             &inst,
             vec![
                 (
-                    SocketAddr::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, guest_local_port)),
+                    SocketAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, guest_local_port)),
                     SocketAddr::from(SocketAddrV4::new(host_ip, remote_mc_port)),
                     SocketType::Tcp,
                 ),
                 (
-                    SocketAddr::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, guest_local_port)),
+                    SocketAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, guest_local_port)),
                     SocketAddr::from(SocketAddrV4::new(host_ip, remote_mc_port)),
                     SocketType::Udp,
                 ),
@@ -762,13 +778,12 @@ fn spawn_terracotta_guest_handshake(
             append_log("[quartz] ERROR: 动态添加 MC 游戏端口转发失败");
             return;
         }
-        // 尽力追加 IPv6 本地环回转发（对齐官方陶瓦，兼容将 localhost 解析为 ::1 的客户端）
         let _ = MP_RUNTIME.block_on(patch_add_port_forwards(
             &inst,
             vec![
                 (
                     SocketAddr::from(std::net::SocketAddrV6::new(
-                        std::net::Ipv6Addr::LOCALHOST,
+                        std::net::Ipv6Addr::UNSPECIFIED,
                         guest_local_port,
                         0,
                         0,
@@ -778,7 +793,7 @@ fn spawn_terracotta_guest_handshake(
                 ),
                 (
                     SocketAddr::from(std::net::SocketAddrV6::new(
-                        std::net::Ipv6Addr::LOCALHOST,
+                        std::net::Ipv6Addr::UNSPECIFIED,
                         guest_local_port,
                         0,
                         0,
@@ -844,7 +859,13 @@ pub fn join_room(
     cancel_host_auto_scan();
 
     let resolved_peers = resolve_relay_peers(relay_peer.as_deref(), true);
-    let (relay_peers, reachable_count) = precheck_relay_peers(&resolved_peers, Duration::from_secs(2))?;
+    let (relay_peers, reachable_count) = match precheck_relay_peers(&resolved_peers, Duration::from_secs(4)) {
+        Ok(res) => res,
+        Err(warn) => {
+            append_log(&format!("[quartz] 警告：{warn}；仍将使用全部 {} 个中继节点尝试后台建连", resolved_peers.len()));
+            (resolved_peers, 0)
+        }
+    };
     let primary_relay = relay_peers
         .first()
         .cloned()

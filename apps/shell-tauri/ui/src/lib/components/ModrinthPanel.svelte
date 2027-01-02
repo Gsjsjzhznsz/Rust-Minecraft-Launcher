@@ -536,6 +536,11 @@
           {/if}
         </div>
       {:else}
+        {#if modrinthState.cfLoading}
+          <div class="list-note" style="text-align:left;padding:8px 12px;margin-bottom:6px">
+            Modrinth 结果已就绪，CurseForge 正在后台加载合并…
+          </div>
+        {/if}
         {#if modrinthState.warnings.length > 0}
           <div class="list-note" style="text-align:left;padding:8px 12px;margin-bottom:6px">
             部分聚合源暂时不可用（已自动降级展示其余源）：{modrinthState.warnings.join("；")}

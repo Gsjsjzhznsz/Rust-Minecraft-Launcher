@@ -780,3 +780,13 @@ int quartz_dyldlv_prepare(void) {
     os_unfair_lock_unlock(&lock);
     return status;
 }
+
+BOOL quartz_dyld_prepare_rx_region_if_txm(void *addr, size_t len) {
+    if (!addr || len == 0) return NO;
+    if (!qDeviceHasJITFlags(QJIT_FLAG_FORCE_MIRRORED | QJIT_FLAG_HAS_TXM)) {
+        return NO;
+    }
+    qJIT26PrepareRegion(addr, len);
+    sys_icache_invalidate(addr, len);
+    return YES;
+}
