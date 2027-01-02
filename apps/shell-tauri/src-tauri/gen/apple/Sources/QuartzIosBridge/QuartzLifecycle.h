@@ -24,4 +24,13 @@ FOUNDATION_EXTERN int quartz_ios_is_in_background(void);
 /// Always returns immediately on the main thread.
 FOUNDATION_EXTERN void quartz_ios_wait_for_foreground(void);
 
+/// Starts an in-memory silent WAV playback loop (volume 0.01, MixWithOthers) to
+/// keep the process alive in the background while a multiplayer session or LAN
+/// auto-scan is active (prevents iOS from suspending EasyTier sockets when the
+/// player switches apps to share an invite code). Thread-safe.
+FOUNDATION_EXTERN void quartz_ios_mp_keepalive_start(void);
+
+/// Stops the multiplayer background silent-audio keep-alive loop. Thread-safe.
+FOUNDATION_EXTERN void quartz_ios_mp_keepalive_stop(void);
+
 NS_ASSUME_NONNULL_END
