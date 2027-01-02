@@ -361,6 +361,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
     // Track installed handlers so the watchdog can detect if SDL3 / UIKit overwrote them.
     id _installedKbHandler;
     id _installedMouseMovedHandler;
+    id _installedScrollHandler;
     os_unfair_lock _mouseDeltaLock;
     float _pendingMouseDx;
     float _pendingMouseDy;
@@ -491,6 +492,7 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
             }
         }
         _installedMouseMovedHandler = nil;
+        _installedScrollHandler = nil;
     }
 }
 
@@ -610,7 +612,9 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
                     needsRebind = YES;
                 }
                 for (GCMouse *m in [GCMouse mice]) {
-                    if (m.mouseInput && (id)m.mouseInput.mouseMovedHandler != strongSelf->_installedMouseMovedHandler) {
+                    if (m.mouseInput &&
+                        ((id)m.mouseInput.mouseMovedHandler != strongSelf->_installedMouseMovedHandler ||
+                         (id)m.mouseInput.scroll.valueChangedHandler != strongSelf->_installedScrollHandler)) {
                         needsRebind = YES;
                         break;
                     }
@@ -1378,25 +1382,33 @@ static inline void q_sync_binding(BOOL sunriseMode, BOOL *state, BOOL now, int t
         };
     }
 
-    mi.scroll.valueChangedHandler = ^(GCControllerDirectionPad * _Nonnull dpad, float xValue, float yValue) {
+    GCControllerDirectionPadValueChangedHandler scrollHandler = ^(GCControllerDirectionPad * _Nonnull dpad, float xValue, float yValue) {
         (void)dpad;
         if (quartz_ios_is_in_background()) return;
-        if (fabsf(xValue) < 0.01f && fabsf(yValue) < 0.01f) return;
-        gQuartzLastGCMouseScrollTs = CACurrentMediaTime();
+        if (fabsf(xValue) < 0.005f && fabsf(yValue) < 0.005f) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             QuartzControlsOverlay *ov = strongSelf ? strongSelf->_overlay : nil;
             if (!ov || !strongSelf->_keyboardMouseEnabled || [strongSelf isSdlDirectPassthroughActive]) return;
+            gQuartzLastGCMouseScrollTs = CACurrentMediaTime();
             double mult = (double)(strongSelf->_scrollSpeed > 0.1f ? strongSelf->_scrollSpeed : 1.0f);
             if (strongSelf->_invertScroll) mult = -mult;
             // iPadOS GCMouse.scroll 常返回 [-0.5, 0.5] 小浮点；放大到至少 ±1.0 离散滚轮刻度，避免被 MC/SDL 截断为 0。
             double sx = (double)xValue;
             double sy = (double)yValue;
-            if (fabs(sx) >= 0.05 && fabs(sx) < 1.0) sx = (sx > 0.0) ? 1.0 : -1.0;
-            if (fabs(sy) >= 0.05 && fabs(sy) < 1.0) sy = (sy > 0.0) ? 1.0 : -1.0;
+            if (fabs(sx) >= 0.005 && fabs(sx) < 1.0) sx = (sx > 0.0) ? 1.0 : -1.0;
+            if (fabs(sy) >= 0.005 && fabs(sy) < 1.0) sy = (sy > 0.0) ? 1.0 : -1.0;
+            static BOOL sLoggedGCMouseScroll = NO;
+            if (!sLoggedGCMouseScroll) {
+                sLoggedGCMouseScroll = YES;
+                NSLog(@"[QuartzGameController] First GCMouse scroll dispatched (raw=%.3f,%.3f sent=%.2f,%.2f sdl=%d)",
+                      xValue, yValue, sx * mult, sy * mult, quartz_ios_sdl3_is_active());
+            }
             quartz_ios_input_send_scroll(ov.sunriseMode, sx * mult, sy * mult);
         });
     };
+    _installedScrollHandler = [scrollHandler copy];
+    mi.scroll.valueChangedHandler = _installedScrollHandler;
 }
 
 @end

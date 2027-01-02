@@ -1001,28 +1001,26 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 - (void)quartzOnPointerScroll:(UIPanGestureRecognizer *)gr API_AVAILABLE(ios(13.4)) {
     if (_editMode) return;
     if (quartz_ios_is_sdl3_expected() && quartz_ios_is_sdl_direct_input_enabled()) return;
-    if (gr.state == UIGestureRecognizerStateBegan) {
-        _lastScrollTx = 0.0;
-        _lastScrollTy = 0.0;
-        _scrollAccumX = 0.0;
-        _scrollAccumY = 0.0;
-        return;
-    }
-    if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed) {
-        _lastScrollTx = 0.0;
-        _lastScrollTy = 0.0;
-        _scrollAccumX = 0.0;
-        _scrollAccumY = 0.0;
-        return;
-    }
-    if (gr.state != UIGestureRecognizerStateChanged) return;
 
-    // 若 GCMouse.scroll 刚在 60ms 内已派发，则跳过以避免同一只鼠标重复滚动两格
-    if ((CACurrentMediaTime() - quartz_ios_last_gcmouse_scroll_ts()) < 0.06) {
-        CGPoint trSkip = [gr translationInView:self];
-        _lastScrollTx = trSkip.x;
-        _lastScrollTy = trSkip.y;
+    BOOL isBegan = (gr.state == UIGestureRecognizerStateBegan);
+    BOOL isChanged = (gr.state == UIGestureRecognizerStateChanged);
+    BOOL isEnded = (gr.state == UIGestureRecognizerStateEnded);
+    BOOL isCancelled = (gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed);
+
+    if (isCancelled) {
+        _lastScrollTx = 0.0;
+        _lastScrollTy = 0.0;
+        _scrollAccumX = 0.0;
+        _scrollAccumY = 0.0;
         return;
+    }
+    if (!isBegan && !isChanged && !isEnded) return;
+
+    if (isBegan) {
+        _lastScrollTx = 0.0;
+        _lastScrollTy = 0.0;
+        _scrollAccumX = 0.0;
+        _scrollAccumY = 0.0;
     }
 
     CGPoint tr = [gr translationInView:self];
@@ -1030,7 +1028,17 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     double dpy = (double)(tr.y - _lastScrollTy);
     _lastScrollTx = tr.x;
     _lastScrollTy = tr.y;
-    if (fabs(dpx) < 0.1 && fabs(dpy) < 0.1) return;
+
+    // 若 GCMouse.scroll 刚在 60ms 内已派发，则跳过以避免同一只鼠标重复滚动两格
+    if ((CACurrentMediaTime() - quartz_ios_last_gcmouse_scroll_ts()) < 0.06) {
+        if (isEnded) {
+            _lastScrollTx = 0.0;
+            _lastScrollTy = 0.0;
+            _scrollAccumX = 0.0;
+            _scrollAccumY = 0.0;
+        }
+        return;
+    }
 
     float speed = 1.0f;
     BOOL invert = NO;
@@ -1038,24 +1046,44 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     double sign = invert ? -1.0 : 1.0;
 
     // UIKit 滚轮向上滚动 translation.y > 0，GLFW/SDL 向上滚动 y > 0（同号）。
-    // 每 14pt 触发一格滚轮，单次离散鼠标滚轮（通常 15~40pt）立即触发 ±1 格。
-    const double stepPt = 14.0 / (double)MAX(0.25f, speed);
-    _scrollAccumX += dpx;
-    _scrollAccumY += dpy;
+    // 每 8pt 触发一格滚轮，单次离散鼠标滚轮（包括 Began/Ended 帧内小位移）立即触发 ±1 格。
+    const double stepPt = 8.0 / (double)MAX(0.25f, speed);
+    if (fabs(dpx) >= 0.1 || fabs(dpy) >= 0.1) {
+        _scrollAccumX += dpx;
+        _scrollAccumY += dpy;
+    }
 
     double emitX = 0.0, emitY = 0.0;
     if (fabs(_scrollAccumX) >= stepPt) {
         double ticks = trunc(_scrollAccumX / stepPt);
         _scrollAccumX -= ticks * stepPt;
         emitX = ticks * sign;
+    } else if (isEnded && fabs(_scrollAccumX) >= 2.0) {
+        emitX = (_scrollAccumX > 0.0 ? 1.0 : -1.0) * sign;
+        _scrollAccumX = 0.0;
     }
     if (fabs(_scrollAccumY) >= stepPt) {
         double ticks = trunc(_scrollAccumY / stepPt);
         _scrollAccumY -= ticks * stepPt;
         emitY = ticks * sign;
+    } else if (isEnded && fabs(_scrollAccumY) >= 2.0) {
+        emitY = (_scrollAccumY > 0.0 ? 1.0 : -1.0) * sign;
+        _scrollAccumY = 0.0;
     }
     if (emitX != 0.0 || emitY != 0.0) {
+        static BOOL sLoggedPanScroll = NO;
+        if (!sLoggedPanScroll) {
+            sLoggedPanScroll = YES;
+            NSLog(@"[QuartzControlsOverlay] First UIPan scroll dispatched (d=%.2f,%.2f emit=%.2f,%.2f state=%ld sdl=%d)",
+                  dpx, dpy, emitX, emitY, (long)gr.state, quartz_ios_sdl3_is_active());
+        }
         q_ios_send_scroll(_sunriseMode, emitX, emitY);
+    }
+    if (isEnded) {
+        _lastScrollTx = 0.0;
+        _lastScrollTy = 0.0;
+        _scrollAccumX = 0.0;
+        _scrollAccumY = 0.0;
     }
 }
 
