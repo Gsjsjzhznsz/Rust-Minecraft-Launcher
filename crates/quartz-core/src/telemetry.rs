@@ -121,12 +121,285 @@ fn common_fields() -> serde_json::Map<String, Value> {
     m
 }
 
-fn environment_obj() -> Value {
-    json!({
-        "device": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
+#[derive(Debug, Clone)]
+struct PlatformEnv {
+    device: String,
+    device_model: Option<String>,
+    os: String,
+    os_version: Option<String>,
+    ram_mb: Option<u64>,
+}
+
+/// 将常见 Apple 硬件标识符映射为可读型号名称（未知新型号原样保留，如 `iPhone18,2`）。
+pub fn friendly_apple_device_name(machine: &str) -> String {
+    let m = machine.trim();
+    let label = match m {
+        "iPhone12,1" => Some("iPhone 11"),
+        "iPhone12,3" => Some("iPhone 11 Pro"),
+        "iPhone12,5" => Some("iPhone 11 Pro Max"),
+        "iPhone12,8" => Some("iPhone SE (2nd gen)"),
+        "iPhone13,1" => Some("iPhone 12 mini"),
+        "iPhone13,2" => Some("iPhone 12"),
+        "iPhone13,3" => Some("iPhone 12 Pro"),
+        "iPhone13,4" => Some("iPhone 12 Pro Max"),
+        "iPhone14,2" => Some("iPhone 13 Pro"),
+        "iPhone14,3" => Some("iPhone 13 Pro Max"),
+        "iPhone14,4" => Some("iPhone 13 mini"),
+        "iPhone14,5" => Some("iPhone 13"),
+        "iPhone14,6" => Some("iPhone SE (3rd gen)"),
+        "iPhone14,7" => Some("iPhone 14"),
+        "iPhone14,8" => Some("iPhone 14 Plus"),
+        "iPhone15,2" => Some("iPhone 14 Pro"),
+        "iPhone15,3" => Some("iPhone 14 Pro Max"),
+        "iPhone15,4" => Some("iPhone 15"),
+        "iPhone15,5" => Some("iPhone 15 Plus"),
+        "iPhone16,1" => Some("iPhone 15 Pro"),
+        "iPhone16,2" => Some("iPhone 15 Pro Max"),
+        "iPhone17,1" => Some("iPhone 16 Pro"),
+        "iPhone17,2" => Some("iPhone 16 Pro Max"),
+        "iPhone17,3" => Some("iPhone 16"),
+        "iPhone17,4" => Some("iPhone 16 Plus"),
+        "iPhone17,5" => Some("iPhone 16e"),
+        "iPhone18,1" => Some("iPhone 17 Pro"),
+        "iPhone18,2" => Some("iPhone 17 Pro Max"),
+        "iPhone18,3" => Some("iPhone 17"),
+        "iPhone18,4" => Some("iPhone 17 Air"),
+        "iPad13,4" | "iPad13,5" | "iPad13,6" | "iPad13,7" => Some("iPad Pro 11-inch (3rd gen)"),
+        "iPad13,8" | "iPad13,9" | "iPad13,10" | "iPad13,11" => Some("iPad Pro 12.9-inch (5th gen)"),
+        "iPad13,16" | "iPad13,17" => Some("iPad Air (5th gen)"),
+        "iPad13,18" | "iPad13,19" => Some("iPad (10th gen)"),
+        "iPad14,1" | "iPad14,2" => Some("iPad mini (6th gen)"),
+        "iPad14,3" | "iPad14,4" => Some("iPad Pro 11-inch (4th gen)"),
+        "iPad14,5" | "iPad14,6" => Some("iPad Pro 12.9-inch (6th gen)"),
+        "iPad14,8" | "iPad14,9" => Some("iPad Air 11-inch (M2)"),
+        "iPad14,10" | "iPad14,11" => Some("iPad Air 13-inch (M2)"),
+        "iPad16,1" | "iPad16,2" => Some("iPad mini (A17 Pro)"),
+        "iPad16,3" | "iPad16,4" => Some("iPad Pro 11-inch (M4)"),
+        "iPad16,5" | "iPad16,6" => Some("iPad Pro 13-inch (M4)"),
+        _ => None,
+    };
+    match label {
+        Some(name) => format!("{name} ({m})"),
+        None => m.to_string(),
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn sysctl_string(name: &str) -> Option<String> {
+    let cname = std::ffi::CString::new(name).ok()?;
+    let mut len: libc::size_t = 0;
+    let rc = unsafe {
+        libc::sysctlbyname(
+            cname.as_ptr(),
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 || len > 512 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    let rc2 = unsafe {
+        libc::sysctlbyname(
+            cname.as_ptr(),
+            buf.as_mut_ptr() as *mut libc::c_void,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc2 != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn sysctl_u64(name: &str) -> Option<u64> {
+    let cname = std::ffi::CString::new(name).ok()?;
+    let mut val: u64 = 0;
+    let mut len: libc::size_t = std::mem::size_of::<u64>();
+    let rc = unsafe {
+        libc::sysctlbyname(
+            cname.as_ptr(),
+            (&mut val as *mut u64) as *mut libc::c_void,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && len == std::mem::size_of::<u64>()).then_some(val)
+}
+
+#[cfg(target_os = "android")]
+fn android_sysprop(key: &str) -> Option<String> {
+    extern "C" {
+        fn __system_property_get(name: *const libc::c_char, value: *mut libc::c_char) -> libc::c_int;
+    }
+    let ckey = std::ffi::CString::new(key).ok()?;
+    let mut buf = [0u8; 128];
+    let n = unsafe { __system_property_get(ckey.as_ptr(), buf.as_mut_ptr() as *mut libc::c_char) };
+    if n <= 0 {
+        return None;
+    }
+    let len = (n as usize).min(buf.len());
+    let s = String::from_utf8_lossy(&buf[..len]).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn proc_mem_total_mb() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024);
+        }
+    }
+    None
+}
+
+fn detect_platform_env() -> &'static PlatformEnv {
+    static CACHED: std::sync::OnceLock<PlatformEnv> = std::sync::OnceLock::new();
+    CACHED.get_or_init(|| {
+        #[cfg(target_os = "ios")]
+        {
+            // iOS 沙盒下 sysctlbyname("hw.machine") 返回真实硬件代号（如 iPhone16,2 / iPad14,5）；
+            // 模拟器下可能返回 arm64/x86_64，回退 SIMULATOR_MODEL_IDENTIFIER。
+            let raw_model = sysctl_string("hw.machine")
+                .filter(|m| m != "arm64" && m != "x86_64")
+                .or_else(|| std::env::var("SIMULATOR_MODEL_IDENTIFIER").ok().filter(|s| !s.is_empty()))
+                .or_else(|| sysctl_string("hw.model"));
+            let device = raw_model
+                .as_deref()
+                .map(friendly_apple_device_name)
+                .unwrap_or_else(|| format!("ios-{}", std::env::consts::ARCH));
+            let os_ver = sysctl_string("kern.osproductversion")
+                .or_else(|| sysctl_string("kern.osrelease"));
+            let is_ipad = raw_model
+                .as_deref()
+                .map(|m| m.starts_with("iPad"))
+                .unwrap_or(false);
+            let os_prefix = if is_ipad { "iPadOS" } else { "iOS" };
+            let os = match &os_ver {
+                Some(v) => format!("{os_prefix} {v}"),
+                None => os_prefix.to_string(),
+            };
+            let ram_mb = sysctl_u64("hw.memsize").map(|b| b / (1024 * 1024));
+            return PlatformEnv {
+                device,
+                device_model: raw_model,
+                os,
+                os_version: os_ver,
+                ram_mb,
+            };
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let raw_model = sysctl_string("hw.model");
+            let device = raw_model
+                .clone()
+                .unwrap_or_else(|| format!("macos-{}", std::env::consts::ARCH));
+            let os_ver = sysctl_string("kern.osproductversion")
+                .or_else(|| sysctl_string("kern.osrelease"));
+            let os = match &os_ver {
+                Some(v) => format!("macOS {v}"),
+                None => "macOS".to_string(),
+            };
+            let ram_mb = sysctl_u64("hw.memsize").map(|b| b / (1024 * 1024));
+            return PlatformEnv {
+                device,
+                device_model: raw_model,
+                os,
+                os_version: os_ver,
+                ram_mb,
+            };
+        }
+
+        #[cfg(target_os = "android")]
+        {
+            let brand = android_sysprop("ro.product.brand");
+            let model = android_sysprop("ro.product.model");
+            let device = match (&brand, &model) {
+                (Some(b), Some(m)) if !m.to_ascii_lowercase().starts_with(&b.to_ascii_lowercase()) => {
+                    format!("{b} {m}")
+                }
+                (_, Some(m)) => m.clone(),
+                _ => format!("android-{}", std::env::consts::ARCH),
+            };
+            let os_ver = android_sysprop("ro.build.version.release");
+            let os = match &os_ver {
+                Some(v) => format!("Android {v}"),
+                None => "Android".to_string(),
+            };
+            let ram_mb = proc_mem_total_mb();
+            return PlatformEnv {
+                device,
+                device_model: model,
+                os,
+                os_version: os_ver,
+                ram_mb,
+            };
+        }
+
+        #[cfg(not(any(target_os = "ios", target_os = "macos", target_os = "android")))]
+        {
+            #[cfg(target_os = "linux")]
+            let (os, os_ver, ram_mb) = {
+                let pretty = std::fs::read_to_string("/etc/os-release")
+                    .ok()
+                    .and_then(|t| {
+                        t.lines().find_map(|l| {
+                            l.strip_prefix("PRETTY_NAME=")
+                                .map(|v| v.trim().trim_matches('"').to_string())
+                        })
+                    });
+                let ver = std::fs::read_to_string("/etc/os-release")
+                    .ok()
+                    .and_then(|t| {
+                        t.lines().find_map(|l| {
+                            l.strip_prefix("VERSION_ID=")
+                                .map(|v| v.trim().trim_matches('"').to_string())
+                        })
+                    });
+                (pretty.unwrap_or_else(|| "Linux".to_string()), ver, proc_mem_total_mb())
+            };
+            #[cfg(not(target_os = "linux"))]
+            let (os, os_ver, ram_mb): (String, Option<String>, Option<u64>) =
+                (std::env::consts::OS.to_string(), None, None);
+
+            PlatformEnv {
+                device: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+                device_model: None,
+                os,
+                os_version: os_ver,
+                ram_mb,
+            }
+        }
     })
+}
+
+fn environment_obj() -> Value {
+    let env = detect_platform_env();
+    let mut obj = serde_json::Map::new();
+    obj.insert("device".into(), json!(env.device));
+    if let Some(m) = &env.device_model {
+        obj.insert("deviceModel".into(), json!(m));
+    }
+    obj.insert("os".into(), json!(env.os));
+    if let Some(v) = &env.os_version {
+        obj.insert("osVersion".into(), json!(v));
+    }
+    obj.insert("arch".into(), json!(std::env::consts::ARCH));
+    if let Some(ram) = env.ram_mb {
+        obj.insert("ramMB".into(), json!(ram));
+    }
+    Value::Object(obj)
 }
 
 /// 严格白名单设置快照：仅含非敏感布尔/数值/档位字符串，绝不包含密钥、账号或路径。
@@ -359,5 +632,22 @@ mod tests {
             None => std::env::remove_var("QUARTZ_HOME"),
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn apple_device_names_and_environment_fields_are_populated() {
+        assert_eq!(
+            friendly_apple_device_name("iPhone16,2"),
+            "iPhone 15 Pro Max (iPhone16,2)"
+        );
+        assert_eq!(
+            friendly_apple_device_name("iPad16,5"),
+            "iPad Pro 13-inch (M4) (iPad16,5)"
+        );
+        assert_eq!(friendly_apple_device_name("iPhone99,1"), "iPhone99,1");
+        let env = environment_obj();
+        assert!(!env["device"].as_str().unwrap_or("").is_empty());
+        assert!(!env["os"].as_str().unwrap_or("").is_empty());
+        assert_eq!(env["arch"], std::env::consts::ARCH);
     }
 }

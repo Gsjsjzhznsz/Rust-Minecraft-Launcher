@@ -1032,7 +1032,7 @@ pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, Strin
     }
     if !pruned_ids.is_empty() {
         for ghost_id in &pruned_ids {
-            let _ = store.delete(ghost_id);
+            let _ = store.delete_record_only(ghost_id);
         }
         let mut s = settings::load();
         if s.selected_instance
@@ -1055,6 +1055,52 @@ pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, Strin
         .dismissed_versions
         .into_iter()
         .collect();
+
+    // 收集所有已存在实例（含整合包与加载器实例）通过 inheritsFrom / mc_version / loader 依赖的底层版本目录。
+    // 这些目录只是被继承的基版本/加载器依赖，若不在 have 中则不应作为独立“幽灵实例”被自动导入。
+    let mut inherited_ancestors: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let collect_inherits = |start_id: &str, out: &mut std::collections::HashSet<String>| {
+        let mut cur = start_id.to_string();
+        for _ in 0..8 {
+            let dir = paths::version_dir(&cur);
+            let Some(jp) = paths::find_version_json(&dir) else {
+                break;
+            };
+            let Ok(text) = std::fs::read_to_string(&jp) else {
+                break;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+                break;
+            };
+            let Some(parent) = val
+                .get("inheritsFrom")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != cur)
+            else {
+                break;
+            };
+            if !out.insert(parent.to_string()) {
+                break;
+            }
+            cur = parent.to_string();
+        }
+    };
+    for inst in &active_existing {
+        collect_inherits(&inst.id, &mut inherited_ancestors);
+        if !inst.mc_version.is_empty() && inst.mc_version != inst.id {
+            inherited_ancestors.insert(inst.mc_version.clone());
+        }
+        if let Some(loader) = &inst.loader {
+            if let Some(lvid) = find_installed_loader_version(&inst.mc_version, loader) {
+                if lvid != inst.id {
+                    inherited_ancestors.insert(lvid.clone());
+                    collect_inherits(&lvid, &mut inherited_ancestors);
+                }
+            }
+        }
+    }
+
     let vdir = paths::versions_dir();
     let mut imported: Vec<instance::Instance> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&vdir) {
@@ -1071,7 +1117,10 @@ pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, Strin
             let Some(json_path) = paths::find_version_json(&dir) else {
                 continue;
             };
-            if have.contains(&name) || dismissed.contains(&name) {
+            if have.contains(&name)
+                || dismissed.contains(&name)
+                || inherited_ancestors.contains(&name)
+            {
                 continue;
             }
             // 支持 Fabric/Quilt/Forge/NeoForge/OptiFine 继承型、patches[] 合并型、重命名原版目录与旧版 Forge

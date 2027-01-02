@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 pub const MINECRAFT_GAME_ID: &str = "432";
 /// CurseForge 官方 API（需 x-api-key）。
 pub const OFFICIAL_API: &str = "https://api.curseforge.com/v1";
-/// MCIM 公共镜像（免 key；mcim-rust-api 项目的 CurseForge 代理）。
+/// CurseTools 公共免 Key 镜像（CurseForge REST API v1 全接口兼容，响应快且稳定）。
+pub const CURSE_TOOLS_API: &str = "https://api.curse.tools/v1";
+/// MCIM 公共镜像（免 key 备用；mcim-rust-api 项目的 CurseForge 代理）。
 pub const MCIM_API: &str = "https://mod.mcimirror.top/curseforge/v1";
 /// MCIM CDN（替换 forgecdn 宿主）。
 pub use crate::mirror::MCIM_CDN;
@@ -113,20 +115,24 @@ pub fn loader_code_for(loader: &str) -> Option<i64> {
 }
 
 /// 按设置档位与 Key 状态返回 API 基址候选：
-/// - 无有效 Key（Prisma2 Task162/171）：强制走免 Key MCIM 镜像（官方无 key 必 403）；
-/// - 有有效 Key：`official` 仅官方，`auto`/`mirror` 返回镜像 + 官方供健康择优/竞速。
+/// - 无有效 Key：优先免 Key `CURSE_TOOLS_API`，并以 `MCIM_API` 作降级备选（官方无 key 必 403）；
+/// - 有有效 Key：`official` 优先官方并保留 `CURSE_TOOLS_API` 兜底；`auto`/`mirror` 依次尝试免 Key 镜像、官方、MCIM。
 pub fn api_bases() -> Vec<String> {
     let has_key = configured_api_key().is_some();
     let addon_source = crate::settings::load()
         .addon_source
         .unwrap_or_else(|| "auto".into());
     if !has_key {
-        return vec![MCIM_API.to_string()];
+        return vec![CURSE_TOOLS_API.to_string(), MCIM_API.to_string()];
     }
     if addon_source == "official" {
-        vec![OFFICIAL_API.to_string()]
+        vec![OFFICIAL_API.to_string(), CURSE_TOOLS_API.to_string()]
     } else {
-        vec![MCIM_API.to_string(), OFFICIAL_API.to_string()]
+        vec![
+            CURSE_TOOLS_API.to_string(),
+            OFFICIAL_API.to_string(),
+            MCIM_API.to_string(),
+        ]
     }
 }
 
@@ -324,26 +330,34 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     let bases = crate::mirror::order_by_health(api_bases());
     let mut last_err: Option<Error> = None;
 
-    let single_candidate = bases.len() <= 1;
-    for base in bases {
-        if base.starts_with(OFFICIAL_API) && key.is_none() {
-            last_err = Some(Error::Other("未配置 CurseForge API Key".into()));
+    // 过滤无 key 时的官方源；若剩余候选全部处于冷却期，不全部跳过，强制探测排在最前的候选以允许恢复。
+    let eligible: Vec<String> = bases
+        .into_iter()
+        .filter(|b| !(b.starts_with(OFFICIAL_API) && key.is_none()))
+        .collect();
+    if eligible.is_empty() {
+        return Err(Error::Other("CurseForge 请求失败：无可用候选源".into()));
+    }
+    let all_cooling = eligible.iter().all(|b| crate::mirror::is_host_cooling(b));
+    let single_candidate = eligible.len() <= 1;
+
+    for base in eligible {
+        if !single_candidate && !all_cooling && crate::mirror::is_host_cooling(&base) {
             continue;
         }
-        // 多候选时跳过冷却源；免 Key 仅 MCIM 单候选时不自我熔断，允许用户重试立即生效。
-        if !single_candidate && crate::mirror::is_host_cooling(&base) {
-            continue;
-        }
-        // MCIM 冷启动在跨网/VPN 下偶发 5-10 秒（已开启 gzip 压缩）；单候选给足 15s 超时。
-        let timeout_secs = if base == MCIM_API { 15 } else { 8 };
+        // 主源给 12s；MCIM 近期易 522/超时，作为备选时 6s 快速失败避免拖慢切换。
+        let timeout_secs = if base == MCIM_API && !single_candidate {
+            6
+        } else {
+            12
+        };
         match fetch_once::<T>(client, &base, path, query, key.as_deref(), timeout_secs).await {
             Ok((parsed, rtt_ms)) => {
                 crate::mirror::record_host_rtt(&base, rtt_ms);
                 return Ok(parsed);
             }
             Err((err, is_gateway_transient)) => {
-                // Prisma2 Task169：MCIM 网关瞬态 500 或连接抖动自动重试一次
-                let should_retry = is_gateway_transient || (base == MCIM_API && single_candidate);
+                let should_retry = is_gateway_transient || single_candidate;
                 if should_retry {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     match fetch_once::<T>(client, &base, path, query, key.as_deref(), timeout_secs)
@@ -475,29 +489,36 @@ pub async fn versions(
     Ok(resp.data)
 }
 
-/// 单文件详情（用于依赖按 fileID 解析）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct CfSingleFileResp {
+    #[serde(default)]
+    data: CfFile,
+}
+
+/// 单文件详情（用于依赖按 fileID 解析；CF REST v1 `/mods/{id}/files/{fileId}` 返回单对象 `{"data": CfFile}`）。
 pub async fn file_detail(
     client: &reqwest::Client,
     project_id: i64,
     file_id: i64,
 ) -> Result<CfFile> {
-    let resp: CfFileResp =
+    let resp: CfSingleFileResp =
         get_json(client, &format!("/mods/{project_id}/files/{file_id}"), &[]).await?;
-    resp.data
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::Other("文件不存在".into()))
+    if resp.data.id == 0 && resp.data.downloadUrl.is_empty() && resp.data.fileName.is_empty() {
+        return Err(Error::Other("文件不存在".into()));
+    }
+    Ok(resp.data)
 }
 
 // ---------------------------------------------------------------------------
 // 下载与安装
 // ---------------------------------------------------------------------------
 
-/// forgecdn 宿主（edge / mediafilez / media）→ MCIM CDN，失败回退原始官方 CDN。
+/// forgecdn 宿主（edge / mediafilez / media）：优先官方直连 CDN，失败时回退 MCIM CDN。
+/// （MCIM CDN 近期偶发 522/超时，优先官方 CDN 可避免每次下载卡等超时。）
 pub fn map_mcim_mirror(url: &str) -> Vec<String> {
     for host in FORGECDN_HOSTS {
         if let Some(rest) = url.strip_prefix(host) {
-            return vec![format!("{MCIM_CDN}{rest}"), url.to_string()];
+            return vec![url.to_string(), format!("{MCIM_CDN}{rest}")];
         }
     }
     vec![url.to_string()]
@@ -745,10 +766,18 @@ mod tests {
         for host in FORGECDN_HOSTS {
             let u = format!("{host}/files/4000/100/mod.jar");
             let urls = map_mcim_mirror(&u);
-            assert_eq!(urls[0], "https://mod.mcimirror.top/files/4000/100/mod.jar");
-            assert_eq!(urls[1], u);
+            assert_eq!(urls[0], u);
+            assert_eq!(urls[1], "https://mod.mcimirror.top/files/4000/100/mod.jar");
         }
         let other = "https://other.example.com/file.jar";
         assert_eq!(map_mcim_mirror(other), vec![other.to_string()]);
+    }
+
+    #[test]
+    fn single_file_response_deserializes_object_data() {
+        let raw = r#"{"data":{"id":5846880,"fileName":"jei.jar","downloadUrl":"https://edge.forgecdn.net/files/5846/880/jei.jar"}}"#;
+        let parsed: CfSingleFileResp = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.data.id, 5846880);
+        assert_eq!(parsed.data.fileName, "jei.jar");
     }
 }

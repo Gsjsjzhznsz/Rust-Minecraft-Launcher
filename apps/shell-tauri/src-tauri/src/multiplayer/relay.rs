@@ -259,13 +259,19 @@ fn append_optimized_flags_toml(toml: &mut String) {
     // - data_compress_algo = 2：Zstd 压缩减少区块传输流量
     // - multi_thread：多线程转发
     // - disable_p2p = false：优先 P2P 直连，NAT 不通时自动回退中继
+    // 关键兼容修复：本仓 EasyTier 未启用 kcp（kcp-sys 依赖 bindgen/libclang，不适合 iOS/Android 交叉编译），
+    // 若不显式设置 disable_kcp_input = true，EasyTier 会默认广播 kcp_input = true，导致开启 KCP 的
+    // HMCL / FCL / ZL2 / 官方陶瓦把 TCP 流量封装成 KCP 发往 Quartz 造成协议黑洞断连。
+    // 显式关闭 KCP 输入与代理后，对端会自动回退标准 smoltcp/TCP 通道，实现 100% 跨启动器互通。
     toml.push_str(
         "\n[flags]\n\
          no_tun = true\n\
          use_smoltcp = true\n\
          disable_p2p = false\n\
          latency_first = true\n\
-         enable_kcp_proxy = true\n\
+         enable_kcp_proxy = false\n\
+         disable_kcp_input = true\n\
+         disable_relay_kcp = true\n\
          data_compress_algo = 2\n\
          multi_thread = true\n",
     );

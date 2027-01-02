@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MP_VERSION: &str = "2.6.4 (Rust 用户态内置 · KCP+Zstd)";
+const MP_VERSION: &str = "2.6.4 (Rust 用户态内置 · Zstd)";
 const LOG_FILE: &str = "easytier.log";
 const TAIL_LINES: usize = 16;
 
@@ -467,7 +467,7 @@ fn spawn_instance_with_toml(
     }
 
     append_log(&format!(
-        "[quartz] EasyTier 用户态核心已就绪（no-tun + smoltcp + KCP + Zstd，{relay_count} 节点冗余），本机端口 127.0.0.1:{local_port}"
+        "[quartz] EasyTier 用户态核心已就绪（no-tun + smoltcp + Zstd，{relay_count} 节点冗余），本机端口 127.0.0.1:{local_port}"
     ));
 
     // 5 秒心跳线程：刷新状态快照 + 对本机 MC 端口执行 0xFE -> 0xFF 真实探活
@@ -762,6 +762,32 @@ fn spawn_terracotta_guest_handshake(
             append_log("[quartz] ERROR: 动态添加 MC 游戏端口转发失败");
             return;
         }
+        // 尽力追加 IPv6 本地环回转发（对齐官方陶瓦，兼容将 localhost 解析为 ::1 的客户端）
+        let _ = MP_RUNTIME.block_on(patch_add_port_forwards(
+            &inst,
+            vec![
+                (
+                    SocketAddr::from(std::net::SocketAddrV6::new(
+                        std::net::Ipv6Addr::LOCALHOST,
+                        guest_local_port,
+                        0,
+                        0,
+                    )),
+                    SocketAddr::from(SocketAddrV4::new(host_ip, remote_mc_port)),
+                    SocketType::Tcp,
+                ),
+                (
+                    SocketAddr::from(std::net::SocketAddrV6::new(
+                        std::net::Ipv6Addr::LOCALHOST,
+                        guest_local_port,
+                        0,
+                        0,
+                    )),
+                    SocketAddr::from(SocketAddrV4::new(host_ip, remote_mc_port)),
+                    SocketType::Udp,
+                ),
+            ],
+        ));
 
         // 5) 更新会话端口并开启本地局域网广播（让游戏「多人游戏」列表自动刷出房间）
         let lan_ok = spawn_lan_broadcaster(guest_local_port, invite_code.clone(), generation);
@@ -783,14 +809,25 @@ fn spawn_terracotta_guest_handshake(
             "[quartz] 陶瓦握手成功！MC 端口转发已就绪：127.0.0.1:{guest_local_port} -> {host_ip}:{remote_mc_port} (TCP+UDP)"
         ));
 
-        // 6) 每 5 秒发送 c:player_ping，让 HMCL / FCL / ZL2 / 陶瓦 房主保持访客在线状态
+        // 6) 每 5 秒发送 c:player_ping，让 HMCL / FCL / ZL2 / 陶瓦 房主保持访客在线状态（断线自动重连）
         let machine_id = scaffolding::local_machine_id();
         let vendor = format!("Quartz Launcher {}", env!("CARGO_PKG_VERSION"));
         loop {
             if !is_still_mine() {
                 break;
             }
-            let _ = client.send_player_ping(&machine_id, "Quartz Guest", &vendor);
+            if !client.send_player_ping(&machine_id, "Quartz Guest", &vendor) {
+                if let Ok(mut reconnected) = ScaffoldingClient::connect(
+                    IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    local_scaff_port,
+                    Duration::from_secs(4),
+                ) {
+                    if reconnected.verify_ping() {
+                        client = reconnected;
+                        let _ = client.send_player_ping(&machine_id, "Quartz Guest", &vendor);
+                    }
+                }
+            }
             std::thread::sleep(Duration::from_secs(5));
         }
     });

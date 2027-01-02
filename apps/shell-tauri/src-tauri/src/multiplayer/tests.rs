@@ -138,7 +138,8 @@ fn host_and_guest_optimized_toml_parse_cleanly() {
     let host_flags = host_loader.get_flags();
     assert!(host_flags.no_tun);
     assert!(host_flags.latency_first);
-    assert!(host_flags.enable_kcp_proxy);
+    assert!(!host_flags.enable_kcp_proxy);
+    assert!(host_flags.disable_kcp_input);
     assert!(host_flags.multi_thread);
 
     let guest_cfg = MpConfig {
@@ -154,7 +155,8 @@ fn host_and_guest_optimized_toml_parse_cleanly() {
     let guest_loader = TomlConfigLoader::new_from_str(&guest_toml).expect("guest toml valid");
     let guest_flags = guest_loader.get_flags();
     assert!(guest_flags.latency_first);
-    assert!(guest_flags.enable_kcp_proxy);
+    assert!(!guest_flags.enable_kcp_proxy);
+    assert!(guest_flags.disable_kcp_input);
 }
 
 #[test]

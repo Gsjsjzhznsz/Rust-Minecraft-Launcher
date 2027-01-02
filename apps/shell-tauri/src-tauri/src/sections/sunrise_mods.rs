@@ -291,6 +291,10 @@ pub(crate) fn spawn_modpack_install(
         }
         .await;
         if let Err(e) = &result {
+            // 若整合包安装尚未写入可启动的 <pack_id>.json 就失败，清理半成品登记记录，避免残留无法启动的幽灵实例。
+            if !paths::version_json(&inst.id).is_file() {
+                let _ = instances_store().delete_record_only(&inst.id);
+            }
             let _ = app.emit(
                 "mrpack://progress",
                 &instance::DownloadProgress {
