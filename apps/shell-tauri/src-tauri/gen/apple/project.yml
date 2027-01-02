@@ -112,6 +112,12 @@ targets:
         # iPadOS 14+ 硬件键鼠/触控板（GCMouse + prefersPointerLocked）与 MFi/Xbox/DualSense 手柄声明
         UIApplicationSupportsIndirectInputEvents: true
         GCSupportsControllerUserInteraction: true
+        # iOS 18+ 系统游戏模式与 iPhone ProMotion 120Hz 高刷解锁（对齐 Prisma Ⅱ）
+        GCSupportsGameMode: true
+        CADisableMinimumFrameDurationOnPhone: true
+        # 后台音频保活：联机时切去微信/QQ 复制分享联机码不断开 EasyTier 隧道
+        UIBackgroundModes:
+          - audio
         GCSupportedGameControllers:
           - ProfileName: ExtendedGamepad
           - ProfileName: MicroGamepad

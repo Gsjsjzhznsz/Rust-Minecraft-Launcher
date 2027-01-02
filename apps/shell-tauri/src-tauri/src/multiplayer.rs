@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io::{Read, Write};
 use std::mem::MaybeUninit;
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -87,6 +87,30 @@ static MP_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// 房主「等待游戏开放局域网自动建房」扫描器状态。
 static HOST_SCANNING: AtomicBool = AtomicBool::new(false);
 static HOST_SCAN_GEN: AtomicU64 = AtomicU64::new(0);
+
+// iOS 后台联机静音音频保活（对齐 Prisma Ⅱ SilentAudioPlayer，实现位于 QuartzLifecycle.m）。
+// 联机会话或自动等待扫描期间保持音频会话活跃，避免切换至微信/QQ 分享联机码时被系统挂起断连。
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn quartz_ios_mp_keepalive_start();
+    fn quartz_ios_mp_keepalive_stop();
+}
+
+#[inline]
+fn ios_keepalive_start() {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        quartz_ios_mp_keepalive_start();
+    }
+}
+
+#[inline]
+fn ios_keepalive_stop() {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        quartz_ios_mp_keepalive_stop();
+    }
+}
 
 fn mp_dir() -> PathBuf {
     paths::runtime_dir().join("multiplayer")
@@ -314,6 +338,112 @@ pub async fn refresh_remote_relay_nodes() -> Vec<String> {
     fetched
 }
 
+/// 解析 EasyTier 节点 URI 为 `(scheme, host, port)`，用于并发可达性预检。
+fn parse_relay_uri(uri: &str) -> Option<(String, String, u16)> {
+    let trimmed = uri.trim();
+    let (scheme_raw, rest) = trimmed.split_once("://")?;
+    let scheme = scheme_raw.to_ascii_lowercase();
+    let authority = rest.split('/').next()?.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let default_port = match scheme.as_str() {
+        "https" | "wss" => 443,
+        "http" | "ws" => 80,
+        _ => 11010,
+    };
+    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (ipv6_host, tail) = after_bracket.split_once(']')?;
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        (ipv6_host.to_string(), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        match p.parse::<u16>() {
+            Ok(port) if port > 0 => (h.to_string(), port),
+            _ => (authority.to_string(), default_port),
+        }
+    } else {
+        (authority.to_string(), default_port)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host, port))
+}
+
+/// 探测单个中继节点是否在超时内可达（TCP/HTTP/HTTPS/WS 走非阻塞 TCP 握手，UDP/WG 校验 DNS 解析）。
+fn probe_single_relay_peer(uri: &str, timeout: Duration) -> bool {
+    let Some((scheme, host, port)) = parse_relay_uri(uri) else {
+        return false;
+    };
+    let Ok(addrs_iter) = (host.as_str(), port).to_socket_addrs() else {
+        return false;
+    };
+    let addrs: Vec<_> = addrs_iter.take(3).collect();
+    if addrs.is_empty() {
+        return false;
+    }
+    if scheme == "udp" || scheme == "wg" {
+        return true;
+    }
+    for addr in addrs {
+        if TcpStream::connect_timeout(&addr, timeout).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// 并发预检全部中继节点（参考 Prisma Ⅱ TerracottaManager Task223/255）：
+/// - 所有节点在独立线程中并发探测，总耗时不超过单次 `timeout`（默认 2 秒）；
+/// - 只要有任意 1 个节点可达，立即放行并将可达节点排在最前面优先连接；
+/// - 若所有节点全部不可达，立即快速失败并给出明确中文排查提示，避免用户干等 15-30 秒。
+pub fn precheck_relay_peers(peers: &[String], timeout: Duration) -> Result<(Vec<String>, usize), String> {
+    if peers.is_empty() {
+        return Err("未配置任何中继节点".into());
+    }
+    let results: Vec<(usize, bool)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = peers
+            .iter()
+            .enumerate()
+            .map(|(idx, uri)| {
+                let uri = uri.as_str();
+                scope.spawn(move || (idx, probe_single_relay_peer(uri, timeout)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or((usize::MAX, false)))
+            .collect()
+    });
+
+    let mut reachable = Vec::new();
+    let mut unreachable = Vec::new();
+    for (idx, ok) in results {
+        if let Some(uri) = peers.get(idx) {
+            if ok {
+                reachable.push(uri.clone());
+            } else {
+                unreachable.push(uri.clone());
+            }
+        }
+    }
+
+    let reachable_count = reachable.len();
+    if reachable_count == 0 {
+        return Err(format!(
+            "无法连接任何公共中继节点（已并发探测 {} 个节点均超时或不可达），请检查网络连接、关闭干扰代理或更换自定义中继节点",
+            peers.len()
+        ));
+    }
+
+    // 可达节点优先排前，其余节点仍保留作为后续断线重连备选
+    reachable.extend(unreachable);
+    Ok((reachable, reachable_count))
+}
+
 fn checksum4(room_id: u32, port: u16) -> u8 {
     let mut x = (room_id ^ ((port as u32) << 4) ^ 0x5A3C9) & 0xF_FFFF;
     let mut acc = 0u8;
@@ -474,27 +604,95 @@ pub fn probe_lan_multicast_once(timeout: Duration) -> Option<(u16, String)> {
     None
 }
 
+fn parse_port_after(tail: &str, max_skip_chars: usize) -> Option<u16> {
+    let mut skipped = 0usize;
+    let mut iter = tail.chars().peekable();
+    while let Some(&c) = iter.peek() {
+        if c.is_ascii_digit() {
+            break;
+        }
+        if skipped >= max_skip_chars {
+            return None;
+        }
+        iter.next();
+        skipped += 1;
+    }
+    let digits: String = iter.take_while(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 2 || digits.len() > 5 {
+        return None;
+    }
+    let port = digits.parse::<u16>().ok()?;
+    (port > 0).then_some(port)
+}
+
+/// 匹配 `"hosted on 0.0.0.0:54321"` / `"hosted on *:54321"` 等 IP/通配符加端口格式。
+fn parse_port_from_host_colon(tail: &str) -> Option<u16> {
+    let trimmed = tail.trim_start();
+    let mut chars = trimmed.chars().peekable();
+    let mut host_len = 0usize;
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() || c == '.' || c == '*' {
+            chars.next();
+            host_len += 1;
+        } else {
+            break;
+        }
+    }
+    if host_len == 0 {
+        return None;
+    }
+    match chars.next() {
+        Some(':') | Some('：') => {
+            let rest: String = chars.collect();
+            parse_port_after(&rest, 2)
+        }
+        _ => None,
+    }
+}
+
 /// 从 Minecraft `latest.log` 内容中提取最近一次「对局域网开放」的端口号。
+/// 全面覆盖 MC 1.x–26.x 英文、简体中文、繁体中文及 IP:端口格式（对齐 Prisma Ⅱ LanPortDetector Task251）。
 pub fn extract_lan_port_from_log(log_text: &str) -> Option<u16> {
     for line in log_text.lines().rev() {
-        for marker in [
-            "Local game hosted on port ",
-            "本地游戏已在端口 ",
-            "Started serving on ",
-            "LAN server started on port ",
+        // 1) 简体/繁体中文实机日志格式（含 MC 26.x 聊天行「此世界现已对局域网开放。端口号为[65488]」）
+        for (marker, max_skip) in [
+            ("端口号为", 4),
+            ("本地游戏已在端口", 4),
+            ("本機遊戲已在連接埠", 4),
+            ("本機遊戲已在端口", 4),
+            ("已在連接埠", 4),
+            ("已在端口", 4),
+            ("现已对局域网开放", 12),
         ] {
             if let Some(idx) = line.find(marker) {
                 let tail = &line[idx + marker.len()..];
-                let digits: String = tail
-                    .chars()
-                    .skip_while(|c| !c.is_ascii_digit())
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect();
-                if let Ok(port) = digits.parse::<u16>() {
-                    if port > 0 {
-                        return Some(port);
-                    }
+                if let Some(port) = parse_port_after(tail, max_skip) {
+                    return Some(port);
                 }
+            }
+        }
+
+        // 2) 英文日志格式（大小写不敏感，含 MC 26.x "Published LAN server on port 65488"）
+        let lower = line.to_ascii_lowercase();
+        for (marker, max_skip) in [
+            ("published lan server on port", 6),
+            ("local game hosted on port", 6),
+            ("lan server started on port", 6),
+            ("started serving on", 6),
+        ] {
+            if let Some(idx) = lower.find(marker) {
+                let tail = &lower[idx + marker.len()..];
+                if let Some(port) = parse_port_after(tail, max_skip) {
+                    return Some(port);
+                }
+            }
+        }
+
+        // 3) IP/通配符格式："Local game hosted on 0.0.0.0:54321" / "hosted on *:54321"
+        if let Some(idx) = lower.find("hosted on ") {
+            let tail = &lower[idx + "hosted on ".len()..];
+            if let Some(port) = parse_port_from_host_colon(tail) {
+                return Some(port);
             }
         }
     }
@@ -895,6 +1093,8 @@ fn spawn_instance_with_toml(
             msg
         })?;
 
+    ios_keepalive_start();
+
     let generation = MP_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let invite_code_for_broadcast = room
         .as_ref()
@@ -987,6 +1187,14 @@ fn spawn_instance_with_toml(
 pub fn cancel_host_auto_scan() {
     HOST_SCAN_GEN.fetch_add(1, Ordering::SeqCst);
     HOST_SCANNING.store(false, Ordering::SeqCst);
+    let has_active = ACTIVE_INST
+        .lock()
+        .ok()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    if !has_active {
+        ios_keepalive_stop();
+    }
 }
 
 /// 房主进入「等待游戏开放局域网自动建房」模式（参考 Terracotta `HostScanning`）：
@@ -999,6 +1207,7 @@ pub fn start_host_auto_scan(
     let _ = stop();
     let scan_gen = HOST_SCAN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     HOST_SCANNING.store(true, Ordering::SeqCst);
+    ios_keepalive_start();
     append_log("[quartz] 已开启自动等待开房：正在监听局域网组播 224.0.2.60:4445 与游戏日志…");
 
     std::thread::spawn(move || {
@@ -1046,7 +1255,8 @@ pub fn create_room(
         .or_else(|| detect_lan_port(instance_id).port)
         .unwrap_or(25565);
 
-    let relay_peers = resolve_relay_peers(relay_peer.as_deref(), true);
+    let resolved_peers = resolve_relay_peers(relay_peer.as_deref(), true);
+    let (relay_peers, reachable_count) = precheck_relay_peers(&resolved_peers, Duration::from_secs(2))?;
     let primary_relay = relay_peers
         .first()
         .cloned()
@@ -1070,7 +1280,7 @@ pub fn create_room(
 
     let summary = format!(
         "[quartz] 启动房主模式 EasyTier Rust 用户态核心 ({MP_VERSION})\n\
-         [quartz] 联机码={invite_code} 中继池={} 个 ({primary_relay}) 网络={network_name} 本机端口=127.0.0.1:{host_port} -> {HOST_LOOPBACK_MAPPED_IP}:{host_port}\n",
+         [quartz] 联机码={invite_code} 中继预检={reachable_count}/{} 可达 (首选 {primary_relay}) 网络={network_name} 本机端口=127.0.0.1:{host_port} -> {HOST_LOOPBACK_MAPPED_IP}:{host_port}\n",
         relay_peers.len()
     );
     spawn_instance_with_toml(
@@ -1095,7 +1305,8 @@ pub fn join_room(
     let parsed = parse_invite_code(invite_code)?;
     let guest_local_port = pick_guest_local_port(local_port, parsed.host_port);
 
-    let relay_peers = resolve_relay_peers(relay_peer.as_deref(), true);
+    let resolved_peers = resolve_relay_peers(relay_peer.as_deref(), true);
+    let (relay_peers, reachable_count) = precheck_relay_peers(&resolved_peers, Duration::from_secs(2))?;
     let primary_relay = relay_peers
         .first()
         .cloned()
@@ -1125,7 +1336,7 @@ pub fn join_room(
 
     let summary = format!(
         "[quartz] 启动访客模式 EasyTier Rust 用户态核心 ({MP_VERSION})\n\
-         [quartz] 联机码={} 中继池={} 个 ({primary_relay}) 网络={} 端口转发=127.0.0.1:{guest_local_port} -> {HOST_LOOPBACK_MAPPED_IP}:{} (TCP+UDP)\n",
+         [quartz] 联机码={} 中继预检={reachable_count}/{} 可达 (首选 {primary_relay}) 网络={} 端口转发=127.0.0.1:{guest_local_port} -> {HOST_LOOPBACK_MAPPED_IP}:{} (TCP+UDP)\n",
         parsed.canonical_code,
         relay_peers.len(),
         parsed.network_name,
@@ -1164,7 +1375,8 @@ fn validate(cfg: &MpConfig) -> Result<(), String> {
 pub fn start(cfg: &MpConfig) -> Result<(), String> {
     cancel_host_auto_scan();
     validate(cfg)?;
-    let peers = resolve_relay_peers(Some(&cfg.peer), false);
+    let resolved_peers = resolve_relay_peers(Some(&cfg.peer), false);
+    let (peers, _reachable_count) = precheck_relay_peers(&resolved_peers, Duration::from_secs(2))?;
     let toml_str = build_easytier_toml_with_peers(cfg, &peers);
     let summary = format!(
         "[quartz] 启动手动模式 EasyTier Rust 用户态核心 ({MP_VERSION})\n\
@@ -1197,6 +1409,7 @@ pub fn stop() -> Result<(), String> {
         .take()
         .is_some();
     let _ = INSTANCE_MANAGER.retain_network_instance(Vec::new());
+    ios_keepalive_stop();
     if was_active {
         append_log("[quartz] 已停止 EasyTier Rust 用户态核心");
     }
@@ -1248,6 +1461,58 @@ mod tests {
             extract_lan_port_from_log("[12:00:02] [Server thread/INFO]: Local game hosted on port 41982\n"),
             Some(41982)
         );
+        // MC 26.x 实机日志格式（英文 / 简体中文聊天行 / 繁体中文 / IP:端口）
+        assert_eq!(
+            extract_lan_port_from_log("[12:00:03] [Server thread/INFO]: Published LAN server on port 65488\n"),
+            Some(65488)
+        );
+        assert_eq!(
+            extract_lan_port_from_log("[12:00:04] [Render thread/INFO]: [CHAT] 此世界现已对局域网开放。端口号为[65488]\n"),
+            Some(65488)
+        );
+        assert_eq!(
+            extract_lan_port_from_log("[12:00:05] [Render thread/INFO]: 本機遊戲已在連接埠 51234 上開啟\n"),
+            Some(51234)
+        );
+        assert_eq!(
+            extract_lan_port_from_log("[12:00:06] [Server thread/INFO]: Local game hosted on 0.0.0.0:54321\n"),
+            Some(54321)
+        );
+        assert_eq!(
+            extract_lan_port_from_log("[12:00:07] [Server thread/INFO]: Local game hosted on *:49152\n"),
+            Some(49152)
+        );
+        assert_eq!(
+            extract_lan_port_from_log("[12:00:08] [Server thread/INFO]: Local game hosted on port [38888]\n"),
+            Some(38888)
+        );
+    }
+
+    #[test]
+    fn relay_precheck_prioritizes_reachable_and_fails_fast_when_all_down() {
+        // 启动一个本机临时 TCP 监听模拟可达中继
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let good_port = listener.local_addr().unwrap().port();
+        // 找一个已关闭的本机端口模拟不可达中继
+        let dead_port = {
+            let tmp = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+            tmp.local_addr().unwrap().port()
+        };
+
+        let mixed = vec![
+            format!("tcp://127.0.0.1:{dead_port}"),
+            format!("tcp://127.0.0.1:{good_port}"),
+        ];
+        let (ordered, ok_count) =
+            precheck_relay_peers(&mixed, Duration::from_millis(500)).expect("one peer reachable");
+        assert_eq!(ok_count, 1);
+        assert_eq!(ordered[0], format!("tcp://127.0.0.1:{good_port}"));
+        assert_eq!(ordered.len(), 2);
+
+        // 全部不可达时应快速失败并返回中文错误
+        let all_dead = vec![format!("tcp://127.0.0.1:{dead_port}")];
+        let err = precheck_relay_peers(&all_dead, Duration::from_millis(400)).unwrap_err();
+        assert!(err.contains("无法连接任何公共中继节点"));
     }
 
     #[test]
