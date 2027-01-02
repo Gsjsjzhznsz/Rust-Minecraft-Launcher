@@ -1153,7 +1153,7 @@ fn unique_pack_version_id(name: &str) -> String {
         .trim()
         .chars()
         .map(|c| match c {
-            '/' | '\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | ' ' => '_',
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
             _ if c.is_control() => '_',
             _ => c,
         })
