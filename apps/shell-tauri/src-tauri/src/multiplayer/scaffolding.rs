@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -94,15 +94,23 @@ fn from_value(mut value: u128) -> TerracottaRoomCode {
     }
 }
 
+/// 最大并发 Scaffolding TCP 连接数（防止异常客户端或恶意节点耗尽 iOS 沙盒线程配额）。
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+
+struct ConnSlotGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for ConnSlotGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn random_u128() -> u128 {
-    #[cfg(unix)]
-    {
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let mut buf = [0u8; 16];
-            if f.read_exact(&mut buf).is_ok() {
-                return u128::from_be_bytes(buf);
-            }
-        }
+    let mut buf = [0u8; 16];
+    if getrandom::getrandom(&mut buf).is_ok() {
+        return u128::from_be_bytes(buf);
     }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -203,6 +211,7 @@ impl ScaffoldingServer {
             guests: Vec::new(),
         }));
 
+        let active_conns = Arc::new(AtomicUsize::new(0));
         let listener: TcpListener = socket.into();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -212,11 +221,21 @@ impl ScaffoldingServer {
                 let Ok(mut stream) = stream else {
                     continue;
                 };
+                let prev = active_conns.fetch_add(1, Ordering::SeqCst);
+                if prev >= MAX_CONCURRENT_CONNECTIONS {
+                    active_conns.fetch_sub(1, Ordering::SeqCst);
+                    drop(stream);
+                    continue;
+                }
                 let _ = stream.set_read_timeout(Some(SCAFFOLDING_IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(SCAFFOLDING_IO_TIMEOUT));
                 let state_conn = state.clone();
                 let alive_conn = alive_accept.clone();
+                let guard = ConnSlotGuard {
+                    active: active_conns.clone(),
+                };
                 std::thread::spawn(move || {
+                    let _guard = guard;
                     while alive_conn.load(Ordering::SeqCst) {
                         if handle_server_packet(&mut stream, &state_conn).is_err() {
                             break;

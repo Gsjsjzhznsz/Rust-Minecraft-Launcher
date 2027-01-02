@@ -34,6 +34,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 base64 = "0.22"
 # Minecraft 局域网 UDP 组播探测/广播（224.0.2.60:4445，SO_REUSEADDR / SO_REUSEPORT）
 socket2 = "0.5"
+getrandom = "0.2"
 quartz-core = { path = "../../../crates/quartz-core" }
 quartz-app = { path = "../../../crates/quartz-app" }
 # 进程内纯 Rust EasyTier 用户态组网核心（no-tun + smoltcp + port_forward，iOS/Android/桌面通用，免子进程与 VPN 权限）

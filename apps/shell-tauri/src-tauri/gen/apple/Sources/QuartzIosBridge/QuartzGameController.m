@@ -515,6 +515,14 @@ static void quartz_request_pointer_lock_vc(UIViewController *vc) API_AVAILABLE(i
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self
+           selector:@selector(onAppDidEnterBackground:)
+               name:UIApplicationDidEnterBackgroundNotification
+             object:nil];
+    [nc addObserver:self
+           selector:@selector(onAppWillEnterForeground:)
+               name:UIApplicationWillEnterForegroundNotification
+             object:nil];
+    [nc addObserver:self
            selector:@selector(onControllerConnected:)
                name:GCControllerDidConnectNotification
              object:nil];
@@ -897,6 +905,31 @@ static inline void q_sync_binding(BOOL sunriseMode, BOOL *state, BOOL now, int t
     });
 }
 
+- (void)onAppDidEnterBackground:(NSNotification *)note {
+    (void)note;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_motionManager && self->_motionManager.isGyroActive) {
+            [self->_motionManager stopGyroUpdates];
+        }
+        if (@available(iOS 13.0, *)) {
+            CHHapticEngine *engine = (CHHapticEngine *)self->_hapticEngine;
+            if (engine) {
+                [engine stopWithCompletionHandler:nil];
+                self->_hapticEngine = nil;
+                self->_hapticController = nil;
+            }
+        }
+    });
+}
+
+- (void)onAppWillEnterForeground:(NSNotification *)note {
+    (void)note;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self syncGyroMotionManager];
+        [self updatePollLoopState];
+    });
+}
+
 - (void)syncGyroMotionManager {
     if (_gyroEnabled && _overlay != nil) {
         if (!_motionManager) {
@@ -944,6 +977,26 @@ static inline void q_sync_binding(BOOL sunriseMode, BOOL *state, BOOL now, int t
                     engine = [ctrl.haptics createEngineWithLocality:GCHapticsLocalityHandles];
                 }
                 if (!engine) return;
+                __weak typeof(self) weakSelf = self;
+                __weak CHHapticEngine *weakEngine = engine;
+                engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+                    (void)reason;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        __strong typeof(weakSelf) ss = weakSelf;
+                        if (ss && ss->_hapticEngine == weakEngine) {
+                            ss->_hapticEngine = nil;
+                            ss->_hapticController = nil;
+                        }
+                    });
+                };
+                engine.resetHandler = ^{
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        __strong CHHapticEngine *se = weakEngine;
+                        if (se && !quartz_ios_is_in_background()) {
+                            [se startAndReturnError:nil];
+                        }
+                    });
+                };
                 self->_hapticEngine = engine;
                 self->_hapticController = ctrl;
                 [engine startAndReturnError:nil];
