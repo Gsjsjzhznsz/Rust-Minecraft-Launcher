@@ -59,6 +59,7 @@ pub mod saves;
 pub mod servers;
 pub mod sdl;
 pub mod settings;
+pub mod telemetry;
 pub mod skin;
 pub mod space;
 pub mod sunrise;
