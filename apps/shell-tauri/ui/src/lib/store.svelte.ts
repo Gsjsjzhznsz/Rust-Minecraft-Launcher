@@ -3135,12 +3135,15 @@ export type RoomSession = {
   localPort: number;
   joinAddress: string;
   relayPeer: string;
+  relayPeers?: string[];
   networkName: string;
 };
 
 export type LanPortProbe = {
   detected: boolean;
   port: number | null;
+  source?: "udp-multicast" | "latest.log" | "none";
+  motd?: string | null;
   logPath: string | null;
   hint: string;
 };
@@ -3150,6 +3153,10 @@ export type MpStatus = {
   coreVersion: string | null;
   corePath: string;
   running: boolean;
+  scanning?: boolean;
+  lanBroadcasting?: boolean;
+  mcHealth?: "idle" | "waiting" | "healthy" | "lost";
+  relayCount?: number;
   pid: number | null;
   peers: number;
   forwarded: boolean;
@@ -3266,6 +3273,31 @@ export async function mpCreateRoom(port?: number): Promise<RoomSession | null> {
   }
 }
 
+export async function mpStartAutoScan(): Promise<void> {
+  if (mpState.busy) return;
+  mpState.busy = true;
+  try {
+    mpState.status = await invoke<MpStatus>("multiplayer_start_auto_scan", {
+      relayPeer: mpState.cfg.peer?.trim() || null,
+      instanceId: instancesState.selectedId ?? null,
+    });
+    toast("已开启自动等待开房：请进游戏点击「对局域网开放」，检测到后将自动建房", "ok");
+  } catch (e) {
+    toast(`开启自动等待失败：${e}`, "err");
+  } finally {
+    mpState.busy = false;
+  }
+}
+
+export async function mpCancelAutoScan(): Promise<void> {
+  try {
+    mpState.status = await invoke<MpStatus>("multiplayer_cancel_auto_scan");
+    toast("已取消自动等待开房", "");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
 export async function mpJoinRoom(inviteCode: string, localPort?: number): Promise<RoomSession | null> {
   const code = inviteCode.trim();
   if (!code) {
@@ -3277,12 +3309,12 @@ export async function mpJoinRoom(inviteCode: string, localPort?: number): Promis
   try {
     const res = await invoke<{ session: RoomSession; status: MpStatus }>("multiplayer_join_room", {
       inviteCode: code,
-      localPort: localPort ?? mpState.cfg.localPort ?? 25565,
+      localPort: localPort ?? null,
       relayPeer: mpState.cfg.peer?.trim() || null,
     });
     mpState.status = res.status;
     mpState.enabled = res.status.running;
-    toast(`已加入房间，游戏内直连 ${res.session.joinAddress}`, "ok");
+    toast(`已加入房间：打开游戏「多人游戏」列表双击进入，或直连 ${res.session.joinAddress}`, "ok");
     return res.session;
   } catch (e) {
     toast(`加入房间失败：${e}`, "err");

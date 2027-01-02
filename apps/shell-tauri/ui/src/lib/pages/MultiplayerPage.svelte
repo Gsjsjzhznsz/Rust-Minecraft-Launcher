@@ -6,6 +6,8 @@
     mpState,
     refreshMultiplayer,
     mpDetectLanPort,
+    mpStartAutoScan,
+    mpCancelAutoScan,
     mpCreateRoom,
     mpJoinRoom,
     mpLeaveRoom,
@@ -17,8 +19,10 @@
     setSubTitle("");
     void refreshMultiplayer();
     const timer = setInterval(() => {
-      if (mpState.status?.running) void refreshMultiplayer();
-    }, 4000);
+      if (mpState.status?.running || mpState.status?.scanning) {
+        void refreshMultiplayer();
+      }
+    }, 2500);
     return () => clearInterval(timer);
   });
 
@@ -36,11 +40,11 @@
   const confirmTerms = [
     {
       key: "内核",
-      val: "内置纯 Rust EasyTier v2.6.4 用户态核心（LGPL-3.0），无需下载外部程序，免 VPN 权限",
+      val: "内置纯 Rust EasyTier v2.6.4 用户态核心（LGPL-3.0），启用 KCP 弱网加速、Zstd 压缩、低延迟优先路由与多公共节点容灾",
     },
     {
-      key: "P2P",
-      val: "基于 EasyTier P2P + 公共中继组网，联机码直接编码房间与端口，不依赖第三方匹配服务器",
+      key: "免配置",
+      val: "房主支持 UDP 224.0.2.60:4445 局域网组播 + 日志双轨自动探测开房；访客自动向本地广播，打开游戏「多人游戏」即可双击进入",
     },
     {
       key: "法律",
@@ -49,24 +53,24 @@
   ];
 
   const hostSteps = [
-    "先进入存档并点击「对局域网开放」，记下聊天栏显示的端口号",
-    "回到本页点「自动检测局域网端口」（可选），然后点「房主一键开房」",
-    "系统自动启动内置 EasyTier 用户态节点并生成联机码（QZ-XXXX-XXXX）",
+    "点「自动等待开房」（推荐），或先在游戏内点击「对局域网开放」",
+    "Quartz 自动通过局域网组播与日志双轨捕获端口并生成联机码（QZ-XXXX-XXXX）",
+    "内置多公共中继节点 + KCP/Zstd 加速自动就绪，无需 VPN 权限",
     "点击「复制联机码」发给好友即可等待加入",
   ];
   const guestSteps = [
     "粘贴好友分享的联机码（QZ-XXXX-XXXX），点击「一键加入」",
-    "内置 EasyTier 用户态核心自动组网并建立本地端口转发（无需 VPN 权限）",
-    "状态显示「已组网」后，进入游戏 → 多人游戏 → 直接连接",
-    "输入页面显示的本地直连地址（默认 127.0.0.1:25565）即可进入房主世界",
+    "自动优先复用同端口并同时转发 TCP + UDP（兼容语音等模组）",
+    "系统自动向本机广播局域网房间：打开游戏「多人游戏」底部直接双击进入",
+    "若 iOS/系统受组播权限限制未刷出列表，可在「直接连接」输入页面显示的 127.0.0.1 地址",
   ];
   const tutNotes = [
-    "离线账号同样支持联机",
+    "离线账号同样支持联机，后台每 5 秒对 MC 端口执行实时探活",
     "iOS / Android / 桌面均采用进程内 Rust 用户态核心（no-tun + smoltcp），无需子进程与 VPN 权限",
   ];
 
   function aboutEasyTier() {
-    toast("EasyTier：开源 P2P 组网（LGPL-3.0）——已内置纯 Rust 用户态核心 v2.6.4（no-tun + smoltcp）", "");
+    toast("EasyTier：开源 P2P 组网（LGPL-3.0）——已内置纯 Rust 用户态核心 v2.6.4（KCP + Zstd + 低延迟优先）", "");
   }
 
   async function copyText(text: string, label: string) {
@@ -82,6 +86,7 @@
   const room = $derived(st?.session ?? null);
   const statusText = $derived.by(() => {
     if (!st) return "检测中…";
+    if (st.scanning) return "正在监听游戏内「对局域网开放」…";
     if (st.running) return st.peers > 0 ? `已组网（${st.peers} 个对端）` : "运行中（等待组网…）";
     if (st.error) return "异常";
     return "未启用";
@@ -140,23 +145,32 @@
       <div class="card-title-row">
         <Icon name="spark" />
         <h3>一键联机码</h3>
-        <span class="badge badge-{room ? 'ok' : 'dim'}">
-          {room ? (room.role === "host" ? "房主在线" : "已加入房间") : "Rust 用户态内置"}
+        <span class="badge badge-{room ? 'ok' : st?.scanning ? 'warn' : 'dim'}">
+          {room ? (room.role === "host" ? "房主在线" : "已加入房间") : st?.scanning ? "等待开房" : "KCP + 多节点"}
         </span>
       </div>
       <p class="page-sub">
-        基于内置 EasyTier 用户态核心：房主一键生成联机码，好友输入即可免 VPN 直连。
+        基于内置 EasyTier 用户态核心：支持自动探测局域网端口、多人列表自动刷出与弱网 KCP 加速。
       </p>
 
-      <div class="mp-status">
+      <div class="mp-status" style="flex-wrap:wrap">
         <span
           class="mp-dot"
           class:on={st?.running && st.peers > 0}
-          class:run={st?.running}
+          class:run={st?.running || st?.scanning}
         ></span>
         <span class="mp-status-text">{statusText}</span>
-        <span class="badge badge-dim">{st?.coreVersion ?? "2.6.4"}</span>
-        {#if st?.forwarded && st?.running}
+        {#if st?.relayCount && st.relayCount > 0}
+          <span class="badge badge-dim">{st.relayCount} 节点冗余</span>
+        {/if}
+        {#if st?.lanBroadcasting}
+          <span class="badge badge-ok">局域网自动广播</span>
+        {/if}
+        {#if st?.mcHealth === "healthy"}
+          <span class="badge badge-ok">MC 端口在线</span>
+        {:else if st?.mcHealth === "lost"}
+          <span class="badge badge-err">MC 端口无响应</span>
+        {:else if st?.forwarded && st?.running}
           <span class="badge badge-ok">转发就位</span>
         {/if}
       </div>
@@ -178,20 +192,36 @@
           </div>
           <p class="hint" style="margin:4px 0 0">
             {room.role === "host"
-              ? `请保持游戏内「对局域网开放」监听端口 ${room.hostPort}，并将联机码发给好友。`
-              : "在游戏「多人游戏 → 直接连接」输入上方地址即可进入房主世界。"}
+              ? `请保持游戏内「对局域网开放」监听端口 ${room.hostPort}，并将联机码发给好友（已启用 ${room.relayPeers?.length ?? st?.relayCount ?? 4} 节点冗余 + KCP 加速）。`
+              : st?.lanBroadcasting
+                ? "已向本地局域网自动广播：直接打开游戏「多人游戏」列表底部双击进入；也可在「直接连接」输入上方地址。"
+                : "在游戏「多人游戏 → 直接连接」输入上方地址即可进入房主世界。"}
           </p>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
             <button class="btn btn-sm btn-danger" disabled={mpState.busy} onclick={mpLeaveRoom}>退出房间</button>
           </div>
         </div>
+      {:else if st?.scanning}
+        <div class="mp-form" style="padding:10px;border-radius:12px;background:rgba(250,204,21,0.08);border:1px solid rgba(250,204,21,0.3)">
+          <div class="kv kv-row">
+            <span class="kv-key">自动等待开房中</span>
+            <span class="kv-val">正在监听 UDP 224.0.2.60:4445 与 latest.log</span>
+            <button class="btn btn-sm btn-ghost" onclick={() => void mpCancelAutoScan()}>取消等待</button>
+          </div>
+          <p class="hint" style="margin:4px 0 0">
+            现在切换到游戏内点击「对局域网开放」，检测到世界端口后会自动建房并生成联机码。
+          </p>
+        </div>
       {:else}
         <div class="mp-form">
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-sm btn-primary" disabled={mpState.busy} onclick={() => void mpCreateRoom()}>房主一键开房</button>
-            <button class="btn btn-sm btn-ghost" disabled={mpState.busy} onclick={mpDetectLanPort}>自动检测局域网端口</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button class="btn btn-sm btn-primary" disabled={mpState.busy} onclick={() => void mpStartAutoScan()}>自动等待开房</button>
+            <button class="btn btn-sm btn-ghost" disabled={mpState.busy} onclick={() => void mpCreateRoom()}>立即一键开房</button>
+            <button class="btn btn-sm btn-ghost" disabled={mpState.busy} onclick={mpDetectLanPort}>检测局域网端口</button>
             {#if mpState.lanProbe?.detected && mpState.lanProbe.port}
-              <span class="badge badge-ok">检测到端口 {mpState.lanProbe.port}</span>
+              <span class="badge badge-ok">
+                {mpState.lanProbe.source === "udp-multicast" ? "组播" : "日志"}端口 {mpState.lanProbe.port}
+              </span>
             {/if}
           </div>
           <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
@@ -208,7 +238,7 @@
       {/if}
 
       <details style="margin-top:12px">
-        <summary style="cursor:pointer;font-weight:600;opacity:0.85;padding:6px 0">高级手动模式（EasyTier 自定义节点与端口转发）</summary>
+        <summary style="cursor:pointer;font-weight:600;opacity:0.85;padding:6px 0">高级手动模式与自定义中继节点</summary>
 
         {#if st?.running && !room}
           <p class="hint">
@@ -233,7 +263,7 @@
 
         <div class="kv kv-row">
           <span class="kv-key">自定义 EasyTier 服务器节点</span>
-          <span class="kv-val">{customNodes ? "已开启" : "官方公共节点"}</span>
+          <span class="kv-val">{customNodes ? "自定义优先 + 公共冗余" : "官方多节点自动容灾"}</span>
           <button
             class="btn btn-sm mp-switch {customNodes ? 'on' : ''}"
             onclick={() => (customNodes = !customNodes)}
@@ -245,7 +275,7 @@
         {#if customNodes}
           <div class="mp-form">
             <label>
-              <span>节点地址（tcp://地址:端口）</span>
+              <span>节点地址（支持多个，用逗号分隔，如 tcp://地址:端口）</span>
               <input bind:value={mpState.cfg.peer} autocomplete="off" spellcheck="false" />
             </label>
           </div>
@@ -285,7 +315,7 @@
           </div>
           <label class="mp-check">
             <input type="checkbox" bind:checked={mpState.cfg.enableUdp} />
-            <span>同时转发 UDP（Geyser/基岩互通等场景；MC Java 联机只需 TCP）</span>
+            <span>同时转发 UDP（SimpleVoiceChat / Geyser 等；一键加入默认已开启 TCP+UDP）</span>
           </label>
         </div>
 
@@ -399,69 +429,65 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--text-dim);
-    font-weight: 600;
   }
-  .mp-form input {
-    padding: 8px 10px;
-    font-size: 13px;
-  }
-  .mp-form input[type="checkbox"] {
-    width: auto;
-    flex: none;
-    padding: 0;
-    accent-color: var(--accent);
-  }
-  .mp-check span { flex: 1; min-width: 0; }
   .mp-form-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 1fr;
     gap: 8px;
   }
-  .mp-form-row label { flex: 1; min-width: 0; }
+  @media (max-width: 480px) {
+    .mp-form-row { grid-template-columns: 1fr; }
+  }
   .mp-check {
     flex-direction: row !important;
     align-items: center;
     gap: 8px !important;
-    font-weight: 500 !important;
+    font-size: 12px;
+    color: var(--text-dim);
+    cursor: pointer;
   }
+  .mp-check input { width: auto; }
 
   .mp-switch {
     position: relative;
     width: 44px;
-    height: 26px;
+    height: 24px;
     padding: 0;
     border-radius: var(--r-pill);
-    border: var(--border-w) solid var(--border);
     background: var(--bg-inset);
+    border: var(--border-w) solid var(--border);
     flex: none;
-    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
   }
-  .mp-switch.busy { opacity: 0.6; cursor: wait; }
-  .mp-switch .mp-knob {
+  .mp-switch.on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .mp-switch.busy { opacity: 0.6; pointer-events: none; }
+  .mp-knob {
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     border-radius: var(--r-pill);
-    background: var(--bg-panel);
-    border: var(--border-w) solid var(--border-dim);
-    transition: transform var(--motion-fast) var(--ease-out);
+    background: var(--text);
+    transition: transform var(--dur-fast) var(--ease);
   }
-  .mp-switch.on { background: var(--accent-dim); border-color: var(--accent); }
   .mp-switch.on .mp-knob {
-    transform: translateX(18px);
-    background: var(--accent);
-    border-color: transparent;
+    transform: translateX(20px);
+    background: var(--bg);
   }
-
   .tutorial-steps {
     margin: 0;
-    padding-left: 20px;
+    padding-left: 18px;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    font-size: 13.5px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text-dim);
   }
 </style>
