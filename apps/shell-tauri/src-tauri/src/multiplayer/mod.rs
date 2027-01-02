@@ -68,6 +68,7 @@ struct ActiveInstance {
     /// `"waiting"` | `"healthy"` | `"lost"`
     mc_health: String,
     relay_count: usize,
+    handshake_error: Option<String>,
 }
 
 static ACTIVE_INST: Mutex<Option<ActiveInstance>> = Mutex::new(None);
@@ -314,7 +315,7 @@ async fn patch_add_port_forwards(
 fn assemble_status(live_running: bool, peers: usize, live_error: Option<String>) -> MpStatus {
     let lines = read_log_lines();
     let scanning = HOST_SCANNING.load(Ordering::SeqCst);
-    let (has_active, has_pf, room, lan_broadcasting, mc_health, relay_count) = ACTIVE_INST
+    let (has_active, has_pf, room, lan_broadcasting, mc_health, relay_count, handshake_error) = ACTIVE_INST
         .lock()
         .ok()
         .and_then(|g| {
@@ -326,13 +327,14 @@ fn assemble_status(live_running: bool, peers: usize, live_error: Option<String>)
                     a.lan_broadcasting,
                     a.mc_health.clone(),
                     a.relay_count,
+                    a.handshake_error.clone(),
                 )
             })
         })
-        .unwrap_or((false, false, None, false, "idle".to_string(), 0));
+        .unwrap_or((false, false, None, false, "idle".to_string(), 0, None));
 
     let running = has_active && live_running;
-    let error = live_error.or_else(|| {
+    let error = handshake_error.or(live_error).or_else(|| {
         lines
             .iter()
             .rev()
@@ -451,6 +453,7 @@ fn spawn_instance_with_toml(
         lan_broadcasting: false,
         mc_health: "waiting".to_string(),
         relay_count,
+        handshake_error: None,
     });
 
     if enable_lan_broadcast {
@@ -469,6 +472,8 @@ fn spawn_instance_with_toml(
     append_log(&format!(
         "[quartz] EasyTier 用户态核心已就绪（no-tun + smoltcp + Zstd，{relay_count} 节点冗余），本机端口 127.0.0.1:{local_port}"
     ));
+    let initial_status = assemble_status(true, 0, None);
+    write_status_snapshot_from(&initial_status);
 
     // 5 秒心跳线程：刷新状态快照 + 对本机 MC 端口执行 0xFE -> 0xFF 真实探活
     std::thread::spawn(move || {
@@ -673,6 +678,19 @@ fn spawn_terracotta_guest_handshake(
                 .and_then(|g| g.as_ref().map(|a| a.generation == generation))
                 .unwrap_or(false)
         };
+        let fail_handshake = |msg: &str| {
+            append_log(&format!("[quartz] ERROR: {msg}"));
+            if let Ok(mut guard) = ACTIVE_INST.lock() {
+                if let Some(active) = guard.as_mut() {
+                    if active.generation == generation {
+                        active.handshake_error = Some(msg.to_string());
+                    }
+                }
+            }
+            let (live_running, peers, live_error) = inspect_live_instance_sync();
+            let st = assemble_status(live_running, peers, live_error);
+            write_status_snapshot_from(&st);
+        };
 
         // 1) 等待 EasyTier 路由表发现房主节点 `scaffolding-mc-server-<port>`
         let mut discovered: Option<(Ipv4Addr, u16)> = None;
@@ -696,7 +714,7 @@ fn spawn_terracotta_guest_handshake(
         }
 
         let Some((host_ip, remote_scaff_port)) = discovered else {
-            append_log("[quartz] ERROR: 未在虚拟网络中发现房主 Scaffolding 服务，请确认房主房间在线且联机码无误");
+            fail_handshake("未在虚拟网络中发现房主 Scaffolding 服务，请确认房主房间在线且联机码无误");
             return;
         };
         append_log(&format!(
@@ -710,7 +728,7 @@ fn spawn_terracotta_guest_handshake(
             .map(|a| a.port())
             .unwrap_or(0);
         if local_scaff_port == 0 {
-            append_log("[quartz] ERROR: 无法分配本地 Scaffolding 控制端口");
+            fail_handshake("无法分配本地 Scaffolding 控制端口");
             return;
         }
         let scaff_added = MP_RUNTIME.block_on(patch_add_port_forwards(
@@ -722,7 +740,7 @@ fn spawn_terracotta_guest_handshake(
             )],
         ));
         if !scaff_added {
-            append_log("[quartz] ERROR: 动态添加 Scaffolding 控制端口转发失败");
+            fail_handshake("动态添加 Scaffolding 控制端口转发失败");
             return;
         }
 
@@ -746,12 +764,12 @@ fn spawn_terracotta_guest_handshake(
         }
 
         let Some(mut client) = client_opt else {
-            append_log("[quartz] ERROR: Scaffolding c:ping 握手超时，无法连接到房主控制服务");
+            fail_handshake("Scaffolding c:ping 握手超时，无法连接到房主控制服务");
             return;
         };
 
         let Some(remote_mc_port) = client.fetch_server_port() else {
-            append_log("[quartz] ERROR: 从房主获取 MC 游戏端口失败（c:server_port）");
+            fail_handshake("从房主获取 MC 游戏端口失败（c:server_port）");
             return;
         };
         let guest_local_port = pick_guest_local_port(preferred_local, remote_mc_port);
@@ -775,7 +793,7 @@ fn spawn_terracotta_guest_handshake(
             ],
         ));
         if !mc_added {
-            append_log("[quartz] ERROR: 动态添加 MC 游戏端口转发失败");
+            fail_handshake("动态添加 MC 游戏端口转发失败");
             return;
         }
         let _ = MP_RUNTIME.block_on(patch_add_port_forwards(
@@ -820,9 +838,27 @@ fn spawn_terracotta_guest_handshake(
                 }
             }
         }
-        append_log(&format!(
-            "[quartz] 陶瓦握手成功！MC 端口转发已就绪：127.0.0.1:{guest_local_port} -> {host_ip}:{remote_mc_port} (TCP+UDP)"
-        ));
+        let mc_ok = probe_mc_tcp_ping(guest_local_port, Duration::from_secs(2));
+        if mc_ok {
+            if let Ok(mut guard) = ACTIVE_INST.lock() {
+                if let Some(active) = guard.as_mut() {
+                    if active.generation == generation {
+                        active.mc_health = "healthy".to_string();
+                        active.handshake_error = None;
+                    }
+                }
+            }
+            append_log(&format!(
+                "[quartz] 陶瓦握手成功！MC 连接校验通过：127.0.0.1:{guest_local_port} -> {host_ip}:{remote_mc_port} (TCP+UDP)"
+            ));
+        } else {
+            append_log(&format!(
+                "[quartz] 陶瓦握手成功！MC 端口转发已就绪：127.0.0.1:{guest_local_port} -> {host_ip}:{remote_mc_port} (TCP+UDP)，等待 MC 响应…"
+            ));
+        }
+        let (live_running, peers, live_error) = inspect_live_instance_sync();
+        let st = assemble_status(live_running, peers, live_error);
+        write_status_snapshot_from(&st);
 
         // 6) 每 5 秒发送 c:player_ping，让 HMCL / FCL / ZL2 / 陶瓦 房主保持访客在线状态（断线自动重连）
         let machine_id = scaffolding::local_machine_id();

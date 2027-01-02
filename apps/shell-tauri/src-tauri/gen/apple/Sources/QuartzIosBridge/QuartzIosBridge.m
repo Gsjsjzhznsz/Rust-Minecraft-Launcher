@@ -1493,7 +1493,7 @@ void quartz_ios_minimize_game_to_launcher(void) {
     pill.tag = QUARTZ_RESUME_PILL_TAG;
     pill.frame = CGRectMake(x, y, w, h);
     pill.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
-    pill.backgroundColor = [UIColor colorWithRed:0.055 green:0.647 blue:0.914 alpha:0.95];
+    pill.backgroundColor = [UIColor colorWithRed:0.055 green:0.647 blue:0.914 alpha:0.68];
     pill.layer.cornerRadius = 18.0;
     pill.layer.borderWidth = 1.0;
     pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
