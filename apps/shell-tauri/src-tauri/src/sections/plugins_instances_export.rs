@@ -289,6 +289,32 @@ pub(crate) async fn launch_game(
     }
     std::fs::create_dir_all(&plan.working_dir).ok();
     std::fs::create_dir_all(&plan.natives_dir).ok();
+    // 启动前自动备份最近游玩的世界存档（最多最近 3 个世界、每个保留最近 3 份，超大世界自动跳过）
+    {
+        let saves_dir = plan.working_dir.join("saves");
+        if saves_dir.is_dir() {
+            if let Ok(backed) = tokio::task::spawn_blocking(move || {
+                quartz_core::saves::auto_backup_recent_saves(&saves_dir, 3, 3)
+            })
+            .await
+            {
+                if backed > 0 {
+                    let msg = format!(
+                        "[quartz] 启动前已自动备份 {} 个最近游玩的世界存档",
+                        backed
+                    );
+                    launcher_log(&msg);
+                    let _ = app.emit(
+                        "launch://log",
+                        &LaunchLog {
+                            source: "quartz".into(),
+                            line: msg,
+                        },
+                    );
+                }
+            }
+        }
+    }
     // Legacy Forge 1.5.2 的 FML 会尝试从已失效的 files.minecraftforge.net/fmllibs/ 下载
     // deobfuscation_data_1.5.2.zip 并因校验失败黑屏退出；启动前从可用镜像预落盘。
     if quartz_core::modkit::forge_installer::is_legacy_forge_1_5_2(&version_id) {
@@ -605,3 +631,147 @@ pub(crate) async fn export_modpack_cmd(
     }))
 }
 
+
+// ---------------------------------------------------------------------------
+// Wave 1：模组批量查新/升级 + 启动前依赖冲突预检 + 存档自动备份/回滚/level.dat/数据包
+// ---------------------------------------------------------------------------
+
+pub(crate) fn resolve_instance_game_dir(instance_id: Option<&str>, version_id: Option<&str>) -> PathBuf {
+    if let Some(id) = instance_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if id == "__sunrise__" {
+            return paths::game_root().join("sunrise").join("game");
+        }
+        return paths::game_root().join("instances").join(id);
+    }
+    if let Some(v) = version_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return paths::version_dir(v);
+    }
+    paths::game_root()
+}
+
+/// 批量调用 Modrinth API 检查实例 `mods/` 下所有 `.jar` 的可升级版本。
+#[tauri::command]
+pub(crate) async fn check_mod_updates_cmd(
+    instance_id: Option<String>,
+    version_id: String,
+    loader: Option<String>,
+) -> Result<Vec<quartz_core::mod_manager::ModUpdateItem>, String> {
+    let mods_dir = resolve_instance_game_dir(instance_id.as_deref(), Some(&version_id)).join("mods");
+    quartz_core::mod_manager::check_mod_updates(&mods_dir, &version_id, loader.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 一键批量应用模组更新（旧版自动备份至 `mods/.backup/<timestamp>/`）。
+#[tauri::command]
+pub(crate) async fn apply_mod_updates_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+    items: Vec<quartz_core::mod_manager::ModUpdateItem>,
+) -> Result<quartz_core::mod_manager::ModUpdateApplySummary, String> {
+    let mods_dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref()).join("mods");
+    quartz_core::mod_manager::apply_mod_updates(&mods_dir, &items)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 启动前解析 `mods/*.jar` 内的 `fabric.mod.json` / `mods.toml` / `neoforge.mods.toml`，
+/// 检测缺失前置、重复 Mod ID 与 MC 版本冲突。
+#[tauri::command]
+pub(crate) async fn preflight_mods_cmd(
+    instance_id: Option<String>,
+    version_id: String,
+) -> Result<quartz_core::mod_manager::ModPreflightReport, String> {
+    let mods_dir = resolve_instance_game_dir(instance_id.as_deref(), Some(&version_id)).join("mods");
+    tokio::task::spawn_blocking(move || quartz_core::mod_manager::preflight_mods(&mods_dir, &version_id))
+        .await
+        .map_err(|e| format!("模组预检线程异常：{e}"))
+}
+
+/// 列出实例 `saves/` 下的全部世界详情（含 `level.dat` 预览、备份数、数据包数）。
+#[tauri::command]
+pub(crate) async fn list_saves_detailed_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+) -> Result<Vec<quartz_core::saves::SaveWorldInfo>, String> {
+    let saves_dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref()).join("saves");
+    tokio::task::spawn_blocking(move || quartz_core::saves::list_saves_detailed(&saves_dir))
+        .await
+        .map_err(|e| format!("读取存档列表异常：{e}"))
+}
+
+/// 手动备份单个世界（自动轮转保留最近 3 份）。
+#[tauri::command]
+pub(crate) async fn backup_save_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+    world_folder: String,
+    max_keep: Option<usize>,
+) -> Result<quartz_core::saves::SaveBackupInfo, String> {
+    let saves_dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref()).join("saves");
+    let keep = max_keep.unwrap_or(3).max(1);
+    tokio::task::spawn_blocking(move || quartz_core::saves::backup_save(&saves_dir, &world_folder, keep))
+        .await
+        .map_err(|e| format!("存档备份线程异常：{e}"))?
+        .map_err(|e| e.to_string())
+}
+
+/// 列出指定世界的备份历史。
+#[tauri::command]
+pub(crate) async fn list_save_backups_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+    world_folder: String,
+) -> Result<Vec<quartz_core::saves::SaveBackupInfo>, String> {
+    let saves_dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref()).join("saves");
+    tokio::task::spawn_blocking(move || quartz_core::saves::list_save_backups(&saves_dir, &world_folder))
+        .await
+        .map_err(|e| format!("读取备份列表异常：{e}"))
+}
+
+/// 从指定备份 zip 一键回滚存档。
+#[tauri::command]
+pub(crate) async fn restore_save_backup_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+    world_folder: String,
+    backup_file: String,
+) -> Result<(), String> {
+    let saves_dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref()).join("saves");
+    tokio::task::spawn_blocking(move || {
+        quartz_core::saves::restore_save_backup(&saves_dir, &world_folder, &backup_file)
+    })
+    .await
+    .map_err(|e| format!("回滚存档线程异常：{e}"))?
+    .map_err(|e| e.to_string())
+}
+
+/// 列出单世界 `datapacks/` 下的数据包。
+#[tauri::command]
+pub(crate) async fn list_save_datapacks_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+    world_folder: String,
+) -> Result<Vec<quartz_core::saves::SaveDatapackEntry>, String> {
+    let saves_dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref()).join("saves");
+    tokio::task::spawn_blocking(move || quartz_core::saves::list_save_datapacks(&saves_dir, &world_folder))
+        .await
+        .map_err(|e| format!("读取数据包列表异常：{e}"))
+}
+
+/// 切换单世界数据包启用/禁用状态。
+#[tauri::command]
+pub(crate) async fn toggle_save_datapack_cmd(
+    instance_id: Option<String>,
+    version_id: Option<String>,
+    world_folder: String,
+    datapack_name: String,
+) -> Result<String, String> {
+    let saves_dir = resolve_instance_game_dir(instance_id.as_deref(), version_id.as_deref()).join("saves");
+    tokio::task::spawn_blocking(move || {
+        quartz_core::saves::toggle_save_datapack(&saves_dir, &world_folder, &datapack_name)
+    })
+    .await
+    .map_err(|e| format!("切换数据包线程异常：{e}"))?
+    .map_err(|e| e.to_string())
+}
