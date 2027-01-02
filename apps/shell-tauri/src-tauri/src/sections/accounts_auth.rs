@@ -163,8 +163,20 @@ pub(crate) fn save_game_lang_sync(mode: String) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn save_telemetry_enabled(on: bool) -> Result<(), String> {
     settings::set_telemetry_enabled(on)
-        .map(|_| ())
+        .map(|_| {
+            if !on {
+                quartz_core::telemetry::purge_queue();
+            }
+        })
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn telemetry_bootstrap_cmd(
+    ui_lang: Option<String>,
+    system_lang: Option<String>,
+) -> bool {
+    quartz_core::telemetry::bootstrap_session(ui_lang, system_lang).await
 }
 
 /// 将当前超分与帧生成配置同步到进程环境变量（及 iOS MetalFX 代理层）。

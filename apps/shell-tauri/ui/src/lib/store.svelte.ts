@@ -2174,6 +2174,10 @@ export function enterApp() {
   refreshAssetsStatus();
   refreshLogList();
   loadSettings();
+  void invoke("telemetry_bootstrap_cmd", {
+    uiLang: getResolvedLang(),
+    systemLang: getSystemLocaleTag(),
+  }).catch(() => {});
   refreshInstances();
   refreshAuthlib();
   refreshJavaRuntimes();
