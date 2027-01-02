@@ -52,7 +52,6 @@ mod ios_bridge;
 mod multiplayer;
 
 // v0.2.59：Rust 原生 MC（非 Java、无 JIT、非网页）命令桥（页面 RustMcPage）
-mod rustmc_bridge;
 
 // Sunrise 26.3 引擎安卓 NativeActivity 装载桥（2026-12-08：与 iOS embed 桥
 // 并列的原生路径 —— crates/sunrise-native cdylib，链路 rustmc 同构）
@@ -78,26 +77,6 @@ mod sunrise_bridge_disabled {
     }
     #[tauri::command]
     pub async fn sunrise_embed_stop_cmd() -> Result<serde_json::Value, String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
-    }
-    #[tauri::command]
-    pub fn sunrise_embed_key(_name: String, _pressed: bool) -> Result<(), String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
-    }
-    #[tauri::command]
-    pub fn sunrise_embed_turn(_dyaw: f32, _dpitch: f32) -> Result<(), String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
-    }
-    #[tauri::command]
-    pub fn sunrise_embed_scroll(_steps: f32) -> Result<(), String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
-    }
-    #[tauri::command]
-    pub fn sunrise_embed_focus(_focused: bool) -> Result<(), String> {
-        Err("Sunrise 引擎仅支持 iOS".into())
-    }
-    #[tauri::command]
-    pub fn sunrise_embed_log_path() -> Result<String, String> {
         Err("Sunrise 引擎仅支持 iOS".into())
     }
 }
@@ -519,10 +498,8 @@ pub fn run() {
             list_versions,
             list_installed_versions,
             download_game,
-            get_game_dir,
             get_env_info,
             get_diagnostics,
-            get_permission_state,
             request_storage_permission,
             reinit_storage,
             get_runtime_status,
@@ -589,7 +566,6 @@ pub fn run() {
             authlib_detect_server,
             authlib_status,
             download_authlib,
-            horizon_status,
             sunrise_status,
             sunrise_needs,
             sunrise_download,
@@ -675,40 +651,23 @@ pub fn run() {
             set_crash_analysis_enabled,
             set_verbose_logging,
             list_control_layouts,
-            read_control_layout,
             write_control_layout,
             delete_control_layout,
             set_active_control_layout,
             active_control_layout,
             default_control_layout,
             import_control_layout,
-            controls_resolve_for_screen,
             controls_prepare_active_for_screen,
-            controls_export_raw,
             list_remote_control_repos,
             download_remote_control,
-            set_sensitivity_cmd,
-            // v0.2.59：Rust 原生 MC（quartz-rustmc 引擎，rustmc_bridge.rs）
-            rustmc_bridge::rustmc_status,
-            rustmc_bridge::rustmc_launch,
-            rustmc_bridge::rustmc_stop,
             // Sunrise 引擎安卓 NativeActivity 装载（sunrise_native_bridge.rs）
             sunrise_native_bridge::sunrise_native_launch,
             sunrise_native_bridge::sunrise_native_state,
             sunrise_native_bridge::sunrise_native_stop,
             // Sunrise 引擎进程内（阶段二）
-            sunrise_import_prepared,
             sunrise_commands::sunrise_embed_launch,
             sunrise_commands::sunrise_embed_state,
             sunrise_commands::sunrise_embed_stop_cmd,
-            sunrise_commands::sunrise_embed_key,
-            sunrise_commands::sunrise_embed_turn,
-            sunrise_commands::sunrise_embed_scroll,
-            sunrise_commands::sunrise_embed_focus,
-            sunrise_commands::sunrise_embed_log_path,
-            rustmc_bridge::rustmc_ping,
-            rustmc_bridge::rustmc_scan_mods,
-            rustmc_bridge::rustmc_mod_registry,
             cleaner_scan,
             cleaner_clean,
         ])

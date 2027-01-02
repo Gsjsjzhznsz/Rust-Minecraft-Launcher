@@ -44,7 +44,6 @@
   );
 
   let rustEngine = $state<{ state: string; secs: number; error: string | null } | null>(null);
-  let rustMcEngine = $state<{ state: string; secs: number; error: string | null } | null>(null);
   let rustBusy = $state(false);
 
   async function refreshRustEngines() {
@@ -60,12 +59,6 @@
       )) as typeof rustEngine;
     } catch {
       rustEngine = null;
-    }
-    try {
-      const s = (await invoke("rustmc_status")) as { engine: typeof rustMcEngine };
-      rustMcEngine = s.engine;
-    } catch {
-      rustMcEngine = null;
     }
     rustBusy = false;
   }
@@ -87,7 +80,7 @@
   }
 
   const hasDiagIssue = $derived(
-    Boolean(rustEngine?.error || rustMcEngine?.error || (logDiag && logDiag.write_fails > 0)),
+    Boolean(rustEngine?.error || (logDiag && logDiag.write_fails > 0)),
   );
 
   $effect(() => {
@@ -306,20 +299,8 @@
             <span class="badge badge-dim">{Math.round(rustEngine.secs)}s</span>
           {/if}
         </div>
-        <div class="diag-row">
-          <b>Rust MC</b>
-          <span class="badge badge-{rustMcEngine && rustMcEngine.state === 'running' ? 'ok' : 'dim'}">
-            {rustMcEngine?.state ?? "未知"}
-          </span>
-          {#if rustMcEngine && rustMcEngine.secs > 0}
-            <span class="badge badge-dim">{Math.round(rustMcEngine.secs)}s</span>
-          {/if}
-        </div>
         {#if rustEngine?.error}
           <pre class="tree" style="max-height:140px;overflow:auto">Sunrise 引擎错误：{rustEngine.error}</pre>
-        {/if}
-        {#if rustMcEngine?.error}
-          <pre class="tree" style="max-height:140px;overflow:auto">Rust MC 引擎错误：{rustMcEngine.error}</pre>
         {/if}
       </div>
 

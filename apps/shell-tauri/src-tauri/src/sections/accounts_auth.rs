@@ -790,54 +790,12 @@ pub(crate) async fn download_authlib(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-// ---- v0.2.58 Horizon 26.3 Rust 原生 MC（非 Java 引擎，见 quartz_core::horizon） ----
-
-/// Horizon 安装状态（透传 quartz_core::horizon::status）。
-#[tauri::command]
-pub(crate) fn horizon_status() -> serde_json::Value {
-    let st = quartz_core::horizon::status();
-    json!({
-        "installed": st.installed,
-        "version": st.version,
-        "bootReady": st.boot_ready,
-        "wasmReady": st.wasm_ready,
-    })
-}
-
-// v0.2.80+：horizon_download 已下线（遵守 Mojang EULA，不再分发第三方提取资产）。
-
-// v0.2.59：horizon_open（WebView 全屏窗口方案）已拆除 —— 原生引擎经
-// rustmc_bridge::rustmc_launch 启动（Android NativeActivity / iOS CAMetalLayer）。
-
 // ---- v0.2.63 Sunrise 26.3 完整集成（自动下载 + 自动修补，见 quartz_core::sunrise） ----
 // Sunrise = MC Java 26.3 完整 Rust 重写（submodule vendor 于 third_party/sunrise）。
 // 管线：ensure_store（官方 piston-meta 下载，sha1 钉住）→ sunrise-prepare
 // （官方 CLI 协议修补）→ sunrise-game（Launch API v0.1.1 启动）。
 
 /// Sunrise 安装/修补状态（透传 quartz_core::sunrise::status）。
-/// 导入桌面/CI 修补产物（固定落位 `<game_root>/sunrise/import/`，或传入
-/// 自定义源路径）：递归并入 `.local/sunrise-client/26.3`，已存在的文件跳过。
-#[tauri::command]
-pub(crate) async fn sunrise_import_prepared(source: Option<String>) -> Result<serde_json::Value, String> {
-    let dir = source
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(quartz_core::sunrise::import_dir);
-    if !dir.is_dir() {
-        return Err(format!(
-            "导入目录不存在：{}（把桌面端 sunrise/.local/sunrise-client/ 目录经文件 App 或 adb 同步到设备该路径）",
-            dir.display()
-        ));
-    }
-    let report = quartz_core::sunrise::import_prepared(&dir)?;
-    Ok(serde_json::json!({
-        "source": report.source,
-        "dest": report.dest,
-        "files_copied": report.files_copied,
-        "files_skipped": report.files_skipped,
-        "stamp_present": report.stamp_present,
-    }))
-}
-
 #[tauri::command]
 pub(crate) fn sunrise_status() -> serde_json::Value {
     match serde_json::to_value(quartz_core::sunrise::status()) {

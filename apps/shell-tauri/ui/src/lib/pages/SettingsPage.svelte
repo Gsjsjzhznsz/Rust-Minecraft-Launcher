@@ -1527,7 +1527,7 @@
           </div>
           {#if showDonateQr}
             <div style="margin-top:12px;text-align:center;">
-              <img src="donate.png" alt="微信赞赏码" style="max-width:220px;width:100%;border-radius:12px;border:1px solid var(--border-subtle);" />
+              <img src="donate.webp" alt="微信赞赏码" style="max-width:220px;width:100%;border-radius:12px;border:1px solid var(--border-subtle);" />
               <p class="page-sub" style="margin-top:6px;">感谢您对 Quartz Launcher 开发的赞助与支持！</p>
             </div>
           {/if}

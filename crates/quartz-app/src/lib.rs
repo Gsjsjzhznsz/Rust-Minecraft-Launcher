@@ -104,8 +104,6 @@ pub const CAPABILITIES: &[&str] = &[
     "renderers.download",
     "lwjgl.status",
     "lwjgl.download",
-    "horizon.status",
-    "horizon.download",
     // 任务中心、存储管理、日志、崩溃分析与触控布局
     "tasks.list",
     "storage.summary",
@@ -416,8 +414,6 @@ pub async fn dispatch(cmd: &str, args: Value, sink: &dyn EventSink) -> Result<Va
         "renderers.download" => settings::renderers_download(req_str(&args, "id")?, sink).await,
         "lwjgl.status" => Ok(settings::lwjgl_status()),
         "lwjgl.download" => settings::lwjgl_download(sink).await,
-        "horizon.status" => Ok(settings::horizon_status()),
-        "horizon.download" => settings::horizon_download(sink).await,
 
         // ---- 任务中心、存储空间、日志、崩溃与触控布局 ----
         "tasks.list" => Ok(diagnostics::tasks_list()),
@@ -824,11 +820,6 @@ mod tests {
 
         let lwjgl = dispatch("lwjgl.status", json!({}), &NoopSink).await.unwrap();
         assert!(lwjgl["packRevision"].is_u64());
-
-        let horizon = dispatch("horizon.status", json!({}), &NoopSink)
-            .await
-            .unwrap();
-        assert!(horizon["installed"].is_boolean());
     }
 
     #[tokio::test]

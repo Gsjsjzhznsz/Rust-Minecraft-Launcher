@@ -43,3 +43,10 @@ liblzma = "0.4"
 # 依赖的 debug 信息只留行表（与上游同口径）：全量 debug 让 target 膨胀到数 GB。
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

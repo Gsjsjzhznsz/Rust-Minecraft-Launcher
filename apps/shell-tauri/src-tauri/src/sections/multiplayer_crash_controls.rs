@@ -436,12 +436,6 @@ pub(crate) fn list_control_layouts() -> Vec<quartz_core::controls::ControlLayout
     quartz_core::controls::list_layouts()
 }
 
-/// 读控件布局（classic 报错：内置无文件）。
-#[tauri::command]
-pub(crate) fn read_control_layout(id: String) -> Result<quartz_core::controls::ControlLayout, String> {
-    quartz_core::controls::read_layout(&id)
-}
-
 /// 写控件布局（校验先行；同时覆盖同名）。
 #[tauri::command]
 pub(crate) fn write_control_layout(layout: quartz_core::controls::ControlLayout) -> Result<(), String> {
@@ -473,20 +467,6 @@ pub(crate) fn default_control_layout() -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
-/// 按真实视口尺寸与安全区实时求值指定布局（用于跨机型预览或运行前求值）。
-#[tauri::command]
-pub(crate) fn controls_resolve_for_screen(
-    id: Option<String>,
-    viewport: quartz_core::control_import::ViewportSpec,
-) -> Result<Option<quartz_core::controls::ControlLayout>, String> {
-    if let Some(lid) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let layout = quartz_core::controls::read_layout(lid)?;
-        Ok(Some(quartz_core::control_runtime::resolve_layout_for_viewport(&layout, viewport)))
-    } else {
-        quartz_core::control_runtime::resolve_active_layout_for_viewport(viewport)
-    }
-}
-
 /// 按真实视口尺寸预生成当前激活布局的 `<id>.resolved.json` 供 Android/iOS 原生游戏层零开销读取。
 #[tauri::command]
 pub(crate) fn controls_prepare_active_for_screen(
@@ -494,12 +474,6 @@ pub(crate) fn controls_prepare_active_for_screen(
 ) -> Result<Option<String>, String> {
     let p = quartz_core::control_runtime::prepare_resolved_active_for_viewport(viewport)?;
     Ok(p.map(|path| path.to_string_lossy().into_owned()))
-}
-
-/// 导出控件的无损原始 JSON（若存在 rawPayload 则原样导出）。
-#[tauri::command]
-pub(crate) fn controls_export_raw(id: String) -> Result<String, String> {
-    quartz_core::control_runtime::export_raw_layout(&id)
 }
 
 /// iOS 原生悬浮层直调 FFI：按真实视口像素与安全区实时求值当前激活布局，返回 JSON 字符串。
@@ -627,14 +601,6 @@ pub(crate) async fn download_remote_control(
         activate.unwrap_or(false),
     )
     .await
-}
-
-/// 灵敏度（视角/滚动）写回 quartz-settings.json（Kotlin GameView 启动读）。
-#[tauri::command]
-pub(crate) fn set_sensitivity_cmd(look: Option<f32>, cursor: Option<f32>) -> Result<(), String> {
-    quartz_core::settings::set_sensitivity(look, cursor)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }
 
 /// 设置 Azure Public Client ID（None 清除）。

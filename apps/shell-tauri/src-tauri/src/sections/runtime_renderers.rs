@@ -425,12 +425,6 @@ pub(crate) async fn download_game(
     Ok(())
 }
 
-/// 标准游戏根目录绝对路径（UI 常显）。
-#[tauri::command]
-pub(crate) fn get_game_dir() -> String {
-    paths::game_root().to_string_lossy().into_owned()
-}
-
 // ---------------------------------------------------------------------------
 // JVM 运行时 pack（M0 启动链路）
 // ---------------------------------------------------------------------------

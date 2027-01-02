@@ -1,11 +1,5 @@
 use crate::*;
 
-/// 权限状态查询。
-#[tauri::command]
-pub(crate) fn get_permission_state() -> serde_json::Value {
-    json!({ "granted": storage_permission_granted() })
-}
-
 /// 申请完整文件权限：Android 11+ 跳系统「所有文件访问」设置页（授权不杀进程），
 /// Android 10- 触发运行时弹窗。结果不通过本命令返回：UI 在 focus/visibilitychange
 /// 时重新查询状态（回到应用后自动重检）。

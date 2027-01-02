@@ -72,3 +72,10 @@ debug = 0
 
 [patch.crates-io]
 netdev = { path = "../../../vendor/netdev-0.31.0" }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
