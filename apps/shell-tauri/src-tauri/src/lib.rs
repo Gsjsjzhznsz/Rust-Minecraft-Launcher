@@ -6050,6 +6050,26 @@ fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> 
 /// 联机状态（进程内 EasyTier 运行态 + 组网对端数 + 当前房间会话 + 日志尾）。
 #[tauri::command]
 async fn multiplayer_status() -> serde_json::Value {
+    tokio::spawn(async {
+        let _ = multiplayer::refresh_remote_relay_nodes().await;
+    });
+    json!(multiplayer::status_async().await)
+}
+
+/// 房主进入「等待游戏开放局域网自动建房」模式（UDP 224.0.2.60:4445 + latest.log 双轨监听）。
+#[tauri::command]
+async fn multiplayer_start_auto_scan(
+    relay_peer: Option<String>,
+    instance_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    multiplayer::start_host_auto_scan(relay_peer, instance_id)?;
+    Ok(json!(multiplayer::status_async().await))
+}
+
+/// 取消房主自动等待开房扫描。
+#[tauri::command]
+async fn multiplayer_cancel_auto_scan() -> serde_json::Value {
+    multiplayer::cancel_host_auto_scan();
     json!(multiplayer::status_async().await)
 }
 
@@ -8898,6 +8918,8 @@ pub fn run() {
             import_content_bytes_cmd,
             read_screenshot_data,
             multiplayer_status,
+            multiplayer_start_auto_scan,
+            multiplayer_cancel_auto_scan,
             multiplayer_detect_lan_port,
             multiplayer_create_room,
             multiplayer_join_room,
