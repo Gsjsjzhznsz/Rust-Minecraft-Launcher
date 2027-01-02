@@ -18,6 +18,8 @@ import { koPack } from "./i18n/locales/ko";
 import { viPack } from "./i18n/locales/vi";
 import { ruPack } from "./i18n/locales/ru";
 import { esPack } from "./i18n/locales/es";
+import { EN_EXTENDED_DICT, EN_EXTENDED_PATTERNS, PHRASE_GLOSSARY_EN } from "./i18n/locales/en-extended";
+import { EXTRA_LOCALE_DICTS, EXTRA_LOCALE_PATTERNS } from "./i18n/locales/extra-locales";
 
 export type { LangPref, ResolvedLang, LangOption };
 export { LANG_OPTIONS };
@@ -32,15 +34,28 @@ export const LANGS: { id: LangPref; label: string; subLabel: string }[] = LANG_O
 
 const STORAGE_KEY = "quartz.lang";
 
+function mergePack(base: LocalePack, extraDict?: Record<string, string>, extraPatterns?: LocalePack["patterns"]): LocalePack {
+  if (!extraDict && !extraPatterns) return base;
+  return {
+    dict: extraDict ? { ...base.dict, ...extraDict } : base.dict,
+    patterns: extraPatterns ? [...base.patterns, ...extraPatterns] : base.patterns,
+  };
+}
+
+const mergedEnPack: LocalePack = mergePack(enPack, EN_EXTENDED_DICT, EN_EXTENDED_PATTERNS);
+
 const PACKS: Partial<Record<ResolvedLang, LocalePack>> = {
   "zh-TW": zhTwPack,
-  en: enPack,
-  ja: jaPack,
-  ko: koPack,
-  vi: viPack,
-  ru: ruPack,
-  es: esPack,
+  en: mergedEnPack,
+  ja: mergePack(jaPack, EXTRA_LOCALE_DICTS.ja, EXTRA_LOCALE_PATTERNS.ja),
+  ko: mergePack(koPack, EXTRA_LOCALE_DICTS.ko, EXTRA_LOCALE_PATTERNS.ko),
+  vi: mergePack(viPack, EXTRA_LOCALE_DICTS.vi, EXTRA_LOCALE_PATTERNS.vi),
+  ru: mergePack(ruPack, EXTRA_LOCALE_DICTS.ru, EXTRA_LOCALE_PATTERNS.ru),
+  es: mergePack(esPack, EXTRA_LOCALE_DICTS.es, EXTRA_LOCALE_PATTERNS.es),
 };
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+const COMPOUND_SEPS = [" · ", " — ", " | ", " / ", "：", ": "] as const;
 
 export function detectSystemLang(): ResolvedLang {
   if (typeof navigator === "undefined") return "zh-CN";
@@ -117,6 +132,47 @@ function applyPack(key: string, pack: LocalePack): string | null {
   return null;
 }
 
+function applyEnglishGlossary(text: string): string {
+  if (!CJK_RE.test(text)) return text;
+  let out = text;
+  for (const [src, dst] of PHRASE_GLOSSARY_EN) {
+    if (out.includes(src)) {
+      out = out.replaceAll(src, dst);
+      if (!CJK_RE.test(out)) break;
+    }
+  }
+  return out.replace(/\s{2,}/g, " ").trim();
+}
+
+function translateCompound(key: string, pack: LocalePack, fallbackEn: boolean): string | null {
+  for (const sep of COMPOUND_SEPS) {
+    if (!key.includes(sep)) continue;
+    const parts = key.split(sep);
+    if (parts.length < 2 || parts.length > 6) continue;
+    let changed = false;
+    const outSep = sep === "：" ? ": " : sep;
+    const translated = parts.map((part) => {
+      const tPart = part.trim();
+      if (!tPart) return part;
+      const direct = applyPack(tPart, pack) ?? (fallbackEn ? applyPack(tPart, mergedEnPack) : null);
+      if (direct !== null) {
+        changed = true;
+        return direct;
+      }
+      if (fallbackEn && CJK_RE.test(tPart)) {
+        const gloss = applyEnglishGlossary(tPart);
+        if (gloss !== tPart) {
+          changed = true;
+          return gloss;
+        }
+      }
+      return tPart;
+    });
+    if (changed) return translated.join(outSep);
+  }
+  return null;
+}
+
 export function translateString(raw: string, lang: ResolvedLang = i18nState.lang): string {
   if (lang === "zh-CN" || !raw) return raw;
   const lead = raw.match(/^\s*/)?.[0] ?? "";
@@ -125,6 +181,7 @@ export function translateString(raw: string, lang: ResolvedLang = i18nState.lang
   if (!key) return raw;
 
   const pack = PACKS[lang];
+  // Tier 1: 目标语言精确词典 + 动态正则
   if (pack) {
     const hit = applyPack(key, pack);
     if (hit !== null) return lead + hit + trail;
@@ -135,10 +192,22 @@ export function translateString(raw: string, lang: ResolvedLang = i18nState.lang
     return lead + convertScToTc(key) + trail;
   }
 
-  // 其他外語未命中時回退至英文詞典，減少中英混雜
+  // Tier 1b: 非英语外语回退至全量英文扩展词典/正则
   if (lang !== "en") {
-    const enHit = applyPack(key, enPack);
+    const enHit = applyPack(key, mergedEnPack);
     if (enHit !== null) return lead + enHit + trail;
+  }
+
+  // Tier 2: 复合分隔符拆分递归翻译（" · " / " — " / "：" / " / "）
+  if (pack) {
+    const comp = translateCompound(key, pack, true);
+    if (comp !== null) return lead + comp + trail;
+  }
+
+  // Tier 3: 最长匹配词表兜底，彻底消除动态/后端中文漏网
+  if (CJK_RE.test(key)) {
+    const gloss = applyEnglishGlossary(key);
+    if (gloss !== key) return lead + gloss + trail;
   }
 
   return raw;
@@ -176,7 +245,7 @@ export function formatNumber(n: number): string {
 
 /* ============ 零刷新 DOM 源文本追蹤與實時翻譯引擎 ============ */
 
-const TRANSLATABLE_ATTRS = ["placeholder", "title", "aria-label"] as const;
+const TRANSLATABLE_ATTRS = ["placeholder", "title", "aria-label", "alt", "data-tooltip"] as const;
 const sourceTextMap = new WeakMap<Text, { src: string; lastOut: string }>();
 const sourceAttrMap = new WeakMap<Element, Map<string, { src: string; lastOut: string }>>();
 
