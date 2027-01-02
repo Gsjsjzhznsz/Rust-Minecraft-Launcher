@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 export interface GraphicsSettings {
   resolutionScale: number;
   mobileglBackend: "vulkan" | "gles" | "opengl40";
+  mc26GraphicsBackend: "auto" | "opengl" | "vulkan";
   vsync: boolean;
   maxFps: number;
   nativeRetina: boolean;

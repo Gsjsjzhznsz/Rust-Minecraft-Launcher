@@ -909,25 +909,41 @@ pub(crate) fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Resu
 /// 先走 Prisma 的 iOS 主推 Vulkan/MoltenVK 后端，绕开 MacosUtil；
 /// options.txt 明确指定 preferredGraphicsBackend:"vulkan"。
 #[cfg(target_os = "ios")]
+#[allow(dead_code)]
 pub(crate) fn ensure_ios_vulkan_option(game_dir: &Path) {
+    ensure_mc26_graphics_backend_option(game_dir, "vulkan");
+}
+
+/// 为 MC 26.2+ 写入 `options.txt` 的 `preferredGraphicsBackend:"opengl"|"vulkan"`。
+/// 保留其他行原样；解决用户选择 MobileGL / GL 转译渲染器时仍被 MC 默认 Vulkan 后端接管的问题。
+pub(crate) fn ensure_mc26_graphics_backend_option(game_dir: &Path, backend: &str) {
+    let value = if backend.eq_ignore_ascii_case("vulkan") || backend.eq_ignore_ascii_case("vk") {
+        "vulkan"
+    } else {
+        "opengl"
+    };
     let path = game_dir.join("options.txt");
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    let target_line = format!("preferredGraphicsBackend:\"{value}\"");
     let mut replaced = false;
     let mut lines = Vec::new();
     for line in text.lines() {
         if line.starts_with("preferredGraphicsBackend:") {
-            lines.push("preferredGraphicsBackend:\"vulkan\"".to_string());
+            lines.push(target_line.clone());
             replaced = true;
         } else {
             lines.push(line.to_string());
         }
     }
     if !replaced {
-        lines.push("preferredGraphicsBackend:\"vulkan\"".to_string());
+        lines.push(target_line);
     }
     text = lines.join("\n") + "\n";
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     if let Err(e) = std::fs::write(&path, text) {
-        eprintln!("[quartz] iOS options.txt 写入失败（{}）：{e}", path.display());
+        eprintln!("[quartz] options.txt 图形后端写入失败（{}）：{e}", path.display());
     }
 }
 
@@ -1259,7 +1275,25 @@ enabled=false
         plan.jvm_args.push(format!("-Dorg.lwjgl.version.report={detected_lwjgl_ver}"));
         plan.jvm_args.push("-Dpojav.lwjgl.version=341".into());
     }
-    // 尊重用户所选渲染器与游戏内 options.txt 设置，不再强制改写 preferredGraphicsBackend:"vulkan"。
+    // MC 26.2+ 图形后端同步（GL / VK / 自动随渲染器）：
+    // auto 模式下，原生 MoltenVK / Turnip 走 vulkan，MobileGL / MobileGlues / Zink / GL4ES 走 opengl。
+    if renderers::parse_mc_version_tuple(&version.id)
+        .is_some_and(|t| t >= (26, 2, 0))
+    {
+        let gfx_cfg = quartz_app::graphics::load();
+        let active_r = renderers::active();
+        let (eff_r, _) = renderers::resolve_effective_renderer(
+            &active_r,
+            &version.id,
+            cfg!(target_os = "ios"),
+        );
+        let backend = quartz_app::graphics::resolve_mc26_graphics_backend(&gfx_cfg, &eff_r);
+        ensure_mc26_graphics_backend_option(&plan.game_dir, backend);
+        eprintln!(
+            "[quartz] MC 26.2+ 图形后端：{backend}（设置={}，渲染器={eff_r}）",
+            gfx_cfg.mc26_graphics_backend
+        );
+    }
     Ok((version, plan, major))
 }
 

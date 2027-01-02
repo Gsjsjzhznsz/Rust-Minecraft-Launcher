@@ -20,6 +20,8 @@ pub struct GraphicsSettings {
     pub resolution_scale: f32,
     /// MobileGL 后端：vulkan（DirectVulkan 零回读，Android & iOS 通用）| gles | opengl40
     pub mobilegl_backend: String,
+    /// MC 26.2+ 渲染后端：auto（随所选渲染器自动匹配）| opengl（GL）| vulkan（VK）
+    pub mc26_graphics_backend: String,
     /// 垂直同步
     pub vsync: bool,
     /// 最大帧率（0 = 不限制，或 30..=240）
@@ -33,6 +35,7 @@ impl Default for GraphicsSettings {
         Self {
             resolution_scale: 1.0,
             mobilegl_backend: "vulkan".into(),
+            mc26_graphics_backend: "auto".into(),
             vsync: true,
             max_fps: 0,
             native_retina: true,
@@ -68,6 +71,32 @@ pub fn normalize_mobilegl_backend(s: &str) -> &'static str {
     }
 }
 
+pub fn normalize_mc26_graphics_backend(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "opengl" | "gl" => "opengl",
+        "vulkan" | "vk" => "vulkan",
+        _ => "auto",
+    }
+}
+
+/// 解析 MC 26.2+ 实际应写入 `options.txt` 的 `preferredGraphicsBackend`（`"opengl"` 或 `"vulkan"`）。
+/// 当用户选择 `"auto"` 时，仅原生 Vulkan 渲染器（如 `ios-moltenvk`）走 `"vulkan"`；
+/// MobileGL / MobileGlues / Zink / GL4ES 等 GL 转译渲染器自动走 `"opengl"`，避免被原生 Vulkan 绕过。
+pub fn resolve_mc26_graphics_backend(cfg: &GraphicsSettings, effective_renderer: &str) -> &'static str {
+    match normalize_mc26_graphics_backend(&cfg.mc26_graphics_backend) {
+        "opengl" => "opengl",
+        "vulkan" => "vulkan",
+        _ => {
+            let r = effective_renderer.trim().to_ascii_lowercase();
+            if r == "ios-moltenvk" || r == "turnip" || r == "vulkan" {
+                "vulkan"
+            } else {
+                "opengl"
+            }
+        }
+    }
+}
+
 pub fn get() -> Value {
     let cfg = load();
     let mut v = serde_json::to_value(&cfg).unwrap_or_else(|_| json!({}));
@@ -75,6 +104,10 @@ pub fn get() -> Value {
         obj.insert(
             "supportedMobileglBackends".into(),
             json!(["vulkan", "gles", "opengl40"]),
+        );
+        obj.insert(
+            "supportedMc26GraphicsBackends".into(),
+            json!(["auto", "opengl", "vulkan"]),
         );
     }
     v
@@ -87,6 +120,9 @@ pub fn update(args: &Value) -> Result<Value, String> {
     }
     if let Some(s) = args.get("mobileglBackend").and_then(Value::as_str) {
         cfg.mobilegl_backend = normalize_mobilegl_backend(s).into();
+    }
+    if let Some(s) = args.get("mc26GraphicsBackend").and_then(Value::as_str) {
+        cfg.mc26_graphics_backend = normalize_mc26_graphics_backend(s).into();
     }
     if let Some(b) = args.get("vsync").and_then(Value::as_bool) {
         cfg.vsync = b;
