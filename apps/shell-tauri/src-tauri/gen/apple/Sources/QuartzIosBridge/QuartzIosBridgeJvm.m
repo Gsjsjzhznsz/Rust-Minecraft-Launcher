@@ -1,7 +1,10 @@
 // QuartzIosBridgeJvm.m — 独立编译单元：SDL3 事件/输入桥接、dlsym/MetalFX 钩子与窗口查找
 
 #import "QuartzIosBridgeInternal.h"
+#import "QuartzDyldLVBypass.h"
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <mach/vm_map.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
@@ -1278,15 +1281,127 @@ static BOOL quartz_patch_pointer_slot(void **slot, void *replacement) {
     return NO;
 }
 
+// iOS 26/27 TXM（含 LiveContainer）：从 Documents/ 经 DyldLVBypass 加载的 liblwjgl.dylib
+// 内置 libffi 通过 vm_remap 克隆 ffi_closure_trampoline_table_page 到新 RX 页（如 0x124034000），
+// 但新页未经 TXM prepare_memory_region 授权，一旦执行任何 LWJGL 回调（如 shaderc include
+// resolver、SDL 事件/日志回调）立即触发 SIGBUS (BUS_ADRALN)。拦截 _vm_remap/_mach_vm_remap，
+// 对所有带 VM_PROT_EXECUTE 的新映射页自动调用 quartz_dyld_prepare_rx_region_if_txm 完成 TXM 授权。
+typedef kern_return_t (*qz_fn_vm_remap)(
+    vm_map_t target_task,
+    vm_address_t *target_address,
+    vm_size_t size,
+    vm_address_t mask,
+    int flags,
+    vm_map_t src_task,
+    vm_address_t src_address,
+    boolean_t copy,
+    vm_prot_t *cur_protection,
+    vm_prot_t *max_protection,
+    vm_inherit_t inheritance);
+
+typedef kern_return_t (*qz_fn_mach_vm_remap)(
+    vm_map_t target_task,
+    mach_vm_address_t *target_address,
+    mach_vm_size_t size,
+    mach_vm_offset_t mask,
+    int flags,
+    vm_map_t src_task,
+    mach_vm_address_t src_address,
+    boolean_t copy,
+    vm_prot_t *cur_protection,
+    vm_prot_t *max_protection,
+    vm_inherit_t inheritance);
+
+static qz_fn_vm_remap gQzOrigVmRemap = vm_remap;
+static qz_fn_mach_vm_remap gQzOrigMachVmRemap = NULL;
+static volatile int32_t gQzVmRemapTxmLogCount = 0;
+
+static qz_fn_mach_vm_remap quartz_resolve_orig_mach_vm_remap(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gQzOrigMachVmRemap = (qz_fn_mach_vm_remap)gQzOrigDlsym(RTLD_DEFAULT, "mach_vm_remap");
+    });
+    return gQzOrigMachVmRemap;
+}
+
+static kern_return_t quartz_hooked_vm_remap(
+    vm_map_t target_task,
+    vm_address_t *target_address,
+    vm_size_t size,
+    vm_address_t mask,
+    int flags,
+    vm_map_t src_task,
+    vm_address_t src_address,
+    boolean_t copy,
+    vm_prot_t *cur_protection,
+    vm_prot_t *max_protection,
+    vm_inherit_t inheritance) {
+    kern_return_t kr = gQzOrigVmRemap(
+        target_task, target_address, size, mask, flags,
+        src_task, src_address, copy, cur_protection, max_protection, inheritance);
+    if (kr == KERN_SUCCESS && target_address && *target_address != 0 && size > 0 &&
+        cur_protection && ((*cur_protection) & VM_PROT_EXECUTE) != 0) {
+        if (quartz_dyld_prepare_rx_region_if_txm((void *)(uintptr_t)(*target_address), (size_t)size)) {
+            int32_t n = __sync_add_and_fetch(&gQzVmRemapTxmLogCount, 1);
+            if (n <= 12) {
+                QLOG(@"[QuartzTxmHook] prepared vm_remap RX page %p (size=%zu, src=%p)",
+                     (void *)(uintptr_t)(*target_address), (size_t)size, (void *)(uintptr_t)src_address);
+            }
+        }
+    }
+    return kr;
+}
+
+static kern_return_t quartz_hooked_mach_vm_remap(
+    vm_map_t target_task,
+    mach_vm_address_t *target_address,
+    mach_vm_size_t size,
+    mach_vm_offset_t mask,
+    int flags,
+    vm_map_t src_task,
+    mach_vm_address_t src_address,
+    boolean_t copy,
+    vm_prot_t *cur_protection,
+    vm_prot_t *max_protection,
+    vm_inherit_t inheritance) {
+    qz_fn_mach_vm_remap orig = quartz_resolve_orig_mach_vm_remap();
+    if (!orig) return KERN_FAILURE;
+    kern_return_t kr = orig(
+        target_task, target_address, size, mask, flags,
+        src_task, src_address, copy, cur_protection, max_protection, inheritance);
+    if (kr == KERN_SUCCESS && target_address && *target_address != 0 && size > 0 &&
+        cur_protection && ((*cur_protection) & VM_PROT_EXECUTE) != 0) {
+        if (quartz_dyld_prepare_rx_region_if_txm((void *)(uintptr_t)(*target_address), (size_t)size)) {
+            int32_t n = __sync_add_and_fetch(&gQzVmRemapTxmLogCount, 1);
+            if (n <= 12) {
+                QLOG(@"[QuartzTxmHook] prepared mach_vm_remap RX page %p (size=%zu, src=%p)",
+                     (void *)(uintptr_t)(*target_address), (size_t)size, (void *)(uintptr_t)src_address);
+            }
+        }
+    }
+    return kr;
+}
+
 static uint32_t quartz_rebind_dlsym_direct_section(const struct section_64 *section,
                                                    intptr_t slide) {
     void **bindings = (void **)((uintptr_t)slide + section->addr);
     uint64_t count = section->size / sizeof(void *);
-    void *target = (void *)gQzOrigDlsym;
+    void *targetDlsym = (void *)gQzOrigDlsym;
+    void *targetVmRemap = (void *)gQzOrigVmRemap;
+    void *targetMachVmRemap = (void *)quartz_resolve_orig_mach_vm_remap();
     uint32_t patched = 0;
     for (uint64_t i = 0; i < count; i++) {
-        if (bindings[i] == target) {
+        void *cur = bindings[i];
+        if (cur == targetDlsym) {
             if (quartz_patch_pointer_slot(&bindings[i], (void *)quartz_hooked_dlsym)) {
+                patched++;
+            }
+        } else if (cur == targetVmRemap) {
+            if (quartz_patch_pointer_slot(&bindings[i], (void *)quartz_hooked_vm_remap)) {
+                patched++;
+            }
+        } else if (targetMachVmRemap && cur == targetMachVmRemap) {
+            if (quartz_patch_pointer_slot(&bindings[i], (void *)quartz_hooked_mach_vm_remap)) {
                 patched++;
             }
         }
@@ -1312,9 +1427,19 @@ static uint32_t quartz_rebind_dlsym_section(const struct section_64 *section,
         }
         uint32_t strtab_offset = symtab[symtab_index].n_un.n_strx;
         const char *symbol_name = strtab + strtab_offset;
-        if (symbol_name[0] == '_' && strcmp(symbol_name + 1, "dlsym") == 0) {
-            if (quartz_patch_pointer_slot(&indirect_symbol_bindings[i], (void *)quartz_hooked_dlsym)) {
-                patched++;
+        if (symbol_name[0] == '_') {
+            if (strcmp(symbol_name + 1, "dlsym") == 0) {
+                if (quartz_patch_pointer_slot(&indirect_symbol_bindings[i], (void *)quartz_hooked_dlsym)) {
+                    patched++;
+                }
+            } else if (strcmp(symbol_name + 1, "vm_remap") == 0) {
+                if (quartz_patch_pointer_slot(&indirect_symbol_bindings[i], (void *)quartz_hooked_vm_remap)) {
+                    patched++;
+                }
+            } else if (strcmp(symbol_name + 1, "mach_vm_remap") == 0) {
+                if (quartz_patch_pointer_slot(&indirect_symbol_bindings[i], (void *)quartz_hooked_mach_vm_remap)) {
+                    patched++;
+                }
             }
         }
     }
@@ -1394,7 +1519,7 @@ static void quartz_dyld_image_added_cb(const struct mach_header *header, intptr_
     if (totalPatched > 0) {
         const char *slash = strrchr(info.dli_fname, '/');
         const char *base = slash ? (slash + 1) : info.dli_fname;
-        QLOG(@"[QuartzSdlHook] rebound _dlsym in %s (%u slot(s))", base, totalPatched);
+        QLOG(@"[QuartzSdlHook] rebound _dlsym/_vm_remap in %s (%u slot(s))", base, totalPatched);
     }
 }
 

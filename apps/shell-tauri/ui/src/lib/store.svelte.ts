@@ -2436,6 +2436,7 @@ export const modrinthState = $state({
   hits: null as SearchHit[] | null,
   totalHits: 0,
   loading: false,
+  cfLoading: false,
   error: "",
   warnings: [] as string[],
   shown: 20,
@@ -2552,6 +2553,7 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
   }
   modrinthState.lastKind = kind;
   modrinthState.loading = true;
+  modrinthState.cfLoading = false;
   const platform = platformOf(kind);
   try {
     const f = modrinthFiltersFor(kind);
@@ -2563,20 +2565,134 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
         modrinthState.warnings = [];
         modrinthState.error = "存档分区仅 CurseForge 提供，请切换到 CurseForge";
       } else {
-        const resp = await invoke<SearchResp>("aggregate_java_search", {
+        // 渐进式聚合搜索：Modrinth 与 CurseForge 并行发起，先响应的源立即上屏，
+        // 慢源（通常是高延迟网络下的 CurseForge）在后台继续等待并无缝交错合并去重。
+        let mrHits: SearchHit[] | null = null;
+        let mrTotal = 0;
+        let mrErr: string | null = null;
+        let cfHits: SearchHit[] | null = null;
+        let cfTotal = 0;
+        let cfErr: string | null = null;
+        let mrDone = false;
+        let cfDone = false;
+
+        const normalizeKey = (v: string): string | null => {
+          const k = v.toLowerCase().replace(/[^a-z0-9]/g, "");
+          return k.length > 0 ? k : null;
+        };
+        const parseModifiedSecs = (s?: string): number | null => {
+          if (!s) return null;
+          const ms = Date.parse(s);
+          return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+        };
+        const mergeJavaLists = (a: SearchHit[], b: SearchHit[]): SearchHit[] => {
+          const MERGE_WINDOW_SECS = 7 * 24 * 3600;
+          const merged: SearchHit[] = [];
+          const seen = new Map<string, number | null>();
+          const addOne = (item: SearchHit) => {
+            const sk = normalizeKey(item.slug ?? "");
+            const tk = normalizeKey(item.title ?? "");
+            const slugKey = sk ? `slug:${sk}` : null;
+            const titleKey = tk ? `title:${tk}` : null;
+            const hitKey = (slugKey && seen.has(slugKey) ? slugKey : null)
+              ?? (titleKey && seen.has(titleKey) ? titleKey : null);
+            const modified = parseModifiedSecs(item.date_modified);
+            if (hitKey) {
+              const existing = seen.get(hitKey) ?? null;
+              if (existing !== null && modified !== null && Math.abs(existing - modified) <= MERGE_WINDOW_SECS) {
+                return;
+              }
+              merged.push(item);
+              return;
+            }
+            if (slugKey) seen.set(slugKey, modified);
+            if (titleKey) seen.set(titleKey, modified);
+            merged.push(item);
+          };
+          const maxLen = Math.max(a.length, b.length);
+          for (let i = 0; i < maxLen; i++) {
+            if (i < a.length) addOne(a[i]);
+            if (i < b.length) addOne(b[i]);
+          }
+          return merged;
+        };
+
+        const flushProgressive = () => {
+          if (seq !== modrinthSearchSeq) return;
+          const warnings: string[] = [];
+          if (mrErr) warnings.push(`Modrinth：${mrErr}`);
+          if (cfErr) warnings.push(`CurseForge：${cfErr}`);
+          modrinthState.warnings = warnings;
+          modrinthState.cfLoading = mrDone && !cfDone;
+
+          if (mrHits && cfHits) {
+            modrinthState.hits = mergeJavaLists(mrHits, cfHits);
+            modrinthState.totalHits = mrTotal + cfTotal;
+            modrinthState.loading = false;
+            modrinthState.error = "";
+          } else if (mrHits) {
+            modrinthState.hits = mrHits;
+            modrinthState.totalHits = mrTotal;
+            modrinthState.loading = false;
+            modrinthState.error = "";
+          } else if (cfHits) {
+            modrinthState.hits = cfHits;
+            modrinthState.totalHits = cfTotal;
+            modrinthState.loading = false;
+            modrinthState.error = "";
+          } else if (mrDone && cfDone) {
+            modrinthState.hits = [];
+            modrinthState.totalHits = 0;
+            modrinthState.loading = false;
+            modrinthState.error = warnings.join("；") || "聚合搜索失败";
+          }
+        };
+
+        const mrPromise = invoke<SearchResp>("modrinth_search", {
+          query: modrinthState.query,
+          projectType: kind,
+          loaders: f.loaders,
+          categories: f.categories,
+          gameVersions: f.gameVersions,
+          index: modrinthState.sort,
+          offset: 0,
+          limit: 50,
+        })
+          .then((resp) => {
+            mrHits = (resp.hits ?? []).map((h) => ({ ...h, source_platform: "modrinth" as const }));
+            mrTotal = resp.total_hits ?? mrHits.length;
+          })
+          .catch((e) => {
+            mrErr = String(e);
+          })
+          .finally(() => {
+            mrDone = true;
+            flushProgressive();
+          });
+
+        const cfPromise = invoke<CfSearchResp>("curseforge_search", {
           query: modrinthState.query,
           kind,
-          categories: f.categories,
+          categories: f.categories.slice(0, 1),
           loader: modrinthState.loader,
           gameVersion: f.gameVersions[0] ?? null,
           index: modrinthState.sort,
           offset: 0,
           limit: 50,
-        });
-        if (seq !== modrinthSearchSeq) return;
-        modrinthState.hits = resp.hits;
-        modrinthState.totalHits = resp.total_hits;
-        modrinthState.warnings = resp.warnings ?? [];
+        })
+          .then((resp) => {
+            cfHits = (resp.data ?? []).map(cfHitToSearchHit);
+            cfTotal = resp.pagination?.totalCount ?? cfHits.length;
+          })
+          .catch((e) => {
+            cfErr = String(e);
+          })
+          .finally(() => {
+            cfDone = true;
+            flushProgressive();
+          });
+
+        await Promise.allSettled([mrPromise, cfPromise]);
       }
     } else if (platform === "rust_aggregate") {
       const resp = await invoke<SearchResp>("aggregate_rust_search", {
@@ -2653,7 +2769,10 @@ export async function modrinthSearch(kind: ModrinthKind, reset = true) {
     modrinthState.hits = [];
     modrinthState.error = String(e);
   } finally {
-    if (seq === modrinthSearchSeq) modrinthState.loading = false;
+    if (seq === modrinthSearchSeq) {
+      modrinthState.loading = false;
+      modrinthState.cfLoading = false;
+    }
   }
 }
 

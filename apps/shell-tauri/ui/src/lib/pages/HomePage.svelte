@@ -13,6 +13,7 @@
     instancesState,
     instanceAction,
     session,
+    settingsState,
     showPage,
     navigateToDownload,
     toggleFolderPanel,
@@ -438,8 +439,9 @@
                 </div>
               </div>
               <p class="home-card-desc">
-                {#if inst.javaMajor || inst.memoryMb}
-                  Java {inst.javaMajor} · {inst.memoryMb} MB{inst.renderer ? ` · ${inst.renderer}` : ""}
+                {#if inst.javaMajor || inst.memoryMb || settingsState.memory > 0}
+                  {@const effectiveMemLabel = inst.memoryMb > 0 ? `${inst.memoryMb} MB` : (settingsState.memoryLabel || (settingsState.memory > 0 ? `${settingsState.memory} MB` : ""))}
+                  {inst.javaMajor ? `Java ${inst.javaMajor}` : ""}{inst.javaMajor && effectiveMemLabel ? " · " : ""}{effectiveMemLabel}{inst.renderer ? ` · ${inst.renderer}` : ""}
                 {:else}
                   版本隔离实例
                 {/if}
