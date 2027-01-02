@@ -2,11 +2,15 @@
 
 #import "QuartzIosBridgeInternal.h"
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <math.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 
 static BOOL quartz_is_sdl_window(UIWindow * _Nullable w) {
