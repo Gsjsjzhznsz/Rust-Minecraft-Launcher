@@ -16,10 +16,26 @@
 //!     后台每 1.5 秒向 `224.0.2.60:4445` 广播局域网房间，打开游戏「多人游戏」列表底部直接双击即进，
 //!     同时保留 `127.0.0.1:<local_port>` 直连兜底。
 
+#[path = "scaffolding.rs"]
+pub mod scaffolding;
+
 use easytier::{
     common::config::{ConfigFileControl, TomlConfigLoader},
-    instance_manager::NetworkInstanceManager,
+    launcher::NetworkInstance,
+    proto::{
+        api::{
+            config::{ConfigPatchAction, InstanceConfigPatch, PatchConfigRequest, PortForwardPatch},
+            instance::ListRouteRequest,
+        },
+        common::{PortForwardConfigPb, SocketType},
+        rpc_types::controller::BaseController,
+    },
 };
+use scaffolding::{
+    ScaffoldingClient, ScaffoldingServer, SCAFFOLDING_HOSTNAME_PREFIX, TERRACOTTA_HOST_VIP,
+};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use quartz_core::paths;
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
@@ -64,14 +80,22 @@ const QUARTZ_FAKE_SERVER_MOTD_PREFIX: &str = "§b§lQuartz 联机房间";
 /// Crockford Base32 字符表（去除易混淆的 0/O/1/I）。
 const INVITE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
-static INSTANCE_MANAGER: LazyLock<NetworkInstanceManager> =
-    LazyLock::new(NetworkInstanceManager::new);
-
 /// 缓存的远端动态公共节点列表（避免每次开房重复请求）。
 static REMOTE_NODES_CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
+/// 进程内 EasyTier 专用异步运行时（供后台 Scaffolding 握手与动态端口转发 RPC 使用）。
+static MP_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("multiplayer tokio runtime")
+});
+
 struct ActiveInstance {
     generation: u64,
+    instance: Arc<Mutex<NetworkInstance>>,
+    scaffolding_server: Option<ScaffoldingServer>,
     has_port_forward: bool,
     local_port: u16,
     room: Option<RoomSession>,
@@ -985,6 +1009,59 @@ pub fn build_host_toml(network_name: &str, network_secret: &str, relay_peers: &[
     toml
 }
 
+/// 组装标准陶瓦（Terracotta）房主 EasyTier 用户态 TOML（与 HMCL / FCL / ZL2 / 陶瓦 100% 互通）。
+pub fn build_terracotta_host_toml(
+    network_name: &str,
+    network_secret: &str,
+    scaffolding_port: u16,
+    mc_port: u16,
+    relay_peers: &[String],
+) -> String {
+    let hostname = format!("{SCAFFOLDING_HOSTNAME_PREFIX}{scaffolding_port}");
+    let mut toml = format!(
+        "instance_name = \"quartz-host\"\n\
+         hostname = {}\n\
+         ipv4 = \"{TERRACOTTA_HOST_VIP}/24\"\n\
+         listeners = [\"udp://0.0.0.0:0\", \"tcp://0.0.0.0:0\"]\n\
+         tcp_whitelist = [\"{scaffolding_port}\", \"{mc_port}\"]\n\
+         udp_whitelist = [\"{mc_port}\"]\n\
+         \n\
+         [network_identity]\n\
+         network_name = {}\n\
+         network_secret = {}\n",
+        toml_escape(&hostname),
+        toml_escape(network_name.trim()),
+        toml_escape(network_secret.trim()),
+    );
+    append_peers_toml(&mut toml, relay_peers);
+    append_optimized_flags_toml(&mut toml);
+    toml
+}
+
+/// 组装标准陶瓦（Terracotta）访客 EasyTier 用户态 TOML（端口转发在发现房主 Scaffolding 后通过 RPC 动态添加）。
+pub fn build_terracotta_guest_toml(
+    network_name: &str,
+    network_secret: &str,
+    relay_peers: &[String],
+) -> String {
+    let mut toml = format!(
+        "instance_name = \"quartz-guest\"\n\
+         dhcp = true\n\
+         listeners = [\"udp://0.0.0.0:0\", \"tcp://0.0.0.0:0\"]\n\
+         tcp_whitelist = [\"0\"]\n\
+         udp_whitelist = [\"0\"]\n\
+         \n\
+         [network_identity]\n\
+         network_name = {}\n\
+         network_secret = {}\n",
+        toml_escape(network_name.trim()),
+        toml_escape(network_secret.trim()),
+    );
+    append_peers_toml(&mut toml, relay_peers);
+    append_optimized_flags_toml(&mut toml);
+    toml
+}
+
 /// 组装访客/手动模式 EasyTier 用户态 TOML（多中继冗余 + KCP/Zstd/低延迟路由 + `port_forward`）。
 pub fn build_easytier_toml_with_peers(cfg: &MpConfig, relay_peers: &[String]) -> String {
     let bind = format!("127.0.0.1:{}", cfg.local_port);
@@ -1029,51 +1106,115 @@ pub fn build_easytier_toml(cfg: &MpConfig) -> String {
     build_easytier_toml_with_peers(cfg, &peers)
 }
 
-fn parse_live_info_map<K, V: Serialize>(
-    infos: std::collections::BTreeMap<K, V>,
-) -> (bool, usize, Option<String>) {
-    let Some((_id, info)) = infos.iter().next() else {
-        return (false, 0, None);
+/// 查询指定 EasyTier 实例的运行态、对端路由数与错误信息。
+async fn inspect_instance_async(inst: Arc<Mutex<NetworkInstance>>) -> (bool, usize, Option<String>) {
+    let (running, error, api_service) = {
+        let Ok(guard) = inst.lock() else {
+            return (false, 0, None);
+        };
+        let running = guard.is_easytier_running();
+        let error = guard
+            .get_latest_error_msg()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let api = guard.get_api_service();
+        (running, error, api)
     };
-    let Ok(val) = serde_json::to_value(info) else {
-        return (true, 0, None);
-    };
-    let running = val
-        .get("running")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let error = val
-        .get("error_msg")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let peers = if let Some(arr) = val.get("peer_route_pairs").and_then(|v| v.as_array()) {
-        arr.len()
-    } else if let Some(arr) = val.get("routes").and_then(|v| v.as_array()) {
-        arr.len()
-    } else if let Some(arr) = val.get("peers").and_then(|v| v.as_array()) {
-        arr.len()
+    let peers = if let Some(service) = api_service {
+        service
+            .get_peer_manage_service()
+            .list_route(BaseController::default(), ListRouteRequest::default())
+            .await
+            .map(|r| r.routes.len())
+            .unwrap_or(0)
     } else {
         0
     };
     (running, peers, error)
 }
 
-/// 异步安全地查询进程内 EasyTier 实时运行状态（在 Tokio 运行时中不会触发嵌套 `block_on` panic）。
+/// 异步安全地查询进程内 EasyTier 实时运行状态。
 async fn inspect_live_instance_async() -> (bool, usize, Option<String>) {
-    match INSTANCE_MANAGER.collect_network_infos().await {
-        Ok(infos) => parse_live_info_map(infos),
-        Err(_) => (false, 0, None),
+    let inst = ACTIVE_INST
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|a| a.instance.clone()));
+    match inst {
+        Some(i) => inspect_instance_async(i).await,
+        None => (false, 0, None),
     }
 }
 
 /// 同步线程查询（仅用于非 Tokio 后台心跳线程）。
 fn inspect_live_instance_sync() -> (bool, usize, Option<String>) {
-    match INSTANCE_MANAGER.collect_network_infos_sync() {
-        Ok(infos) => parse_live_info_map(infos),
-        Err(_) => (false, 0, None),
+    let inst = ACTIVE_INST
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|a| a.instance.clone()));
+    match inst {
+        Some(i) => MP_RUNTIME.block_on(inspect_instance_async(i)),
+        None => (false, 0, None),
     }
+}
+
+/// 在 EasyTier 路由表中查找陶瓦房主节点（`hostname = "scaffolding-mc-server-<port>"`）。
+async fn find_scaffolding_host(inst: &Arc<Mutex<NetworkInstance>>) -> Option<(Ipv4Addr, u16)> {
+    let service = inst.lock().ok()?.get_api_service()?;
+    let resp = service
+        .get_peer_manage_service()
+        .list_route(BaseController::default(), ListRouteRequest::default())
+        .await
+        .ok()?;
+    for route in resp.routes {
+        if let Some(port_str) = route.hostname.strip_prefix(SCAFFOLDING_HOSTNAME_PREFIX) {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    let ip = route
+                        .ipv4_addr
+                        .and_then(|inet| inet.address)
+                        .map(|addr| Ipv4Addr::from(addr.addr.to_be_bytes()))
+                        .unwrap_or(Ipv4Addr::new(10, 144, 144, 1));
+                    return Some((ip, port));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 通过 EasyTier ConfigService RPC 动态追加端口转发规则（免重启实例，与官方 Terracotta 一致）。
+async fn patch_add_port_forwards(
+    inst: &Arc<Mutex<NetworkInstance>>,
+    forwards: Vec<(SocketAddr, SocketAddr, SocketType)>,
+) -> bool {
+    let Some(service) = inst.lock().ok().and_then(|g| g.get_api_service()) else {
+        return false;
+    };
+    let patches = forwards
+        .into_iter()
+        .map(|(local, remote, proto)| PortForwardPatch {
+            action: ConfigPatchAction::Add as i32,
+            cfg: Some(PortForwardConfigPb {
+                bind_addr: Some(local.into()),
+                dst_addr: Some(remote.into()),
+                socket_type: proto as i32,
+            }),
+        })
+        .collect();
+    service
+        .get_config_service()
+        .patch_config(
+            BaseController::default(),
+            PatchConfigRequest {
+                patch: Some(InstanceConfigPatch {
+                    port_forwards: patches,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_ok()
 }
 
 fn assemble_status(live_running: bool, peers: usize, live_error: Option<String>) -> MpStatus {
@@ -1176,7 +1317,8 @@ fn spawn_instance_with_toml(
     room: Option<RoomSession>,
     relay_count: usize,
     enable_lan_broadcast: bool,
-) -> Result<(), String> {
+    scaffolding_server: Option<ScaffoldingServer>,
+) -> Result<(u64, Arc<Mutex<NetworkInstance>>), String> {
     let _ = stop();
 
     let dir = mp_dir();
@@ -1189,13 +1331,13 @@ fn spawn_instance_with_toml(
         msg
     })?;
 
-    INSTANCE_MANAGER
-        .run_network_instance(loader, false, ConfigFileControl::STATIC_CONFIG)
-        .map_err(|e| {
-            let msg = format!("EasyTier 用户态实例启动失败：{e}");
-            append_log(&format!("[quartz] ERROR: {msg}"));
-            msg
-        })?;
+    let mut instance = NetworkInstance::new(loader, ConfigFileControl::STATIC_CONFIG);
+    instance.start().map_err(|e| {
+        let msg = format!("EasyTier 用户态实例启动失败：{e}");
+        append_log(&format!("[quartz] ERROR: {msg}"));
+        msg
+    })?;
+    let inst_arc = Arc::new(Mutex::new(instance));
 
     ios_keepalive_start();
 
@@ -1207,6 +1349,8 @@ fn spawn_instance_with_toml(
 
     *ACTIVE_INST.lock().map_err(|_| "联机状态锁中毒")? = Some(ActiveInstance {
         generation,
+        instance: inst_arc.clone(),
+        scaffolding_server,
         has_port_forward,
         local_port,
         room,
@@ -1248,11 +1392,16 @@ fn spawn_instance_with_toml(
                 break;
             }
 
-            let reachable = probe_mc_tcp_ping(local_port, Duration::from_secs(2));
+            let active_port = ACTIVE_INST
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().filter(|a| a.generation == generation).map(|a| a.local_port))
+                .unwrap_or(local_port);
+            let reachable = active_port > 0 && probe_mc_tcp_ping(active_port, Duration::from_secs(2));
             let next_health = if reachable {
                 if !ever_healthy || fail_streak >= 3 {
                     append_log(&format!(
-                        "[quartz] MC 端口 127.0.0.1:{local_port} 探活正常（0xFE -> 0xFF）"
+                        "[quartz] MC 端口 127.0.0.1:{active_port} 探活正常（0xFE -> 0xFF）"
                     ));
                 }
                 ever_healthy = true;
@@ -1262,7 +1411,7 @@ fn spawn_instance_with_toml(
                 fail_streak = fail_streak.saturating_add(1);
                 if fail_streak == 3 {
                     append_log(&format!(
-                        "[quartz] 警告：连续 3 次探测 MC 端口 127.0.0.1:{local_port} 无响应，请确认房主世界未关闭"
+                        "[quartz] 警告：连续 3 次探测 MC 端口 127.0.0.1:{active_port} 无响应，请确认房主世界未关闭"
                     ));
                 }
                 if fail_streak >= 3 { "lost" } else { "healthy" }
@@ -1284,7 +1433,7 @@ fn spawn_instance_with_toml(
         }
     });
 
-    Ok(())
+    Ok((generation, inst_arc))
 }
 
 /// 停止房主自动等待扫描（不影响已建好的房间）。
@@ -1347,7 +1496,8 @@ pub fn start_host_auto_scan(
     Ok(())
 }
 
-/// 房主一键开房：生成联机码 `QZ-XXXX-XXXX` 并启动进程内 EasyTier 用户态 Host 节点。
+/// 房主一键开房：生成标准陶瓦（Terracotta）联机码 `U/XXXX-XXXX-XXXX-XXXX`，
+/// 启动进程内 Scaffolding TCP 服务端 + EasyTier Host 节点，与 HMCL / FCL / ZL2 / 陶瓦 100% 互通。
 pub fn create_room(
     port: Option<u16>,
     relay_peer: Option<String>,
@@ -1366,28 +1516,37 @@ pub fn create_room(
         .cloned()
         .unwrap_or_else(|| DEFAULT_RELAY_PEER.to_string());
 
-    let (room_id, secret_key) = next_room_credentials();
-    let invite_code = generate_invite_code_v2(room_id, host_port, secret_key);
-    let (network_name, network_secret) = derive_network_identity_v2(room_id, host_port, secret_key);
-    let toml_str = build_host_toml(&network_name, &network_secret, &relay_peers);
+    let tc = scaffolding::generate_terracotta_code();
+    let scaff_server = ScaffoldingServer::start(host_port, None)
+        .map_err(|e| format!("陶瓦 Scaffolding 控制服务启动失败：{e}"))?;
+    let scaff_port = scaff_server.port();
+
+    let toml_str = build_terracotta_host_toml(
+        &tc.network_name,
+        &tc.network_secret,
+        scaff_port,
+        host_port,
+        &relay_peers,
+    );
 
     let session = RoomSession {
         role: "host".to_string(),
-        invite_code: invite_code.clone(),
+        invite_code: tc.code.clone(),
         host_port,
         local_port: host_port,
         join_address: format!("127.0.0.1:{host_port}"),
         relay_peer: primary_relay.clone(),
         relay_peers: relay_peers.clone(),
-        network_name: network_name.clone(),
+        network_name: tc.network_name.clone(),
     };
 
     let summary = format!(
-        "[quartz] 启动房主模式 EasyTier Rust 用户态核心 ({MP_VERSION})\n\
-         [quartz] 联机码={invite_code} 中继预检={reachable_count}/{} 可达 (首选 {primary_relay}) 网络={network_name} 本机端口=127.0.0.1:{host_port} -> {HOST_LOOPBACK_MAPPED_IP}:{host_port}\n",
+        "[quartz] 启动房主模式 EasyTier + 陶瓦 Scaffolding 互通核心 ({MP_VERSION})\n\
+         [quartz] 陶瓦联机码={} (兼容 HMCL/FCL/ZL2/陶瓦) 中继预检={reachable_count}/{} 可达 (首选 {primary_relay}) Scaffolding={scaff_port} MC端口={host_port}\n",
+        tc.code,
         relay_peers.len()
     );
-    spawn_instance_with_toml(
+    let _ = spawn_instance_with_toml(
         &toml_str,
         summary,
         host_port,
@@ -1395,19 +1554,163 @@ pub fn create_room(
         Some(session.clone()),
         relay_peers.len(),
         false,
+        Some(scaff_server),
     )?;
     Ok(session)
 }
 
-/// 访客输入联机码一键加入：解析 `QZ-XXXX-XXXX`，优先同端口 TCP+UDP 转发，并开启本地局域网自动广播。
+fn spawn_terracotta_guest_handshake(
+    generation: u64,
+    inst: Arc<Mutex<NetworkInstance>>,
+    invite_code: String,
+    preferred_local: Option<u16>,
+) {
+    std::thread::spawn(move || {
+        let is_still_mine = || {
+            ACTIVE_INST
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|a| a.generation == generation))
+                .unwrap_or(false)
+        };
+
+        // 1) 等待 EasyTier 路由表发现房主节点 `scaffolding-mc-server-<port>`
+        let mut discovered: Option<(Ipv4Addr, u16)> = None;
+        for _ in 0..40 {
+            if !is_still_mine() {
+                return;
+            }
+            if let Some(found) = MP_RUNTIME.block_on(find_scaffolding_host(&inst)) {
+                discovered = Some(found);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+
+        let Some((host_ip, remote_scaff_port)) = discovered else {
+            append_log("[quartz] ERROR: 未在虚拟网络中发现房主 Scaffolding 服务，请确认房主房间在线且联机码无误");
+            return;
+        };
+        append_log(&format!(
+            "[quartz] 已发现陶瓦房主节点 {host_ip}（Scaffolding 端口 {remote_scaff_port}），正在建立控制隧道…"
+        ));
+
+        // 2) 动态添加 Scaffolding 控制端口转发
+        let local_scaff_port = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .ok()
+            .and_then(|l| l.local_addr().ok())
+            .map(|a| a.port())
+            .unwrap_or(0);
+        if local_scaff_port == 0 {
+            append_log("[quartz] ERROR: 无法分配本地 Scaffolding 控制端口");
+            return;
+        }
+        let scaff_added = MP_RUNTIME.block_on(patch_add_port_forwards(
+            &inst,
+            vec![(
+                SocketAddr::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, local_scaff_port)),
+                SocketAddr::from(SocketAddrV4::new(host_ip, remote_scaff_port)),
+                SocketType::Tcp,
+            )],
+        ));
+        if !scaff_added {
+            append_log("[quartz] ERROR: 动态添加 Scaffolding 控制端口转发失败");
+            return;
+        }
+
+        // 3) 连接 Scaffolding 服务端：校验 c:ping 指纹并查询 c:server_port
+        let mut client_opt: Option<ScaffoldingClient> = None;
+        for _ in 0..25 {
+            if !is_still_mine() {
+                return;
+            }
+            if let Ok(mut cli) = ScaffoldingClient::connect(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                local_scaff_port,
+                Duration::from_secs(4),
+            ) {
+                if cli.verify_ping() {
+                    client_opt = Some(cli);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+
+        let Some(mut client) = client_opt else {
+            append_log("[quartz] ERROR: Scaffolding c:ping 握手超时，无法连接到房主控制服务");
+            return;
+        };
+
+        let Some(remote_mc_port) = client.fetch_server_port() else {
+            append_log("[quartz] ERROR: 从房主获取 MC 游戏端口失败（c:server_port）");
+            return;
+        };
+        let guest_local_port = pick_guest_local_port(preferred_local, remote_mc_port);
+
+        // 4) 动态添加 MC TCP + UDP 端口转发
+        let mc_added = MP_RUNTIME.block_on(patch_add_port_forwards(
+            &inst,
+            vec![
+                (
+                    SocketAddr::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, guest_local_port)),
+                    SocketAddr::from(SocketAddrV4::new(host_ip, remote_mc_port)),
+                    SocketType::Tcp,
+                ),
+                (
+                    SocketAddr::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, guest_local_port)),
+                    SocketAddr::from(SocketAddrV4::new(host_ip, remote_mc_port)),
+                    SocketType::Udp,
+                ),
+            ],
+        ));
+        if !mc_added {
+            append_log("[quartz] ERROR: 动态添加 MC 游戏端口转发失败");
+            return;
+        }
+
+        // 5) 更新会话端口并开启本地局域网广播（让游戏「多人游戏」列表自动刷出房间）
+        let lan_ok = spawn_lan_broadcaster(guest_local_port, invite_code.clone(), generation);
+        if let Ok(mut guard) = ACTIVE_INST.lock() {
+            if let Some(active) = guard.as_mut() {
+                if active.generation == generation {
+                    active.local_port = guest_local_port;
+                    active.has_port_forward = true;
+                    active.lan_broadcasting = lan_ok;
+                    if let Some(room) = active.room.as_mut() {
+                        room.host_port = remote_mc_port;
+                        room.local_port = guest_local_port;
+                        room.join_address = format!("127.0.0.1:{guest_local_port}");
+                    }
+                }
+            }
+        }
+        append_log(&format!(
+            "[quartz] 陶瓦握手成功！MC 端口转发已就绪：127.0.0.1:{guest_local_port} -> {host_ip}:{remote_mc_port} (TCP+UDP)"
+        ));
+
+        // 6) 每 5 秒发送 c:player_ping，让 HMCL / FCL / ZL2 / 陶瓦 房主保持访客在线状态
+        let machine_id = scaffolding::local_machine_id();
+        let vendor = format!("Quartz Launcher {}", env!("CARGO_PKG_VERSION"));
+        loop {
+            if !is_still_mine() {
+                break;
+            }
+            let _ = client.send_player_ping(&machine_id, "Quartz Guest", &vendor);
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
+/// 访客输入联机码一键加入：
+/// - 优先识别标准陶瓦联机码 `U/XXXX-XXXX-XXXX-XXXX`（与 HMCL / FCL / ZL2 / 陶瓦 100% 互通）；
+/// - 同时兼容旧版 Quartz 联机码 `QZ-...`。
 pub fn join_room(
     invite_code: &str,
     local_port: Option<u16>,
     relay_peer: Option<String>,
 ) -> Result<RoomSession, String> {
     cancel_host_auto_scan();
-    let parsed = parse_invite_code(invite_code)?;
-    let guest_local_port = pick_guest_local_port(local_port, parsed.host_port);
 
     let resolved_peers = resolve_relay_peers(relay_peer.as_deref(), true);
     let (relay_peers, reachable_count) = precheck_relay_peers(&resolved_peers, Duration::from_secs(2))?;
@@ -1415,6 +1718,47 @@ pub fn join_room(
         .first()
         .cloned()
         .unwrap_or_else(|| DEFAULT_RELAY_PEER.to_string());
+
+    // 1) 标准陶瓦（Terracotta）联机码通道
+    if let Some(tc) = scaffolding::parse_terracotta_code(invite_code) {
+        let toml_str = build_terracotta_guest_toml(&tc.network_name, &tc.network_secret, &relay_peers);
+        let session = RoomSession {
+            role: "guest".to_string(),
+            invite_code: tc.code.clone(),
+            host_port: 0,
+            local_port: local_port.unwrap_or(0),
+            join_address: local_port
+                .filter(|&p| p > 0)
+                .map(|p| format!("127.0.0.1:{p}"))
+                .unwrap_or_else(|| "正在通过陶瓦协议获取房主端口…".to_string()),
+            relay_peer: primary_relay.clone(),
+            relay_peers: relay_peers.clone(),
+            network_name: tc.network_name.clone(),
+        };
+        let summary = format!(
+            "[quartz] 启动访客模式 EasyTier + 陶瓦 Scaffolding 互通核心 ({MP_VERSION})\n\
+             [quartz] 陶瓦联机码={} 中继预检={reachable_count}/{} 可达 (首选 {primary_relay}) 网络={}，正在发现房主并自动建立转发…\n",
+            tc.code,
+            relay_peers.len(),
+            tc.network_name
+        );
+        let (generation, inst_arc) = spawn_instance_with_toml(
+            &toml_str,
+            summary,
+            0,
+            false,
+            Some(session.clone()),
+            relay_peers.len(),
+            false,
+            None,
+        )?;
+        spawn_terracotta_guest_handshake(generation, inst_arc, tc.code, local_port);
+        return Ok(session);
+    }
+
+    // 2) 兼容旧版 Quartz 联机码 `QZ-...`
+    let parsed = parse_invite_code(invite_code)?;
+    let guest_local_port = pick_guest_local_port(local_port, parsed.host_port);
 
     let cfg = MpConfig {
         peer: primary_relay.clone(),
@@ -1446,7 +1790,7 @@ pub fn join_room(
         parsed.network_name,
         parsed.host_port
     );
-    spawn_instance_with_toml(
+    let _ = spawn_instance_with_toml(
         &toml_str,
         summary,
         guest_local_port,
@@ -1454,6 +1798,7 @@ pub fn join_room(
         Some(session.clone()),
         relay_peers.len(),
         true,
+        None,
     )?;
     Ok(session)
 }
@@ -1493,7 +1838,7 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
         cfg.game_port,
         if cfg.enable_udp { " (TCP+UDP)" } else { " (TCP)" }
     );
-    spawn_instance_with_toml(
+    let _ = spawn_instance_with_toml(
         &toml_str,
         summary,
         cfg.local_port,
@@ -1501,21 +1846,32 @@ pub fn start(cfg: &MpConfig) -> Result<(), String> {
         None,
         peers.len(),
         true,
-    )
+        None,
+    )?;
+    Ok(())
 }
 
 /// 停止进程内 EasyTier Rust 用户态实例（同时退出房间与自动扫描）。
 pub fn stop() -> Result<(), String> {
     cancel_host_auto_scan();
-    let was_active = ACTIVE_INST
+    let prev = ACTIVE_INST
         .lock()
         .map_err(|_| "联机状态锁中毒")?
-        .take()
-        .is_some();
-    let _ = INSTANCE_MANAGER.retain_network_instance(Vec::new());
+        .take();
+    let was_active = prev.is_some();
+    if let Some(mut active) = prev {
+        if let Some(srv) = active.scaffolding_server.take() {
+            srv.stop();
+        }
+        if let Ok(inst) = active.instance.lock() {
+            if let Some(notifier) = inst.get_stop_notifier() {
+                notifier.notify_one();
+            }
+        }
+    }
     ios_keepalive_stop();
     if was_active {
-        append_log("[quartz] 已停止 EasyTier Rust 用户态核心");
+        append_log("[quartz] 已停止 EasyTier + 陶瓦联机核心");
     }
     let st = assemble_status(false, 0, None);
     write_status_snapshot_from(&st);
@@ -1697,5 +2053,59 @@ mod tests {
         });
         assert!(probe_mc_tcp_ping(port, Duration::from_secs(2)));
         let _ = handle.join();
+    }
+
+    #[test]
+    fn terracotta_invite_code_roundtrip_and_chat_extraction() {
+        let tc = scaffolding::generate_terracotta_code();
+        assert!(tc.code.starts_with("U/"));
+        assert_eq!(tc.code.len(), 21); // U/XXXX-XXXX-XXXX-XXXX
+        assert!(tc.network_name.starts_with("scaffolding-mc-"));
+        assert_eq!(tc.network_secret.len(), 9); // XXXX-XXXX
+
+        // 直接粘贴整段聊天消息也能自动提取陶瓦联机码（含小写和 O/I 容错）
+        let chat_msg = format!("快来玩！房间码：{} 记得进多人游戏", tc.code.to_lowercase());
+        let parsed = scaffolding::parse_terracotta_code(&chat_msg).expect("should parse from chat");
+        assert_eq!(parsed, tc);
+
+        // 篡改一个字符后（大概率破坏 % 7 == 0）或非法前缀应失败
+        assert!(scaffolding::parse_terracotta_code("U/INVALID-CODE").is_none());
+    }
+
+    #[test]
+    fn terracotta_scaffolding_server_client_protocol_roundtrip() {
+        let server = ScaffoldingServer::start(54321, Some("TestHost".into())).unwrap();
+        let mut cli = ScaffoldingClient::connect(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            server.port(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(cli.verify_ping());
+        assert_eq!(cli.fetch_server_port(), Some(54321));
+        assert!(cli.send_player_ping("mid-guest-1", "Steve", "HMCL 3.6"));
+        let (status, list_bytes) = cli.call("c:player_profiles_list", &[]).unwrap();
+        assert_eq!(status, 0);
+        let list: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
+        let arr = list.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["kind"], "HOST");
+        assert_eq!(arr[1]["name"], "Steve");
+        assert_eq!(arr[1]["kind"], "GUEST");
+        server.stop();
+    }
+
+    #[test]
+    fn terracotta_host_and_guest_toml_parse_cleanly() {
+        let tc = scaffolding::generate_terracotta_code();
+        let peers = resolve_relay_peers(None, true);
+        let host_toml = build_terracotta_host_toml(&tc.network_name, &tc.network_secret, 34567, 54321, &peers);
+        let host_loader = TomlConfigLoader::new_from_str(&host_toml).expect("terracotta host toml valid");
+        assert!(host_loader.get_flags().no_tun);
+        assert_eq!(host_loader.get_hostname(), "scaffolding-mc-server-34567");
+
+        let guest_toml = build_terracotta_guest_toml(&tc.network_name, &tc.network_secret, &peers);
+        let guest_loader = TomlConfigLoader::new_from_str(&guest_toml).expect("terracotta guest toml valid");
+        assert!(guest_loader.get_flags().no_tun);
     }
 }
