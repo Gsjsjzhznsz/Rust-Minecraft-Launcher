@@ -8,7 +8,7 @@ description: 安装、兼容性与合规相关的高频问题
 Quartz 不重复造轮子：复用 Pojav 系验证过的 C/C++ 运行时资产（OpenJDK 移植、
 渲染 pack、LWJGL 移植），但「启动器大脑」——元数据、下载编排、实例、JVM 装配、
 认证、渲染路由——全部用 Rust 重写（quartz-core），UI 是五端同构的 Web 层。
-若未来复用 Pojav 系核心代码，项目将遵循 GPL-3.0 传染要求。
+本仓库全部自研代码采用 **Apache-2.0** 协议开源；内嵌的纯 Rust EasyTier 联机库遵循 **LGPL-3.0**（详见仓库 `THIRD_PARTY_NOTICES.md`），外置运行时资产按各自上游协议独立分发。
 
 ## 支持哪些设备和系统？
 
