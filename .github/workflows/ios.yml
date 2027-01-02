@@ -143,6 +143,8 @@ jobs:
             brew install ldid || true
             brew link --overwrite openssl@3 ldid 2>/dev/null || true
           fi
+          command -v protoc >/dev/null || brew install protobuf
+          protoc --version
           command -v xcodegen >/dev/null || { echo "xcodegen 不可用"; exit 1; }
           command -v ldid >/dev/null || { echo "ldid 不可用"; exit 1; }
           xcodegen --version

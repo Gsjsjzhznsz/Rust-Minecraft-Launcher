@@ -499,7 +499,7 @@ pub fn extract_tar_xz(
     progress: tokio::sync::mpsc::Sender<DownloadProgress>,
 ) -> Result<()> {
     let file = std::fs::File::open(archive)?;
-    let xz = xz2::read::XzDecoder::new(std::io::BufReader::new(file));
+    let xz = liblzma::read::XzDecoder::new(std::io::BufReader::new(file));
     let mut tar = tar::Archive::new(xz);
     tar.set_preserve_permissions(true);
     std::fs::create_dir_all(dest)?;
@@ -1269,7 +1269,7 @@ pub(crate) mod tests {
         // ① tar.xz 导入（真打包 → 真解包 → 落位）
         let txz = root.join("jre21-local.tar.xz");
         let tf = std::fs::File::create(&txz).unwrap();
-        let enc = xz2::write::XzEncoder::new(std::io::BufWriter::new(tf), 1);
+        let enc = liblzma::write::XzEncoder::new(std::io::BufWriter::new(tf), 1);
         let mut tarb = tar::Builder::new(enc);
         tarb.append_dir_all(".", &tree).unwrap();
         tarb.into_inner().unwrap().finish().unwrap();

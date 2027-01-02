@@ -56,9 +56,9 @@ pub fn adler32(data: &[u8]) -> u32 {
 
 /// 解压 LZMA1（`.lzma` / LZMA_ALONE）字节流。
 pub fn decompress_lzma1(input: &[u8]) -> Result<Vec<u8>> {
-    let stream = xz2::stream::Stream::new_lzma_decoder(u64::MAX)
+    let stream = liblzma::stream::Stream::new_lzma_decoder(u64::MAX)
         .map_err(|e| Error::Other(format!("初始化 LZMA1 解码器失败: {e}")))?;
-    let mut dec = xz2::read::XzDecoder::new_stream(Cursor::new(input), stream);
+    let mut dec = liblzma::read::XzDecoder::new_stream(Cursor::new(input), stream);
     let mut out = Vec::new();
     dec.read_to_end(&mut out)
         .map_err(|e| Error::Other(format!("解压 client.lzma 失败: {e}")))?;
