@@ -1738,13 +1738,16 @@ int quartz_ios_stop_game(void) {
     // solely because gQuartzJvmUsed was set in an earlier session).
     if (!sent && gQuartzSurfaceView != nil) {
         gQuartzGrabbed = NO;
-        quartz_bridge_ios_clear_surface();
+        // Signal GLFW/Pojav termination first while the EGL surface/layer is still valid,
+        // giving any in-flight render frame a brief window to finish before tearing down the surface.
         typedef void (*QzPojavTerminateFn)(void);
         QzPojavTerminateFn termFn = (QzPojavTerminateFn)dlsym(RTLD_DEFAULT, "pojavTerminate");
         if (termFn) {
             termFn();
             sent = YES;
+            usleep(50000);
         }
+        quartz_bridge_ios_clear_surface();
         dispatch_async(dispatch_get_main_queue(), ^{
             if (gQuartzSurfaceView) {
                 [gQuartzSurfaceView removeFromSuperview];

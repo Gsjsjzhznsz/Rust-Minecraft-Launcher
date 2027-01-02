@@ -32,3 +32,8 @@ Starting from v0.2.109, all graphics renderers and game runtime native libraries
 Quartz Launcher statically links the pure-Rust **EasyTier** (`v2.6.4`, licensed under **LGPL-3.0**) userspace networking core (`no_tun = true`, `smoltcp`) to provide cross-platform virtual LAN multiplayer without requiring root or VPN privileges. Full source code and build scripts for Quartz Launcher are published in this repository so users may rebuild and relink against modified versions of EasyTier in accordance with LGPL-3.0 Section 4.
 
 If you believe any attribution or license notice is missing or inaccurate, please open an issue at https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/issues.
+
+## Sunrise Engine Binary Distribution Notice
+
+- **Wrapper Crates**: `crates/sunrise-embed` and `crates/sunrise-classic-embed` are licensed under **Apache-2.0**.
+- **Upstream Engine Artifacts**: Pre-built binary releases that bundle upstream Sunrise engine artifacts remain subject to **PolyForm Shield 1.0.0 + Sunrise Additional Terms 1.0** (source-available / non-compete restrictions). Users building pure Apache-2.0 launcher binaries may omit Sunrise engine artifacts.
