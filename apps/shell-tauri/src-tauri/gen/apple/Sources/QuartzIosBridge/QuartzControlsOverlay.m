@@ -859,6 +859,7 @@ static NSDictionary *q_ios_default_layout(void) {
     UITextField *_hiddenInput;
     UIView *_menuBackdrop;
     UIView *_menuPanel;
+    UIWindow *_alertHostWindow;
     UIScrollView *_menuScroll;
     QuartzFloatingBallView *_menuBall;
     BOOL _menuOpen;
@@ -1179,10 +1180,15 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     [_menuBackdrop addGestureRecognizer:bgTap];
     [self addSubview:_menuBackdrop];
 
-    CGFloat panelW = 340.0;
+    CGFloat panelW = 400.0;
     CGFloat innerW = panelW - 24.0;
-    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, panelW, 330.0)];
-    _menuPanel.backgroundColor = [UIColor colorWithRed:0.063 green:0.067 blue:0.086 alpha:0.94];
+    _menuPanel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, panelW, 360.0)];
+    _menuPanel.backgroundColor = [UIColor colorWithRed:0.055 green:0.063 blue:0.086 alpha:0.88];
+    _menuPanel.clipsToBounds = YES;
+    UIVisualEffectView *blurBg = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    blurBg.frame = _menuPanel.bounds;
+    blurBg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [_menuPanel addSubview:blurBg];
     _menuPanel.layer.cornerRadius = 16.0;
     _menuPanel.layer.borderWidth = 1.1;
     _menuPanel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
@@ -1217,7 +1223,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     [closeX addTarget:self action:@selector(closeMenu) forControlEvents:UIControlEventTouchUpInside];
     [_menuPanel addSubview:closeX];
 
-    _menuScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 42, innerW, 276)];
+    _menuScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 44, innerW, 304)];
     _menuScroll.showsVerticalScrollIndicator = NO;
     [_menuPanel addSubview:_menuScroll];
 
@@ -1241,7 +1247,16 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         y += h + 6.0;
     };
 
+    // 0. 联机与会话（置顶直达，无需滚动）
+    addSection(@"联机与会话");
+    layoutRow(@[
+        [self makeMenuPillWithTitle:@"联机状态" action:@selector(showMpPanel) danger:NO],
+        [self makeMenuPillWithTitle:@"复制直连地址" action:@selector(copyDirectMpAddr) danger:NO],
+        [self makeMenuPillWithTitle:@"返回启动器" action:@selector(minimizeToLauncher) danger:NO]
+    ], 34.0);
+
     // 1. 快捷按键（FCL / ZL2 常用 8 键）
+    y += 4.0;
     addSection(@"快捷按键");
     layoutRow(@[
         [self makeMenuPillWithTitle:@"Esc 暂停" action:@selector(quickKeyEsc) danger:NO],
@@ -1600,6 +1615,79 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     [self saveBallSettings];
 }
 
+// 统一 5 层 Z-Order：
+//   L0: 游戏画面（SDL/Metal UIWindowLevelNormal）
+//   L1: 虚拟按键 / 摇杆 / 性能 HUD（QuartzControlsOverlay）
+//   L2: 悬浮球与悬浮菜单面板（_menuBackdrop / _menuPanel / _menuBall）
+//   L3: 系统级弹窗宿主窗口（UIWindowLevelAlert + 1，所有 UIAlertController/Sheet 永不被控件遮挡）
+//   L4: iOS 系统状态栏 / 软键盘 / 权限弹窗
+- (void)presentTopmostViewController:(UIViewController *)alertVC {
+    if (!alertVC) return;
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *scene = self.window.windowScene;
+        if (!scene) {
+            for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+                if ([s isKindOfClass:[UIWindowScene class]] && s.activationState == UISceneActivationStateForegroundActive) {
+                    scene = (UIWindowScene *)s;
+                    break;
+                }
+            }
+        }
+        if (scene) {
+            UIWindow *host = [[UIWindow alloc] initWithWindowScene:scene];
+            host.frame = scene.coordinateSpace.bounds;
+            host.windowLevel = UIWindowLevelAlert + 1.0;
+            host.backgroundColor = [UIColor clearColor];
+            UIViewController *root = [[UIViewController alloc] init];
+            root.view.backgroundColor = [UIColor clearColor];
+            host.rootViewController = root;
+            _alertHostWindow = host;
+            [host makeKeyAndVisible];
+            if (alertVC.popoverPresentationController) {
+                alertVC.popoverPresentationController.sourceView = root.view;
+                alertVC.popoverPresentationController.sourceRect = CGRectMake(
+                    CGRectGetMidX(root.view.bounds), CGRectGetMidY(root.view.bounds), 1, 1);
+            }
+            [root presentViewController:alertVC animated:YES completion:nil];
+            // 定期检测弹窗关闭后释放临时窗口，将焦点还给游戏窗口
+            __weak QuartzControlsOverlay *wSelf = self;
+            __weak UIWindow *wHost = host;
+            __block void (^pollDismiss)(void) = nil;
+            void (^checkFn)(void) = ^{
+                QuartzControlsOverlay *s = wSelf;
+                UIWindow *h = wHost;
+                if (!s || !h) return;
+                if (h.rootViewController.presentedViewController == nil) {
+                    h.hidden = YES;
+                    if (s->_alertHostWindow == h) s->_alertHostWindow = nil;
+                    [s.window makeKeyAndVisible];
+                    pollDismiss = nil;
+                } else {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), pollDismiss);
+                }
+            };
+            pollDismiss = [checkFn copy];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), pollDismiss);
+            return;
+        }
+    }
+    UIViewController *vc = self.window.rootViewController;
+    if (vc) {
+        [vc presentViewController:alertVC animated:YES completion:nil];
+    }
+}
+
+- (void)copyDirectMpAddr {
+    NSString *mpPath = [q_ios_game_root() stringByAppendingPathComponent:@"multiplayer-status.json"];
+    NSDictionary *status = q_ios_read_json_file(mpPath);
+    if (![status isKindOfClass:[NSDictionary class]]) status = @{};
+    id portVal = status[@"localPort"];
+    int port = [portVal isKindOfClass:[NSNumber class]] ? [portVal intValue] : 0;
+    if (port >= 1 && port <= 65535) {
+        [UIPasteboard generalPasteboard].string = [NSString stringWithFormat:@"127.0.0.1:%d", port];
+    }
+}
+
 - (void)openLayoutPicker {
     UIViewController *vc = self.window.rootViewController;
     if (!vc) return;
@@ -1639,7 +1727,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     alert.popoverPresentationController.sourceView = _menuPanel;
     alert.popoverPresentationController.sourceRect = _menuPanel.bounds;
-    [vc presentViewController:alert animated:YES completion:nil];
+    [self presentTopmostViewController:alert];
 }
 
 - (void)showMpPanel {
@@ -1666,8 +1754,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         (void)action;
         [UIPasteboard generalPasteboard].string = addr;
     }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"返回启动器管理联机" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        [self minimizeToLauncher];
+    }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-    [vc presentViewController:alert animated:YES completion:nil];
+    [self presentTopmostViewController:alert];
 }
 
 - (void)toggleMouse {
@@ -1834,7 +1926,7 @@ static double q_ios_memory_footprint_mb(void) {
         sheet.popoverPresentationController.sourceView = self;
         sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds), 1, 1);
     }
-    [vc presentViewController:sheet animated:YES completion:nil];
+    [self presentTopmostViewController:sheet];
 }
 
 - (void)captureOverlayScreenshot {
@@ -1876,7 +1968,7 @@ static double q_ios_memory_footprint_mb(void) {
         [self stopGame];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [vc presentViewController:alert animated:YES completion:nil];
+    [self presentTopmostViewController:alert];
 }
 
 - (void)stopGame {

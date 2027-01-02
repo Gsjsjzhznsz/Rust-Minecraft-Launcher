@@ -1204,14 +1204,26 @@ enabled=false
         for (k, v) in renderers::launch_env(&ios_pack) {
             std::env::set_var(k, v);
         }
+        let ios_gfx_cfg = quartz_app::graphics::load();
+        for (k, v) in quartz_app::graphics::build_graphics_launch_env(&ios_gfx_cfg, &ios_pack) {
+            std::env::set_var(&k, &v);
+        }
         let ios_spec = renderers::spec_for_ios_renderer(&ios_pack).ok_or_else(|| {
             format!("未找到已选择的渲染器「{ios_pack}」，请前往「设置 → 渲染层」重新下载并选择。")
         })?;
         let ios_egl = ios_spec.egl_lib;
         let ios_gl = ios_spec.gl_lib;
-        std::env::set_var("QUARTZ_IOS_GL_LIB", format!("{nd}/{ios_gl}"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={nd}/{ios_egl}"));
-        plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={nd}/{ios_gl}"));
+        let ios_egl_path = format!("{nd}/{ios_egl}");
+        let ios_gl_path = format!("{nd}/{ios_gl}");
+        std::env::set_var("QUARTZ_IOS_GL_LIB", &ios_gl_path);
+        // MC 26.2+ 通过 SDL3 创建 OpenGL/EGL 上下文；若不显式指定驱动路径，
+        // iOS SDL3 会回退到仅支持 OpenGL ES 3.0 的系统 EAGL，报 "OpenGL ES 3.3 context could not be created" 后强制退回 Vulkan。
+        std::env::set_var("SDL_VIDEO_GL_DRIVER", &ios_gl_path);
+        std::env::set_var("SDL_OPENGL_LIBRARY", &ios_gl_path);
+        std::env::set_var("SDL_VIDEO_EGL_DRIVER", &ios_egl_path);
+        std::env::set_var("SDL_EGL_LIBRARY", &ios_egl_path);
+        plan.jvm_args.push(format!("-Dorg.lwjgl.egl.libname={ios_egl_path}"));
+        plan.jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={ios_gl_path}"));
         plan.jvm_args.push(format!("-Dorg.lwjgl.vulkan.libname={nd}/libMoltenVK.dylib"));
         if plan.natives_dir.join("libSDL3.dylib").is_file() {
             plan.jvm_args.push(format!("-Dorg.lwjgl.sdl.libname={nd}/libSDL3.dylib"));

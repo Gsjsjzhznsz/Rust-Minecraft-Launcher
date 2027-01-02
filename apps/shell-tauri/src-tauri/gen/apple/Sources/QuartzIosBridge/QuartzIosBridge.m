@@ -1182,8 +1182,17 @@ int quartz_ios_launch_game(const char *plan_json, const char *jre_root) {
                 @"libspirv-cross-c-shared.0.dylib",
                 @"libshaderc_impl.dylib",
                 @"libMoltenVK.dylib",
+                @"libMobileGL.dylib",
                 @"libSDL3.dylib",
             ];
+            const char *glEnv = getenv("QUARTZ_IOS_GL_LIB");
+            if (glEnv && glEnv[0] != '\0') {
+                NSString *glPath = [NSString stringWithUTF8String:glEnv];
+                if (glPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:glPath]) {
+                    void *gh = dlopen(glPath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+                    QLOG(@"[QuartzIosBridge] preload GL=%@ -> %s", glPath.lastPathComponent, gh ? "OK" : (dlerror() ?: "FAIL"));
+                }
+            }
             for (NSString *libName in implLibs) {
                 NSString *libPath = [nativesDirStr stringByAppendingPathComponent:libName];
                 if ([[NSFileManager defaultManager] fileExistsAtPath:libPath]) {
