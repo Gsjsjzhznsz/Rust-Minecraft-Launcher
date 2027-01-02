@@ -1,6 +1,8 @@
+use crate::*;
+
 /// 切换 Rust 26.3 引擎核心（"horizon" | "sunrise"）。
 #[tauri::command]
-fn sunrise_set_engine(engine: String) -> Result<String, String> {
+pub(crate) fn sunrise_set_engine(engine: String) -> Result<String, String> {
     let parsed = quartz_core::sunrise::Rust26Engine::parse(&engine);
     quartz_core::sunrise::set_active_engine(parsed)
         .map(|e| e.as_str().to_string())
@@ -9,14 +11,14 @@ fn sunrise_set_engine(engine: String) -> Result<String, String> {
 
 /// 读取 Sunrise 原生引擎高级配置（options.txt / sunrise-graphics.txt / sunrise-extras.txt + 光影包列表）。
 #[tauri::command]
-fn sunrise_get_options() -> quartz_core::sunrise::SunriseOptions {
+pub(crate) fn sunrise_get_options() -> quartz_core::sunrise::SunriseOptions {
     let game_dir = quartz_core::sunrise::dir().join("game");
     quartz_core::sunrise::load_options(&game_dir)
 }
 
 /// 保存 Sunrise 原生引擎高级配置（无损写回，保留未知键与按键绑定）。
 #[tauri::command]
-fn sunrise_save_options(
+pub(crate) fn sunrise_save_options(
     options: quartz_core::sunrise::SunriseOptions,
 ) -> Result<quartz_core::sunrise::SunriseOptions, String> {
     let game_dir = quartz_core::sunrise::dir().join("game");
@@ -29,7 +31,7 @@ fn sunrise_save_options(
 /// 导入 .mrpack 整合包：建实例 -> 装 loader -> 下载内容文件。
 /// 进度：`mrpack://progress`（与 download://progress 同构）。
 #[tauri::command]
-async fn import_mrpack(
+pub(crate) async fn import_mrpack(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
@@ -150,7 +152,7 @@ async fn import_mrpack(
 /// 整合包安装管线（参照实现 ModpackImporter / FCL ModpackHelper 同款编排）：
 /// loader 链式安装 → 基版本 → overrides 内容文件下载。调用方已完成
 /// 索引解析与实例创建；busy 由本函数置位并在任务结束时复位。
-fn spawn_modpack_install(
+pub(crate) fn spawn_modpack_install(
     app: AppHandle,
     busy: std::sync::Arc<std::sync::Mutex<bool>>,
     inst: instance::Instance,
@@ -231,14 +233,14 @@ fn spawn_modpack_install(
 
 /// 全局任务流快照（任务菜单侧板，参照实现 TaskSystem UI 同款）。
 #[tauri::command]
-fn task_list() -> Vec<quartz_core::game::TaskFlow> {
+pub(crate) fn task_list() -> Vec<quartz_core::game::TaskFlow> {
     quartz_core::game::TaskSystem::global().list()
 }
 
 /// 参照实现 GameLaunchFlow 1:1 启动编排：账号凭据校验 → 模组扫描 → 完整性校验修复。
 /// 每步经 task://update 上报；返回步骤报告（UI 打进启动控制台），失败带步骤错误。
 #[tauri::command]
-async fn launch_flow(
+pub(crate) async fn launch_flow(
     version_id: String,
     instance_id: Option<String>,
 ) -> Result<quartz_core::game::LaunchFlowReport, String> {
@@ -286,7 +288,7 @@ async fn launch_flow(
 /// 网页/移动端通用整合包导入：raw IPC 字节流（WebView 原生文件选择器
 /// 读取 .mrpack/.zip 字节 → 落临时文件 → 走 import_mrpack 同一管线）。
 #[tauri::command]
-async fn import_modpack_bytes(
+pub(crate) async fn import_modpack_bytes(
     app: AppHandle,
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
@@ -308,7 +310,7 @@ async fn import_modpack_bytes(
 }
 
 /// pending 导入目录（MainActivity 文件关联接收后落盘的位置）。
-fn pending_import_dir(app: &AppHandle) -> Vec<std::path::PathBuf> {
+pub(crate) fn pending_import_dir(app: &AppHandle) -> Vec<std::path::PathBuf> {
     let id = app.config().identifier.clone();
     let mut candidates = vec![
         std::path::PathBuf::from(format!("/data/data/{id}/files/qz_pending_import")),
@@ -325,7 +327,7 @@ fn pending_import_dir(app: &AppHandle) -> Vec<std::path::PathBuf> {
 /// 检查外部「打开方式」投递的整合包（MainActivity 已复制到 pending 目录）。
 /// 返回待导入文件路径；无则 None。
 #[tauri::command]
-fn take_pending_import(app: AppHandle) -> Option<String> {
+pub(crate) fn take_pending_import(app: AppHandle) -> Option<String> {
     for dir in pending_import_dir(&app) {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
@@ -341,7 +343,7 @@ fn take_pending_import(app: AppHandle) -> Option<String> {
 
 /// 导入完成后清理 pending 文件。
 #[tauri::command]
-fn consume_pending_import(app: AppHandle, path: String) -> bool {
+pub(crate) fn consume_pending_import(app: AppHandle, path: String) -> bool {
     let p = std::path::PathBuf::from(&path);
     if p.exists() {
         let _ = std::fs::remove_file(&p);
@@ -356,7 +358,7 @@ fn consume_pending_import(app: AppHandle, path: String) -> bool {
 
 /// Modrinth 搜索（模组/资源包/光影/整合包聚合下载入口，参照实现/FCL 同款分区）。
 #[tauri::command]
-async fn modrinth_search(
+pub(crate) async fn modrinth_search(
     query: Option<String>,
     project_type: String,
     loaders: Option<Vec<String>>,
@@ -383,7 +385,7 @@ async fn modrinth_search(
 
 /// Modrinth 项目版本列表。
 #[tauri::command]
-async fn modrinth_versions(
+pub(crate) async fn modrinth_versions(
     project_id: String,
     loaders: Option<Vec<String>>,
     game_versions: Option<Vec<String>>,
@@ -400,7 +402,7 @@ async fn modrinth_versions(
 
 /// Modrinth 项目完整详情（完整描述 body + 截图 gallery，参照实现 详情页同款）。
 #[tauri::command]
-async fn modrinth_project(project: String) -> Result<modrinth::ProjectDetail, String> {
+pub(crate) async fn modrinth_project(project: String) -> Result<modrinth::ProjectDetail, String> {
     modrinth::project(&meta::http_client(), &project)
         .await
         .map_err(|e| e.to_string())
@@ -409,7 +411,7 @@ async fn modrinth_project(project: String) -> Result<modrinth::ProjectDetail, St
 /// Modrinth 一键安装：mod/resourcepack/shaderpack 直落内容目录
 /// （含 REQUIRED 依赖闭包自动解析）；modpack 下载 .mrpack 后自动走导入管线。
 #[tauri::command]
-async fn modrinth_install(
+pub(crate) async fn modrinth_install(
     app: AppHandle,
     state: State<'_, AppState>,
     version_id: String,
@@ -578,7 +580,7 @@ async fn modrinth_install(
 
 /// Java MC 聚合搜索（Modrinth + CurseForge 并行聚合，单源失败自动降级）。
 #[tauri::command]
-async fn aggregate_java_search(
+pub(crate) async fn aggregate_java_search(
     query: Option<String>,
     kind: String,
     categories: Option<Vec<String>>,
@@ -605,7 +607,7 @@ async fn aggregate_java_search(
 
 /// Rust MC 聚合搜索（NCLR .hmod WASM + Horizon .hmod + Sunrise .smod 并行聚合）。
 #[tauri::command]
-async fn aggregate_rust_search(
+pub(crate) async fn aggregate_rust_search(
     query: Option<String>,
     kind: String,
     categories: Option<Vec<String>>,
@@ -632,7 +634,7 @@ async fn aggregate_rust_search(
 
 /// Sunrise (.smod) / Horizon (.hmod) / NCLR (.hmod WASM) 原生与 WASM 模组源搜索。
 #[tauri::command]
-async fn native_mods_search(
+pub(crate) async fn native_mods_search(
     source: String,
     query: Option<String>,
     kind: String,
@@ -661,7 +663,7 @@ async fn native_mods_search(
 
 /// 原生/WASM 模组源项目详情。
 #[tauri::command]
-async fn native_mods_project(
+pub(crate) async fn native_mods_project(
     source: String,
     project: String,
 ) -> Result<native_mods::NativeProjectDetail, String> {
@@ -673,7 +675,7 @@ async fn native_mods_project(
 
 /// 原生/WASM 模组源项目版本列表。
 #[tauri::command]
-async fn native_mods_versions(
+pub(crate) async fn native_mods_versions(
     source: String,
     project_id: String,
 ) -> Result<Vec<modrinth::ProjectVersion>, String> {
@@ -685,7 +687,7 @@ async fn native_mods_versions(
 
 /// 原生/WASM 模组源一键安装（SHA-256 校验，进度经 modrinth://progress 回传）。
 #[tauri::command]
-async fn native_mods_install(
+pub(crate) async fn native_mods_install(
     app: AppHandle,
     state: State<'_, AppState>,
     source: String,
@@ -790,7 +792,7 @@ pub struct CfDepRef {
 
 /// CurseForge 搜索（MCIM 镜像优先 + 官方兜底；参照实现 双平台下载页同款）。
 #[tauri::command]
-async fn curseforge_search(
+pub(crate) async fn curseforge_search(
     query: Option<String>,
     kind: String,
     categories: Option<Vec<String>>,
@@ -817,7 +819,7 @@ async fn curseforge_search(
 
 /// CurseForge 项目详情。
 #[tauri::command]
-async fn curseforge_project(project_id: i64) -> Result<curseforge::CfProject, String> {
+pub(crate) async fn curseforge_project(project_id: i64) -> Result<curseforge::CfProject, String> {
     curseforge::project(&meta::http_client(), project_id)
         .await
         .map_err(|e| e.to_string())
@@ -825,7 +827,7 @@ async fn curseforge_project(project_id: i64) -> Result<curseforge::CfProject, St
 
 /// CurseForge 项目版本文件列表。
 #[tauri::command]
-async fn curseforge_versions(
+pub(crate) async fn curseforge_versions(
     project_id: i64,
     game_version: Option<String>,
     loader: Option<String>,
@@ -843,7 +845,7 @@ async fn curseforge_versions(
 /// CurseForge 安装：本体 + 勾选依赖文件落内容目录；存档 zip 自动解压。
 /// （参照实现 DownloadDialog 语义：目标版本/依赖勾选由 UI 层决定后传入。）
 #[tauri::command]
-async fn curseforge_install(
+pub(crate) async fn curseforge_install(
     app: AppHandle,
     state: State<'_, AppState>,
     project_id: i64,
@@ -952,7 +954,7 @@ async fn curseforge_install(
 
 /// 从本地 .mrpack 文件解析索引并创建实例后进入安装管线（供 Modrinth
 /// 整合包下载与外部导入共用）。下载/解析错误转为 Err；管线自身异步执行。
-async fn spawn_modpack_install_from_file(
+pub(crate) async fn spawn_modpack_install_from_file(
     app: AppHandle,
     busy: std::sync::Arc<std::sync::Mutex<bool>>,
     src: std::path::PathBuf,
@@ -1017,7 +1019,7 @@ async fn spawn_modpack_install_from_file(
 
 /// 实例重命名（FCL/参照实现 同款：仅改显示名，目录 id 不变）。
 #[tauri::command]
-fn rename_instance_cmd(id: String, name: String) -> Result<(), String> {
+pub(crate) fn rename_instance_cmd(id: String, name: String) -> Result<(), String> {
     instances_store()
         .update(&id, |i| i.name = name.trim().to_string())
         .map(|_| ())
@@ -1026,7 +1028,7 @@ fn rename_instance_cmd(id: String, name: String) -> Result<(), String> {
 
 /// 复制实例（FCL「复制实例」/ 参照实现「复制版本」同款）。返回新实例 id。
 #[tauri::command]
-fn duplicate_instance_cmd(id: String, new_name: Option<String>) -> Result<String, String> {
+pub(crate) fn duplicate_instance_cmd(id: String, new_name: Option<String>) -> Result<String, String> {
     let src = instances_store()
         .get(&id)
         .map_err(|e| e.to_string())?
@@ -1042,7 +1044,7 @@ fn duplicate_instance_cmd(id: String, new_name: Option<String>) -> Result<String
 /// 内容启用/禁用（FCL/参照实现 同款语义：改名 .disabled，不删文件）。
 /// 返回切换后的新文件名。
 #[tauri::command]
-fn toggle_content_cmd(
+pub(crate) fn toggle_content_cmd(
     kind: String,
     name: String,
     instance_id: Option<String>,
@@ -1057,7 +1059,7 @@ fn toggle_content_cmd(
 /// 列出某类内容（mods/resourcepacks/shaderpacks/saves/screenshots/logs）。
 /// instance_id 有值时列出实例目录下的内容。
 #[tauri::command]
-fn list_content_cmd(
+pub(crate) fn list_content_cmd(
     kind: String,
     instance_id: Option<String>,
 ) -> Result<Vec<content::ContentEntry>, String> {
@@ -1068,7 +1070,7 @@ fn list_content_cmd(
 
 /// 删除内容项。
 #[tauri::command]
-fn delete_content_cmd(
+pub(crate) fn delete_content_cmd(
     kind: String,
     name: String,
     instance_id: Option<String>,
@@ -1081,7 +1083,7 @@ fn delete_content_cmd(
 /// 读取截图原图（base64 data URL 前端直接展示；参照实现 ScreenshotsManager
 /// 大图预览同位）。名称经白名单校验（禁路径分隔符/..），30MB 上限防误读。
 #[tauri::command]
-fn read_screenshot_data(instance_id: Option<String>, name: String) -> Result<String, String> {
+pub(crate) fn read_screenshot_data(instance_id: Option<String>, name: String) -> Result<String, String> {
     if name.is_empty()
         || name.contains('/')
         || name.contains('\\')
@@ -1119,7 +1121,7 @@ fn read_screenshot_data(instance_id: Option<String>, name: String) -> Result<Str
 
 /// 导入本地资源文件（.jar / .smod / .zip 等）到对应内容目录。
 #[tauri::command]
-fn import_content_bytes_cmd(
+pub(crate) fn import_content_bytes_cmd(
     kind: String,
     filename: String,
     bytes: Vec<u8>,
@@ -1131,7 +1133,7 @@ fn import_content_bytes_cmd(
 }
 
 /// 实例内容目录解析（None = 全局 .minecraft；"__sunrise__" = Sunrise 引擎 game 目录）。
-fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> {
+pub(crate) fn instance_dir_for(instance_id: &Option<String>) -> Option<std::path::PathBuf> {
     instance_id.as_ref().map(|id| {
         if id == "__sunrise__" {
             quartz_core::sunrise::dir().join("game")

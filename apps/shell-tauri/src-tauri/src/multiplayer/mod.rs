@@ -151,9 +151,9 @@ pub struct RoomSession {
     pub network_name: String,
 }
 
-/// 局域网端口自动探测结果。
-#[derive(Debug, Clone, Serialize)]
-
+/// 高级手动模式联机配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MpConfig {
     /// 初始对端（支持单个或多个，用逗号/换行/分号分隔），如 `tcp://public.easytier.top:11010`。
     pub peer: String,

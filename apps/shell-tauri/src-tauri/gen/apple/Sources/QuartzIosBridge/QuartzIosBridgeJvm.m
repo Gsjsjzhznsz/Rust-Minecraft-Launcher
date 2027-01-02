@@ -1,3 +1,19 @@
+// QuartzIosBridgeJvm.m — 独立编译单元：SDL3 事件/输入桥接、dlsym/MetalFX 钩子与窗口查找
+
+#import "QuartzIosBridgeInternal.h"
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
+#include <math.h>
+#include <objc/runtime.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
 
 static BOOL quartz_is_sdl_window(UIWindow * _Nullable w) {
     if (!w || w.hidden) return NO;
@@ -10,7 +26,7 @@ static BOOL quartz_is_sdl_window(UIWindow * _Nullable w) {
     return NO;
 }
 
-static UIWindow * _Nullable quartz_find_sdl_window(void) {
+UIWindow * _Nullable quartz_find_sdl_window(void) {
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         UIWindowScene *ws = (UIWindowScene *)scene;
@@ -23,7 +39,7 @@ static UIWindow * _Nullable quartz_find_sdl_window(void) {
     return nil;
 }
 
-static __weak UIWindow *gQuartzMinimizedSdlWindow = nil;
+__weak UIWindow *gQuartzMinimizedSdlWindow = nil;
 
 // ============================================================================
 // SDL3 iOS 输入桥（参考 Prisma input_bridge_v3.m Task 53/66/82）：
@@ -159,7 +175,7 @@ static void *quartz_sdl3_dlsym(void *handle, const char *name) {
     return sym;
 }
 
-static BOOL quartz_sdl3_ensure_symbols(void) {
+BOOL quartz_sdl3_ensure_symbols(void) {
     if (gQzSdlPushEvent != NULL) return YES;
 
     void *handle = gQzSdlHandle;
@@ -251,13 +267,13 @@ typedef float (*qz_fn_SDL_GetWindowPixelDensity)(void *);
 typedef bool (*qz_fn_SDL_PollEvent)(QzSdlEvent *);
 typedef bool (*qz_fn_SDL_WaitEvent)(QzSdlEvent *);
 
-static void *gQzSdlCapturedWindow = NULL;
+void *gQzSdlCapturedWindow = NULL;
 static BOOL gQzSdlSubSystemInited = NO;
 static volatile BOOL gQzSdlRelativeMouseMode = NO;
 static volatile BOOL gQzSdlMouseGrab = NO;
 static volatile BOOL gQzSdlKeyboardGrab = NO;
 static volatile BOOL gQzSdlCursorVisible = YES;
-static volatile BOOL gQzAppBackgrounded = NO;
+volatile BOOL gQzAppBackgrounded = NO;
 static volatile BOOL gQzSdlTextInputActive = NO;
 static void *gQzSdlSyncedWindow = NULL;
 static int gQzSdlSyncedWinW = 0;
@@ -348,7 +364,7 @@ static void quartz_sdl3_scale_dim(int *w, int *h, BOOL evenAlign) {
 // MC 26.x Window.<init> 把 width/height 初始化为默认 854x480 后仅调用 SDL_GetWindowSizeInPixels
 // 更新 framebufferWidth/Height，从不主动调用 SDL_GetWindowSize；除非收到 SDL_EVENT_WINDOW_RESIZED(0x206)，
 // 否则 MouseHandler.getScaledXPos 会用 854x480 缩放实际按 SDL_GetWindowSize(如 1180x820) 发送的坐标，导致严重偏移。
-static void quartz_sdl3_sync_window_size(BOOL force) {
+void quartz_sdl3_sync_window_size(BOOL force) {
     if (!quartz_sdl3_ensure_symbols() || !gQzSdlPushEvent || !gQzSdlGetWindowSize) return;
     void *win = quartz_sdl3_primary_window();
     if (!win) return;
@@ -394,7 +410,7 @@ static void quartz_sdl3_sync_window_size(BOOL force) {
     }
 }
 
-static void quartz_sdl3_push_focus_events(void) {
+void quartz_sdl3_push_focus_events(void) {
     if (!quartz_sdl3_ensure_symbols() || !gQzSdlPushEvent) return;
     void *win = quartz_sdl3_primary_window();
     uint32_t wid = (win && gQzSdlGetWindowID) ? gQzSdlGetWindowID(win) : 0;
@@ -554,7 +570,7 @@ static bool qz_hook_SDL_CursorVisible(void) {
 
 static void quartz_sdl3_point_to_sdl_coords(CGPoint pt, CGSize viewBounds, float *outX, float *outY, float *outScaleX, float *outScaleY);
 static CGSize quartz_active_overlay_bounds_size(void);
-static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat relPtY);
+
 
 static uint32_t qz_hook_SDL_GetMouseState(float *x, float *y) {
     if (quartz_ios_is_sdl_direct_input_enabled() && gQzRealSdlGetMouseState) {
@@ -1359,7 +1375,7 @@ static Class quartz_swizzled_sdl_metal_layerClass(id self, SEL _cmd) {
     return [QuartzMetalFXLayer class];
 }
 
-static void quartz_install_sdl_metalfx_layer_hook(void) {
+void quartz_install_sdl_metalfx_layer_hook(void) {
     static BOOL sInstalled = NO;
     if (sInstalled) return;
     Class sdlMetalCls = NSClassFromString(@"SDL_uikitmetalview");
@@ -1377,7 +1393,7 @@ static void quartz_install_sdl_metalfx_layer_hook(void) {
     }
 }
 
-static void quartz_install_sdl3_dlsym_hooks(void) {
+void quartz_install_sdl3_dlsym_hooks(void) {
     static dispatch_once_t sHookOnce;
     dispatch_once(&sHookOnce, ^{
         quartz_install_sdl_textfield_guard();
@@ -1432,8 +1448,8 @@ static BOOL quartz_sdl3_push_event(QzSdlEvent *ev) {
     return gQzSdlPushEvent(ev) ? YES : NO;
 }
 
-static CFTimeInterval gQuartzLastNativeHoverTs = 0.0;
-static BOOL gQuartzPrimaryTouchIsIndirect = NO;
+CFTimeInterval gQuartzLastNativeHoverTs = 0.0;
+BOOL gQuartzPrimaryTouchIsIndirect = NO;
 
 void quartz_ios_reset_native_pointer_hover(void) {
     gQuartzLastNativeHoverTs = 0.0;
@@ -1454,7 +1470,7 @@ BOOL quartz_ios_is_native_pointer_hovering(void) {
     return (CACurrentMediaTime() - gQuartzLastNativeHoverTs) < 0.15;
 }
 
-static BOOL quartz_sdl3_is_relative_mouse_mode(void) {
+BOOL quartz_sdl3_is_relative_mouse_mode(void) {
     if (gQzSdlRelativeMouseMode) return YES;
     void *win = quartz_sdl3_primary_window();
     return (win && gQzSdlGetRelMode) ? (gQzSdlGetRelMode(win) ? YES : NO) : NO;
@@ -1611,7 +1627,7 @@ void quartz_ios_sdl3_send_key(int glfwKey, int action) {
     quartz_sdl3_push_event(&ev);
 }
 
-static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat relPtY) {
+void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat relPtY) {
     if (!quartz_sdl3_ensure_symbols()) return;
     float sx = 1.0f, sy = 1.0f, x = 0.0f, y = 0.0f;
     quartz_sdl3_point_to_sdl_coords(pt, quartz_active_overlay_bounds_size(), &x, &y, &sx, &sy);
@@ -1628,7 +1644,7 @@ static void quartz_sdl3_push_mouse_motion_pt(CGPoint pt, CGFloat relPtX, CGFloat
     quartz_sdl3_push_event(&ev);
 }
 
-static void quartz_sdl3_push_mouse_motion(float dx, float dy) {
+void quartz_sdl3_push_mouse_motion(float dx, float dy) {
     if (!quartz_sdl3_ensure_symbols()) return;
     float x = 0.0f, y = 0.0f;
     quartz_sdl3_point_to_sdl_coords(gQuartzCursorPt, quartz_active_overlay_bounds_size(), &x, &y, NULL, NULL);
@@ -1707,3 +1723,13 @@ void quartz_ios_sdl3_send_text(const char *utf8) {
     quartz_sdl3_push_event(&ev);
 }
 
+
+BOOL quartz_sdl3_push_quit_event(void) {
+    if (!quartz_sdl3_ensure_symbols() || !gQzSdlPushEvent) {
+        return NO;
+    }
+    QzSdlEvent quitEv;
+    memset(&quitEv, 0, sizeof(quitEv));
+    quitEv.type = 0x100; // SDL_EVENT_QUIT
+    return gQzSdlPushEvent(&quitEv) ? YES : NO;
+}

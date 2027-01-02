@@ -68,7 +68,7 @@ jobs:
       - name: Install Tauri Linux system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             libwebkit2gtk-4.1-dev             libgtk-3-dev             libayatana-appindicator3-dev             librsvg2-dev             patchelf
+          sudo apt-get install -y --no-install-recommends             libwebkit2gtk-4.1-dev             libgtk-3-dev             libayatana-appindicator3-dev             librsvg2-dev             patchelf             protobuf-compiler             libprotobuf-dev
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -119,17 +119,81 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Syntax-check all iOS Objective-C and Objective-C++ sources
+      - name: Compile all iOS ObjC/ObjC++ to .o objects & verify cross-file symbols
         run: |
           set -euo pipefail
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           SRC_ROOT="apps/shell-tauri/src-tauri/gen/apple/Sources"
+          OBJ_DIR="$(mktemp -d)"
+          trap 'rm -rf "$OBJ_DIR"' EXIT
+
+          idx=0
           for f in $(find "$SRC_ROOT" -name "*.m" | sort); do
-            echo "Checking ObjC $f ..."
-            xcrun clang -fsyntax-only -fobjc-arc -fmodules               -arch arm64 -target arm64-apple-ios14.0               -isysroot "$SDK"               -I"$SRC_ROOT"               -I"$SRC_ROOT/QuartzIosBridge"               "$f"
+            idx=$((idx + 1))
+            base="$(basename "$f" .m)"
+            echo "Compiling ObjC $f -> ${base}_${idx}.o ..."
+            xcrun clang -c -fobjc-arc -fmodules               -arch arm64 -target arm64-apple-ios14.0               -isysroot "$SDK"               -I"$SRC_ROOT"               -I"$SRC_ROOT/QuartzIosBridge"               "$f" -o "$OBJ_DIR/${base}_${idx}.o"
           done
           for f in $(find "$SRC_ROOT" -name "*.mm" | sort); do
-            echo "Checking ObjC++ $f ..."
-            xcrun clang++ -fsyntax-only -x objective-c++ -std=c++17 -fobjc-arc -fmodules               -arch arm64 -target arm64-apple-ios14.0               -isysroot "$SDK"               -I"$SRC_ROOT"               -I"$SRC_ROOT/QuartzIosBridge"               -I"$SRC_ROOT/quartz-shell-tauri"               "$f"
+            idx=$((idx + 1))
+            base="$(basename "$f" .mm)"
+            echo "Compiling ObjC++ $f -> ${base}_${idx}.o ..."
+            xcrun clang++ -c -x objective-c++ -std=c++17 -fobjc-arc -fmodules               -arch arm64 -target arm64-apple-ios14.0               -isysroot "$SDK"               -I"$SRC_ROOT"               -I"$SRC_ROOT/QuartzIosBridge"               -I"$SRC_ROOT/quartz-shell-tauri"               "$f" -o "$OBJ_DIR/${base}_${idx}.o"
           done
-          echo "All iOS Objective-C and Objective-C++ files passed compile check."
+
+          echo "Verifying cross-file internal symbols across $(ls -1 "$OBJ_DIR"/*.o | wc -l | tr -d ' ') object files..."
+          python3 - "$OBJ_DIR" << 'PYEOF'
+          import glob, os, re, subprocess, sys
+
+          obj_dir = sys.argv[1]
+          objs = sorted(glob.glob(os.path.join(obj_dir, "*.o")))
+          defined = {}
+          dups = []
+          undefined = set()
+
+          for obj in objs:
+              out = subprocess.check_output(["nm", "-g", obj], text=True)
+              for line in out.splitlines():
+                  parts = line.split()
+                  if len(parts) == 2 and parts[0] == "U":
+                      undefined.add(parts[1])
+                  elif len(parts) >= 3 and parts[1] in ("T", "D", "B", "S", "C"):
+                      sym = parts[2]
+                      if sym.startswith(("_quartz_", "_gQuartz", "_gQz", "_kQuartz")):
+                          if sym in defined and parts[1] != "C":
+                              dups.append((sym, defined[sym], os.path.basename(obj)))
+                          defined[sym] = os.path.basename(obj)
+
+          if dups:
+              print("ERROR: duplicate internal symbols found:")
+              for sym, f1, f2 in dups:
+                  print(f"  {sym}: defined in both {f1} and {f2}")
+              sys.exit(1)
+
+          # External symbols provided by Rust staticlib (libapp.a / quartz-bridge / sunrise-embed)
+          rust_ffi_prefixes = (
+              "_quartz_bridge_",
+              "_quartz_controls_",
+              "_quartz_ios_host_",
+              "_quartz_rustmc_",
+              "_quartz_shell_",
+              "_sunrise_",
+              "_qz_",
+          )
+          missing = []
+          for sym in sorted(undefined):
+              if sym.startswith(("_quartz_", "_gQuartz", "_gQz", "_kQuartz")):
+                  if sym in defined:
+                      continue
+                  if sym.startswith(rust_ffi_prefixes):
+                      continue
+                  missing.append(sym)
+
+          if missing:
+              print("ERROR: unresolved internal Quartz symbols across .o units:")
+              for sym in missing:
+                  print(f"  {sym}")
+              sys.exit(1)
+
+          print(f"OK: {len(objs)} .o files compiled; {len(defined)} internal symbols verified, 0 duplicates, 0 unresolved.")
+          PYEOF

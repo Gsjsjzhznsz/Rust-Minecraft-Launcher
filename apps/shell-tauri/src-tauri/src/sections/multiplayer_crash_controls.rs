@@ -1,6 +1,8 @@
+use crate::*;
+
 /// 联机状态（进程内 EasyTier 运行态 + 组网对端数 + 当前房间会话 + 日志尾）。
 #[tauri::command]
-async fn multiplayer_status() -> serde_json::Value {
+pub(crate) async fn multiplayer_status() -> serde_json::Value {
     tokio::spawn(async {
         let _ = multiplayer::refresh_remote_relay_nodes().await;
     });
@@ -9,7 +11,7 @@ async fn multiplayer_status() -> serde_json::Value {
 
 /// 房主进入「等待游戏开放局域网自动建房」模式（UDP 224.0.2.60:4445 + latest.log 双轨监听）。
 #[tauri::command]
-async fn multiplayer_start_auto_scan(
+pub(crate) async fn multiplayer_start_auto_scan(
     relay_peer: Option<String>,
     instance_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
@@ -19,20 +21,20 @@ async fn multiplayer_start_auto_scan(
 
 /// 取消房主自动等待开房扫描。
 #[tauri::command]
-async fn multiplayer_cancel_auto_scan() -> serde_json::Value {
+pub(crate) async fn multiplayer_cancel_auto_scan() -> serde_json::Value {
     multiplayer::cancel_host_auto_scan();
     json!(multiplayer::status_async().await)
 }
 
 /// 自动探测游戏最新日志中的局域网开放端口。
 #[tauri::command]
-fn multiplayer_detect_lan_port(instance_id: Option<String>) -> serde_json::Value {
+pub(crate) fn multiplayer_detect_lan_port(instance_id: Option<String>) -> serde_json::Value {
     json!(multiplayer::detect_lan_port(instance_id.as_deref()))
 }
 
 /// 房主一键开房：生成 `QZ-XXXX-XXXX` 联机码并启动进程内 EasyTier 用户态 Host 节点。
 #[tauri::command]
-async fn multiplayer_create_room(
+pub(crate) async fn multiplayer_create_room(
     port: Option<u16>,
     relay_peer: Option<String>,
     instance_id: Option<String>,
@@ -44,7 +46,7 @@ async fn multiplayer_create_room(
 
 /// 访客输入联机码一键加入：解析 `QZ-XXXX-XXXX` 并启动进程内 EasyTier 用户态 Guest 节点。
 #[tauri::command]
-async fn multiplayer_join_room(
+pub(crate) async fn multiplayer_join_room(
     invite_code: String,
     local_port: Option<u16>,
     relay_peer: Option<String>,
@@ -56,27 +58,27 @@ async fn multiplayer_join_room(
 
 /// 退出当前联机房间并停止进程内 EasyTier 用户态实例。
 #[tauri::command]
-async fn multiplayer_leave_room() -> Result<serde_json::Value, String> {
+pub(crate) async fn multiplayer_leave_room() -> Result<serde_json::Value, String> {
     multiplayer::stop()?;
     Ok(json!(multiplayer::status_async().await))
 }
 
 /// 高级手动模式启动联机内核（no-tun + smoltcp + port_forward），返回启动后即时状态。
 #[tauri::command]
-async fn multiplayer_start(cfg: multiplayer::MpConfig) -> Result<serde_json::Value, String> {
+pub(crate) async fn multiplayer_start(cfg: multiplayer::MpConfig) -> Result<serde_json::Value, String> {
     multiplayer::start(&cfg)?;
     Ok(json!(multiplayer::status_async().await))
 }
 
 /// 停止联机内核。
 #[tauri::command]
-fn multiplayer_stop() -> Result<(), String> {
+pub(crate) fn multiplayer_stop() -> Result<(), String> {
     multiplayer::stop()
 }
 
 /// 联机内核日志尾部（分享排查）。
 #[tauri::command]
-fn multiplayer_log_tail(max: Option<u32>) -> Vec<String> {
+pub(crate) fn multiplayer_log_tail(max: Option<u32>) -> Vec<String> {
     multiplayer::log_tail(max.unwrap_or(40).max(1) as usize)
 }
 
@@ -84,7 +86,7 @@ fn multiplayer_log_tail(max: Option<u32>) -> Vec<String> {
 
 /// 当前设置（不含敏感字段原文：azure_client_id 只返回是否已配置）。
 #[tauri::command]
-fn get_settings() -> serde_json::Value {
+pub(crate) fn get_settings() -> serde_json::Value {
     let s = settings::load();
     json!({
         "extraJvmArgs": s.extra_jvm_args,
@@ -110,7 +112,7 @@ fn get_settings() -> serde_json::Value {
 
 /// 读取镜像源档位（游戏源 / 资源平台源）。
 #[tauri::command]
-fn get_mirror_sources() -> serde_json::Value {
+pub(crate) fn get_mirror_sources() -> serde_json::Value {
     let s = settings::load();
     json!({
         "gameSource": s.game_source.clone().unwrap_or_else(|| "auto".into()),
@@ -120,7 +122,7 @@ fn get_mirror_sources() -> serde_json::Value {
 
 /// 设置镜像源档位（参照实现 三档：auto / official / mirror）。
 #[tauri::command]
-fn set_mirror_sources(game: Option<String>, addon: Option<String>) -> Result<(), String> {
+pub(crate) fn set_mirror_sources(game: Option<String>, addon: Option<String>) -> Result<(), String> {
     let mut s = settings::load();
     if let Some(g) = &game {
         if !["auto", "official", "mirror"].contains(&g.as_str()) {
@@ -139,7 +141,7 @@ fn set_mirror_sources(game: Option<String>, addon: Option<String>) -> Result<(),
 
 /// 详细启动日志开关（默认关闭）。
 #[tauri::command]
-fn set_verbose_logging(enabled: bool) -> Result<(), String> {
+pub(crate) fn set_verbose_logging(enabled: bool) -> Result<(), String> {
     let mut s = settings::load();
     s.verbose_log = Some(enabled);
     settings::save(&s).map_err(|e| e.to_string())
@@ -147,7 +149,7 @@ fn set_verbose_logging(enabled: bool) -> Result<(), String> {
 
 /// 覆盖式设置用户自定义 JVM 参数。
 #[tauri::command]
-fn set_jvm_args_cmd(args: Vec<String>) -> Result<(), String> {
+pub(crate) fn set_jvm_args_cmd(args: Vec<String>) -> Result<(), String> {
     settings::set_jvm_args(args)
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -155,7 +157,7 @@ fn set_jvm_args_cmd(args: Vec<String>) -> Result<(), String> {
 
 /// 切换 JVM 自动调优开关/档位，并返回最新实时预览。
 #[tauri::command]
-fn set_jvm_auto_tune(
+pub(crate) fn set_jvm_auto_tune(
     enabled: bool,
     profile: Option<String>,
 ) -> Result<quartz_core::jvm_tuner::JvmTunePreview, String> {
@@ -173,7 +175,7 @@ fn set_jvm_auto_tune(
 
 /// 获取当前硬件与内存分配下的 JVM 自动调优实时预览。
 #[tauri::command]
-fn get_jvm_tune_preview(
+pub(crate) fn get_jvm_tune_preview(
     java_major: Option<u32>,
     memory_mb: Option<u32>,
 ) -> quartz_core::jvm_tuner::JvmTunePreview {
@@ -194,19 +196,19 @@ fn get_jvm_tune_preview(
 
 /// 崩溃报告历史（crash-reports/*.json，created_at 倒序，最多 50 条）。
 #[tauri::command]
-fn list_crash_reports() -> Vec<quartz_core::crash::CrashSummary> {
+pub(crate) fn list_crash_reports() -> Vec<quartz_core::crash::CrashSummary> {
     quartz_core::crash::list_reports()
 }
 
 /// 读取单份崩溃分析报告。
 #[tauri::command]
-fn read_crash_report(id: String) -> Option<quartz_core::crash::CrashAnalysis> {
+pub(crate) fn read_crash_report(id: String) -> Option<quartz_core::crash::CrashAnalysis> {
     quartz_core::crash::read_report(&id)
 }
 
 /// 删除崩溃报告。
 #[tauri::command]
-fn delete_crash_report(id: String) -> Result<bool, String> {
+pub(crate) fn delete_crash_report(id: String) -> Result<bool, String> {
     let p = quartz_core::crash::reports_dir().join(format!("{id}.json"));
     if !p.exists() {
         return Err("报告不存在".into());
@@ -219,17 +221,17 @@ fn delete_crash_report(id: String) -> Result<bool, String> {
 /* ============ 插件系统（前端热重载 / WASM / 原生后端 Hook） ============ */
 
 #[tauri::command]
-fn plugin_list() -> Vec<quartz_core::plugins::PluginSummary> {
+pub(crate) fn plugin_list() -> Vec<quartz_core::plugins::PluginSummary> {
     quartz_core::plugins::list_plugins()
 }
 
 #[tauri::command]
-fn plugin_load_bundle(id: String) -> Result<quartz_core::plugins::PluginBundle, String> {
+pub(crate) fn plugin_load_bundle(id: String) -> Result<quartz_core::plugins::PluginBundle, String> {
     quartz_core::plugins::load_plugin_bundle(&id)
 }
 
 #[tauri::command]
-fn plugin_save_file(
+pub(crate) fn plugin_save_file(
     id: String,
     rel_path: String,
     content: String,
@@ -238,7 +240,7 @@ fn plugin_save_file(
 }
 
 #[tauri::command]
-fn plugin_save_wasm_base64(
+pub(crate) fn plugin_save_wasm_base64(
     id: String,
     wasm_base64: String,
 ) -> Result<quartz_core::plugins::PluginBundle, String> {
@@ -248,7 +250,7 @@ fn plugin_save_wasm_base64(
 }
 
 #[tauri::command]
-fn plugin_import_zip_base64(
+pub(crate) fn plugin_import_zip_base64(
     zip_base64: String,
 ) -> Result<quartz_core::plugins::PluginBundle, String> {
     let bytes = quartz_core::plugins::b64_decode(zip_base64.trim())
@@ -257,17 +259,17 @@ fn plugin_import_zip_base64(
 }
 
 #[tauri::command]
-fn plugin_set_enabled(id: String, enabled: bool) -> Result<bool, String> {
+pub(crate) fn plugin_set_enabled(id: String, enabled: bool) -> Result<bool, String> {
     quartz_core::plugins::set_plugin_enabled(&id, enabled)
 }
 
 #[tauri::command]
-fn plugin_delete(id: String) -> Result<bool, String> {
+pub(crate) fn plugin_delete(id: String) -> Result<bool, String> {
     quartz_core::plugins::delete_plugin(&id)
 }
 
 #[tauri::command]
-fn plugin_create_blank(
+pub(crate) fn plugin_create_blank(
     id: String,
     name: String,
 ) -> Result<quartz_core::plugins::PluginBundle, String> {
@@ -275,26 +277,26 @@ fn plugin_create_blank(
 }
 
 #[tauri::command]
-fn plugin_create_sample() -> Result<quartz_core::plugins::PluginBundle, String> {
+pub(crate) fn plugin_create_sample() -> Result<quartz_core::plugins::PluginBundle, String> {
     quartz_core::plugins::create_sample_plugin()
 }
 
 #[tauri::command]
-async fn cleaner_scan() -> Result<quartz_core::cleaner::CleanScanReport, String> {
+pub(crate) async fn cleaner_scan() -> Result<quartz_core::cleaner::CleanScanReport, String> {
     tokio::task::spawn_blocking(quartz_core::cleaner::scan_junk)
         .await
         .map_err(|e| format!("垃圾扫描线程异常：{e}"))
 }
 
 #[tauri::command]
-async fn cleaner_clean(categories: Vec<String>) -> Result<quartz_core::cleaner::CleanResult, String> {
+pub(crate) async fn cleaner_clean(categories: Vec<String>) -> Result<quartz_core::cleaner::CleanResult, String> {
     tokio::task::spawn_blocking(move || quartz_core::cleaner::clean_junk(&categories))
         .await
         .map_err(|e| format!("垃圾清理线程异常：{e}"))
 }
 
 #[tauri::command]
-async fn plugin_list_repo() -> Vec<quartz_core::plugins::BuiltinPluginCatalogItem> {
+pub(crate) async fn plugin_list_repo() -> Vec<quartz_core::plugins::BuiltinPluginCatalogItem> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(6))
         .user_agent("Quartz-Launcher")
@@ -304,7 +306,7 @@ async fn plugin_list_repo() -> Vec<quartz_core::plugins::BuiltinPluginCatalogIte
 }
 
 #[tauri::command]
-async fn plugin_install_repo(
+pub(crate) async fn plugin_install_repo(
     id: String,
     download_url: Option<String>,
 ) -> Result<quartz_core::plugins::PluginBundle, String> {
@@ -317,65 +319,65 @@ async fn plugin_install_repo(
 }
 
 #[tauri::command]
-fn plugin_get_storage(id: String) -> Result<serde_json::Value, String> {
+pub(crate) fn plugin_get_storage(id: String) -> Result<serde_json::Value, String> {
     quartz_core::plugins::get_plugin_storage(&id)
 }
 
 #[tauri::command]
-fn plugin_set_storage(id: String, data: serde_json::Value) -> Result<(), String> {
+pub(crate) fn plugin_set_storage(id: String, data: serde_json::Value) -> Result<(), String> {
     quartz_core::plugins::set_plugin_storage(&id, data)
 }
 
 #[tauri::command]
-fn plugin_sync_backend_hooks(
+pub(crate) fn plugin_sync_backend_hooks(
     patch: quartz_core::plugins::BackendHookPatch,
 ) -> Result<quartz_core::plugins::MergedBackendHooks, String> {
     quartz_core::plugins::sync_backend_hooks(patch)
 }
 
 #[tauri::command]
-fn plugin_clear_backend_hooks(plugin_id: String) {
+pub(crate) fn plugin_clear_backend_hooks(plugin_id: String) {
     quartz_core::plugins::clear_backend_hooks(&plugin_id);
 }
 
 #[tauri::command]
-fn plugin_get_backend_hooks() -> quartz_core::plugins::MergedBackendHooks {
+pub(crate) fn plugin_get_backend_hooks() -> quartz_core::plugins::MergedBackendHooks {
     quartz_core::plugins::merged_backend_hooks()
 }
 
 #[tauri::command]
-fn plugin_detect_environments() -> quartz_core::plugins::EnvironmentSnapshot {
+pub(crate) fn plugin_detect_environments() -> quartz_core::plugins::EnvironmentSnapshot {
     quartz_core::plugins::detect_environments()
 }
 
 #[tauri::command]
-fn plugin_get_env_config() -> quartz_core::plugins::PluginEnvConfig {
+pub(crate) fn plugin_get_env_config() -> quartz_core::plugins::PluginEnvConfig {
     quartz_core::plugins::load_env_config()
 }
 
 #[tauri::command]
-fn plugin_save_env_config(
+pub(crate) fn plugin_save_env_config(
     config: quartz_core::plugins::PluginEnvConfig,
 ) -> Result<quartz_core::plugins::PluginEnvConfig, String> {
     quartz_core::plugins::save_env_config(&config)
 }
 
 #[tauri::command]
-fn plugin_register_custom_renderer(
+pub(crate) fn plugin_register_custom_renderer(
     renderer: quartz_core::plugins::CustomPluginRenderer,
 ) -> Result<quartz_core::plugins::PluginEnvConfig, String> {
     quartz_core::plugins::register_custom_renderer(renderer)
 }
 
 #[tauri::command]
-fn plugin_remove_custom_renderer(
+pub(crate) fn plugin_remove_custom_renderer(
     id: String,
 ) -> Result<quartz_core::plugins::PluginEnvConfig, String> {
     quartz_core::plugins::remove_custom_renderer(&id)
 }
 
 #[tauri::command]
-async fn plugin_download_runtime(
+pub(crate) async fn plugin_download_runtime(
     kind: String,
     url: String,
 ) -> Result<quartz_core::plugins::DetectedRuntimeInfo, String> {
@@ -401,13 +403,13 @@ async fn plugin_download_runtime(
 
 /// 冷启动检测上次是否因崩溃突然关闭启动器；若是则自动分析磁盘最新日志/官方崩溃报告并落盘。
 #[tauri::command]
-fn check_unhandled_crash() -> Option<quartz_core::crash::CrashAnalysis> {
+pub(crate) fn check_unhandled_crash() -> Option<quartz_core::crash::CrashAnalysis> {
     quartz_core::crash::check_unhandled_crash()
 }
 
 /// 手动或退出后立即分析磁盘上最新的 Java / Sunrise 崩溃日志与官方崩溃报告，并广播 crash://report。
 #[tauri::command]
-fn analyze_latest_crash(
+pub(crate) fn analyze_latest_crash(
     engine: Option<String>,
     app: AppHandle,
 ) -> Result<quartz_core::crash::CrashAnalysis, String> {
@@ -420,7 +422,7 @@ fn analyze_latest_crash(
 
 /// 崩溃分析开关（设置→诊断；默认开）。
 #[tauri::command]
-fn set_crash_analysis_enabled(enabled: bool) -> Result<(), String> {
+pub(crate) fn set_crash_analysis_enabled(enabled: bool) -> Result<(), String> {
     quartz_core::settings::set_crash_analysis(enabled)
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -428,50 +430,50 @@ fn set_crash_analysis_enabled(enabled: bool) -> Result<(), String> {
 
 /// 控件布局列表（不含 classic；编辑器主列表）。
 #[tauri::command]
-fn list_control_layouts() -> Vec<quartz_core::controls::ControlLayout> {
+pub(crate) fn list_control_layouts() -> Vec<quartz_core::controls::ControlLayout> {
     quartz_core::controls::list_layouts()
 }
 
 /// 读控件布局（classic 报错：内置无文件）。
 #[tauri::command]
-fn read_control_layout(id: String) -> Result<quartz_core::controls::ControlLayout, String> {
+pub(crate) fn read_control_layout(id: String) -> Result<quartz_core::controls::ControlLayout, String> {
     quartz_core::controls::read_layout(&id)
 }
 
 /// 写控件布局（校验先行；同时覆盖同名）。
 #[tauri::command]
-fn write_control_layout(layout: quartz_core::controls::ControlLayout) -> Result<(), String> {
+pub(crate) fn write_control_layout(layout: quartz_core::controls::ControlLayout) -> Result<(), String> {
     quartz_core::controls::write_layout(&layout)
 }
 
 /// 删除控件布局（classic 保护；active 指针联动清理）。
 #[tauri::command]
-fn delete_control_layout(id: String) -> Result<(), String> {
+pub(crate) fn delete_control_layout(id: String) -> Result<(), String> {
     quartz_core::controls::delete_layout(&id)
 }
 
 /// 设置 active 控件布局（classic = 内置经典布局，清指针）。
 #[tauri::command]
-fn set_active_control_layout(id: String) -> Result<(), String> {
+pub(crate) fn set_active_control_layout(id: String) -> Result<(), String> {
     quartz_core::controls::set_active_layout(&id)
 }
 
 /// 当前 active 控件布局 id（None = classic）。
 #[tauri::command]
-fn active_control_layout() -> Option<String> {
+pub(crate) fn active_control_layout() -> Option<String> {
     quartz_core::controls::active_id()
 }
 
 /// 内置默认布局 JSON（编辑器「从默认新建」种子）。
 #[tauri::command]
-fn default_control_layout() -> serde_json::Value {
+pub(crate) fn default_control_layout() -> serde_json::Value {
     serde_json::from_str(quartz_core::controls::default_layout_json())
         .unwrap_or(serde_json::Value::Null)
 }
 
 /// 按真实视口尺寸与安全区实时求值指定布局（用于跨机型预览或运行前求值）。
 #[tauri::command]
-fn controls_resolve_for_screen(
+pub(crate) fn controls_resolve_for_screen(
     id: Option<String>,
     viewport: quartz_core::control_import::ViewportSpec,
 ) -> Result<Option<quartz_core::controls::ControlLayout>, String> {
@@ -485,7 +487,7 @@ fn controls_resolve_for_screen(
 
 /// 按真实视口尺寸预生成当前激活布局的 `<id>.resolved.json` 供 Android/iOS 原生游戏层零开销读取。
 #[tauri::command]
-fn controls_prepare_active_for_screen(
+pub(crate) fn controls_prepare_active_for_screen(
     viewport: quartz_core::control_import::ViewportSpec,
 ) -> Result<Option<String>, String> {
     let p = quartz_core::control_runtime::prepare_resolved_active_for_viewport(viewport)?;
@@ -494,7 +496,7 @@ fn controls_prepare_active_for_screen(
 
 /// 导出控件的无损原始 JSON（若存在 rawPayload 则原样导出）。
 #[tauri::command]
-fn controls_export_raw(id: String) -> Result<String, String> {
+pub(crate) fn controls_export_raw(id: String) -> Result<String, String> {
     quartz_core::control_runtime::export_raw_layout(&id)
 }
 
@@ -582,7 +584,7 @@ pub extern "C" fn quartz_controls_free_string(ptr: *mut std::os::raw::c_char) {
 
 /// 通用第三方启动器控件导入（自动识别 Quartz / Pojav / Mojo / Amethyst / FCL / ZL2）。
 #[tauri::command]
-fn import_control_layout(
+pub(crate) fn import_control_layout(
     payload: String,
     id: Option<String>,
     name: Option<String>,
@@ -602,7 +604,7 @@ fn import_control_layout(
 
 /// 拉取全网主流启动器控件仓库目录（FCL / Prisma iOS / Pojav / ZL2）。
 #[tauri::command]
-async fn list_remote_control_repos(
+pub(crate) async fn list_remote_control_repos(
     source: Option<String>,
 ) -> Result<Vec<quartz_core::control_repo::RemoteControlItem>, String> {
     quartz_core::control_repo::fetch_repo_catalog(source.as_deref()).await
@@ -610,7 +612,7 @@ async fn list_remote_control_repos(
 
 /// 下载并无损转换一个远端控件条目到本地控件库。
 #[tauri::command]
-async fn download_remote_control(
+pub(crate) async fn download_remote_control(
     item: quartz_core::control_repo::RemoteControlItem,
     id: Option<String>,
     name: Option<String>,
@@ -627,7 +629,7 @@ async fn download_remote_control(
 
 /// 灵敏度（视角/滚动）写回 quartz-settings.json（Kotlin GameView 启动读）。
 #[tauri::command]
-fn set_sensitivity_cmd(look: Option<f32>, cursor: Option<f32>) -> Result<(), String> {
+pub(crate) fn set_sensitivity_cmd(look: Option<f32>, cursor: Option<f32>) -> Result<(), String> {
     quartz_core::settings::set_sensitivity(look, cursor)
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -636,7 +638,7 @@ fn set_sensitivity_cmd(look: Option<f32>, cursor: Option<f32>) -> Result<(), Str
 /// 设置 Azure Public Client ID（None 清除）。
 #[tauri::command]
 
-fn set_azure_client_id(id: Option<String>) -> Result<(), String> {
+pub(crate) fn set_azure_client_id(id: Option<String>) -> Result<(), String> {
     settings::set_azure_client_id(id)
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -672,7 +674,7 @@ pub struct LaunchPhase {
 }
 
 /// 发射启动阶段事件（失败不阻塞启动链路，进度只是可观测性）。
-fn emit_launch_phase(app: &AppHandle, stage: &str, label: &str, percent: f64, detail: &str) {
+pub(crate) fn emit_launch_phase(app: &AppHandle, stage: &str, label: &str, percent: f64, detail: &str) {
     let _ = app.emit(
         "launch://progress",
         &LaunchPhase {
@@ -707,7 +709,7 @@ pub struct LaunchExit {
 
 /// 启动前自检：版本文件（含继承链）/ Java 主版本 / 账号 / 运行时状态。
 #[tauri::command]
-fn launch_preflight(version_id: String) -> serde_json::Value {
+pub(crate) fn launch_preflight(version_id: String) -> serde_json::Value {
     let chain_ok = meta::resolve_version_chain(&version_id).ok();
     let java_major = runtime::normalize_java_major(
         chain_ok
@@ -756,7 +758,7 @@ fn launch_preflight(version_id: String) -> serde_json::Value {
 }
 
 /// --quickPlayServer 版本门控：1.20+（旧式版本号 1.x.y）与 26.x（新版式）。
-fn supports_quick_play(version_id: &str) -> bool {
+pub(crate) fn supports_quick_play(version_id: &str) -> bool {
     // --quickPlayServer：MC 1.20+（1.7.x~1.19.x 用 --server/--port 且需自定义
     // Connect 逻辑，不提供）；2026 起新版式 26.x 同样支持。
     if let Some(rest) = version_id.strip_prefix("1.") {
@@ -780,7 +782,7 @@ fn supports_quick_play(version_id: &str) -> bool {
 /// org.lwjgl.sdl 绑定（LWJGL 3.4.1，512 类）+ libSDL3.so + 启动器 SDL JNI
 /// v0.2.44：实例记录缺失时的启动目录回退（版本隔离开 → versions/<v>/，否则
 /// .minecraft 根）。与 build_plan_for 的 None 分支同语义。
-fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::path::PathBuf {
     if settings::load().version_isolation.unwrap_or(false) {
         let iso_dir = paths::versions_dir().join(version_id);
         let _ = std::fs::create_dir_all(&iso_dir);
@@ -797,7 +799,7 @@ fn fallback_instance_dir(version_id: &str, mc_dir: &std::path::Path) -> std::pat
 /// 桌面/Android 不会调用；保留函数便于单元/条件编译。
 /// iOS 外部下载的游戏核心运行库目录（LWJGL3 / SDL3 / OpenAL / FreeType / Shaderc / SPIRV-Cross）。
 /// 若沙盒中已下载则优先使用外部目录，否则回落到 .app/ios-lwjgl（兼容本地开发态）。
-fn ios_lwjgl_root() -> PathBuf {
+pub(crate) fn ios_lwjgl_root() -> PathBuf {
     let ext = lwjgl::ios_core_dir();
     if ext.join("lwjgl-ios.jar").is_file() {
         return ext;
@@ -806,7 +808,7 @@ fn ios_lwjgl_root() -> PathBuf {
 }
 
 /// iOS .app 内置轻量胶水目录（仅含 JNA ABI 5/6/7、Caciocavallo、Compat Agent 与 SPIRV-Tools 桩）。
-fn ios_bundle_glue_root() -> PathBuf {
+pub(crate) fn ios_bundle_glue_root() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -822,7 +824,7 @@ fn ios_bundle_glue_root() -> PathBuf {
 /// not permitted`（launch-1796926458 实机崩溃）。复制一次后后续启动只做
 /// 存在性/大小校验。
 #[cfg(target_os = "ios")]
-fn resolve_ios_lwjgl_natives_src(version_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_ios_lwjgl_natives_src(version_id: &str) -> Result<PathBuf, String> {
     let natives_dir = ios_lwjgl_root().join("natives");
     let exact = natives_dir.join(version_id);
     if exact.is_dir() {
@@ -860,7 +862,7 @@ fn resolve_ios_lwjgl_natives_src(version_id: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "ios")]
-fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf, String> {
     let src = resolve_ios_lwjgl_natives_src(version_id)?;
     let root = mc_dir.join("ios-lwjgl").join("natives");
     let dst = root.join(version_id);
@@ -937,7 +939,7 @@ fn prepare_ios_lwjgl_natives(mc_dir: &Path, version_id: &str) -> Result<PathBuf,
 /// 先走 Prisma 的 iOS 主推 Vulkan/MoltenVK 后端，绕开 MacosUtil；
 /// options.txt 明确指定 preferredGraphicsBackend:"vulkan"。
 #[cfg(target_os = "ios")]
-fn ensure_ios_vulkan_option(game_dir: &Path) {
+pub(crate) fn ensure_ios_vulkan_option(game_dir: &Path) {
     let path = game_dir.join("options.txt");
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut replaced = false;
@@ -959,7 +961,7 @@ fn ensure_ios_vulkan_option(game_dir: &Path) {
     }
 }
 
-fn build_plan_for(
+pub(crate) fn build_plan_for(
     version_id: &str,
     instance_id: Option<&str>,
     quick_play_server: Option<&str>,
@@ -1308,7 +1310,7 @@ enabled=false
 /// NONE)（Termux openjdk-17 PR#10347 同款方案）；shim 以 include_bytes 编入
 /// 壳层，启动前写到 JVM pack 私有目录，经 LD_PRELOAD 注入 java 进程。
 #[cfg(target_os = "android")]
-fn ensure_tagfix_lib() -> Option<PathBuf> {
+pub(crate) fn ensure_tagfix_lib() -> Option<PathBuf> {
     const SHIM: &[u8] = include_bytes!("../tagfix/libqztagfix.so");
     let dst = paths::runtime_dir().join("libqztagfix.so");
     // v0.2.27：新鲜度判定从「比长度」改为「比内容」（write_if_changed，
@@ -1330,7 +1332,7 @@ fn ensure_tagfix_lib() -> Option<PathBuf> {
 /// v0.2.46 起 iOS 走 ios_bridge::launch_in_process（同进程 JLI_Launch），
 /// 本函数仅供桌面 target（macOS ARM / Windows ARM / Linux）。
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
-fn spawn_game(
+pub(crate) fn spawn_game(
     version_id: String,
     plan: jvmops::LaunchPlan,
     major: u32,
@@ -1796,7 +1798,7 @@ fn spawn_game(
 
 /// ExitStatus -> 退出码：正常退出取 code()；信号死亡取 128+signal。
 #[cfg_attr(target_os = "android", allow(dead_code))]
-fn exit_status_code(st: &std::process::ExitStatus) -> i32 {
+pub(crate) fn exit_status_code(st: &std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -1819,7 +1821,7 @@ fn exit_status_code(st: &std::process::ExitStatus) -> i32 {
 /// 证据由启动日志 + QuartzApp 崩溃落盘承接。）
 #[cfg_attr(target_os = "android", allow(dead_code))]
 #[cfg(target_os = "android")]
-fn dump_crash_evidence(
+pub(crate) fn dump_crash_evidence(
     pid: Option<u32>,
     qlog: &impl Fn(&str, &str),
     log_file: &Arc<Mutex<Option<std::fs::File>>>,
@@ -1914,7 +1916,7 @@ fn dump_crash_evidence(
 /// v0.2.56：async 化（block_on 嵌套 async 命令 = 启动卡死根因，见
 /// ensure_assets_ready 文档）。
 #[cfg(target_os = "android")]
-async fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
     if lwjgl::is_installed() {
         return Ok(());
     }
@@ -1966,7 +1968,7 @@ async fn ensure_lwjgl_pack(app: &AppHandle) -> Result<(), String> {
 /// 启动前置渲染器校验：严格尊重用户选择，绝不自动下载或默认预设渲染器。
 /// 若尚未选择或尚未下载，直接返回明确提示，引导用户前往「设置 → 渲染层」下载并选择。
 #[cfg(target_os = "android")]
-async fn ensure_renderer(_app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_renderer(_app: &AppHandle) -> Result<(), String> {
     let active = renderers::active();
     if active.is_empty() {
         return Err("尚未选择渲染器。请先前往「设置 → 资源」下载渲染器，再到「设置 → 渲染器」中选择后再启动游戏。".into());
@@ -1982,7 +1984,7 @@ async fn ensure_renderer(_app: &AppHandle) -> Result<(), String> {
 /// iOS 启动前置：校验用户已下载并选择渲染器，然后按需在线下载外部游戏核心运行库
 /// （LWJGL3 / SDL3 / OpenAL / FreeType / Shaderc / SPIRV-Cross）。
 #[cfg(target_os = "ios")]
-async fn ensure_ios_runtime_and_renderer(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_ios_runtime_and_renderer(app: &AppHandle) -> Result<(), String> {
     let active = renderers::active();
     if active.is_empty() {
         return Err("尚未选择渲染器。请先前往「设置 → 资源」下载渲染器，再到「设置 → 渲染器」中选择后再启动游戏。".into());
@@ -2034,7 +2036,7 @@ async fn ensure_ios_runtime_and_renderer(app: &AppHandle) -> Result<(), String> 
 /// 下载失败不阻塞启动（探针仍会尝试厂商 ICD/loader，全败则干净回退）。
 /// v0.2.56：async 化（同 ensure_lwjgl_pack）。
 #[cfg(target_os = "android")]
-async fn ensure_turnip_pack(app: &AppHandle) {
+pub(crate) async fn ensure_turnip_pack(app: &AppHandle) {
     if renderers::active() != "zink" || !renderers::turnip_host_gate() {
         return;
     }

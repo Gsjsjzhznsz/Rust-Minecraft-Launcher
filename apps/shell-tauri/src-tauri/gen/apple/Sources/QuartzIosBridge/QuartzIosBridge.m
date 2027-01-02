@@ -11,13 +11,8 @@
 //                   jboolean javaw, jint ergo);
 // argv[0] 约定为 java 可执行名，后续依次是 jvm 参数、-cp、主类、游戏参数。
 
-#import "QuartzIosBridge.h"
-#import "QuartzLifecycle.h"
-#import "QuartzMetalFX.h"
+#import "QuartzIosBridgeInternal.h"
 #import "QuartzDyldLVBypass.h"
-#define QLOG(fmt, ...) quartz_ios_log_line([NSString stringWithFormat:(fmt), ##__VA_ARGS__])
-#import "QuartzControlsOverlay.h"
-#import "QuartzGameController.h"
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
@@ -59,8 +54,6 @@ typedef quartz_jint (*JLI_Launch_t)(int argc, const char **argv,
 // ---------------------------------------------------------------------------
 
 static volatile BOOL gQuartzJvmUsed = NO;
-static void quartz_install_sdl3_dlsym_hooks(void);          // 进程内 JVM 只能创建一次
-static void quartz_install_sdl_metalfx_layer_hook(void);
 static char gQuartzLastError[2048] = {0};          // 诊断原文（dlerror 族）
 static void *gQuartzJliHandle = NULL;              // libjli.dylib dlopen 句柄
 // v0.2.63：JLI_Launch 函数指针提升为文件级 —— libjli（macOS/iOS 移植版
@@ -1315,34 +1308,34 @@ extern void quartz_bridge_send_screen_size(int w, int h);
 extern int quartz_bridge_is_grabbed(void);
 
 // GLFW 输入动作码（Rust ios_bridge.rs 真值，桥内测试钉死；UIKit 主指映射左键）
-static const int kQuartzGlfwPress = 1;
-static const int kQuartzGlfwRelease = 0;
-static const int kQuartzGlfwMouseButtonLeft = 0;
-static const int kQuartzGlfwMouseButtonRight = 1;
+const int kQuartzGlfwPress = 1;
+const int kQuartzGlfwRelease = 0;
+const int kQuartzGlfwMouseButtonLeft = 0;
+const int kQuartzGlfwMouseButtonRight = 1;
 
 // 主指/副指 identity（UITouch 指针值，仅比较不持有）
-static void *gQuartzPrimaryTouchId = NULL;
-static void *gQuartzSecondaryTouchId = NULL;
+void *gQuartzPrimaryTouchId = NULL;
+void *gQuartzSecondaryTouchId = NULL;
 // 虚拟鼠标模式（默认 YES：相对拖动移动光标 + 轻点点击 + 双击拖拽；NO：直接触碰）
-static BOOL gQuartzVirtualMouseEnabled = YES;
-static BOOL gQuartzHwPointerActive = NO;
-static BOOL gQuartzGrabbed = NO;
-static CGPoint gQuartzCursorPt = {0, 0};
-static BOOL gQuartzCursorInit = NO;
-static CGPoint gQuartzVirtualXY = {0, 0};
-static float gQuartzLookSensitivity = 1.0f;
-static float gQuartzCursorSensitivity = 1.0f;
-static CGPoint gQuartzDownPt = {0, 0};
-static CGPoint gQuartzLastPt = {0, 0};
-static BOOL gQuartzMoved = NO;
-static BOOL gQuartzDoubleTapDragging = NO;
-static NSTimeInterval gQuartzLastTapUpAt = 0;
+BOOL gQuartzVirtualMouseEnabled = YES;
+BOOL gQuartzHwPointerActive = NO;
+BOOL gQuartzGrabbed = NO;
+CGPoint gQuartzCursorPt = {0, 0};
+BOOL gQuartzCursorInit = NO;
+CGPoint gQuartzVirtualXY = {0, 0};
+float gQuartzLookSensitivity = 1.0f;
+float gQuartzCursorSensitivity = 1.0f;
+CGPoint gQuartzDownPt = {0, 0};
+CGPoint gQuartzLastPt = {0, 0};
+BOOL gQuartzMoved = NO;
+BOOL gQuartzDoubleTapDragging = NO;
+NSTimeInterval gQuartzLastTapUpAt = 0;
 // 前向声明：static 变量先于 @interface 引用该类型（create/dispose 持引用）
 @class QuartzGameSurfaceView;
 // 当前 GameSurfaceView（create/dispose 串行路径访问；呈现循环主线程）
-static QuartzGameSurfaceView *gQuartzSurfaceView = nil;
+QuartzGameSurfaceView *gQuartzSurfaceView = nil;
 
-static void quartz_load_touch_settings(void) {
+void quartz_load_touch_settings(void) {
     NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
     NSString *cfgPath = [[[[docs stringByAppendingPathComponent:@"quartz-game"]
@@ -1372,22 +1365,8 @@ static void quartz_load_touch_settings(void) {
 //（Prisma GameSurfaceView 同构：CALayer + IOSurface / CAMetalLayer，§2.3）
 // ---------------------------------------------------------------------------
 
-@interface QuartzGameSurfaceView : UIView <QuartzControlsSurfaceDelegate>
-@property (nonatomic, strong) CADisplayLink *displayLink;
-@property (nonatomic, strong) QuartzControlsOverlay *controlsOverlay;
-- (void)quartzEnsureControlsOverlayAttached;
-- (void)quartzUpdateCursorVisual;
-- (void)quartzWindowDidChange:(NSNotification *)note;
-- (void)quartzStartDisplayLink;
-- (void)quartzStopDisplayLink;
-- (void)quartzOnFrameTick:(CADisplayLink *)link;
-- (CGPoint)quartzPixelPointForTouch:(UITouch *)touch;
-- (void)quartzAppWillResignActive:(NSNotification *)note;
-- (void)quartzAppDidBecomeActive:(NSNotification *)note;
-@end
-
-#include "QuartzIosBridgeJvm.inc"
-#include "QuartzIosBridgeSurface.inc"
+// QuartzGameSurfaceView 与 SDL3/JVM 桥接已拆分为独立 .m 编译单元：
+// QuartzIosBridgeJvm.m / QuartzIosBridgeSurface.m
 
 // key window root view：iOS 15+ keyWindow 正统；iOS 14 走 foregroundActive
 // scene 首窗；legacy keyWindow 兜底（iPadOS 26 多窗口场景取活跃 scene）。
@@ -1722,16 +1701,9 @@ int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
 int quartz_ios_stop_game(void) {
     // Unblock any render thread waiting on background-to-foreground condvar first.
     quartz_ios_lifecycle_wake_waiters();
+    quartz_touch_controller_reset();
 
-    BOOL sent = NO;
-    if (quartz_sdl3_ensure_symbols() && gQzSdlPushEvent) {
-        QzSdlEvent quitEv;
-        memset(&quitEv, 0, sizeof(quitEv));
-        quitEv.type = 0x100; // SDL_EVENT_QUIT
-        if (gQzSdlPushEvent(&quitEv)) {
-            sent = YES;
-        }
-    }
+    BOOL sent = quartz_sdl3_push_quit_event();
 
     // GLFW / Pojav bridge path: only report success when an actual surface/bridge
     // teardown or terminate signal is dispatched (never return false-positive 1

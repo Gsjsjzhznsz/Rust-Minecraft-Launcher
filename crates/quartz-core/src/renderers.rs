@@ -1816,8 +1816,20 @@ mod tests {
             "退出捕获 hook jar 必须经 write_if_changed 刷新（同类隐患）"
         );
         let lib_path = base.join("lib.rs");
-        let lib_raw = std::fs::read_to_string(&lib_path)
+        let mut lib_raw = std::fs::read_to_string(&lib_path)
             .unwrap_or_else(|e| panic!("lib.rs 缺失 {}：{e}", lib_path.display()));
+        let sections_dir = base.join("sections");
+        if let Ok(rd) = std::fs::read_dir(&sections_dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    if let Ok(txt) = std::fs::read_to_string(&p) {
+                        lib_raw.push('\n');
+                        lib_raw.push_str(&txt);
+                    }
+                }
+            }
+        }
         let lib = strip_comments(&lib_raw);
         assert!(
             lib.contains("game_bridge::write_if_changed(&dst, SHIM)"),

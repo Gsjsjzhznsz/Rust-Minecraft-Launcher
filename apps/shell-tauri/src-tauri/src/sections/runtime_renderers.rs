@@ -1,6 +1,8 @@
+use crate::*;
+
 /// 应用基础信息。
 #[tauri::command]
-fn app_meta() -> serde_json::Value {
+pub(crate) fn app_meta() -> serde_json::Value {
     let hal = platform::default_hal();
     json!({
         "name": "Quartz Launcher",
@@ -12,7 +14,7 @@ fn app_meta() -> serde_json::Value {
 
 /// 存储诊断：根目录绝对路径、是否可写、存储模式、完整文件权限状态。
 #[tauri::command]
-fn get_env_info() -> serde_json::Value {
+pub(crate) fn get_env_info() -> serde_json::Value {
     let diag = STORAGE_DIAG
         .lock()
         .map_err(|_| "内部状态锁异常")
@@ -24,7 +26,7 @@ fn get_env_info() -> serde_json::Value {
 
 /// 渲染器建议：按平台默认能力 + 手动覆盖。
 #[tauri::command]
-fn renderer_advice(mc: String, caps: Option<serde_json::Value>) -> serde_json::Value {
+pub(crate) fn renderer_advice(mc: String, caps: Option<serde_json::Value>) -> serde_json::Value {
     let hal = platform::default_hal();
     let os = hal.os().bus_name();
     let caps = caps
@@ -43,7 +45,7 @@ fn renderer_advice(mc: String, caps: Option<serde_json::Value>) -> serde_json::V
 
 /// 生成启动计划（离线演示：内嵌 1.20.4 样例 + 离线账号）。
 #[tauri::command]
-fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, String> {
+pub(crate) fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, String> {
     let version: model::VersionJson =
         serde_json::from_str(quartz_core::fixtures::VERSION_1_20_4).map_err(|e| e.to_string())?;
     let ctx = RuntimeCtx::new("linux", host_arch());
@@ -91,7 +93,7 @@ fn plan_offline(player: String, memory_mb: u32) -> Result<serde_json::Value, Str
 
 /// 离线登录：校验用户名 -> MD5 离线 UUID -> 写 files/accounts.json -> 直接进主界面。
 #[tauri::command]
-fn offline_login(name: String) -> Result<auth::Account, String> {
+pub(crate) fn offline_login(name: String) -> Result<auth::Account, String> {
     // v0.2.66：登录事件入启动器事件日志。
     quartz_core::eventlog::event("AUTH", &format!("离线登录：{name}"));
     match auth::add_offline_account(&name) {
@@ -108,7 +110,7 @@ fn offline_login(name: String) -> Result<auth::Account, String> {
 
 /// 当前选中账号；未登录返回 null。
 #[tauri::command]
-fn get_account() -> Option<auth::Account> {
+pub(crate) fn get_account() -> Option<auth::Account> {
     auth::active_account().unwrap_or(None)
 }
 
@@ -122,7 +124,7 @@ pub struct AccountEntry {
 
 /// 全部账号（供账户页管理）。
 #[tauri::command]
-fn list_accounts() -> Result<Vec<AccountEntry>, String> {
+pub(crate) fn list_accounts() -> Result<Vec<AccountEntry>, String> {
     let store = auth::load_store().map_err(|e| e.to_string())?;
     Ok(store
         .accounts
@@ -139,7 +141,7 @@ fn list_accounts() -> Result<Vec<AccountEntry>, String> {
 
 /// 切换选中账号。
 #[tauri::command]
-fn select_account(uuid: String) -> Result<auth::Account, String> {
+pub(crate) fn select_account(uuid: String) -> Result<auth::Account, String> {
     let mut store = auth::load_store().map_err(|e| e.to_string())?;
     let account = store
         .accounts
@@ -154,7 +156,7 @@ fn select_account(uuid: String) -> Result<auth::Account, String> {
 
 /// 删除账号；若删除的是选中账号，则自动选中剩余的最后一个。
 #[tauri::command]
-fn remove_account(uuid: String) -> Result<bool, String> {
+pub(crate) fn remove_account(uuid: String) -> Result<bool, String> {
     // v0.2.66：账号删除入事件日志（只记 uuid 前缀，不记用户数据）。
     quartz_core::eventlog::event(
         "AUTH",
@@ -189,7 +191,7 @@ pub struct VersionInfo {
 
 /// 拉取真实 version_manifest_v2 并排序：release -> snapshot -> old_beta -> old_alpha。
 #[tauri::command]
-async fn list_versions() -> Result<Vec<VersionInfo>, String> {
+pub(crate) async fn list_versions() -> Result<Vec<VersionInfo>, String> {
     let client = meta::http_client();
     let manifest = meta::fetch_version_manifest(&client)
         .await
@@ -221,7 +223,7 @@ async fn list_versions() -> Result<Vec<VersionInfo>, String> {
 
 /// 本地已安装版本（versions/<v>/<v>.jar 存在即为已安装）。
 /// 检查单个版本 ID 是否可用（原版要求自身 jar；Fabric/Quilt/Forge/NeoForge 等继承版本要求 inheritsFrom 链可解析且基版本 jar 存在）。
-fn is_version_playable(name: &str) -> bool {
+pub(crate) fn is_version_playable(name: &str) -> bool {
     if paths::version_jar(name).exists() {
         return true;
     }
@@ -231,7 +233,7 @@ fn is_version_playable(name: &str) -> bool {
 }
 
 /// 根据实例的 mc_version 与 LoaderSpec 查找已安装的加载器版本 ID（例如 `fabric-loader-0.20.1-26.4`）。
-fn find_installed_loader_version(
+pub(crate) fn find_installed_loader_version(
     mc_version: &str,
     loader: &instance::LoaderSpec,
 ) -> Option<String> {
@@ -298,7 +300,7 @@ fn find_installed_loader_version(
 /// 当指定了实例且调用方传入的是空串、实例 ID 或基版本 `mc_version` 时，
 /// 自动解析为该实例绑定的已安装加载器版本 ID（如 `fabric-loader-0.20.1-26.4`），
 /// 避免把整合包/模组实例误当成原版启动。
-fn resolve_instance_version(version_id: &str, instance_id: Option<&str>) -> String {
+pub(crate) fn resolve_instance_version(version_id: &str, instance_id: Option<&str>) -> String {
     let Some(inst_id) = instance_id else {
         return version_id.to_string();
     };
@@ -322,7 +324,7 @@ fn resolve_instance_version(version_id: &str, instance_id: Option<&str>) -> Stri
 }
 
 #[tauri::command]
-fn list_installed_versions() -> Vec<String> {
+pub(crate) fn list_installed_versions() -> Vec<String> {
     let dir = paths::versions_dir();
     let mut out = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -343,7 +345,7 @@ fn list_installed_versions() -> Vec<String> {
 
 /// 把 DownloadProgress 同步到全局 TaskSystem（任务菜单唯一数据源）。
 /// 所有长操作共用：开始处 begin，事件处 track_task，结束处 finish/fail。
-fn track_task(id: &str, ev: &instance::DownloadProgress) {
+pub(crate) fn track_task(id: &str, ev: &instance::DownloadProgress) {
     let sys = quartz_core::game::TaskSystem::global();
     if let Some(err) = &ev.error {
         sys.fail(id, err);
@@ -357,7 +359,7 @@ fn track_task(id: &str, ev: &instance::DownloadProgress) {
 /// 后台启动完整下载管线（8 并发 + SHA-1 校验 + 3 次重试 + 原子落盘），
 /// 进度经 `download://progress` 事件上报 {stage,current,total,percent,file,done,error}。
 #[tauri::command]
-async fn download_game(
+pub(crate) async fn download_game(
     version_id: String,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -425,7 +427,7 @@ async fn download_game(
 
 /// 标准游戏根目录绝对路径（UI 常显）。
 #[tauri::command]
-fn get_game_dir() -> String {
+pub(crate) fn get_game_dir() -> String {
     paths::game_root().to_string_lossy().into_owned()
 }
 
@@ -435,7 +437,7 @@ fn get_game_dir() -> String {
 
 /// JVM pack 状态：installed / version / path / 是否有下载源。
 #[tauri::command]
-fn get_runtime_status(java_major: u32) -> serde_json::Value {
+pub(crate) fn get_runtime_status(java_major: u32) -> serde_json::Value {
     let java_major = runtime::normalize_java_major(java_major);
     json!({
         "installed": runtime::is_installed(java_major),
@@ -448,7 +450,7 @@ fn get_runtime_status(java_major: u32) -> serde_json::Value {
 
 /// 后台下载 JVM 运行时 pack，进度经 `runtime://progress` 上报（与下载游戏事件同构）。
 #[tauri::command]
-async fn download_runtime(
+pub(crate) async fn download_runtime(
     java_major: u32,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -511,7 +513,7 @@ async fn download_runtime(
 /// runtime::import_local_pack：TrollStore 渠道伪签即可，AltStore/SideStore
 /// 用随包内置。
 #[tauri::command]
-async fn runtime_import_pack(
+pub(crate) async fn runtime_import_pack(
     source: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -617,7 +619,7 @@ async fn runtime_import_pack(
 
 /// 渲染器目录 + 安装状态 + 当前选中。
 #[tauri::command]
-fn list_renderers() -> serde_json::Value {
+pub(crate) fn list_renderers() -> serde_json::Value {
     let active = renderers::active();
     json!(renderers::catalog_for_current_platform()
         .iter()
@@ -643,7 +645,7 @@ fn list_renderers() -> serde_json::Value {
 
 /// 后台下载渲染层 pack，进度经 `renderer://progress` 上报。
 #[tauri::command]
-async fn download_renderer(
+pub(crate) async fn download_renderer(
     id: String,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -700,19 +702,19 @@ async fn download_renderer(
 
 /// 选择当前渲染器（落盘 renderer.json）。
 #[tauri::command]
-fn set_active_renderer(id: String) -> Result<(), String> {
+pub(crate) fn set_active_renderer(id: String) -> Result<(), String> {
     renderers::set_active(&id).map_err(|e| e.to_string())
 }
 
 /// 删除已下载的外置渲染器。
 #[tauri::command]
-fn delete_renderer(id: String) -> Result<(), String> {
+pub(crate) fn delete_renderer(id: String) -> Result<(), String> {
     renderers::delete_installed(&id).map_err(|e| e.to_string())
 }
 
 /// 游戏核心运行库状态（iOS：LWJGL3/SDL3/OpenAL/FreeType/Shaderc/SPIRV-Cross；Android：LWJGL3 移植包）。
 #[tauri::command]
-fn get_lwjgl_status() -> serde_json::Value {
+pub(crate) fn get_lwjgl_status() -> serde_json::Value {
     #[cfg(target_os = "ios")]
     {
         json!({
@@ -739,7 +741,7 @@ fn get_lwjgl_status() -> serde_json::Value {
 
 /// 删除已下载的游戏核心运行库（支持在「设置 → 资源」页手动清理与重下）。
 #[tauri::command]
-fn delete_lwjgl() -> Result<(), String> {
+pub(crate) fn delete_lwjgl() -> Result<(), String> {
     #[cfg(target_os = "ios")]
     {
         lwjgl::delete_ios_core().map_err(|e| e.to_string())
@@ -752,7 +754,7 @@ fn delete_lwjgl() -> Result<(), String> {
 
 /// 后台下载游戏核心运行库，进度经 `lwjgl://progress` 上报。
 #[tauri::command]
-async fn download_lwjgl(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) async fn download_lwjgl(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if state
         .lwjgl_busy
         .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -816,7 +818,7 @@ async fn download_lwjgl(app: AppHandle, state: State<'_, AppState>) -> Result<()
 // ---------------------------------------------------------------------------
 
 /// loader 类型校验与映射：fabric / quilt / forge / neoforge / optifine。
-fn parse_loader_spec(loader: &str, loader_version: &str) -> Result<instance::LoaderSpec, String> {
+pub(crate) fn parse_loader_spec(loader: &str, loader_version: &str) -> Result<instance::LoaderSpec, String> {
     let lv = loader_version.to_string();
     match loader {
         "fabric" => Ok(instance::LoaderSpec::Fabric { loader_version: lv }),
@@ -839,7 +841,7 @@ pub struct LoaderEntry {
 
 /// 某 MC 版本可用的 loader 版本列表。
 #[tauri::command]
-async fn list_loader_versions(loader: String, mc: String) -> Result<Vec<LoaderEntry>, String> {
+pub(crate) async fn list_loader_versions(loader: String, mc: String) -> Result<Vec<LoaderEntry>, String> {
     let out = match loader.as_str() {
         "fabric" => modkit::loaders::list_fabric_loaders(&mc)
             .await
@@ -893,7 +895,7 @@ async fn list_loader_versions(loader: String, mc: String) -> Result<Vec<LoaderEn
 
 /// 安装 modloader（基版本缺失自动先装原版；进度经 `loader://progress` 上报）。
 #[tauri::command]
-async fn install_loader_cmd(
+pub(crate) async fn install_loader_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     mc: String,
@@ -1007,14 +1009,14 @@ async fn install_loader_cmd(
 
 // ---- 实例体系（FCL 版本隔离语义） ----
 
-fn instances_store() -> instance::InstanceStore {
+pub(crate) fn instances_store() -> instance::InstanceStore {
     instance::InstanceStore::new(paths::minecraft_dir().join("instances"))
 }
 
 /// v0.2.42 版本自动识别：扫描 versions/ 目录（含手拷/外部启动器遗留的版本），
 /// 把「有 <v>/<v>.json + <v>/<v>.jar 但不在实例登记表」的版本自动注册为实例
 ///（FCL/ZL2/Pojav 同款「自动识别游戏目录」语义），幂等可重复调用。
-fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
+pub(crate) fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
     let store = instances_store();
     let existing: Vec<instance::Instance> = store.load().map_err(|e| e.to_string())?;
     let have: std::collections::HashSet<String> = existing.iter().map(|i| i.id.clone()).collect();
@@ -1120,7 +1122,7 @@ fn import_existing_versions() -> Result<Vec<serde_json::Value>, String> {
 }
 
 /// 从版本 JSON 推断 loader（fabric/forge/quilt/neoforge 的 library 特征）。
-fn detect_loader_from_json(v: &model::VersionJson) -> Option<instance::LoaderSpec> {
+pub(crate) fn detect_loader_from_json(v: &model::VersionJson) -> Option<instance::LoaderSpec> {
     let hay = v
         .libraries
         .iter()
@@ -1164,7 +1166,7 @@ fn detect_loader_from_json(v: &model::VersionJson) -> Option<instance::LoaderSpe
 }
 
 /// loader 描述（与 list_instances 同款映射）。
-fn loader_desc_of(i: &instance::Instance) -> String {
+pub(crate) fn loader_desc_of(i: &instance::Instance) -> String {
     i.loader
         .as_ref()
         .map(|l| match l {
@@ -1181,7 +1183,7 @@ fn loader_desc_of(i: &instance::Instance) -> String {
 
 /// 实例列表（附选中标记与 loader 描述）。
 #[tauri::command]
-fn list_instances() -> Result<Vec<serde_json::Value>, String> {
+pub(crate) fn list_instances() -> Result<Vec<serde_json::Value>, String> {
     let store = instances_store();
     let list = store.load().map_err(|e| e.to_string())?;
     let selected = settings::load().selected_instance;
@@ -1250,7 +1252,7 @@ fn list_instances() -> Result<Vec<serde_json::Value>, String> {
 /// v0.2.42：版本自动识别（import_existing_versions 的 Tauri 命令门面；
 /// list_instances 已内置导入，此命令给 UI 手动「重新扫描」入口）。
 #[tauri::command]
-fn import_versions_cmd() -> Result<Vec<serde_json::Value>, String> {
+pub(crate) fn import_versions_cmd() -> Result<Vec<serde_json::Value>, String> {
     import_existing_versions()
 }
 
@@ -1258,7 +1260,7 @@ fn import_versions_cmd() -> Result<Vec<serde_json::Value>, String> {
 
 /// 上传/更新账号皮肤（bytes = PNG 原始字节；model = classic|slim）。
 #[tauri::command]
-fn set_account_skin(uuid: String, model: String, bytes: Vec<u8>) -> Result<(), String> {
+pub(crate) fn set_account_skin(uuid: String, model: String, bytes: Vec<u8>) -> Result<(), String> {
     let path = quartz_core::skin::save_skin(&uuid, &bytes).map_err(|e| e.to_string())?;
     let model = if model == "slim" { "slim" } else { "classic" }.to_string();
     let mut store = auth::load_store().map_err(|e| e.to_string())?;
@@ -1274,7 +1276,7 @@ fn set_account_skin(uuid: String, model: String, bytes: Vec<u8>) -> Result<(), S
 
 /// 清除账号皮肤（删除 PNG + 摘掉 spec）。
 #[tauri::command]
-fn clear_account_skin(uuid: String) -> Result<(), String> {
+pub(crate) fn clear_account_skin(uuid: String) -> Result<(), String> {
     quartz_core::skin::remove_skin(&uuid);
     let mut store = auth::load_store().map_err(|e| e.to_string())?;
     if let Some(acc) = store.accounts.iter_mut().find(|a| a.uuid == uuid) {
@@ -1295,7 +1297,7 @@ fn clear_account_skin(uuid: String) -> Result<(), String> {
 /// 读取本机已下载的官方 client.jar 内的原版 Steve / Alex 皮肤（带本地缓存），
 /// 未下载任何游戏客户端时返回 null，由前端回退到像素纹理兜底图。
 #[tauri::command]
-fn get_default_skins() -> serde_json::Value {
+pub(crate) fn get_default_skins() -> serde_json::Value {
     let encode = |slim: bool| -> Option<String> {
         let bytes = quartz_core::skin::read_vanilla_default_skin(slim)?;
         let b64s = base64::engine::general_purpose::STANDARD.encode(&bytes);

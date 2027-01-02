@@ -109,15 +109,15 @@ use sunrise_bridge_disabled as sunrise_commands;
 /// 下载并发互斥：同一时刻只允许一个下载任务。
 #[derive(Default)]
 pub struct AppState {
-    downloading: Arc<std::sync::Mutex<bool>>,
+    pub(crate) downloading: Arc<std::sync::Mutex<bool>>,
     /// 运行时 pack 下载互斥。
-    runtime_busy: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) runtime_busy: Arc<std::sync::atomic::AtomicBool>,
     /// 渲染层 pack 下载互斥。
-    renderer_busy: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) renderer_busy: Arc<std::sync::atomic::AtomicBool>,
     /// LWJGL pack 下载互斥。
-    lwjgl_busy: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) lwjgl_busy: Arc<std::sync::atomic::AtomicBool>,
     /// 运行中的游戏进程 pid（None = 空闲）。
-    game_pid: Arc<Mutex<Option<u32>>>,
+    pub(crate) game_pid: Arc<Mutex<Option<u32>>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -125,7 +125,7 @@ pub struct AppState {
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "android")]
-fn with_jni<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Option<T>) -> Option<T> {
+pub(crate) fn with_jni<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let ctx = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
@@ -155,7 +155,7 @@ fn with_jni<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Optio
 /// 线程走系统 ClassLoader 必抛 ClassNotFoundException，被 .ok()? 吞成
 /// 「JNI 链路异常」笼统文案，用户在 UI 与日志页都看不到真根因。
 #[cfg(target_os = "android")]
-fn java_exception_text(env: &mut jni::JNIEnv) -> String {
+pub(crate) fn java_exception_text(env: &mut jni::JNIEnv) -> String {
     if !env.exception_check().unwrap_or(false) {
         return String::new();
     }
@@ -182,7 +182,7 @@ fn java_exception_text(env: &mut jni::JNIEnv) -> String {
 /// with_jni 逐行同构；rustmc_bridge / sunrise_native_bridge 的 launch
 /// 链均用本版本（v0.2.69：错误文案必须可定位，笼统文案等于没有错误）。
 #[cfg(target_os = "android")]
-fn with_jni_detailed<T>(
+pub(crate) fn with_jni_detailed<T>(
     f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Result<T, String>,
 ) -> Result<T, String> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -226,7 +226,7 @@ fn with_jni_detailed<T>(
 }
 
 #[cfg(target_os = "android")]
-fn jni_file_path(env: &mut jni::JNIEnv, file: &jni::objects::JObject) -> Option<PathBuf> {
+pub(crate) fn jni_file_path(env: &mut jni::JNIEnv, file: &jni::objects::JObject) -> Option<PathBuf> {
     let path = env
         .call_method(file, "getAbsolutePath", "()Ljava/lang/String;", &[])
         .ok()?
@@ -241,7 +241,7 @@ fn jni_file_path(env: &mut jni::JNIEnv, file: &jni::objects::JObject) -> Option<
 }
 
 #[cfg(target_os = "android")]
-fn jni_external_files_dir(
+pub(crate) fn jni_external_files_dir(
     env: &mut jni::JNIEnv,
     context: &jni::objects::JObject,
 ) -> Option<PathBuf> {
@@ -263,7 +263,7 @@ fn jni_external_files_dir(
 }
 
 #[cfg(target_os = "android")]
-fn jni_internal_files_dir(
+pub(crate) fn jni_internal_files_dir(
     env: &mut jni::JNIEnv,
     context: &jni::objects::JObject,
 ) -> Option<PathBuf> {
@@ -287,7 +287,7 @@ fn jni_internal_files_dir(
 /// 3. Termux openjdk 的 libandroid-spawn.so → libc++_shared.so 依赖链
 ///    在此解析（java 子进程 LD_LIBRARY_PATH 兜底项）。
 #[cfg(target_os = "android")]
-fn jni_native_library_dir(
+pub(crate) fn jni_native_library_dir(
     env: &mut jni::JNIEnv,
     context: &jni::objects::JObject,
 ) -> Option<PathBuf> {
@@ -342,7 +342,7 @@ fn jni_native_library_dir(
 /// - Android 10 及以下：Context.checkSelfPermission(WRITE_EXTERNAL_STORAGE)
 ///   （targetSdk 28 旧存储模型，Application 即 Context，可直接调）
 #[cfg(target_os = "android")]
-fn android_storage_permission_granted() -> bool {
+pub(crate) fn android_storage_permission_granted() -> bool {
     use jni::objects::JValue;
     with_jni(|env, ctx| {
         let sdk = env
@@ -384,7 +384,7 @@ fn android_storage_permission_granted() -> bool {
 }
 
 /// 存储权限是否已授权（桌面端恒真）。
-fn storage_permission_granted() -> bool {
+pub(crate) fn storage_permission_granted() -> bool {
     #[cfg(target_os = "android")]
     {
         android_storage_permission_granted()
@@ -395,12 +395,8 @@ fn storage_permission_granted() -> bool {
     }
 }
 
-include!("sections/bootstrap_versions.rs");
-include!("sections/runtime_renderers.rs");
-include!("sections/accounts_auth.rs");
-include!("sections/sunrise_mods.rs");
-include!("sections/multiplayer_crash_controls.rs");
-include!("sections/plugins_instances_export.rs");
+mod sections;
+pub(crate) use sections::*;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

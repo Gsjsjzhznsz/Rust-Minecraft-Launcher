@@ -1,5 +1,7 @@
+use crate::*;
+
 #[tauri::command]
-async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
+pub(crate) async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
     let store = auth::load_store().map_err(|e| e.to_string())?;
     let Some(acc0) = store.accounts.iter().find(|a| a.uuid == uuid) else {
         return Ok(json!({
@@ -102,7 +104,7 @@ async fn get_account_skin(uuid: String) -> Result<serde_json::Value, String> {
 
 /// 上传/更新账号披风（bytes = PNG 原始字节；落 <game_root>/skins/<uuid>-cape.png）。
 #[tauri::command]
-fn set_account_cape(uuid: String, bytes: Vec<u8>) -> Result<(), String> {
+pub(crate) fn set_account_cape(uuid: String, bytes: Vec<u8>) -> Result<(), String> {
     let path = quartz_core::skin::save_cape(&uuid, &bytes).map_err(|e| e.to_string())?;
     let mut store = auth::load_store().map_err(|e| e.to_string())?;
     let acc = store
@@ -117,7 +119,7 @@ fn set_account_cape(uuid: String, bytes: Vec<u8>) -> Result<(), String> {
 
 /// 清除账号披风（删除 PNG + 摘掉 cape_path；与 clear_account_skin 同构）。
 #[tauri::command]
-fn clear_account_cape(uuid: String) -> Result<(), String> {
+pub(crate) fn clear_account_cape(uuid: String) -> Result<(), String> {
     quartz_core::skin::remove_cape(&uuid);
     let mut store = auth::load_store().map_err(|e| e.to_string())?;
     if let Some(acc) = store.accounts.iter_mut().find(|a| a.uuid == uuid) {
@@ -130,7 +132,7 @@ fn clear_account_cape(uuid: String) -> Result<(), String> {
 // ---- v0.2.42 设置项：下载线程数 / 版本隔离 ----
 
 #[tauri::command]
-fn save_download_threads(threads: u32) -> Result<(), String> {
+pub(crate) fn save_download_threads(threads: u32) -> Result<(), String> {
     // v0.2.66：手动档上限 64 -> 1024（与主流启动器数百并发同量级）。
     let mut s = settings::load();
     s.download_threads = Some(threads.clamp(0, 1024));
@@ -138,14 +140,14 @@ fn save_download_threads(threads: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_version_isolation(on: bool) -> Result<(), String> {
+pub(crate) fn save_version_isolation(on: bool) -> Result<(), String> {
     let mut s = settings::load();
     s.version_isolation = Some(on);
     settings::save(&s).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn save_skip_integrity_check(on: bool) -> Result<(), String> {
+pub(crate) fn save_skip_integrity_check(on: bool) -> Result<(), String> {
     settings::set_skip_integrity_check(on)
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -191,7 +193,7 @@ pub(crate) fn apply_upscale_env_current_process() {
 }
 
 #[tauri::command]
-fn save_upscale_settings(
+pub(crate) fn save_upscale_settings(
     upscale: quartz_core::upscale::UpscaleConfig,
 ) -> Result<quartz_core::upscale::UpscaleConfig, String> {
     settings::set_upscale(upscale).map_err(|e| e.to_string())?;
@@ -203,7 +205,7 @@ fn save_upscale_settings(
 /// 返回 data URL —— WebView 直连 forgecdn/Cloudflare 不稳（用户实测「图片异常」），
 /// 后端 reqwest 走与下载一致的候选/重试策略更可靠。
 #[tauri::command]
-async fn proxy_icon(url: String) -> Result<Option<String>, String> {
+pub(crate) async fn proxy_icon(url: String) -> Result<Option<String>, String> {
     // v0.2.43：放宽为任意 http(s) 图源，限 2MB；新增有界内存缓存（最多 128 条、
     // 单条 ≤ 512KB）与 HTTP 2xx 校验，避免列表回滚重复拉图及 404 HTML 伪装成损坏图片。
     if !url.starts_with("https://") && !url.starts_with("http://") {
@@ -256,7 +258,7 @@ async fn proxy_icon(url: String) -> Result<Option<String>, String> {
 
 /// 新建实例（不触发下载；首次启动按需安装版本与 loader）。
 #[tauri::command]
-fn create_instance_cmd(
+pub(crate) fn create_instance_cmd(
     name: String,
     mc_version: String,
     loader: Option<String>,
@@ -289,7 +291,7 @@ fn create_instance_cmd(
     Ok(json!({ "id": inst.id, "name": inst.name }))
 }
 
-fn chrono_like_id() -> String {
+pub(crate) fn chrono_like_id() -> String {
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -299,7 +301,7 @@ fn chrono_like_id() -> String {
 
 /// 删除实例（含实例目录与不再被其他实例引用的 versions/<id> 目录，避免下次刷新时被自动重新导入）。
 #[tauri::command]
-fn delete_instance_cmd(id: String) -> Result<bool, String> {
+pub(crate) fn delete_instance_cmd(id: String) -> Result<bool, String> {
     let store = instances_store();
     let target = store.get(&id).map_err(|e| e.to_string())?;
     let loader_vid = target.as_ref().and_then(|inst| {
@@ -378,7 +380,7 @@ fn delete_instance_cmd(id: String) -> Result<bool, String> {
 
 /// 选中实例（None = 回到全局 .minecraft）。
 #[tauri::command]
-fn select_instance(id: Option<String>) -> Result<(), String> {
+pub(crate) fn select_instance(id: Option<String>) -> Result<(), String> {
     if let Some(i) = &id {
         let _ = instances_store()
             .get(i)
@@ -394,7 +396,7 @@ fn select_instance(id: Option<String>) -> Result<(), String> {
 
 /// 修改实例内存分配（0 = 跟随全局设置，512–8192 = 独立覆盖）。
 #[tauri::command]
-fn set_instance_memory(id: String, memory_mb: u32) -> Result<(), String> {
+pub(crate) fn set_instance_memory(id: String, memory_mb: u32) -> Result<(), String> {
     if memory_mb != 0 && !(512..=8192).contains(&memory_mb) {
         return Err("实例内存应为 0（跟随全局）或 512–8192 MB".into());
     }
@@ -406,7 +408,7 @@ fn set_instance_memory(id: String, memory_mb: u32) -> Result<(), String> {
 
 /// 修改实例渲染器（None = 自动）。
 #[tauri::command]
-fn set_instance_renderer(id: String, renderer: Option<String>) -> Result<(), String> {
+pub(crate) fn set_instance_renderer(id: String, renderer: Option<String>) -> Result<(), String> {
     instances_store()
         .update(&id, |i| i.renderer = renderer)
         .map_err(|e| e.to_string())?;
@@ -421,7 +423,7 @@ fn set_instance_renderer(id: String, renderer: Option<String>) -> Result<(), Str
 /// client_id 必须在设置页配置项目自有 Azure Public Client ID。
 /// 在系统浏览器中打开外部链接（微软登录验证页等，iOS 走 UIApplication openURL 直拉 Safari）。
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
+pub(crate) fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
         return Err("仅支持打开 http/https 链接".to_string());
@@ -476,7 +478,7 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn ms_login(app: AppHandle) -> Result<(), String> {
+pub(crate) fn ms_login(app: AppHandle) -> Result<(), String> {
     let client_id =
         auth::microsoft::resolve_client_id(settings::load().azure_client_id.as_deref());
     // v0.2.66：登录开始事件。
@@ -578,7 +580,7 @@ fn ms_login(app: AppHandle) -> Result<(), String> {
 /// v0.2.43：authlib 专用客户端 —— http_client 只有连接超时，弱网下登录
 /// 请求可无限挂起且 UI 无任何反馈（用户实测「完全使用不了」的一环）。
 /// 总超时 30s 保证任何失败都变成可见的报错。
-fn auth_client() -> reqwest::Client {
+pub(crate) fn auth_client() -> reqwest::Client {
     static SHARED_AUTH_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     SHARED_AUTH_CLIENT
         .get_or_init(|| {
@@ -604,7 +606,7 @@ pub struct AuthlibProfile {
 }
 
 #[tauri::command]
-async fn authlib_profiles(
+pub(crate) async fn authlib_profiles(
     server: String,
     username: String,
     password: String,
@@ -627,7 +629,7 @@ async fn authlib_profiles(
 /// 且报错被前端 bug 静默。探测顺序：原样 → 补 https:// → 追加 /api/yggdrasil，
 /// 命中 Yggdrasil 元数据（meta/skinDomains）即返回规范化 API 根 + 站点名。
 #[tauri::command]
-async fn authlib_detect_server(input: String) -> Result<serde_json::Value, String> {
+pub(crate) async fn authlib_detect_server(input: String) -> Result<serde_json::Value, String> {
     let mut base = input.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
         return Err("服务器地址不能为空".into());
@@ -678,7 +680,7 @@ async fn authlib_detect_server(input: String) -> Result<serde_json::Value, Strin
 /// v0.2.38：多角色账号支持 —— `profile` 可选角色名，按名在
 /// availableProfiles 里选（不填沿用 selectedProfile/单档案自动选）。
 #[tauri::command]
-async fn authlib_login(
+pub(crate) async fn authlib_login(
     server: String,
     username: String,
     password: String,
@@ -711,7 +713,7 @@ async fn authlib_login(
 
 /// authlib-injector agent 安装状态。
 #[tauri::command]
-fn authlib_status() -> serde_json::Value {
+pub(crate) fn authlib_status() -> serde_json::Value {
     json!({
         "installed": auth::authlib::injector_jar().exists(),
         "version": auth::authlib::installed_version(),
@@ -720,7 +722,7 @@ fn authlib_status() -> serde_json::Value {
 
 /// 下载 authlib-injector agent jar（后台；`authlib://progress` 上报）。
 #[tauri::command]
-async fn download_authlib(app: AppHandle) -> Result<(), String> {
+pub(crate) async fn download_authlib(app: AppHandle) -> Result<(), String> {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let client = meta::http_client();
@@ -740,7 +742,7 @@ async fn download_authlib(app: AppHandle) -> Result<(), String> {
 
 /// Horizon 安装状态（透传 quartz_core::horizon::status）。
 #[tauri::command]
-fn horizon_status() -> serde_json::Value {
+pub(crate) fn horizon_status() -> serde_json::Value {
     let st = quartz_core::horizon::status();
     json!({
         "installed": st.installed,
@@ -764,7 +766,7 @@ fn horizon_status() -> serde_json::Value {
 /// 导入桌面/CI 修补产物（固定落位 `<game_root>/sunrise/import/`，或传入
 /// 自定义源路径）：递归并入 `.local/sunrise-client/26.3`，已存在的文件跳过。
 #[tauri::command]
-async fn sunrise_import_prepared(source: Option<String>) -> Result<serde_json::Value, String> {
+pub(crate) async fn sunrise_import_prepared(source: Option<String>) -> Result<serde_json::Value, String> {
     let dir = source
         .map(std::path::PathBuf::from)
         .unwrap_or_else(quartz_core::sunrise::import_dir);
@@ -785,7 +787,7 @@ async fn sunrise_import_prepared(source: Option<String>) -> Result<serde_json::V
 }
 
 #[tauri::command]
-fn sunrise_status() -> serde_json::Value {
+pub(crate) fn sunrise_status() -> serde_json::Value {
     match serde_json::to_value(quartz_core::sunrise::status()) {
         Ok(v) => v,
         Err(_) => json!({}),
@@ -794,7 +796,7 @@ fn sunrise_status() -> serde_json::Value {
 
 /// needs 探测（sunrise-prepare needs --json）：修补前预告 server jar / JDK 缺口。
 #[tauri::command]
-async fn sunrise_needs() -> Result<serde_json::Value, String> {
+pub(crate) async fn sunrise_needs() -> Result<serde_json::Value, String> {
     let opts = quartz_core::sunrise::PrepareOptions::default();
     let n = quartz_core::sunrise::probe_needs(&opts)
         .await
@@ -807,7 +809,7 @@ async fn sunrise_needs() -> Result<serde_json::Value, String> {
 /// 进度：`sunrise://progress`（stage/current/total/file/done/error，与
 /// horizon://progress 同构；current=已完成任务数，total=0 表示不定总量）。
 #[tauri::command]
-async fn sunrise_download(
+pub(crate) async fn sunrise_download(
     app: AppHandle,
     state: State<'_, AppState>,
     with_server: Option<bool>,
@@ -978,7 +980,7 @@ async fn sunrise_download(
 /// v0.2.66 一键化：缺 JDK 自动补装（Android=Termux openjdk-25 deb，
 /// 桌面=Mojang java-runtime-epsilon）——「②′ 补装 JDK」不再是前置手工步骤。
 #[tauri::command]
-async fn sunrise_prepare_run(app: AppHandle, complete: Option<bool>) -> Result<(), String> {
+pub(crate) async fn sunrise_prepare_run(app: AppHandle, complete: Option<bool>) -> Result<(), String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         match run_prepare_with_auto_jdk(&app2, complete.unwrap_or(true)).await {
@@ -1014,7 +1016,7 @@ async fn sunrise_prepare_run(app: AppHandle, complete: Option<bool>) -> Result<(
 /// 含 javac，targetSdk 28 放行 exec —— 2026-12-07 用户裁定 termux 方案）；
 /// iOS：沙盒禁 exec，明确报错走 CI 预修补导入。
 #[tauri::command]
-async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
+pub(crate) async fn sunrise_java_install(app: AppHandle) -> Result<(), String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<quartz_core::download::ProgressEvent>(256);
     let app2 = app.clone();
     let fwd = tokio::spawn(async move {
@@ -1087,7 +1089,7 @@ pub(crate) fn emit_sunrise_byte_progress(
     );
 }
 
-async fn run_ios_no_jit_prepare(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn run_ios_no_jit_prepare(app: &AppHandle) -> Result<(), String> {
     let _ = app.emit(
         "sunrise://progress",
         &json!({
@@ -1140,7 +1142,7 @@ async fn run_ios_no_jit_prepare(app: &AppHandle) -> Result<(), String> {
 /// iOS 明确引导 → 缺 JDK 自动补装（Android=Termux openjdk-25 deb；
 /// 桌面=Mojang java-runtime-epsilon）→ 修补材料包就位 → 官方
 /// sunrise-prepare 全流程。「② 自动修补」自此不再依赖手工「②′ 补装 JDK」。
-async fn run_prepare_with_auto_jdk(
+pub(crate) async fn run_prepare_with_auto_jdk(
     app: &AppHandle,
     complete: bool,
 ) -> Result<quartz_core::sunrise::PrepareReport, String> {
@@ -1234,7 +1236,7 @@ async fn run_prepare_with_auto_jdk(
 ///    官方 sunrise-prepare；iOS 无 exec → 明确引导「CI 产物 / 桌面导入」。
 /// 进度：`sunrise://progress`（stage 以「一键」前缀），终态 done=true。
 #[tauri::command]
-async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     {
         let mut busy = state.downloading.lock().map_err(|_| "内部状态锁异常")?;
         if *busy {
@@ -1420,7 +1422,7 @@ async fn sunrise_one_click(app: AppHandle, state: State<'_, AppState>) -> Result
 
 /// 启动 sunrise-game（官方 Launch API v0.1.1；桌面 spawn 独立进程）。
 #[tauri::command]
-fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String> {
+pub(crate) fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String> {
     #[cfg(target_os = "ios")]
     {
         let _ = (width, height);
@@ -1456,7 +1458,7 @@ fn sunrise_launch(width: Option<u32>, height: Option<u32>) -> Result<u32, String
 
 /// 读取当前选中的 Rust 26.3 引擎核心（"horizon" | "sunrise"）。
 #[tauri::command]
-fn sunrise_get_engine() -> String {
+pub(crate) fn sunrise_get_engine() -> String {
     quartz_core::sunrise::active_engine().as_str().to_string()
 }
 
