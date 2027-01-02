@@ -15,7 +15,7 @@ pub const ENDPOINT: &str = "https://feedback.mysv.dpdns.org/ingest";
 
 /// 客户端匿名写入令牌（非账户密钥，仅限 `/ingest` 写入）。
 /// 支持通过编译期环境变量 `QUARTZ_TELEMETRY_TOKEN` 覆盖为 IndieFeedback 后台为 `quartz` 项目签发的专用令牌。
-const DEFAULT_INGEST_TOKEN: &str = "ift_f77e964eb0a93b85ed84c3c88a295f3fcf8bc66fe88c0fd8";
+const DEFAULT_INGEST_TOKEN: &str = "ift_695619468480b7209c2035f4979ed510";
 
 fn ingest_token() -> &'static str {
     option_env!("QUARTZ_TELEMETRY_TOKEN")
