@@ -22,9 +22,13 @@ Starting from v0.2.109, all graphics renderers and game runtime native libraries
 | **Caciocavallo** | Java 8 AWT headless/window toolkit compatibility | GPL-2.0 with Classpath Exception | https://github.com/PojavLauncherTeam/caciocavallo |
 | **JNA** | Java Native Access (`libjnidispatch`) | Apache-2.0 / LGPL-2.1 | https://github.com/java-native-access/jna |
 | **authlib-injector** | Third-party Yggdrasil authentication agent | AGPL-3.0 | https://github.com/yushijinhun/authlib-injector |
-| **EasyTier** | P2P virtual LAN multiplayer core (Android) | Apache-2.0 | https://github.com/EasyTier/EasyTier |
+| **EasyTier** | P2P virtual LAN userspace core (iOS / Android / Desktop, statically linked) | LGPL-3.0 | https://github.com/EasyTier/EasyTier |
 | **Tauri 2** | Cross-platform WebView application shell | Apache-2.0 / MIT | https://github.com/tauri-apps/tauri |
 | **Svelte 5** | Reactive frontend UI framework | MIT | https://github.com/sveltejs/svelte |
 | **skinview3d** | 3D Minecraft skin & cape WebGL viewer | MIT | https://github.com/bs-community/skinview3d |
+
+### LGPL-3.0 Notice (EasyTier)
+
+Quartz Launcher statically links the pure-Rust **EasyTier** (`v2.6.4`, licensed under **LGPL-3.0**) userspace networking core (`no_tun = true`, `smoltcp`) to provide cross-platform virtual LAN multiplayer without requiring root or VPN privileges. Full source code and build scripts for Quartz Launcher are published in this repository so users may rebuild and relink against modified versions of EasyTier in accordance with LGPL-3.0 Section 4.
 
 If you believe any attribution or license notice is missing or inaccurate, please open an issue at https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher/issues.

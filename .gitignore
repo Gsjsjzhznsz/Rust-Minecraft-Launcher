@@ -50,3 +50,4 @@ third_party/nclr-horizon/
 
 # 历史发布说明草稿（统一走 GitHub Releases，不堆在根目录）
 release_notes_v*.md
+apps/shell-tauri/ui/dist-demo/

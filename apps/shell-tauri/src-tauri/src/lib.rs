@@ -8674,7 +8674,7 @@ async fn quartz_dispatch(
 
 /// 导出实例为 Modrinth 标准 `.mrpack` 整合包，默认落盘到 `<game_root>/exports/<name>.mrpack`。
 #[tauri::command]
-fn export_modpack_cmd(
+async fn export_modpack_cmd(
     version_id: String,
     instance_id: Option<String>,
     pack_name: Option<String>,
@@ -8696,15 +8696,19 @@ fn export_modpack_cmd(
     let out_path = paths::game_root()
         .join("exports")
         .join(format!("{safe_name}.mrpack"));
-    let summary = quartz_core::game::modpack::export_mrpack(
-        &inst_dir,
-        &version_id,
-        None,
-        None,
-        &name,
-        &out_path,
-    )
-    .map_err(|e| e.to_string())?;
+    let summary = tokio::task::spawn_blocking(move || {
+        quartz_core::game::modpack::export_mrpack(
+            &inst_dir,
+            &version_id,
+            None,
+            None,
+            &name,
+            &out_path,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("整合包导出线程异常：{e}"))??;
     Ok(json!({
         "outputPath": summary.output_path,
         "fileCount": summary.file_count,

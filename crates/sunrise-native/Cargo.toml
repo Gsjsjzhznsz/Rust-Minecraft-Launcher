@@ -9,7 +9,7 @@ members = ["."]
 name = "sunrise-native"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0"
 description = "Sunrise 26.3 Android NativeActivity 装载入口（cdylib libsunrise_native.so）：ANativeWindow 建面 + 触屏路由（左半屏鼠标 / 右半屏视角 / 第二指滚轮 / 左下虚拟摇杆 WASD，iOS QuartzSunriseUi.m 同口径）+ 生命周期转发 + 引擎状态落盘。"
 
 [lib]

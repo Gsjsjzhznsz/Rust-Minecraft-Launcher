@@ -5,11 +5,13 @@
 #include <stdint.h>
 #include <string.h>
 #include <pthread.h>
+#include <sys/time.h>
 
 NSNotificationName const QuartzIosDidEnterBackgroundNotification = @"QuartzIosDidEnterBackgroundNotification";
 NSNotificationName const QuartzIosDidReturnToForegroundNotification = @"QuartzIosDidReturnToForegroundNotification";
 
 static atomic_int gQuartzIosInBackground = 0;
+static atomic_int gQuartzLifecycleAbortWait = 0;
 static pthread_mutex_t gQuartzBgMutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gQuartzBgCond = PTHREAD_COND_INITIALIZER;
 
@@ -17,8 +19,16 @@ static void quartz_ios_set_background_state(int inBg) {
     pthread_mutex_lock(&gQuartzBgMutex);
     atomic_store_explicit(&gQuartzIosInBackground, inBg, memory_order_release);
     if (!inBg) {
+        atomic_store_explicit(&gQuartzLifecycleAbortWait, 0, memory_order_release);
         pthread_cond_broadcast(&gQuartzBgCond);
     }
+    pthread_mutex_unlock(&gQuartzBgMutex);
+}
+
+void quartz_ios_lifecycle_wake_waiters(void) {
+    pthread_mutex_lock(&gQuartzBgMutex);
+    atomic_store_explicit(&gQuartzLifecycleAbortWait, 1, memory_order_release);
+    pthread_cond_broadcast(&gQuartzBgCond);
     pthread_mutex_unlock(&gQuartzBgMutex);
 }
 
@@ -28,10 +38,23 @@ int quartz_ios_is_in_background(void) {
 
 void quartz_ios_wait_for_foreground(void) {
     if (atomic_load_explicit(&gQuartzIosInBackground, memory_order_acquire) == 0) return;
+    if (atomic_load_explicit(&gQuartzLifecycleAbortWait, memory_order_acquire) != 0) return;
     if ([NSThread isMainThread]) return;
     pthread_mutex_lock(&gQuartzBgMutex);
-    while (atomic_load_explicit(&gQuartzIosInBackground, memory_order_acquire) != 0) {
-        pthread_cond_wait(&gQuartzBgCond, &gQuartzBgMutex);
+    while (atomic_load_explicit(&gQuartzIosInBackground, memory_order_acquire) != 0 &&
+           atomic_load_explicit(&gQuartzLifecycleAbortWait, memory_order_acquire) == 0) {
+        // Bounded 250ms wait slices prevent permanent deadlock if stop_game or
+        // process teardown interrupts the render thread while backgrounded.
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        struct timespec ts;
+        ts.tv_sec = tv.tv_sec;
+        ts.tv_nsec = (long)tv.tv_usec * 1000L + 250000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&gQuartzBgCond, &gQuartzBgMutex, &ts);
     }
     pthread_mutex_unlock(&gQuartzBgMutex);
 }
@@ -231,9 +254,10 @@ static NSData *quartz_ios_build_silent_wav_data(void) {
 
 - (void)onWillResignActive:(NSNotification *)note {
     (void)note;
-    // Mark backgrounded early on resign-active so MetalFX / FrameGen stops
-    // scheduling new async interpolation command buffers before suspension.
-    quartz_ios_set_background_state(1);
+    // Do NOT freeze render threads on WillResignActive: transient system sheets
+    // (Control Center, Face ID, Local Network permission alerts) fire WillResignActive
+    // without entering background. GPU submission suspension is enforced on
+    // DidEnterBackground so foreground overlays cannot stall or deadlock rendering.
 }
 
 - (void)onDidEnterBackground:(NSNotification *)note {

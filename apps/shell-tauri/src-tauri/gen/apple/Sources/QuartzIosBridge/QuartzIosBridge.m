@@ -12,6 +12,7 @@
 // argv[0] 约定为 java 可执行名，后续依次是 jvm 参数、-cp、主类、游戏参数。
 
 #import "QuartzIosBridge.h"
+#import "QuartzLifecycle.h"
 #import "QuartzMetalFX.h"
 #import "QuartzDyldLVBypass.h"
 #define QLOG(fmt, ...) quartz_ios_log_line([NSString stringWithFormat:(fmt), ##__VA_ARGS__])
@@ -4025,6 +4026,9 @@ int quartz_ios_renderer_load(const char *base_dir, const char *pack_id) {
 
 
 int quartz_ios_stop_game(void) {
+    // Unblock any render thread waiting on background-to-foreground condvar first.
+    quartz_ios_lifecycle_wake_waiters();
+
     BOOL sent = NO;
     if (quartz_sdl3_ensure_symbols() && gQzSdlPushEvent) {
         QzSdlEvent quitEv;
@@ -4034,8 +4038,26 @@ int quartz_ios_stop_game(void) {
             sent = YES;
         }
     }
-    if (gQuartzSurfaceView != nil || gQuartzJvmUsed) {
-        sent = YES;
+
+    // GLFW / Pojav bridge path: only report success when an actual surface/bridge
+    // teardown or terminate signal is dispatched (never return false-positive 1
+    // solely because gQuartzJvmUsed was set in an earlier session).
+    if (!sent && gQuartzSurfaceView != nil) {
+        gQuartzGrabbed = NO;
+        quartz_bridge_ios_clear_surface();
+        typedef void (*QzPojavTerminateFn)(void);
+        QzPojavTerminateFn termFn = (QzPojavTerminateFn)dlsym(RTLD_DEFAULT, "pojavTerminate");
+        if (termFn) {
+            termFn();
+            sent = YES;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gQuartzSurfaceView) {
+                [gQuartzSurfaceView removeFromSuperview];
+                gQuartzSurfaceView = nil;
+            }
+        });
+    } else if (sent) {
         gQuartzGrabbed = NO;
     }
     return sent ? 1 : 0;
